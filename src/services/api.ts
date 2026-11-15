@@ -10280,11 +10280,30 @@ export class ApiService {
     return this.request<NextCashOrderNumber>(`/cash-orders/next-number${q}`, { signal, cache: 'no-store' });
   }
 
-  async createCashOrder(payload: CashOrder) {
-    return this.request<CashOrder>('/cash-orders', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+  async createCashOrder({ createRequestId, ...payload }: CashOrder & { createRequestId?: string }): Promise<CashOrder & { recoveredCreate?: true }> {
+    const endpoint = `/cash-orders${buildQuery({ createRequestId })}`;
+    const options = { method: 'POST', body: JSON.stringify(payload) };
+    if (!createRequestId) return this.request<CashOrder>(endpoint, options);
+
+    const session = captureAuthSessionIdentity();
+    let failure: unknown;
+    try {
+      const order = await this.request<CashOrder>(endpoint, options);
+      assertAuthSessionIdentity(session);
+      if (Number.isSafeInteger(order?.id) && order.id > 0 && order.number?.trim()) return order;
+    } catch (error) {
+      assertAuthSessionIdentity(session);
+      if (error instanceof ApiHttpFailure && error.status < 500 && error.status !== 408 && error.status !== 409)
+        throw error;
+      failure = error;
+    }
+
+    const saved = await this.request<CashOrder | undefined>(
+      `/cash-orders/creation-result/${encodeURIComponent(createRequestId)}`, { cache: 'no-store' });
+    assertAuthSessionIdentity(session);
+    if (saved && Number.isSafeInteger(saved.id) && saved.id > 0 && saved.number?.trim()) return { ...saved, recoveredCreate: true };
+    if (failure instanceof ApiHttpFailure && failure.status === 409) throw failure;
+    throw new Error('Сохранение кассового ордера пока не подтверждено. Повторите сохранение в этой карточке.');
   }
 
   async getCashOrdersPaged(params?: {

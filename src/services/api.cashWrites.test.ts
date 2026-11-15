@@ -36,4 +36,38 @@ describe('cash order creation', () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockRejectedValue(new TypeError('Failed to fetch')); vi.stubGlobal('fetch', fetch);
     await expect(apiService.createCashOrder(draft)).rejects.toThrow(); expect(fetch).toHaveBeenCalledOnce();
   });
+
+  it.each(['network', 'conflict'] as const)('recovers a committed order after a %s response with a read only', async failure => {
+    const requestId = '3ccd9427-1bc8-44b3-aab5-0bc9fd430e6e';
+    const saved = { ...draft, id: 77, number: 'ПКО-2026-0001' };
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    if (failure === 'network') fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    else fetch.mockResolvedValueOnce(Response.json('Эта попытка уже создала кассовый ордер.', { status: 409 }));
+    fetch.mockResolvedValueOnce(Response.json(saved));
+    vi.stubGlobal('fetch', fetch);
+
+    await expect(apiService.createCashOrder({ ...draft, createRequestId: requestId })).resolves
+      .toMatchObject({ ...saved, recoveredCreate: true });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const [[postUrl, post], [resultUrl, result]] = fetch.mock.calls;
+    expect(new URL(String(postUrl), 'https://test.invalid').searchParams.get('createRequestId')).toBe(requestId);
+    expect(post?.method).toBe('POST');
+    expect(JSON.parse(String(post?.body))).toEqual(draft);
+    expect(String(resultUrl).endsWith(`/cash-orders/creation-result/${requestId}`)).toBe(true);
+    expect(result?.method ?? 'GET').toBe('GET');
+    expect(result?.cache).toBe('no-store');
+  });
+
+  it('preserves a rejected number and the same attempt can be submitted with a corrected draft', async () => {
+    const requestId = '3ccd9427-1bc8-44b3-aab5-0bc9fd430e6e';
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json('Номер уже занят.', { status: 409 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(Response.json({ ...draft, number: 'ПКО-2026-0002', id: 77 }, { status: 201 }));
+    vi.stubGlobal('fetch', fetch);
+    await expect(apiService.createCashOrder({ ...draft, number: 'ПКО-2026-0001', createRequestId: requestId }))
+      .rejects.toMatchObject({ status: 409 });
+    await expect(apiService.createCashOrder({ ...draft, createRequestId: requestId })).resolves.toMatchObject({ id: 77 });
+    expect(fetch.mock.calls[2][0]).toBe(fetch.mock.calls[0][0]);
+  });
 });

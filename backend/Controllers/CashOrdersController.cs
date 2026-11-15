@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Numerics;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
@@ -958,19 +959,95 @@ public class CashOrdersController : ControllerBase
     }
 
     [HttpPost]
-    public Task<IActionResult> Create([FromBody] CashOrder model, CancellationToken ct)
-        => WithCashOrderNumberConflictAsync(() => CreateCoreAsync(model, ct), ct);
-
-    private async Task<IActionResult> CreateCoreAsync(CashOrder model, CancellationToken ct)
+    public async Task<IActionResult> Create([FromBody] CashOrder model, CancellationToken ct, [FromQuery] Guid? createRequestId = null)
     {
         if (await RequirePaymentsPermissionAsync(static permission => permission.CanCreate, ct) is { } forbidden)
-        {
             return forbidden;
-        }
+
+        if (createRequestId == Guid.Empty) return BadRequest("Некорректный идентификатор создания ордера.");
+        var actorId = User.GetUserId();
+        if (createRequestId.HasValue && actorId is not > 0) return Unauthorized();
 
         if (model.Client is not null || model.Payment is not null || model.MoneyOperation is not null || model.Invoice is not null)
             return BadRequest("Связанные платежи, денежные операции, счета и клиентов создавайте отдельно. Для ордера по существующему документу используйте действие в исходной записи.");
 
+        CashOrderCreateReceipt? receipt = createRequestId is { } requestId && actorId is { } userId
+            ? new CashOrderCreateReceipt
+            {
+                ActorUserId = userId,
+                RequestId = requestId,
+                PayloadIdentity = ComputeCashOrderCreateIdentity(model),
+            }
+            : null;
+
+        if (receipt is not null && await ReplayCashOrderCreateAsync(receipt, ct) is { } replay) return replay;
+
+        var ownsWrite = _db.Database.CurrentTransaction is null;
+        IActionResult result;
+        try
+        {
+            result = await WithCashOrderNumberConflictAsync(() => CreateCoreAsync(model, receipt, ct), ct);
+        }
+        catch (DbUpdateException error) when (ownsWrite && receipt is not null && !ct.IsCancellationRequested && IsCashOrderCreateReceiptConflict(error))
+        {
+            _db.ChangeTracker.Clear();
+            result = Conflict("Проверьте результат предыдущей попытки сохранения ордера.");
+        }
+
+        if (ownsWrite && receipt is not null && result is ConflictObjectResult
+            && await ReplayCashOrderCreateAsync(receipt, ct) is { } committed)
+            return committed;
+
+        return result;
+    }
+
+    [HttpGet("creation-result/{createRequestId:guid}")]
+    public async Task<IActionResult> GetCreationResult(Guid createRequestId, CancellationToken ct)
+    {
+        if (HttpContext is not null) Response.Headers.CacheControl = "no-store";
+        var actorId = User.GetUserId();
+        if (actorId is not > 0) return Unauthorized();
+        if (await RequirePaymentsPermissionAsync(static permission => permission.CanView, ct) is { } forbidden)
+            return forbidden;
+        var receipt = await FindCashOrderCreateReceiptAsync(actorId.Value, createRequestId, ct);
+        return receipt is null ? NoContent() : await GetById(receipt.CashOrderId, ct);
+    }
+
+    private Task<CashOrderCreateReceipt?> FindCashOrderCreateReceiptAsync(int actorId, Guid requestId, CancellationToken ct)
+        => _db.CashOrderCreateReceipts.AsNoTracking().SingleOrDefaultAsync(
+            item => item.ActorUserId == actorId && item.RequestId == requestId, ct);
+
+    private async Task<IActionResult?> ReplayCashOrderCreateAsync(CashOrderCreateReceipt request, CancellationToken ct)
+    {
+        var receipt = await FindCashOrderCreateReceiptAsync(request.ActorUserId, request.RequestId, ct);
+        if (receipt is null) return null;
+        if (await RequirePaymentsPermissionAsync(static permission => permission.CanCreate, ct) is { } forbidden)
+            return forbidden;
+        var existing = await GetById(receipt.CashOrderId, ct);
+        if (existing is OkObjectResult && receipt.PayloadIdentity != request.PayloadIdentity)
+            return Conflict("Эта попытка уже создала кассовый ордер. Откройте сохранённый ордер, чтобы изменить его.");
+        return existing;
+    }
+
+    private static string ComputeCashOrderCreateIdentity(CashOrder model)
+        => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            model.Id, model.Type, model.Status, Date = model.Date.Date, model.Amount,
+            Number = Normalize(model.Number), Currency = Normalize(model.Currency),
+            model.ClientId, model.PaymentId, model.MoneyOperationId, model.InvoiceId, model.SelectedMoneyAccountId,
+            Account = Normalize(model.Account), Payer = Normalize(model.PayerName), Receiver = Normalize(model.ReceiverName),
+            Basis = Normalize(model.Basis), Appendix = Normalize(model.Appendix), Comment = Normalize(model.Comment),
+            model.CancelledAt, Reason = Normalize(model.CancelledReason), model.UpdatedAt, model.UpdatedByUserId, model.UpdatedByUserName,
+        })));
+
+    private static bool IsCashOrderCreateReceiptConflict(DbUpdateException error)
+        => error.InnerException is Npgsql.PostgresException
+            { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation, ConstraintName: "PK_CashOrderCreateReceipts" }
+            || error.InnerException is Microsoft.Data.Sqlite.SqliteException { SqliteExtendedErrorCode: 1555 } sqlite
+                && sqlite.Message.Contains("CashOrderCreateReceipts.ActorUserId, CashOrderCreateReceipts.RequestId", StringComparison.Ordinal);
+
+    private async Task<IActionResult> CreateCoreAsync(CashOrder model, CashOrderCreateReceipt? receipt, CancellationToken ct)
+    {
         if (model.Amount <= 0m)
         {
             return BadRequest("Сумма кассового ордера должна быть больше нуля.");
@@ -986,6 +1063,15 @@ public class CashOrdersController : ControllerBase
                 ? await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct)
                 : await _db.Database.BeginTransactionAsync(ct)
             : null;
+        if (receipt is not null)
+        {
+            if (_db.Database.IsNpgsql())
+            {
+                var attemptKey = FormattableString.Invariant($"cash-order:{receipt.ActorUserId}:{receipt.RequestId:N}");
+                await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(831040, hashtext({attemptKey}))", ct);
+            }
+            if (await ReplayCashOrderCreateAsync(receipt, ct) is { } replay) return replay;
+        }
         if (model.SelectedMoneyAccountId.HasValue)
         {
             if (model.PaymentId.HasValue || model.MoneyOperationId.HasValue || model.InvoiceId.HasValue || model.ClientId.HasValue
@@ -1042,6 +1128,12 @@ public class CashOrdersController : ControllerBase
 
         _db.CashOrders.Add(model);
         await _db.SaveChangesAsync(ct);
+        if (receipt is not null)
+        {
+            receipt.CashOrderId = model.Id;
+            _db.CashOrderCreateReceipts.Add(receipt);
+            await _db.SaveChangesAsync(ct);
+        }
         if (transaction is not null) await transaction.CommitAsync(ct);
 
         return Created($"/api/cash-orders/{model.Id}", Map(model));

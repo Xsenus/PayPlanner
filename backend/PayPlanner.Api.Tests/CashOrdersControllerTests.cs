@@ -813,6 +813,54 @@ public class CashOrdersControllerTests
     }
 
     [Fact]
+    public async Task Create_WithRequestIdReturnsSameAnnualOrderAndNeverRecreatesDeletedDraft()
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserWithPaymentsPermissionAsync(db, canView: true, canCreate: true, canDelete: true);
+        var other = await CreateUserWithPaymentsPermissionAsync(db, canView: true, canCreate: true);
+        await AddConfirmedCashAccountAsync(db, actor, "Касса");
+        var accountId = await db.MoneyAccounts.Select(account => account.Id).SingleAsync();
+        var requestId = Guid.NewGuid();
+        var controller = CreateController(db, actor, isAdminClaim: false);
+        CashOrder Draft(decimal amount = 100m) => new()
+        {
+            Date = new DateTime(2027, 1, 1), Type = CashOrderType.Incoming, Status = CashOrderStatus.Draft,
+            Amount = amount, SelectedMoneyAccountId = accountId,
+        };
+
+        var created = Assert.IsType<CashOrderDto>(
+            Assert.IsType<CreatedResult>(await controller.Create(Draft(), default, requestId)).Value);
+        Assert.Equal("ПКО-2027-0001", created.Number);
+        var replay = Assert.IsType<CashOrderDto>(
+            Assert.IsType<OkObjectResult>(await controller.Create(Draft(), default, requestId)).Value);
+        Assert.Equal(created.Id, replay.Id);
+        Assert.Equal(created.Number, replay.Number);
+        var receipt = Assert.IsType<CashOrderDto>(
+            Assert.IsType<OkObjectResult>(await controller.GetCreationResult(requestId, default)).Value);
+        Assert.Equal(created.Id, receipt.Id);
+        Assert.IsType<NoContentResult>(await CreateController(db, other, isAdminClaim: false).GetCreationResult(requestId, default));
+        Assert.IsType<ConflictObjectResult>(await controller.Create(Draft(75m), default, requestId));
+        Assert.Equal(1, await db.CashOrders.CountAsync());
+
+        Assert.IsType<NoContentResult>(await controller.Delete(created.Id, default));
+        Assert.IsType<NotFoundResult>(await controller.Create(Draft(), default, requestId));
+        Assert.Equal(1, await db.CashOrderCreateReceipts.CountAsync());
+        Assert.Empty(await db.CashOrders.ToListAsync());
+
+        var nextRequestId = Guid.NewGuid();
+        var next = Assert.IsType<CashOrderDto>(
+            Assert.IsType<CreatedResult>(await controller.Create(Draft(), default, nextRequestId)).Value);
+        Assert.Equal("ПКО-2027-0002", next.Number);
+        var roleId = await db.Users.Where(user => user.Id == actor).Select(user => user.RoleId).SingleAsync();
+        var permission = await db.RolePermissions.SingleAsync(item => item.RoleId == roleId && item.Section == RolePermissionCatalog.Payments);
+        permission.CanView = false;
+        await db.SaveChangesAsync();
+        var afterRevocation = CreateController(db, actor, isAdminClaim: false);
+        Assert.IsType<ForbidResult>(await afterRevocation.GetCreationResult(nextRequestId, default));
+        Assert.IsType<ForbidResult>(await afterRevocation.Create(Draft(), default, nextRequestId));
+    }
+
+    [Fact]
     public async Task Create_ContinuesAnnualSeriesAfterManualAndCancelledNumbers()
     {
         await using var db = await CreateContextAsync();

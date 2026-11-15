@@ -1518,6 +1518,27 @@ namespace PayPlanner.Api.Migrations
                     b.ToTable("CashInventories");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.CashOrderCreateReceipt", b =>
+                {
+                    b.Property<int>("ActorUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("CashOrderId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("PayloadIdentity")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ActorUserId", "RequestId");
+
+                    b.ToTable("CashOrderCreateReceipts");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.CashOrder", b =>
                 {
                     b.Property<int>("Id")

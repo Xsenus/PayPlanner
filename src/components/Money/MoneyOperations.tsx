@@ -44,6 +44,7 @@ import { useToast } from '../../hooks/useToast';
 import { apiService } from '../../services/api';
 import { useTabNavigation } from '../../contexts/TabContext';
 import { fromInputToApiDate, toDateInputValue, todayYMDInTimeZone } from '../../utils/dateUtils';
+import { createClientRequestId } from '../../utils/clientRequestId';
 import { formatDateTimeInTimeZone } from '../../utils/timeZoneDate';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { MoneyTransferPairDialog } from './MoneyTransferPairDialog';
@@ -3275,6 +3276,7 @@ export function MoneyOperations({
   const [cashOrdersRefreshKey, setCashOrdersRefreshKey] = useState(0);
   const [cashOrderModalOpen, setCashOrderModalOpen] = useState(false);
   const [selectedCashOrder, setSelectedCashOrder] = useState<CashOrder | null>(null);
+  const cashOrderCreateAttempt = useRef<{ draft: CashOrder; requestId: string } | null>(null);
   const [cashOrderSaving, setCashOrderSaving] = useState(false);
   const cashOrderOpenRequest = useRef(0);
   const { begin: beginCashOrderCreation, capture: captureCashOrderView, busy: creatingCashOrderFromOperation } =
@@ -4724,13 +4726,28 @@ export function MoneyOperations({
     setCashOrderSaving(true);
     try {
       const isNewOrder = payload.id <= 0;
-      const updated = isNewOrder
-        ? await apiService.createCashOrder(payload)
-        : await apiService.updateCashOrder(payload.id, payload);
+      let updated: CashOrder;
+      let recovered = false;
+      if (isNewOrder) {
+        if (!selectedCashOrder) throw new Error('Снова откройте карточку кассового ордера.');
+        if (cashOrderCreateAttempt.current?.draft !== selectedCashOrder) {
+          cashOrderCreateAttempt.current = { draft: selectedCashOrder, requestId: createClientRequestId() };
+        }
+        const { recoveredCreate, ...order } = await apiService.createCashOrder({
+          ...payload, createRequestId: cashOrderCreateAttempt.current.requestId,
+        });
+        updated = order;
+        recovered = recoveredCreate === true;
+        cashOrderCreateAttempt.current = null;
+      } else {
+        updated = await apiService.updateCashOrder(payload.id, payload);
+      }
       setSelectedCashOrder(updated);
       setCashOrdersRefreshKey((value) => value + 1);
       await reload();
-      toast.success(isNewOrder ? 'Кассовый ордер создан.' : 'Кассовый ордер сохранён.', 'Касса');
+      const message = recovered ? 'Открыт ранее сохранённый ордер. Проверьте его реквизиты.'
+        : isNewOrder ? 'Кассовый ордер создан.' : 'Кассовый ордер сохранён.';
+      toast.success(message, 'Касса');
     } catch (error) {
       const message = extractDisplayErrorMessage(error, 'Не удалось сохранить кассовый ордер.');
       toast.error(message, 'Касса');
@@ -7440,6 +7457,7 @@ export function MoneyOperations({
         isSaving={cashOrderSaving}
         onClose={() => {
           cashOrderOpenRequest.current += 1;
+          cashOrderCreateAttempt.current = null;
           setCashOrderModalOpen(false);
           setSelectedCashOrder(null);
         }}

@@ -1557,6 +1557,27 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.ToTable("CashInventories");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.CashOrderCreateReceipt", b =>
+                {
+                    b.Property<int>("ActorUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("CashOrderId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("PayloadIdentity")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("ActorUserId", "RequestId");
+
+                    b.ToTable("CashOrderCreateReceipts");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.CashOrder", b =>
                 {
                     b.Property<int>("Id")

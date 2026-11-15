@@ -4807,8 +4807,11 @@ describe('MoneyOperations integration', () => {
     await user.click(getLastButton('Сохранить'));
     await screen.findByText('Приходный кассовый ордер ПКО-2027-0002');
     expect(createCashOrderMock).toHaveBeenCalledTimes(2);
+    const requestId = createCashOrderMock.mock.calls[0][0].createRequestId;
+    expect(requestId).toMatch(/^[0-9a-f-]{36}$/i);
     expect(createCashOrderMock).toHaveBeenLastCalledWith(expect.objectContaining({
       id: 0, number: '', date: '2027-01-01', amount: 25000, selectedMoneyAccountId: 103, basis: 'Оплата по счёту',
+      createRequestId: requestId,
     }));
     expect(fields.getByLabelText('Номер ордера')).toHaveProperty('readOnly', true);
     expect(updateCashOrderMock).not.toHaveBeenCalled();
