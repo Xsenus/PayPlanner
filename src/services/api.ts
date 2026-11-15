@@ -8447,6 +8447,11 @@ export class ApiService {
     return this.request<CaseCalendarEvent[]>(`/case-calendar/events${q}`, { ...options, cache: 'no-store' });
   }
 
+  async getCaseCalendarSnapshot(params: Parameters<ApiService['getCaseCalendarEvents']>[0], options?: Pick<RequestInit, 'signal'>) {
+    const q = buildQuery({ ...params, withExportVersion: true });
+    return this.request<{ events: CaseCalendarEvent[]; exportVersion: string }>(`/case-calendar/events${q}`, { ...options, cache: 'no-store' });
+  }
+
   async getCaseCalendarSummary(params?: {
     from?: string;
     to?: string;
@@ -8483,6 +8488,7 @@ export class ApiService {
     calendarTimeZoneId?: string;
     includeTasks?: boolean;
     reminderMinutes?: number[];
+    expectedVersion?: string;
   }, options?: Pick<RequestInit, 'signal'>) {
     const q = buildQuery({
       from: params?.from,
@@ -8495,6 +8501,7 @@ export class ApiService {
       calendarTimeZoneId: params?.calendarTimeZoneId,
       includeTasks: params?.includeTasks,
       reminderMinutes: params?.reminderMinutes,
+      expectedVersion: params?.expectedVersion,
     });
     const token = getAuthToken();
     const response = await fetch(`${API_BASE_URL}/case-calendar/events.ics${q}`, {
@@ -8506,7 +8513,7 @@ export class ApiService {
 
     if (!response.ok) {
       const text = await extractResponseErrorMessage(response);
-      throw new Error(text || `HTTP ${response.status} ${response.statusText}`);
+      throw new ApiHttpFailure(response.status, `HTTP ${response.status} ${response.statusText}${text ? ` - ${text}` : ''}`);
     }
 
     return {

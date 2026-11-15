@@ -4745,12 +4745,14 @@ export function TaskJournal({
   const [caseCalendarResult, setCaseCalendarResult] = useState<{
     request: NonNullable<typeof caseCalendarRequest>;
     events: CaseCalendarEvent[] | null;
+    exportVersion?: string;
   } | null>(null);
   const currentCaseCalendar = caseCalendarResult?.request === caseCalendarRequest ? caseCalendarResult : null;
   const caseCalendarLoading = caseCalendarRequest !== null && currentCaseCalendar === null;
   const caseCalendarFailed = currentCaseCalendar !== null && currentCaseCalendar.events === null;
   const caseCalendarEvents = currentCaseCalendar?.events;
-  const canExportCaseCalendar = canExportCases && caseCalendarEvents != null;
+  const caseCalendarExportVersion = currentCaseCalendar?.exportVersion;
+  const canExportCaseCalendar = canExportCases && caseCalendarEvents != null && Boolean(caseCalendarExportVersion);
 
   useLayoutEffect(() => {
     return () => {
@@ -4767,13 +4769,14 @@ export function TaskJournal({
     if (!caseCalendarRequest) return;
     const controller = new AbortController();
     const { params } = caseCalendarRequest;
-    void apiService.getCaseCalendarEvents(params, { signal: controller.signal }).then(events => {
+    void apiService.getCaseCalendarSnapshot(params, { signal: controller.signal }).then(({ events, exportVersion }) => {
       if (controller.signal.aborted) return;
       const caseEvents = events.filter(event => event.kind !== 'task');
       const responsibleIds = params.responsibleUserIds ?? (params.responsibleUserId != null ? [params.responsibleUserId] : null);
       const allowed = responsibleIds ? new Set(responsibleIds) : null;
       const matchesSelection = !allowed || caseEvents.every(event => event.responsibleUserId != null && allowed.has(event.responsibleUserId));
-      setCaseCalendarResult({ request: caseCalendarRequest, events: matchesSelection ? caseEvents : null });
+      setCaseCalendarResult({ request: caseCalendarRequest, events: matchesSelection ? caseEvents : null,
+        exportVersion: matchesSelection && caseEvents.length === events.length && /^[A-F0-9]{64}$/.test(exportVersion) ? exportVersion : undefined });
     }).catch(() => {
       if (!controller.signal.aborted) setCaseCalendarResult({ request: caseCalendarRequest, events: null });
     });
@@ -6951,7 +6954,7 @@ export function TaskJournal({
   };
 
   const handleCaseCalendarExport = async () => {
-    if (caseCalendarExportRequest.current || !canExportCaseCalendar || !caseCalendarRequest) return;
+    if (caseCalendarExportRequest.current || !canExportCaseCalendar || !caseCalendarRequest || !caseCalendarExportVersion) return;
 
     const controller = new AbortController();
     caseCalendarExportRequest.current = controller;
@@ -6960,13 +6963,16 @@ export function TaskJournal({
       const response = await apiService.downloadCaseCalendarIcs({
         ...caseCalendarRequest.params,
         reminderMinutes: icsReminderMinutes,
+        expectedVersion: caseCalendarExportVersion,
       }, { signal: controller.signal });
       if (controller.signal.aborted) return;
       downloadBlob(response.fileName, response.blob);
       toast.success('Календарь дел выгружен в ICS.', 'Календарь дел');
     } catch (error) {
-      if (!controller.signal.aborted)
+      if (!controller.signal.aborted) {
+        if (isHttpErrorStatus(error, 409)) setCaseCalendarRetry(value => value + 1);
         toast.error(extractDisplayErrorMessage(error, 'Не удалось выгрузить календарь дел.'), 'Календарь дел');
+      }
     } finally {
       if (caseCalendarExportRequest.current === controller) {
         caseCalendarExportRequest.current = null;
@@ -8304,6 +8310,7 @@ export function TaskJournal({
               unavailableReason={caseCalendarUnavailableReason}
               onRetry={() => setCaseCalendarRetry(value => value + 1)}
               canExport={canExportCases && canLoadCaseCalendar}
+              exportReady={canExportCaseCalendar}
               exporting={caseCalendarExporting}
               reminderPreset={icsReminderPreset}
               onReminderPresetChange={setIcsReminderPreset}
@@ -8353,6 +8360,7 @@ export function TaskJournal({
               unavailableReason={caseCalendarUnavailableReason}
               onRetry={() => setCaseCalendarRetry(value => value + 1)}
               canExport={canExportCases && canLoadCaseCalendar}
+              exportReady={canExportCaseCalendar}
               exporting={caseCalendarExporting}
               reminderPreset={icsReminderPreset}
               onReminderPresetChange={setIcsReminderPreset}
@@ -10564,6 +10572,7 @@ function CaseCalendarEventsPanel({
   unavailableReason,
   onRetry,
   canExport,
+  exportReady,
   exporting,
   reminderPreset,
   onReminderPresetChange,
@@ -10576,6 +10585,7 @@ function CaseCalendarEventsPanel({
   unavailableReason: string | null;
   onRetry: () => void;
   canExport: boolean;
+  exportReady: boolean;
   exporting: boolean;
   reminderPreset: IcsReminderPreset;
   onReminderPresetChange: (value: IcsReminderPreset) => void;
@@ -10623,7 +10633,7 @@ function CaseCalendarEventsPanel({
               <button
                 type="button"
                 onClick={onExport}
-                disabled={exporting || loading || failed}
+                disabled={exporting || !exportReady}
                 className="inline-flex items-center justify-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Download className={`h-3.5 w-3.5 ${exporting ? 'animate-pulse' : ''}`} />
@@ -10639,6 +10649,12 @@ function CaseCalendarEventsPanel({
         </div>
       </div>
 
+      {canExport && !exportReady && !failed && !loading && (
+        <div role="status" className="mt-3 text-sm text-amber-900">
+          Не удалось подтвердить список для выгрузки.{' '}
+          <button type="button" onClick={onRetry} className="font-semibold underline">Обновить события</button>
+        </div>
+      )}
       {unavailableReason ? (
         <p role="status" className="mt-3 text-sm text-slate-600">{unavailableReason}</p>
       ) : loading ? (

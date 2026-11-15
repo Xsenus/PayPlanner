@@ -2896,7 +2896,8 @@ public partial class CasesV2Controller : ControllerBase
         [FromQuery] int[]? responsibleUserIds = null,
         [FromQuery] string? calendarTimeZoneId = null,
         [FromQuery] int? clientId = null,
-        [FromQuery] int? legalEntityId = null)
+        [FromQuery] int? legalEntityId = null,
+        [FromQuery] bool withExportVersion = false)
     {
         if (await RequireCasesPermissionAsync(static permission => permission.CanView, ct) is { } forbidden)
         {
@@ -2933,6 +2934,11 @@ public partial class CasesV2Controller : ControllerBase
             : null;
         var events = await QueryCaseCalendarEventsAsync(visibility, range, clientCaseId, responsibleUserId, includeTasks, ct,
             registryFilters, responsibleUserIds, clientId, legalEntityId);
+        if (withExportVersion)
+        {
+            if (HttpContext is not null) Response.Headers.CacheControl = "no-store";
+            return Ok(new CaseCalendarSnapshotDto(events, BuildCaseCalendarExportVersion(events, timeZone)));
+        }
         return Ok(events);
     }
 
@@ -2984,7 +2990,8 @@ public partial class CasesV2Controller : ControllerBase
         [FromQuery] int[]? responsibleUserIds = null,
         [FromQuery] string? calendarTimeZoneId = null,
         [FromQuery] int? clientId = null,
-        [FromQuery] int? legalEntityId = null)
+        [FromQuery] int? legalEntityId = null,
+        [FromQuery] string? expectedVersion = null)
     {
         if (await RequireCasesPermissionAsync(static permission => permission.CanView, ct) is { } viewForbidden)
         {
@@ -3012,6 +3019,11 @@ public partial class CasesV2Controller : ControllerBase
         var reminders = IcsReminderOptions.Normalize(reminderMinutes);
         var events = await QueryCaseCalendarEventsAsync(visibility, range, clientCaseId, responsibleUserId, includeTasks, ct,
             responsibleUserIds: responsibleUserIds, clientId: clientId, legalEntityId: legalEntityId);
+        if (expectedVersion is not null
+            && !string.Equals(expectedVersion, BuildCaseCalendarExportVersion(events, timeZone), StringComparison.Ordinal))
+        {
+            return Conflict(new { message = "События календаря изменились. Проверьте обновлённый список и повторите выгрузку." });
+        }
         _db.ObjectAuditEvents.Add(CalendarExportAudit.CreateExportEvent(
             User,
             "cases",
@@ -6542,6 +6554,22 @@ public partial class CasesV2Controller : ControllerBase
         builder.AppendLine($"TRIGGER:-{triggerBeforeStart}");
         builder.AppendLine("END:VALARM");
     }
+
+    private static string BuildCaseCalendarExportVersion(IReadOnlyList<CaseCalendarEventDto> events, TimeZoneInfo timeZone)
+        => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            TimeZone = timeZone.Id,
+            Events = events.OrderBy(item => item.Id, StringComparer.Ordinal).Select(item => new
+            {
+                item.Id,
+                item.Title,
+                item.StartAt,
+                item.EndAt,
+                item.AllDay,
+                item.ResponsibleUserId,
+                Description = BuildCaseCalendarIcsDescription(item),
+            }),
+        })));
 
     private static string BuildCaseCalendarIcsDescription(CaseCalendarEventDto item)
         => string.Join("\\n", new[]
@@ -15942,6 +15970,8 @@ public partial class CasesV2Controller : ControllerBase
         public string Date { get; set; } = string.Empty;
         public string? Note { get; set; }
     }
+
+    public sealed record CaseCalendarSnapshotDto(IReadOnlyList<CaseCalendarEventDto> Events, string ExportVersion);
 
     public sealed class CaseCalendarEventDto
     {

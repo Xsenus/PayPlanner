@@ -5338,13 +5338,31 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         var summary = await controller.GetCaseCalendarSummary(from, to, null, null,
             includeTasks: false, responsibleUserIds: group, clientId: client.Id);
         Assert.Equal(2, Assert.IsType<CasesV2Controller.CaseCalendarSummaryDto>(Assert.IsType<OkObjectResult>(summary.Result).Value).TotalEventCount);
+        var snapshotResult = await controller.GetCaseCalendarEvents(from, to, null, null,
+            includeTasks: false, responsibleUserIds: group, clientId: client.Id, withExportVersion: true);
+        var snapshot = Assert.IsType<CasesV2Controller.CaseCalendarSnapshotDto>(Assert.IsType<OkObjectResult>(snapshotResult.Result).Value);
+        Assert.Equal(events.Select(item => item.Id), snapshot.Events.Select(item => item.Id));
         var export = Assert.IsType<FileContentResult>(await controller.ExportCaseCalendarIcs(
-            from, to, null, null, includeTasks: false, responsibleUserIds: group, clientId: client.Id));
+            from, to, null, null, includeTasks: false, responsibleUserIds: group, clientId: client.Id, expectedVersion: snapshot.ExportVersion));
         var contents = Encoding.UTF8.GetString(export.FileContents);
         Assert.Contains("Дело первого", contents, StringComparison.Ordinal);
         Assert.Contains("Дело второго", contents, StringComparison.Ordinal);
         Assert.DoesNotContain("Дело третьего", contents, StringComparison.Ordinal);
         Assert.DoesNotContain("Дело организации", contents, StringComparison.Ordinal);
+
+        var moved = await db.ClientCases.SingleAsync(item => item.Title == "Дело второго");
+        moved.DueDate = from.AddDays(8);
+        await db.SaveChangesAsync();
+        var auditCount = await db.ObjectAuditEvents.CountAsync();
+        Assert.IsType<ConflictObjectResult>(await controller.ExportCaseCalendarIcs(
+            from, to, null, null, includeTasks: false, responsibleUserIds: group, clientId: client.Id, expectedVersion: snapshot.ExportVersion));
+        Assert.Equal(auditCount, await db.ObjectAuditEvents.CountAsync());
+        var refreshedResult = await controller.GetCaseCalendarEvents(from, to, null, null,
+            includeTasks: false, responsibleUserIds: group, clientId: client.Id, withExportVersion: true);
+        var refreshed = Assert.IsType<CasesV2Controller.CaseCalendarSnapshotDto>(Assert.IsType<OkObjectResult>(refreshedResult.Result).Value);
+        Assert.NotEqual(snapshot.ExportVersion, refreshed.ExportVersion);
+        Assert.IsType<FileContentResult>(await controller.ExportCaseCalendarIcs(
+            from, to, null, null, includeTasks: false, responsibleUserIds: group, clientId: client.Id, expectedVersion: refreshed.ExportVersion));
 
         var companyResult = await controller.GetCaseCalendarEvents(from, to, null, first.Id,
             includeTasks: false, legalEntityId: organization.Id);

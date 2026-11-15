@@ -2663,6 +2663,7 @@ describe('apiService case calendar', () => {
       legalEntityId: 20,
       includeTasks: false,
       reminderMinutes: [120, 30],
+      expectedVersion: 'A'.repeat(64),
     });
 
     expect(result.fileName).toBe('case-calendar.ics');
@@ -2677,6 +2678,23 @@ describe('apiService case calendar', () => {
     expect(String(url)).toContain('includeTasks=false');
     expect(String(url)).toContain('reminderMinutes=120');
     expect(String(url)).toContain('reminderMinutes=30');
+    expect(String(url)).toContain(`expectedVersion=${'A'.repeat(64)}`);
+  });
+
+  it('requests an export version for the calendar and preserves an ICS conflict status', async () => {
+    const snapshot = { events: [], exportVersion: 'B'.repeat(64) };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(snapshot))
+      .mockResolvedValueOnce(Response.json({ message: 'События календаря изменились.' }, { status: 409 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { signal } = new AbortController();
+    expect(await apiService.getCaseCalendarSnapshot({ responsibleUserIds: [7, 8], includeTasks: false }, { signal })).toEqual(snapshot);
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(new URL(String(url), 'http://local.invalid').searchParams.get('withExportVersion')).toBe('true');
+    expect(options).toMatchObject({ cache: 'no-store', signal });
+    await expect(apiService.downloadCaseCalendarIcs({ expectedVersion: snapshot.exportVersion })).rejects.toMatchObject({
+      status: 409, message: expect.stringContaining('События календаря изменились.'),
+    });
   });
 
   it('passes abort and no-store to the task billing context without changing binding filters', async () => {

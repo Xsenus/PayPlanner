@@ -806,7 +806,9 @@ describe('TaskJournal', () => {
     const exportButton = caseCalendar.getByRole('button', { name: 'ICS' });
     await waitFor(() => expect(exportButton).toHaveProperty('disabled', false));
     fireEvent.click(exportButton);
-    await waitFor(() => expect(apiMock.downloadCaseCalendarIcs).toHaveBeenCalledWith(departmentParams, requestOptions));
+    await waitFor(() => expect(apiMock.downloadCaseCalendarIcs).toHaveBeenCalledWith(expect.objectContaining({
+      responsibleUserId: undefined, responsibleUserIds: [7, 8], expectedVersion: 'A'.repeat(64),
+    }), requestOptions));
   });
 
   it('waits for the verified department roster before showing and exporting all available calendars', async () => {
@@ -1292,6 +1294,10 @@ describe('TaskJournal', () => {
     expect(panel.getByText('Судов: 1')).toBeTruthy();
     expect(panel.getByText('Сроков: 1')).toBeTruthy();
     expect(panel.getByText('Близко: 1')).toBeTruthy();
+    expect(panel.getByRole('button', { name: 'ICS' })).toHaveProperty('disabled', true);
+    read.mockResolvedValueOnce([court, deadline]);
+    fireEvent.click(panel.getByRole('button', { name: 'Обновить события' }));
+    await panel.findByText(court.title);
     expect(panel.getByRole('button', { name: 'ICS' })).toHaveProperty('disabled', false);
     expect(read).toHaveBeenLastCalledWith(expect.objectContaining({ responsibleUserIds: [7, 8], includeTasks: false }),
       { signal: expect.any(AbortSignal) });
@@ -1410,6 +1416,30 @@ describe('TaskJournal', () => {
     expect(download).toHaveBeenLastCalledWith({ ...originalParams, reminderMinutes: [1440] },
       { signal: expect.any(AbortSignal) });
     await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith('Календарь дел выгружен в ICS.', 'Календарь дел'));
+  });
+
+  it('refreshes changed case events after a rejected export and uses the new version only on the next click', async () => {
+    const version = 'B'.repeat(64);
+    const nextVersion = 'C'.repeat(64);
+    const snapshots = apiMock.getCaseCalendarSnapshot;
+    const downloads = apiMock.downloadCaseCalendarIcs;
+    const event: CaseCalendarEvent = {
+      id: 'court:3', kind: 'court', sourceType: 'hearing', title: 'Время заседания обновлено',
+      startAt: todayAt(14), endAt: todayAt(15), allDay: false, clientCaseId: 100, caseTitle: 'Дело клиента',
+      responsibleUserId: 7, responsibleName: 'Администратор', status: 'planned', priority: 'normal', isOverdue: false, isWarning: false,
+    };
+    snapshots.mockResolvedValueOnce({ events: [{ ...event, title: 'Первоначальное заседание' }], exportVersion: version })
+      .mockResolvedValueOnce({ events: [event], exportVersion: nextVersion });
+    await renderJournal([], { initialView: 'timeline', waitForTitle: null });
+    const timeline = within(screen.getByRole('region', { name: 'Календарь дел' }));
+    await timeline.findByText('Первоначальное заседание');
+    downloads.mockRejectedValueOnce(new Error('HTTP 409 Conflict - События календаря изменились.'));
+    fireEvent.click(timeline.getByRole('button', { name: 'ICS' }));
+    await timeline.findByText(event.title);
+    expect(downloads).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ expectedVersion: version }), expect.anything());
+    expect(toastMock.success).not.toHaveBeenCalledWith('Календарь дел выгружен в ICS.', 'Календарь дел');
+    fireEvent.click(timeline.getByRole('button', { name: 'ICS' }));
+    expect(downloads).toHaveBeenLastCalledWith(expect.objectContaining({ expectedVersion: nextVersion }), expect.anything());
   });
 
   it('checks a saved employee calendar before requesting case events and restores it after retry', async () => {
