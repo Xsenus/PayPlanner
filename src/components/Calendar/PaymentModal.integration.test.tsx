@@ -2231,6 +2231,36 @@ describe('PaymentModal integration', () => {
     expect(await waitFor(() => getLastPrintHtml())).toContain('ПКО от 02.01.2099');
   });
 
+  it('prints a corrected cash order number only after the payment is saved', async () => {
+    const date = '2027-01-02';
+    const payment = doc04Payment({ paymentSourceId: 6, date, plannedDate: date, paidDate: date, lastPaymentDate: date,
+      paymentDocumentDate: date, paymentOrderNumber: 'ПКО-2027-0001',
+      status: 'Completed', isPaid: true, paidAmount: 100, outstandingAmount: 0 });
+    const corrected = 'ПКО-2027-0002';
+    const onSubmit = vi.fn().mockRejectedValueOnce(new Error('Сбой сохранения номера'))
+      .mockResolvedValueOnce({ ...payment, paymentOrderNumber: corrected });
+    render(<PaymentModal isOpen payment={payment} onClose={vi.fn()} onSubmit={onSubmit} />);
+    const number = await screen.findByLabelText('№ приходного кассового ордера');
+    const print = screen.getByRole('button', { name: 'Печать' });
+    fireEvent.change(number, { target: { value: corrected } });
+    expect(print).toHaveProperty('disabled', true);
+    expect(screen.getByText('Сохраните реквизиты платежа, чтобы распечатать кассовый ордер.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Выбрать другую печатную форму' }));
+    expect(screen.getByRole('menuitem', { name: /ПКО \(форма КО-1\)/ })).toHaveProperty('disabled', true);
+    fireEvent.click(screen.getByRole('button', { name: 'save' }));
+    await screen.findByText('Сбой сохранения номера');
+    expect(number).toHaveProperty('value', corrected);
+    expect(print).toHaveProperty('disabled', true);
+    expect(getCashOrderPrintHtmlForPaymentMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'save' }));
+    await screen.findByText('Платёж сохранён.');
+    expect(print).toHaveProperty('disabled', false);
+    getCashOrderPrintHtmlForPaymentMock.mockResolvedValueOnce('<html><body>' + corrected + '</body></html>');
+    fireEvent.click(print);
+    await waitFor(() => expect(getLastPrintHtml()).toContain(corrected));
+    expect(getCashOrderPrintHtmlForPaymentMock).toHaveBeenCalledExactlyOnceWith(payment.id, expect.any(AbortSignal));
+  });
+
   it.each(['2026', '2027'])('keeps a saved manual cash order number when correcting its day in %s', async year => {
     const initialDate = `${year}-01-03`;
     const correctedDate = `${year}-01-04`;
@@ -2274,7 +2304,7 @@ describe('PaymentModal integration', () => {
     expect(getNextCashOrderNumberMock).toHaveBeenCalledExactlyOnceWith('Incoming', date, expect.any(AbortSignal));
   });
 
-  it.each(['another payment', 'edited date', 'closed'] as const)('discards a delayed cash print after %s', async change => {
+  it.each(['another payment', 'edited date', 'edited number', 'closed'] as const)('discards a delayed cash print after %s', async change => {
     const payment = doc04Payment({ paymentSourceId: 6, paymentOrderNumber: 'ПКО-2026-0002', paymentDocumentDate: '2026-04-10' });
     const props = { payment, onClose: vi.fn(), onSubmit: vi.fn() };
     let completeFirst!: (html: string) => void;
@@ -2291,6 +2321,9 @@ describe('PaymentModal integration', () => {
     } else if (change === 'edited date') {
       const date = document.querySelector<HTMLInputElement>('input[name="paymentDocumentDate"]')!;
       fireEvent.change(date, { target: { value: '2026-04-11' } });
+    } else if (change === 'edited number') {
+      const number = document.querySelector<HTMLInputElement>('input[name="paymentOrderNumber"]')!;
+      fireEvent.change(number, { target: { value: 'ПКО-2026-0003' } });
     } else {
       view.rerender(<PaymentModal {...props} isOpen={false} />);
     }
