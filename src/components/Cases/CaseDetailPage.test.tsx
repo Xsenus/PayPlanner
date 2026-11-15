@@ -5071,6 +5071,33 @@ describe('CaseDetailPage', () => {
     expect(screen.getByText('Сообщение добавлено в переписку по делу.')).toBeTruthy();
   });
 
+  it.each(['empty', 'foreign', 'malformed attachment'] as const)('preserves the case conversation draft after an unconfirmed send reply (%s)', async outcome => {
+    const text = 'Сообщение с вложением';
+    const file = new File(['test'], 'документ.pdf', { type: 'application/pdf' });
+    const entry = { id: 21, clientCaseId: 15, text: 'Запись из ответа сервера', kind: 'message' };
+    const invalid = outcome === 'empty' ? [] : outcome === 'foreign' ? [{ ...entry, clientCaseId: 16 }]
+      : [{ ...entry, attachments: [null] }] as unknown as typeof entry[];
+    const send = vi.mocked(apiService.addCaseConversationEntry).mockResolvedValueOnce(invalid);
+    vi.mocked(apiService.getCaseConversationSendStatus).mockResolvedValueOnce({ saved: true });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    const composer = screen.getByLabelText('Сообщение во внутреннюю переписку дела');
+    fireEvent.change(composer, { target: { value: text } });
+    fireEvent.change(screen.getByLabelText('Файлы к сообщению'), { target: { files: [file] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
+
+    const check = await screen.findByRole('button', { name: 'Проверить отправку' });
+    expect(composer).toHaveProperty('value', text);
+    expect(screen.getByText(file.name)).toBeTruthy();
+    expect(screen.queryByText(entry.text)).toBeNull();
+    fireEvent.click(check);
+    expect(await screen.findByText('Сообщение уже сохранено в переписке по делу.')).toBeTruthy();
+    expect(apiService.getCaseConversationSendStatus).toHaveBeenCalledExactlyOnceWith(15, send.mock.calls[0][1].sendId);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(composer).toHaveProperty('value', '');
+  });
+
   it.each(['sent', 'saved', 'retry', 'retry-after-check'])('retains a message and attachment during reconnect with an unsettled send (%s)', async outcome => {
     const props = { caseId: 15, onBack: vi.fn() };
     const message = { id: 19, clientCaseId: 15, text: 'Документы для сверки', kind: 'message' as const };

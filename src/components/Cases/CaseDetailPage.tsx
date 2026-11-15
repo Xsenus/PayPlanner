@@ -1577,6 +1577,21 @@ type RetainedCaseConversation = {
   sendId?: string;
 };
 
+function confirmCaseConversationSendReply(items: ClientCaseConversationEntry[], caseId: number) {
+  const valid = Array.isArray(items) && items.every(entry => {
+    if (!entry || entry.clientCaseId !== caseId || !Number.isSafeInteger(entry.id) || entry.id <= 0
+      || typeof entry.text !== 'string' || typeof entry.kind !== 'string'
+      || (entry.authorName != null && typeof entry.authorName !== 'string')) return false;
+    const { attachments } = entry;
+    return attachments == null || (Array.isArray(attachments) && attachments.every(attachment => attachment
+      && Number.isSafeInteger(attachment.documentId) && attachment.documentId > 0 && typeof attachment.fileName === 'string'));
+  });
+  if (!valid || !items.some(entry => entry.kind === 'message')) {
+    throw new Error('Ответ сервера не подтверждает отправку сообщения по этому делу.');
+  }
+  return items;
+}
+
 type CaseDiskCopyDestination = { version: string; folder: string; folderVersion?: string };
 
 type PendingCaseDiskCopy = CaseDiskCopyDestination & {
@@ -3715,7 +3730,7 @@ function CaseDetailScreen({
       const sendId = retainedConversation.sendId ??= createClientRequestId();
       const pendingSend = apiService.addCaseConversationEntry(caseItem.id, {
         text, sendId, ...(conversationFiles.length > 0 && { files: conversationFiles }),
-      });
+      }).then(items => confirmCaseConversationSendReply(items, caseItem.id));
       retainedConversation.pendingSend = pendingSend;
       const items = await pendingSend;
       retainedConversation.text = '';
@@ -3726,7 +3741,7 @@ function CaseDetailScreen({
       ++conversationReadSequence.current;
       setConversationLoading(false);
       setConversationLoadError(null);
-      setConversation(items ?? []);
+      setConversation(items);
       setConversationDraft('');
       setConversationFiles([]);
       setConversationSendNeedsReview(false);
