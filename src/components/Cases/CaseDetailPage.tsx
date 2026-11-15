@@ -9803,14 +9803,18 @@ function DocumentList({
   const backupGroups = useMemo(() => {
     const verified: ClientCaseDocument[] = [];
     const unconfirmed: ClientCaseDocument[] = [];
+    const readFailed: ClientCaseDocument[] = [];
     for (const document of matchingDocuments) {
-      const group = getDocumentUploadTimestamp(document.s3CopyVerifiedAt) !== null ? verified : unconfirmed;
+      const verifiedAt = document.s3CopyVerifiedAt;
+      const group = !verifiedAt || getDocumentUploadTimestamp(verifiedAt) === null ? unconfirmed
+        : s3ReadFailures?.get(document.id) === verifiedAt ? readFailed : verified;
       group.push(document);
     }
-    return { verified, unconfirmed };
-  }, [matchingDocuments]);
+    return { verified, unconfirmed, readFailed };
+  }, [matchingDocuments, s3ReadFailures]);
   const visibleDocuments = backupFilter === 'verified' ? backupGroups.verified
-    : backupFilter === 'unconfirmed' ? backupGroups.unconfirmed : matchingDocuments;
+    : backupFilter === 'unconfirmed' ? backupGroups.unconfirmed
+      : backupFilter === 'readFailed' ? backupGroups.readFailed : matchingDocuments;
 
   const sortedDocuments = useMemo(() => visibleDocuments
     .map((document) => ({ document, timestamp: getDocumentUploadTimestamp(document.uploadedAt) }))
@@ -9873,6 +9877,7 @@ function DocumentList({
               <option value="all">{`Все по текущим фильтрам (${matchingDocuments.length})`}</option>
               <option value="verified">{`Копия проверена (${backupGroups.verified.length})`}</option>
               <option value="unconfirmed">{`Без подтверждённой копии (${backupGroups.unconfirmed.length})`}</option>
+              <option value="readFailed">{`Не удалось скачать (${backupGroups.readFailed.length})`}</option>
             </SystemSelect>
           </label>
           <label className="flex items-end gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 lg:self-end">

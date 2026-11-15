@@ -2265,8 +2265,9 @@ describe('CaseDetailPage', () => {
 
   it.each([false, true])('refreshes a failed S3 copy and distinguishes prior verification (still listed: %s)', async stillListed => {
     const document = createCaseDocument({ id: 71, originalFileName: 'Решение.pdf', s3CopyVerifiedAt: '2026-11-13T09:00:00Z' });
+    const other = { ...document, id: 72, documentKey: 'conclusion', originalFileName: 'Заключение.pdf' };
     const documents = vi.mocked(apiService.getCaseDocuments);
-    documents.mockResolvedValue([document]);
+    documents.mockResolvedValue([document, other]);
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Документы' }));
     await openDocumentDetails('Решение.pdf');
@@ -2284,25 +2285,52 @@ describe('CaseDetailPage', () => {
     expect(original).toHaveProperty('disabled', false);
     expect(action).toHaveProperty('disabled', true);
     await act(async () => {
-      finishRefresh([{ ...document, s3CopyVerifiedAt: stillListed ? document.s3CopyVerifiedAt : null }]);
+      finishRefresh([{ ...document, s3CopyVerifiedAt: stillListed ? document.s3CopyVerifiedAt : null }, other]);
     });
     expect(screen.queryByText('Обновляем сведения о копии в S3…')).toBeNull();
     await screen.findByRole('button', { name: 'Открыть предпросмотр документа Решение.pdf' });
-    expect(screen.queryByText('Копия в S3 проверена')).toBeNull();
     const row = within(screen.getByRole('row', { name: 'Документ Решение.pdf' }));
+    expect(row.queryByText('Копия в S3 проверена')).toBeNull();
+    const backupFilter = screen.getByLabelText('Фильтр документов по копии в S3');
+    const readFailedOption = backupFilter.querySelector('option[value="readFailed"]');
+    expect(readFailedOption?.textContent).toBe(stillListed ? 'Не удалось скачать (1)' : 'Не удалось скачать (0)');
+    expect(backupFilter.querySelector('option[value="verified"]')?.textContent).toBe('Копия проверена (1)');
+    expect(backupFilter.querySelector('option[value="unconfirmed"]')?.textContent)
+      .toBe(stillListed ? 'Без подтверждённой копии (0)' : 'Без подтверждённой копии (1)');
+    expect(vi.mocked(apiService.downloadCaseDocument)).toHaveBeenCalledExactlyOnceWith(15, 71,
+      { signal: expect.any(AbortSignal), fromS3: true });
     if (stillListed) {
       expect(row.getByText(/Копию не удалось скачать из S3.*Последняя проверка/).querySelector('time')?.dateTime)
         .toBe(document.s3CopyVerifiedAt);
+      fireEvent.change(backupFilter, { target: { value: 'readFailed' } });
+      expect(screen.getByRole('row', { name: 'Документ Решение.pdf' })).toBeTruthy();
+      expect(screen.queryByRole('row', { name: 'Документ Заключение.pdf' })).toBeNull();
       await openDocumentDetails('Решение.pdf');
       expect(screen.getByRole('button', { name: 'Скачать документ Решение.pdf' })).toHaveProperty('disabled', false);
-      expect(screen.getByRole('button', { name: 'Скачать копию из S3 для документа Решение.pdf' })).toHaveProperty('disabled', false);
+      const retry = screen.getByRole('button', { name: 'Скачать копию из S3 для документа Решение.pdf' });
+      expect(retry).toHaveProperty('disabled', false);
+      const originalUrl = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
+      const createUrl = vi.fn(() => 'blob:s3-recovered');
+      Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createUrl });
+      const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+      onTestFinished(() => {
+        click.mockRestore();
+        if (originalUrl) Object.defineProperty(URL, 'createObjectURL', originalUrl);
+        else Reflect.deleteProperty(URL, 'createObjectURL');
+      });
+      const recovered = new Blob(['verified bytes']);
+      vi.mocked(apiService.downloadCaseDocument).mockResolvedValueOnce({ blob: recovered, fileName: document.originalFileName });
+      fireEvent.click(retry);
+      await screen.findByText('По текущим фильтрам документов нет.');
+      expect(createUrl).toHaveBeenCalledExactlyOnceWith(recovered);
+      expect(backupFilter.querySelector('option[value="readFailed"]')?.textContent).toBe('Не удалось скачать (0)');
+      expect(backupFilter.querySelector('option[value="verified"]')?.textContent).toBe('Копия проверена (2)');
+      expect(documents).toHaveBeenCalledTimes(reads + 1);
     } else {
       expect(row.queryByText(/Копию не удалось скачать из S3/)).toBeNull();
       await openDocumentDetails('Решение.pdf');
       expect(screen.queryByRole('button', { name: 'Скачать копию из S3 для документа Решение.pdf' })).toBeNull();
     }
-    expect(vi.mocked(apiService.downloadCaseDocument)).toHaveBeenCalledExactlyOnceWith(15, 71,
-      { signal: expect.any(AbortSignal), fromS3: true });
   });
 
   it('opens the exact document version from a case navigation target', async () => {
