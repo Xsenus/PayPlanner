@@ -210,10 +210,11 @@ export function CaseDiskFolder({
     const bindingEpoch = captureBindingEpoch();
     const current = () => operation.isCurrent() && isCurrentBindingEpoch(bindingEpoch) && !controller.signal.aborted;
     const { caseId, relativePath, offset, previousOffsets, binding, listingFolderVersion } = listingRequest;
-    if (!binding.version) return;
+    const bindingVersion = binding.version;
+    if (!bindingVersion) return;
     const lastFolder = verifiedSubfolder.current;
     const previousVersion = lastFolder?.caseId === caseId && lastFolder.scope === ownerScope
-      && lastFolder.bindingVersion === binding.version && lastFolder.path === relativePath ? lastFolder.version : undefined;
+      && lastFolder.bindingVersion === bindingVersion && lastFolder.path === relativePath ? lastFolder.version : undefined;
     const expectedVersion = listingFolderVersion ?? previousVersion;
     const unavailable = (message: string, notFound: boolean) => {
       if (notFound) {
@@ -225,8 +226,8 @@ export function CaseDiskFolder({
     };
     const changedFolder = 'Открытая подпапка изменилась. Выберите её заново из папки дела.';
     const load = expectedVersion
-      ? apiService.listCaseDiskFolder(caseId, relativePath, offset, binding.version, controller.signal, expectedVersion)
-      : apiService.listCaseDiskFolder(caseId, relativePath, offset, binding.version, controller.signal);
+      ? apiService.listCaseDiskFolder(caseId, relativePath, offset, bindingVersion, controller.signal, expectedVersion)
+      : apiService.listCaseDiskFolder(caseId, relativePath, offset, bindingVersion, controller.signal);
     void load.then(value => {
       if (!current()) return;
       if (expectedVersion && value.folderVersion !== expectedVersion) {
@@ -234,8 +235,8 @@ export function CaseDiskFolder({
           Boolean(value.folderVersion));
         return;
       }
-      if (relativePath && value.folderVersion && binding.version) {
-        verifiedSubfolder.current = { caseId, scope: ownerScope, bindingVersion: binding.version,
+      if (relativePath && value.folderVersion) {
+        verifiedSubfolder.current = { caseId, scope: ownerScope, bindingVersion,
           path: relativePath, version: value.folderVersion };
       }
       if (offset > 0 && value.items.length === 0 && value.nextOffset == null) {
@@ -254,7 +255,7 @@ export function CaseDiskFolder({
       const notFound = failure instanceof ApiHttpFailure && failure.status === 404;
       if (notFound) {
         // The list endpoint uses 404 for both a missing folder and a case the employee can no longer view.
-        const bindingConfirmed = await confirmsCaseDiskBinding(caseId, binding.version, controller.signal);
+        const bindingConfirmed = await confirmsCaseDiskBinding(caseId, bindingVersion, controller.signal);
         if (!current()) return;
         if (!bindingConfirmed) {
           markBindingUnavailable(UNCONFIRMED_DISK_BINDING_MESSAGE);
