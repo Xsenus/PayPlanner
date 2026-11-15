@@ -3973,18 +3973,15 @@ public class TasksController : ControllerBase
                 .ToListAsync(ct);
         }
 
-        if (expected != null)
+        access = await GetTaskAccessAsync(ct);
+        if (access is null) return Unauthorized();
+        if (!await _db.HasUserSectionPermissionAsync(User, RolePermissionCatalog.Accounts, permission => permission.CanEdit, ct))
         {
-            access = await GetTaskAccessAsync(ct);
-            if (access is null) return Unauthorized();
-            if (!await _db.HasUserSectionPermissionAsync(User, RolePermissionCatalog.Accounts, permission => permission.CanEdit, ct))
-            {
-                return Forbid();
-            }
-
-            visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
-            if (visibility is null) return Forbid();
+            return Forbid();
         }
+
+        visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
+        if (visibility is null) return Forbid();
 
         var entities = await BuildVisibleTasksQuery(access).Where(item => ids.Contains(item.Id)).OrderBy(item => item.Id).ToArrayAsync(ct);
         if (entities.Length != ids.Length)
@@ -4007,11 +4004,6 @@ public class TasksController : ControllerBase
         }
 
         var pending = entities.Where(entity => entity.BillingInvoiceId != invoiceId).ToArray();
-        if (pending.Length == 0)
-        {
-            return entities.Select(entity => Map(entity)).ToArray();
-        }
-
         if (pending.Any(entity => entity.BillingInvoiceId.HasValue))
         {
             return BadRequest(new { message = "Задача уже включена в другой счёт." });
@@ -4022,7 +4014,7 @@ public class TasksController : ControllerBase
             return Conflict(new { message = "Одна из задач изменилась. Обновите список задач перед привязкой." });
         }
 
-        var candidates = EligibleTaskBillingInvoices(pending[0], visibility);
+        var candidates = EligibleTaskBillingInvoices(entities[0], visibility);
         if (expected != null) candidates = ReconciliationInvoiceQuery(candidates).Include(item => item.Invoice);
         var invoice = await candidates.Include(item => item.InvoiceClientCases).FirstOrDefaultAsync(item => item.Id == invoiceId, ct);
         if (invoice is null)
@@ -4030,7 +4022,7 @@ public class TasksController : ControllerBase
             return BadRequest(new { message = "Счёт не найден среди действующих счетов этого контрагента и дела." });
         }
 
-        if (expected != null)
+        if (expected != null && pending.Length > 0)
         {
             // Line-item-only edits always advance the aggregate, even if payment header fields did not change.
             var headerVersion = _db.Entry(invoice).Property<DateTime?>("UpdatedAt").CurrentValue;
@@ -4043,7 +4035,7 @@ public class TasksController : ControllerBase
         }
 
         var invoiceCaseIds = invoice.InvoiceClientCases.Select(link => link.ClientCaseId).ToHashSet();
-        if (pending.Any(entity => entity.ClientId != invoice.ClientId || entity.LegalEntityId != invoice.LegalEntityId
+        if (entities.Any(entity => entity.ClientId != invoice.ClientId || entity.LegalEntityId != invoice.LegalEntityId
             || !entity.ClientCaseId.HasValue || (invoice.ClientCaseId.HasValue || invoiceCaseIds.Count != 0)
                 && entity.ClientCaseId != invoice.ClientCaseId && !invoiceCaseIds.Contains(entity.ClientCaseId.Value)))
         {
@@ -4052,13 +4044,20 @@ public class TasksController : ControllerBase
 
         if (expected != null)
         {
-            var selectedCaseIds = pending.Select(entity => entity.ClientCaseId!.Value).Distinct().ToArray();
+            var selectedCaseIds = entities.Select(entity => entity.ClientCaseId!.Value).Distinct().ToArray();
             if (invoice.ClientId.HasValue == invoice.LegalEntityId.HasValue
                 || await _db.ClientCases.CountAsync(item => selectedCaseIds.Contains(item.Id)
                     && item.ClientId == invoice.ClientId && item.LegalEntityId == invoice.LegalEntityId, ct) != selectedCaseIds.Length)
             {
                 return BadRequest(new { message = "Дело одной из задач не относится к контрагенту счёта. Данные не изменены." });
             }
+        }
+
+        // Only acknowledge an existing link after rechecking the current invoice and every selected case.
+        // A successful prior link advances the versions; a read-only replay does not depend on the old versions.
+        if (pending.Length == 0)
+        {
+            return entities.Select(entity => Map(entity)).ToArray();
         }
 
         var now = DateTime.UtcNow;

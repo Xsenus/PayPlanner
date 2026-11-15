@@ -141,6 +141,37 @@ public sealed class TaskBulkBillingConcurrencyTests(PostgreSqlMigratedTemplate t
     }
 
     [Fact]
+    public async Task ReconciliationReplayRejectsAnInvoiceCancelledWhileWaitingForItsLock()
+    {
+        await using var fixture = await CreateAsync();
+        if (fixture is null) return;
+        var request = fixture.ReconcileRequest(fixture.TaskIds);
+        await using (var db = fixture.Open())
+        {
+            Assert.IsType<OkObjectResult>((await fixture.Tasks(db).BulkLinkTaskBillingInvoice(request, CancellationToken.None)).Result);
+        }
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var cancellingDb = fixture.Open();
+        await using var replayDb = fixture.Open();
+        await cancellingDb.Database.OpenConnectionAsync(timeout.Token);
+        await replayDb.Database.OpenConnectionAsync(timeout.Token);
+        var blockerPid = ((NpgsqlConnection)cancellingDb.Database.GetDbConnection()).ProcessID;
+        var replayPid = ((NpgsqlConnection)replayDb.Database.GetDbConnection()).ProcessID;
+        await using var transaction = await cancellingDb.Database.BeginTransactionAsync(timeout.Token);
+        Assert.Equal(1, await cancellingDb.Payments.Where(item => item.Id == fixture.InvoiceId)
+            .ExecuteUpdateAsync(update => update.SetProperty(item => item.Status, PaymentStatus.Cancelled), timeout.Token));
+
+        var replay = fixture.Tasks(replayDb).BulkLinkTaskBillingInvoice(request, timeout.Token);
+        await fixture.WaitForBlockedByAsync(replayPid, blockerPid, timeout.Token);
+        await transaction.CommitAsync(timeout.Token);
+
+        Assert.IsType<BadRequestObjectResult>((await replay).Result);
+        Assert.Equal(fixture.InvoiceId, (await replayDb.TaskJournalItems.AsNoTracking().SingleAsync(timeout.Token)).BillingInvoiceId);
+        Assert.Equal(1, await replayDb.TaskJournalComments.CountAsync(timeout.Token));
+    }
+
+    [Fact]
     public async Task OppositeIdOrdersTakeOrderedLocksAndReturnPersistedMicrosecondTokens()
     {
         await using var fixture = await CreateAsync(TaskClientBillingClassification.Legacy, taskCount: 2);

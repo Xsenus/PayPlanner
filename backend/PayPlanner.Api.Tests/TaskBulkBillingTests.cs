@@ -141,6 +141,49 @@ public sealed class TaskBulkBillingTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReconciliationRejectsAnAlreadyLinkedTaskOutsideTheCurrentInvoiceCases(bool includePendingTask)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var pending = fixture.AddTask();
+        var linked = fixture.AddTask();
+        var invoice = new Payment
+        {
+            ClientId = pending.ClientId,
+            ClientCaseId = pending.ClientCaseId,
+            DocumentKind = DocumentKind.Invoice,
+            Type = PaymentType.Income,
+            Account = "SYNTHETIC-CHANGED-CASES",
+            Amount = 500m,
+        };
+        fixture.Db.Payments.Add(invoice);
+        linked.BillingInvoice = invoice;
+        linked.ClientCase = new ClientCase { ClientId = pending.ClientId, Title = "Дело уже вне счёта" };
+        await fixture.SaveAsync();
+
+        int[] taskIds = includePendingTask ? [pending.Id, linked.Id] : [linked.Id];
+        var selection = await fixture.RequestAsync(taskIds);
+        var invoiceVersion = await fixture.Db.Payments.AsNoTracking().Where(item => item.Id == invoice.Id)
+            .Select(item => EF.Property<DateTime?>(item, "UpdatedAt")).SingleAsync();
+        var response = await fixture.Controller().BulkLinkTaskBillingInvoice(new BulkLinkTaskBillingInvoiceRequest
+        {
+            InvoiceId = invoice.Id,
+            ConfirmedIncludedInInvoice = true,
+            ExpectedUpdatedAtById = selection.ExpectedUpdatedAtById,
+            ExpectedInvoiceUpdatedAt = invoiceVersion,
+        }, CancellationToken.None);
+
+        Assert.IsType<BadRequestObjectResult>(response.Result);
+        fixture.Db.ChangeTracker.Clear();
+        Assert.Null((await fixture.Db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == pending.Id)).BillingInvoiceId);
+        Assert.Equal(invoice.Id, (await fixture.Db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == linked.Id)).BillingInvoiceId);
+        Assert.Equal(invoiceVersion, await fixture.Db.Payments.AsNoTracking().Where(item => item.Id == invoice.Id)
+            .Select(item => EF.Property<DateTime?>(item, "UpdatedAt")).SingleAsync());
+        Assert.Empty(await fixture.Db.TaskJournalComments.ToArrayAsync());
+    }
+
+    [Theory]
     [InlineData(false, 8, 1)]
     [InlineData(true, 9, 0)]
     public async Task CompletionScopeUsesCurrentStatusesAndNeverChangesCancelledOrUnknown(bool includeCompleted, int changed, int excluded)
