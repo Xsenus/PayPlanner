@@ -4745,17 +4745,22 @@ describe('CaseDetailPage', () => {
     expect(screen.queryByText(earlier.text)).toBeNull();
   });
 
-  it.each(['duplicate', 'cursor loop'] as const)('keeps the first page and restarts a mixed feed on %s', async mismatch => {
+  it.each(['duplicate', 'cursor loop', 'other case', 'both sources'] as const)('keeps the first page and restarts a mixed feed on %s', async mismatch => {
     const newest = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Сообщение уже в ленте',
       createdAt: '2026-05-18T11:00:00Z', attachments: [] };
     const older = { ...newest, id: 15, text: 'Раннее сообщение для проверки' };
     const load = vi.mocked(apiService.getCaseConversationFeed);
     const firstPage = [{ id: newest.id, taskMessage: newest }];
     const nextPage = [{ id: older.id, taskMessage: older }];
+    const foreignMessage = { id: older.id, clientCaseId: 16, text: 'Запись другого дела', kind: 'comment' };
+    const invalidPages = {
+      duplicate: { items: [...firstPage, ...nextPage] },
+      'cursor loop': { items: nextPage, nextBefore: 'before-refresh' },
+      'other case': { items: [{ id: older.id, caseMessage: foreignMessage }] },
+      'both sources': { items: [{ ...nextPage[0], caseMessage: { ...foreignMessage, clientCaseId: 15 } }] },
+    };
     load.mockResolvedValueOnce({ items: firstPage, nextBefore: 'before-refresh' })
-      .mockResolvedValueOnce(mismatch === 'duplicate'
-        ? { items: [...firstPage, ...nextPage] }
-        : { items: nextPage, nextBefore: 'before-refresh' })
+      .mockResolvedValueOnce(invalidPages[mismatch])
       .mockResolvedValueOnce({ items: firstPage, nextBefore: 'after-refresh' })
       .mockResolvedValueOnce({ items: nextPage });
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
@@ -4764,7 +4769,8 @@ describe('CaseDetailPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
     const initial = await screen.findByText(newest.text);
     fireEvent.click(screen.getByRole('button', { name: 'Загрузить более ранние сообщения' }));
-    await screen.findByText(/Не удалось подтвердить порядок сообщений/);
+    await screen.findByText(mismatch === 'other case' ? /Не удалось подтвердить сообщения выбранного дела/ : /Не удалось подтвердить порядок сообщений/);
+    expect(screen.queryByText(foreignMessage.text)).toBeNull();
     expect(screen.getByText(newest.text)).toBe(initial);
     expect(screen.queryByText(older.text)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку' }));
@@ -4772,6 +4778,36 @@ describe('CaseDetailPage', () => {
     expect(await screen.findByText(older.text)).toBeTruthy();
     expect(screen.getByText(newest.text)).toBe(initial);
     expect(load.mock.calls.map(([, options]) => options?.before)).toEqual([undefined, 'before-refresh', undefined, 'after-refresh']);
+  });
+
+  it('keeps the exact task filter when an older page returns a message of a different task', async () => {
+    const newest = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Ответ выбранной задачи',
+      createdAt: '2026-05-18T11:00:00Z', attachments: [] };
+    const older = { ...newest, id: 15, text: 'Подтверждённый ранний ответ' };
+    const foreign = { ...older, taskId: 91, text: 'Сообщение за пределами фильтра' };
+    const load = vi.mocked(apiService.getCaseTaskConversation);
+    load.mockResolvedValueOnce({ items: [newest] })
+      .mockResolvedValueOnce({ items: [newest], nextBeforeId: 17 })
+      .mockResolvedValueOnce({ items: [foreign] })
+      .mockResolvedValueOnce({ items: [newest], nextBeforeId: 17 })
+      .mockResolvedValueOnce({ items: [older] });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'По задачам' }));
+    await screen.findByText(newest.text);
+    fireEvent.click(screen.getByRole('button', { name: 'Только сообщения задачи «Проверить акт»' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Загрузить более ранние сообщения' }));
+    expect(await screen.findByText(/Не удалось подтвердить сообщения выбранной задачи/)).toBeTruthy();
+    expect(screen.getByText(newest.text)).toBeTruthy();
+    expect(screen.queryByText(foreign.text)).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Номер задачи' })).toHaveProperty('value', '42');
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Загрузить более ранние сообщения' }));
+    expect(await screen.findByText(older.text)).toBeTruthy();
+    expect(load.mock.calls.map(([, options]) => [options?.taskId, options?.beforeId])).toEqual([
+      [undefined, undefined], [42, undefined], [42, 17], [42, undefined], [42, 17],
+    ]);
   });
 
   it('finds task conversations by title from the common feed and narrows them to one task', async () => {

@@ -33,12 +33,35 @@ function messageKey({ taskMessage, caseMessage }: FeedItem) {
 
 class ConversationPageMismatch extends Error {}
 
+type ConversationPageScope = { caseId: number; allSources: boolean; taskId?: number; unreadOnly?: boolean };
+
 function validateConversationPage(
-  sequence: ConversationPageSequence, items: FeedItem[], cursor?: string | number, nextCursor?: string | number | null,
+  sequence: ConversationPageSequence, scope: ConversationPageScope, items: FeedItem[] | undefined,
+  cursor?: string | number, nextCursor?: string | number | null,
 ) {
+  if (!Array.isArray(items) || items.length > 50) throw new ConversationPageMismatch();
   if (cursor !== undefined) sequence.cursors.add(cursor);
-  if (nextCursor != null && sequence.cursors.has(nextCursor)) throw new ConversationPageMismatch();
+  if (nextCursor != null) {
+    const validCursor = scope.allSources
+      ? typeof nextCursor === 'string' && Boolean(nextCursor.trim())
+      : typeof nextCursor === 'number' && Number.isSafeInteger(nextCursor) && nextCursor > 0
+        && (typeof cursor !== 'number' || nextCursor < cursor);
+    if (!validCursor || sequence.cursors.has(nextCursor)) throw new ConversationPageMismatch();
+  }
   for (const item of items) {
+    const message = item?.taskMessage ?? item?.caseMessage;
+    if (!message || (item.taskMessage && item.caseMessage) || !Number.isSafeInteger(message.id) || message.id <= 0
+      || item.id !== message.id || typeof message.text !== 'string') throw new ConversationPageMismatch();
+    if (item.taskMessage) {
+      if (!Number.isSafeInteger(item.taskMessage.taskId) || item.taskMessage.taskId <= 0 || !Array.isArray(item.taskMessage.attachments)) {
+        throw new ConversationPageMismatch();
+      }
+      if (scope.taskId !== undefined && item.taskMessage.taskId !== scope.taskId) {
+        throw new ConversationPageMismatch('Не удалось подтвердить сообщения выбранной задачи. Повторите загрузку.');
+      }
+    } else if (!scope.allSources || scope.unreadOnly || item.caseMessage?.clientCaseId !== scope.caseId) {
+      throw new ConversationPageMismatch('Не удалось подтвердить сообщения выбранного дела и фильтра. Повторите загрузку.');
+    }
     const key = messageKey(item);
     if (!key || sequence.messageKeys.has(key)) throw new ConversationPageMismatch();
     sequence.messageKeys.add(key);
@@ -145,16 +168,20 @@ export function CaseTaskConversation({
       search: request.search, fromDate: request.fromDate, toDate: request.toDate,
       unreadOnly: request.unreadOnly, signal: controller.signal,
     };
+    const scope = { caseId, allSources, taskId: request.task?.taskId, unreadOnly: request.unreadOnly };
     const loadPage = (cursor?: string | number) => allSources
       ? apiService.getCaseConversationFeed(caseId, {
           ...options, before: typeof cursor === 'string' ? cursor : undefined,
         })
       : apiService.getCaseTaskConversation(caseId, {
           ...options, beforeId: typeof cursor === 'number' ? cursor : undefined, taskId: request.task?.taskId,
-        }).then((page) => ({
-          items: page.items.map((message) => ({ id: message.id, taskMessage: message })),
-          nextBefore: page.nextBeforeId,
-        }));
+        }).then(page => {
+          if (!Array.isArray(page?.items)) throw new ConversationPageMismatch();
+          return {
+            items: page.items.map(message => ({ id: message?.id, taskMessage: message })),
+            nextBefore: page.nextBeforeId,
+          };
+        });
     const position = returnPosition.current;
     const refresh = refreshPosition.current?.publication === publication ? refreshPosition.current : undefined;
     refreshPosition.current = refresh;
@@ -164,7 +191,7 @@ export function CaseTaskConversation({
         cursors: new Set(before ? loadedSequence.current?.cursors : undefined),
       };
       let page = await loadPage(before);
-      validateConversationPage(sequence, page.items, before, page.nextBefore);
+      validateConversationPage(sequence, scope, page?.items, before, page?.nextBefore);
       const items: CaseConversationFeedPage['items'] = [...page.items];
       let count = 1;
       if (position || refresh) {
@@ -177,7 +204,7 @@ export function CaseTaskConversation({
         while (current() && page.nextBefore && (count < previouslyOpen || hasAnchor && count === previouslyOpen && !anchor)) {
           const cursor = page.nextBefore;
           page = await loadPage(cursor);
-          validateConversationPage(sequence, page.items, cursor, page.nextBefore);
+          validateConversationPage(sequence, scope, page?.items, cursor, page?.nextBefore);
           items.push(...page.items);
           count++;
           anchor = findMessage();
@@ -216,7 +243,7 @@ export function CaseTaskConversation({
         if (!current()) return;
         const status = error instanceof ApiHttpFailure ? error.status : undefined;
         if (error instanceof ConversationPageMismatch) {
-          setReadError({ message: 'Не удалось подтвердить порядок сообщений. Обновите переписку.',
+          setReadError({ message: error.message || 'Не удалось подтвердить порядок сообщений. Обновите переписку.',
             retry: before && !position && !refresh ? 'refresh' : 'same' });
           return;
         }
