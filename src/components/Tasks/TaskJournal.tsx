@@ -3053,8 +3053,6 @@ export function TaskJournal({
     setCounterpartyFilter('all');
     setCaseFilter('all');
     setAssigneeFilter('all');
-    setCalendarDepartment(null);
-    setCalendarEmployee('all');
     setTypeFilter('all');
     setPriorityFilter('all');
     setBillingFilter(undefined);
@@ -5629,14 +5627,15 @@ export function TaskJournal({
 
     if (nextFilter === 'assignedToMe') {
       setAssigneeFilter('all');
-      setCalendarDepartment(null);
-      setCalendarEmployee('all');
+      if (calendarLayout) {
+        setCalendarDepartment(null);
+        setCalendarDepartmentReturn(null);
+        setCalendarEmployee('all');
+      }
     } else if (nextFilter === 'untriaged') {
       setViewMode('list');
       setPeriodMode('all');
       setAssigneeFilter('all');
-      setCalendarDepartment(null);
-      setCalendarEmployee('all');
       setCounterpartyFilter('all');
       setCaseFilter('all');
       setBillingFilter(undefined);
