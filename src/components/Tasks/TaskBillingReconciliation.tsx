@@ -1337,6 +1337,10 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           : 'Данные выбранных задач изменились. Проверьте список и снова нажмите «Подготовить новый счёт».');
         return;
       }
+      if (current.some(task => quickSelections.current.has(task.id))) {
+        setDraftError('В выборке остались задачи, отмеченные по совпадению со старым счётом. Проверьте их и снимите эти отметки перед созданием нового счёта.');
+        return;
+      }
       onCreate(current);
     } catch (error) {
       if (!controller.signal.aborted) setDraftError(extractDisplayErrorMessage(error, 'Не удалось проверить задачи для нового счёта. Повторите подготовку.'));
@@ -1942,6 +1946,19 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           <p className="text-sm text-amber-800">К существующему счёту можно привязать до {invoiceLinkTaskLimit} задач за один раз.</p>
         )}
         {selected.length > 0 && !hasCases ? <p className="text-sm text-amber-800">Для работы со счётом у каждой выбранной задачи должно быть указано дело.</p> : null}
+        {canCreate && quickSelections.current.size > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-sm text-amber-800">
+            <p>Задачи, отмеченные по совпадению с существующим счётом, требуют сверки перед выставлением нового.</p>
+            <button type="button" className="rounded border px-2 py-1 disabled:opacity-50"
+              disabled={taskActionsDisabled || bulk.busy}
+              onClick={() => {
+                unselectTasks([...quickSelections.current.keys()]);
+                setDraftError('');
+              }}>
+              Снять отметки по совпадениям ({quickSelections.current.size})
+            </button>
+          </div>
+        )}
         {canLink && invoiceReady && selected.length > 0 && !selectionToRefresh && (
           <div className="text-sm text-slate-700">
             <p>Для счёта №{invoice.number} по делу и правам подходят {selected.length - linkBlocks.size} из {selected.length} выбранных задач.</p>

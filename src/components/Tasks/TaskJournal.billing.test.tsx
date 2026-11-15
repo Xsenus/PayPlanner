@@ -2379,9 +2379,17 @@ describe('TaskJournal', () => {
     const prepare = dialog.getByRole('button', { name: 'Подготовить новый счёт' });
     await waitFor(() => expect(prepare).toHaveProperty('disabled', false));
     fireEvent.click(prepare);
+    expect(await dialog.findByText(/^В выборке остались задачи, отмеченные по совпадению со старым счётом/)).toHaveAttribute('role', 'alert');
+    expect(onCreateInvoiceDraft).not.toHaveBeenCalled();
+    expect(dialog.getByRole('checkbox', { name: /№702/ })).toHaveProperty('checked', true);
+    fireEvent.click(dialog.getByRole('button', { name: 'Снять отметки по совпадениям (1)' }));
+    expect(dialog.queryByText(/^В выборке остались задачи, отмеченные по совпадению со старым счётом/)).toBeNull();
+    expect(dialog.getByRole('checkbox', { name: /№701/ })).toHaveProperty('checked', true);
+    expect(dialog.getByRole('checkbox', { name: /№702/ })).toHaveProperty('checked', false);
+    fireEvent.click(prepare);
     await waitFor(() => expect(onCreateInvoiceDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      billingTaskIds: [manual.id, unchanged.id],
-      expectedBillingTaskUpdatedAtById: { [manual.id]: invoiceRefresh ? manual.updatedAt : version, [unchanged.id]: unchanged.updatedAt },
+      billingTaskIds: [manual.id],
+      expectedBillingTaskUpdatedAtById: { [manual.id]: invoiceRefresh ? manual.updatedAt : version },
     })));
   });
 
