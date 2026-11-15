@@ -727,6 +727,36 @@ describe('ForcedTaskRevisionModal', () => {
     }
   });
 
+  it('drops a delayed completion page after a task update without dropping other action types', async () => {
+    const completion = createNotification({ id: 42, type: 'taskCompleted', taskId: 202, forcedModalEnabled: true,
+      title: 'Задача выполнена: Прежний результат' });
+    const other = createCompletedApprovalNotification({ id: 43, title: 'Задача согласована: Другая задача' });
+    let finishOld!: (page: PagedResult<UserNotificationDto>) => void;
+    let finishCurrent!: (page: PagedResult<UserNotificationDto>) => void;
+    let completionReads = 0;
+    apiMock.getUserNotifications.mockImplementation(({ type }) => {
+      if (type === 'taskCompleted') {
+        return new Promise(resolve => {
+          if (++completionReads === 1) finishOld = resolve;
+          else finishCurrent = resolve;
+        });
+      }
+      return Promise.resolve(createPage(type === 'taskApproved' ? [other] : []));
+    });
+    render(<ForcedTaskRevisionModal />);
+    await waitFor(() => expect(finishOld).toBeTypeOf('function'));
+    fireEvent(window, new CustomEvent(TASK_JOURNAL_REALTIME_EVENT));
+    await act(async () => finishOld(createPage([completion])));
+    await waitFor(() => expect(finishCurrent).toBeTypeOf('function'));
+    expect(screen.queryByText('Прежний результат')).toBeNull();
+    expect(await screen.findByText('Другая задача')).toBeTruthy();
+    expect(screen.queryByText('Еще обязательных уведомлений: 1')).toBeNull();
+    await act(async () => finishCurrent(createPage([])));
+    expect(screen.queryByRole('dialog', { name: 'Задача выполнена' })).toBeNull();
+    expect(screen.getByText('Другая задача')).toBeTruthy();
+    expect(completionReads).toBe(2);
+  });
+
   it('closes a completion window removed from the action queue after a task update', async () => {
     const completion = createNotification({ id: 42, type: 'taskCompleted', taskId: 202, forcedModalEnabled: true });
     mockNotificationPages([], [], [], [], [], [completion]);
