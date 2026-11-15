@@ -673,6 +673,11 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     unresolved: { id: number; reason: TaskBillingBulkReason | null }[];
   } | null>(null);
   const invoicedResultIds = result?.unresolved.filter(item => item.reason === 'invoiced').map(item => item.id) ?? [];
+  const [resultReason, setResultReason] = useState('');
+  const resultReasonCounts = new Map<TaskBillingBulkReason | null, number>();
+  for (const { reason } of result?.unresolved ?? []) {
+    resultReasonCounts.set(reason, (resultReasonCounts.get(reason) ?? 0) + 1);
+  }
   const [writeError, setWriteError] = useState('');
   const [selectionRefreshError, setSelectionRefreshError] = useState('');
   const [draftError, setDraftError] = useState('');
@@ -930,6 +935,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       if (!message.length) message.push(items.length === taskIds.length
         ? 'Учёт выбранных задач не изменился.' : 'Результат операции пока не подтверждён.');
       if (unresolved.length > 0) message.push(`Требуют проверки: ${unresolved.length}.`);
+      setResultReason('');
       setResult(previous => ({ sequence: (previous?.sequence ?? 0) + 1, summary: message.join(' '), unresolved }));
     },
   });
@@ -1422,7 +1428,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     setLinkCheckRequested(needsLinkCheck);
     setRefreshNotice('');
     setSelectionRefreshError('');
-    setWriteError(''); setResult(null); setInvoice(null); setInvoices(null); setTasks(null);
+    setWriteError(''); setInvoice(null); setInvoices(null); setTasks(null);
     setReload(value => value + 1);
   };
   const refreshTaskList = () => {
@@ -1670,7 +1676,6 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       if (!await recheckQuickSelections() || confirmation.signal.aborted || !active.current) return;
       setRemovedQuickCount(0);
       setRefreshNotice('');
-      setResult(null);
       setLinkCheckResult(null);
       setLinkCheckDetailsCollapsed(false);
       previouslyConfirmedLinkIds.current = new Set();
@@ -1682,6 +1687,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       if (linked.length !== ids.size || !linked.every(task => ids.delete(task.id) && task.billingInvoiceId === invoice.id)) {
         throw new Error('Результат привязки не подтверждён. Обновите данные перед повтором.');
       }
+      setResult(null);
       pendingLinkCheck.current = null;
       setLinkCheckResult({
         invoiceId: invoice.id, invoiceNumber: invoice.number, linkedIds: selected.map(task => task.id), confirmedAtSave: true,
@@ -2229,17 +2235,32 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           </section>
         )}
         {selectionToRefresh && <p role="status" className="text-sm text-slate-700">Обновляем выбранные задачи…</p>}
-        {result && <div className="space-y-1 text-sm">
+        {result && <section aria-label="Последняя смена учёта" className="space-y-1 text-sm">
+          <h3 className="font-medium">Последняя смена учёта</h3>
           <p role="status" className={result.unresolved.length ? 'text-amber-800' : 'text-emerald-800'}>{result.summary}</p>
           {invoicedResultIds.length > 0 && (
-            <BillingInvoiceReview key={result.sequence} ids={invoicedResultIds} readVisibleTasks={readVisibleTaskBatch}
+            <BillingInvoiceReview key={`${result.sequence}:${reload}`} ids={invoicedResultIds} readVisibleTasks={readVisibleTaskBatch}
               clientId={clientId} legalEntityId={legalEntityId} />
           )}
           {result.unresolved.length > 0 && <details className="rounded border px-2 py-1">
             <summary className="cursor-pointer">{result.unresolved.some(item => item.reason === null)
               ? 'Задачи, которые требуют проверки' : 'Причины пропуска и конфликтов'} ({result.unresolved.length})</summary>
+            {resultReasonCounts.size > 1 && (
+              <label className="mt-2 flex flex-wrap items-center gap-2">
+                Показать причину
+                <select className="min-w-0 max-w-full rounded border px-2 py-1" value={resultReason}
+                  onChange={event => setResultReason(event.target.value)}>
+                  <option value="">Все причины ({result.unresolved.length})</option>
+                  {[...resultReasonCounts].map(([reason, count]) => (
+                    <option key={reason ?? 'unconfirmed'} value={reason ?? 'unconfirmed'}>
+                      {reason ? BILLING_REASONS[reason] : 'Результат не подтверждён.'} ({count})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <ul className="mt-1 max-h-40 space-y-1 overflow-y-auto text-slate-700">
-              {result.unresolved.map(({ id, reason }) => (
+              {result.unresolved.filter(({ reason }) => !resultReason || resultReason === (reason ?? 'unconfirmed')).map(({ id, reason }) => (
                 <li key={id}>
                   Задача №{id}. {reason ? BILLING_REASONS[reason] : 'Результат не подтверждён. Обновите сведения перед повтором.'}
                   {reason && reason !== 'notAvailable' && (
@@ -2253,7 +2274,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
               ))}
             </ul>
           </details>}
-        </div>}
+        </section>}
         {quickSelectionNeedsInvoice && (
           <p role="status" className="text-sm text-slate-700">Для действий с быстрыми отметками дождитесь загрузки счёта или снимите эти отметки.</p>
         )}

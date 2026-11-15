@@ -886,7 +886,16 @@ describe('TaskJournal', () => {
     expect(taskLink.getAttribute('href')).toBe('/tasks/341');
     expect(taskLink.getAttribute('target')).toBe('_blank');
     if (hasUpdates) expect(within(reasonList).queryByText(/Задача №340/)).toBeNull();
-    else expect(within(reasonList).getByText('Задача №340. Задача недоступна.')).toBeTruthy();
+    else {
+      expect(within(reasonList).getByText('Задача №340. Задача недоступна.')).toBeTruthy();
+      const reasonFilter = within(reasons).getByRole('combobox', { name: 'Показать причину' });
+      expect(within(reasonFilter).getByRole('option', { name: /^Задача изменилась.*\(1\)$/ })).toBeTruthy();
+      fireEvent.change(reasonFilter, { target: { value: 'versionConflict' } });
+      expect(within(reasonList).queryByText(/Задача №340/)).toBeNull();
+      expect(within(reasonList).getByText(/^Задача №341\. Задача изменилась/)).toBeTruthy();
+      fireEvent.change(reasonFilter, { target: { value: '' } });
+      expect(within(reasonList).getByText('Задача №340. Задача недоступна.')).toBeTruthy();
+    }
     expect(within(reasonList).queryByRole('link', { name: 'Открыть задачу №340 в новой вкладке' })).toBeNull();
     await waitFor(() => expect(reconciliation.getByText('Выбрано задач: 1')).toBeTruthy());
     expect(reconciliation.queryByRole('checkbox', { name: /Завершённая работа без счёта/ })).toBeNull();
@@ -1112,6 +1121,14 @@ describe('TaskJournal', () => {
     fireEvent.click(retryInvoice);
     expect((await within(group).findByRole('link', { name: 'Открыть счёт №СВ-989' })).getAttribute('href')).toBe('/invoices/989');
     expect(apiMock.getInvoice).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(reconciliation.getByRole('button', { name: 'Обновить', exact: true }));
+    const receipt = within(reconciliation.getByRole('region', { name: 'Последняя смена учёта' }));
+    expect(receipt.getByText('Учёт выбранных задач не изменился. Требуют проверки: 3.')).toBeTruthy();
+    expect(receipt.queryByRole('link', { name: 'Открыть счёт №СВ-989' })).toBeNull();
+    fireEvent.click(receipt.getByRole('button', { name: 'Проверить связанные счета' }));
+    expect(await receipt.findByText('Не удалось подтвердить связь со счётом для задач №353.')).toBeTruthy();
+    expect(receipt.queryByRole('link', { name: 'Открыть счёт №СВ-989' })).toBeNull();
     expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledOnce();
   });
 
