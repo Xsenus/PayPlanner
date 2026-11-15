@@ -1556,13 +1556,17 @@ export function ContractDetailPage({
   const effectiveAmount = getContractEffectiveAmount(contract);
   const reconciliationWarnings = getContractReconciliationWarnings(contract);
   const timelineContract = editSnapshot?.scope === detailScope ? editSnapshot.contract : contract;
-  const lifecycle: { label: string; date?: string | null; target?: 'invoices' | 'acts' | 'money'; direction?: Invoice['type']; paymentId?: number | null }[] = [
+  const invoiceSettlement = settlementResult && !('error' in settlementResult) ? settlementResult : null;
+  const lifecycle: {
+    label: string; date?: string | null; target?: 'invoices' | 'acts' | 'money'; direction?: Invoice['type'];
+    paymentId?: number | null; invoice?: { id?: number | null; number?: string | null };
+  }[] = [
     { label: 'Передан на подписание', date: timelineContract.sentForSigningAt },
     { label: 'Договор заключён', date: timelineContract.concludedAt },
-    { label: 'Последнее поступление по счетам', date: settlementResult && !('error' in settlementResult)
-      ? settlementResult.income.lastPaymentDate : null, target: 'invoices', direction: 'Income' },
-    { label: 'Последняя оплата расходного счёта', date: settlementResult && !('error' in settlementResult)
-      ? settlementResult.expense.lastPaymentDate : null, target: 'invoices', direction: 'Expense' },
+    { label: 'Последнее поступление по счетам', date: invoiceSettlement?.income.lastPaymentDate, target: 'invoices', direction: 'Income',
+      invoice: { id: invoiceSettlement?.income.lastPaymentInvoiceId, number: invoiceSettlement?.income.lastPaymentInvoiceNumber } },
+    { label: 'Последняя оплата расходного счёта', date: invoiceSettlement?.expense.lastPaymentDate, target: 'invoices', direction: 'Expense',
+      invoice: { id: invoiceSettlement?.expense.lastPaymentInvoiceId, number: invoiceSettlement?.expense.lastPaymentInvoiceNumber } },
     ...(standaloneResult && !('error' in standaloneResult) ? standaloneResult.map(row => ({
       label: row.type === 'Income' ? 'Поступление вне счетов' : 'Оплата вне счетов',
       date: row.lastPaymentDate,
@@ -1580,11 +1584,9 @@ export function ContractDetailPage({
   const chronologyReturn = activeTab === 'chronology' ? { returnTab: 'chronology' as const } : {};
   const renderLifecycle = (events: typeof datedLifecycle, className: string) => (
     <ol className={className}>
-      {events.map(({ label, date, target, direction, paymentId }) => {
-        const totals = target === 'invoices' && direction && settlementResult && !('error' in settlementResult)
-          ? (direction === 'Income' ? settlementResult.income : settlementResult.expense) : null;
-        const id = totals?.lastPaymentInvoiceId;
-        const number = totals?.lastPaymentInvoiceNumber?.trim();
+      {events.map(({ label, date, target, direction, paymentId, invoice }) => {
+        const id = invoice?.id;
+        const number = invoice?.number?.trim();
         const actId = target === 'acts' ? loadedActSummary?.lastSignedActId : null;
         const actNumber = target === 'acts' ? loadedActSummary?.lastSignedActNumber?.trim() : null;
         return <li key={label} className="border-l-2 border-blue-200 pl-2 text-sm">
@@ -1593,12 +1595,12 @@ export function ContractDetailPage({
               className="block text-left font-medium text-blue-700 hover:underline">{label}</button>
           ) : <div className="font-medium text-slate-900">{label}</div>}
           <time dateTime={date} className="text-slate-600">{formatDate(date)}</time>
-          {canViewInvoices && onOpenInvoiceEditor && typeof id === 'number' && Number.isSafeInteger(id) && id > 0 && number && (
+          {canViewInvoices && onOpenInvoiceEditor && typeof id === 'number' && Number.isSafeInteger(id) && id > 0 && (
             <button type="button" className="mt-1 block break-words text-left text-blue-700 hover:underline"
               onClick={() => onOpenInvoiceEditor(id, {
                 tab: 'invoices', scope: invoiceListScope, page: 1,
                 relatedScope: 'contract', outstandingType: null, settlementType: direction, ...chronologyReturn,
-              })}>Открыть счёт №{number}</button>
+              })}>Открыть счёт №{number || id}</button>
           )}
           {canViewActs && onOpenActEditor && typeof actId === 'number' && Number.isSafeInteger(actId) && actId > 0 && actNumber && (
             <button type="button" className="mt-1 block break-words text-left text-blue-700 hover:underline"
@@ -1621,6 +1623,10 @@ export function ContractDetailPage({
   const chronologyEvents = activeTab === 'chronology' ? sortDatedEvents([
     { label: 'Дата договора', date: timelineContract.date },
     { label: 'Начало действия', date: timelineContract.startDate },
+    { label: 'Последний доходный счёт', date: invoiceSettlement?.income.lastInvoiceDate, target: 'invoices', direction: 'Income',
+      invoice: { id: invoiceSettlement?.income.lastInvoiceId, number: invoiceSettlement?.income.lastInvoiceNumber } },
+    { label: 'Последний расходный счёт', date: invoiceSettlement?.expense.lastInvoiceDate, target: 'invoices', direction: 'Expense',
+      invoice: { id: invoiceSettlement?.expense.lastInvoiceId, number: invoiceSettlement?.expense.lastInvoiceNumber } },
     ...lifecycle,
   ]) : [];
   const chronologyLoading = (showSettlement && !settlementResult) || (showStandaloneSettlement && !standaloneResult)

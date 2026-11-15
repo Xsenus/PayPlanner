@@ -4490,6 +4490,9 @@ export interface InvoiceSettlementSummary {
   lastPaymentDate?: string | null;
   lastPaymentInvoiceId?: number | null;
   lastPaymentInvoiceNumber?: string | null;
+  lastInvoiceDate?: string | null;
+  lastInvoiceId?: number | null;
+  lastInvoiceNumber?: string | null;
 }
 
 export interface AccountsSummaryBucket {

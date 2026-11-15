@@ -18,6 +18,9 @@ public sealed record DocumentWorkflowStatusCountDto(string? Status, int Count);
 public sealed record InvoiceSettlementSummaryDto(decimal Paid, decimal Outstanding, int Count, DateTime? LastPaymentDate = null,
     int? LastPaymentInvoiceId = null, string? LastPaymentInvoiceNumber = null)
 {
+    public DateTime? LastInvoiceDate { get; init; }
+    public int? LastInvoiceId { get; init; }
+    public string? LastInvoiceNumber { get; init; }
     public int OutstandingInvoiceCount { get; init; }
     public decimal CancelledOutstanding { get; init; }
 }

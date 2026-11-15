@@ -525,12 +525,16 @@ public class InvoicesController : ControllerBase
             ? activeItems.GroupBy(item => item.Type)
                 .ToDictionary(group => group.Key, group =>
                 {
-                    var latest = group.Where(item => item.PaidAmount > 0m && item.SettlementLastPaymentDate.HasValue)
+                    var latestPayment = group.Where(item => item.PaidAmount > 0m && item.SettlementLastPaymentDate.HasValue)
                         .MaxBy(item => (item.SettlementLastPaymentDate, item.Id));
+                    var latestInvoice = group.Where(item => item.Date != default).MaxBy(item => (item.Date, item.Id));
                     return new InvoiceSettlementSummaryDto(
                         group.Sum(item => item.PaidAmount), group.Sum(item => item.OutstandingAmount), group.Count(),
-                        latest?.SettlementLastPaymentDate, latest?.Id, latest?.Number)
+                        latestPayment?.SettlementLastPaymentDate, latestPayment?.Id, latestPayment?.Number)
                     {
+                        LastInvoiceDate = latestInvoice?.Date,
+                        LastInvoiceId = latestInvoice?.Id,
+                        LastInvoiceNumber = latestInvoice?.Number,
                         OutstandingInvoiceCount = group.Count(item => item.OutstandingAmount > 0m),
                         CancelledOutstanding = group.Sum(item => item.ClosedRemainderAmount ?? 0m),
                     };
