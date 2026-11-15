@@ -8,7 +8,7 @@ const russianPlural = new Intl.PluralRules('ru');
 const taskNouns: Partial<Record<Intl.LDMLPluralRule, string>> = { one: 'задача', few: 'задачи' };
 const formatTaskCount = (count: number) => `${count} ${taskNouns[russianPlural.select(count)] ?? 'задач'}`;
 
-export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFilterWithoutClient, responsibleName, selectedCount, hasSelection, invoiceSelectionError, canCreateInvoice, canReconcile, showReconciliation, unbilledOwnerOptions, resumeUnbilledOwner, refreshingUnbilledQueue, onReconcileUnbilledOwner, onBillingFilterClick, onCreateInvoice, onReconcile, onReconcileCase, onReconcileContract }: {
+export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFilterWithoutClient, responsibleName, selectedCount, hasSelection, invoiceSelectionError, canCreateInvoice, preparingInvoice, canReconcile, showReconciliation, unbilledOwnerOptions, resumeUnbilledOwner, refreshingUnbilledQueue, onReconcileUnbilledOwner, onBillingFilterClick, onCreateInvoice, onReconcile, onReconcileCase, onReconcileContract }: {
   billingAnalysis: BillingAnalysis;
   billingFilter: BillingFilter;
   canFilterWithoutClient: boolean;
@@ -17,6 +17,7 @@ export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFi
   hasSelection: boolean;
   invoiceSelectionError: string | null;
   canCreateInvoice: boolean;
+  preparingInvoice: boolean;
   canReconcile: boolean;
   showReconciliation: boolean;
   unbilledOwnerOptions: LookupSelectOption[];
@@ -132,11 +133,11 @@ export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, canFi
               <button
                 type="button"
                 onClick={onCreateInvoice}
-                disabled={selectedCount === 0 || !canCreateInvoice || Boolean(invoiceSelectionError)}
+                disabled={preparingInvoice || selectedCount === 0 || !canCreateInvoice || Boolean(invoiceSelectionError)}
                 className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <WalletCards className="h-4 w-4" />
-                Подготовить счёт{selectedCount > 0 ? ` (${selectedCount})` : ''}
+                {preparingInvoice ? 'Проверяем задачи…' : `Подготовить счёт${selectedCount > 0 ? ` (${selectedCount})` : ''}`}
               </button>
               {canCreateInvoice && invoiceSelectionError && (
                 <p role="status" className="basis-full text-sm text-rose-800">{invoiceSelectionError}</p>

@@ -1,6 +1,6 @@
 import { TaskBillingAnalysisPanel } from './TaskBillingAnalysisPanel';
 import { CASE_DETAIL_TAB_QUERY_PARAM } from '../../appRouting';
-import { TaskBillingReconciliation, type BillingReconciliationOwner, type ReconciliationQueueFilters, type ReconciliationReceipt, type ReconciliationCase, type ReconciliationContract } from './TaskBillingReconciliation';
+import { TaskBillingReconciliation, readSelectedUnbilledTasks, taskChangedSinceSelection, type BillingReconciliationOwner, type ReconciliationQueueFilters, type ReconciliationReceipt, type ReconciliationCase, type ReconciliationContract } from './TaskBillingReconciliation';
 import { loadAllTaskJournalItems } from './loadAllTaskJournalItems';
 import { calendarGridBounds, calendarVisibleRange } from './calendarVisibleRange';
 import { subscribeOnPermissionsChange } from '../../services/permissionsService';
@@ -5354,6 +5354,12 @@ export function TaskJournal({
   useEffect(() => {
     setBillingReconciliation(previous => previous?.scope === reconciliationScope ? previous : null);
   }, [reconciliationScope]);
+  const invoiceDraftOwner = useDocumentDeliveryOwner(JSON.stringify([
+    reconciliationScope, listFilterKey, taskPage, routeTaskId, viewMode, Boolean(onCreateInvoiceDraft),
+    Boolean(billingReconciliation), selectedTasks.map(task => task.id),
+  ]));
+  const invoiceDraftCheck = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => invoiceDraftCheck.current?.abort(), [invoiceDraftOwner.scope]);
   const reconciliationAnchor = selectedTasksForInvoice[0];
   const canReadReconciliation = Boolean(currentUserId && !offlineCalendarSnapshot && billingAnalysisMode && !isApprovalsMode
     && (isAdminUser || (permissions.tasks.canView && permissions.accounts.canView)));
@@ -5803,6 +5809,36 @@ export function TaskJournal({
       installmentPlan: null,
     });
     return true;
+  };
+
+  const prepareInvoiceFromAnalysis = async () => {
+    if (!onCreateInvoiceDraft || getTaskInvoiceSelectionError(selectedTasks)) return;
+    const operation = invoiceDraftOwner.begin('prepare');
+    if (!operation) return;
+    const controller = new AbortController();
+    invoiceDraftCheck.current = controller;
+    try {
+      const current = await readSelectedUnbilledTasks(selectedTasks, {
+        ...listFilterParams,
+        clientId: selectedTasks[0].clientId ?? undefined,
+        legalEntityId: selectedTasks[0].legalEntityId ?? undefined,
+      }, controller.signal);
+      if (!operation.isCurrent() || controller.signal.aborted) return;
+      if (current.length !== selectedTasks.length
+        || current.some((task, index) => taskChangedSinceSelection(selectedTasks[index], task))) {
+        toast.error('Выбранные задачи изменились. Проверьте обновлённый список и снова нажмите «Подготовить счёт».', 'Платные задачи');
+        await refreshTasks();
+        return;
+      }
+      createInvoiceFromTasks(current);
+    } catch (error) {
+      if (operation.isCurrent() && !controller.signal.aborted) {
+        toast.error(extractDisplayErrorMessage(error, 'Не удалось проверить задачи для счёта. Повторите подготовку.'), 'Платные задачи');
+      }
+    } finally {
+      if (invoiceDraftCheck.current === controller) invoiceDraftCheck.current = null;
+      operation.finish();
+    }
   };
 
   const resetBulkFields = () => {
@@ -7905,7 +7941,8 @@ export function TaskJournal({
               setBillingReconciliation({ owner, initialIds: [], scope: reconciliationScope, queueFilters, queueFilterKey: listFilterKey });
             }}
             onBillingFilterClick={handleBillingFilterClick}
-            onCreateInvoice={() => createInvoiceFromTasks(selectedTasks)}
+            preparingInvoice={invoiceDraftOwner.busy}
+            onCreateInvoice={() => void prepareInvoiceFromAnalysis()}
             onReconcile={() => openBillingReconciliation()}
             onReconcileCase={canReconcileCase && selectedReconciliationCaseId ? () => openBillingReconciliation({
               initialCase: { id: selectedReconciliationCaseId, name: reconciliationAnchor?.clientCaseTitle || `Дело №${selectedReconciliationCaseId}` },

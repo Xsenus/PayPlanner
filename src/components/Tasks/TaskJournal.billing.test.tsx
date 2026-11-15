@@ -2530,12 +2530,12 @@ describe('TaskJournal', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'Выбрать задачу Подготовить иск' }));
     fireEvent.click(screen.getByRole('button', { name: 'Подготовить счёт (1)' }));
 
-    expect(onCreateInvoiceDraft).toHaveBeenCalledWith(expect.objectContaining({
+    await waitFor(() => expect(onCreateInvoiceDraft).toHaveBeenCalledWith(expect.objectContaining({
       billingTaskIds: [321],
       selectedClientCaseIds: [100],
       form: expect.objectContaining({ responsibleIds: ['7'] }),
       lineItems: [expect.objectContaining({ name: expect.stringMatching(/Подготовить иск \(задача №321 от/) })],
-    }));
+    })));
 
     const draft = onCreateInvoiceDraft.mock.calls[0][0];
     expect(draft.form.description).toContain('Счёт подготовлен на основе фактически выполненных услуг по задачам:');
@@ -2570,7 +2570,33 @@ describe('TaskJournal', () => {
     fireEvent.click(noCase);
     fireEvent.click(valid);
     fireEvent.click(analysis.getByRole('button', { name: 'Подготовить счёт (1)' }));
-    expect(onCreateInvoiceDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ billingTaskIds: [323] }));
+    await waitFor(() => expect(onCreateInvoiceDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ billingTaskIds: [323] })));
+  });
+
+  it('requires a new review when one of the selected tasks has already been invoiced', async () => {
+    const onCreateInvoiceDraft = vi.fn();
+    const tasks = [
+      createTask({ id: 321, title: 'Первая работа', clientBillingClassification: 'billable', billingStatus: 'unbilled' }),
+      createTask({ id: 322, title: 'Вторая работа', clientBillingClassification: 'billable', billingStatus: 'unbilled' }),
+    ];
+    await renderJournal(tasks, { billingAnalysisMode: true, onCreateInvoiceDraft });
+    fireEvent.click(within(screen.getByTestId('task-unbilled-reminder')).getByRole('button', { name: /2 задачи без счёта/ }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Первая работа' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Выбрать задачу Вторая работа' }));
+
+    tasks[0] = { ...tasks[0], billingStatus: 'invoiced', billingInvoiceId: 987 };
+    fireEvent.click(screen.getByRole('button', { name: 'Подготовить счёт (2)' }));
+
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining('Выбранные задачи изменились'), 'Платные задачи'));
+    expect(onCreateInvoiceDraft).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'Выбрать задачу Первая работа' })).toBeNull());
+    expect(screen.getByRole('checkbox', { name: 'Выбрать задачу Вторая работа' })).toHaveProperty('checked', true);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Подготовить счёт (1)' }));
+    await waitFor(() => expect(onCreateInvoiceDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      billingTaskIds: [322],
+      expectedBillingTaskUpdatedAtById: { 322: tasks[1].updatedAt ?? null },
+    })));
   });
 
   it('refreshes the accounting queue after the selected task is invoiced', async () => {
@@ -2645,8 +2671,8 @@ describe('TaskJournal', () => {
     fireEvent.click(checkbox);
     fireEvent.click(screen.getByRole('button', { name: 'Подготовить счёт (1)' }));
 
-    expect(onCreateInvoiceDraft).toHaveBeenCalledWith(expect.objectContaining({
+    await waitFor(() => expect(onCreateInvoiceDraft).toHaveBeenCalledWith(expect.objectContaining({
       billingTaskIds: [322],
-    }));
+    })));
   });
 });
