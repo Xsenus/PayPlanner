@@ -1,13 +1,17 @@
 import { setupTaskJournalTests, apiMock, toastMock, dialogMock, authState, permissionsState, todayAt, createTask, renderJournal, openFirstTaskForEdit, openNewTaskFormAsGlobalInternal } from './TaskJournal.test-support';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TaskJournal } from './TaskJournal';
 import { ApiHttpFailure } from '../../services/api';
 import type { TaskJournalItem } from '../../utils/taskJournalStore';
 
 describe('TaskJournal', () => {
   setupTaskJournalTests();
-
+  beforeEach(() => {
+    apiMock.bulkLinkTaskBillingInvoice.mockReset();
+    apiMock.bulkUpdateTaskJournalItems.mockReset();
+    dialogMock.confirm.mockReset().mockResolvedValue(true);
+  });
 
   it.each(['legacy', 'modern'] as const)('changes the billing decision from the %s task card', async (taskCardWindowMode) => {
     const task = createTask({ clientBillingClassification: 'billable', billingStatus: 'unbilled' });
@@ -1892,7 +1896,8 @@ describe('TaskJournal', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'Обновить задачи и счёт' }));
     expect(await dialog.findByText('Обновлённый состав')).toBeTruthy();
     const checkedIds = allLinked ? [first.id, second.id] : verifyThird ? [second.id, third.id] : [second.id];
-    const confirmedLink = await dialog.findByRole('link', { name: 'Открыть задачу №342 в новой вкладке' });
+    const receipt = within(await dialog.findByRole('region', { name: 'Итог последней проверки привязки' }));
+    const confirmedLink = await receipt.findByRole('link', { name: 'Открыть задачу №342 в новой вкладке' });
     expect(confirmedLink.getAttribute('href')).toBe('/tasks/342');
     expect(confirmedLink.getAttribute('target')).toBe('_blank');
     const recoveredNotice = confirmedLink.closest<HTMLElement>('[role="status"]')!;
@@ -2377,7 +2382,7 @@ describe('TaskJournal', () => {
     const changed = dialog.getByText('Какие задачи изменились (1)').closest('details')!;
     changed.open = true;
     const review = within(changed);
-    expect(review.getByRole('link', { name: /№700/ })).toHaveAttribute('href', '/tasks/700');
+    expect(review.getByRole('link', { name: /№700/ }).getAttribute('href')).toBe('/tasks/700');
     expect(review.getByText(invoiceRefresh ? /Изменился счёт или его позиция/ : /Проверьте совпадение с позицией счёта вручную/)).toBeTruthy();
     expect(await dialog.findByRole('checkbox', { name: /№700/ })).toHaveProperty('checked', false);
     expect(dialog.getByRole('checkbox', { name: /№701/ })).toHaveProperty('checked', true);
@@ -2388,7 +2393,7 @@ describe('TaskJournal', () => {
     const prepare = dialog.getByRole('button', { name: 'Подготовить новый счёт' });
     await waitFor(() => expect(prepare).toHaveProperty('disabled', false));
     fireEvent.click(prepare);
-    expect(await dialog.findByText(/^В выборке остались задачи, отмеченные по совпадению со старым счётом/)).toHaveAttribute('role', 'alert');
+    expect((await dialog.findByText(/^В выборке остались задачи, отмеченные по совпадению со старым счётом/)).getAttribute('role')).toBe('alert');
     expect(onCreateInvoiceDraft).not.toHaveBeenCalled();
     expect(dialog.getByRole('checkbox', { name: /№702/ })).toHaveProperty('checked', true);
     fireEvent.click(dialog.getByRole('button', { name: 'Снять отметки по совпадениям (1)' }));
@@ -2424,25 +2429,25 @@ describe('TaskJournal', () => {
         items: [{ id: manual.id, outcome: 'conflict', reason: 'versionConflict', updatedAt: manual.updatedAt }],
       });
       const initial = dialog.getByRole('button', { name: 'Отметить как внутренние' });
-      await waitFor(() => expect(initial).toBeEnabled());
+      await waitFor(() => expect(initial).toHaveProperty('disabled', false));
       fireEvent.click(initial);
       const bulk = within(await screen.findByRole('dialog', { name: 'Отметить задачи как внутренние' }));
       const submit = bulk.getByRole('button', { name: 'Отметить как внутренние' });
-      await waitFor(() => expect(submit).toBeEnabled());
+      await waitFor(() => expect(submit).toHaveProperty('disabled', false));
       fireEvent.click(submit);
       await bulk.findByText(/Изменено: 0/);
       fireEvent.click(bulk.getByRole('button', { name: 'Закрыть' }));
     }
 
     const matches = await dialog.findByRole('checkbox', { name: 'Только совпадения с позициями счёта на этой странице' });
-    await waitFor(() => expect(matches).toBeEnabled());
+    await waitFor(() => expect(matches).toHaveProperty('disabled', false));
     fireEvent.click(matches);
     fireEvent.click(dialog.getByRole('button', { name: 'Отметить совпадения на странице (1)' }));
     await dialog.findByText('Выбрано задач: 2');
     expect(dialog.getByText(/Перед сменой учёта снимите отметки по совпадениям со счётом/)).toBeTruthy();
-    expect(dialog.getByRole('button', { name })).toBeDisabled();
-    if (mode === 'resume') expect(dialog.getByRole('button', { name: 'Начать смену учёта для отмеченных' })).toBeDisabled();
-    await waitFor(() => expect(dialog.getByRole('button', { name: 'Привязать к счёту' })).toBeEnabled());
+    expect(dialog.getByRole('button', { name })).toHaveProperty('disabled', true);
+    if (mode === 'resume') expect(dialog.getByRole('button', { name: 'Начать смену учёта для отмеченных' })).toHaveProperty('disabled', true);
+    await waitFor(() => expect(dialog.getByRole('button', { name: 'Привязать к счёту' })).toHaveProperty('disabled', false));
     expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledTimes(mode === 'resume' ? 1 : 0);
 
     fireEvent.click(dialog.getByRole('button', { name: 'Снять отметки по совпадениям (1)' }));
@@ -2450,7 +2455,7 @@ describe('TaskJournal', () => {
     expect(dialog.getByRole('checkbox', { name: /№701/ })).toHaveProperty('checked', true);
     expect(dialog.getByRole('checkbox', { name: /№700/ })).toHaveProperty('checked', false);
     const start = dialog.getByRole('button', { name });
-    await waitFor(() => expect(start).toBeEnabled());
+    await waitFor(() => expect(start).toHaveProperty('disabled', false));
     fireEvent.click(start);
     const bulk = within(await screen.findByRole('dialog', { name: 'Отметить задачи как внутренние' }));
     expect(bulk.getByText(/#701 · Отправка документов/)).toBeTruthy();

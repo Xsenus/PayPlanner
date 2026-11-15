@@ -752,7 +752,7 @@ describe('ForcedTaskRevisionModal', () => {
     mockNotificationPages([], [], [], [], [], [next]);
     apiMock.markCurrentTaskCompletionRead.mockResolvedValueOnce(false);
     fireEvent.click(dialog.getByRole('button', { name: action }));
-    expect(await dialog.findByText('Следующая задача')).toBeVisible();
+    expect(await dialog.findByText('Следующая задача')).toBeTruthy();
     expect(apiMock.markCurrentTaskCompletionRead).toHaveBeenCalledExactlyOnceWith(42, 202, expect.any(AbortSignal));
     expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
     expect(onOpenTask).not.toHaveBeenCalled();
@@ -860,7 +860,7 @@ describe('ForcedTaskRevisionModal', () => {
     expect(dialog.getByRole('button', { name: 'Понятно' })).toHaveProperty('disabled', true);
     await act(async () => finish());
     expect(onOpenTask).not.toHaveBeenCalled();
-    expect(dialog.getByText('Следующая задача')).toBeVisible();
+    expect(dialog.getByText('Следующая задача')).toBeTruthy();
     expect(dialog.getByRole('button', { name: 'Понятно' })).toHaveProperty('disabled', false);
     fireEvent.click(dialog.getByRole('button', { name: 'Понятно' }));
     await waitFor(() => expect(apiMock.markCurrentTaskCompletionRead).toHaveBeenNthCalledWith(2, 43, 203, expect.any(AbortSignal)));

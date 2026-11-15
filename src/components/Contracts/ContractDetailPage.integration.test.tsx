@@ -194,6 +194,13 @@ const savedTermination: typeof apiService.terminateContract = async (id, date, t
     : [`Согласованная сумма: ${settlement.agreedAmount}.`, financialTerms].filter(Boolean).join('\n'),
 });
 
+async function expectSavedAgreementTerms(...terms: string[]) {
+  const summary = await screen.findByText('Сохранённые условия соглашения', { selector: 'summary' });
+  const details = summary.closest('details')!;
+  expect(details.open).toBe(true);
+  for (const text of terms) expect(within(details).getByText(text)).toBeTruthy();
+}
+
 describe('ContractDetailPage integration', () => {
   beforeEach(() => {
     configureDocumentDeliveryTestApi('contract', 0, 0, false);
@@ -235,6 +242,7 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getClientsV2).mockReset();
     vi.mocked(apiService.getContractTerminationCheck).mockReset();
     vi.mocked(apiService.terminateContract).mockReset();
+    vi.mocked(apiService.cancelInvoice).mockReset();
     vi.mocked(apiService.updateContract).mockReset();
     vi.mocked(apiService.downloadContractDocument).mockReset();
     vi.mocked(apiService.prepareDocumentPrint).mockReset().mockResolvedValue(new Blob(['contract print']));
@@ -1628,7 +1636,7 @@ describe('ContractDetailPage integration', () => {
     const heading = await screen.findByRole('heading', { name: 'Платежи договора' });
     if (outcome === 'error') {
       const retry = await screen.findByRole('button', { name: 'Повторить загрузку платежей' });
-      expect(heading).toHaveFocus();
+      expect(document.activeElement).toBe(heading);
       fireEvent.click(retry);
     }
     await waitFor(() => expect(finishReturn).toBeTypeOf('function'));
@@ -1637,10 +1645,10 @@ describe('ContractDetailPage integration', () => {
     await act(async () => finishReturn(correctedPage));
     if (outcome === 'removed') {
       expect(await screen.findByText('Платежи не найдены')).toBeTruthy();
-      expect(heading).toHaveFocus();
+      expect(document.activeElement).toBe(heading);
     } else {
       const returned = await screen.findByRole('button', { name: '146' });
-      expect(outcome === 'error' ? heading : outcome === 'focus moved' ? search : returned).toHaveFocus();
+      expect(document.activeElement).toBe(outcome === 'error' ? heading : outcome === 'focus moved' ? search : returned);
     }
     expect(payments).toHaveBeenNthCalledWith(1, expect.objectContaining({ standalonePaidOnly: true, type: 'Expense', page: 2, search: 'госпошлина' }));
     if (outcome === 'error') expect(payments).toHaveBeenNthCalledWith(2, payments.mock.calls[0][0]);
@@ -3378,10 +3386,9 @@ describe('ContractDetailPage integration', () => {
     fireEvent.change(dialog.getByLabelText('Условия расторжения'), { target: { value: 'Условия в открытом окне' } });
     fireEvent.click(dialog.getByRole('button', { name: 'Оформить расторжение' }));
 
-    expect(await screen.findByText('Сохранённые условия')).toBeTruthy();
+    await expectSavedAgreementTerms('Сохранённые условия', 'Сохранённый расчёт');
     expect(screen.queryByRole('dialog', { name: /Расторжение договора/ })).toBeNull();
-    expect(screen.getByText('Сохранённый расчёт')).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Соглашение о расторжении' })).toHaveFocus();
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Соглашение о расторжении' }));
     expect(getContract).toHaveBeenLastCalledWith(77, { cache: 'no-store' });
     expect(terminate).toHaveBeenCalledTimes(1);
     expect(vi.mocked(apiService.getContractTerminationCheck)).toHaveBeenCalledTimes(1);
@@ -3405,10 +3412,10 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'Оформить расторжение' }));
 
     if (validRead) {
-      expect(await screen.findByText('Условия из сохранённого соглашения')).toBeVisible();
+      await expectSavedAgreementTerms('Условия из сохранённого соглашения');
       expect(screen.queryByRole('dialog', { name: /Расторжение договора/ })).toBeNull();
     } else {
-      expect(await dialog.findByText('CRM не подтвердила сохранение условий расторжения.')).toBeVisible();
+      expect(await dialog.findByText('CRM не подтвердила сохранение условий расторжения.', { selector: '[role="alert"]' })).toBeTruthy();
       expect(dialog.getByLabelText('Условия расторжения')).toHaveProperty('value', 'Условия из черновика');
     }
     expect(deliveryToastSuccess).not.toHaveBeenCalled();
@@ -3452,8 +3459,8 @@ describe('ContractDetailPage integration', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: /Расторжение договора/ })).toBeNull());
     expect(getContract).toHaveBeenLastCalledWith(77, { cache: 'no-store' });
     if (status === 'Terminated') {
-      expect(await screen.findByText('Условия коллеги')).toBeVisible();
-      expect(screen.getByRole('heading', { name: 'Соглашение о расторжении' })).toHaveFocus();
+      await expectSavedAgreementTerms('Условия коллеги');
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Соглашение о расторжении' }));
     }
   });
 
