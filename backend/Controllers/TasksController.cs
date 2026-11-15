@@ -4267,19 +4267,9 @@ public class TasksController : ControllerBase
                 return Conflict(new { message = "Статус задачи изменился. Откройте её заново перед сохранением." });
             }
 
-            if (isCompleted)
+            if (!TryResolveTaskResultFromSnapshot(previousStatus, nextStatus, snapshot.Result, entity.Result, ref nextResult))
             {
-                var originalResult = NormalizeOptional(snapshot.Result);
-                var currentResult = NormalizeOptional(entity.Result);
-                if (string.Equals(nextResult, originalResult, StringComparison.Ordinal))
-                {
-                    nextResult = currentResult;
-                }
-                else if (!string.Equals(currentResult, originalResult, StringComparison.Ordinal)
-                    && !string.Equals(currentResult, nextResult, StringComparison.Ordinal))
-                {
-                    return Conflict(new { message = "Результат задачи изменился. Откройте её заново, чтобы проверить актуальный текст." });
-                }
+                return Conflict(new { message = "Результат задачи изменился. Откройте её заново, чтобы проверить актуальный текст." });
             }
         }
         var updateAllowAdminForceCompletion = CanAdminForceCompleteTask(access, settings, nextStatus);
@@ -8119,6 +8109,25 @@ public class TasksController : ControllerBase
 
     private static string? NormalizeCompletionResult(string status, string? result)
         => NormalizeOptional(result);
+
+    private static bool TryResolveTaskResultFromSnapshot(string previousStatus, string nextStatus,
+        string? snapshotResult, string? savedResult, ref string? nextResult)
+    {
+        var original = NormalizeOptional(snapshotResult);
+        var current = NormalizeOptional(savedResult);
+        if (string.Equals(current, original, StringComparison.Ordinal)
+            || string.Equals(current, nextResult, StringComparison.Ordinal))
+            return true;
+
+        // A status action must use the result the editor actually confirmed.
+        var submitsResult = !string.Equals(previousStatus, nextStatus, StringComparison.OrdinalIgnoreCase)
+            && (string.Equals(nextStatus, "done", StringComparison.OrdinalIgnoreCase) || IsApprovalActiveStatus(nextStatus));
+        if (submitsResult || !string.Equals(nextResult, original, StringComparison.Ordinal))
+            return false;
+
+        nextResult = current;
+        return true;
+    }
 
     private static DateTime NormalizeUtcInstant(DateTime value)
         => CalendarTimeZoneHelper.NormalizeUtcInstant(value);

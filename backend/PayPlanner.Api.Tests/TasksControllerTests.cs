@@ -3695,6 +3695,54 @@ public partial class TasksControllerTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("done", "Исходный результат", false)]
+    [InlineData("done", "Мой новый результат", false)]
+    [InlineData("onApproval", "Исходный результат", false)]
+    [InlineData("overdueApproval", "Исходный результат", false)]
+    [InlineData("inProgress", "Мой новый результат", false)]
+    [InlineData("inProgress", "  Исходный результат  ", true)]
+    [InlineData("inProgress", "Сохранено в другом окне", true)]
+    public async Task UpdateTask_OpenTaskProtectsTheResultSavedInAnotherEditor(string status, string requestedResult, bool accepted)
+    {
+        await using var db = await CreateContextAsync();
+        var author = await CreateAdminUserAsync(db, "open-result-editor@fixture.local", "Редактор");
+        var client = await CreateClientAsync(db, "Клиент");
+        const string savedResult = "Сохранено в другом окне";
+        var task = await CreateTaskAsync(db, author.Id, client.Id, author.Id, result: savedResult, status: "inProgress");
+        var originalTitle = task.Title;
+        var notifications = new RecordingNotificationService();
+        var controller = CreateController(db, notifications, author);
+
+        var response = await controller.UpdateTask(task.Id, new UpsertTaskJournalItemRequest
+        {
+            ClientId = client.Id,
+            Title = "Уточнённое название",
+            DueAt = task.DueAt,
+            Status = status,
+            Result = requestedResult,
+            CompletionSnapshot = new TaskJournalCompletionSnapshotRequest { WasCompleted = false, Result = "Исходный результат" },
+        }, CancellationToken.None);
+
+        db.ChangeTracker.Clear();
+        var stored = await db.TaskJournalItems.AsNoTracking().SingleAsync(row => row.Id == task.Id);
+        Assert.Equal("inProgress", stored.Status);
+        Assert.Equal(savedResult, stored.Result);
+        Assert.Equal(accepted ? "Уточнённое название" : originalTitle, stored.Title);
+        if (accepted)
+        {
+            var dto = Assert.IsType<TaskJournalItemDto>(Assert.IsType<OkObjectResult>(response.Result).Value);
+            Assert.Equal(savedResult, dto.Result);
+        }
+        else
+        {
+            Assert.IsType<ConflictObjectResult>(response.Result);
+            Assert.Empty(await db.TaskJournalComments.Where(row => row.TaskJournalItemId == task.Id).ToArrayAsync());
+        }
+        Assert.Empty(await db.TaskStatusNotificationOutboxes.Where(row => row.TaskJournalItemId == task.Id).ToArrayAsync());
+        Assert.Empty(notifications.CompletedTaskIds);
+    }
+
     [Fact]
     public async Task UpdateTask_DoneWithoutResultRequiresResult()
     {
