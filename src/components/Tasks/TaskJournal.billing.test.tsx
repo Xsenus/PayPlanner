@@ -2402,6 +2402,61 @@ describe('TaskJournal', () => {
     })));
   });
 
+  it.each(['new operation', 'resume'])('keeps invoice matches out of bulk billing (%s)', async mode => {
+    const matched = createTask({ id: 700, title: 'Подготовка заявления', billingStatus: 'unbilled' });
+    const manual = createTask({ ...matched, id: 701, title: 'Отправка документов' });
+    const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 500, type: 'Income', status: 'Pending',
+      clientId: matched.clientId, billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z',
+      lineItems: [{ id: 1, name: matched.title, quantity: 1, unit: 'шт', price: 500 }],
+    };
+    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoice.mockResolvedValue(invoice);
+    await renderJournal([matched, manual], { billingAnalysisMode: true });
+    fireEvent.click(screen.getByRole('button', { name: /2 задачи без счёта/ }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Отправка документов' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    fireEvent.click(await dialog.findByRole('combobox', { name: /^Счёт для сверки/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
+    const name = mode === 'resume' ? 'Продолжить смену учёта' : 'Отметить как внутренние';
+    if (mode === 'resume') {
+      apiMock.bulkUpdateTaskJournalItems.mockResolvedValueOnce({ requested: 1, updated: 0, unchanged: 0, skipped: 0, conflicted: 1,
+        items: [{ id: manual.id, outcome: 'conflict', reason: 'versionConflict', updatedAt: manual.updatedAt }],
+      });
+      const initial = dialog.getByRole('button', { name: 'Отметить как внутренние' });
+      await waitFor(() => expect(initial).toBeEnabled());
+      fireEvent.click(initial);
+      const bulk = within(await screen.findByRole('dialog', { name: 'Отметить задачи как внутренние' }));
+      const submit = bulk.getByRole('button', { name: 'Отметить как внутренние' });
+      await waitFor(() => expect(submit).toBeEnabled());
+      fireEvent.click(submit);
+      await bulk.findByText(/Изменено: 0/);
+      fireEvent.click(bulk.getByRole('button', { name: 'Закрыть' }));
+    }
+
+    const matches = await dialog.findByRole('checkbox', { name: 'Только совпадения с позициями счёта на этой странице' });
+    await waitFor(() => expect(matches).toBeEnabled());
+    fireEvent.click(matches);
+    fireEvent.click(dialog.getByRole('button', { name: 'Отметить совпадения на странице (1)' }));
+    await dialog.findByText('Выбрано задач: 2');
+    expect(dialog.getByText(/Перед сменой учёта снимите отметки по совпадениям со счётом/)).toBeTruthy();
+    expect(dialog.getByRole('button', { name })).toBeDisabled();
+    if (mode === 'resume') expect(dialog.getByRole('button', { name: 'Начать смену учёта для отмеченных' })).toBeDisabled();
+    await waitFor(() => expect(dialog.getByRole('button', { name: 'Привязать к счёту' })).toBeEnabled());
+    expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledTimes(mode === 'resume' ? 1 : 0);
+
+    fireEvent.click(dialog.getByRole('button', { name: 'Снять отметки по совпадениям (1)' }));
+    fireEvent.click(matches);
+    expect(dialog.getByRole('checkbox', { name: /№701/ })).toHaveProperty('checked', true);
+    expect(dialog.getByRole('checkbox', { name: /№700/ })).toHaveProperty('checked', false);
+    const start = dialog.getByRole('button', { name });
+    await waitFor(() => expect(start).toBeEnabled());
+    fireEvent.click(start);
+    const bulk = within(await screen.findByRole('dialog', { name: 'Отметить задачи как внутренние' }));
+    expect(bulk.getByText(/#701 · Отправка документов/)).toBeTruthy();
+    expect(bulk.queryByText(/#700 · Подготовка заявления/)).toBeNull();
+  });
+
   it.each(['linked duplicate', 'changed price', 'changed before confirmation'])('removes only an obsolete quick selection after an invoice conflict (%s)', async change => {
     const automatic = createTask({ id: 700, title: 'Подготовка заявления', billingStatus: 'unbilled' });
     const manual = createTask({ ...automatic, id: 701, title: 'Отправка документов' });

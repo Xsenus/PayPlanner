@@ -778,9 +778,11 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const blockedOutsideList = selectedOutsideList.filter(task => linkBlocks.has(task.id)).length;
   const canAddMatchingPageTasks = selected.length + matchingPageTasks.length <= invoiceLinkTaskLimit;
   const taskActionsDisabled = busy || Boolean(selectionToRefresh);
-  const quickSelectionNeedsInvoice = quickSelections.current.size > 0 && !invoiceReady;
+  const quickSelectionCount = quickSelections.current.size;
+  const quickSelectionNeedsInvoice = quickSelectionCount > 0 && !invoiceReady;
   const billingActionsDisabled = taskActionsDisabled || linkCheckIncomplete || quickSelectionNeedsInvoice
     || Boolean(writeError || selectionRefreshError);
+  const bulkBillingDisabled = billingActionsDisabled || quickSelectionCount > 0 || !tasks;
   const pageGroups = new Map<string, TaskJournalItem[]>();
   for (const task of shownPageTasks) {
     const key = JSON.stringify([task.clientCaseId ?? null, task.billingContractId ?? null]);
@@ -810,7 +812,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     scopeLabel: `Сверка по клиенту, ${owner.name}`,
     identityKey,
     canEdit,
-    loading: billingActionsDisabled || tasks === null,
+    loading: bulkBillingDisabled,
     keepUnresolvedOnClose: true,
     internalOnly: true,
     canRetryTask: task => hasOwner(task) && canEditTask(task),
@@ -1946,16 +1948,17 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           <p className="text-sm text-amber-800">К существующему счёту можно привязать до {invoiceLinkTaskLimit} задач за один раз.</p>
         )}
         {selected.length > 0 && !hasCases ? <p className="text-sm text-amber-800">Для работы со счётом у каждой выбранной задачи должно быть указано дело.</p> : null}
-        {canCreate && quickSelections.current.size > 0 && (
+        {(canCreate || canEdit) && quickSelectionCount > 0 && (
           <div className="flex flex-wrap items-center gap-2 text-sm text-amber-800">
-            <p>Задачи, отмеченные по совпадению с существующим счётом, требуют сверки перед выставлением нового.</p>
+            {canCreate && <p>Задачи, отмеченные по совпадению с существующим счётом, требуют сверки перед выставлением нового.</p>}
+            {canEdit && <p>Перед сменой учёта снимите отметки по совпадениям со счётом. Отметки, которые вы поставили вручную, сохранятся.</p>}
             <button type="button" className="rounded border px-2 py-1 disabled:opacity-50"
               disabled={taskActionsDisabled || bulk.busy}
               onClick={() => {
                 unselectTasks([...quickSelections.current.keys()]);
                 setDraftError('');
               }}>
-              Снять отметки по совпадениям ({quickSelections.current.size})
+              Снять отметки по совпадениям ({quickSelectionCount})
             </button>
           </div>
         )}
@@ -2111,11 +2114,11 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
             disabled={billingActionsDisabled || bulk.busy || !tasks || !hasCases}
             onClick={() => void prepareDraft()}>{draftCheck.current ? 'Проверяем задачи для счёта…' : 'Подготовить новый счёт'}</button> : null}
           {canEdit && bulk.hasDraft && selected.length > 0 ? <button type="button" className="rounded border px-3 py-1.5 disabled:opacity-50"
-            disabled={billingActionsDisabled || bulk.busy || !tasks || !allEditable} onClick={() => void bulk.replace()}>
+            disabled={bulkBillingDisabled || bulk.busy || !allEditable} onClick={() => void bulk.replace()}>
             Начать смену учёта для отмеченных
           </button> : null}
           {canEdit ? <button type="button" className="rounded border px-3 py-1.5 disabled:opacity-50"
-            disabled={billingActionsDisabled || bulk.busy || !tasks || (!bulk.hasDraft && !allEditable)} onClick={bulk.begin}>
+            disabled={bulkBillingDisabled || bulk.busy || (!bulk.hasDraft && !allEditable)} onClick={bulk.begin}>
             {bulk.hasDraft ? 'Продолжить смену учёта' : 'Отметить как внутренние'}
           </button> : null}
         </div>
