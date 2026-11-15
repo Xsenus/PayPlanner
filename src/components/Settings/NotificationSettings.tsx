@@ -3009,6 +3009,7 @@ const maxDeliveryCancellationCodes = [
   'task-cancellation-no-longer-current',
   'task-access-revoked',
   'recipient-unlinked',
+  'recipient-link-conflict',
   'recipient-preference-disabled',
 ];
 
@@ -3064,6 +3065,8 @@ function maxDeliveryCancellationReason(code: string): string {
       return 'Не удалось подтвердить ссылку на задачу.';
     case 'recipient-unlinked':
       return 'У сотрудника больше нет подтверждённой привязки к MAX.';
+    case 'recipient-link-conflict':
+      return 'Один аккаунт MAX привязан к разным получателям CRM.';
     case 'recipient-preference-disabled':
       return 'Отправка недоступна по текущим настройкам получателя или его роли.';
     default:

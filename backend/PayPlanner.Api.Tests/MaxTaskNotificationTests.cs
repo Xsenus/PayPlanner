@@ -333,6 +333,65 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
+    [InlineData(true, MaxRecipientLinkStatuses.Verified, true)]
+    [InlineData(false, MaxRecipientLinkStatuses.Verified, false)]
+    [InlineData(true, MaxRecipientLinkStatuses.Blocked, false)]
+    public async Task TaskReminder_ChecksWhetherMaxAccountHasAnotherVerifiedOwner(bool otherOwner, string status, bool cancelled)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        task.DueAt = fixture.Now.AddMinutes(-1);
+        task.ChannelsJson = """["inApp"]""";
+        task.RemindersJson = """["atDue"]""";
+        await fixture.Db.SaveChangesAsync();
+        var message = await fixture.Outbox.QueueAsync(
+            TaskRequest(fixture, task, UserNotificationTypes.TaskReminder), default);
+        await AddMaxRecipientLinkForDeliveryTestAsync(fixture, otherOwner, status);
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+
+        Assert.Equal(cancelled ? MaxOutboxStatuses.Cancelled : MaxOutboxStatuses.Sent, message.Status);
+        Assert.Equal(cancelled ? "recipient-link-conflict" : null, message.LastErrorCode);
+        Assert.Equal(cancelled ? 0 : 1, api.Messages.Count);
+        Assert.Equal(!cancelled, message.SentAt.HasValue);
+    }
+
+    private static async Task<int> AddMaxRecipientLinkForDeliveryTestAsync(Fixture fixture, bool otherOwner, string status)
+    {
+        var original = await fixture.Db.MaxRecipientLinks.SingleAsync(item => item.UserId == fixture.UserId);
+        var ownerId = fixture.UserId;
+        if (otherOwner)
+        {
+            var roleId = await fixture.Db.Users.Where(item => item.Id == fixture.UserId).Select(item => item.RoleId).SingleAsync();
+            var other = new User
+            {
+                Email = "other-max-owner@example.test",
+                FullName = "Другой сотрудник",
+                PasswordHash = "hash",
+                RoleId = roleId,
+                IsActive = true,
+                IsApproved = true,
+            };
+            fixture.Db.Users.Add(other);
+            await fixture.Db.SaveChangesAsync();
+            ownerId = other.Id;
+        }
+        var link = new MaxRecipientLink
+        {
+            UserId = ownerId,
+            MaxUserId = original.MaxUserId,
+            MaxChatId = original.MaxChatId,
+            Status = status,
+            LinkTokenHash = "another-verified-link-test",
+            VerifiedAt = fixture.Now,
+        };
+        fixture.Db.MaxRecipientLinks.Add(link);
+        await fixture.Db.SaveChangesAsync();
+        return link.Id;
+    }
+
+    [Theory]
     [InlineData("due-date-changed", "task-reminder-outside-current-schedule")]
     [InlineData("reminder-removed", "task-reminder-settings-changed")]
     [InlineData("channel-disabled", "task-reminder-settings-changed")]
@@ -386,6 +445,7 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData("unassigned", "task-reminder-recipient-not-assigned")]
     [InlineData("access-revoked", "task-access-revoked")]
     [InlineData("max-unlinked", "recipient-unlinked")]
+    [InlineData("max-link-conflict", "recipient-link-conflict")]
     public async Task TaskReminder_RechecksTaskAfterDeliveryLeaseWrite(string changeKind, string expectedCode)
     {
         var change = new ChangeTaskAfterDeliveryLease(changeKind);
@@ -400,6 +460,8 @@ public sealed partial class MaxOutboxServiceTests
             TaskRequest(fixture, task, UserNotificationTypes.TaskReminder), CancellationToken.None);
         change.TaskId = task.Id;
         change.UserId = fixture.UserId;
+        if (changeKind == "max-link-conflict")
+            change.ConflictingLinkId = await AddMaxRecipientLinkForDeliveryTestAsync(fixture, otherOwner: true, MaxRecipientLinkStatuses.Blocked);
 
         var api = new RecordingApiClient();
         await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
@@ -463,6 +525,7 @@ public sealed partial class MaxOutboxServiceTests
     {
         public int TaskId { get; set; }
         public int UserId { get; set; }
+        public int ConflictingLinkId { get; set; }
         public bool Triggered { get; private set; }
 
         public override async ValueTask<int> NonQueryExecutedAsync(DbCommand command, CommandExecutedEventData eventData,
@@ -484,6 +547,7 @@ public sealed partial class MaxOutboxServiceTests
                     "unassigned" => ("""UPDATE "TaskJournalItems" SET "AssigneeUserId" = NULL WHERE "Id" = @id""", TaskId),
                     "access-revoked" => ("""UPDATE "RolePermissions" SET "CanView" = 0 WHERE "RoleId" = (SELECT "RoleId" FROM "Users" WHERE "Id" = @id) AND "Section" = 'tasks'""", UserId),
                     "max-unlinked" => ("""UPDATE "MaxRecipientLinks" SET "Status" = 'opted-out' WHERE "UserId" = @id""", UserId),
+                    "max-link-conflict" => ("""UPDATE "MaxRecipientLinks" SET "Status" = 'verified' WHERE "Id" = @id""", ConflictingLinkId),
                     _ => throw new ArgumentOutOfRangeException(nameof(changeKind)),
                 };
                 update.CommandText = sql;

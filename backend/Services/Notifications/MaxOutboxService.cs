@@ -1013,10 +1013,17 @@ public sealed class MaxOutboxProcessor(
     private async Task<string?> ReadRecipientCancellationAsync(MaxOutboxMessage message, long recipientId,
         string? notificationType, CancellationToken ct)
     {
-        var linkValid = await db.MaxRecipientLinks.AsNoTracking().AnyAsync(link => link.Id == message.RecipientLinkId
-            && link.Status == MaxRecipientLinkStatuses.Verified && link.MaxUserId == recipientId
-            && link.UserId == message.RecipientUserId, ct);
-        if (!linkValid) return "recipient-unlinked";
+        var portalAccountId = message.RecipientLink.ClientPortalAccountId;
+        var conflictingOwner = await db.MaxRecipientLinks.AsNoTracking()
+            .Where(link => link.Id == message.RecipientLinkId
+                && link.Status == MaxRecipientLinkStatuses.Verified && link.MaxUserId == recipientId
+                && link.UserId == message.RecipientUserId && link.ClientPortalAccountId == portalAccountId)
+            .Select(link => (bool?)db.MaxRecipientLinks.Any(other => other.MaxUserId == recipientId
+                && other.Status == MaxRecipientLinkStatuses.Verified
+                && (other.UserId != link.UserId || other.ClientPortalAccountId != link.ClientPortalAccountId)))
+            .SingleOrDefaultAsync(ct);
+        if (conflictingOwner is null) return "recipient-unlinked";
+        if (conflictingOwner is true) return "recipient-link-conflict";
         if (notificationType is null) return null;
 
         var userId = message.RecipientUserId!.Value;

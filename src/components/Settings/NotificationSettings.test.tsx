@@ -122,6 +122,7 @@ describe('журнал доставки', () => {
       ['cancelled', 'task-source-unresolved'],
       ['cancelled', 'task-schedule-conflict-no-longer-current'],
       ['cancelled', 'task-cancellation-no-longer-current'],
+      ['cancelled', 'recipient-link-conflict'],
       ['failed', 'delivery-outcome-unknown'],
       ['failed', 'provider-timeout'],
       ['cancelled', 'future-reason'],
@@ -157,6 +158,9 @@ describe('журнал доставки', () => {
       expect(screen.getByText(duplicateCompletionReason, { selector: 'span' }).getAttribute('title')).toBe('task-completion-duplicate');
       expect(screen.getByText(duplicateCompletionReason, { selector: 'option' })).toHaveProperty('value', 'task-completion-duplicate');
       expect(screen.getByText('Получатель больше не указан исполнителем задачи.', { selector: 'span' })).toBeTruthy();
+      const recipientConflict = 'Один аккаунт MAX привязан к разным получателям CRM.';
+      expect(screen.getByText(recipientConflict, { selector: 'span' }).getAttribute('title')).toBe('recipient-link-conflict');
+      expect(screen.getByText(recipientConflict, { selector: 'option' })).toHaveProperty('value', 'recipient-link-conflict');
       expect(screen.getByText('Этот вид напоминания или уведомления в CRM выключены в задаче.', { selector: 'span' })).toBeTruthy();
       expect(screen.getByText('Напоминание не соответствует текущему сроку или времени отправки.', { selector: 'span' })).toBeTruthy();
       const dueAtReason = 'Срок изменился, задача закрыта или получатель больше не участвует в задаче.';
