@@ -349,6 +349,8 @@ public class InvoicesController : ControllerBase
                     : HasOutstandingSummaryBalance(item))));
             var orderedItems = ApplyInvoiceSort(filteredItems, sortBy, sortDir).ToList();
             var filteredTotal = orderedItems.Count;
+            decimal? debtAmount = overdueOnly ? orderedItems.Sum(item => item.OverdueOutstanding.GetValueOrDefault())
+                : outstandingOnly ? orderedItems.Sum(item => item.OutstandingAmount) : null;
             var filteredTotalPages = Math.Max(1, (int)Math.Ceiling(filteredTotal / (double)pageSize));
             if (page > filteredTotalPages)
             {
@@ -364,7 +366,7 @@ public class InvoicesController : ControllerBase
                 await EnrichInvoiceMetadataAsync(filteredPageItems, ct);
             }
 
-            return Ok(new { items = filteredPageItems, total = filteredTotal, page, pageSize });
+            return Ok(new { items = filteredPageItems, total = filteredTotal, page, pageSize, debtAmount });
         }
 
         var query = BuildInvoiceQuery(visibility);

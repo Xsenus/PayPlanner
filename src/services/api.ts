@@ -4903,7 +4903,7 @@ export class ApiService {
       page: params?.page ?? 1,
       pageSize: params?.pageSize ?? 20,
     });
-    return this.request<PagedResult<Invoice>>(`/invoices${q}`, options);
+    return this.request<PagedResult<Invoice> & { debtAmount?: number | null }>(`/invoices${q}`, options);
   }
 
   async getInvoice(id: number, options?: { signal?: AbortSignal }) {

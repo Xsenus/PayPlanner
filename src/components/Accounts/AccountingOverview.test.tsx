@@ -1317,6 +1317,42 @@ describe('AccountingOverview', () => {
     expect(income.getByRole('button', { name: 'Счёт № Income-просрочка-2' })).toBeTruthy();
   });
 
+  it.each(['outstanding', 'overdue'] as const)('refreshes the overview when the %s invoice list no longer matches it', async filter => {
+    vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
+    const empty = { amount: 0, count: 0 };
+    let settled = false;
+    vi.mocked(apiService.getInvoicesSummary).mockImplementation(async () => ({
+      total: { amount: 1000, count: 2 }, paid: empty, pending: { amount: settled ? 250 : 500, count: 2 },
+      overdue: empty, outstandingInvoiceCount: 2, overdueOutstanding: settled ? 100 : 200,
+    }));
+    const row = { id: 48, number: 'Д-48', date: '2026-11-12', createdAt: '2026-11-12', type: 'Income' as const,
+      amount: 500, outstandingAmount: 125, overdueOutstanding: 50, status: 'Processing' as const, isPaid: false };
+    const page = { total: 2, page: 1, pageSize: 5, debtAmount: filter === 'overdue' ? 100 : 250,
+      items: [row, { ...row, id: 49, number: 'Д-49' }] };
+    const list = vi.mocked(apiService.getInvoices);
+    list.mockResolvedValueOnce({ ...page, items: [{ ...row, date: '2026-10-31' }, page.items[1]] }).mockResolvedValue(page);
+
+    render(<AccountingOverview {...props} canViewAccounts />);
+    const income = within(screen.getByRole('heading', { name: 'Доходные счета за период' }).closest('section')!);
+    fireEvent.click(await income.findByRole('button', {
+      name: filter === 'overdue' ? /^Показать просроченные доходные счета/ : /^Показать доходные счета с остатком/,
+    }));
+    await income.findByRole('button', { name: 'Повторить загрузку счетов' });
+    expect(income.queryByRole('button', { name: 'Счёт № Д-48' })).toBeNull();
+    fireEvent.click(income.getByRole('button', { name: 'Повторить загрузку счетов' }));
+    const refresh = await income.findByRole('button', { name: 'Обновить обзор' });
+    expect(income.getByText('Сводка и список счетов расходятся. Обновите обзор.')).toBeTruthy();
+    expect(income.queryByRole('button', { name: 'Счёт № Д-48' })).toBeNull();
+
+    settled = true;
+    fireEvent.click(refresh);
+    fireEvent.click(await income.findByRole('button', { name: 'Счёт № Д-48' }));
+    expect(props.onOpenInvoice).toHaveBeenCalledExactlyOnceWith(48, 'Income');
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(list.mock.calls.map(([query]) => [query?.type, query?.outstandingOnly, query?.overdueOnly]))
+      .toEqual(Array.from({ length: 3 }, () => ['Income', filter === 'outstanding' ? true : undefined, filter === 'overdue' ? true : undefined]));
+  });
+
   it.each([[false, true], [true, false], [true, undefined], [true, true]])('requires a payment handler (%s) and confirmed access (%s)', async (hasHandler, canOpenPayment) => {
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });

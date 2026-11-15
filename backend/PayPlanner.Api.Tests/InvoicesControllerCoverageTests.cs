@@ -188,11 +188,13 @@ public class InvoicesControllerCoverageTests
         var firstPage = await ReadPage(1);
         var overdue = Assert.Single(GetAnonymousProperty<List<InvoiceDto>>(firstPage.Value, "items"));
         Assert.Equal(2, GetAnonymousProperty<int>(firstPage.Value, "total"));
+        Assert.Equal(1300m, GetAnonymousProperty<decimal>(firstPage.Value, "debtAmount"));
         Assert.Equal(id, overdue.Id);
         Assert.Equal(500m, overdue.OutstandingAmount);
         Assert.Equal(summary.OverdueOutstanding, overdue.OverdueOutstanding);
 
         var secondPage = await ReadPage(2);
+        Assert.Equal(1300m, GetAnonymousProperty<decimal>(secondPage.Value, "debtAmount"));
         var futureRow = Assert.Single(GetAnonymousProperty<List<InvoiceDto>>(secondPage.Value, "items"));
         Assert.Equal(futureId, futureRow.Id);
         Assert.Equal(0m, futureRow.OverdueOutstanding);
@@ -201,6 +203,7 @@ public class InvoicesControllerCoverageTests
             null, PaymentType.Expense, "date", "asc", page: 2, pageSize: 1, overdueOnly: true));
         Assert.Equal(1, GetAnonymousProperty<int>(overdueOnly.Value, "total"));
         Assert.Equal(1, GetAnonymousProperty<int>(overdueOnly.Value, "page"));
+        Assert.Equal(summary.OverdueOutstanding, GetAnonymousProperty<decimal>(overdueOnly.Value, "debtAmount"));
         var filtered = Assert.Single(GetAnonymousProperty<List<InvoiceDto>>(overdueOnly.Value, "items"));
         Assert.Equal(id, filtered.Id);
         Assert.Equal(summary.OverdueOutstanding, filtered.OverdueOutstanding);
