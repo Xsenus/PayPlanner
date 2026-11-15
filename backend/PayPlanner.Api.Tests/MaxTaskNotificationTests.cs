@@ -700,6 +700,7 @@ public sealed partial class MaxOutboxServiceTests
                     "reopened" => ("""UPDATE "TaskJournalItems" SET "Status" = 'new' WHERE "Id" = @id""", TaskId),
                     "renamed" => ("""UPDATE "TaskJournalItems" SET "Title" = 'Актуальное название' WHERE "Id" = @id""", TaskId),
                     "unassigned" => ("""UPDATE "TaskJournalItems" SET "AssigneeUserId" = NULL WHERE "Id" = @id""", TaskId),
+                    "channel-disabled" => ("""UPDATE "TaskJournalItems" SET "ChannelsJson" = '["email"]' WHERE "Id" = @id""", TaskId),
                     "access-revoked" => ("""UPDATE "RolePermissions" SET "CanView" = 0 WHERE "RoleId" = (SELECT "RoleId" FROM "Users" WHERE "Id" = @id) AND "Section" = 'tasks'""", UserId),
                     "max-unlinked" => ("""UPDATE "MaxRecipientLinks" SET "Status" = 'opted-out' WHERE "UserId" = @id""", UserId),
                     "max-link-conflict" => ("""UPDATE "MaxRecipientLinks" SET "Status" = 'verified' WHERE "Id" = @id""", ConflictingLinkId),
@@ -954,24 +955,32 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData("closed", false)]
     [InlineData("reopened", false)]
     [InlineData("current-overdue", true)]
+    [InlineData("legacy-overdue", true)]
     [InlineData("overdue-new-cycle", false)]
     [InlineData("moved-deadline", false)]
     [InlineData("previous-day", false)]
     [InlineData("missing-source", false)]
+    [InlineData("channel-disabled", false)]
+    [InlineData("late-channel-disabled", false)]
+    [InlineData("changed-approver", false)]
     public async Task ApprovalDeliveryRechecksStageRecipientAndDeadline(string state, bool shouldSend)
     {
-        await using var fixture = await Fixture.CreateAsync();
+        var lateChange = state == "late-channel-disabled" ? new ChangeTaskAfterDeliveryLease("channel-disabled") : null;
+        await using var fixture = await Fixture.CreateAsync(interceptor: lateChange);
         var task = await AddMaxTaskAsync(fixture);
         (await fixture.Db.RolePermissions.SingleAsync()).ViewScope = DataVisibilityScope.All;
         task.AssigneeUserId = null;
         task.Status = "onApproval";
+        task.ChannelsJson = """["inApp"]""";
         task.ApprovalDueAt = fixture.Now.AddMinutes(-1);
+        if (state == "changed-approver") task.AuthorUserId = fixture.UserId;
         var approver = new TaskJournalParticipant { UserId = fixture.UserId, Role = "approver", SortOrder = 0 };
         task.Participants.Add(approver);
         task.Participants.Add(new TaskJournalParticipant { Role = "approver", SortOrder = 1 });
         await fixture.Db.SaveChangesAsync();
 
-        var overdue = state is "current-overdue" or "overdue-new-cycle" or "moved-deadline" or "missing-source" or "previous-day";
+        var overdue = state is "current-overdue" or "legacy-overdue" or "overdue-new-cycle" or "moved-deadline"
+            or "missing-source" or "previous-day" or "channel-disabled" or "late-channel-disabled" or "changed-approver";
         var type = overdue ? UserNotificationTypes.TaskApprovalOverdue : UserNotificationTypes.TaskApprovalRequested;
         var zone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(fixture.Db, fixture.UserId, default);
         var day = CalendarTimeZoneHelper.ToUserLocal(fixture.Now, zone).AddDays(state == "previous-day" ? -1 : 0);
@@ -986,14 +995,17 @@ public sealed partial class MaxOutboxServiceTests
         }
         else if (state != "missing-source")
         {
+            var metadata = new Dictionary<string, object?>
+            {
+                ["currentApproverId"] = approver.Id,
+                ["approvalDueAt"] = task.ApprovalDueAt,
+                ["statusTransitionToken"] = task.StatusTransitionToken,
+            };
+            if (state != "legacy-overdue") metadata["currentApproverUserId"] = approver.UserId;
             fixture.Db.UserNotifications.Add(new UserNotification
             {
                 RecipientUserId = fixture.UserId, Type = type, EventKey = key, ObjectType = "task", ObjectId = task.Id,
-                MetadataJson = JsonSerializer.Serialize(new
-                {
-                    currentApproverId = approver.Id, approvalDueAt = task.ApprovalDueAt,
-                    statusTransitionToken = task.StatusTransitionToken,
-                }),
+                MetadataJson = JsonSerializer.Serialize(metadata),
             });
         }
         await fixture.Db.SaveChangesAsync();
@@ -1002,6 +1014,9 @@ public sealed partial class MaxOutboxServiceTests
         if (state == "other-stage") approver.ApprovalStatus = "approved";
         if (state is "closed" or "reopened" or "overdue-new-cycle") task.Status = "done";
         if (state == "moved-deadline") task.ApprovalDueAt = fixture.Now.AddSeconds(-10);
+        if (state == "channel-disabled") task.ChannelsJson = """["email"]""";
+        if (state == "changed-approver") approver.UserId = null;
+        if (lateChange is not null) lateChange.TaskId = task.Id;
         await fixture.Db.SaveChangesAsync();
         if (state is "reopened" or "overdue-new-cycle")
         {
@@ -1011,6 +1026,7 @@ public sealed partial class MaxOutboxServiceTests
 
         var api = new RecordingApiClient();
         await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+        if (lateChange is not null) Assert.True(lateChange.Triggered);
         Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, message.Status);
         Assert.Equal(shouldSend ? null : "task-approval-no-longer-current", message.LastErrorCode);
         Assert.Equal(shouldSend ? 1 : 0, api.Messages.Count);

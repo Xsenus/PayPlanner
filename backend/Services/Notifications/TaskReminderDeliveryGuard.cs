@@ -42,7 +42,7 @@ internal static class TaskReminderDeliveryGuard
             return (null, null, "task-reminder-recipient-not-assigned");
 
         // MAX is queued from the CRM notification created by the task's in-app channel.
-        if (!ContainsSetting(task.ChannelsJson, NotificationChannels.InApp)
+        if (!HasInAppChannel(task.ChannelsJson)
             || !ContainsSetting(task.RemindersJson, parts[3]))
             return (null, null, "task-reminder-settings-changed");
 
@@ -106,6 +106,9 @@ internal static class TaskReminderDeliveryGuard
         catch (JsonException) { return false; }
     }
 
+    internal static bool HasInAppChannel(string? channelsJson)
+        => ContainsSetting(channelsJson, NotificationChannels.InApp);
+
     internal static async Task<bool> CanSendWebPushAsync(PaymentContext context, UserNotification notification,
         DateTime nowUtc, CancellationToken ct)
     {
@@ -145,7 +148,7 @@ internal static class TaskReminderDeliveryGuard
             .ApplyTaskVisibility(access.Visibility, context)
             .Select(item => new { item.DueAt, item.RemindersJson, item.ChannelsJson })
             .SingleOrDefaultAsync(ct);
-        return task is not null && ContainsSetting(task.ChannelsJson, NotificationChannels.InApp)
+        return task is not null && HasInAppChannel(task.ChannelsJson)
             && ContainsSetting(task.RemindersJson, parts[3])
             && HasCurrentOriginalDueAt(parts[3], notification.MetadataJson, task.DueAt)
             && await MatchesCurrentScheduleAsync(context, notification.RecipientUserId, task.DueAt, parts[3], parts[4], nowUtc, ct);

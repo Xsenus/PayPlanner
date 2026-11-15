@@ -1310,7 +1310,7 @@ public sealed class MaxOutboxProcessor(
                 && (task.Status.ToLower() == "onapproval" || task.Status.ToLower() == "overdueapproval"))
             .Select(task => new
             {
-                task.Title, task.StatusTransitionToken, task.ApprovalDueAt,
+                task.Title, task.StatusTransitionToken, task.ApprovalDueAt, task.ChannelsJson,
                 IsParticipant = task.AuthorUserId == recipientId || task.AssigneeUserId == recipientId
                     || task.Participants.Any(participant => participant.UserId == recipientId && participant.Role.ToLower() != "approver"),
                 Approver = task.Participants.Where(participant => participant.Role.ToLower() == "approver"
@@ -1327,7 +1327,8 @@ public sealed class MaxOutboxProcessor(
 
         if (notificationType == UserNotificationTypes.TaskApprovalOverdue)
         {
-            if (current.ApprovalDueAt is not { } due || due > nowUtc || metadata is null) return null;
+            if (current.ApprovalDueAt is not { } due || due > nowUtc || metadata is null
+                || !TaskReminderDeliveryGuard.HasInAppChannel(current.ChannelsJson)) return null;
             var zone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(db, recipientId, ct);
             var day = CalendarTimeZoneHelper.ToUserLocal(nowUtc, zone).ToString("yyyyMMdd", CultureInfo.InvariantCulture);
             if (eventKey != FormattableString.Invariant($"task:{taskId}:approval-overdue:{day}")) return null;
@@ -1338,6 +1339,7 @@ public sealed class MaxOutboxProcessor(
                 return root.ValueKind == JsonValueKind.Object
                     && root.TryGetProperty("currentApproverId", out var stage) && stage.ValueKind == JsonValueKind.Number
                     && stage.TryGetInt32(out var stageId) && stageId == approver.Id
+                    && MatchesApprovalReminderApprover(root, approver.UserId)
                     && root.TryGetProperty("approvalDueAt", out var deadline) && deadline.ValueKind == JsonValueKind.String
                     && DateTimeOffset.TryParse(deadline.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal,
                         out var originalDue) && originalDue.UtcDateTime == due
@@ -1354,6 +1356,18 @@ public sealed class MaxOutboxProcessor(
         var legacyPrefix = FormattableString.Invariant($"task:{taskId}:approval-request:{approver.Id}:");
         return current.RequestedStageId == approver.Id || eventKey.StartsWith(legacyPrefix, StringComparison.Ordinal)
             ? current.Title : null;
+    }
+
+    private static bool MatchesApprovalReminderApprover(JsonElement metadata, int? currentApproverUserId)
+    {
+        if (!metadata.TryGetProperty("currentApproverUserId", out var user)) return true;
+
+        return user.ValueKind switch
+        {
+            JsonValueKind.Null => currentApproverUserId is null,
+            JsonValueKind.Number => user.TryGetInt32(out var userId) && userId == currentApproverUserId,
+            _ => false,
+        };
     }
 
     private static IQueryable<TaskJournalItem> ForTaskParticipants(IQueryable<TaskJournalItem> tasks, int recipientId)
