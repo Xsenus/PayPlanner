@@ -311,6 +311,35 @@ describe('TaskJournal', () => {
     expect(toastMock.success).toHaveBeenCalledWith(expect.stringContaining('Обновлено задач: 1'), 'Журнал задач');
   });
 
+  it.each(['done', 'onApproval', 'overdueApproval'] as const)('keeps only tasks missing a result selected after bulk %s', async (status) => {
+    const ready = createTask({ id: 101, title: 'Есть результат', result: 'Готово' });
+    const missing = createTask({ id: 102, title: 'Требуется результат', result: '' });
+    const unrelated = createTask({ id: 103, title: 'Не выбрана', result: '' });
+    await renderJournal([ready, missing, unrelated], { waitForTitle: ready.title });
+    const selection = (title: string) => screen.getByRole('checkbox', { name: `Выбрать задачу ${title}` });
+    fireEvent.click(selection(ready.title));
+    fireEvent.click(selection(missing.title));
+    apiMock.bulkUpdateTaskJournalItems.mockResolvedValueOnce({
+      requested: 2, updated: 1, skipped: 1, resultRequiredTaskIds: [102],
+    });
+
+    const statusPicker = screen.getByLabelText('Массово изменить статус');
+    fireEvent.change(statusPicker, { target: { value: status } });
+    fireEvent.click(screen.getByRole('button', { name: 'Применить' }));
+
+    await waitFor(() => expect(selection(ready.title)).toHaveProperty('checked', false));
+    expect(selection(missing.title)).toHaveProperty('checked', true);
+    expect(selection(unrelated.title)).toHaveProperty('checked', false);
+    expect(statusPicker).toHaveProperty('value', '');
+    expect(toastMock.info).toHaveBeenCalledWith(
+      'Обновлено задач: 1. Пропущено: 1. В отмеченных задачах сначала заполните результат.', 'Журнал задач',
+    );
+    expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledExactlyOnceWith({
+      ids: expect.arrayContaining([101, 102]), status,
+    });
+    expect(apiMock.bulkUpdateTaskJournalItems.mock.calls[0][0].ids).toHaveLength(2);
+  });
+
   it('shows partial page selection in the header and selects only the displayed tasks', async () => {
     const first = createTask({ id: 101, title: 'Первая выбранная' });
     const second = createTask({ id: 102, title: 'Вторая выбранная' });

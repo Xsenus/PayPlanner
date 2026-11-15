@@ -4898,6 +4898,7 @@ public class TasksController : ControllerBase
             .ToListAsync(ct);
 
         var updated = 0;
+        var resultRequiredTaskIds = new List<int>();
         var notifications = new List<(TaskJournalItem Task, IReadOnlyList<string> ChangeLabels, bool BecameCancelled, bool AssigneeChanged, int? PreviousAssigneeUserId, string? PreviousAssigneeName, TaskStatusNotificationOutbox? StatusNotification)>();
         var now = DateTime.UtcNow;
         foreach (var entity in entities)
@@ -4929,9 +4930,19 @@ public class TasksController : ControllerBase
             {
                 var effectiveDueAt = requestDueAt ?? entity.DueAt;
                 var bulkAllowAdminForceCompletion = CanAdminForceCompleteTask(access, settings, nextStatus);
-                if (ValidateRevisionDueAt(nextStatus, effectiveDueAt, now) is not null
-                    || ValidateStatusRules(nextStatus, nextResult, entity.Participants, settings.RequireCompletionResult, bulkAllowAdminForceCompletion) is not null)
+                if (ValidateRevisionDueAt(nextStatus, effectiveDueAt, now) is not null)
                 {
+                    continue;
+                }
+
+                var statusValidation = ValidateStatusRules(
+                    nextStatus, nextResult, entity.Participants, settings.RequireCompletionResult, bulkAllowAdminForceCompletion);
+                if (statusValidation is not null)
+                {
+                    if (RequiresTaskResult(nextStatus, nextResult, settings.RequireCompletionResult))
+                    {
+                        resultRequiredTaskIds.Add(entity.Id);
+                    }
                     continue;
                 }
             }
@@ -5098,6 +5109,7 @@ public class TasksController : ControllerBase
             requested = ids.Count,
             updated,
             skipped = ids.Count - updated,
+            resultRequiredTaskIds,
         });
     }
 
@@ -8980,6 +8992,10 @@ public class TasksController : ControllerBase
             allowPendingApproverCompletion);
     }
 
+    private static bool RequiresTaskResult(string status, string? result, bool requireCompletionResult)
+        => requireCompletionResult && string.IsNullOrWhiteSpace(result)
+            && (string.Equals(status, "done", StringComparison.OrdinalIgnoreCase) || IsApprovalActiveStatus(status));
+
     private static string? ValidateStatusRules(
         string status,
         string? result,
@@ -8988,18 +9004,11 @@ public class TasksController : ControllerBase
         bool requireCompletionResult,
         bool allowPendingApproverCompletion = false)
     {
-        if (string.Equals(status, "done", StringComparison.OrdinalIgnoreCase)
-            && requireCompletionResult
-            && string.IsNullOrWhiteSpace(result))
+        if (RequiresTaskResult(status, result, requireCompletionResult))
         {
-            return "Перед завершением задачи заполните результат.";
-        }
-
-        if (IsApprovalActiveStatus(status)
-            && requireCompletionResult
-            && string.IsNullOrWhiteSpace(result))
-        {
-            return "Перед отправкой задачи на согласование заполните результат.";
+            return string.Equals(status, "done", StringComparison.OrdinalIgnoreCase)
+                ? "Перед завершением задачи заполните результат."
+                : "Перед отправкой задачи на согласование заполните результат.";
         }
 
         if (string.Equals(status, "done", StringComparison.OrdinalIgnoreCase)

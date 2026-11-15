@@ -5421,6 +5421,9 @@ export function TaskJournal({
     contextFilter?.clientId ?? null, contextFilter?.legalEntityId ?? null,
     permissions.tasks, isAdminUser, Boolean(offlineCalendarSnapshot), taskSettings.taskCardWindowMode,
   ]);
+  const bulkUpdateOwner = useDocumentDeliveryOwner(JSON.stringify([
+    modalBillingReadScope, listFilterKey, taskPage, viewMode, routeTaskId, selectedTasksForBulk.map(task => task.id),
+  ]));
   const { scope: reconciliationScope, capture: captureReconciliation } = useDocumentDeliveryOwner(
     JSON.stringify([modalBillingReadScope, permissions.accounts, billingAnalysisMode, isApprovalsMode, counterpartyFilter]),
   );
@@ -5970,18 +5973,33 @@ export function TaskJournal({
       return;
     }
 
+    const operation = bulkUpdateOwner.begin('update');
+    if (!operation) return;
     setBulkSaving(true);
     try {
       const result = await apiService.bulkUpdateTaskJournalItems(payload);
+      if (!operation.isCurrent()) return;
+
+      const resultRequired = new Set(result.resultRequiredTaskIds ?? []);
+      const needsResult = new Set(ids.filter(id => resultRequired.has(id)));
       const skippedText = result.skipped > 0 ? ` Пропущено: ${result.skipped}.` : '';
-      toast.success(`Обновлено задач: ${result.updated}.${skippedText}`, 'Журнал задач');
-      clearBulkSelection();
+      const totals = `Обновлено задач: ${result.updated}.${skippedText}`;
+      if (needsResult.size > 0) {
+        toast.info(`${totals} В отмеченных задачах сначала заполните результат.`, 'Журнал задач');
+      } else {
+        toast.success(totals, 'Журнал задач');
+      }
+
+      setSelectedTaskIds(needsResult);
       resetBulkFields();
-      await refreshTasks();
       emitTaskChange();
+      await refreshTasks();
     } catch (error) {
-      toast.error(extractDisplayErrorMessage(error, 'Не удалось выполнить массовое изменение задач.'), 'Журнал задач');
+      if (operation.isCurrent()) {
+        toast.error(extractDisplayErrorMessage(error, 'Не удалось выполнить массовое изменение задач.'), 'Журнал задач');
+      }
     } finally {
+      operation.finish();
       setBulkSaving(false);
     }
   };

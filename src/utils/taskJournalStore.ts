@@ -360,7 +360,8 @@ export interface TaskJournalBulkUpdateResult {
   requested: number;
   updated: number;
   skipped: number;
-  // Legacy status/assignee bulk responses do not contain billing outcomes.
+  resultRequiredTaskIds?: number[];
+  // Status/assignee bulk responses do not contain billing outcomes.
   unchanged?: number;
   conflicted?: number;
   items?: TaskBillingBulkItemResult[];

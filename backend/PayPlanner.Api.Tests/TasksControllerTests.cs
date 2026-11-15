@@ -11314,25 +11314,33 @@ public partial class TasksControllerTests : IDisposable
         });
     }
 
-    [Fact]
-    public async Task BulkUpdateTasks_DoneWithoutResultSkipsTask()
+    [Theory]
+    [InlineData("done")]
+    [InlineData("onApproval")]
+    [InlineData("overdueApproval")]
+    public async Task BulkUpdateTasks_ReportsVisibleTasksThatNeedAResult(string status)
     {
         await using var db = await CreateContextAsync();
-        var author = await CreateAdminUserAsync(db, "author@example.com", "Автор");
+        var author = await CreateTaskUserAsync(db, "author@example.com", "Автор", canEdit: true);
+        var other = await CreateTaskUserAsync(db, "other@example.com", "Другой сотрудник", canEdit: true);
         var client = await CreateClientAsync(db, "Иванов Иван Иванович");
         var task = await CreateTaskAsync(db, author.Id, client.Id, author.Id, result: null);
+        var hidden = await CreateTaskAsync(db, other.Id, client.Id, other.Id, result: null);
         var notificationService = new RecordingNotificationService();
         var controller = CreateController(db, notificationService, author);
 
         var result = await controller.BulkUpdateTasks(new BulkUpdateTaskJournalItemsRequest
         {
-            Ids = [task.Id],
-            Status = "done",
+            Ids = [task.Id, hidden.Id],
+            Status = status,
         }, CancellationToken.None);
 
         var ok = Assert.IsType<OkObjectResult>(result.Result);
         Assert.Equal(0, GetAnonymousInt(ok.Value, "updated"));
-        Assert.Equal(1, GetAnonymousInt(ok.Value, "skipped"));
+        Assert.Equal(2, GetAnonymousInt(ok.Value, "skipped"));
+        var resultRequiredTaskIds = Assert.IsAssignableFrom<IEnumerable<int>>(
+            ok.Value!.GetType().GetProperty("resultRequiredTaskIds")!.GetValue(ok.Value));
+        Assert.Equal(new[] { task.Id }, resultRequiredTaskIds);
 
         var stored = await db.TaskJournalItems.SingleAsync(item => item.Id == task.Id);
         Assert.Equal("new", stored.Status);
