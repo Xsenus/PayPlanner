@@ -7047,7 +7047,7 @@ export class ApiService {
   }
 
   async getSalesRequest(id: number) {
-    return this.request<SalesRequestDetail>(`/requests/${id}`);
+    return this.request<SalesRequestDetail>(`/requests/${id}`, { cache: 'no-store' });
   }
 
   async getSalesRequestServiceInvoice(id: number) {

@@ -12,7 +12,7 @@ import type {
   SalesRequestSource,
   SalesRequestStatusItem,
 } from '../../types';
-import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { extractDisplayErrorMessage, isUncertainSaveOutcome } from '../../utils/errorUtils';
 import { formatDateTimeInTimeZone, parseInstant } from '../../utils/timeZoneDate';
 import { SalesRequestFunnelSettings } from './SalesRequestFunnelSettings';
 import { SalesRequestInvoice } from './SalesRequestInvoice';
@@ -60,6 +60,20 @@ const money = (value: number) => value.toLocaleString('ru-RU', { minimumFraction
 const listPageSize = 50;
 const stagePageSize = 10;
 type StageQuery = Parameters<typeof apiService.getSalesRequestStageCounts>[0];
+
+function confirmsStageCounts(data: Awaited<ReturnType<typeof apiService.getSalesRequestStageCounts>>, query: StageQuery) {
+  if (!data || !Number.isSafeInteger(data.total) || data.total < 0 || !Array.isArray(data.stageCounts)) return false;
+  const stageIds = new Set<number>();
+  let total = 0;
+  for (const stage of data.stageCounts) {
+    if (!stage || !Number.isSafeInteger(stage.statusId) || stage.statusId <= 0 || stageIds.has(stage.statusId)
+      || (query.statusId !== undefined && stage.statusId !== query.statusId)
+      || !Number.isSafeInteger(stage.total) || stage.total < 0 || stage.total > data.total - total) return false;
+    stageIds.add(stage.statusId);
+    total += stage.total;
+  }
+  return total === data.total;
+}
 
 function isCurrentStagePage(data: Awaited<ReturnType<typeof apiService.getSalesRequests>>, statusId: number, page: number, closed: boolean) {
   if (!data || data.page !== page || !Number.isSafeInteger(data.total) || data.total < 0 || !Array.isArray(data.items)
@@ -338,7 +352,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
     const controller = new AbortController();
     void apiService.getSalesRequestStageCounts(boardKey.stageQuery, controller.signal)
       .then(data => {
-        if (!Array.isArray(data.stageCounts)) throw new Error('Не удалось получить количество заявок по этапам.');
+        if (!confirmsStageCounts(data, boardKey.stageQuery)) throw new Error('Не удалось подтвердить количество заявок по этапам.');
         if (!controller.signal.aborted) setBoardResult({ key: boardKey, data });
       })
       .catch(error => {
@@ -536,13 +550,29 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
       const actorId = currentUserId;
       const isCurrentActor = () => actorId === caseNavigationContext.current.currentUserId;
       const isOpenRequest = () => isCurrentActor() && sequence === detailSequence.current && detail?.request.id === request.id;
+      const refreshTransition = async () => {
+        if (!isCurrentActor()) return;
+        setRevision(value => value + 1);
+        if (isOpenRequest()) await openDetail(request.id);
+      };
+      const handleTransitionError = async (error: unknown) => {
+        if (!isCurrentActor()) return;
+        if (error instanceof Error && error.message.includes('уже изменили')) {
+          setRevision(value => value + 1);
+          if (isOpenRequest()) setConflict(true);
+        } else if (isUncertainSaveOutcome(error)) await refreshTransition();
+        if (isCurrentActor()) throw error;
+      };
       const applyTransition = async (forceCloseTasks?: true) => {
         const updated = await apiService.transitionSalesRequest(request.id, {
           toStatusId: target.id, version: request.version, forceCloseTasks,
         });
         if (!isCurrentActor()) return;
-        setRevision(value => value + 1);
-        if (isOpenRequest()) await openDetail(updated.id);
+        await refreshTransition();
+        if (isCurrentActor() && (updated?.id !== request.id || updated.statusId !== target.id || updated.finalKind !== target.finalKind
+          || !Number.isSafeInteger(updated.version) || updated.version <= request.version)) {
+          toast.info('Проверьте актуальный этап заявки после обновления.', 'Результат перехода требует проверки');
+        }
       };
       try {
         await applyTransition();
@@ -557,14 +587,13 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
             cancelLabel: 'Отмена',
             variant: 'danger',
           });
-          if (confirmed && isOpenRequest() && canEditRequest.current) await applyTransition(true);
+          if (confirmed && isOpenRequest() && canEditRequest.current) {
+            try { await applyTransition(true); }
+            catch (forcedError) { await handleTransitionError(forcedError); }
+          }
           return;
         }
-        if (message.includes('уже изменили')) {
-          setRevision(value => value + 1);
-          if (isOpenRequest()) setConflict(true);
-        }
-        throw error;
+        await handleTransitionError(error);
       }
     }, 'Не удалось сменить статус.');
 

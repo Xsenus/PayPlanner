@@ -119,6 +119,27 @@ describe('SalesRequestsPage', () => {
     expect(await within(await screen.findByRole('table')).findByText('Оплачено')).toBeTruthy();
   });
 
+  it.each(['duplicate', 'wrong-total', 'other-stage'] as const)('requires verified stage counts before showing the board (%s)', async outcome => {
+    const counts = vi.mocked(apiService.getSalesRequestStageCounts);
+    counts.mockResolvedValueOnce(outcome === 'duplicate'
+      ? { total: 2, stageCounts: [{ statusId: 1, total: 1 }, { statusId: 1, total: 1 }] }
+      : outcome === 'wrong-total' ? { total: 2, stageCounts: [{ statusId: 1, total: 1 }] }
+        : { total: 1, stageCounts: [{ statusId: 9, total: 1 }] });
+    counts.mockResolvedValueOnce({ total: 1, stageCounts: [{ statusId: 1, total: 1 }] });
+    render(<SalesRequestsPage allowCreate={false} allowEdit={false} allowAnalytics={false} />);
+    await screen.findByText('Иванов Иван');
+    if (outcome === 'other-stage') await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Статус' }), '1');
+    await userEvent.click(screen.getByRole('button', { name: 'Доска' }));
+    const board = within(screen.getByRole('region', { name: 'Доска заявок' }));
+    expect(await board.findByRole('alert')).toHaveTextContent('Не удалось подтвердить количество заявок по этапам.');
+    expect(board.queryByRole('region', { name: 'Новая' })).toBeNull();
+    await userEvent.click(board.getByRole('button', { name: 'Повторить загрузку доски' }));
+    expect(await board.findByRole('button', { name: /№7 · Иванов Иван/ })).toBeTruthy();
+    expect(screen.getByText('Всего: 1')).toBeTruthy();
+    expect(counts).toHaveBeenCalledTimes(2);
+    expect(counts.mock.calls[1][0]).toEqual(counts.mock.calls[0][0]);
+  });
+
   it('pages and retries a stage without loading the other columns again', async () => {
     const consultation = { ...statuses[0], id: 9, key: 'consult', title: 'Консультация' };
     vi.mocked(apiService.getSalesRequestStatuses).mockResolvedValue([...statuses, consultation]);
@@ -219,6 +240,30 @@ describe('SalesRequestsPage', () => {
     expect(apiService.getSalesRequest).not.toHaveBeenCalled();
     page.rerender(<SalesRequestsPage {...props} allowEdit={false} />);
     expect(screen.queryByRole('combobox', { name: 'Новый этап заявки №7' })).toBeNull();
+  });
+
+  it.each(['foreign-id', 'wrong-stage', 'lost-response'] as const)('refreshes the original request after an uncertain transition (%s)', async outcome => {
+    const consultation = { ...statuses[0], id: 9, key: 'consult', title: 'Консультация' };
+    const reads = vi.mocked(apiService.getSalesRequest);
+    const transition = vi.mocked(apiService.transitionSalesRequest);
+    vi.mocked(apiService.getSalesRequestStatuses).mockResolvedValue([...statuses, consultation]);
+    reads.mockResolvedValueOnce(detail(request({ version: 2 }))).mockResolvedValueOnce(detail(request({
+      statusId: 9, version: 3, summary: 'Заявка после перехода',
+    })));
+    if (outcome === 'lost-response') transition.mockRejectedValueOnce(new Error('HTTP 502 - Ответ не получен'));
+    else transition.mockResolvedValueOnce(request({ id: outcome === 'foreign-id' ? 99 : 7,
+      statusId: outcome === 'wrong-stage' ? 1 : 9, version: 3 }));
+    render(<SalesRequestsPage allowCreate={false} allowEdit allowAnalytics={false} />);
+    await userEvent.click(await screen.findByText('Иванов Иван'));
+    const card = within(await screen.findByTestId('sales-request-detail'));
+    await userEvent.click(await card.findByRole('button', { name: 'Консультация' }));
+    expect(await card.findByText('Заявка после перехода')).toBeTruthy();
+    await waitFor(() => {
+      if (outcome === 'lost-response') expect(toast.error).toHaveBeenCalled();
+      else expect(toast.info).toHaveBeenCalledWith('Проверьте актуальный этап заявки после обновления.', 'Результат перехода требует проверки');
+    });
+    expect(reads.mock.calls).toEqual([[7], [7]]);
+    expect(transition).toHaveBeenCalledExactlyOnceWith(7, { toStatusId: 9, version: 2, forceCloseTasks: undefined });
   });
 
   it('opens the next page and resets pagination when filtering', async () => {
