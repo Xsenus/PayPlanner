@@ -1032,6 +1032,68 @@ describe('AccountingOverview', () => {
     );
   });
 
+  it.each(['current', 'unavailable', 'permissions changed'] as const)('returns from an invoice to its operation in the overview (%s)', async outcome => {
+    const period = { from: '2026-11-01', to: '2026-11-15' };
+    const operation = { id: 15, source: 'Bank', direction: 'Expense', accountingType: 'Fact', amount: 900,
+      currency: 'RUB', date: '2026-11-12', isAdvancePayment: false, createdAt: '2026-11-12',
+      purpose: 'Оплата поставщику', linkedInvoiceId: 19 } as const;
+    const summary = { startBalance: 0, endBalance: 0, income: 0, expense: 0, currencyStatus: 'empty' as const,
+      incomeCount: 0, expenseCount: 0, bySource: [] };
+    vi.mocked(apiService.getMoneyOperationsPaged).mockImplementation(async options => ({
+      items: options?.page === 2 ? [operation] : [], total: 6, page: options?.page ?? 1, pageSize: 5, summary,
+    }));
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    const read = vi.mocked(apiService.getMoneyOperation).mockResolvedValueOnce(operation);
+    if (outcome === 'unavailable') read.mockRejectedValueOnce(new Error('Операция больше недоступна.'));
+    else read.mockResolvedValueOnce({ ...operation, purpose: 'Уточнённая оплата поставщику' });
+
+    function OverviewRoute() {
+      const [view, setView] = useState<AccountingOverviewView>({
+        selection: period, annualMovements: false, expandedInvoices: {}, operationPage: { ...period, page: 2 },
+      });
+      const [invoiceOpen, setInvoiceOpen] = useState(false);
+      const [accountsVisible, setAccountsVisible] = useState(true);
+      return invoiceOpen ? <button type="button" onClick={() => {
+        if (outcome === 'permissions changed') setAccountsVisible(false);
+        setInvoiceOpen(false);
+      }}>Назад в бухгалтерию</button> : <AccountingOverview {...props} canViewMoney canViewAccounts={accountsVisible}
+        view={view} onViewChange={setView} onOpenInvoice={(id, type) => {
+          props.onOpenInvoice(id, type);
+          setInvoiceOpen(true);
+        }} />;
+    }
+
+    render(<OverviewRoute />);
+    fireEvent.click(await screen.findByRole('button', { name: operation.purpose }));
+    const initial = within(await screen.findByRole('dialog', { name: 'Денежная операция' }));
+    fireEvent.click(await initial.findByRole('button', { name: 'Открыть связанный счёт' }));
+    expect(props.onOpenInvoice).toHaveBeenCalledExactlyOnceWith(19, 'Expense');
+    const previousSignal = read.mock.calls[0][1];
+    expect(previousSignal?.aborted).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Назад в бухгалтерию' }));
+
+    if (outcome === 'permissions changed') {
+      expect(screen.queryByRole('dialog', { name: 'Денежная операция' })).toBeNull();
+      expect(read).toHaveBeenCalledTimes(1);
+    } else {
+      const restored = within(await screen.findByRole('dialog', { name: 'Денежная операция' }));
+      expect(restored.getByRole('heading', { name: 'Денежная операция №15' })).toBeTruthy();
+      if (outcome === 'unavailable') {
+        expect((await restored.findByRole('alert')).textContent).toBe('Операция больше недоступна.');
+        expect(restored.queryByRole('button', { name: 'Открыть связанный счёт' })).toBeNull();
+      } else {
+        expect(await restored.findByText('Уточнённая оплата поставщику')).toBeTruthy();
+      }
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(read).toHaveBeenLastCalledWith(15, expect.any(AbortSignal));
+      expect(read.mock.lastCall?.[1]).not.toBe(previousSignal);
+      fireEvent.click(restored.getByRole('button', { name: 'К обзору' }));
+    }
+    const panel = within(screen.getByRole('heading', { name: 'Последние операции' }).closest('section')!);
+    expect(await panel.findByText('Страница 2')).toBeTruthy();
+    expect(apiService.getMoneyOperationsPaged).toHaveBeenCalledWith(expect.objectContaining({ ...period, page: 2 }), expect.anything());
+  });
+
   it('restores the selected currency and remaining expense categories after opening the journal', async () => {
     vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
       items: [], total: 0, page: 1, pageSize: 5,

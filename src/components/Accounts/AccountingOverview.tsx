@@ -50,6 +50,7 @@ export type AccountingOverviewView = {
   outstandingInvoicePages?: Period & { pages: Partial<Record<Invoice['type'], number>> };
   overdueInvoicePages?: Period & { pages: Partial<Record<Invoice['type'], number>> };
   operationPage?: Period & { page: number };
+  returnToOperation?: OperationSelection;
   expandedDebtDocuments?: Partial<Record<Invoice['type'], string[]>>;
   expenseCurrency?: string;
   movementCurrency?: string;
@@ -1650,7 +1651,9 @@ export default function AccountingOverview({
   const today = useSyncExternalStore(subscribeToProfileDay, readToday);
   const monthStart = `${today.slice(0, 7)}-01`;
   const [localView, setLocalView] = useState(defaultView);
-  const [selectedOperation, setSelectedOperation] = useState<OperationSelection | null>(null);
+  const operationReturn = useRef(view?.returnToOperation);
+  const [selectedOperation, setSelectedOperation] = useState<OperationSelection | null>(() =>
+    canViewMoney && canViewAccounts ? view?.returnToOperation ?? null : null);
   const openOperation = (id: number) => setSelectedOperation({ id });
   const receivablesHeading = useRef<HTMLHeadingElement>(null);
   const payablesHeading = useRef<HTMLHeadingElement>(null);
@@ -1679,6 +1682,11 @@ export default function AccountingOverview({
     if (onViewChange) onViewChange(next);
     else setLocalView(next);
   }, [onViewChange]);
+  useEffect(() => {
+    if (!operationReturn.current) return;
+    operationReturn.current = undefined;
+    setView({ returnToOperation: undefined });
+  }, [setView]);
   const setWorkflowExpanded = (group: Invoice['type'] | 'Acts', expanded: boolean) => {
     setView({ expandedWorkflow: { ...currentView.expandedWorkflow, [group]: expanded } });
   };
@@ -2539,7 +2547,10 @@ export default function AccountingOverview({
       {canViewMoney && selectedOperation && (
         <RecentOperationDetail key={selectedOperation.id} selection={selectedOperation}
           onClose={() => setSelectedOperation(null)} onOpenOperation={openOperation}
-          onOpenInvoice={canViewAccounts ? onOpenInvoice : undefined} />
+          onOpenInvoice={canViewAccounts ? (id, type) => {
+            if (onViewChange) setView({ returnToOperation: selectedOperation });
+            onOpenInvoice(id, type);
+          } : undefined} />
       )}
     </div>
   );
