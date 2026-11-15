@@ -72,7 +72,8 @@ public static class InvoiceManagedPaymentRules
 
     internal static bool CanCloseDirectInvoiceRemainder(Payment invoice)
         => invoice.DocumentKind == DocumentKind.Invoice && invoice.InvoiceId is > 0
-            && invoice.Status == PaymentStatus.Processing
+            && (invoice.Status == PaymentStatus.Processing
+                || (invoice.Type == PaymentType.Income && invoice.Status == PaymentStatus.Overdue))
             && invoice.InvoiceWorkflowStatus != InvoiceWorkflowStatus.Cancelled
             && CanClosePartiallyPaidInstallment(invoice)
             && InvoicePaymentStateService.ResolveOutstandingAmount(invoice) > 0m;
