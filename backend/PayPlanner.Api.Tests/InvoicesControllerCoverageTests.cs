@@ -475,6 +475,7 @@ public class InvoicesControllerCoverageTests
             LastInvoiceDate = today.AddDays(5),
             LastInvoiceId = invoiceId,
             LastInvoiceNumber = "SUM-PROC-001",
+            LastPaymentInvoicePaidAmount = 42_000m,
             OutstandingInvoiceCount = 1,
         }, contractSummary.IncomeSettlement);
         Assert.Equal(new InvoiceSettlementSummaryDto(250m, 750m, 1, today.AddDays(6), expenseId, "SUM-PROC-002")
@@ -482,6 +483,7 @@ public class InvoicesControllerCoverageTests
             LastInvoiceDate = today.AddDays(5),
             LastInvoiceId = expenseId,
             LastInvoiceNumber = "SUM-PROC-002",
+            LastPaymentInvoicePaidAmount = 250m,
             OutstandingInvoiceCount = 1,
         }, contractSummary.ExpenseSettlement);
 
@@ -504,6 +506,7 @@ public class InvoicesControllerCoverageTests
             LastInvoiceDate = today.AddDays(8),
             LastInvoiceId = unpaidId,
             LastInvoiceNumber = "SUM-PROC-UNPAID",
+            LastPaymentInvoicePaidAmount = 100m,
             OutstandingInvoiceCount = 2,
         }, updated.IncomeSettlement);
     }

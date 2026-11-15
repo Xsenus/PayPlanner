@@ -1059,7 +1059,7 @@ describe('ContractDetailPage integration', () => {
     });
     const summary = await apiService.getActsSummary();
     vi.mocked(apiService.getActsSummary).mockClear().mockRejectedValueOnce(new Error('Offline'))
-      .mockResolvedValue({ ...summary, lastSignedAt: '2026-04-17T10:00:00Z', lastSignedActId: 201, lastSignedActNumber: 'А-201' });
+      .mockResolvedValue({ ...summary, lastSignedAt: '2026-04-17T10:00:00Z', lastSignedActId: 201, lastSignedActNumber: 'А-201', lastSignedActAmount: 75 });
     const openAct = vi.fn();
     const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenActEditor={openAct} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Открыть хронологию' }));
@@ -1073,6 +1073,7 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.getActsSummary).toHaveBeenCalledOnce();
     fireEvent.click(chronology.getByRole('button', { name: 'Повторить загрузку' }));
     fireEvent.click(await chronology.findByRole('button', { name: 'Открыть акт №А-201' }));
+    expect(chronology.getByText('Сумма акта 75 ₽')).toBeTruthy();
     expect(openAct).toHaveBeenCalledExactlyOnceWith(201, expect.objectContaining({
       tab: 'acts', relatedScope: 'contract', signedWithDateOnly: true, returnTab: 'chronology',
     }));
@@ -1084,6 +1085,7 @@ describe('ContractDetailPage integration', () => {
     rolePermissionsResult.acts.canView = false;
     view.rerender(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenActEditor={openAct} />);
     expect(chronology.queryByRole('button', { name: 'Открыть акт №А-201' })).toBeNull();
+    expect(chronology.queryByText('Сумма акта 75 ₽')).toBeNull();
     expect(chronology.queryByText('Последний подписанный акт')).toBeNull();
     expect(chronology.getByText('Договор заключён')).toBeTruthy();
   });
@@ -1350,14 +1352,14 @@ describe('ContractDetailPage integration', () => {
     const baseline = await apiService.getInvoicesSummary();
     vi.mocked(apiService.getInvoicesSummary).mockClear();
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({
-      ...baseline, incomeSettlement: { paid: 250, outstanding: 0, count: 1, lastPaymentDate: '2026-11-04',
-        lastPaymentInvoiceId: 86, lastPaymentInvoiceNumber: 'Д-86' },
-      expenseSettlement: { paid: 50, outstanding: 75, count: 1, lastPaymentDate: '2026-11-05' },
+      ...baseline, incomeSettlement: { paid: 250, outstanding: 0, count: 2, lastPaymentDate: '2026-11-04',
+        lastPaymentInvoiceId: 86, lastPaymentInvoiceNumber: 'Д-86', lastPaymentInvoicePaidAmount: 180 },
+      expenseSettlement: { paid: 50, outstanding: 75, count: 1, lastPaymentDate: '2026-11-05', lastPaymentInvoicePaidAmount: 50 },
     });
     const acts = await apiService.getActsSummary();
     vi.mocked(apiService.getActsSummary).mockClear();
     vi.mocked(apiService.getActsSummary).mockResolvedValue({
-      ...acts, lastSignedAt: '2026-11-06T07:00:00Z', lastSignedActId: 219, lastSignedActNumber: 'А-219',
+      ...acts, lastSignedAt: '2026-11-06T07:00:00Z', lastSignedActId: 219, lastSignedActNumber: 'А-219', lastSignedActAmount: 95,
     });
     vi.mocked(apiService.getStandaloneContractSettlement).mockResolvedValue([
       { type: 'Income', paid: 120, lastPaymentDate: '2026-11-07' },
@@ -1385,9 +1387,9 @@ describe('ContractDetailPage integration', () => {
 
     const stages = within(within(overview).getByRole('region', { name: 'Этапы договора' }));
     expect(stages.getAllByRole('listitem').map(item => item.textContent)).toEqual([
-      'Последнее поступление по счетам04.11.2026Открыть счёт №Д-86',
-      'Последняя оплата расходного счёта05.11.2026',
-      'Последний подписанный акт06.11.2026Открыть акт №А-219',
+      'Последнее поступление по счетам04.11.2026Получено по счёту 180 ₽Открыть счёт №Д-86',
+      'Последняя оплата расходного счёта05.11.2026Оплачено по счёту 50 ₽',
+      'Последний подписанный акт06.11.2026Сумма акта 95 ₽Открыть акт №А-219',
       'Поступление вне счетов07.11.2026',
       'Договор расторгнут12.11.2026',
     ]);

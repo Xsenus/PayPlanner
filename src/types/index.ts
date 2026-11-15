@@ -3948,6 +3948,7 @@ export interface ActsSummary {
   lastSignedAt?: string | null;
   lastSignedActId?: number | null;
   lastSignedActNumber?: string | null;
+  lastSignedActAmount?: number | null;
   byWorkflowStatus?: DocumentWorkflowStatusCount<ActWorkflowStatus>[];
 }
 
@@ -4491,6 +4492,7 @@ export interface InvoiceSettlementSummary {
   lastPaymentDate?: string | null;
   lastPaymentInvoiceId?: number | null;
   lastPaymentInvoiceNumber?: string | null;
+  lastPaymentInvoicePaidAmount?: number | null;
   lastInvoiceDate?: string | null;
   lastInvoiceId?: number | null;
   lastInvoiceNumber?: string | null;

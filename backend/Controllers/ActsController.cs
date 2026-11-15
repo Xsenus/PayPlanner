@@ -1060,7 +1060,7 @@ public class ActsController : ControllerBase
 
         var latestSignedAct = contractId.HasValue
             ? await FilterSignedActsWithDate(query).ApplyActSort("signedAt", "desc")
-                .Select(act => new { act.Id, act.Number, act.SignedAt })
+                .Select(act => new { act.Id, act.Number, act.SignedAt, act.Amount })
                 .FirstOrDefaultAsync(ct)
             : null;
 
@@ -1075,6 +1075,7 @@ public class ActsController : ControllerBase
             lastSignedAt = ActDomainService.NormalizeUtcInstant(latestSignedAct?.SignedAt),
             lastSignedActId = latestSignedAct?.Id,
             lastSignedActNumber = latestSignedAct?.Number,
+            lastSignedActAmount = latestSignedAct?.Amount,
             byWorkflowStatus = groups.GroupBy(group => ActWorkflowStatus.Normalize(group.WorkflowStatus))
                 .Select(group => new DocumentWorkflowStatusCountDto(group.Key, group.Sum(row => row.Count))).ToList(),
         };

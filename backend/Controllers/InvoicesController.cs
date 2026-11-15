@@ -532,6 +532,7 @@ public class InvoicesController : ControllerBase
                         group.Sum(item => item.PaidAmount), group.Sum(item => item.OutstandingAmount), group.Count(),
                         latestPayment?.SettlementLastPaymentDate, latestPayment?.Id, latestPayment?.Number)
                     {
+                        LastPaymentInvoicePaidAmount = latestPayment?.PaidAmount,
                         LastInvoiceDate = latestInvoice?.Date,
                         LastInvoiceId = latestInvoice?.Id,
                         LastInvoiceNumber = latestInvoice?.Number,

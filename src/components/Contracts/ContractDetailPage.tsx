@@ -1561,13 +1561,16 @@ export function ContractDetailPage({
   const lifecycle: {
     label: string; date?: string | null; target?: 'invoices' | 'acts' | 'money'; direction?: Invoice['type'];
     paymentId?: number | null; invoice?: { id?: number | null; number?: string | null };
+    detail?: { label: string; amount?: number | null };
   }[] = [
     { label: 'Передан на подписание', date: timelineContract.sentForSigningAt },
     { label: 'Договор заключён', date: timelineContract.concludedAt },
     { label: 'Последнее поступление по счетам', date: invoiceSettlement?.income.lastPaymentDate, target: 'invoices', direction: 'Income',
-      invoice: { id: invoiceSettlement?.income.lastPaymentInvoiceId, number: invoiceSettlement?.income.lastPaymentInvoiceNumber } },
+      invoice: { id: invoiceSettlement?.income.lastPaymentInvoiceId, number: invoiceSettlement?.income.lastPaymentInvoiceNumber },
+      detail: { label: 'Получено по счёту', amount: invoiceSettlement?.income.lastPaymentInvoicePaidAmount } },
     { label: 'Последняя оплата расходного счёта', date: invoiceSettlement?.expense.lastPaymentDate, target: 'invoices', direction: 'Expense',
-      invoice: { id: invoiceSettlement?.expense.lastPaymentInvoiceId, number: invoiceSettlement?.expense.lastPaymentInvoiceNumber } },
+      invoice: { id: invoiceSettlement?.expense.lastPaymentInvoiceId, number: invoiceSettlement?.expense.lastPaymentInvoiceNumber },
+      detail: { label: 'Оплачено по счёту', amount: invoiceSettlement?.expense.lastPaymentInvoicePaidAmount } },
     ...(standaloneResult && !('error' in standaloneResult) ? standaloneResult.map(row => ({
       label: row.type === 'Income' ? 'Поступление вне счетов' : 'Оплата вне счетов',
       date: row.lastPaymentDate,
@@ -1575,7 +1578,8 @@ export function ContractDetailPage({
       direction: row.type,
       paymentId: row.lastPaymentId,
     })) : []),
-    { label: 'Последний подписанный акт', date: loadedActSummary?.lastSignedAt, target: 'acts' },
+    { label: 'Последний подписанный акт', date: loadedActSummary?.lastSignedAt, target: 'acts',
+      detail: { label: 'Сумма акта', amount: loadedActSummary?.lastSignedActAmount } },
     { label: 'Договор расторгнут', date: timelineContract.terminationDate },
     { label: 'Договор аннулирован', date: timelineContract.cancelledAt },
   ];
@@ -1585,7 +1589,7 @@ export function ContractDetailPage({
   const chronologyReturn = activeTab === 'chronology' ? { returnTab: 'chronology' as const } : {};
   const renderLifecycle = (events: typeof datedLifecycle, className: string) => (
     <ol className={className}>
-      {events.map(({ label, date, target, direction, paymentId, invoice }) => {
+      {events.map(({ label, date, target, direction, paymentId, invoice, detail }) => {
         const id = invoice?.id;
         const number = invoice?.number?.trim();
         const actId = target === 'acts' ? loadedActSummary?.lastSignedActId : null;
@@ -1596,6 +1600,9 @@ export function ContractDetailPage({
               className="block text-left font-medium text-blue-700 hover:underline">{label}</button>
           ) : <div className="font-medium text-slate-900">{label}</div>}
           <time dateTime={date} className="text-slate-600">{formatDate(date)}</time>
+          {typeof detail?.amount === 'number' && Number.isFinite(detail.amount) && (
+            <p className="text-slate-700">{detail.label} {formatAmount(detail.amount)} ₽</p>
+          )}
           {canViewInvoices && onOpenInvoiceEditor && typeof id === 'number' && Number.isSafeInteger(id) && id > 0 && (
             <button type="button" className="mt-1 block break-words text-left text-blue-700 hover:underline"
               onClick={() => onOpenInvoiceEditor(id, {

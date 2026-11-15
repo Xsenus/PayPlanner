@@ -2307,6 +2307,7 @@ public class ActsControllerTests
         Assert.Equal(signedAt, Assert.IsType<DateTime>(summary.Value.GetType().GetProperty("lastSignedAt")?.GetValue(summary.Value)));
         Assert.Equal(canonicalAct.Id, Assert.IsType<int>(summary.Value.GetType().GetProperty("lastSignedActId")?.GetValue(summary.Value)));
         Assert.Equal(canonicalAct.Number, summary.Value.GetType().GetProperty("lastSignedActNumber")?.GetValue(summary.Value));
+        Assert.Equal(5_000m, Assert.IsType<decimal>(summary.Value.GetType().GetProperty("lastSignedActAmount")?.GetValue(summary.Value)));
 
         var action = await controller.Get(
             null,
