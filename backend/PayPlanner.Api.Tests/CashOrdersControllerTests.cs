@@ -3026,11 +3026,21 @@ public class CashOrdersControllerTests
         Assert.Empty(await db.CashOrders.ToListAsync());
     }
 
-    [Fact]
-    public async Task PrintForPayment_UsesExistingLinkedCashOrder()
+    [Theory]
+    [InlineData("matching")]
+    [InlineData("matching-own")]
+    [InlineData("hidden-operation")]
+    [InlineData("refund")]
+    [InlineData("different-date")]
+    [InlineData("different-amount")]
+    [InlineData("ambiguous")]
+    [InlineData("direct-first")]
+    public async Task PrintForPayment_UsesExistingLinkedCashOrder(string scenario)
     {
         await using var db = await CreateContextAsync();
-        var userId = await CreateUserWithPaymentsPermissionAsync(db, canView: true);
+        var scoped = scenario is "matching-own" or "hidden-operation";
+        var userId = await CreateUserWithPaymentsPermissionAsync(db, canView: true,
+            viewScope: scoped ? DataVisibilityScope.Own : DataVisibilityScope.All);
         var mainCompany = new LegalEntity
         {
             ShortName = "ИП Тестовый",
@@ -3054,21 +3064,37 @@ public class CashOrdersControllerTests
             Description = "Оплата наличными",
             CreatedAt = DateTime.UtcNow,
         };
+        if (scoped) payment.Responsibles.Add(new PaymentResponsible { UserId = userId });
         db.Payments.Add(payment);
         await db.SaveChangesAsync();
         var operation = new MoneyOperation
         {
             Source = MoneyOperationSource.Cash,
-            Direction = MoneyOperationDirection.Income,
+            Direction = scenario == "refund" ? MoneyOperationDirection.Expense : MoneyOperationDirection.Income,
             AccountingType = MoneyOperationAccountingType.Fact,
-            Amount = 5_000m,
+            Amount = scenario == "different-amount" ? 4_000m : 5_000m,
             VatRate = 20m,
             VatAmount = 833.33m,
-            Date = payment.Date,
+            ResponsibleUserId = scenario == "matching-own" ? userId : null,
+            Date = scenario == "different-date" ? payment.Date.AddDays(1) : payment.Date,
             CreatedAt = DateTime.UtcNow,
         };
         db.MoneyOperations.Add(operation);
         await db.SaveChangesAsync();
+        if (scenario == "direct-first")
+        {
+            db.CashOrders.Add(new CashOrder
+            {
+                Number = "ПКО-2026-0041",
+                Type = CashOrderType.Incoming,
+                Status = CashOrderStatus.Posted,
+                Date = payment.Date,
+                Amount = payment.PaidAmount,
+                PaymentId = payment.Id,
+                PayerName = "Плательщик из ПКО платежа",
+            });
+            await db.SaveChangesAsync();
+        }
         db.CashOrders.Add(new CashOrder
         {
             Number = "ПКО-2026-0042",
@@ -3080,6 +3106,19 @@ public class CashOrdersControllerTests
             MoneyOperationId = operation.Id,
             PayerName = "Плательщик из ордера",
         });
+        if (scenario == "ambiguous")
+        {
+            db.CashOrders.Add(new CashOrder
+            {
+                Number = "ПКО-2026-0043",
+                Type = CashOrderType.Incoming,
+                Status = CashOrderStatus.Posted,
+                Date = payment.Date,
+                Amount = payment.PaidAmount,
+                PaymentId = payment.Id,
+                MoneyOperationId = operation.Id,
+            });
+        }
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
         var controller = CreateController(db, userId, isAdminClaim: false);
@@ -3087,9 +3126,21 @@ public class CashOrdersControllerTests
         var action = await controller.PrintForPayment(payment.Id, CancellationToken.None);
 
         var content = Assert.IsType<ContentResult>(action);
-        Assert.Contains("ПКО-2026-0042", content.Content);
-        Assert.Contains("Плательщик из ордера", content.Content);
-        Assert.Contains("НДС 833,33 руб.", content.Content);
+        if (scenario is "matching" or "matching-own")
+        {
+            Assert.Contains("ПКО-2026-0042", content.Content);
+            Assert.Contains("Плательщик из ордера", content.Content);
+            Assert.Contains("НДС 833,33 руб.", content.Content);
+        }
+        else
+        {
+            Assert.DoesNotContain("ПКО-2026-0042", content.Content);
+            Assert.DoesNotContain("ПКО-2026-0043", content.Content);
+            if (scenario == "direct-first")
+                Assert.Contains("ПКО-2026-0041", content.Content);
+            else
+                Assert.Equal("no-store", controller.Response.Headers.CacheControl.ToString());
+        }
     }
 
     [Fact]

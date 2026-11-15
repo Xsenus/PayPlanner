@@ -1345,7 +1345,9 @@ public class ContractsControllerTests
         request.SettlementVersion = (await ReadCheckAsync()).SettlementVersion;
         request.OverpaymentToOffset = 101m;
         var invalidOffset = Assert.IsAssignableFrom<ObjectResult>((await controller.Terminate(id, request, CancellationToken.None)).Result);
-        Assert.Equal(400, invalidOffset.StatusCode);
+        var invalidOffsetDetails = Assert.IsType<ValidationProblemDetails>(invalidOffset.Value);
+        Assert.Contains(nameof(TerminateContractRequest.OverpaymentToOffset), invalidOffsetDetails.Errors.Keys);
+        Assert.NotEqual(ContractStatus.Terminated, (await db.Contracts.AsNoTracking().SingleAsync(item => item.Id == id)).Status);
         controller.ModelState.Clear();
         request.OverpaymentToOffset = offset;
         var completed = await controller.Terminate(id, request, CancellationToken.None);
@@ -2225,6 +2227,10 @@ public class ContractsControllerTests
         Assert.Empty(restrictedCheck.StandalonePayments);
         Assert.True(restrictedCheck.HasRestrictedStandalonePayments);
         Assert.Null(restrictedCheck.SettlementVersion);
+        db.ChangeTracker.Clear();
+        var unchangedRead = await CreateControllerForUser(db, viewer.Id).GetTerminationCheck(contract.Id, CancellationToken.None);
+        var unchangedCheck = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(unchangedRead.Result).Value);
+        Assert.Equal(restrictedCheck.FinancialReviewVersion, unchangedCheck.FinancialReviewVersion);
 
         var request = new TerminateContractRequest
         {

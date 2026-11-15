@@ -1269,7 +1269,7 @@ public class ContractsController : ControllerBase
     [HttpGet("{id:int}/termination-check")]
     public async Task<ActionResult<ContractTerminationCheckDto>> GetTerminationCheck(int id, CancellationToken ct)
     {
-        var contract = await LoadContractForDocumentAsync(id, ct);
+        var contract = await LoadContractForDocumentAsync(id, ct, readOnly: true);
         if (contract is null) return NotFound();
 
         var check = BuildTerminationCheck(contract);
@@ -2331,7 +2331,7 @@ public class ContractsController : ControllerBase
         return visibility is null ? query : query.ApplyContractVisibility(visibility);
     }
 
-    private async Task<Contract?> LoadContractForDocumentAsync(int id, CancellationToken ct)
+    private async Task<Contract?> LoadContractForDocumentAsync(int id, CancellationToken ct, bool readOnly = false)
     {
         var visibility = await ResolveContractsVisibilityAsync(ct);
         if (visibility is null)
@@ -2339,8 +2339,9 @@ public class ContractsController : ControllerBase
             return null;
         }
 
-        return await BuildContractDetailQuery(visibility)
-            .FirstOrDefaultAsync(contract => contract.Id == id, ct);
+        var query = BuildContractDetailQuery(visibility);
+        if (readOnly) query = query.AsNoTrackingWithIdentityResolution();
+        return await query.FirstOrDefaultAsync(contract => contract.Id == id, ct);
     }
 
     private Task<byte[]> RenderContractPdfAsync(string documentHtml, CancellationToken ct)

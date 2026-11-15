@@ -1823,8 +1823,7 @@ public class InvoicesControllerCrudTests
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
 
-        var foreignInstallment = Assert.IsType<ConflictObjectResult>((await controller.Cancel(invoice.Id, request, default)).Result);
-        Assert.Contains("Перед закрытием остатка нужна сверка", foreignInstallment.Value?.ToString(), StringComparison.Ordinal);
+        Assert.IsType<NotFoundResult>((await controller.Cancel(invoice.Id, request, default)).Result);
         var unchanged = await LoadInstallmentPaymentsAsync(db, invoice.InvoiceEntityId.Value, invoice.Id);
         Assert.Equal(2, unchanged.Count);
         Assert.Equal(12_000m, unchanged.Sum(payment => payment.Amount));

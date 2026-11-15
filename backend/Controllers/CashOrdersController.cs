@@ -804,7 +804,7 @@ public class CashOrdersController : ControllerBase
         }
 
         var orderType = payment.Type == PaymentType.Expense ? CashOrderType.Outgoing : CashOrderType.Incoming;
-        var orderDate = (payment.PaymentDocumentDate ?? payment.LastPaymentDate ?? payment.PaidDate ?? payment.Date).Date;
+        var orderDate = GetPaymentDocumentDate(payment);
         var documents = await CashOrderBasisDocuments.ResolveAsync(_db, User, _companyAccess!, payment, ct);
         var order = new CashOrder
         {
@@ -1551,15 +1551,33 @@ public class CashOrdersController : ControllerBase
             return NotFound();
         }
 
-        var order = await CompanyCashOrders
+        var linkedOrders = CompanyCashOrders
             .Include(item => item.Client)
             .Include(item => item.Payment)
             .Include(item => item.MoneyOperation)
             .AsNoTracking()
             .ApplyCashOrderVisibility(visibility)
-            .Where(item => item.PaymentId == paymentId && item.MoneyOperationId == null && item.Status != CashOrderStatus.Cancelled)
+            .Where(item => item.PaymentId == paymentId && item.Status != CashOrderStatus.Cancelled);
+        var order = await linkedOrders.Where(item => item.MoneyOperationId == null)
             .OrderByDescending(item => item.Id)
             .FirstOrDefaultAsync(ct);
+        if (order is null && payment.Type == PaymentType.Income && payment.Status != PaymentStatus.Cancelled && payment.PaidAmount > 0m)
+        {
+            // Historical receipts can be linked through a money operation.
+            var date = GetPaymentDocumentDate(payment);
+            var number = Normalize(payment.PaymentOrderNumber);
+            var receipts = ApplyVisibleMoneyOperationForCashOrders(_db.MoneyOperations.AsNoTracking(), visibility)
+                .Where(operation => operation.Source == MoneyOperationSource.Cash
+                    && operation.Direction == MoneyOperationDirection.Income
+                    && operation.AccountingType == MoneyOperationAccountingType.Fact && !operation.InternalTransferId.HasValue
+                    && operation.Date.Date == date && operation.Amount == payment.PaidAmount
+                    && (!operation.LinkedInvoiceId.HasValue || operation.LinkedInvoiceId == payment.InvoiceId));
+            var legacy = await linkedOrders.Where(item => item.Status == CashOrderStatus.Posted && item.Type == CashOrderType.Incoming
+                    && item.Date.Date == date && item.Amount == payment.PaidAmount && (number == null || item.Number == number)
+                    && receipts.Any(operation => operation.Id == item.MoneyOperationId))
+                .Take(2).ToListAsync(ct);
+            if (legacy.Count == 1) order = legacy[0];
+        }
         if (order is null)
         {
             var documents = await CashOrderBasisDocuments.ResolveAsync(_db, User, _companyAccess!, payment, ct);
@@ -1674,15 +1692,15 @@ public class CashOrdersController : ControllerBase
         return CashOrderBasisDocuments.FormatSaved(order.Basis, snapshot, current);
     }
 
+    private static DateTime GetPaymentDocumentDate(Payment payment)
+        => (payment.PaymentDocumentDate ?? payment.LastPaymentDate ?? payment.PaidDate ?? payment.Date).Date;
+
     private static CashOrder BuildCashOrderPrintPreview(Payment payment, CashOrderBasisDocuments.Basis documents)
     {
         var type = payment.Type == PaymentType.Expense
             ? CashOrderType.Outgoing
             : CashOrderType.Incoming;
-        var date = (payment.PaymentDocumentDate
-            ?? payment.LastPaymentDate
-            ?? payment.PaidDate
-            ?? payment.Date).Date;
+        var date = GetPaymentDocumentDate(payment);
         var amount = payment.PaidAmount > 0m ? payment.PaidAmount : payment.Amount;
         var counterpartyName = type == CashOrderType.Outgoing
             ? payment.ExpenseClient?.Name
