@@ -46,7 +46,12 @@ internal static class TaskReminderDeliveryGuard
             || !ContainsSetting(task.RemindersJson, parts[3]))
             return (null, null, "task-reminder-settings-changed");
 
-        return MatchesOriginalDueAt(metadataJson, task.DueAt)
+        var originalDueAtMatches = CompareOriginalDueAt(metadataJson, task.DueAt);
+        // The daily key identifies the local dispatch day, not the deadline that was already overdue.
+        if (parts[3] == "dailyOverdue" && originalDueAtMatches is null)
+            return (null, null, "task-reminder-schedule-unconfirmed");
+
+        return originalDueAtMatches != false
             && await MatchesCurrentScheduleAsync(context, recipientUserId, task.DueAt, parts[3], parts[4], nowUtc, ct)
             ? (task.Title, parts[3], null)
             : (null, null, "task-reminder-outside-current-schedule");
@@ -67,14 +72,16 @@ internal static class TaskReminderDeliveryGuard
     }
 
     internal static bool MatchesOriginalDueAt(string? metadataJson, DateTime currentDueAt)
+        => CompareOriginalDueAt(metadataJson, currentDueAt) != false;
+
+    private static bool? CompareOriginalDueAt(string? metadataJson, DateTime currentDueAt)
     {
-        if (string.IsNullOrWhiteSpace(metadataJson)) return true;
+        if (string.IsNullOrWhiteSpace(metadataJson)) return null;
         try
         {
             using var metadata = JsonDocument.Parse(metadataJson);
             if (metadata.RootElement.ValueKind != JsonValueKind.Object) return false;
-            // The daily key stays stable for deduplication, so its date alone cannot prove the original deadline.
-            if (!metadata.RootElement.TryGetProperty("dueAt", out var dueAt)) return true;
+            if (!metadata.RootElement.TryGetProperty("dueAt", out var dueAt)) return null;
             return dueAt.ValueKind == JsonValueKind.String && dueAt.TryGetDateTime(out var originalDueAt)
                 && CalendarTimeZoneHelper.NormalizeUtcInstant(originalDueAt)
                     == CalendarTimeZoneHelper.NormalizeUtcInstant(currentDueAt);

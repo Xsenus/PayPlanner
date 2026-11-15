@@ -392,6 +392,48 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
+    [InlineData("missing-source", "task-reminder-schedule-unconfirmed")]
+    [InlineData("missing-deadline", "task-reminder-schedule-unconfirmed")]
+    [InlineData("invalid-deadline", "task-reminder-outside-current-schedule")]
+    public async Task TaskReminder_DailyOverdueRequiresTheSourceDeadline(string source, string expectedCode)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        fixture.MoveTimeTo(new DateTimeOffset(2026, 8, 1, 9, 0, 0, TimeSpan.Zero));
+        var task = await AddMaxTaskAsync(fixture);
+        task.DueAt = fixture.Now.AddDays(-2);
+        task.ChannelsJson = """["inApp"]""";
+        task.RemindersJson = """["dailyOverdue"]""";
+        var eventKey = FormattableString.Invariant($"task:{task.Id}:reminder:dailyOverdue:20260801");
+        if (source != "missing-source")
+        {
+            fixture.Db.UserNotifications.Add(new UserNotification
+            {
+                RecipientUserId = fixture.UserId,
+                EventKey = eventKey,
+                Type = UserNotificationTypes.TaskReminder,
+                ObjectType = "task",
+                ObjectId = task.Id,
+                TaskJournalItemId = task.Id,
+                MetadataJson = source == "missing-deadline" ? "{}" : """{"dueAt":"invalid"}""",
+            });
+        }
+        await fixture.Db.SaveChangesAsync();
+        var message = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, UserNotificationTypes.TaskReminder)
+            with { EventKey = eventKey, TaskId = task.Id }, CancellationToken.None);
+        // A new deadline can still be overdue on the same day, so the daily key is unchanged.
+        task.DueAt = task.DueAt.AddHours(1);
+        await fixture.Db.SaveChangesAsync();
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
+
+        Assert.Empty(api.Messages);
+        Assert.Equal(MaxOutboxStatuses.Cancelled, message.Status);
+        Assert.Equal(expectedCode, message.LastErrorCode);
+        Assert.Null(message.SentAt);
+    }
+
+    [Theory]
     [InlineData(true, MaxRecipientLinkStatuses.Verified, true)]
     [InlineData(false, MaxRecipientLinkStatuses.Verified, false)]
     [InlineData(true, MaxRecipientLinkStatuses.Blocked, false)]
@@ -478,6 +520,20 @@ public sealed partial class MaxOutboxServiceTests
             "missing-event" => "legacy-reminder-without-schedule",
             _ => FormattableString.Invariant($"task:{taskId}:reminder:before15m:{task.DueAt:yyyyMMddHHmmss}"),
         };
+        if (change == "old-overdue-day")
+        {
+            fixture.Db.UserNotifications.Add(new UserNotification
+            {
+                RecipientUserId = fixture.UserId,
+                EventKey = eventKey,
+                Type = UserNotificationTypes.TaskReminder,
+                ObjectType = "task",
+                ObjectId = task.Id,
+                TaskJournalItemId = task.Id,
+                MetadataJson = JsonSerializer.Serialize(new { dueAt = task.DueAt }),
+            });
+            await fixture.Db.SaveChangesAsync();
+        }
         var message = await fixture.Outbox.QueueAsync(
             TaskRequest(fixture, task, UserNotificationTypes.TaskReminder) with { EventKey = eventKey }, CancellationToken.None);
 
