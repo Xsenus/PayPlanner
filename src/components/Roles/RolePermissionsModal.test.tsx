@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { defaultRestrictedRolePermissions } from '../../types/permissions';
 import { setRolePermissions } from '../../services/permissionsService';
 import { apiService } from '../../services/api';
+import { canAccessTab } from '../../appRouting';
 import { RolePermissionsModal } from './RolePermissionsModal';
 import type { Role } from './types';
 
@@ -65,6 +66,35 @@ it('revokes the real permissions of a navigation group without changing other se
     accounts: expect.objectContaining({ canView: false }),
     clients: expect.objectContaining({ canView: true }),
   })));
+});
+
+it('removes only payment access for a secretary while keeping invoices and acts available', async () => {
+  const user = userEvent.setup();
+  render(<RolePermissionsModal role={{ id: 88, name: 'Секретарь' } as Role} canEdit onClose={() => {}} />);
+  await user.click(screen.getByRole('button', { name: /Финансовый контур/ }));
+  const invoices = within(screen.getByRole('heading', { name: 'Счета' }).closest('section')!);
+  const acts = within(screen.getByRole('heading', { name: 'Акты' }).closest('section')!);
+  const payments = within(screen.getByRole('heading', { name: 'Платежи' }).closest('section')!);
+  await user.click(invoices.getByRole('checkbox', { name: /^Просмотр(?:\s|$)/ }));
+  await user.click(acts.getByRole('checkbox', { name: /^Просмотр(?:\s|$)/ }));
+  await user.click(payments.getByRole('button', { name: 'Принять всё' }));
+  await user.click(payments.getByRole('button', { name: 'Закрыть платежи и деньги' }));
+  expect(invoices.getByRole('checkbox', { name: /^Просмотр(?:\s|$)/ })).toHaveProperty('checked', true);
+  expect(acts.getByRole('checkbox', { name: /^Просмотр(?:\s|$)/ })).toHaveProperty('checked', true);
+  expect(payments.getAllByRole('checkbox').every(input => !(input as HTMLInputElement).checked)).toBe(true);
+  expect(setRolePermissions).not.toHaveBeenCalled();
+
+  await user.click(screen.getByRole('button', { name: /Сохранить/ }));
+  await waitFor(() => expect(setRolePermissions).toHaveBeenCalledOnce());
+  const [roleId, saved] = vi.mocked(setRolePermissions).mock.calls[0];
+  expect(roleId).toBe(88);
+  expect(canAccessTab('accountsIncome', saved)).toBe(true);
+  expect(canAccessTab('accountsExpense', saved)).toBe(true);
+  expect(canAccessTab('actDetail', saved)).toBe(true);
+  expect(canAccessTab('accountingOverview', saved)).toBe(true);
+  expect(canAccessTab('paymentsIncome', saved)).toBe(false);
+  expect(canAccessTab('paymentsExpense', saved)).toBe(false);
+  expect(canAccessTab('moneyBank', saved)).toBe(false);
 });
 
 it('does not allow group permission changes for a protected role', async () => {

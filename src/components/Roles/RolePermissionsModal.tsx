@@ -153,7 +153,7 @@ const SECTION_CONFIG: Record<MenuSectionKey, SectionConfig> = {
   payments: {
     key: 'payments',
     title: 'Платежи',
-    description: 'Доступ к журналам платежей и денежным операциям.',
+    description: 'Журналы платежей, денежные операции и банковские выписки. Доступ к счетам и актам настраивается в их разделах.',
     icon: Banknote,
   },
   contracts: {
@@ -1209,7 +1209,7 @@ export function RolePermissionsModal({
                             className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-600 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             <Lock className="h-4 w-4" />
-                            Отклонить всё
+                            {sectionKey === 'payments' ? 'Закрыть платежи и деньги' : 'Отклонить всё'}
                           </button>
                         </div>
                       </div>

@@ -630,13 +630,15 @@ describe('Navigation links', () => {
     expect(screen.queryByRole('button', { name: 'Группы и порядок' })).toBeNull();
   });
 
-  it.each([false, true])('limits grouped accounting and management for a secretary, invoice access: %s', async (canViewAccounts) => {
+  it.each([[false, false], [true, false], [false, true], [true, true]])(
+    'limits grouped accounting and management for a secretary, invoices: %s, acts: %s', async (canViewAccounts, canViewActs) => {
     setFreshNonAdminRole('Секретарь');
     apiMock.getRolePermissions.mockResolvedValueOnce({
       ...defaultRestrictedRolePermissions,
       calendar: { ...defaultRestrictedRolePermissions.calendar, canView: true },
       tasks: { ...defaultRestrictedRolePermissions.tasks, canView: true },
       accounts: { ...defaultRestrictedRolePermissions.accounts, canView: canViewAccounts },
+      acts: { ...defaultRestrictedRolePermissions.acts, canView: canViewActs },
     });
     apiMock.getNavigationSettings.mockResolvedValueOnce({
       order: ['group-accounting', 'group-management'],
@@ -651,11 +653,12 @@ describe('Navigation links', () => {
     renderNavigation();
     await waitFor(() => expect(findLinkByHref(getTabHref('tasks'))).toBeTruthy());
     expect(apiMock.getRolePermissions).toHaveBeenCalledWith(authState.roleId);
-    if (canViewAccounts) await screen.findByRole('button', { name: /Бухгалтерия/i });
+    if (canViewAccounts || canViewActs) await screen.findByRole('button', { name: /Бухгалтерия/i });
 
-    expect(Boolean(screen.queryByRole('button', { name: /Бухгалтерия/i }))).toBe(canViewAccounts);
+    expect(Boolean(screen.queryByRole('button', { name: /Бухгалтерия/i }))).toBe(canViewAccounts || canViewActs);
     expect(Boolean(findLinkByHref(getTabHref('accounts')))).toBe(canViewAccounts);
-    for (const tab of ['moneyBank', 'payments', 'acts', 'contracts', 'users', 'roles', 'audit', 'userActivity', 'settings'] as Tab[]) {
+    expect(Boolean(findLinkByHref(getTabHref('acts')))).toBe(canViewActs);
+    for (const tab of ['moneyBank', 'payments', 'contracts', 'users', 'roles', 'audit', 'userActivity', 'settings'] as Tab[]) {
       expect(findLinkByHref(getTabHref(tab)), `secretary menu must hide ${tab}`).toBeFalsy();
     }
     expect(screen.queryByRole('button', { name: /Управление/i })).toBeNull();
