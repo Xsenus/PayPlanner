@@ -531,9 +531,44 @@ const loadPlannedTaxPayments = async ({ from, to, page, companyId }: Period & { 
   const result = await apiService.getPlannedTaxPayments({
     from, to, page, pageSize: plannedTaxPageSize, ...(companyId !== undefined && { companyId }),
   }, { signal });
+  if (!Array.isArray(result?.items) || result.page !== page || result.pageSize !== plannedTaxPageSize
+    || !Number.isSafeInteger(result.total) || result.total < 0
+    || result.items.length !== Math.min(plannedTaxPageSize, Math.max(0, result.total - (page - 1) * plannedTaxPageSize))) {
+    throw new Error('Сервер не подтвердил страницу плановых налоговых платежей.');
+  }
   if ((result.companyId ?? undefined) !== companyId
-    || (companyId !== undefined && result.items.some(item => item.companyId !== companyId))) {
+    || (companyId !== undefined && result.items.some(item => item?.companyId !== companyId))) {
     throw new Error('Сервер не подтвердил выбор компании. Повторите загрузку.');
+  }
+  const seenIds = new Set<number>();
+  for (const item of result.items) {
+    const day = typeof item?.date === 'string' ? item.date.slice(0, 10) : '';
+    const timestamp = Date.parse(day);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day < from || day > to
+      || !Number.isFinite(timestamp) || new Date(timestamp).toISOString().slice(0, 10) !== day
+      || !Number.isSafeInteger(item.id) || item.id <= 0 || seenIds.has(item.id)
+      || !Number.isFinite(item.amount) || item.amount <= 0
+      || (item.currency != null && typeof item.currency !== 'string')
+      || (item.purpose != null && typeof item.purpose !== 'string')) {
+      throw new Error('Сервер вернул неверные данные планового налогового платежа.');
+    }
+    seenIds.add(item.id);
+  }
+  if (result.byCurrency != null) {
+    if (!Array.isArray(result.byCurrency)) throw new Error('Сервер не подтвердил итоги плановых налоговых платежей.');
+    const currencies = new Set<string | null>();
+    let counted = 0;
+    for (const row of result.byCurrency) {
+      const currency = row?.currency ?? null;
+      if (!row || currencies.has(currency) || !Number.isSafeInteger(row.count) || row.count <= 0
+        || (currency === null ? row.amount != null
+          : typeof currency !== 'string' || !currency.trim() || typeof row.amount !== 'number' || !Number.isFinite(row.amount) || row.amount <= 0)) {
+        throw new Error('Сервер не подтвердил итоги плановых налоговых платежей.');
+      }
+      currencies.add(currency);
+      counted += row.count;
+    }
+    if (counted !== result.total) throw new Error('Сервер не подтвердил итоги плановых налоговых платежей.');
   }
   return result;
 };
@@ -551,7 +586,7 @@ function PlannedTaxPayments({ today, refreshCount, onOpen, view, onViewChange }:
   const result = useOverviewData(true, key, loadPlannedTaxPayments);
   const data = result && 'data' in result ? result.data : null;
   const companies = data ? data.companies ?? []
-    : result === null && loadedCompanies?.day === today && loadedCompanies.refresh === refreshCount ? loadedCompanies.companies : [];
+    : loadedCompanies?.day === today && loadedCompanies.refresh === refreshCount ? loadedCompanies.companies : [];
   useEffect(() => {
     if (data) setLoadedCompanies({ day: today, refresh: refreshCount, companies: data.companies ?? [] });
   }, [data, today, refreshCount]);
