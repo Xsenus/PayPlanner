@@ -858,6 +858,18 @@ describe('TaskJournal', () => {
     expect(apiMock.getInvoice).toHaveBeenCalledTimes(invoiceDetailReads);
     const resume = reconciliation.getByRole('button', { name: 'Продолжить смену учёта' });
     await waitFor(() => expect(resume).toHaveProperty('disabled', false));
+    dialogMock.confirm.mockResolvedValueOnce(false);
+    await act(async () => {
+      if (hasUpdates) {
+        fireEvent.keyDown(screen.getByRole('dialog', { name: 'Сверка по клиенту' }), { key: 'Escape' });
+      } else {
+        fireEvent.click(reconciliation.getByRole('button', { name: 'Закрыть' }));
+      }
+    });
+    expect(dialogMock.confirm).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: 'Закрыть сверку до завершения смены учёта?', cancelLabel: 'Остаться в сверке',
+    }));
+    expect(reconciliation.getByRole('button', { name: 'Продолжить смену учёта' })).toBe(resume);
     fireEvent.click(reconciliation.getByRole('button', { name: 'Снять все отметки' }));
     fireEvent.click(resume);
     const reopened = within(await screen.findByRole('dialog', { name: 'Отметить задачи как внутренние' }));

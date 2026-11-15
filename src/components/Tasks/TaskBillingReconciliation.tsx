@@ -833,19 +833,21 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const close = async () => {
     if (saving.current || bulk.busy || pendingNavigationConfirmation.current) return;
     const uncheckedAttempt = pendingLinkCheck.current ?? linkCheckResult?.attempt;
-    if (!uncheckedAttempt) {
+    if (!uncheckedAttempt && !bulk.hasDraft) {
       onClose();
       return;
     }
-    if (selectionToRefresh) return;
+    if (uncheckedAttempt && selectionToRefresh) return;
 
     const confirmation = new AbortController();
     pendingNavigationConfirmation.current = confirmation;
     try {
       const leave = await confirm({
         signal: confirmation.signal,
-        title: 'Закрыть сверку до проверки привязки?',
-        description: `Результат привязки к счёту №${uncheckedAttempt.invoiceNumber} ещё не подтверждён полностью. Пока сверка открыта, можно проверить исходную попытку.`,
+        title: uncheckedAttempt ? 'Закрыть сверку до проверки привязки?' : 'Закрыть сверку до завершения смены учёта?',
+        description: uncheckedAttempt
+          ? `Результат привязки к счёту №${uncheckedAttempt.invoiceNumber} ещё не подтверждён полностью. Пока сверка открыта, можно проверить исходную попытку.`
+          : 'При закрытии сбросится набор оставшихся задач и параметры повтора. Чтобы вернуться к ним, оставьте сверку открытой.',
         confirmLabel: 'Закрыть сверку',
         cancelLabel: 'Остаться в сверке',
       });
