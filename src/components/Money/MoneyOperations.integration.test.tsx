@@ -4444,14 +4444,22 @@ describe('MoneyOperations integration', () => {
     const appendixInput = screen.getByDisplayValue('Счёт №33');
     await user.clear(appendixInput);
     await user.type(appendixInput, 'Квитанция к счёту №33');
+    const basis = screen.getByLabelText('Основание');
+    fireEvent.change(basis, { target: { value: 'Оплата услуг по договору' } });
+    expect(screen.getByText('Сохраните ордер, чтобы обновить основание для печати.')).toBeTruthy();
+    expect(screen.queryByText(/Акт №12 от 29.04.2026/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'PDF' })).toHaveProperty('disabled', true);
+    const printedBasis = 'Счёт №33 от 29.04.2026. Акт №12 от 29.04.2026. Оплата услуг по договору';
+    updateCashOrderMock.mockImplementationOnce(async (_id: number, payload: CashOrder) => ({ ...payload, printedBasis }));
     await user.click(getLastButton('Сохранить'));
     await waitFor(() =>
       expect(updateCashOrderMock).toHaveBeenCalledWith(
         9,
-        expect.objectContaining({ amount: 30000, appendix: 'Квитанция к счёту №33' }),
+        expect.objectContaining({ amount: 30000, appendix: 'Квитанция к счёту №33', basis: 'Оплата услуг по договору' }),
       ),
     );
     expect(updateCashOrderMock.mock.lastCall?.[1]).not.toHaveProperty('printedBasis');
+    expect(await screen.findByText(printedBasis)).toBeTruthy();
 
     await user.click(screen.getByRole('button', { name: 'PDF' }));
     await waitFor(() => expect(downloadCashOrderPdfMock).toHaveBeenCalledWith(9));

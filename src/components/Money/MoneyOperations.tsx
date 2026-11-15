@@ -930,6 +930,7 @@ function CashOrderModal({
   const canSaveCurrentOrder = isPersisted ? canEdit : canCreate;
   const savedForm = mapCashOrderToForm(order);
   const hasUnsavedChanges = isPersisted && cashOrderEditableFields.some(field => savedForm[field] !== form[field]);
+  const basisNeedsSave = savedForm.basis !== form.basis;
 
   const setField = <K extends keyof CashOrder>(key: K, value: CashOrder[K]) => {
     setForm((prev) => (prev ? { ...prev, [key]: value } : prev));
@@ -1184,7 +1185,9 @@ function CashOrderModal({
             {order.printedBasis && (
               <div className="text-sm text-slate-600 md:col-span-2">
                 <div className="font-medium">Основание в печатной форме</div>
-                <p className="mt-1 break-words">{order.printedBasis}</p>
+                {basisNeedsSave
+                  ? <p role="status" className="mt-1">Сохраните ордер, чтобы обновить основание для печати.</p>
+                  : <p className="mt-1 break-words">{order.printedBasis}</p>}
               </div>
             )}
           </fieldset>
