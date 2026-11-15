@@ -92,6 +92,7 @@ public sealed record ContractTerminationPaymentDto(
     bool RequiresInvoiceLinkReview = false)
 {
     public ContractTerminationPaymentInvoiceDto? ReferencedInvoice { get; init; }
+    public DateOnly? LastPaidDate { get; init; }
 }
 
 public sealed record ContractTerminationPaymentInvoiceDto(int Id, string Direction);

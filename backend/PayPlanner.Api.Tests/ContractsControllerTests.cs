@@ -2111,6 +2111,8 @@ public class ContractsControllerTests
         var payment = await CreateStandalonePaymentAsync(db, new DateTime(2026, 5, 15), 1000m);
         payment.ContractId = contract.Id;
         payment.PaidAmount = 300m;
+        payment.PaidDate = new DateTime(2026, 5, 16);
+        payment.LastPaymentDate = new DateTime(2026, 5, 17);
         payment.Status = PaymentStatus.Processing;
         db.ContractPayments.Add(new ContractPayment { ContractId = contract.Id, PaymentId = payment.Id });
         await db.SaveChangesAsync();
@@ -2123,6 +2125,8 @@ public class ContractsControllerTests
         var row = Assert.Single(check.StandalonePayments);
         Assert.Equal(300m, row.Paid);
         Assert.Equal(700m, row.Outstanding);
+        Assert.Equal(new DateOnly(2026, 5, 15), row.DueDate);
+        Assert.Equal(new DateOnly(2026, 5, 17), row.LastPaidDate);
         Assert.False(row.RequiresInvoiceLinkReview);
         Assert.False(check.HasRestrictedStandalonePayments);
         Assert.Null(check.SettlementVersion);

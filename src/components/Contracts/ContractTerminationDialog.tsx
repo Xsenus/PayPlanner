@@ -840,6 +840,7 @@ export function ContractTerminationDialog({
                     <th scope="col" className="px-3 py-2 text-left">Платёж</th>
                     <th scope="col" className="px-3 py-2">Срок</th>
                     <th scope="col" className="px-3 py-2">Оплачено</th>
+                    <th scope="col" className="px-3 py-2">Последняя оплата</th>
                     <th scope="col" className="px-3 py-2">Остаток по платежу</th>
                   </tr></thead>
                   <tbody>{standalonePayments.map(payment => (
@@ -859,6 +860,7 @@ export function ContractTerminationDialog({
                       </th>
                       <td className="px-3 py-2">{toRuDate(payment.dueDate)}</td>
                       <td className="px-3 py-2">{money(payment.paid)}</td>
+                      <td className="px-3 py-2">{payment.lastPaidDate ? toRuDate(payment.lastPaidDate) : '—'}</td>
                       <td className="px-3 py-2">{money(payment.outstanding)}</td>
                     </tr>
                   ))}</tbody>

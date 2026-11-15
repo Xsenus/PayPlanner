@@ -2511,11 +2511,19 @@ public class ContractsController : ControllerBase
             .DistinctBy(payment => payment.Id).ToList();
         var standalone = standaloneSources.Where(payment => payment.DocumentKind == DocumentKind.Payment)
             .OrderBy(InvoicePaymentStateService.EffectivePlannedDate).ThenBy(payment => payment.Id)
-            .Select(payment => new ContractTerminationPaymentDto(payment.Id, Normalize(payment.Description) ?? Normalize(payment.Account), payment.Type.ToString(),
-                DateOnly.FromDateTime(InvoicePaymentStateService.EffectivePlannedDate(payment)),
-                InvoicePaymentStateService.ResolvePaidAmount(payment), InvoicePaymentStateService.ResolveOutstandingAmount(payment),
-                payment.InvoiceId.HasValue || !string.IsNullOrWhiteSpace(payment.Account)
-                    || !string.IsNullOrWhiteSpace(payment.LegacyAccountNumber) || InvoiceManagedPaymentRules.IsInvoiceManagedPayment(payment)))
+            .Select(payment =>
+            {
+                var paid = InvoicePaymentStateService.ResolvePaidAmount(payment);
+                var lastPaidDate = payment.LastPaymentDate is { } latest && latest != default ? latest : payment.PaidDate;
+                return new ContractTerminationPaymentDto(payment.Id, Normalize(payment.Description) ?? Normalize(payment.Account), payment.Type.ToString(),
+                    DateOnly.FromDateTime(InvoicePaymentStateService.EffectivePlannedDate(payment)),
+                    paid, InvoicePaymentStateService.ResolveOutstandingAmount(payment),
+                    payment.InvoiceId.HasValue || !string.IsNullOrWhiteSpace(payment.Account)
+                        || !string.IsNullOrWhiteSpace(payment.LegacyAccountNumber) || InvoiceManagedPaymentRules.IsInvoiceManagedPayment(payment))
+                {
+                    LastPaidDate = paid > 0m && lastPaidDate is { } date && date != default ? DateOnly.FromDateTime(date) : null,
+                };
+            })
             .Where(payment => payment.Paid > 0m || payment.Outstanding > 0m)
             .ToList();
 

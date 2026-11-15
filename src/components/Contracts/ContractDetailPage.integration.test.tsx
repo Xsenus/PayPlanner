@@ -2403,7 +2403,7 @@ describe('ContractDetailPage integration', () => {
         hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 999,
         hasRestrictedStandalonePayments: true,
         standalonePayments: [
-          { id: 52, reference: 'Доплата клиента', direction: 'Income', dueDate: '2026-06-15', paid: 120, outstanding: 700 },
+          { id: 52, reference: 'Доплата клиента', direction: 'Income', dueDate: '2026-06-15', paid: 120, outstanding: 700, lastPaidDate: '2026-06-17' },
           { id: 53, reference: 'Оплата поставщику', direction: 'Expense', dueDate: '2026-06-16', paid: 0, outstanding: 50 },
           { id: 54, reference: 'Проведённый платёж', direction: 'Income', dueDate: '2026-06-17', paid: 100, outstanding: 0 },
           { id: 55, reference: 'Платёж со старым номером счёта', direction: 'Income', dueDate: '2026-06-18',
@@ -2417,7 +2417,10 @@ describe('ContractDetailPage integration', () => {
       expect(reconciliation.getByText('Сверка неполная. Часть платежей скрыта по правам доступа.')).toBeTruthy();
       expect(unpaidIncome.getAttribute('href')).toBe('/payments/52?ppTab=paymentsIncome');
       expect(reconciliation.getByRole('link', { name: 'Оплата поставщику' }).getAttribute('href')).toBe('/payments/53?ppTab=paymentsExpense');
-      expect(reconciliation.getByText('Осталось получить 700 ₽')).toBeTruthy();
+      const partiallyPaid = within(unpaidIncome.closest('li')!);
+      expect(partiallyPaid.getByText('Получено 120 ₽')).toBeTruthy();
+      expect(partiallyPaid.getByText('Последняя оплата 17.06.2026')).toBeTruthy();
+      expect(partiallyPaid.getByText('Осталось получить 700 ₽')).toBeTruthy();
       expect(reconciliation.getByText('Осталось оплатить 50 ₽')).toBeTruthy();
       expect(reconciliation.getByText('Проверьте связь со счётом · оплачено 50 ₽ · остаток 80 ₽')).toBeTruthy();
       expect(reconciliation.getByText('Проверьте связь со счётом · оплачено 200 ₽')).toBeTruthy();
@@ -2462,7 +2465,8 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
       hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0,
       hasStandaloneOutstanding: true, hasRestrictedStandalonePayments: true,
-      standalonePayments: [{ id: 52, reference: 'Платёж клиента', direction: 'Income', dueDate: '2026-06-15', paid: 300, outstanding: 700 }],
+      standalonePayments: [{ id: 52, reference: 'Платёж клиента', direction: 'Income', dueDate: '2026-06-15', paid: 300, outstanding: 700,
+        lastPaidDate: '2026-06-17' }],
     });
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
@@ -2473,7 +2477,9 @@ describe('ContractDetailPage integration', () => {
     const paymentLink = dialog.getByRole('link', { name: 'Платёж клиента' });
     expect(paymentLink.getAttribute('href')).toBe('/payments/52?ppTab=paymentsIncome');
     expect(paymentLink.getAttribute('target')).toBe('_blank');
+    expect(dialog.getByRole('columnheader', { name: 'Последняя оплата' })).toBeTruthy();
     expect(dialog.getByText('15.06.2026')).toBeTruthy();
+    expect(dialog.getByText('17.06.2026')).toBeTruthy();
     const conditions = dialog.getByLabelText('Финансовые условия');
     expect(conditions).toHaveProperty('required', true);
     fireEvent.change(dialog.getByLabelText('Условия расторжения'), { target: { value: 'По соглашению сторон' } });

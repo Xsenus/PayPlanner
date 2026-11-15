@@ -4056,6 +4056,7 @@ export interface ContractTerminationCheck {
     dueDate: string;
     paid: number;
     outstanding: number;
+    lastPaidDate?: string | null;
     requiresInvoiceLinkReview?: boolean;
     referencedInvoice?: { id: number; direction: 'Income' | 'Expense' } | null;
   }[];

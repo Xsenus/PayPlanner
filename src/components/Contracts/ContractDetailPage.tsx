@@ -3431,6 +3431,9 @@ export function ContractDetailPage({
                                   target="_blank" rel="noopener noreferrer" className="font-medium text-blue-700 hover:underline">
                                   {payment.reference || `Платёж №${payment.id}`}
                                 </a>
+                                {payment.lastPaidDate && (
+                                  <span className="text-xs text-slate-600">Последняя оплата {formatDate(payment.lastPaidDate)}</span>
+                                )}
                                 {canViewInvoices && payment.referencedInvoice && (
                                   <a href={`/invoices/${payment.referencedInvoice.id}?ppTab=${payment.referencedInvoice.direction === 'Expense' ? 'accountsExpense' : 'accountsIncome'}`}
                                     onClick={() => { reconciliationReturn.current = outstandingPaymentsKey; }}
@@ -3445,8 +3448,13 @@ export function ContractDetailPage({
                                   {payment.outstanding > 0 ? ` · остаток ${formatAmount(payment.outstanding)} ₽` : ''}
                                 </span>
                               ) : (
-                                <span>{payment.direction === 'Expense' ? 'Осталось оплатить' : 'Осталось получить'}{' '}
-                                  {formatAmount(payment.outstanding)} ₽</span>
+                                <div className="grid gap-1">
+                                  {payment.paid > 0 && (
+                                    <span>{payment.direction === 'Expense' ? 'Оплачено' : 'Получено'} {formatAmount(payment.paid)} ₽</span>
+                                  )}
+                                  <span>{payment.direction === 'Expense' ? 'Осталось оплатить' : 'Осталось получить'}{' '}
+                                    {formatAmount(payment.outstanding)} ₽</span>
+                                </div>
                               )}
                             </li>
                           ))}
