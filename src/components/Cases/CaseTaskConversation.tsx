@@ -99,6 +99,7 @@ export function CaseTaskConversation({
   const [refreshAvailable, setRefreshAvailable] = useState(false);
   const queuedRefresh = useRef(false);
   const returnPosition = useRef(initialPosition);
+  const taskFilterOrigin = useRef<{ taskId: number; position: CaseConversationPosition; draft: CaseConversationSearchDraft }>();
   const refreshPosition = useRef<ConversationRefreshPosition>();
   const pageCount = useRef(0);
   const [restoredMessage, setRestoredMessage] = useState<{ key: string; focus: boolean }>();
@@ -270,8 +271,9 @@ export function CaseTaskConversation({
     };
   }, [allSources, before, capture, caseId, loading, readError, request]);
 
-  const loadFirstPage = (filters: TaskConversationRequest) => {
-    returnPosition.current = undefined;
+  const loadFirstPage = (filters: TaskConversationRequest, position?: CaseConversationPosition) => {
+    if (taskFilterOrigin.current?.taskId !== filters.task?.taskId) taskFilterOrigin.current = undefined;
+    returnPosition.current = position;
     refreshPosition.current = undefined;
     setRestoredMessage(undefined);
     setReturnMessageMissing(false);
@@ -285,6 +287,24 @@ export function CaseTaskConversation({
       search: filters.search, fromDate: filters.fromDate, toDate: filters.toDate, unreadOnly: filters.unreadOnly, task: filters.task,
     });
     setRequest({ ...filters, before: undefined });
+  };
+
+  const getMessagePosition = (messageId: number): CaseConversationPosition => ({
+    source: includeCaseMessages ? 'all' : 'tasks',
+    messageId, pageCount: pageCount.current,
+    filters: { search: request.search, fromDate: request.fromDate, toDate: request.toDate, unreadOnly: request.unreadOnly },
+    taskId: request.task?.taskId,
+  });
+
+  const clearTaskFilter = () => {
+    const origin = taskFilterOrigin.current;
+    if (origin && origin.taskId === request.task?.taskId) {
+      updateSearchDraft(origin.draft);
+      loadFirstPage(filtersFromPosition(origin.position), origin.position);
+      return;
+    }
+    updateSearchDraft({ taskNumber: '' });
+    loadFirstPage({ ...request, task: undefined });
   };
 
   const refreshConversation = () => {
@@ -369,11 +389,11 @@ export function CaseTaskConversation({
       </div>
       {request.task ? <div className="flex flex-wrap items-center gap-2 text-sm">
         <span className="font-medium">{messages[0]?.taskMessage?.taskTitle ?? request.task.taskTitle}</span>
-        <button type="button" className="text-blue-700 hover:underline"
-          onClick={() => {
-            updateSearchDraft({ taskNumber: '' });
-            loadFirstPage({ ...request, task: undefined });
-          }}>{includeCaseMessages ? 'Показать всю переписку' : 'Показать все задачи'}</button>
+        <button type="button" className="text-blue-700 hover:underline" onClick={clearTaskFilter}>
+          {taskFilterOrigin.current?.taskId === request.task.taskId
+            ? 'Вернуться к прежней переписке'
+            : includeCaseMessages ? 'Показать всю переписку' : 'Показать все задачи'}
+        </button>
       </div> : null}
       {downloadFailed ? <p role="alert" className="text-sm text-amber-900">Не удалось скачать вложение.</p> : null}
       {returnMessageMissing ? <p role="status" className="text-sm text-slate-500">Не удалось вернуться к сообщению. Показана доступная переписка по текущему фильтру.</p> : null}
@@ -403,13 +423,11 @@ export function CaseTaskConversation({
           </button>)}
           {onOpenTaskChat || !request.task ? <div className="flex flex-wrap gap-x-3 gap-y-1">
             {onOpenTaskChat ? <button type="button" aria-label={`Открыть чат задачи «${message.taskTitle}»`}
-              onClick={() => onOpenTaskChat(message.taskId, {
-                source: includeCaseMessages ? 'all' : 'tasks', messageId: message.id, pageCount: pageCount.current,
-                filters: { search: request.search, fromDate: request.fromDate, toDate: request.toDate, unreadOnly: request.unreadOnly },
-                taskId: request.task?.taskId,
-              })} className="text-xs text-blue-700 hover:underline">Открыть чат</button> : null}
+              onClick={() => onOpenTaskChat(message.taskId, getMessagePosition(message.id))}
+              className="text-xs text-blue-700 hover:underline">Открыть чат</button> : null}
             {!request.task ? <button type="button" aria-label={`Только сообщения задачи «${message.taskTitle}»`}
               onClick={() => {
+                taskFilterOrigin.current = { taskId: message.taskId, position: getMessagePosition(message.id), draft: searchDraft };
                 updateSearchDraft({ taskNumber: String(message.taskId) });
                 loadFirstPage({ ...request, task: { taskId: message.taskId, taskTitle: message.taskTitle } });
               }}

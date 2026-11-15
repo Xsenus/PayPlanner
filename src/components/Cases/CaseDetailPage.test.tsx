@@ -4674,6 +4674,64 @@ describe('CaseDetailPage', () => {
     expect(screen.getByRole('textbox', { name: 'Номер задачи' })).toHaveProperty('value', '');
   });
 
+  it.each([true, false])('returns from one task to the earlier filtered case conversation (message visible: %s)', async visible => {
+    const newer = { id: 21, taskId: 84, taskTitle: 'Проверить документы', text: 'Новое уточнение по другому вопросу',
+      createdAt: '2026-05-19T11:00:00Z', attachments: [] };
+    const older = { ...newer, id: 17, taskId: 42, taskTitle: 'Согласовать акт', text: 'Обсуждение на второй странице',
+      createdAt: '2026-05-18T11:00:00Z' };
+    const replacement = { ...older, id: 18, text: 'Другое доступное сообщение' };
+    let returning = false;
+    const feed = vi.mocked(apiService.getCaseConversationFeed);
+    feed.mockImplementation(async (_id, options) => {
+      if (!options?.search) return { items: [] };
+      if (options.before) {
+        const message = returning && !visible ? replacement : older;
+        return { items: [{ id: message.id, taskMessage: message }] };
+      }
+      return { items: [{ id: newer.id, taskMessage: newer }], nextBefore: returning ? 'fresh-cursor' : 'first-cursor' };
+    });
+    const taskFeed = vi.mocked(apiService.getCaseTaskConversation);
+    taskFeed.mockResolvedValue({ items: [older] });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
+    await screen.findByText('Пока нет доступных сообщений.');
+    const search = screen.getByRole('searchbox', { name: /название задачи/ });
+    fireEvent.change(search, { target: { value: 'Уточнение' } });
+    fireEvent.change(screen.getByLabelText('С даты'), { target: { value: '2026-05-01' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+    await screen.findByText(newer.text);
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить более ранние сообщения' }));
+    await screen.findByText(older.text);
+    fireEvent.change(search, { target: { value: 'Неприменённый поиск' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Только сообщения задачи «Согласовать акт»' }));
+    await screen.findByText(older.text);
+    expect(screen.queryByText(newer.text)).toBeNull();
+    expect(taskFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({
+      taskId: 42, search: 'Уточнение', fromDate: '2026-05-01',
+    }));
+
+    fireEvent.change(search, { target: { value: 'Фильтр внутри задачи' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+    await screen.findByText(older.text);
+    returning = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуться к прежней переписке' }));
+    const text = await screen.findByText(visible ? older.text : replacement.text);
+    expect(screen.getByText(newer.text)).toBeTruthy();
+    expect(search).toHaveProperty('value', 'Неприменённый поиск');
+    expect(screen.getByRole('textbox', { name: 'Номер задачи' })).toHaveProperty('value', '');
+    expect(feed).toHaveBeenLastCalledWith(15, expect.objectContaining({
+      before: 'fresh-cursor', search: 'Уточнение', fromDate: '2026-05-01',
+    }));
+    if (visible) {
+      await waitFor(() => expect(document.activeElement).toBe(text.closest('article')));
+    } else {
+      expect(screen.queryByText(older.text)).toBeNull();
+      expect(screen.getByText(/Не удалось вернуться к сообщению/)).toBeTruthy();
+    }
+  });
+
   it('validates the conversation period and keeps it when opening the older page', async () => {
     const feed = vi.mocked(apiService.getCaseConversationFeed);
     feed.mockResolvedValueOnce({ items: [] })
