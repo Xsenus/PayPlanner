@@ -907,6 +907,37 @@ public class CashOrdersControllerTests
     }
 
     [Fact]
+    public async Task GetNextNumber_ReportsExhaustionAfterIssuingTheLastCashOrderNumber()
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserWithPaymentsPermissionAsync(db, canView: true, canCreate: true);
+        var controller = CreateController(db, actor, isAdminClaim: false);
+        var date = new DateTime(2027, 1, 1);
+        const string prefix = "ПКО-2027-";
+        var leading = prefix + new string('9', CashOrderNumbering.MaxNumberLength - prefix.Length - 1);
+        var lastNumber = leading + "9";
+        CashOrder Draft(string number) => new()
+        {
+            Number = number, Date = date, Type = CashOrderType.Incoming, Status = CashOrderStatus.Draft, Amount = 100m,
+        };
+
+        Assert.IsType<CreatedResult>(await controller.Create(Draft(leading + "8"), default));
+        var preview = Assert.IsType<OkObjectResult>(await controller.GetNextNumber(CashOrderType.Incoming, date, default)).Value;
+        Assert.Equal(lastNumber, preview?.GetType().GetProperty("number")?.GetValue(preview));
+        Assert.IsType<CreatedResult>(await controller.Create(Draft(""), default));
+        Assert.True(await db.CashOrders.AnyAsync(order => order.Number == lastNumber));
+
+        var exhausted = Assert.IsType<ConflictObjectResult>(await controller.GetNextNumber(CashOrderType.Incoming, date, default));
+        Assert.Contains("нет свободного автоматического номера", Assert.IsType<string>(exhausted.Value), StringComparison.Ordinal);
+        var refused = Assert.IsType<ConflictObjectResult>(await controller.Create(Draft(""), default));
+        Assert.Equal(exhausted.Value, refused.Value);
+        Assert.Equal(2, await db.CashOrders.CountAsync());
+        Assert.IsType<CreatedResult>(await controller.Create(Draft("ПКО-ручной-2027"), default));
+        var nextYear = Assert.IsType<OkObjectResult>(await controller.GetNextNumber(CashOrderType.Incoming, date.AddYears(1), default)).Value;
+        Assert.Equal("ПКО-2028-0001", nextYear?.GetType().GetProperty("number")?.GetValue(nextYear));
+    }
+
+    [Fact]
     public async Task DefaultDates_UseProfileTimeZoneForCashOrderToday()
     {
         await using var db = await CreateContextAsync();

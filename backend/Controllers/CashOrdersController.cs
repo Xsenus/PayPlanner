@@ -175,14 +175,21 @@ public class CashOrdersController : ControllerBase
 
         var today = await ResolveCashOrderTodayAsync(ct);
         var effectiveDate = (date ?? today).Date;
-        var number = await CashOrderNumbering.FindNextAsync(_db, type, effectiveDate, ct);
         if (HttpContext is not null) Response.Headers.CacheControl = "no-store";
-        return Ok(new
+        try
         {
-            number,
-            type,
-            date = effectiveDate,
-        });
+            var number = await CashOrderNumbering.FindNextAsync(_db, type, effectiveDate, ct);
+            return Ok(new
+            {
+                number,
+                type,
+                date = effectiveDate,
+            });
+        }
+        catch (CashOrderNumberingExhaustedException error)
+        {
+            return Conflict(error.Message);
+        }
     }
 
     [HttpGet("paged")]
@@ -513,6 +520,11 @@ public class CashOrdersController : ControllerBase
         try
         {
             return await CreateInventoryCoreAsync(request, ct);
+        }
+        catch (CashOrderNumberingExhaustedException error) when (_db.Database.CurrentTransaction is null && !ct.IsCancellationRequested)
+        {
+            _db.ChangeTracker.Clear();
+            return Conflict(error.Message);
         }
         catch (Exception error) when (_db.Database.CurrentTransaction is null && !ct.IsCancellationRequested
             && CashOrderNumbering.IsNumberConflict(error))
@@ -1952,6 +1964,11 @@ public class CashOrdersController : ControllerBase
     {
         var ownsWrite = _db.Database.CurrentTransaction is null;
         try { return await action(); }
+        catch (CashOrderNumberingExhaustedException error) when (ownsWrite && !ct.IsCancellationRequested)
+        {
+            _db.ChangeTracker.Clear();
+            return Conflict(error.Message);
+        }
         catch (Exception error) when (ownsWrite && !ct.IsCancellationRequested && CashOrderNumbering.IsNumberConflict(error))
         {
             _db.ChangeTracker.Clear();

@@ -4640,6 +4640,42 @@ describe('MoneyOperations integration', () => {
     expect(createCashOrderMock).not.toHaveBeenCalled();
   });
 
+  it('requires a manual cash order number only for the selected exhausted series', async () => {
+    operations = [];
+    getNextCashOrderNumberMock.mockImplementation(async (type: string, date: string) => {
+      if (type === 'Incoming' && date.startsWith('2027-')) throw new Error('HTTP 409 Conflict');
+      return { type, date, number: `ПКО-${date.slice(0, 4)}-0001` };
+    });
+    render(<MoneyOperations source="Cash" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Создать ордер' }));
+    const fields = within(await screen.findByRole('group', { name: 'Реквизиты кассового ордера' }));
+    const date = fields.getByLabelText('Дата');
+    const number = fields.getByLabelText('Номер ордера');
+    fireEvent.change(fields.getByLabelText('Сумма'), { target: { value: '1200' } });
+    const cashAccount = fields.getByLabelText('Счёт / касса');
+    await within(cashAccount).findByText('Основная касса');
+    fireEvent.change(cashAccount, { target: { value: '103' } });
+    fireEvent.change(fields.getByLabelText('Основание'), { target: { value: 'Согласованная оплата' } });
+    fireEvent.change(date, { target: { value: '2027-01-01' } });
+    await fields.findByPlaceholderText('Введите номер');
+    expect(number).toHaveProperty('required', true);
+    fireEvent.click(getLastButton('Сохранить'));
+    expect(await screen.findByText('Укажите свободный номер кассового ордера вручную.')).toBeTruthy();
+    expect(createCashOrderMock).not.toHaveBeenCalled();
+
+    fireEvent.change(date, { target: { value: '2028-01-01' } });
+    await fields.findByPlaceholderText('ПКО-2028-0001');
+    expect(number).toHaveProperty('required', false);
+    expect(number).toHaveProperty('value', '');
+    fireEvent.change(date, { target: { value: '2027-01-01' } });
+    await fields.findByPlaceholderText('Введите номер');
+    fireEvent.change(number, { target: { value: 'ПКО-ручной-2027' } });
+    fireEvent.click(getLastButton('Сохранить'));
+    await waitFor(() => expect(createCashOrderMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      date: '2027-01-01', number: 'ПКО-ручной-2027', amount: 1200, basis: 'Согласованная оплата', selectedMoneyAccountId: 103,
+    })));
+  });
+
   it.each([
     ['Europe/Moscow', '2026-12-31'],
     ['Asia/Novosibirsk', '2027-01-01'],

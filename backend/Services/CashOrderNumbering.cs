@@ -85,7 +85,7 @@ internal static class CashOrderNumbering
                 latest = BigInteger.Max(latest, ReadSeriesSequence(number, prefix, lastWithSuccessor));
             var next = prefix + (latest + 1).ToString("0000", CultureInfo.InvariantCulture);
             if (latest < lastWithSuccessor || !await IsReservedAsync(db, next, null, ct)) return next;
-            throw new InvalidOperationException("Достигнут предел автоматической нумерации кассовых ордеров.");
+            throw new CashOrderNumberingExhaustedException();
         }
 
         var sequence = await series.CountAsync(ct) + 1;
@@ -116,3 +116,6 @@ internal static class CashOrderNumbering
     private static IQueryable<CashOrder> ReservedOrders(PaymentContext db)
         => db.CashOrders.IgnoreQueryFilters().AsNoTracking();
 }
+
+internal sealed class CashOrderNumberingExhaustedException()
+    : InvalidOperationException("В годовой серии кассовых ордеров больше нет свободного автоматического номера.");

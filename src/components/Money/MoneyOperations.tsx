@@ -860,7 +860,7 @@ function CashOrderModal({
   canViewAudit: boolean;
 }) {
   const [form, setForm] = useState<CashOrder | null>(order ? mapCashOrderToForm(order) : null);
-  const [numberPreview, setNumberPreview] = useState<{ order: CashOrder; type: CashOrderType; date: string; number: string } | null>(null);
+  const [numberPreview, setNumberPreview] = useState<{ order: CashOrder; type: CashOrderType; date: string; number: string | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmingCancel, setConfirmingCancel] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -892,7 +892,11 @@ function CashOrderModal({
       if (!controller.signal.aborted && next.type === previewType && next.date.slice(0, 10) === previewDate && next.number) {
         setNumberPreview({ order, type: previewType, date: previewDate, number: next.number });
       }
-    }).catch(() => { /* A preview is optional. The server assigns a number at save. */ });
+    }).catch(error => {
+      if (!controller.signal.aborted && isHttpErrorStatus(error, 409)) {
+        setNumberPreview({ order, type: previewType, date: previewDate, number: null });
+      }
+    });
     return () => controller.abort();
   }, [automaticNumber, canCreate, open, order, previewDate, previewType]);
 
@@ -901,6 +905,9 @@ function CashOrderModal({
   const isCancelled = form.status === 'Cancelled';
   const isDraft = form.status === 'Draft';
   const isPersisted = form.id > 0;
+  const currentNumberPreview = !isPersisted && numberPreview?.order === order
+    && numberPreview.type === form.type && numberPreview.date === form.date ? numberPreview : null;
+  const manualNumberRequired = currentNumberPreview?.number === null;
   const savedYear = Number(order.date.slice(0, 4));
   const editedYear = form.date ? Number(form.date.slice(0, 4)) : savedYear;
   const seriesLocked = isPersisted && savedYear >= 2027;
@@ -947,6 +954,10 @@ function CashOrderModal({
     }
 
     if (!isPersisted) {
+      if (manualNumberRequired && !form.number.trim()) {
+        setError('Укажите свободный номер кассового ордера вручную.');
+        return;
+      }
       const series = /^(ПКО|РКО)-(\d{4})-(\d+)$/.exec(form.number.trim());
       const sequence = series?.[3].replace(/^0+/, '');
       if (series && sequence && sequence.padStart(4, '0') === series[3]
@@ -1046,13 +1057,16 @@ function CashOrderModal({
                   value={form.number}
                   readOnly={isPersisted || isCancelled || !canSaveCurrentOrder}
                   maxLength={64}
-                  placeholder={isPersisted ? undefined : numberPreview?.order === order
-                    && numberPreview.type === form.type && numberPreview.date === form.date
-                    ? numberPreview.number : 'При сохранении'}
+                  required={manualNumberRequired}
+                  placeholder={isPersisted ? undefined : manualNumberRequired
+                    ? 'Введите номер' : currentNumberPreview?.number ?? 'При сохранении'}
                   onChange={(event) => setField('number', event.target.value)}
                   className="rounded-lg border border-slate-200 px-3 py-2 read-only:bg-slate-100"
                 />
               </label>
+              {manualNumberRequired && <p role="status">
+                В этой годовой серии больше нет свободного автоматического номера. Укажите свободный номер вручную.
+              </p>}
               {!isPersisted && !isCancelled && canSaveCurrentOrder && form.number.trim() && (
                 <button type="button" onClick={() => {
                   setField('number', '');
