@@ -3,6 +3,7 @@ using System.Numerics;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Services.Documents;
 using PayPlanner.Api.Services.Invoices;
 
 namespace PayPlanner.Api.Services.Storage;
@@ -55,7 +56,7 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
                 {
                     var ordinal = first + offset;
                     var suffix = ordinal == 1 ? "" : "-" + ordinal.ToString(CultureInfo.InvariantCulture);
-                    return BuildNumber(basis, suffix, maximumLength);
+                    return DocumentNumberSuffix.Append(basis, suffix, maximumLength);
                 }).ToArray();
             var ledger = await LedgerNumbersAsync(kind, date, candidates, ct);
             var pending = await MatchingNumberClaims(kind, date, candidates).Select(c => c.Number).ToArrayAsync(ct);
@@ -109,7 +110,7 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
                 .Select(offset =>
                 {
                     var suffix = "-К" + (first + offset).ToString(CultureInfo.InvariantCulture);
-                    return BuildNumber(originalNumber, suffix, Act.NumberMaxLength);
+                    return DocumentNumberSuffix.Append(originalNumber, suffix, Act.NumberMaxLength);
                 }).ToArray();
             var ledger = await LedgerNumbersAsync(GeneratedFinancialDocumentKind.Act, date, candidates, ct);
             var pending = await MatchingNumberClaims(GeneratedFinancialDocumentKind.Act, date, candidates)
@@ -262,13 +263,6 @@ public sealed class GeneratedFinancialClaims(PaymentContext db)
         GeneratedFinancialDocumentKind.Contract => Contract.NumberMaxLength,
         _ => throw new ArgumentOutOfRangeException(nameof(kind))
     };
-
-    private static string BuildNumber(string basis, string suffix, int maximumLength)
-    {
-        var baseLength = Math.Min(basis.Length, maximumLength - suffix.Length);
-        if (baseLength > 0 && char.IsHighSurrogate(basis[baseLength - 1])) baseLength--;
-        return basis[..baseLength] + suffix;
-    }
 }
 
 internal sealed class AnnualActNumberExhaustedException(DateTime date)

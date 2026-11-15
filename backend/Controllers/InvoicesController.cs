@@ -7091,12 +7091,7 @@ public class InvoicesController : ControllerBase
 
         for (var i = 1; i <= 9999; i++)
         {
-            var suffix = $"-IMP{i}";
-            var maxBaseLength = Math.Max(1, Invoice.NumberMaxLength - suffix.Length);
-            var truncatedBase = number.Length > maxBaseLength
-                ? number[..maxBaseLength]
-                : number;
-            var candidate = $"{truncatedBase}{suffix}";
+            var candidate = DocumentNumberSuffix.Append(number, $"-IMP{i}", Invoice.NumberMaxLength);
             if (!reservedNumbers.Contains(BuildInvoiceNumberLookupKey(candidate)))
             {
                 return candidate;
@@ -7226,12 +7221,7 @@ public class InvoicesController : ControllerBase
 
         for (var i = 1; i <= 9999; i++)
         {
-            var suffix = $"-IMP{i}";
-            var maxBaseLength = Math.Max(1, Invoice.NumberMaxLength - suffix.Length);
-            var truncatedBase = normalized.Length > maxBaseLength
-                ? normalized[..maxBaseLength]
-                : normalized;
-            var candidate = $"{truncatedBase}{suffix}";
+            var candidate = DocumentNumberSuffix.Append(normalized, $"-IMP{i}", Invoice.NumberMaxLength);
             if (reservedInvoiceNumbers.Contains(BuildReservedInvoiceNumberKey(candidate, invoiceDate)))
             {
                 continue;

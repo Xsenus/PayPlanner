@@ -1134,6 +1134,35 @@ public class InvoicesControllerInternalCoverageTests
     }
 
     [Fact]
+    public async Task ResolveMigrationInvoiceNumberAsync_ImportSuffixKeepsNumberValidAtLengthLimit()
+    {
+        await using var db = await CreateContextAsync();
+        var controller = CreateController(db, isAdmin: true, userId: null);
+        var clientId = await CreateClientAsync(db, "Occupied suffix client", null);
+        var invoiceDate = new DateTime(2027, 1, 2);
+        var prefix = new string('A', Invoice.NumberMaxLength - "-IMP1".Length);
+        var original = prefix + "\U0001F680XYZ";
+        await CreateActiveInvoiceAsync(db, original, invoiceDate, clientId);
+        await CreateActiveInvoiceAsync(db, prefix + "-IMP2", invoiceDate, clientId);
+        var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            BuildReservedInvoiceNumberKey(prefix + "-IMP1", invoiceDate),
+        };
+
+        var result = await InvokePrivateAsync<string>(
+            controller,
+            "ResolveMigrationInvoiceNumberAsync",
+            original,
+            invoiceDate,
+            10,
+            "first-free",
+            reserved,
+            CancellationToken.None);
+
+        Assert.Equal(prefix + "-IMP3", result);
+    }
+
+    [Fact]
     public async Task BuildInstallmentScheduleHtmlAsync_ReturnsEmpty_WhenInvoiceIdMissing()
     {
         await using var db = await CreateContextAsync();

@@ -355,6 +355,32 @@ public class InvoicesControllerValidationTests
     }
 
     [Fact]
+    public async Task Create_ImportSuffixKeepsNumberValidAndChecksOnlyInvoiceYear()
+    {
+        await using var db = await CreateContextAsync();
+        var clientId = await CreateClientAsync(db, "Import Duplicate Client");
+        var invoiceDate = new DateTime(2027, 1, 2);
+        var prefix = new string('A', Invoice.NumberMaxLength - "-IMP1".Length);
+        var original = prefix + "\U0001F680XYZ";
+        await CreateActiveInvoiceAsync(db, original, invoiceDate, clientId);
+        await CreateActiveInvoiceAsync(db, prefix + "-IMP1", invoiceDate, clientId);
+        await CreateActiveInvoiceAsync(db, prefix + "-IMP2", invoiceDate.AddYears(-1), clientId);
+
+        var actorId = await CreateUserAsync(db, "Бухгалтер", roleName: "admin");
+        var controller = CreateController(db, isAdmin: true, userId: actorId);
+        var request = CreateRequest(original, clientId, invoiceDate);
+        request.AllowDuplicateNumberOnImport = true;
+
+        var action = await controller.Create(request, CancellationToken.None);
+
+        var created = Assert.IsType<CreatedResult>(action.Result);
+        var dto = Assert.IsType<InvoiceDto>(created.Value);
+        Assert.Equal(prefix + "-IMP2", dto.Number);
+        var storedPayment = await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == dto.Id);
+        Assert.Equal(dto.Number, storedPayment.Account);
+    }
+
+    [Fact]
     public async Task GetNextNumber_IgnoresOrphanInvoiceRecord()
     {
         await using var db = await CreateContextAsync();
