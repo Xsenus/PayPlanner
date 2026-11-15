@@ -3598,7 +3598,7 @@ describe('ContractDetailPage integration', () => {
     if (mode === 'failed refresh') loadCheck.mockRejectedValueOnce(new Error('Счета временно недоступны.'));
     const replaced = mode === 'invoice replaced';
     const closureChanged = mode === 'closed debt changed';
-    const updatedInvoice = replaced ? { ...invoice, id: 42, number: 'Д-42', paid: 1000 }
+    const updatedInvoice = replaced ? { ...invoice, id: 42, number: 'Д-42', paid: 1100 }
       : closureChanged ? { ...invoice, amount: 1060, paid: 1000, cancelledOutstanding: 60 } : { ...invoice, paid: 1200 };
     loadCheck.mockResolvedValueOnce({ ...check, settlementVersion: 'updated', invoices: [updatedInvoice] });
     const terminate = vi.mocked(apiService.terminateContract);
@@ -3639,12 +3639,14 @@ describe('ContractDetailPage integration', () => {
     const changes = within(dialog.getByRole('table', { name: 'Изменения по счетам' }));
     const changedRow = within(changes.getByRole('row', { name: replaced ? /Д-42/ : /Д-41/ }));
     expect(changedRow.getAllByRole('cell').map(cell => cell.textContent?.replace(/\s/g, '')))
-      .toEqual(replaced ? ['—', '1000₽', '—', '0₽']
+      .toEqual(replaced ? ['—', '1100₽', '—', '0₽']
         : closureChanged ? ['1000₽', '1000₽', '0₽', '0₽', '20₽', '60₽'] : ['1000₽', '1200₽', '0₽', '0₽']);
     if (replaced) {
-      const removedRow = within(changes.getByRole('row', { name: /Д-41.*Больше не входит в расчёт/ }));
-      expect(removedRow.getAllByRole('cell').map(cell => cell.textContent?.replace(/\s/g, '')))
-        .toEqual(['1000₽', '—', '0₽', '—']);
+      expect(changes.getByText('Появился в расчёте')).toBeTruthy();
+      expect(dialog.queryByText(/Д-41/)).toBeNull();
+      expect(dialog.queryByText(/1\s?000\s?₽/)).toBeNull();
+      expect(dialog.getByText('Счетов, которые больше не входят в расчёт: 1.')).toBeTruthy();
+      expect(dialog.getByText(/К зачёту 200\s₽/)).toBeTruthy();
       expect(dialog.queryByText('Оплачено до обновления')).toBeNull();
       expect(dialog.queryByRole('table', { name: 'Изменения по соглашению' })).toBeNull();
     } else if (closureChanged) {
@@ -3672,6 +3674,7 @@ describe('ContractDetailPage integration', () => {
     expect(dialog.queryByRole('table', { name: 'Изменения по счетам' })).toBeNull();
     fireEvent.click(submit);
     await waitFor(() => expect(terminate).toHaveBeenCalledTimes(previousCalls + 1));
-    expect(terminate.mock.calls[previousCalls][5]).toEqual({ agreedAmount: 900, settlementVersion: 'updated', overpaymentToOffset: replaced || closureChanged ? 100 : 300 });
+    expect(terminate.mock.calls[previousCalls][5]).toEqual({ agreedAmount: 900, settlementVersion: 'updated',
+      overpaymentToOffset: replaced ? 200 : closureChanged ? 100 : 300 });
   });
 });
