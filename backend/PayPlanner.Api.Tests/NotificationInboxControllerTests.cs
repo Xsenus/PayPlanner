@@ -216,6 +216,26 @@ public class NotificationInboxControllerTests
         var unknownPage = Assert.IsType<PagedResponse<UserNotificationDto>>(Assert.IsType<OkObjectResult>(unknown.Result).Value);
         Assert.Empty(unknownPage.Items);
 
+        var wrongTask = await controller.MarkCurrentCompletionRead(notification.Id, task.Id + 1, CancellationToken.None);
+        Assert.False(Assert.IsType<bool>(Assert.IsType<OkObjectResult>(wrongTask.Result).Value));
+
+        task.Status = "new";
+        await db.SaveChangesAsync();
+        var reopened = await controller.MarkCurrentCompletionRead(notification.Id, task.Id, CancellationToken.None);
+        Assert.False(Assert.IsType<bool>(Assert.IsType<OkObjectResult>(reopened.Result).Value));
+        task.Status = "done";
+        await db.SaveChangesAsync();
+
+        var changed = await controller.MarkCurrentCompletionRead(notification.Id, task.Id, CancellationToken.None);
+        Assert.Equal(!disableModal, Assert.IsType<bool>(Assert.IsType<OkObjectResult>(changed.Result).Value));
+        await db.Entry(notification).ReloadAsync();
+        Assert.Equal(!disableModal, notification.IsRead);
+        var firstReadAt = notification.ReadAt;
+        var repeated = await controller.MarkCurrentCompletionRead(notification.Id, task.Id, CancellationToken.None);
+        Assert.False(Assert.IsType<bool>(Assert.IsType<OkObjectResult>(repeated.Result).Value));
+        await db.Entry(notification).ReloadAsync();
+        Assert.Equal(firstReadAt, notification.ReadAt);
+
         await controller.MarkRead(notification.Id, CancellationToken.None);
         var read = await controller.GetNotifications("unread", UserNotificationTypes.TaskCompleted, null,
             pageSize: 1, notificationId: notification.Id);

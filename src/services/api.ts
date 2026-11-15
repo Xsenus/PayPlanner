@@ -5819,6 +5819,12 @@ export class ApiService {
     });
   }
 
+  async markCurrentTaskCompletionRead(id: number, taskId: number, signal?: AbortSignal) {
+    return this.request<boolean>(`/notifications/inbox/${id}/completion-read${buildQuery({ taskId })}`, {
+      method: 'PATCH', signal,
+    });
+  }
+
   async markAllUserNotificationsRead(params?: Pick<UserNotificationsQuery, 'status' | 'type' | 'search' | 'dateFrom' | 'dateTo' | 'employeeId' | 'clientId' | 'taskRole' | 'domain' | 'requiresAction'>) {
     const q = buildQuery({
       status: params?.status,

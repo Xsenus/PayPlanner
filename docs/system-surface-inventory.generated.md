@@ -7,8 +7,8 @@
 
 - Разделов frontend: 56.
 - Backend-контроллеров: 114.
-- HTTP endpoints: 1018; с прямой тестовой связью: 736.
-- HTTP endpoints с точной ссылкой из документации: 288; критичных без такой ссылки: 549.
+- HTTP endpoints: 1019; с прямой тестовой связью: 737.
+- HTTP endpoints с точной ссылкой из документации: 288; критичных без такой ссылки: 550.
 - Критичных endpoints без прямой тестовой связи: 239.
 - Реальных HTML-форм: 42; с найденной тестовой связью: 33.
 - Фоновых сервисов: 36; с найденной тестовой связью: 29.
@@ -255,7 +255,7 @@
 | MoneyOperationsController | backend/Controllers/MoneyOperationsController.InvoiceReversal.cs | 2 | не задано | да |
 | MoneyOperationsController | backend/Controllers/MoneyOperationsController.TransferPairs.cs | 4 | не задано | да |
 | NavigationSettingsController | backend/Controllers/NavigationSettingsController.cs | 2 | [Authorize] | да |
-| NotificationInboxController | backend/Controllers/NotificationInboxController.cs | 13 | [Authorize] | да |
+| NotificationInboxController | backend/Controllers/NotificationInboxController.cs | 14 | [Authorize] | да |
 | NotificationsController | backend/Controllers/NotificationsController.cs | 24 | [Authorize] | да |
 | ObjectAuditController | backend/Controllers/ObjectAuditController.cs | 4 | [Authorize] | да |
 | OwnCompaniesController | backend/Controllers/OwnCompaniesController.cs | 2 | [Authorize] | да |
@@ -1081,11 +1081,12 @@
 | POST | api/notifications/inbox/bulk/unarchive | NotificationInboxController | UnarchiveSelected | backend/Controllers/NotificationInboxController.cs:229 | [Authorize] | да | нет |
 | POST | api/notifications/inbox/bulk/delete | NotificationInboxController | DeleteSelected | backend/Controllers/NotificationInboxController.cs:259 | [Authorize] | да | нет |
 | PATCH | api/notifications/inbox/{id:int}/read | NotificationInboxController | MarkRead | backend/Controllers/NotificationInboxController.cs:282 | [Authorize] | да | нет |
-| PATCH | api/notifications/inbox/{id:int}/unread | NotificationInboxController | MarkUnread | backend/Controllers/NotificationInboxController.cs:296 | [Authorize] | да | нет |
-| PATCH | api/notifications/inbox/{id:int}/archive | NotificationInboxController | Archive | backend/Controllers/NotificationInboxController.cs:312 | [Authorize] | да | нет |
-| PATCH | api/notifications/inbox/{id:int}/unarchive | NotificationInboxController | Unarchive | backend/Controllers/NotificationInboxController.cs:332 | [Authorize] | да | нет |
-| PATCH | api/notifications/inbox/{id:int}/snooze | NotificationInboxController | Snooze | backend/Controllers/NotificationInboxController.cs:347 | [Authorize] | да | нет |
-| DELETE | api/notifications/inbox/{id:int} | NotificationInboxController | Delete | backend/Controllers/NotificationInboxController.cs:367 | [Authorize] | да | нет |
+| PATCH | api/notifications/inbox/{id:int}/completion-read | NotificationInboxController | MarkCurrentCompletionRead | backend/Controllers/NotificationInboxController.cs:296 | [Authorize] | да | нет |
+| PATCH | api/notifications/inbox/{id:int}/unread | NotificationInboxController | MarkUnread | backend/Controllers/NotificationInboxController.cs:327 | [Authorize] | да | нет |
+| PATCH | api/notifications/inbox/{id:int}/archive | NotificationInboxController | Archive | backend/Controllers/NotificationInboxController.cs:343 | [Authorize] | да | нет |
+| PATCH | api/notifications/inbox/{id:int}/unarchive | NotificationInboxController | Unarchive | backend/Controllers/NotificationInboxController.cs:363 | [Authorize] | да | нет |
+| PATCH | api/notifications/inbox/{id:int}/snooze | NotificationInboxController | Snooze | backend/Controllers/NotificationInboxController.cs:378 | [Authorize] | да | нет |
+| DELETE | api/notifications/inbox/{id:int} | NotificationInboxController | Delete | backend/Controllers/NotificationInboxController.cs:398 | [Authorize] | да | нет |
 | GET | api/notifications/settings | NotificationsController | GetSettings | backend/Controllers/NotificationsController.cs:42 | [Authorize] | нет | docs/full-project-audit-2026-06-10.md |
 | GET | api/notifications/channels | NotificationsController | GetChannels | backend/Controllers/NotificationsController.cs:49 | [Authorize] | нет | нет |
 | PUT | api/notifications/settings/email | NotificationsController | UpdateEmailSettings | backend/Controllers/NotificationsController.cs:56 | [Authorize] | нет | нет |

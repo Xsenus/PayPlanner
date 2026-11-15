@@ -554,8 +554,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
   const currentDeadlineChangeTaskId = current?.taskId ?? null;
   const notificationRequestedDueAt = readString(currentMetadata.requestedDueAt);
 
-  const finishNotificationById = useCallback(async (notificationId: number, reason: string) => {
-    await apiService.markUserNotificationRead(notificationId);
+  const recordNotificationRead = useCallback((notificationId: number, reason: string) => {
     if (!loadStateRef.current.mounted) return false;
     const wasCurrent = currentNotificationId.current === notificationId;
     acknowledgedIdsRef.current.add(notificationId);
@@ -568,6 +567,10 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
     });
     return wasCurrent;
   }, []);
+  const finishNotificationById = useCallback(async (notificationId: number, reason: string) => {
+    await apiService.markUserNotificationRead(notificationId);
+    return recordNotificationRead(notificationId, reason);
+  }, [recordNotificationRead]);
 
   useEffect(() => {
     if (decisionKind !== 'deadlineChangeRequest') {
@@ -843,45 +846,42 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
     setAcknowledgingId(current.id);
     let wasCurrent = false;
     try {
-      if (decisionKind === 'completion') {
+      if (decisionKind === 'completion' && current.taskId) {
         const controller = new AbortController();
         completionLinkCheck.current = controller;
         const stillCurrent = () => loadStateRef.current.mounted && !controller.signal.aborted
           && currentNotificationId.current === current.id && (!openTask || Boolean(openTaskRef.current));
-        let checkingTask = openTask && Boolean(current.taskId);
         try {
-          if (openTask && current.taskId) {
-            const task = await apiService.getTaskJournalItem(current.taskId, { cache: 'no-store', signal: controller.signal });
-            if (!stillCurrent()) return;
-            if (task?.id !== current.taskId) throw new Error('Получена другая задача.');
+          if (openTask) {
+            try {
+              const task = await apiService.getTaskJournalItem(current.taskId, { cache: 'no-store', signal: controller.signal });
+              if (task?.id !== current.taskId) throw new Error('Получена другая задача.');
+            } catch {
+              if (stillCurrent()) setAcknowledgeError({ id: current.id,
+                message: 'Не удалось открыть задачу. Попробуйте ещё раз или нажмите «Понятно», чтобы прочитать уведомление.' });
+              return;
+            }
           }
-          checkingTask = false;
-          const page = await apiService.getUserNotifications({
-            notificationId: current.id, status: 'unread', type: 'taskCompleted', requiresAction: true, page: 1, pageSize: 1,
-          }, controller.signal);
           if (!stillCurrent()) return;
-          const activeCompletion = page.items.some(item => item.id === current.id && item.type === 'taskCompleted'
-            && item.taskId === current.taskId && !item.isRead && !item.isArchived && item.forcedModalEnabled === true);
-          if (!activeCompletion) {
+          const changed = await apiService.markCurrentTaskCompletionRead(current.id, current.taskId, controller.signal);
+          if (!loadStateRef.current.mounted) return;
+          if (changed === false) {
             loadStateRef.current.revision += 1;
             setItems(previous => previous.filter(item => item.notification.id !== current.id));
             emitUserNotificationsChanged({ source: 'system', reason: 'forced-completion-no-longer-current', notificationId: current.id });
             return;
           }
-        } catch {
-          if (stillCurrent()) {
-            setAcknowledgeError({ id: current.id,
-              message: checkingTask
-                ? 'Не удалось открыть задачу. Попробуйте ещё раз или нажмите «Понятно», чтобы прочитать уведомление.'
-                : 'Не удалось проверить уведомление. Попробуйте ещё раз.' });
-          }
+          if (changed !== true) throw new Error('Прочтение уведомления не подтверждено.');
+          wasCurrent = recordNotificationRead(current.id, 'forced-task-action-read');
+        } catch (error) {
+          if (!controller.signal.aborted) throw error;
           return;
         } finally {
           completionLinkCheck.current = null;
         }
+      } else {
+        wasCurrent = await finishNotificationById(current.id, 'forced-task-action-read');
       }
-
-      wasCurrent = await finishNotificationById(current.id, 'forced-task-action-read');
     } catch (error) {
       if (!loadStateRef.current.mounted) return;
       console.error('Failed to acknowledge task action message.', error);

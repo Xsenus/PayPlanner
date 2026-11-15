@@ -27,6 +27,7 @@ const apiMock = vi.hoisted(() => ({
   getUserSetting: vi.fn(),
   getUserNotifications: vi.fn(),
   markUserNotificationRead: vi.fn(),
+  markCurrentTaskCompletionRead: vi.fn(),
   rejectTaskJournalDeadlineChangeRequest: vi.fn(),
   updateTaskJournalApproval: vi.fn(),
 }));
@@ -198,6 +199,7 @@ describe('ForcedTaskRevisionModal', () => {
     apiMock.getUserSetting.mockReset();
     apiMock.getUserNotifications.mockReset();
     apiMock.markUserNotificationRead.mockReset();
+    apiMock.markCurrentTaskCompletionRead.mockReset().mockResolvedValue(true);
     apiMock.rejectTaskJournalDeadlineChangeRequest.mockReset();
     apiMock.updateTaskJournalApproval.mockReset();
     window.localStorage.clear();
@@ -663,7 +665,7 @@ describe('ForcedTaskRevisionModal', () => {
     expect(dialog.getByText('Договор проверен.')).toBeTruthy();
     fireEvent.click(dialog.getByRole('button', { name: action }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(42);
+    expect(apiMock.markCurrentTaskCompletionRead).toHaveBeenCalledExactlyOnceWith(42, 202, expect.any(AbortSignal));
     expect(onOpenTask.mock.calls).toEqual(action === 'К задаче' ? [[202]] : []);
     if (action === 'К задаче') {
       expect(apiMock.getTaskJournalItem).toHaveBeenCalledExactlyOnceWith(202, { cache: 'no-store', signal: expect.any(AbortSignal) });
@@ -697,11 +699,11 @@ describe('ForcedTaskRevisionModal', () => {
     await keyboard.keyboard('{Escape}');
     expect(snooze.closest('details')?.open).toBe(false);
     expect(document.activeElement).toBe(snooze);
-    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+    expect(apiMock.markCurrentTaskCompletionRead).not.toHaveBeenCalled();
     await keyboard.tab({ shift: true });
     await keyboard.keyboard('{Enter}');
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(42);
+    expect(apiMock.markCurrentTaskCompletionRead).toHaveBeenCalledExactlyOnceWith(42, 202, expect.any(AbortSignal));
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Действие в карточке' }));
   });
 
@@ -735,7 +737,7 @@ describe('ForcedTaskRevisionModal', () => {
     fireEvent(window, new CustomEvent(TASK_JOURNAL_REALTIME_EVENT));
 
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Задача выполнена' })).toBeNull());
-    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+    expect(apiMock.markCurrentTaskCompletionRead).not.toHaveBeenCalled();
   });
 
   it.each(['Понятно', 'К задаче'])('does not acknowledge a completion read in another tab via %s', async action => {
@@ -748,11 +750,10 @@ describe('ForcedTaskRevisionModal', () => {
     render(<ForcedTaskRevisionModal onOpenTask={onOpenTask} />);
     const dialog = within(await screen.findByRole('dialog', { name: 'Задача выполнена' }));
     mockNotificationPages([], [], [], [], [], [next]);
+    apiMock.markCurrentTaskCompletionRead.mockResolvedValueOnce(false);
     fireEvent.click(dialog.getByRole('button', { name: action }));
     expect(await dialog.findByText('Следующая задача')).toBeVisible();
-    expect(apiMock.getUserNotifications).toHaveBeenCalledWith({
-      notificationId: 42, status: 'unread', type: 'taskCompleted', requiresAction: true, page: 1, pageSize: 1,
-    }, expect.any(AbortSignal));
+    expect(apiMock.markCurrentTaskCompletionRead).toHaveBeenCalledExactlyOnceWith(42, 202, expect.any(AbortSignal));
     expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
     expect(onOpenTask).not.toHaveBeenCalled();
   });
@@ -762,7 +763,7 @@ describe('ForcedTaskRevisionModal', () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const completion = createNotification({ id: 42, type: 'taskCompleted', taskId: 202, forcedModalEnabled: true });
     mockNotificationPages([], [], [], [], [], [completion]);
-    apiMock.markUserNotificationRead.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    apiMock.markCurrentTaskCompletionRead.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     apiMock.getTaskJournalItem.mockResolvedValue(createApprovalTask({ id: 202, status: 'done' }));
     try {
       render(<ForcedTaskRevisionModal onOpenTask={onOpenTask} />);
@@ -789,11 +790,11 @@ describe('ForcedTaskRevisionModal', () => {
     const dialog = within(await screen.findByRole('dialog', { name: 'Задача выполнена' }));
     fireEvent.click(dialog.getByRole('button', { name: 'К задаче' }));
     expect((await dialog.findByRole('alert')).textContent).toContain('Не удалось открыть задачу.');
-    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+    expect(apiMock.markCurrentTaskCompletionRead).not.toHaveBeenCalled();
     expect(onOpenTask).not.toHaveBeenCalled();
     fireEvent.click(dialog.getByRole('button', { name: 'Понятно' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(42);
+    expect(apiMock.markCurrentTaskCompletionRead).toHaveBeenCalledExactlyOnceWith(42, 202, expect.any(AbortSignal));
     expect(onOpenTask).not.toHaveBeenCalled();
   });
 
@@ -814,7 +815,7 @@ describe('ForcedTaskRevisionModal', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(signal?.aborted).toBe(true);
     await act(async () => finish());
-    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+    expect(apiMock.markCurrentTaskCompletionRead).not.toHaveBeenCalled();
     expect(onOpenTask).not.toHaveBeenCalled();
   });
 
@@ -823,7 +824,7 @@ describe('ForcedTaskRevisionModal', () => {
     const completion = createNotification({ id: 42, type: 'taskCompleted', taskId: 202, forcedModalEnabled: true });
     mockNotificationPages([], [], [], [], [], [completion]);
     let finish!: () => void;
-    apiMock.markUserNotificationRead.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    apiMock.markCurrentTaskCompletionRead.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = () => resolve(true); }));
     apiMock.getTaskJournalItem.mockResolvedValueOnce(createApprovalTask({ id: 202, status: 'done' }));
     const view = render(<ForcedTaskRevisionModal onOpenTask={openTask} />);
     const window = await screen.findByRole('dialog', { name: 'Задача выполнена' });
@@ -831,7 +832,7 @@ describe('ForcedTaskRevisionModal', () => {
     const dialog = within(window);
     fireEvent.click(dialog.getByRole('button', { name: 'К задаче' }));
     fireEvent.click(dialog.getByRole('button', { name: 'Понятно' }));
-    await waitFor(() => expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(42));
+    await waitFor(() => expect(apiMock.markCurrentTaskCompletionRead).toHaveBeenCalledExactlyOnceWith(42, 202, expect.any(AbortSignal)));
     view.rerender(<ForcedTaskRevisionModal />);
 
     await act(async () => finish());
@@ -846,12 +847,12 @@ describe('ForcedTaskRevisionModal', () => {
       title: 'Задача выполнена: Следующая задача' });
     mockNotificationPages([], [], [], [], [], [completion]);
     let finish!: () => void;
-    apiMock.markUserNotificationRead.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    apiMock.markCurrentTaskCompletionRead.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = () => resolve(true); }));
     apiMock.getTaskJournalItem.mockResolvedValueOnce(createApprovalTask({ id: 202, status: 'done' }));
     render(<ForcedTaskRevisionModal onOpenTask={onOpenTask} />);
     const dialog = within(await screen.findByRole('dialog', { name: 'Задача выполнена' }));
     fireEvent.click(dialog.getByRole('button', { name: 'К задаче' }));
-    await waitFor(() => expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(42));
+    await waitFor(() => expect(apiMock.markCurrentTaskCompletionRead).toHaveBeenCalledExactlyOnceWith(42, 202, expect.any(AbortSignal)));
 
     mockNotificationPages([], [], [], [], [], [next]);
     fireEvent(window, new CustomEvent(TASK_JOURNAL_REALTIME_EVENT));
@@ -862,7 +863,7 @@ describe('ForcedTaskRevisionModal', () => {
     expect(dialog.getByText('Следующая задача')).toBeVisible();
     expect(dialog.getByRole('button', { name: 'Понятно' })).toHaveProperty('disabled', false);
     fireEvent.click(dialog.getByRole('button', { name: 'Понятно' }));
-    await waitFor(() => expect(apiMock.markUserNotificationRead).toHaveBeenNthCalledWith(2, 43));
+    await waitFor(() => expect(apiMock.markCurrentTaskCompletionRead).toHaveBeenNthCalledWith(2, 43, 203, expect.any(AbortSignal)));
   });
 
   it('ignores a late acknowledgement from a previous user after switching accounts', async () => {
@@ -870,18 +871,18 @@ describe('ForcedTaskRevisionModal', () => {
     const completion = createNotification({ id: 42, type: 'taskCompleted', taskId: 202, forcedModalEnabled: true });
     mockNotificationPages([], [], [], [], [], [completion]);
     let finish!: () => void;
-    apiMock.markUserNotificationRead.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    apiMock.markCurrentTaskCompletionRead.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = () => resolve(true); }));
     apiMock.getTaskJournalItem.mockResolvedValueOnce(createApprovalTask({ id: 202, status: 'done' }));
     const view = render(<ForcedTaskRevisionModal onOpenTask={openTask} />);
     const dialog = within(await screen.findByRole('dialog', { name: 'Задача выполнена' }));
     fireEvent.click(dialog.getByRole('button', { name: 'К задаче' }));
-    await waitFor(() => expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(42));
+    await waitFor(() => expect(apiMock.markCurrentTaskCompletionRead).toHaveBeenCalledExactlyOnceWith(42, 202, expect.any(AbortSignal)));
     mockNotificationPages([], [], [], [], [], []);
     authState.user = { id: 8 };
     view.rerender(<ForcedTaskRevisionModal onOpenTask={openTask} />);
 
     await act(async () => finish());
-    expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(42);
+    expect(apiMock.markCurrentTaskCompletionRead).toHaveBeenCalledExactlyOnceWith(42, 202, expect.any(AbortSignal));
     expect(openTask).not.toHaveBeenCalled();
     expect(screen.queryByRole('dialog')).toBeNull();
   });

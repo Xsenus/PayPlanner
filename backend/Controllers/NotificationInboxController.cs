@@ -293,6 +293,37 @@ public class NotificationInboxController : ControllerBase
         return Ok(Map(item));
     }
 
+    [HttpPatch("{id:int}/completion-read")]
+    public async Task<ActionResult<bool>> MarkCurrentCompletionRead(int id, [FromQuery] int taskId, CancellationToken ct)
+    {
+        var userId = User.GetUserId();
+        if (!userId.HasValue) return Unauthorized();
+        if (taskId <= 0) return BadRequest();
+
+        var preferences = await LoadNotificationPreferencesAsync(userId.Value, ct);
+        if (!UserNotificationPreferenceSettings.IsChannelEnabled(preferences, UserNotificationTypes.TaskCompleted, NotificationChannels.ForcedModal))
+            return Ok(false);
+        var quietHours = await LoadNotificationDoNotDisturbAsync(userId.Value, ct);
+        var timeZone = quietHours.Enabled
+            ? await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_context, userId.Value, ct)
+            : TimeZoneInfo.Utc;
+        var now = DateTime.UtcNow;
+        if (UserNotificationDoNotDisturbSettings.IsChannelMuted(quietHours,
+            UserNotificationTypes.Find(UserNotificationTypes.TaskCompleted), NotificationChannels.Toast, now, timeZone))
+            return Ok(false);
+
+        var visibility = await ResolveNotificationTargetVisibilityAsync(ct);
+        var query = _context.UserNotifications.Where(item => item.Id == id && item.RecipientUserId == userId.Value
+            && item.DeletedAt == null && item.Type == UserNotificationTypes.TaskCompleted && item.TaskJournalItemId == taskId);
+        query = ApplyRequiresActionFilter(ApplyStatusFilter(query, "unread"), true, _context, userId.Value);
+        query = WhereNotificationTargetVisible(query, _context, visibility);
+        var updated = await query.ExecuteUpdateAsync(setters => setters
+            .SetProperty(item => item.IsRead, true)
+            .SetProperty(item => item.ReadAt, (DateTime?)now)
+            .SetProperty(item => item.SnoozedUntil, (DateTime?)null), ct);
+        return Ok(updated == 1);
+    }
+
     [HttpPatch("{id:int}/unread")]
     public async Task<ActionResult<UserNotificationDto>> MarkUnread(int id, CancellationToken ct)
     {
