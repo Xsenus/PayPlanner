@@ -1838,24 +1838,24 @@ public class InvoicesController : ControllerBase
             : [];
         if (billingTasks.Count != billingTaskIds.Count)
         {
-            return BadRequest(new { message = "Одна или несколько платных задач недоступны. Обновите список задач для счёта." });
+            return BadRequest(new { code = "invoice-billing-tasks-changed", message = "Одна или несколько платных задач недоступны. Обновите список задач для счёта." });
         }
 
         if (billingTasks.Any(task => string.Equals(task.Status, "cancelled", StringComparison.OrdinalIgnoreCase)))
         {
-            return BadRequest(new { message = "Среди выбранных задач есть отменённые. Исключите их и повторите сохранение счёта." });
+            return BadRequest(new { code = "invoice-billing-tasks-changed", message = "Среди выбранных задач есть отменённые. Исключите их и повторите сохранение счёта." });
         }
 
         if (billingTasks.Any(task => task.BillingInvoiceId.HasValue))
         {
-            return BadRequest(new { message = "Часть выбранных задач уже включена в счёт. Вернитесь в «Анализ оплаты задач», обновите список и подготовьте счёт по оставшимся работам." });
+            return BadRequest(new { code = "invoice-billing-tasks-changed", message = "Часть выбранных задач уже включена в счёт. Вернитесь в «Анализ оплаты задач», обновите список и подготовьте счёт по оставшимся работам." });
         }
 
         if (billingTasks.Any(task =>
                 task.ClientBillingClassification != TaskClientBillingClassification.Billable
                 || task.BillingModeSnapshot == ContractBillingMode.Fixed))
         {
-            return BadRequest(new { message = "В счёт можно добавить только ещё не выставленные платные задачи по фактической оплате." });
+            return BadRequest(new { code = "invoice-billing-tasks-changed", message = "В счёт можно добавить только ещё не выставленные платные задачи по фактической оплате." });
         }
 
         if (billingTasks.Any(task => task.ClientId != request.ClientId || task.LegalEntityId != request.LegalEntityId))
@@ -1870,7 +1870,7 @@ public class InvoicesController : ControllerBase
 
         if (expectedBillingTaskVersions is not null && billingTasks.Any(task =>
             PaymentDomainService.NormalizeUtcInstant(task.UpdatedAt) != expectedBillingTaskVersions[task.Id]?.UtcDateTime))
-            return UnprocessableEntity(new { message = "После подготовки счёта выбранные задачи изменились. Обновите сверку и подготовьте новый черновик." });
+            return UnprocessableEntity(new { code = "invoice-billing-tasks-changed", message = "После подготовки счёта выбранные задачи изменились. Обновите сверку и подготовьте новый черновик." });
 
         var actValidation = await ValidateInvoiceActsAsync(request.ClientId, request.LegalEntityId, request, null, null, ct);
         if (actValidation.Error is not null)

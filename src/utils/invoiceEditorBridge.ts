@@ -67,6 +67,19 @@ export interface InvoiceEditorActDraft {
   status: ActStatus;
 }
 
+export type InvoiceTaskReview = { taskIds: number[]; clientId: number | null; legalEntityId: number | null };
+
+export function invoiceTaskReview(draft: InvoiceEditorDraftState | null): InvoiceTaskReview | null {
+  if (draft?.mode !== 'create' || !draft.billingTaskIds?.length) return null;
+  const taskIds = [...new Set(draft.billingTaskIds)];
+  if (taskIds.some(id => !Number.isSafeInteger(id) || id <= 0)) return null;
+  const clientId = Number(draft.form.clientId);
+  const legalEntityId = Number(draft.form.legalEntityId);
+  if (!Number.isSafeInteger(clientId) || !Number.isSafeInteger(legalEntityId) || clientId < 0 || legalEntityId < 0
+    || Boolean(clientId) === Boolean(legalEntityId)) return null;
+  return { taskIds, clientId: clientId || null, legalEntityId: legalEntityId || null };
+}
+
 export interface InvoiceEditorDraftState {
   createRequestId?: string;
   sellerSelection?: { companyId: number | null; branchId: number | null };

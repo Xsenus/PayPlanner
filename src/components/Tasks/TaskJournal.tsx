@@ -158,7 +158,7 @@ import {
   type TaskJournalCompletionSnapshot,
   type TaskJournalUpsertPayload,
 } from '../../utils/taskJournalStore';
-import type { InvoiceEditorDraftState } from '../../utils/invoiceEditorBridge';
+import type { InvoiceEditorDraftState, InvoiceTaskReview } from '../../utils/invoiceEditorBridge';
 import {
   DEFAULT_TASK_NOTIFICATION_DEFAULTS,
   parseTaskNotificationDefaults,
@@ -228,6 +228,8 @@ type TaskJournalProps = {
   initialView?: ViewMode;
   calendarEntry?: boolean;
   billingAnalysisMode?: boolean;
+  invoiceTaskReviewRequest?: { key: number; review: InvoiceTaskReview };
+  onInvoiceTaskReviewHandled?: (key: number) => void;
   mode?: TaskJournalMode;
   embedded?: boolean;
   contextFilter?: TaskJournalContextFilter;
@@ -2680,6 +2682,8 @@ export function TaskJournal({
   initialView = 'list',
   calendarEntry = false,
   billingAnalysisMode = false,
+  invoiceTaskReviewRequest,
+  onInvoiceTaskReviewHandled,
   mode = 'journal',
   embedded = false,
   contextFilter,
@@ -2990,7 +2994,7 @@ export function TaskJournal({
   const [calendarResizingTaskId, setCalendarResizingTaskId] = useState<number | null>(null);
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<number>>(() => new Set());
   const [billingReconciliation, setBillingReconciliation] = useState<{
-    owner: BillingReconciliationOwner; initialIds: number[]; initialCase?: ReconciliationCase; initialContract?: ReconciliationContract; queueFilters?: ReconciliationQueueFilters; queueFilterKey?: string; previousReceipt?: ReconciliationReceipt; scope: string;
+    owner: BillingReconciliationOwner; initialIds: number[]; initialCase?: ReconciliationCase; initialContract?: ReconciliationContract; queueFilters?: ReconciliationQueueFilters; queueFilterKey?: string; previousReceipt?: ReconciliationReceipt; scope: string; invoiceReviewKey?: number;
   } | null>(null);
   const [billingQueuePosition, setBillingQueuePosition] = useState<{ scope: string; filterKey: string; ownerKey: string } | null>(
     () => readSessionViewState('pp.billing-reconciliation.position.v1', null),
@@ -5423,6 +5427,21 @@ export function TaskJournal({
   const reconciliationAnchor = selectedTasksForInvoice[0];
   const canReadReconciliation = Boolean(currentUserId && !offlineCalendarSnapshot && billingAnalysisMode && !isApprovalsMode
     && (isAdminUser || (permissions.tasks.canView && permissions.accounts.canView)));
+  useEffect(() => {
+    if (!invoiceTaskReviewRequest || !canReadReconciliation || !captureReconciliation()) return;
+    const { key, review } = invoiceTaskReviewRequest;
+    setBillingReconciliation({
+      owner: {
+        clientId: review.clientId,
+        legalEntityId: review.legalEntityId,
+        name: review.clientId ? `Клиент №${review.clientId}` : `Организация №${review.legalEntityId}`,
+      },
+      initialIds: review.taskIds,
+      invoiceReviewKey: key,
+      scope: reconciliationScope,
+    });
+    onInvoiceTaskReviewHandled?.(key);
+  }, [invoiceTaskReviewRequest, canReadReconciliation, captureReconciliation, reconciliationScope, onInvoiceTaskReviewHandled]);
   const hasMatchingTaskSelection = Boolean(reconciliationAnchor
     && Boolean(reconciliationAnchor.clientId) !== Boolean(reconciliationAnchor.legalEntityId)
     && selectedTasks.every(task => task.billingStatus === 'unbilled'
@@ -8037,9 +8056,10 @@ export function TaskJournal({
         ) : null}
         {canReadReconciliation && billingReconciliation?.scope === reconciliationScope ? (
           <TaskBillingReconciliation
-            key={billingReconciliation.owner.clientId
-              ? `client:${billingReconciliation.owner.clientId}`
-              : `legal:${billingReconciliation.owner.legalEntityId}`}
+            key={billingReconciliation.invoiceReviewKey !== undefined ? `invoice-review:${billingReconciliation.invoiceReviewKey}`
+              : billingReconciliation.owner.clientId
+                ? `client:${billingReconciliation.owner.clientId}`
+                : `legal:${billingReconciliation.owner.legalEntityId}`}
             owner={billingReconciliation.owner}
             initialCase={billingReconciliation.initialCase}
             initialContract={billingReconciliation.initialContract}

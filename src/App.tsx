@@ -52,7 +52,7 @@ import { ClientPortalPage } from './components/Public/ClientPortalPage';
 import { isClientPortalPath } from './utils/clientPortalRoute';
 import { PublicMessengerDocumentPage } from './components/Public/PublicMessengerDocumentPage';
 import { isPublicMessengerDocumentPath } from './utils/publicMessengerDocumentRoute';
-import type { InvoiceEditorDraftState } from './utils/invoiceEditorBridge';
+import type { InvoiceEditorDraftState, InvoiceTaskReview } from './utils/invoiceEditorBridge';
 import type { CaseDetailNavigation } from './components/Cases/CaseDetailPage';
 import type { CaseConversationPosition } from './components/Cases/CaseTaskConversation';
 import {
@@ -351,6 +351,8 @@ function AppContent() {
   const [activeTab, setActiveTab] = useState<Tab>(getInitialTab);
   const [taskBillingAnalysis, setTaskBillingAnalysis] = useState<{ ownerId: number; open: boolean } | null>(null);
   const [taskBillingOrganization, setTaskBillingOrganization] = useState<{ ownerId: number; id: number } | null>(null);
+  const [billingReview, setBillingReview] = useState<{ actorId: number; key: number; review: InvoiceTaskReview } | null>(null);
+  const billingReviewSequence = useRef(0);
   const [routeOwnerId, setRouteOwnerId] = useState<number | null>(null);
   const hasEstablishedRouteOwner = useRef(false);
   const [selectedClientId, setSelectedClientId] = useState<number | null>(getInitialClientId);
@@ -1069,6 +1071,7 @@ function AppContent() {
       setOverviewMoneyJournal(null);
       setInvoiceReturnContext(null);
       setCaseInvoiceCreateDraft(null);
+      setBillingReview(null);
       setCasePaymentCreateDraft(null);
       setActCreateInitialValues(null);
       setActCreateInvoiceSeed(null);
@@ -1905,6 +1908,11 @@ function AppContent() {
                 defaultType="Income"
                 lockType
                 onOpenTaskBilling={permissions.tasks.canView ? () => setTaskBillingAnalysis({ ownerId: user.id, open: true }) : undefined}
+                onReviewTaskBilling={permissions.tasks.canView ? review => {
+                  setBillingReview({ actorId: user.id, key: ++billingReviewSequence.current, review });
+                  setTaskBillingOrganization(null);
+                  setTaskBillingAnalysis({ ownerId: user.id, open: true });
+                } : undefined}
                 initialCreateDraft={caseInvoiceCreateDraft}
                 onInitialCreateDraftHandled={(key) => {
                   setCaseInvoiceCreateDraft((current) => (current?.key === key ? null : current));
@@ -2434,6 +2442,8 @@ function AppContent() {
                     <TaskJournal
                       key={`accounting-billing-${user.id}`}
                       billingAnalysisMode
+                      invoiceTaskReviewRequest={taskBillingAnalysis.open && billingReview?.actorId === user.id ? billingReview : undefined}
+                      onInvoiceTaskReviewHandled={key => setBillingReview(current => current?.key === key ? null : current)}
                       onOpenClient={handleOpenTaskClient}
                       onOpenCase={openRelatedCase}
                       onOpenLegalEntity={handleOpenBillingOrganization}

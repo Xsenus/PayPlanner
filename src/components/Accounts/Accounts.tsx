@@ -54,14 +54,16 @@ import type {
 } from '../../types';
 import { apiService } from '../../services/api';
 import { formatLocalYMD, toDateInputValue } from '../../utils/dateUtils';
-import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { extractDisplayErrorMessage, isInvoiceBillingTasksChanged } from '../../utils/errorUtils';
 import { getDocumentStatusCodes, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { formatPeriodLabel, normalizeStoredPeriod, resolvePeriod, type PeriodFilter } from '../../utils/periodUtils';
 import { readSessionViewState, writeSessionViewState } from '../../utils/sessionViewState';
 import {
   clearInvoiceEditorDraft,
+  invoiceTaskReview,
   peekInvoiceEditorDraft,
+  type InvoiceTaskReview,
   type InvoiceEditorDraftState,
 } from '../../utils/invoiceEditorBridge';
 import { INSTALLMENT_PAYMENT_MARKER, isGeneratedInstallmentPayment, isInvoiceManagedPayment, isPartialRemainderSourcePayment, isTransferredRemainderPayment } from '../../utils/invoicePayments';
@@ -97,6 +99,7 @@ interface AccountsProps {
   onOpenContract?: (contractId: number) => void;
   onOpenPayment?: (paymentId: number, paymentType?: PaymentKind) => void;
   onOpenTaskBilling?: () => void;
+  onReviewTaskBilling?: (review: InvoiceTaskReview) => void;
   onOpenActPage?: (actId: number, options?: { invoiceId?: number | null }) => void;
   onCreateActPage?: (
     initialValues?: ActCreateInitialValues,
@@ -572,6 +575,7 @@ export function Accounts({
   onOpenContract,
   onOpenPayment,
   onOpenTaskBilling,
+  onReviewTaskBilling,
   onOpenActPage,
   onCreateActPage,
 }: AccountsProps) {
@@ -664,9 +668,11 @@ export function Accounts({
   const [pageInvoiceLoading, setPageInvoiceLoading] = useState(false);
   const [resumeInvoiceDraft, setResumeInvoiceDraft] = useState<InvoiceEditorDraftState | null>(null);
   const [invoiceSaveRevision, setInvoiceSaveRevision] = useState(0);
+  const [invoiceCreateRevision, setInvoiceCreateRevision] = useState(0);
   const [modalError, setModalError] = useState<string | null>(null);
+  const [billingReview, setBillingReview] = useState<InvoiceTaskReview | null>(null);
   const invoiceSaveOwner = useDocumentDeliveryOwner(JSON.stringify([
-    user?.id, user?.role?.id, modalOpen, pageEditingInvoiceId, routeInvoiceId, canCreate, canEdit, permissions.accounts.canView,
+    user?.id, user?.role?.id, modalOpen, invoiceCreateRevision, pageEditingInvoiceId, routeInvoiceId, canCreate, canEdit, permissions.accounts.canView,
   ]));
   const submitting = invoiceSaveOwner.busy;
   const invoiceCreationScope = getInvoiceCreationScope();
@@ -1357,6 +1363,8 @@ export function Accounts({
     setSelectedInvoice(null);
     setResumeInvoiceDraft(draft);
     setModalError(null);
+    setBillingReview(null);
+    setInvoiceCreateRevision(revision => revision + 1);
     setModalOpen(true);
   }, []);
 
@@ -1462,6 +1470,7 @@ export function Accounts({
 
   const closeModal = () => {
     invoiceSaveOwner.invalidate();
+    setBillingReview(null);
     clearInvoiceEditorDraft();
     setModalOpen(false);
     setSelectedInvoice(null);
@@ -1563,7 +1572,28 @@ export function Accounts({
         if (permissions.accounts.canView) openCreatedInvoice(saved);
       }
     } catch (err) {
-      if (operation.isCurrent()) setModalError(extractDisplayErrorMessage(err, 'Не удалось сохранить счет.'));
+      if (!operation.isCurrent()) return;
+      if (!pageEditingInvoiceId && isInvoiceBillingTasksChanged(err)) setBillingReview(invoiceTaskReview(resumeInvoiceDraft));
+      setModalError(extractDisplayErrorMessage(err, 'Не удалось сохранить счет.'));
+    } finally {
+      operation.finish();
+    }
+  };
+
+  const reviewBillingTasks = async () => {
+    if (!billingReview || !onReviewTaskBilling) return;
+    const operation = invoiceSaveOwner.begin('review');
+    if (!operation) return;
+    try {
+      const approved = await confirm({
+        title: 'Вернуться к сверке задач?',
+        description: 'Сверка заново проверит исходные задачи. Реквизиты и цены из этого черновика придётся заполнить заново.',
+        confirmLabel: 'Вернуться к сверке',
+        cancelLabel: 'Остаться в черновике',
+      });
+      if (!approved || !operation.isCurrent()) return;
+      closeModal();
+      onReviewTaskBilling(billingReview);
     } finally {
       operation.finish();
     }
@@ -3909,6 +3939,7 @@ export function Accounts({
           invoice={selectedInvoice}
           resumeDraft={resumeInvoiceDraft}
           onClose={closeModal}
+          onReviewBillingTasks={billingReview && onReviewTaskBilling ? () => void reviewBillingTasks() : undefined}
           onOpenClient={canViewClients ? openClientFromEditor : undefined}
           onOpenContract={canViewContracts ? onOpenContract : undefined}
           onOpenActPage={canViewActs && onOpenActPage ? (id, options) => { rememberOverviewJournal(); onOpenActPage(id, options); } : undefined}

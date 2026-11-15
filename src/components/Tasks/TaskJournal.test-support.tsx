@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
-import { useState } from 'react';
+import { useState, type ComponentProps } from 'react';
 import { beforeEach, vi } from 'vitest';
 import { TaskJournal } from './TaskJournal';
 import type { TaskJournalSettingsDto } from '../../services/api';
@@ -385,6 +385,8 @@ async function renderJournal(
   options: {
     initialView?: 'list' | 'board' | 'calendar' | 'timeline';
     billingAnalysisMode?: boolean;
+    invoiceTaskReviewRequest?: ComponentProps<typeof TaskJournal>['invoiceTaskReviewRequest'];
+    onInvoiceTaskReviewHandled?: (key: number) => void;
     mode?: 'journal' | 'approvals' | 'untriaged';
     assignees?: TaskJournalAssignee[];
     withRoute?: boolean;
@@ -520,6 +522,8 @@ async function renderJournal(
         onOpenClient={options.onOpenClient}
         onOpenCase={options.onOpenCase}
         onOpenLegalEntity={options.onOpenLegalEntity}
+        invoiceTaskReviewRequest={options.invoiceTaskReviewRequest}
+        onInvoiceTaskReviewHandled={options.onInvoiceTaskReviewHandled}
         onCreateInvoiceDraft={options.onCreateInvoiceDraft}
         underControlOnly={options.underControlOnly}
         overdueFilterSignal={options.overdueFilterSignal}
@@ -539,6 +543,8 @@ async function renderJournal(
       onOpenClient={options.onOpenClient}
       onOpenCase={options.onOpenCase}
       onOpenLegalEntity={options.onOpenLegalEntity}
+      invoiceTaskReviewRequest={options.invoiceTaskReviewRequest}
+      onInvoiceTaskReviewHandled={options.onInvoiceTaskReviewHandled}
       onCreateInvoiceDraft={options.onCreateInvoiceDraft}
       underControlOnly={options.underControlOnly}
       overdueFilterSignal={options.overdueFilterSignal}

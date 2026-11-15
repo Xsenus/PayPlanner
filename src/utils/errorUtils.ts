@@ -81,6 +81,12 @@ export function isHttpErrorStatus(error: unknown, status: number): boolean {
   return new RegExp(`(?:^|\\s)HTTP\\s+${status}(?:\\s|$)`, 'i').test(raw);
 }
 
+export function isInvoiceBillingTasksChanged(error: unknown): boolean {
+  return error instanceof Error && 'status' in error && (error.status === 400 || error.status === 422)
+    && 'details' in error && !!error.details && typeof error.details === 'object'
+    && (error.details as { code?: unknown }).code === 'invoice-billing-tasks-changed';
+}
+
 export function isUncertainSaveOutcome(error: unknown): boolean {
   const status = error instanceof Error ? /^HTTP\s+(\d+)\b/i.exec(error.message)?.[1] : undefined;
   return !status || status === '408' || Number(status) >= 500;

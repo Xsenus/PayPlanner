@@ -3115,8 +3115,9 @@ export class ApiService {
         throw new ApiHttpFailure(401, `HTTP 401 Unauthorized at ${url} - ${AUTH_SESSION_EXPIRED_MESSAGE}`);
       }
 
-      const details: unknown = response.status === 409 && caseGenerationKey && endpoint.endsWith('/work-order/create-act')
-        ? await response.clone().json().catch(() => undefined) : undefined;
+      const needsDetails = (response.status === 409 && caseGenerationKey && endpoint.endsWith('/work-order/create-act'))
+        || (endpoint === '/invoices' && fetchOptions.method === 'POST' && (response.status === 400 || response.status === 422));
+      const details: unknown = needsDetails ? await response.clone().json().catch(() => undefined) : undefined;
       const text = await extractResponseErrorMessage(response);
       assertAuthSessionIdentity(session);
       throw new ApiHttpFailure(response.status,

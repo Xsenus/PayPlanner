@@ -391,7 +391,8 @@ public class InvoicesControllerCrudTests
         Assert.IsType<BadRequestObjectResult>((await controller.Create(request, default)).Result);
 
         request.ExpectedBillingTaskUpdatedAtById = new Dictionary<int, DateTimeOffset?> { [task.Id] = selectedAt };
-        Assert.IsType<UnprocessableEntityObjectResult>((await controller.Create(request, default)).Result);
+        var changedTasks = Assert.IsType<UnprocessableEntityObjectResult>((await controller.Create(request, default)).Result);
+        Assert.Equal("invoice-billing-tasks-changed", JsonSerializer.SerializeToElement(changedTasks.Value).GetProperty("code").GetString());
         Assert.Empty(await db.Invoices.ToListAsync());
         Assert.Null((await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == task.Id)).BillingInvoiceId);
 

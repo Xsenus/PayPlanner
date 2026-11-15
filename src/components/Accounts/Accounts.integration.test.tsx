@@ -341,7 +341,8 @@ vi.mock('../../services/api', () => ({
   },
 }));
 
-vi.mock('../../utils/invoiceEditorBridge', () => ({
+vi.mock('../../utils/invoiceEditorBridge', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../utils/invoiceEditorBridge')>(),
   clearInvoiceEditorDraft: vi.fn(),
   peekInvoiceEditorDraft: vi.fn(() => null),
 }));
@@ -719,6 +720,33 @@ describe('Accounts integration', () => {
     await screen.findByTestId('invoice-modal');
     expect(invoiceModalPropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({ open: true, mode: 'create', resumeDraft: draft }));
     expect(handled).toHaveBeenCalledWith(123);
+  });
+
+  it('returns a rejected task draft to reconciliation with its original task IDs and counterparty', async () => {
+    const draft = { mode: 'create', presentation: 'modal', pageViewMode: false, billingTaskIds: [41, 42],
+      form: { type: 'Income', clientId: '', legalEntityId: '69' }, lineItems: [], selectedActs: [],
+      selectedClientCaseIds: [15] } as unknown as InvoiceEditorDraftState;
+    const review = vi.fn();
+    createInvoiceMock.mockRejectedValueOnce(new Error('Связь потеряна'));
+    createInvoiceMock.mockRejectedValueOnce(Object.assign(new Error('Задачи изменились'), {
+      status: 422, details: { code: 'invoice-billing-tasks-changed' },
+    }));
+    const initial = { key: 555, draft };
+    render(<Accounts defaultType="Income" lockType initialCreateDraft={initial} onReviewTaskBilling={review} />);
+    await screen.findByTestId('invoice-modal');
+    const editor = () => invoiceModalPropsSpy.mock.lastCall?.[0] as {
+      onReviewBillingTasks?: () => void; onSubmit: (payload: unknown) => Promise<void>;
+    };
+    const payload = { type: 'Income', billingTaskIds: [41, 42], legalEntityId: 27 };
+    await act(async () => editor().onSubmit(payload));
+    expect(editor().onReviewBillingTasks).toBeUndefined();
+    expect(review).not.toHaveBeenCalled();
+    await act(async () => editor().onSubmit(payload));
+    expect(editor().onReviewBillingTasks).toBeDefined();
+    act(() => editor().onReviewBillingTasks?.());
+    await waitFor(() => expect(review).toHaveBeenCalledExactlyOnceWith({ taskIds: [41, 42], clientId: null, legalEntityId: 69 }));
+    expect(screen.queryByTestId('invoice-modal')).toBeNull();
+    expect(createInvoiceMock).toHaveBeenCalledTimes(2);
   });
 
   it('recovers a saved invoice after reload without submitting another create request', async () => {

@@ -279,6 +279,7 @@ interface InvoiceModalProps {
   onSubmit: (payload: InvoiceInput) => Promise<void>;
   submitting: boolean;
   errorMessage?: string | null;
+  onReviewBillingTasks?: () => void;
   clients: Client[];
   legalEntities?: LegalEntitySummary[];
   allowedCounterpartyScopes?: CounterpartyKind[];
@@ -946,6 +947,7 @@ export function InvoiceModal({
   onSubmit,
   submitting,
   errorMessage,
+  onReviewBillingTasks,
   clients,
   legalEntities = [],
   allowedCounterpartyScopes,
@@ -4644,6 +4646,13 @@ export function InvoiceModal({
         </div>
       ) : (
       <form id="invoice-edit-form" onSubmit={handleSubmit} className={`${isPageMode ? 'px-6 py-5' : 'max-h-[75vh] overflow-y-auto px-6 py-5'} space-y-6`}>
+        {isTaskBillingDraft && onReviewBillingTasks && (
+          <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+            <p>Данные выбранных задач изменились. Перед сохранением проверьте их в сверке.</p>
+            <button type="button" disabled={submitting || invoiceWriteBusy} onClick={onReviewBillingTasks}
+              className="mt-2 font-semibold underline disabled:opacity-50">Вернуться к сверке задач</button>
+          </div>
+        )}
         <fieldset disabled={submitting || invoiceWriteBusy} className="contents">
           <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_420px] xl:items-start">
             <div className="space-y-6">

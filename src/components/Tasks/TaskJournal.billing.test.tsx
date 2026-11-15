@@ -424,6 +424,30 @@ describe('TaskJournal', () => {
     }), expect.anything());
   });
 
+  it('revalidates the original invoice selection on returning to client reconciliation', async () => {
+    const billed = createTask({ id: 340, title: 'Работа уже в счёте', billingStatus: 'invoiced', billingInvoiceId: 988 });
+    const remaining = createTask({ id: 341, title: 'Оставшаяся работа', billingStatus: 'unbilled' });
+    const handled = vi.fn();
+    const onCreateInvoiceDraft = vi.fn();
+    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    await renderJournal([billed, remaining], {
+      billingAnalysisMode: true,
+      invoiceTaskReviewRequest: { key: 9, review: { taskIds: [340, 341], clientId: remaining.clientId ?? null, legalEntityId: null } },
+      onInvoiceTaskReviewHandled: handled,
+      onCreateInvoiceDraft,
+    });
+
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    expect(await dialog.findByText('Выбрано задач: 1')).toBeTruthy();
+    expect(dialog.getByRole('checkbox', { name: /Оставшаяся работа/ })).toHaveProperty('checked', true);
+    expect(dialog.getByText(/Не удалось перенести задачи, которых больше нет в сверке: 1/)).toBeTruthy();
+    expect(handled).toHaveBeenCalledWith(9);
+    expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({
+      taskIds: [340, 341], clientId: remaining.clientId, billingStatus: 'unbilled',
+    }), expect.anything());
+    expect(onCreateInvoiceDraft).not.toHaveBeenCalled();
+  });
+
   it.each(['invoiced', 'unavailable', 'unchecked', 'internal', 'fixed', 'cancelled', 'no case', 'other contract'] as const)('rechecks selected tasks before opening an invoice draft (%s)', async state => {
     const onCreateInvoiceDraft = vi.fn();
     const contract = state === 'other contract' ? { billingContractId: 501, billingContractNumber: 'А-501' } : {};
