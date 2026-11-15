@@ -43,6 +43,7 @@ import type { DocumentImagePrintOptions } from '../../types/documentImagePrint';
 export type ContractPartiesPosition = { scope: string };
 export type ContractPaymentListPosition = {
   scope: string; page: number; type: Payment['type'] | null; search?: string; returnTab?: 'chronology'; fromTerminationAgreement?: boolean;
+  fromChronologyList?: boolean;
 };
 export type ContractDocumentListPosition = {
   scope: string;
@@ -50,6 +51,7 @@ export type ContractDocumentListPosition = {
   relatedScope: RelatedDocumentsScope;
   search?: string;
   returnTab?: 'chronology';
+  fromChronologyList?: boolean;
   fromAccountingDocuments?: boolean;
   openedDocumentId?: number;
 } & ({
@@ -313,6 +315,16 @@ export function ContractDetailPage({
   const [activeTab, setActiveTab] = useState<Tab>(() => returnPosition?.returnTab === 'chronology' ? 'chronology'
     : paymentReturn ? 'money' : invoiceReturn ? 'invoices' : actReturn ? 'acts'
       : restoreParties ? 'clients' : caseDocumentReturn ? 'documents' : taskReturn ? 'tasks' : 'overview');
+  const [chronologyListOrigin, setChronologyListOrigin] = useState<{ tab: 'invoices' | 'acts' | 'money'; scope: string } | null>(() =>
+    paymentReturn?.fromChronologyList ? { tab: 'money', scope: paymentListScope }
+      : invoiceReturn?.fromChronologyList ? { tab: 'invoices', scope: invoiceListScope }
+        : actReturn?.fromChronologyList ? { tab: 'acts', scope: actListScope } : null);
+  const activeFinancialScope = activeTab === 'invoices' && canViewInvoices ? invoiceListScope
+    : activeTab === 'acts' && canViewActs ? actListScope : activeTab === 'money' && canViewPayments ? paymentListScope : null;
+  const canReturnToChronology = chronologyListOrigin?.tab === activeTab && chronologyListOrigin.scope === activeFinancialScope;
+  useEffect(() => {
+    if (chronologyListOrigin && !canReturnToChronology) setChronologyListOrigin(null);
+  }, [chronologyListOrigin, canReturnToChronology]);
   const [accountingDocumentOrigin, setAccountingDocumentOrigin] = useState<{ tab: 'invoices' | 'acts'; scope: string } | null>(() =>
     invoiceReturn?.fromAccountingDocuments ? { tab: 'invoices', scope: invoiceListScope }
       : actReturn?.fromAccountingDocuments ? { tab: 'acts', scope: actListScope } : null);
@@ -796,6 +808,9 @@ export function ContractDetailPage({
 
   const openFinancialList = (tab: 'invoices' | 'acts' | 'money', type?: Invoice['type'], fromStage = false) => {
     if (!visibleTabs.includes(tab)) return;
+    if (fromStage && activeTab === 'chronology') {
+      setChronologyListOrigin({ tab, scope: tab === 'invoices' ? invoiceListScope : tab === 'acts' ? actListScope : paymentListScope });
+    }
     focusOpenedSection.current = tab;
     if (tab === 'invoices') showInvoices('contract', fromStage ? null : type, fromStage ? type : undefined);
     else if (tab === 'acts') showContractActs(fromStage);
@@ -2426,6 +2441,15 @@ export function ContractDetailPage({
 
       </section>
 
+      {canReturnToChronology && (
+        <button type="button" onClick={() => {
+          focusOpenedSection.current = 'chronology';
+          setSettlementRevision(value => value + 1);
+          setActiveTab('chronology');
+        }} className="mb-3 text-sm font-medium text-blue-700 hover:underline">
+          Вернуться к хронологии договора
+        </button>
+      )}
       {canReturnToAgreement && (
         <button type="button" onClick={openTerminationAgreement}
           className="mb-3 text-sm font-medium text-blue-700 hover:underline">
@@ -2642,6 +2666,7 @@ export function ContractDetailPage({
                                   ...(invoiceSearch && { search: invoiceSearch }),
                                   ...(canReturnToAgreement && { fromTerminationAgreement: true }),
                                   ...(canReturnToAccountingDocuments && { fromAccountingDocuments: true }),
+                                  ...(canReturnToChronology && { fromChronologyList: true }),
                                   ...(returnToSettlement && { settlementOrigin: returnToSettlement }),
                                 })}
                               >
@@ -2870,6 +2895,7 @@ export function ContractDetailPage({
                                 ...(signedActsOnly && { signedWithDateOnly: true }),
                                 ...(actSearch && { search: actSearch }),
                                 ...(canReturnToAccountingDocuments && { fromAccountingDocuments: true }),
+                                ...(canReturnToChronology && { fromChronologyList: true }),
                               })}
                             >
                               {item.number}
@@ -3077,6 +3103,7 @@ export function ContractDetailPage({
                                 scope: paymentListScope, page: paymentPage, type: standalonePaymentType,
                                 ...(paymentSearch && { search: paymentSearch }),
                                 ...(canReturnToAgreement && { fromTerminationAgreement: true }),
+                                ...(canReturnToChronology && { fromChronologyList: true }),
                               })}
                             >
                               {item.id}

@@ -1115,6 +1115,45 @@ describe('ContractDetailPage integration', () => {
     expect((await screen.findByRole('button', { name: 'Обзор' })).getAttribute('aria-current')).toBe('true');
   });
 
+  it('keeps the return to chronology after opening a later invoice page and visiting an invoice', async () => {
+    const openInvoice = vi.fn<(id: number, position: ContractDocumentListPosition) => void>();
+    const invoiceSummary = vi.mocked(apiService.getInvoicesSummary);
+    const summary = await apiService.getInvoicesSummary();
+    invoiceSummary.mockClear().mockResolvedValue({
+      ...summary, incomeSettlement: { paid: 100, outstanding: 0, count: 11, lastPaymentDate: '2026-11-04' },
+    });
+    const invoices = vi.mocked(apiService.getInvoices);
+    invoices.mockImplementation(async options => ({
+      items: [{ id: 86, number: 'Д-86', date: '2026-11-04', createdAt: '2026-11-04', amount: 100,
+        paidAmount: 100, outstandingAmount: 0, isPaid: true, status: 'Completed', type: 'Income' }],
+      total: 11, page: options?.page ?? 1, pageSize: 10,
+    }));
+    const view = render(<ContractDetailPage contractId={77} onBack={vi.fn()} onOpenInvoiceEditor={openInvoice} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Хронология' }));
+    const chronology = within(screen.getByRole('region', { name: 'Хронология договора' }));
+    fireEvent.click(await chronology.findByRole('button', { name: 'Последнее поступление по счетам' }));
+    await screen.findByRole('button', { name: 'Вернуться к хронологии договора' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Вперёд' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Д-86' }));
+    const position = openInvoice.mock.calls[0][1];
+    expect(position).toMatchObject({ fromChronologyList: true, page: 2, settlementType: 'Income', openedDocumentId: 86 });
+    view.unmount();
+
+    invoices.mockClear();
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()}
+      onOpenInvoiceEditor={openInvoice} initialDocumentListPosition={position} />);
+    expect(await screen.findByRole('button', { name: 'Д-86' })).toBeTruthy();
+    expect(invoices).toHaveBeenLastCalledWith(expect.objectContaining({ contractId: 77, activeOnly: true, type: 'Income', page: 2 }));
+    invoiceSummary.mockClear().mockResolvedValue({ ...summary,
+      incomeSettlement: { paid: 150, outstanding: 0, count: 11, lastPaymentDate: '2026-11-09' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуться к хронологии договора' }));
+    const heading = await screen.findByRole('heading', { name: 'Хронология договора' });
+    expect(document.activeElement).toBe(heading);
+    expect(await within(heading.closest('section')!).findByText('09.11.2026')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Вернуться к хронологии договора' })).toBeNull();
+  });
+
   it('reuses scoped financial summaries in analytics and opens the relevant contract documents', async () => {
     const invoiceSummary = await apiService.getInvoicesSummary();
     vi.mocked(apiService.getInvoicesSummary).mockClear().mockResolvedValue({
