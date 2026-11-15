@@ -15,6 +15,7 @@ import {
 
 const toastMock = vi.hoisted(() => ({
   showToast: vi.fn(),
+  info: vi.fn(),
   success: vi.fn(),
   error: vi.fn(),
 }));
@@ -79,6 +80,7 @@ async function flushRealtimeStart() {
 describe('RealtimeNotificationToasts', () => {
   beforeEach(() => {
     toastMock.showToast.mockReset();
+    toastMock.info.mockReset();
     toastMock.success.mockReset();
     toastMock.error.mockReset();
     apiMock.getUserNotifications.mockReset();
@@ -205,7 +207,7 @@ describe('RealtimeNotificationToasts', () => {
     expect(openTask).toHaveBeenCalledWith(223);
   });
 
-  it('keeps task completion visible until the author acknowledges it or opens the task', async () => {
+  it.each(['acknowledge', 'open'])('keeps task completion visible until the author chooses to %s', async (choice) => {
     const openTask = vi.fn();
     render(<RealtimeNotificationToasts userId={5} onOpenTask={openTask} />);
 
@@ -243,14 +245,11 @@ describe('RealtimeNotificationToasts', () => {
     expect(toastOptions.actions.map((item) => item.label)).toEqual(['Всё понятно', 'К задаче']);
 
     await act(async () => {
-      await toastOptions.actions[0].onClick();
+      await toastOptions.actions[choice === 'acknowledge' ? 0 : 1].onClick();
     });
-    expect(apiMock.markUserNotificationRead).toHaveBeenCalledWith(142);
-
-    act(() => {
-      toastOptions.actions[1].onClick();
-    });
-    expect(openTask).toHaveBeenCalledWith(223);
+    expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(142);
+    if (choice === 'open') expect(openTask).toHaveBeenCalledExactlyOnceWith(223);
+    else expect(openTask).not.toHaveBeenCalled();
   });
 
   it('does not show a second popup when task completion uses the central window', async () => {
@@ -1293,6 +1292,77 @@ describe('RealtimeNotificationToasts', () => {
         unmount();
         visibility.mockRestore();
       }
+    },
+  );
+
+  it.each([false, true])('rechecks an inbox snapshot invalidated by a task update before display (current: %s)', async current => {
+    render(<RealtimeNotificationToasts userId={5} />);
+    await flushRealtimeStart();
+    const item = { id: 908, type: 'taskCompleted', eventKey: 'task:223:completed', title: 'Задача выполнена',
+      bodyPreview: 'Первый снимок', tone: 'blue', objectType: 'task', objectId: 223, taskId: 223, toastEnabled: true,
+      isRead: false, isArchived: false, createdAt: new Date().toISOString() };
+    let resolveFirst: ((page: { items: typeof item[] }) => void) | undefined;
+    const first = new Promise<{ items: typeof item[] }>(resolve => { resolveFirst = resolve; });
+    let reads = 0;
+    apiMock.getUserNotifications.mockImplementation(async ({ notificationId }: { notificationId?: number }) => {
+      if (notificationId !== item.id) return { items: [] };
+      if (++reads === 1) return first;
+      return { items: current ? [{ ...item, bodyPreview: 'Свежий снимок' }] : [] };
+    });
+    act(() => connectionState.handlers.get(REALTIME_USER_NOTIFICATION_CREATED_EVENT)?.({
+      ...item, recipientUserId: 5, taskJournalItemId: 223,
+    }));
+    expect(reads).toBe(1);
+    act(() => window.dispatchEvent(new Event(TASK_JOURNAL_REALTIME_EVENT)));
+    await act(async () => { resolveFirst?.({ items: [item] }); });
+    expect(reads).toBe(2);
+    if (current) {
+      expect(toastMock.showToast).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ description: 'Свежий снимок' }));
+    } else {
+      expect(toastMock.showToast).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['reopened', 'another-task', 'request-error', 'invalidated', 'account-changed'])(
+    'does not open or mark a completion read when the click-time check cannot confirm it (%s)', async outcome => {
+      const openTask = vi.fn();
+      const { rerender } = render(<RealtimeNotificationToasts userId={5} onOpenTask={openTask} />);
+      await flushRealtimeStart();
+      const item = { id: 909, type: 'taskCompleted', eventKey: 'task:223:completed', title: 'Задача выполнена',
+        bodyPreview: 'Готово.', tone: 'blue', objectType: 'task', objectId: 223, taskId: 223, toastEnabled: true,
+        isRead: false, isArchived: false, createdAt: new Date().toISOString() };
+      let actionSignal: AbortSignal | undefined;
+      let releaseActionRead: ((page: { items: typeof item[] }) => void) | undefined;
+      const finalRead = new Promise<{ items: typeof item[] }>(resolve => { releaseActionRead = resolve; });
+      let reads = 0;
+      apiMock.getUserNotifications.mockImplementation(async ({ notificationId }: { notificationId?: number }, signal?: AbortSignal) => {
+        if (notificationId !== item.id) return { items: [] };
+        if (++reads === 1) return { items: [item] };
+        if (outcome === 'reopened') return { items: [{ ...item, toastEnabled: false }] };
+        if (outcome === 'another-task') return { items: [{ ...item, taskId: 224, objectId: 224 }] };
+        if (outcome === 'request-error') throw new Error('Нет связи');
+        actionSignal = signal;
+        return finalRead;
+      });
+      await act(async () => connectionState.handlers.get(REALTIME_USER_NOTIFICATION_CREATED_EVENT)?.({
+        ...item, recipientUserId: 5, taskJournalItemId: 223,
+      }));
+      expect(toastMock.showToast).toHaveBeenCalledTimes(1);
+      let action: Promise<void> | undefined;
+      act(() => { action = toastMock.showToast.mock.calls[0][0].actions[1].onClick(); });
+      if (outcome === 'invalidated') act(() => window.dispatchEvent(new Event(TASK_JOURNAL_REALTIME_EVENT)));
+      if (outcome === 'account-changed') {
+        rerender(<RealtimeNotificationToasts userId={6} onOpenTask={openTask} />);
+        expect(actionSignal?.aborted).toBe(true);
+      }
+      await act(async () => {
+        releaseActionRead?.({ items: [item] });
+        await action;
+      });
+      expect(reads).toBe(2);
+      expect(openTask).not.toHaveBeenCalled();
+      expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+      expect(toastMock.info).toHaveBeenCalledTimes(outcome === 'account-changed' ? 0 : 1);
     },
   );
 

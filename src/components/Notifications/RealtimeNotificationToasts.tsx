@@ -15,7 +15,7 @@ import {
   type RealtimeUserNotification,
 } from '../../services/realtimeNotifications';
 import type { ToastDomain } from '../../contexts/toastContextCore';
-import { emitUserNotificationsChanged } from '../../utils/userNotifications';
+import { emitUserNotificationsChanged, USER_NOTIFICATIONS_EVENT, type UserNotificationsChangedDetail } from '../../utils/userNotifications';
 import { updateRealtimeNotificationDiagnostics } from '../../utils/realtimeNotificationDiagnostics';
 import { parseInstant } from '../../utils/timeZoneDate';
 import {
@@ -538,6 +538,8 @@ export function RealtimeNotificationToasts({
     let lastFallbackPollStartedAtMs: number | null = null;
     let missedReplayInFlight = false;
     let queuedCompletionCheck: AbortController | null = null;
+    const openingCompletions = new Map<number, AbortController>();
+    let completionRevision = 0;
     const mountedAtMs = Date.now();
     const initialMissedSinceMs = readLastSeenMs(userId, mountedAtMs) ?? mountedAtMs;
     let confirmedSeenThroughMs = initialMissedSinceMs;
@@ -571,6 +573,25 @@ export function RealtimeNotificationToasts({
       connectionId: null,
       lastError: null,
     });
+
+    const readCompletionForToast = async (notification: RealtimeUserNotification, controller: AbortController) => {
+      const taskId = getTaskIdFromNotification(notification, notification.taskJournalItemId);
+      if (!taskId) return null;
+      const timeout = window.setTimeout(() => controller.abort(), COMPLETION_POPUP_CHECK_TIMEOUT_MS);
+      try {
+        const page = await apiService.getUserNotifications({
+          notificationId: notification.id, status: 'unread', type: 'taskCompleted', page: 1, pageSize: 1,
+        }, controller.signal);
+        if (controller.signal.aborted) return null;
+        return page.items.find(item => item.id === notification.id && item.type === 'taskCompleted'
+          && !item.isRead && !item.isArchived && item.toastEnabled === true
+          && getTaskIdFromNotification(item, item.taskId) === taskId) ?? null;
+      } catch {
+        return null;
+      } finally {
+        window.clearTimeout(timeout);
+      }
+    };
 
     const renderToastNotification = (notification: RealtimeUserNotification) => {
       if (notification.toastEnabled === false || !shouldShowRealtimeToast(notification)) {
@@ -607,6 +628,24 @@ export function RealtimeNotificationToasts({
         return action.run();
       };
       const isTaskCompleted = notification.type === 'taskCompleted';
+      const openCompletion = async () => {
+        if (disposed || openingCompletions.has(notification.id)) return;
+        const controller = new AbortController();
+        openingCompletions.set(notification.id, controller);
+        const revision = completionRevision;
+        try {
+          const current = await readCompletionForToast(notification, controller);
+          if (disposed) return;
+          if (!current || revision !== completionRevision) {
+            toast.info('Не удалось подтвердить, что уведомление ещё актуально. Проверьте его в центре уведомлений.', 'Уведомления');
+            return;
+          }
+          void markRead();
+          resolveToastAction(toRealtimeNotification(current, userId), handlersRef.current).run();
+        } finally {
+          openingCompletions.delete(notification.id);
+        }
+      };
       const confirmCaseActivity = async () => {
         if (!caseId) return;
         try {
@@ -648,7 +687,7 @@ export function RealtimeNotificationToasts({
             },
             {
               label: 'К задаче',
-              run: openAction,
+              run: openCompletion,
               variant: 'primary',
             },
           ]
@@ -681,7 +720,7 @@ export function RealtimeNotificationToasts({
         variant: resolveToastVariant(notification),
         durationMs: isTaskCompleted ? 0 : resolveToastDuration(notification),
         actionLabel: isTaskCompleted ? 'К задаче' : action.label,
-        onAction: openAction,
+        onAction: isTaskCompleted ? openCompletion : openAction,
         actions: actions.map((item) => ({
           label: item.label,
           onClick: item.run,
@@ -721,25 +760,16 @@ export function RealtimeNotificationToasts({
       // Check current inbox state before displaying any completion, including live delivery.
       const controller = new AbortController();
       queuedCompletionCheck = controller;
-      const timeout = window.setTimeout(() => controller.abort(), COMPLETION_POPUP_CHECK_TIMEOUT_MS);
-      void (async () => {
-        let confirmed: UserNotificationDto | undefined;
-        try {
-          const page = await apiService.getUserNotifications({
-            notificationId: next.id, status: 'unread', type: 'taskCompleted', page: 1, pageSize: 1,
-          }, controller.signal);
-          confirmed = page.items.find(item => item.id === next.id && item.type === 'taskCompleted'
-            && !item.isRead && !item.isArchived && item.toastEnabled === true);
-        } catch {
-          // An unconfirmed completion remains available in the inbox.
-        } finally {
-          window.clearTimeout(timeout);
-          queuedCompletionCheck = null;
-          if (!disposed && document.visibilityState !== 'hidden') {
-            advanceQueuedToast(confirmed && !controller.signal.aborted ? toRealtimeNotification(confirmed, userId) : null);
-          }
+      const revision = completionRevision;
+      void readCompletionForToast(next, controller).then(confirmed => {
+        queuedCompletionCheck = null;
+        if (disposed || document.visibilityState === 'hidden') return;
+        if (revision !== completionRevision) {
+          flushQueuedToastNotifications();
+          return;
         }
-      })();
+        advanceQueuedToast(confirmed ? toRealtimeNotification(confirmed, userId) : null);
+      });
     };
 
     const enqueueToastNotification = (notification: RealtimeUserNotification) => {
@@ -1022,8 +1052,19 @@ export function RealtimeNotificationToasts({
       persistReplayFrontier();
     };
 
+    const invalidateCompletionChecks = () => { completionRevision += 1; };
+    const handleInboxChange = (event: Event) => {
+      const detail = (event as CustomEvent<UserNotificationsChangedDetail>).detail;
+      if (detail?.source === 'inbox' || detail?.reason === 'toast-read' || detail?.reason === 'reconnected'
+        || detail?.reason === 'role-permissions-changed' || detail?.reason === 'user-role-changed') {
+        invalidateCompletionChecks();
+      }
+    };
+
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener(TASK_JOURNAL_REALTIME_EVENT, invalidateCompletionChecks);
+    window.addEventListener(USER_NOTIFICATIONS_EVENT, handleInboxChange);
 
     const start = async () => {
       if (disposed) {
@@ -1124,6 +1165,7 @@ export function RealtimeNotificationToasts({
     return () => {
       disposed = true;
       queuedCompletionCheck?.abort();
+      for (const controller of openingCompletions.values()) controller.abort();
       persistReplayFrontier();
       if (retryTimer !== null) {
         window.clearTimeout(retryTimer);
@@ -1135,6 +1177,8 @@ export function RealtimeNotificationToasts({
       queuedToastNotificationsRef.current = [];
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener(TASK_JOURNAL_REALTIME_EVENT, invalidateCompletionChecks);
+      window.removeEventListener(USER_NOTIFICATIONS_EVENT, handleInboxChange);
       stopFallbackPolling();
       connection.off(REALTIME_USER_NOTIFICATION_CREATED_EVENT);
       connection.off(REALTIME_TASK_JOURNAL_CHANGED_EVENT);
