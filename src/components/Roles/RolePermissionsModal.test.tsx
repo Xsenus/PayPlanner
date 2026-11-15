@@ -54,6 +54,7 @@ it('keeps role edits during refresh and requires review before replacing a diffe
   const role = { id: 80, name: 'Секретарь' } as Role;
   const baseline = structuredClone(defaultRestrictedRolePermissions);
   baseline.accounts.canView = true;
+  baseline.calendar.visibleUserIds = [1, 2];
   vi.mocked(getRolePermissions).mockReturnValue(baseline);
   let finishRefresh!: (permissions: typeof baseline) => void;
   vi.mocked(refreshRolePermissionsAfterSignal).mockReturnValueOnce(new Promise(resolve => { finishRefresh = resolve; }));
@@ -76,17 +77,25 @@ it('keeps role edits during refresh and requires review before replacing a diffe
 
   const latest = structuredClone(baseline);
   latest.payments.canView = true;
+  latest.calendar.visibleUserIds = [2, 1];
   vi.mocked(getRolePermissions).mockReturnValue(latest);
   await act(async () => {
     window.dispatchEvent(new CustomEvent('test:role-permissions', { detail: 80 }));
     finishRefresh(latest);
   });
   expect(screen.getByRole('alert').textContent).toContain('Сохранённые права роли изменились');
+  const changes = within(screen.getByRole('table'));
+  expect(within(changes.getByRole('row', { name: /^Счета / })).getAllByRole('cell').map(cell => cell.textContent))
+    .toEqual(['Без изменений', 'Просмотр (запрещено)']);
+  expect(within(changes.getByRole('row', { name: /^Платежи / })).getAllByRole('cell').map(cell => cell.textContent))
+    .toEqual(['Просмотр (разрешено)', 'Без изменений']);
+  expect(changes.queryByRole('rowheader', { name: 'Календарь' })).toBeNull();
   expect(view).toHaveProperty('checked', false);
   expect(save).toHaveProperty('disabled', true);
   expect(setRolePermissions).not.toHaveBeenCalled();
 
   await user.click(screen.getByRole('button', { name: 'Заменить черновик актуальными правами' }));
+  expect(screen.queryByRole('table')).toBeNull();
   expect(view).toHaveProperty('checked', true);
   await user.click(view);
   await user.click(save);
@@ -131,7 +140,10 @@ it('refreshes the current rights and keeps edits when the server rejects the ver
   await user.click(view);
 
   const latest = structuredClone(baseline);
-  latest.payments.canView = true;
+  latest.accounts.canEdit = true;
+  latest.calendar.viewScope = 'specific';
+  latest.calendar.visibleUserIds = [42];
+  latest.tasks.canCompleteOthers = true;
   vi.mocked(setRolePermissions).mockImplementationOnce(async () => {
     vi.mocked(getRolePermissions).mockReturnValue(latest);
     throw new ApiHttpFailure(412, 'Конфликт');
@@ -143,6 +155,12 @@ it('refreshes the current rights and keeps edits when the server rejects the ver
   await user.click(save);
 
   expect(await screen.findByText(/Сохранённые права роли изменились/)).toBeTruthy();
+  const changes = within(screen.getByRole('table'));
+  expect(within(changes.getByRole('row', { name: /^Счета / })).getAllByRole('cell').map(cell => cell.textContent))
+    .toEqual(['Редактирование (разрешено)', 'Просмотр (разрешено)']);
+  expect(changes.getByText('Область видимости (Конкретные сотрудники)')).toBeTruthy();
+  expect(changes.getByText('Добавлены календари (сотрудник №42)')).toBeTruthy();
+  expect(changes.getByText('Завершение чужих задач (разрешено)')).toBeTruthy();
   expect(view).toHaveProperty('checked', true);
   expect(save).toHaveProperty('disabled', true);
   expect(refreshRolePermissions).toHaveBeenCalledTimes(2);

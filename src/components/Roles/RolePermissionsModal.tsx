@@ -42,6 +42,7 @@ import { ApiHttpFailure, apiService, type NavigationSettingsDto, type RoleCalend
 import { navigationEntriesLosingAccess, navigationGroupLayoutKey, navigationGroupsLosingEntries, navigationGroupSections, revokeNavigationGroup } from './navigationGroupPermissions';
 import {
   MENU_PERMISSION_KEYS,
+  MENU_SECTION_KEYS,
   type DataVisibilityScope,
   type MenuPermissionKey,
   type MenuSectionKey,
@@ -458,6 +459,25 @@ const NOTIFICATION_PERMISSION_META: PermissionMeta[] = [
   },
 ];
 
+function getSectionPermissionMeta(sectionKey: MenuSectionKey): PermissionMeta[] {
+  switch (sectionKey) {
+    case 'companyProfile':
+      return DEFAULT_PERMISSION_META.filter(({ key }) => key === 'canView' || key === 'canEdit');
+    case 'roles':
+      return ROLES_PERMISSION_META;
+    case 'audit':
+      return AUDIT_PERMISSION_META;
+    case 'notifications':
+    case 'integrations':
+      return NOTIFICATION_PERMISSION_META;
+    case 'yandexDisk':
+    case 's3Storage':
+      return STORAGE_PERMISSION_META;
+    default:
+      return DEFAULT_PERMISSION_META;
+  }
+}
+
 type PermissionToggleProps = {
   label: string;
   description: string;
@@ -571,6 +591,98 @@ function normalizeDataScope(sectionKey: MenuSectionKey, value?: DataVisibilitySc
   }
 
   return value === 'department' || value === 'all' ? value : 'own';
+}
+
+function describePermissionChanges(
+  sectionKey: MenuSectionKey,
+  baseline: RolePermissions,
+  current: RolePermissions,
+  calendarUserNames: ReadonlyMap<number, string>,
+): string[] {
+  const before = baseline[sectionKey];
+  const after = current[sectionKey];
+  const meta = getSectionPermissionMeta(sectionKey);
+  const changes: string[] = [];
+  const describeToggle = (label: string, enabled: boolean) => `${label} (${enabled ? 'разрешено' : 'запрещено'})`;
+
+  for (const { key, label } of DEFAULT_PERMISSION_META) {
+    if (before[key] !== after[key]) {
+      changes.push(describeToggle(meta.find(permission => permission.key === key)?.label ?? label, after[key]));
+    }
+  }
+  const scope = normalizeDataScope(sectionKey, after.viewScope);
+  if (normalizeDataScope(sectionKey, before.viewScope) !== scope) {
+    const scopeLabel = getDataScopeOptions(sectionKey).find(option => option.value === scope)?.label;
+    changes.push(`Область видимости (${scopeLabel ?? scope})`);
+  }
+  if (sectionKey === 'tasks') {
+    for (const { key, label } of TASK_OTHER_PERMISSION_META) {
+      if (baseline.tasks[key] !== current.tasks[key]) {
+        changes.push(describeToggle(label, current.tasks[key]));
+      }
+    }
+  }
+  if (sectionKey === 'calendar' || sectionKey === 'requests') {
+    const analytics = current[sectionKey].canViewAnalytics === true;
+    if ((baseline[sectionKey].canViewAnalytics === true) !== analytics) {
+      changes.push(describeToggle(sectionKey === 'calendar' ? 'Аналитика календаря' : 'Аналитика заявок', analytics));
+    }
+  }
+  if (sectionKey === 'calendar') {
+    const previousIds = new Set(baseline.calendar.visibleUserIds ?? []);
+    const currentIds = new Set(current.calendar.visibleUserIds ?? []);
+    const nameOf = (id: number) => calendarUserNames.get(id) || `сотрудник №${id}`;
+    const added = [...currentIds].filter(id => !previousIds.has(id)).map(nameOf);
+    const removed = [...previousIds].filter(id => !currentIds.has(id)).map(nameOf);
+    if (added.length) changes.push(`Добавлены календари (${added.join(', ')})`);
+    if (removed.length) changes.push(`Убраны календари (${removed.join(', ')})`);
+  }
+  return changes;
+}
+
+function PermissionConflictDetails({
+  draft,
+  calendarUsers,
+}: {
+  draft: PermissionsDraft;
+  calendarUsers: RoleCalendarVisibleUserOptionDto[];
+}) {
+  const calendarUserNames = new Map(calendarUsers.map(user => [user.id, user.name]));
+  const sections = MENU_SECTION_KEYS.map(key => ({
+    key,
+    savedChanges: describePermissionChanges(key, draft.baseline, draft.latest, calendarUserNames),
+    draftChanges: describePermissionChanges(key, draft.baseline, draft.edited, calendarUserNames),
+  })).filter(({ savedChanges, draftChanges }) => savedChanges.length || draftChanges.length);
+
+  if (!sections.length) return null;
+  return (
+    <details open>
+      <summary className="cursor-pointer font-semibold">Что изменилось по разделам</summary>
+      <div className="mt-2 overflow-x-auto">
+        <table className="w-full border-collapse text-left text-sm">
+          <thead>
+            <tr>
+              <th scope="col" className="px-2 py-1">Раздел</th>
+              <th scope="col" className="px-2 py-1">Сохранено в другой сессии</th>
+              <th scope="col" className="px-2 py-1">Ваш черновик</th>
+            </tr>
+          </thead>
+          <tbody>
+            {sections.map(({ key, savedChanges, draftChanges }) => (
+              <tr key={key} className="border-t border-amber-200 align-top">
+                <th scope="row" className="px-2 py-1">{SECTION_CONFIG[key].title}</th>
+                {[savedChanges, draftChanges].map((changes, index) => (
+                  <td key={index} className="px-2 py-1">
+                    {changes.length ? <ul>{changes.map(change => <li key={change}>{change}</li>)}</ul> : 'Без изменений'}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  );
 }
 
 export function RolePermissionsModal({
@@ -1173,8 +1285,9 @@ export function RolePermissionsModal({
                 </div>
               )}
               {!checkingPermissions && permissionsConfirmed && serverPermissionsChanged && (
-                <div role="alert" className="mb-5 space-y-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
-                  <p>Сохранённые права роли изменились. Ваши отметки остались в форме. Загрузите актуальные права и внесите нужные изменения заново.</p>
+                <div className="mb-5 space-y-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+                  <p role="alert">Сохранённые права роли изменились. Ваши отметки остались в форме. Загрузите актуальные права и внесите нужные изменения заново.</p>
+                  <PermissionConflictDetails draft={permissionDraft} calendarUsers={calendarUsers} />
                   <button type="button" disabled={saving || resetting} className="font-semibold underline disabled:opacity-50"
                     onClick={() => setPermissionDraft(previous => newPermissionsDraft(previous.latest))}>
                     Заменить черновик актуальными правами
@@ -1299,18 +1412,7 @@ export function RolePermissionsModal({
                 {activeGroupConfig.sections.map((sectionKey) => {
                   const sectionConfig = SECTION_CONFIG[sectionKey];
                   const section = permissions[sectionKey];
-                  const permissionMeta =
-                    sectionKey === 'companyProfile'
-                      ? DEFAULT_PERMISSION_META.filter((permission) => permission.key === 'canView' || permission.key === 'canEdit')
-                      : sectionKey === 'roles'
-                      ? ROLES_PERMISSION_META
-                      : sectionKey === 'audit'
-                        ? AUDIT_PERMISSION_META
-                        : sectionKey === 'notifications' || sectionKey === 'integrations'
-                          ? NOTIFICATION_PERMISSION_META
-                          : sectionKey === 'yandexDisk' || sectionKey === 's3Storage'
-                            ? STORAGE_PERMISSION_META
-                            : DEFAULT_PERMISSION_META;
+                  const permissionMeta = getSectionPermissionMeta(sectionKey);
                   const Icon = sectionConfig.icon;
                   const enabledPermissionCount = getEnabledPermissionCount(sectionKey, permissions);
                   const totalPermissionCount = getTotalPermissionCount(sectionKey);
