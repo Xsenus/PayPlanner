@@ -1720,10 +1720,17 @@ describe('MoneyOperations integration', () => {
       expect(exportMoneyOperationsCsvMock).toHaveBeenCalledWith(expect.objectContaining(filters));
     } else {
       expect(screen.getByRole('heading', { name: 'Журнал движений' })).toBeTruthy();
+      expect(screen.queryByText('Общий баланс')).toBeNull();
+      expect(screen.getByRole('columnheader', { name: 'Поток до начала периода' })).toBeTruthy();
+      expect(screen.getByRole('columnheader', { name: 'Накопленный поток на конец' })).toBeTruthy();
     }
     await user.click(screen.getByRole('button', { name: 'Сбросить фильтр Аренда · USD' }));
     await waitFor(() => expect(getMoneyOperationsPagedMock.mock.lastCall?.[0]).not.toHaveProperty('expenseCurrency'));
     expect(getMoneyOperationsPagedMock.mock.lastCall?.[0]).toEqual(expect.objectContaining({ direction: 'Expense', accountingType: 'Fact' }));
+    if (source === 'Total') {
+      expect(screen.queryByText('Общий баланс')).toBeNull();
+      expect(screen.getByRole('columnheader', { name: 'Накопленный поток на конец' })).toBeTruthy();
+    }
   });
 
   it('requests the saved page and filters on return without reinstating cleared overview filters', async () => {
@@ -1772,7 +1779,12 @@ describe('MoneyOperations integration', () => {
     await waitFor(() => expect(getMoneyOperationsPagedMock).toHaveBeenLastCalledWith(
       expect.objectContaining({ ...range, direction, accountingType: 'Fact', turnoverCurrency: undefined }), expectAbortOptions(),
     ));
-    expect(screen.getByText('Общий баланс')).toBeTruthy();
+    if (direction) {
+      expect(screen.queryByText('Общий баланс')).toBeNull();
+      expect(screen.getByRole('columnheader', { name: 'Накопленный поток на конец' })).toBeTruthy();
+    } else {
+      expect(screen.getByText('Общий баланс')).toBeTruthy();
+    }
   });
 
   it('applies the money journal search immediately from the find button', async () => {
@@ -1792,6 +1804,19 @@ describe('MoneyOperations integration', () => {
       ),
     );
   }, 15000);
+
+  it.each([
+    { categoryName: 'Аренда' }, { search: 'Поставщик' }, { accountingType: 'Plan' },
+  ] as const)('labels selected journal movements as a cash flow (%j)', async filters => {
+    const period = { from: '2026-06-01', to: '2026-06-30' };
+    render(<MoneyOperations source="Total" overviewPeriod={period}
+      initialPosition={{ ...period, ...filters, view: 'cashflow', showFilters: false, showAdvancedSearch: false }} />);
+    await waitFor(() => expect(getMoneyOperationsPagedMock).toHaveBeenLastCalledWith(
+      expect.objectContaining(filters), expectAbortOptions(),
+    ));
+    expect(screen.queryByText('Общий баланс')).toBeNull();
+    expect(screen.getByRole('columnheader', { name: 'Накопленный поток на конец' })).toBeTruthy();
+  });
 
   it('shows balance reconciliation for the journal and selected account', async () => {
     operations = [
