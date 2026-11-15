@@ -55,6 +55,8 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 
 type PaymentKind = 'Income' | 'Expense';
+const CASH_ORDER_NUMBER_MAX_LENGTH = 64;
+const CASH_ORDER_NUMBER_LENGTH_MESSAGE = 'Номер кассового ордера должен содержать не более 64 символов.';
 type LinkedInvoiceContext = {
   invoiceEntityId: number;
   invoiceRecordId?: number | null;
@@ -719,10 +721,14 @@ export function PaymentModal({
   const cashOrderDate = resolveCashOrderDate(formData, defaultDate);
   const cashOrderSourceId = formData.paymentSourceId;
   const autoCashOrder = autoCashOrderDraftRef.current;
-  const obsoleteCashOrderNumber = autoCashOrder?.number === formData.paymentOrderNumber.trim()
+  const enteredPaymentDocumentNumber = formData.paymentOrderNumber.trim();
+  const obsoleteCashOrderNumber = autoCashOrder?.number === enteredPaymentDocumentNumber
     && (!isCashPaymentSource || autoCashOrder.date !== cashOrderDate || autoCashOrder.type !== cashOrderType);
   const cashOrderNeedsManualNumber = isCashPaymentSource && exhaustedCashOrderSeries?.date === cashOrderDate
-    && exhaustedCashOrderSeries.type === cashOrderType && (!formData.paymentOrderNumber.trim() || obsoleteCashOrderNumber);
+    && exhaustedCashOrderSeries.type === cashOrderType && (!enteredPaymentDocumentNumber || obsoleteCashOrderNumber);
+  const cashOrderNumberTooLong = isCashPaymentSource && !obsoleteCashOrderNumber
+    && enteredPaymentDocumentNumber.length > CASH_ORDER_NUMBER_MAX_LENGTH
+    && enteredPaymentDocumentNumber !== payment?.paymentOrderNumber?.trim();
   const showPaymentDocumentFields = Boolean(
     formData.paymentOrderNumber
     || formData.paymentDocumentDate
@@ -1923,6 +1929,11 @@ export function PaymentModal({
       return;
     }
 
+    if (cashOrderNumberTooLong) {
+      toast.error(CASH_ORDER_NUMBER_LENGTH_MESSAGE, 'Проверьте данные платежа');
+      return;
+    }
+
     const amountNum = parseDecimal(formData.amount);
     if (!Number.isFinite(amountNum) || amountNum < 0) {
       console.error('Invalid amount value:', formData.amount);
@@ -2849,6 +2860,10 @@ export function PaymentModal({
 
   const handleMovePayment = async () => {
     if (!payment || loading) return;
+    if (cashOrderNumberTooLong) {
+      toast.error(CASH_ORDER_NUMBER_LENGTH_MESSAGE, 'Проверьте данные платежа');
+      return;
+    }
 
     const normalizedMoveDate = fromInputToApiDate(paymentMoveDate);
     if (!normalizedMoveDate) {
@@ -4121,14 +4136,17 @@ export function PaymentModal({
                         <input
                           type="text"
                           name="paymentOrderNumber"
-                          aria-describedby={cashOrderNeedsManualNumber ? cashOrderNumberHintId : undefined}
+                          aria-describedby={cashOrderNeedsManualNumber || cashOrderNumberTooLong ? cashOrderNumberHintId : undefined}
+                          aria-invalid={cashOrderNumberTooLong || undefined}
                           value={obsoleteCashOrderNumber ? '' : formData.paymentOrderNumber}
                           onChange={handleChange}
                           maxLength={100}
                           placeholder={paymentDocumentNumberPlaceholder}
                           className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:border-blue-500 focus:ring-2 focus:ring-blue-500"
                         />
-                        {cashOrderNeedsManualNumber && (
+                        {cashOrderNumberTooLong ? (
+                          <p id={cashOrderNumberHintId} className="mt-1 text-sm text-red-700">{CASH_ORDER_NUMBER_LENGTH_MESSAGE}</p>
+                        ) : cashOrderNeedsManualNumber && (
                           <p id={cashOrderNumberHintId} role="status" className="mt-1 text-sm text-amber-800">
                             В годовой серии нет следующего номера. Укажите свободный номер вручную.
                           </p>

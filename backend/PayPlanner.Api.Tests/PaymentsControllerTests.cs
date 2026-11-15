@@ -1814,10 +1814,16 @@ public class PaymentsControllerTests
         await AuthenticatePaymentWriterAsync(db, controller);
         if (orderYear >= 2027)
         {
-            foreach (var wrongNumber in new[] { "ПКО-2026-9999", "РКО-2027-9999" })
+            foreach (var (wrongNumber, expectedMessage) in new[]
+            {
+                ("ПКО-2026-9999", CashOrderNumbering.WrongSeriesMessage),
+                ("РКО-2027-9999", CashOrderNumbering.WrongSeriesMessage),
+                (new string('А', CashOrderNumbering.MaxNumberLength + 1), CashOrderNumbering.NumberTooLongMessage),
+            })
             {
                 update.PaymentOrderNumber = wrongNumber;
-                Assert.IsType<BadRequestObjectResult>(await controller.UpdateInvoiceManaged(installment.Id, update, CancellationToken.None));
+                var denied = Assert.IsType<BadRequestObjectResult>(await controller.UpdateInvoiceManaged(installment.Id, update, CancellationToken.None));
+                Assert.Equal(expectedMessage, JsonSerializer.SerializeToElement(denied.Value).GetProperty("message").GetString());
                 db.ChangeTracker.Clear();
                 Assert.False(await db.CashOrders.IgnoreQueryFilters().AnyAsync(order => order.PaymentId == installment.Id));
                 var unchanged = await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == installment.Id);
@@ -1835,15 +1841,17 @@ public class PaymentsControllerTests
             db.ChangeTracker.Clear();
             Assert.False(await db.CashOrders.AnyAsync(order => order.PaymentId == installment.Id));
             Assert.Equal(0m, (await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == installment.Id)).PaidAmount);
-            update.PaymentOrderNumber = "ПКО-2027-0011";
+            update.PaymentOrderNumber = new string('А', CashOrderNumbering.MaxNumberLength);
         }
         var actionResult = await controller.UpdateInvoiceManaged(installment.Id, update, CancellationToken.None);
 
         var ok = Assert.IsType<OkObjectResult>(actionResult);
         var updated = Assert.IsType<Payment>(ok.Value);
         Assert.NotEqual(occupiedNumber, updated.PaymentOrderNumber);
-        Assert.StartsWith($"ПКО-{orderYear}-", updated.PaymentOrderNumber);
-        if (exhausted) Assert.Equal("ПКО-2027-0011", updated.PaymentOrderNumber);
+        if (exhausted)
+            Assert.Equal(new string('А', CashOrderNumbering.MaxNumberLength), updated.PaymentOrderNumber);
+        else
+            Assert.StartsWith($"ПКО-{orderYear}-", updated.PaymentOrderNumber);
 
         db.ChangeTracker.Clear();
         Assert.Equal(1, await db.CashOrders.IgnoreQueryFilters().CountAsync(order => order.Number == occupiedNumber));

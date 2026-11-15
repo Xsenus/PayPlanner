@@ -2112,11 +2112,17 @@ describe('PaymentModal integration', () => {
     const hint = await screen.findByText('В годовой серии нет следующего номера. Укажите свободный номер вручную.');
     const number = document.querySelector<HTMLInputElement>('input[name="paymentOrderNumber"]')!;
     expect(number).toHaveAttribute('aria-describedby', hint.id);
-    fireEvent.change(number, { target: { value: 'ПКО-2027-0011' } });
+    const atLimit = 'А'.repeat(64);
+    fireEvent.change(number, { target: { value: atLimit + 'А' } });
+    expect(number).toHaveAttribute('aria-invalid', 'true');
+    expect(await screen.findByText('Номер кассового ордера должен содержать не более 64 символов.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'save' }));
+    expect(onSubmit).not.toHaveBeenCalled();
+    fireEvent.change(number, { target: { value: atLimit } });
     expect(number).not.toHaveAttribute('aria-describedby');
     fireEvent.click(screen.getByRole('button', { name: 'save' }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
-      paymentOrderNumber: 'ПКО-2027-0011', paymentDocumentDate: '2027-01-01',
+      paymentOrderNumber: atLimit, paymentDocumentDate: '2027-01-01',
     })));
   });
 

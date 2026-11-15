@@ -1020,7 +1020,7 @@ public class CashOrdersController : ControllerBase
         model.Date = model.Date == default ? today : model.Date.Date;
         var requestedNumber = Normalize(model.Number);
         if (requestedNumber is { Length: > CashOrderNumbering.MaxNumberLength })
-            return BadRequest("Номер кассового ордера должен содержать не более 64 символов.");
+            return BadRequest(CashOrderNumbering.NumberTooLongMessage);
         if (requestedNumber is not null && !CashOrderNumbering.MatchesAssignedSeries(requestedNumber, model.Type, model.Date))
             return BadRequest(CashOrderNumbering.WrongSeriesMessage);
         await CashOrderNumbering.LockSeriesAsync(_db, model.Type, model.Date, ct);

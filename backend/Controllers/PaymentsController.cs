@@ -3427,6 +3427,9 @@ public class PaymentsController : ControllerBase
         if (orderToUpdate is { Date.Year: >= 2027 } && requestedNumber is not null && requestedNumber != orderToUpdate.Number)
             return BadRequest(new { message = CashOrderNumbering.AssignedNumberChangeMessage });
 
+        if (requestedNumber is { Length: > CashOrderNumbering.MaxNumberLength } && requestedNumber != orderToUpdate?.Number)
+            return BadRequest(new { message = CashOrderNumbering.NumberTooLongMessage });
+
         if (requestedNumber is not null && requestedNumber != orderToUpdate?.Number
             && !CashOrderNumbering.MatchesAssignedSeries(requestedNumber, orderType, orderDate))
             return BadRequest(new { message = CashOrderNumbering.WrongSeriesMessage });
