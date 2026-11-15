@@ -1134,6 +1134,57 @@ describe('TaskJournal', () => {
     expect(within(screen.getByRole('list', { name: 'Состав отдела' })).getByText('Анна')).toBeTruthy();
   });
 
+  it.each(['still-visible', 'lost-access', 'legacy-name'] as const)(
+    'revalidates the parent department when rights change in an employee calendar: %s',
+    async (scenario) => {
+      const legacy = scenario === 'legacy-name';
+      const employee = { id: 8, name: 'Анна', email: 'anna@example.test', departmentId: legacy ? null : 2, department: 'Юристы' };
+      const colleague = { ...employee, id: 9, name: 'Мария', email: 'maria@example.test' };
+      const pickerLabel = 'Календарь сотрудника или отдела';
+      const departmentOption = legacy ? 'department:юристы' : 'department:2';
+      const backLabel = 'Вернуться к отделу «Юристы»';
+      const view = await renderJournal([createTask()], {
+        initialView: 'calendar', assignees: [employee, colleague], waitForTitle: null,
+      });
+      const picker = await screen.findByLabelText(pickerLabel);
+      await within(picker).findByText('Юристы (отдел)');
+      fireEvent.change(picker, { target: { value: departmentOption } });
+      fireEvent.click(await screen.findByRole('button', { name: 'Сотрудники в календаре (2)' }));
+      fireEvent.click(within(screen.getByRole('list', { name: 'Состав отдела' }))
+        .getByRole('button', { name: 'Открыть календарь: Анна' }));
+      expect(await screen.findByRole('button', { name: backLabel })).toBeTruthy();
+
+      let resolveRoster!: (items: typeof employee[]) => void;
+      apiMock.getTaskJournalAssignees.mockImplementationOnce(() => new Promise(resolve => { resolveRoster = resolve; }));
+      authState.isAdmin = false;
+      authState.user = { ...authState.user, role: { id: 3 } };
+      permissionsState.calendarViewScope = 'specific';
+      permissionsState.calendarVisibleUserIds = [8];
+      view.rerender(<TaskJournal initialView="calendar" />);
+      fireEvent.click(screen.getByTestId('task-view-timeline'));
+      expect(picker).toHaveProperty('value', '8');
+      expect(screen.queryByRole('button', { name: backLabel })).toBeNull();
+      await waitFor(() => expect(resolveRoster).toBeTypeOf('function'));
+
+      await act(async () => resolveRoster(scenario === 'lost-access'
+        ? [{ ...employee, departmentId: 3, department: 'Бухгалтерия' }, colleague] : [employee, colleague]));
+      await waitFor(() => expect(within(picker).getByText('Анна')).toBeTruthy());
+      if (scenario !== 'still-visible') {
+        expect(screen.queryByRole('button', { name: backLabel })).toBeNull();
+        return;
+      }
+
+      fireEvent.click(await screen.findByRole('button', { name: backLabel }));
+      expect(picker).toHaveProperty('value', departmentOption);
+      const roster = await screen.findByRole('list', { name: 'Состав отдела' });
+      expect(within(roster).getByText('Анна')).toBeTruthy();
+      expect(within(roster).queryByText('Мария')).toBeNull();
+      fireEvent.click(screen.getByTestId('task-view-calendar'));
+      expect(screen.getByLabelText(pickerLabel)).toHaveProperty('value', departmentOption);
+      expect(await screen.findByRole('button', { name: 'Сотрудники в календаре (1)', expanded: true })).toBeTruthy();
+    },
+  );
+
   it('retries court events for the selected calendar and ignores the previous department response', async () => {
     const assignees = [
       { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },

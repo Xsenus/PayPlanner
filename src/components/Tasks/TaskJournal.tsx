@@ -707,6 +707,17 @@ function readCalendarDepartmentPreference(value?: CalendarDepartmentPreference |
     ? value : null;
 }
 
+function getCalendarDepartmentKey(
+  preference: CalendarDepartmentPreference | null,
+  scope: string,
+  legacyGroups: ReadonlyMap<string, string>,
+): string | null {
+  if (!preference || (preference.scope !== scope && !/^[1-9]\d*$/.test(preference.value))) {
+    return null;
+  }
+  return legacyGroups.get(preference.value) ?? preference.value;
+}
+
 function normalizeTaskJournalFilterPreferences(
   parsed: Partial<TaskJournalFilterPreferences> | null | undefined,
   defaults: TaskJournalFilterPreferences,
@@ -4571,16 +4582,14 @@ export function TaskJournal({
   const calendarDepartmentScope = JSON.stringify([currentUserId, user?.role?.id, taskCalendarViewScope, isAdminUser, calendarVisibleUserIds]);
   const calendarPreferencesCurrent = filterOwnerKey === getTaskJournalFilterStorageKey(currentUserId, preferenceMode);
   const storedCalendarDepartment = calendarLayout && calendarPreferencesCurrent && canViewEmployeeTaskCalendars
-    ? calendarDepartment?.value ?? null : null;
-  const calendarDepartmentNeedsReselection = storedCalendarDepartment !== null
-    && calendarDepartment?.scope !== calendarDepartmentScope && !/^[1-9]\d*$/.test(storedCalendarDepartment);
-  const requestedCalendarDepartment = storedCalendarDepartment && !calendarDepartmentNeedsReselection
-    ? legacyCalendarDepartments.get(storedCalendarDepartment) ?? storedCalendarDepartment : null;
+    ? calendarDepartment : null;
+  const requestedCalendarDepartment = getCalendarDepartmentKey(storedCalendarDepartment, calendarDepartmentScope, legacyCalendarDepartments);
+  const calendarDepartmentNeedsReselection = storedCalendarDepartment !== null && requestedCalendarDepartment === null;
   const calendarRosterReady = !assigneeSnapshot.loading && !assigneeSnapshot.error && !offlineCalendarSnapshot;
   const selectedCalendarDepartment = requestedCalendarDepartment && calendarRosterReady
     ? calendarDepartments.get(requestedCalendarDepartment) : undefined;
-  const calendarDepartmentExpanded = expandedCalendarDepartment?.scope === calendarDepartmentScope
-    && expandedCalendarDepartment.value === requestedCalendarDepartment;
+  const calendarDepartmentExpanded = Boolean(selectedCalendarDepartment)
+    && getCalendarDepartmentKey(expandedCalendarDepartment, calendarDepartmentScope, legacyCalendarDepartments) === requestedCalendarDepartment;
   useEffect(() => {
     if (!selectedCalendarDepartment || !requestedCalendarDepartment) return;
     setCalendarDepartment(previous => previous !== calendarDepartment
@@ -4598,9 +4607,9 @@ export function TaskJournal({
     && (!visibleTaskCalendarUserIds || visibleTaskCalendarUserIds.has(requestedCalendarEmployeeId))
     ? assigneeById.get(requestedCalendarEmployeeId) : undefined;
   const calendarEmployeeUnresolved = requestedCalendarEmployeeId !== null && !selectedCalendarEmployee;
-  const returnDepartment = selectedCalendarEmployee && calendarRosterReady
-    && calendarDepartmentReturn?.scope === calendarDepartmentScope
-    ? calendarDepartments.get(calendarDepartmentReturn.value) : undefined;
+  const returnDepartmentKey = selectedCalendarEmployee
+    ? getCalendarDepartmentKey(calendarDepartmentReturn, calendarDepartmentScope, legacyCalendarDepartments) : null;
+  const returnDepartment = returnDepartmentKey ? calendarDepartments.get(returnDepartmentKey) : undefined;
   const calendarSelectionUnresolved = calendarDepartmentUnresolved || calendarEmployeeUnresolved;
   const departmentCalendarRosterPending = calendarLayout && !isAdminUser && taskCalendarViewScope === 'department'
     && !calendarRosterReady && !offlineCalendarSnapshot;
@@ -7407,11 +7416,11 @@ export function TaskJournal({
                 {calendarPickerStatus}
               </p>
             )}
-            {returnDepartment && calendarDepartmentReturn && (
+            {returnDepartment && returnDepartmentKey && (
               <button type="button" className="font-semibold text-blue-700 underline"
                 onClick={() => {
                   calendarSelectorContainer.current?.querySelector<HTMLButtonElement>('button[role="combobox"]')?.focus();
-                  setCalendarDepartment(calendarDepartmentReturn);
+                  setCalendarDepartment({ scope: calendarDepartmentScope, value: returnDepartmentKey });
                   setCalendarDepartmentReturn(null);
                   setCalendarEmployee('all');
                 }}>Вернуться к отделу «{returnDepartment.label}»</button>
