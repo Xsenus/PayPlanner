@@ -123,6 +123,8 @@ type DraftActForm = {
   comment: string;
 };
 
+const emptyActDraft = (date: string): DraftActForm => ({ number: '', title: '', date, amount: '', comment: '' });
+
 const INVOICE_OFFER_TEMPLATE_KEY = 'invoice-offer';
 const INVOICE_ORDER_TEMPLATE_KEY = 'invoice-order';
 
@@ -1017,13 +1019,8 @@ export function InvoiceModal({
   const [createActOpen, setCreateActOpen] = useState(false);
   const [pageViewMode, setPageViewMode] = useState<boolean>(presentation === 'page' && mode === 'edit');
   const [createActError, setCreateActError] = useState<string | null>(null);
-  const [draftAct, setDraftAct] = useState<DraftActForm>({
-    number: '',
-    title: '',
-    date: defaultDate,
-    amount: '',
-    comment: '',
-  });
+  const [draftAct, setDraftAct] = useState(() => emptyActDraft(defaultDate));
+  const actDraftStarted = useRef(false);
   const [contractOptions, setContractOptions] = useState<Contract[]>([]);
   const [contractsLoading, setContractsLoading] = useState(false);
   const [contractsError, setContractsError] = useState<string | null>(null);
@@ -1552,10 +1549,7 @@ export function InvoiceModal({
     permissions.accounts, permissions.payments, defaultClientId, defaultLegalEntityId,
     defaultExpenseClientId, defaultExpenseLegalEntityId, defaultClientCaseId]));
   const actCreateOwner = useDocumentDeliveryOwner(JSON.stringify([editorDraftOwner.scope, createActOpen]));
-  const actCreateRequest = useRef<{ scope: string; id: string } | null>(null);
-  useEffect(() => {
-    actCreateRequest.current = null;
-  }, [actCreateOwner.scope]);
+  const actCreateRequest = useRef<string | null>(null);
   const actNumberHint = useAnnualActNumberHint(editorDraftOwner.scope,
     open && canReadPrint && createActOpen && !onCreateActPage ? draftAct.date : null, draftAct.number);
   const actNumberRequired = draftAct.date < ANNUAL_ACT_NUMBER_START || actNumberHint?.requiresManualNumber === true;
@@ -2051,6 +2045,10 @@ export function InvoiceModal({
     setCaseDropdownOpen(false);
     setCreateCaseOpen(false);
     setActDropdownOpen(false);
+    setCreateActOpen(false);
+    actDraftStarted.current = false;
+    actCreateRequest.current = null;
+    setDraftAct(emptyActDraft(defaultDate));
     setActsError(null);
     setClientCasesError(null);
     setCreateActError(null);
@@ -2061,7 +2059,7 @@ export function InvoiceModal({
     setInvoiceNumberHint(null);
     setPageViewMode(presentation === 'page' && mode === 'edit' ? restoredDraft?.pageViewMode ?? true : false);
   }, [open, editorDraftOwner.scope, editorSource, editorSourceKey, editorContentKey, serverPlanKey,
-    applyEditorContent, resumeDraft, invoice, relatedInstallmentPlan, presentation, mode]);
+    applyEditorContent, resumeDraft, invoice, relatedInstallmentPlan, presentation, mode, defaultDate]);
 
   useEffect(() => {
     if (!open || invoice || activeResumeDraft.current) {
@@ -2072,9 +2070,7 @@ export function InvoiceModal({
     setForm((current) => (
       current.date === defaultDateRef.current ? { ...current, date: defaultDate } : current
     ));
-    setDraftAct((current) => (
-      current.date === defaultDateRef.current ? { ...current, date: defaultDate } : current
-    ));
+    if (!actDraftStarted.current) setDraftAct(current => ({ ...current, date: defaultDate }));
     setCancelRefundDate((current) => (
       current === defaultDateRef.current ? defaultDate : current
     ));
@@ -2684,12 +2680,11 @@ export function InvoiceModal({
     if (!operation) return;
     setCreateActError(null);
     try {
-      if (actCreateRequest.current?.scope !== actCreateOwner.scope)
-        actCreateRequest.current = { scope: actCreateOwner.scope, id: createClientRequestId() };
+      actCreateRequest.current ??= createClientRequestId();
       const linkedInvoiceId = typeof invoice?.id === 'number' && invoice.id > 0 ? invoice.id : undefined;
       const shouldBuildFromInvoice = Boolean(linkedInvoiceId && (invoice?.lineItems?.length ?? 0) > 0);
       const created = await apiService.createAct({
-        createRequestId: actCreateRequest.current.id,
+        createRequestId: actCreateRequest.current,
         number: draftAct.number.trim(),
         title: draftAct.title.trim() || undefined,
         date: fromInputToApiDate(draftAct.date) ?? draftAct.date,
@@ -2734,13 +2729,8 @@ export function InvoiceModal({
       });
       setActDropdownOpen(false);
       setCreateActOpen(false);
-      setDraftAct({
-        number: '',
-        title: '',
-        date: form.date || defaultDate,
-        amount: form.amount,
-        comment: '',
-      });
+      actDraftStarted.current = false;
+      setDraftAct(emptyActDraft(defaultDate));
     } catch (err) {
       if (operation.isCurrent())
         setCreateActError(extractDisplayErrorMessage(err, 'Не удалось создать акт'));
@@ -3998,11 +3988,10 @@ export function InvoiceModal({
                   if (openActCreatePage()) {
                     return;
                   }
-                  setDraftAct((prev) => ({
-                    ...prev,
-                    date: form.date || prev.date,
-                    amount: form.amount || prev.amount,
-                  }));
+                  if (!actDraftStarted.current) {
+                    actDraftStarted.current = true;
+                    setDraftAct({ ...emptyActDraft(form.date || defaultDate), amount: form.amount });
+                  }
                   setCreateActError(null);
                   setCreateActOpen(true);
                 }}
@@ -6227,7 +6216,8 @@ export function InvoiceModal({
           <div className="w-full max-w-2xl rounded-2xl bg-white p-4 shadow-2xl">
             <div className="mb-3 flex items-center justify-between gap-2">
               <h3 className="text-base font-semibold text-slate-900">{t('actCreate') ?? 'Создать акт'}</h3>
-              <button type="button" onClick={() => setCreateActOpen(false)} className="rounded-full p-1 text-slate-500 hover:bg-slate-100">
+              <button type="button" aria-label="Закрыть создание акта" onClick={() => setCreateActOpen(false)}
+                className="rounded-full p-1 text-slate-500 hover:bg-slate-100">
                 <X className="h-4 w-4" />
               </button>
             </div>

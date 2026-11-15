@@ -3701,18 +3701,25 @@ describe('InvoiceModal integration', () => {
       expect(screen.queryByText(/Следующий номер серии/)).toBeNull();
       fireEvent.change(actDate, { target: { value: '2028-01-01' } });
       expect(actNumber).toHaveProperty('value', 'ACT-901');
-      fireEvent.change(actNumber, { target: { value: '' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Закрыть создание акта' }));
+      fireEvent.click(screen.getByRole('button', { name: createActLabel }));
+      expect(screen.getByLabelText('Дата', { exact: true })).toHaveProperty('value', '2028-01-01');
+      expect(screen.getByLabelText(actNumberLabel)).toHaveProperty('value', 'ACT-901');
+      fireEvent.change(screen.getByLabelText(actNumberLabel), { target: { value: '' } });
       expect(await screen.findByText(/Следующий номер серии 2028 года — 5/)).toBeTruthy();
-      fireEvent.change(actDate, { target: { value: '2027-01-01' } });
+      fireEvent.change(screen.getByLabelText('Дата', { exact: true }), { target: { value: '2027-01-01' } });
     } else {
       fireEvent.change(actNumber, { target: { value: 'ACT-901' } });
     }
-    fireEvent.click(saveAct);
+    fireEvent.click(screen.getAllByRole('button', { name: createActLabel }).at(-1)!);
 
     if (annualNumber) {
       expect(await screen.findByText('Сохранение акта пока не подтверждено.')).toBeTruthy();
       const original = createActMock.mock.calls[0][0];
-      fireEvent.click(saveAct);
+      fireEvent.click(screen.getByRole('button', { name: 'Закрыть создание акта' }));
+      fireEvent.click(screen.getByRole('button', { name: createActLabel }));
+      expect(screen.getByLabelText('Дата', { exact: true })).toHaveProperty('value', '2027-01-01');
+      fireEvent.click(screen.getAllByRole('button', { name: createActLabel }).at(-1)!);
       await waitFor(() => expect(createActMock).toHaveBeenCalledTimes(2));
       expect(createActMock.mock.calls[1][0]).toEqual(original);
     }
