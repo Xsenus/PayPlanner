@@ -703,6 +703,7 @@ describe('TaskJournal', () => {
     await renderJournal([], { initialView: 'calendar', assignees, waitForTitle: null });
     const selector = await screen.findByLabelText('Календарь сотрудника или отдела');
     await within(selector).findByText('Сотрудник');
+    fireEvent.change(screen.getByLabelText('Перейти к дате календаря'), { target: { value: '2026-06-04' } });
     fireEvent.change(selector, { target: { value: '8' } });
     const allDay = await screen.findByText('Срок на весь день');
     const timed = screen.getByText('Заседание по времени');
@@ -1257,7 +1258,7 @@ describe('TaskJournal', () => {
     expect(events.queryByText('Заседание №19')).toBeNull();
   });
 
-  it('rejects an event from outside the selected department and counts only the verified list after retry', async () => {
+  it.each(['other department', 'other period'] as const)('rejects an event outside the selected calendar and verifies the retry: %s', async mismatch => {
     const assignees = [
       { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },
       { id: 8, name: 'Анна', email: 'anna@example.com', departmentId: 1, department: 'Офис' },
@@ -1275,14 +1276,17 @@ describe('TaskJournal', () => {
     await within(selector).findByText('Офис (отдел)');
     await screen.findByText('На выбранный период сроков и судебных событий нет.');
     const read = apiMock.getCaseCalendarEvents;
-    read.mockResolvedValueOnce([court, { ...deadline, responsibleUserId: 9, title: 'Срок другого отдела' }])
+    const unexpected = mismatch === 'other department'
+      ? { ...deadline, responsibleUserId: 9, title: 'Срок другого отдела' }
+      : { ...deadline, startAt: '2000-01-01T00:00:00', allDay: true, title: 'Срок другого периода' };
+    read.mockResolvedValueOnce([court, unexpected])
       .mockResolvedValueOnce([court, deadline, { ...court, id: 'task:3', kind: 'task', title: 'Дублирующаяся задача' }]);
 
     fireEvent.change(selector, { target: { value: 'department:1' } });
     const panel = within(screen.getByRole('region', { name: 'Календарь дел' }));
     const retry = await panel.findByRole('button', { name: 'Повторить загрузку событий' });
     expect(panel.queryByText(court.title)).toBeNull();
-    expect(panel.queryByText('Срок другого отдела')).toBeNull();
+    expect(panel.queryByText(unexpected.title)).toBeNull();
     expect(panel.queryByText(/\d событий/)).toBeNull();
     expect(panel.getByRole('button', { name: 'ICS' })).toHaveProperty('disabled', true);
 

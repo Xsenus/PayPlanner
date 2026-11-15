@@ -239,6 +239,7 @@ describe('TaskJournal', () => {
 
     await renderJournal([createTask()], { initialView: 'calendar' });
 
+    fireEvent.change(screen.getByLabelText('Перейти к дате календаря'), { target: { value: '2026-06-05' } });
     expect(await screen.findByText('Судебное заседание')).toBeTruthy();
     expect(screen.getByText('05 июня 2026 г. 16:00')).toBeTruthy();
   });

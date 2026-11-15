@@ -1455,6 +1455,27 @@ function getCaseCalendarRange(anchorDate: Date, mode: PeriodMode) {
   return { from, to: endOfDay(addDays(addMonths(from, 1), -1)) };
 }
 
+function readAllDayCaseCalendarDate(startAt: string) {
+  return /^(\d{4}-\d{2}-\d{2})(?:T|$)/.exec(startAt)?.[1];
+}
+
+function caseCalendarEventsMatchRequest(events: CaseCalendarEvent[], params: {
+  from?: string; to?: string; clientCaseId?: number; responsibleUserId?: number; responsibleUserIds?: readonly number[];
+}, timeZoneId: string) {
+  const responsibleIds = params.responsibleUserIds ?? (params.responsibleUserId != null ? [params.responsibleUserId] : null);
+  const allowed = responsibleIds ? new Set(responsibleIds) : null;
+  const formatLocalDay = new Intl.DateTimeFormat('sv-SE', { timeZone: timeZoneId, year: 'numeric', month: '2-digit', day: '2-digit' });
+  return events.every(event => {
+    if (params.clientCaseId != null && event.clientCaseId !== params.clientCaseId) return false;
+    if (allowed && (event.responsibleUserId == null || !allowed.has(event.responsibleUserId))) return false;
+    const startAt = parseInstant(event.startAt);
+    if (Number.isNaN(startAt.getTime())) return false;
+    // sv-SE formats dates as YYYY-MM-DD, which matches the request's inclusive day bounds.
+    const day = event.allDay ? readAllDayCaseCalendarDate(event.startAt) : formatLocalDay.format(startAt);
+    return Boolean(day && (!params.from || day >= params.from) && (!params.to || day <= params.to));
+  });
+}
+
 function filterTasksByCalendarRange(tasks: TaskJournalItem[], range: ReturnType<typeof calendarVisibleRange>) {
   const from = Date.parse(range.from);
   const to = Date.parse(range.to);
@@ -4746,9 +4767,9 @@ export function TaskJournal({
   const [caseCalendarRetry, setCaseCalendarRetry] = useState(0);
   const caseCalendarRequest = useMemo(() =>
     calendarLayout && canLoadCaseCalendar
-      ? { params: buildCaseCalendarParams(), caseReferenceScope, calendarDepartmentScope, caseCalendarRetry }
+      ? { params: buildCaseCalendarParams(), timeZoneId: effectiveTaskJournalTimeZoneId, caseReferenceScope, calendarDepartmentScope, caseCalendarRetry }
       : null,
-  [buildCaseCalendarParams, calendarLayout, canLoadCaseCalendar, caseReferenceScope, calendarDepartmentScope, caseCalendarRetry]);
+  [buildCaseCalendarParams, calendarLayout, canLoadCaseCalendar, effectiveTaskJournalTimeZoneId, caseReferenceScope, calendarDepartmentScope, caseCalendarRetry]);
   const [caseCalendarResult, setCaseCalendarResult] = useState<{
     request: NonNullable<typeof caseCalendarRequest>;
     events: CaseCalendarEvent[] | null;
@@ -4775,13 +4796,11 @@ export function TaskJournal({
   useEffect(() => {
     if (!caseCalendarRequest) return;
     const controller = new AbortController();
-    const { params } = caseCalendarRequest;
+    const { params, timeZoneId } = caseCalendarRequest;
     void apiService.getCaseCalendarSnapshot(params, { signal: controller.signal }).then(({ events, exportVersion }) => {
       if (controller.signal.aborted) return;
       const caseEvents = events.filter(event => event.kind !== 'task');
-      const responsibleIds = params.responsibleUserIds ?? (params.responsibleUserId != null ? [params.responsibleUserId] : null);
-      const allowed = responsibleIds ? new Set(responsibleIds) : null;
-      const matchesSelection = !allowed || caseEvents.every(event => event.responsibleUserId != null && allowed.has(event.responsibleUserId));
+      const matchesSelection = caseCalendarEventsMatchRequest(caseEvents, params, timeZoneId);
       setCaseCalendarResult({ request: caseCalendarRequest, events: matchesSelection ? caseEvents : null,
         exportVersion: matchesSelection && caseEvents.length === events.length && /^[A-F0-9]{64}$/.test(exportVersion) ? exportVersion : undefined });
     }).catch(() => {
@@ -10759,7 +10778,7 @@ function getCaseCalendarEventTone(event: CaseCalendarEvent) {
 
 function formatCaseCalendarEventDate(event: CaseCalendarEvent, timeZoneId: string) {
   if (event.allDay) {
-    const day = /^(\d{4}-\d{2}-\d{2})(?:T|$)/.exec(event.startAt)?.[1];
+    const day = readAllDayCaseCalendarDate(event.startAt);
     // The date of an all-day event is a calendar date, independent of time zone.
     return (day && getTaskDateLabel(day, 'UTC')) || 'Дата не задана';
   }
