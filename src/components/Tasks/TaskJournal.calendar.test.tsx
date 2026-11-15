@@ -429,6 +429,34 @@ describe('TaskJournal', () => {
     expect(dueInput?.value).toMatch(/T09:00$/);
   });
 
+  it.each(['calendar', 'timeline'] as const)('prefills a confirmed employee when creating from the %s date', async initialView => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-11-16T01:00:00Z'));
+    apiMock.getTaskJournalAssignees.mockResolvedValue([
+      { id: 8, name: 'Анна', email: 'anna@example.com', departmentId: 24, department: 'Офис', timeZoneId: 'Asia/Kamchatka' },
+      { id: 9, name: 'Борис', email: 'boris@example.com', departmentId: 24, department: 'Офис' },
+    ]);
+    await renderJournal([], { initialView });
+    const select = await screen.findByLabelText('Календарь сотрудника или отдела');
+    await within(select).findByText('Анна');
+    fireEvent.change(select, { target: { value: '8' } });
+    const [create] = await screen.findAllByRole('button', { name: 'Создать задачу для сотрудника Анна' });
+    fireEvent.click(create);
+    fireEvent.click(await screen.findByRole('button', { name: 'Создать общую внутреннюю задачу без клиента' }));
+    expect(await screen.findByTestId('task-assignee-select')).toHaveProperty('value', '8');
+    const dueInput = document.querySelector('input[type="datetime-local"]') as HTMLInputElement;
+    expect(dueInput.value).toMatch(/T09:00$/);
+    const dueAt = fromTimeZoneDateTimeInput(dueInput.value, 'Asia/Kamchatka');
+    expect(apiMock.createTaskJournalItem).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByTestId('task-title-input'), { target: { value: 'Работа на выбранную дату' } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Создать задачу' }).at(-1)!);
+    await waitFor(() => expect(apiMock.createTaskJournalItem).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      assigneeUserId: 8, dueAt, title: 'Работа на выбранную дату',
+    })));
+    expect(screen.getByLabelText('Календарь сотрудника или отдела')).toHaveProperty('value', '8');
+  });
+
   it('moves a task to another calendar day by drag and drop', async () => {
     await renderJournal([createTask()], { initialView: 'calendar' });
 

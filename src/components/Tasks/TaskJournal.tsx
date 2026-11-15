@@ -1120,8 +1120,8 @@ function intervalsOverlap(aStart: number, aEnd: number, bStart: number, bEnd: nu
   return aStart < bEnd && bStart < aEnd;
 }
 
-function buildDefaultDueAtForDate(date: Date) {
-  return fromTimeZoneDateTimeInput(`${toLocalDateKey(date)}T09:00`, activeTaskJournalTimeZoneId);
+function buildDefaultDueAtForDate(date: Date, timeZoneId: string) {
+  return fromTimeZoneDateTimeInput(`${toLocalDateKey(date)}T09:00`, timeZoneId);
 }
 
 function moveDueAtToDate(currentDueAt: string, targetDate: Date) {
@@ -3438,21 +3438,6 @@ export function TaskJournal({
     onRouteTaskChange?.(null);
   }, [canCreateTasks, onRouteTaskChange, taskContextDefaults, toast]);
 
-  const openTaskCreateForDate = useCallback((date: Date) => {
-    if (isApprovalsMode) {
-      return;
-    }
-    if (!canCreateTasks) {
-      toast.error('У роли нет права на создание задач.', 'Журнал задач');
-      return;
-    }
-
-    setCalendarSelectedDate(date);
-    setCreationWizard({ defaults: taskContextDefaults, dueAt: buildDefaultDueAtForDate(date) });
-    setHighlightedTaskId(null);
-    onRouteTaskChange?.(null);
-  }, [canCreateTasks, isApprovalsMode, onRouteTaskChange, taskContextDefaults, toast]);
-
   const closeTaskModal = useCallback(() => {
     setModal(null);
     onRouteTaskChange?.(null);
@@ -4627,6 +4612,19 @@ export function TaskJournal({
   setActiveTaskJournalTimeZoneId(effectiveTaskJournalTimeZoneId);
 
   const calendarResponsibleUserId = selectedCalendarEmployee?.id ?? null;
+  const calendarCreateEmployeeLabel = calendarAssigneeLabels.find(assignee => assignee.id === calendarResponsibleUserId)?.label;
+  const calendarCreateDateLabel = calendarCreateEmployeeLabel ? `Создать задачу для сотрудника ${calendarCreateEmployeeLabel}` : undefined;
+  const openTaskCreateForDate = (date: Date) => {
+    if (!canCreateTasks || isApprovalsMode || offlineCalendarSnapshot || calendarScopeUnconfirmed) return;
+
+    setCalendarSelectedDate(date);
+    const defaults = selectedCalendarEmployee
+      ? { ...taskContextDefaults, assigneeUserId: selectedCalendarEmployee.id, assigneeName: selectedCalendarEmployee.name }
+      : taskContextDefaults;
+    setCreationWizard({ defaults, dueAt: buildDefaultDueAtForDate(date, effectiveTaskJournalTimeZoneId) });
+    setHighlightedTaskId(null);
+    onRouteTaskChange?.(null);
+  };
 
   const caseCalendarResponsibleIds = useMemo(() => {
     if (calendarScopeUnconfirmed) return [];
@@ -8268,7 +8266,8 @@ export function TaskJournal({
               onNext={() => shiftCalendarPeriod(1)}
               onToday={resetCalendarPeriod}
               onSelectDate={setCalendarSelectedDate}
-              onCreateDate={canCreateTasks ? openTaskCreateForDate : undefined}
+              onCreateDate={canCreateTasks && !offlineCalendarSnapshot ? openTaskCreateForDate : undefined}
+              createDateLabel={calendarCreateDateLabel}
               onMoveTask={handleCalendarTaskMove}
               onResizeTask={handleCalendarTaskResize}
               onEdit={openTaskEditor}
@@ -8315,7 +8314,8 @@ export function TaskJournal({
               onPrevious={() => shiftTimelineWeek(-1)}
               onNext={() => shiftTimelineWeek(1)}
               onToday={resetCalendarPeriod}
-              onCreateDate={canCreateTasks ? openTaskCreateForDate : undefined}
+              onCreateDate={canCreateTasks && !offlineCalendarSnapshot ? openTaskCreateForDate : undefined}
+              createDateLabel={calendarCreateDateLabel}
               onMoveTask={handleTimelineTaskMove}
               onEdit={openTaskEditor}
               onDone={handleQuickTaskCompletion}
@@ -10702,6 +10702,7 @@ function TaskTimelineCalendar({
   onNext,
   onToday,
   onCreateDate,
+  createDateLabel,
   onMoveTask,
   onEdit,
   onDone,
@@ -10727,6 +10728,7 @@ function TaskTimelineCalendar({
   onNext: () => void;
   onToday: () => void;
   onCreateDate?: (date: Date) => void;
+  createDateLabel?: string;
   onMoveTask: (task: TaskJournalItem, dueAt: Date) => void;
   onEdit: (task: TaskJournalItem) => void;
   onDone: (task: TaskJournalItem) => void;
@@ -10956,6 +10958,8 @@ function TaskTimelineCalendar({
                         <button
                           type="button"
                           onClick={() => onCreateDate(day)}
+                          title={createDateLabel}
+                          aria-label={createDateLabel}
                           className="mt-2 inline-flex h-7 items-center justify-center rounded-lg border border-blue-200 bg-white px-2 text-xs font-semibold text-blue-700 transition hover:bg-blue-50"
                         >
                           <Plus className="mr-1 h-3.5 w-3.5" />
@@ -11155,6 +11159,7 @@ function TaskCalendar({
   onToday,
   onSelectDate,
   onCreateDate,
+  createDateLabel,
   onMoveTask,
   onResizeTask,
   onEdit,
@@ -11184,6 +11189,7 @@ function TaskCalendar({
   onToday: () => void;
   onSelectDate: (date: Date) => void;
   onCreateDate?: (date: Date) => void;
+  createDateLabel?: string;
   onMoveTask: (task: TaskJournalItem, date: Date) => void;
   onResizeTask: (task: TaskJournalItem, deltaMinutes: -15 | 15) => void;
   onEdit: (task: TaskJournalItem) => void;
@@ -11483,8 +11489,8 @@ function TaskCalendar({
                             type="button"
                             onClick={() => onCreateDate(day)}
                             className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition hover:border-blue-200 hover:text-blue-600"
-                            title="Создать задачу на дату"
-                            aria-label="Создать задачу на дату"
+                            title={createDateLabel ?? 'Создать задачу на дату'}
+                            aria-label={createDateLabel ?? 'Создать задачу на дату'}
                           >
                             <Plus className="h-3.5 w-3.5" />
                           </button>
@@ -11578,6 +11584,8 @@ function TaskCalendar({
                   <button
                     type="button"
                     onClick={() => onCreateDate(selectedDate)}
+                    title={createDateLabel}
+                    aria-label={createDateLabel}
                     className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-white px-3 py-2 text-sm font-semibold text-blue-700 transition hover:bg-blue-50"
                   >
                     <Plus className="h-4 w-4" />
