@@ -5453,7 +5453,8 @@ export class ApiService {
       sortBy: params?.sortBy,
       sortDir: params?.sortDir,
     });
-    return this.request<PagedResult<TaskJournalItem>>(`/tasks${q}`, params?.taskIds?.length || params?.billingInvoiceId ? { ...options, cache: 'no-store' } : options);
+    const readFresh = params?.calendarView || params?.taskIds?.length || params?.billingInvoiceId;
+    return this.request<PagedResult<TaskJournalItem>>(`/tasks${q}`, readFresh ? { ...options, cache: 'no-store' } : options);
   }
 
   /** Получает счётчики для карточек журнала без передачи полных задач. */

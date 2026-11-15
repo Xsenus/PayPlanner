@@ -1008,6 +1008,42 @@ describe('TaskJournal', () => {
     expect(screen.queryByRole('list', { name: 'Состав отдела' })).toBeNull();
   });
 
+  it('reloads tasks when the roster changes under the same department permission', async () => {
+    authState.isAdmin = false;
+    authState.user = { ...authState.user, role: { id: 3 }, departmentId: 1, department: 'Офис' };
+    permissionsState.calendarViewScope = 'department';
+    const actor = { id: 7, name: 'Текущий сотрудник', email: 'current@example.test', departmentId: 1, department: 'Офис' };
+    const former = { ...actor, id: 8, name: 'Анна', email: 'anna@example.test' };
+    const joined = { ...actor, id: 9, name: 'Мария', email: 'maria@example.test' };
+    const formerTask = createTask({ id: 108, title: 'Задача Анны', assigneeUserId: 8, assigneeName: 'Анна', participants: [], dueAt: todayAt(11) });
+    const joinedTask = createTask({ ...formerTask, id: 109, title: 'Задача Марии', assigneeUserId: 9, assigneeName: 'Мария' });
+    await renderJournal([formerTask], { initialView: 'calendar', periodMode: 'day', assignees: [actor, former], waitForTitle: null });
+    expect(await screen.findByTestId('task-calendar-task-108')).toBeTruthy();
+
+    const reads = apiMock.getTaskJournalItems.mock.calls.length;
+    let finishTaskRead!: () => void;
+    apiMock.getTaskJournalItems.mockImplementationOnce(() => new Promise(resolve => {
+      finishTaskRead = () => resolve({ items: [joinedTask], total: 1, page: 1, pageSize: 200 });
+    }));
+    apiMock.getTaskJournalAssignees.mockResolvedValue([actor, joined]);
+    const refresh = screen.getByRole('button', { name: 'Обновить список календарей' });
+    fireEvent.click(refresh);
+
+    await waitFor(() => expect(apiMock.getTaskJournalItems).toHaveBeenCalledTimes(reads + 1));
+    expect(apiMock.getTaskJournalItems).toHaveBeenLastCalledWith(
+      expect.objectContaining({ calendarView: true, page: 1 }), expect.anything());
+    expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
+    expect(screen.queryByTestId('task-calendar-task-109')).toBeNull();
+    await act(async () => finishTaskRead());
+    expect(await screen.findByTestId('task-calendar-task-109')).toBeTruthy();
+    expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
+
+    apiMock.getTaskJournalAssignees.mockResolvedValue([joined, actor]);
+    await act(async () => fireEvent.click(refresh));
+    expect(apiMock.getTaskJournalItems).toHaveBeenCalledTimes(reads + 1);
+    expect(screen.getByTestId('task-calendar-task-109')).toBeTruthy();
+  });
+
   it('restores the parent department and its expanded roster after reopening the calendar', async () => {
     const assignees = [
       { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },

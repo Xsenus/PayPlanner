@@ -1882,6 +1882,16 @@ function isAssigneeInDepartment(assignee: TaskJournalAssignee, departmentId?: nu
   return Boolean(currentDepartment && normalizeDepartmentName(assignee.department) === currentDepartment);
 }
 
+function departmentCalendarUserIds(assignees: TaskJournalAssignee[], currentUserId: number | null,
+  departmentId?: number | null, department?: string | null) {
+  const ids = new Set<number>();
+  if (currentUserId) ids.add(currentUserId);
+  for (const assignee of assignees) {
+    if (isAssigneeInDepartment(assignee, departmentId, department)) ids.add(assignee.id);
+  }
+  return ids;
+}
+
 function taskTouchesCalendarUsers(task: TaskJournalItem, visibleUserIds: Set<number>, currentUserId: number | null, currentUserName: string) {
   if (task.assigneeUserId && visibleUserIds.has(task.assigneeUserId)) return true;
   if (task.authorUserId && visibleUserIds.has(task.authorUserId)) return true;
@@ -2861,9 +2871,6 @@ export function TaskJournal({
   const [boardGroupMode, setBoardGroupMode] = useState<'due' | 'status'>('due');
   const shouldUseCalendarVisibility = calendarLayout;
   const canViewTaskCalendar = isAdminUser || permissions.calendar.canView;
-  const calendarTaskScope = JSON.stringify([
-    currentUserId, user?.role?.id, user?.departmentId, user?.department, isAdminUser, permissions.calendar,
-  ]);
   const keepsCompletedInCalendar = completedTaskCalendarAction === 'color'
     && (viewMode === 'calendar' || viewMode === 'timeline');
   const shouldUseOfflineCalendar = calendarLayout && canViewTaskCalendar;
@@ -3628,6 +3635,16 @@ export function TaskJournal({
       shouldUseCalendarVisibility, permissions.tasks, permissions.calendar]),
   }, false);
   const assignees = offlineCalendarSnapshot ? EMPTY_TASK_ASSIGNEES : assigneeSnapshot.value;
+  const calendarUsesDepartmentPermissions = shouldUseCalendarVisibility && !isAdminUser && taskCalendarViewScope === 'department';
+  const awaitingInitialDepartmentRoster = calendarUsesDepartmentPermissions
+    && assigneeSnapshot.loading && assigneeSnapshot.value.length === 0;
+  const departmentScopeIds = calendarUsesDepartmentPermissions
+    ? [...departmentCalendarUserIds(assigneeSnapshot.value, currentUserId, user?.departmentId, user?.department)]
+      .sort((left, right) => left - right)
+    : null;
+  const calendarTaskScope = JSON.stringify([
+    currentUserId, user?.role?.id, user?.departmentId, user?.department, isAdminUser, permissions.calendar, departmentScopeIds,
+  ]);
 
   // Загружает редко меняющиеся справочники и настройки отдельно от списка задач,
   // чтобы создание или редактирование задачи не повторяло эти запросы.
@@ -3698,6 +3715,7 @@ export function TaskJournal({
       setLoading(false);
       return;
     }
+    if (awaitingInitialDepartmentRoster) return;
     const controller = new AbortController();
     taskListRequestRef.current = controller;
     offlineSnapshotSourceRef.current = null;
@@ -3838,6 +3856,7 @@ export function TaskJournal({
       finishListProcessing?.();
     }
   }, [
+    awaitingInitialDepartmentRoster,
     billingAnalysisMode,
     calendarTaskScope,
     canViewTaskCalendar,
@@ -4464,16 +4483,13 @@ export function TaskJournal({
       return null;
     }
 
-    const visibleUserIds = new Set<number>();
-    if (currentUserId) {
-      visibleUserIds.add(currentUserId);
-    }
-
     if (taskCalendarViewScope === 'department') {
-      assigneeOptions
-        .filter((assignee) => isAssigneeInDepartment(assignee, user?.departmentId, user?.department))
-        .forEach((assignee) => visibleUserIds.add(assignee.id));
-    } else if (taskCalendarViewScope === 'specific') {
+      return departmentCalendarUserIds(assigneeOptions, currentUserId, user?.departmentId, user?.department);
+    }
+    const visibleUserIds = new Set<number>();
+    if (currentUserId) visibleUserIds.add(currentUserId);
+
+    if (taskCalendarViewScope === 'specific') {
       calendarVisibleUserIds.forEach((userId) => visibleUserIds.add(userId));
     }
 
