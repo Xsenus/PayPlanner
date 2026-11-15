@@ -8547,12 +8547,15 @@ public class TasksController : ControllerBase
         {
             var start = CalendarTimeZoneHelper.ToExternalUtc(task.DueAt, calendarTimeZone);
             var end = start.AddMinutes(TaskScheduleConflicts.NormalizeTaskDuration(task.PlannedDurationMinutes));
-            var description = string.Join("\\n", new[]
+            var status = task.Status?.Trim();
+            var cancelled = string.Equals(status, "cancelled", StringComparison.OrdinalIgnoreCase);
+            var completed = string.Equals(status, "done", StringComparison.OrdinalIgnoreCase);
+            var description = string.Join("\n", new[]
             {
                 task.Client?.Name,
                 GetLegalEntityName(task.LegalEntity),
                 task.ClientCase?.Title,
-                TaskStatusLabel(task.Status),
+                TaskStatusLabel(cancelled ? "cancelled" : completed ? "done" : status),
                 task.Description,
             }.Where(value => !string.IsNullOrWhiteSpace(value)));
 
@@ -8561,14 +8564,20 @@ public class TasksController : ControllerBase
             builder.AppendLine($"DTSTAMP:{FormatIcsDate(now, calendarTimeZone)}");
             builder.AppendLine($"DTSTART:{FormatIcsDate(start, calendarTimeZone)}");
             builder.AppendLine($"DTEND:{FormatIcsDate(end, calendarTimeZone)}");
-            var cancelled = string.Equals(task.Status?.Trim(), "cancelled", StringComparison.OrdinalIgnoreCase);
             var title = cancelled ? $"[Отменена] {task.Title}" : task.Title;
             builder.AppendLine($"SUMMARY:{EscapeIcsText(title)}");
             builder.AppendLine($"DESCRIPTION:{EscapeIcsText(description)}");
-            builder.AppendLine($"STATUS:{(string.Equals(task.Status?.Trim(), "done", StringComparison.OrdinalIgnoreCase) ? "COMPLETED" : "CONFIRMED")}");
-            foreach (var minutes in reminders)
+            builder.AppendLine(cancelled ? "STATUS:CANCELLED" : "STATUS:CONFIRMED");
+            if (cancelled || completed)
             {
-                AppendIcsAlarm(builder, task, IcsReminderOptions.ToTriggerDuration(minutes));
+                builder.AppendLine("TRANSP:TRANSPARENT");
+            }
+            else
+            {
+                foreach (var minutes in reminders)
+                {
+                    AppendIcsAlarm(builder, task, IcsReminderOptions.ToTriggerDuration(minutes));
+                }
             }
             builder.AppendLine("END:VEVENT");
         }

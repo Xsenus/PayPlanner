@@ -8735,6 +8735,7 @@ public partial class TasksControllerTests : IDisposable
         var client = await CreateClientAsync(db, "Синтетический клиент");
         var task = await CreateTaskAsync(db, author.Id, client.Id, status: closedStatus);
         task.Title = "Повторно открытая задача ICS";
+        task.Description = "Описание задачи";
         db.SystemSettings.Add(new SystemSetting
         {
             Key = "calendarSync.settings",
@@ -8746,12 +8747,24 @@ public partial class TasksControllerTests : IDisposable
         var before = Encoding.UTF8.GetString(Assert.IsType<FileContentResult>(
             await controller.ExportCalendar(null, null, null, null, null, null, CancellationToken.None)).FileContents);
         Assert.Equal(action == "color", before.Contains("Повторно открытая задача ICS", StringComparison.Ordinal));
+        Assert.DoesNotContain("BEGIN:VALARM", before);
+        Assert.DoesNotContain("STATUS:COMPLETED", before);
+        if (action == "color")
+        {
+            Assert.Contains("TRANSP:TRANSPARENT\r\n", before);
+            Assert.Contains(closedStatus == "cancelled" ? "STATUS:CANCELLED\r\n" : "STATUS:CONFIRMED\r\n", before);
+            var statusLabel = closedStatus == "cancelled" ? "Отменена" : "Готово";
+            Assert.Contains($@"{statusLabel}\nОписание задачи", before);
+        }
         var result = await controller.UpdateStatus(task.Id, new UpdateTaskJournalStatusRequest { Status = "inProgress" }, CancellationToken.None);
         Assert.IsType<OkObjectResult>(result.Result);
         var after = Encoding.UTF8.GetString(Assert.IsType<FileContentResult>(
             await controller.ExportCalendar(null, null, null, null, null, null, CancellationToken.None)).FileContents);
         Assert.Contains("SUMMARY:Повторно открытая задача ICS", after);
         Assert.DoesNotContain("SUMMARY:[Отменена] Повторно открытая задача ICS", after);
+        Assert.Contains("STATUS:CONFIRMED\r\n", after);
+        Assert.DoesNotContain("TRANSP:TRANSPARENT", after);
+        Assert.Contains("BEGIN:VALARM", after);
         Assert.Equal("inProgress", (await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == task.Id)).Status);
     }
 
