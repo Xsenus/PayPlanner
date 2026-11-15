@@ -838,6 +838,35 @@ describe('TaskJournal', () => {
       expect.objectContaining({ responsibleUserId: 8 }), { signal: expect.any(AbortSignal) }));
   });
 
+  it('keeps employees with a department ID in the group even without a stored department name', async () => {
+    const staff = [
+      { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },
+      { id: 8, name: 'Анна', email: 'anna@example.com', departmentId: 2, department: '' },
+      { id: 9, name: 'Борис', email: 'boris@example.com', departmentId: 2, department: 'Юристы' },
+      { id: 10, name: 'Мария', email: 'maria@example.com', departmentId: 3, department: null },
+    ];
+    await renderJournal(staff.map(assignee => createTask({
+      id: 100 + assignee.id, title: 'Задача ' + assignee.name, assigneeUserId: assignee.id,
+      assigneeName: assignee.name, dueAt: todayAt(11), participants: [],
+    })), { initialView: 'calendar', assignees: staff, waitForTitle: null });
+    const picker = await screen.findByLabelText('Календарь сотрудника или отдела');
+    await within(picker).findByText('Юристы (отдел)');
+    expect(within(picker).getByText('Отдел №3 (отдел)')).toBeTruthy();
+    fireEvent.change(picker, { target: { value: 'department:2' } });
+    expect(await screen.findByText('Сотрудники в календаре (2)')).toBeTruthy();
+    expect(await screen.findByTestId('task-calendar-task-108')).toBeTruthy();
+    expect(screen.getByTestId('task-calendar-task-109')).toBeTruthy();
+    expect(screen.queryByTestId('task-calendar-task-110')).toBeNull();
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
+      expect.objectContaining({ responsibleUserIds: [8, 9] }), { signal: expect.any(AbortSignal) }));
+
+    fireEvent.change(picker, { target: { value: 'department:3' } });
+    expect(await screen.findByTestId('task-calendar-task-110')).toBeTruthy();
+    expect(screen.queryByTestId('task-calendar-task-108')).toBeNull();
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(
+      expect.objectContaining({ responsibleUserId: 10 }), { signal: expect.any(AbortSignal) }));
+  });
+
   it('keeps the selected department and refreshes its members before showing calendar tasks and case events', async () => {
     const admin = { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' };
     const colleague = { id: 8, name: 'Анна', email: 'anna@example.com', departmentId: 1, department: 'Офис' };

@@ -4459,26 +4459,31 @@ export function TaskJournal({
   }, [calendarAssignees]);
   const { groups: calendarDepartments, legacyGroups: legacyCalendarDepartments } = useMemo(() => {
     const departmentIdsByName = new Map<string, Set<number>>();
+    const departmentLabelsById = new Map<number, string>();
     for (const assignee of calendarAssignees) {
-      const name = normalizeDepartmentName(assignee.department);
-      if (!name || !assignee.departmentId) continue;
+      const label = assignee.department?.trim();
+      const departmentId = assignee.departmentId;
+      if (!label || !departmentId) continue;
+      const name = normalizeDepartmentName(label);
       const ids = departmentIdsByName.get(name) ?? new Set<number>();
-      ids.add(assignee.departmentId);
+      ids.add(departmentId);
       departmentIdsByName.set(name, ids);
+      if (!departmentLabelsById.has(departmentId)) departmentLabelsById.set(departmentId, label);
     }
 
     const groups = new Map<string, { label: string; ids: Set<number> }>();
     const legacyGroups = new Map<string, string>();
     for (const assignee of calendarAssignees) {
-      const label = assignee.department?.trim();
-      if (!label) continue;
+      const label = assignee.department?.trim() ?? '';
       const name = normalizeDepartmentName(label);
       const departmentIds = departmentIdsByName.get(name);
       const departmentId = assignee.departmentId ?? (
         !visibleTaskCalendarUserIds && departmentIds?.size === 1 ? departmentIds.values().next().value : undefined
       );
+      if (!departmentId && !label) continue;
       const key = departmentId ? String(departmentId) : name;
-      const group = groups.get(key) ?? { label, ids: new Set<number>() };
+      const groupLabel = departmentId ? departmentLabelsById.get(departmentId) ?? `Отдел №${departmentId}` : label;
+      const group = groups.get(key) ?? { label: groupLabel, ids: new Set<number>() };
       group.ids.add(assignee.id);
       groups.set(key, group);
     }
