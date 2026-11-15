@@ -46,10 +46,12 @@ import { emitUserNotificationsChanged, USER_NOTIFICATIONS_EVENT, type UserNotifi
 import {
   DEFAULT_USER_NOTIFICATION_TYPE_PREFERENCES,
   USER_NOTIFICATION_TYPE_PREFERENCES_SETTING_KEY,
+  getTaskCompletionPopupMode,
   isUserNotificationChannelEnabled,
   isUserNotificationTypeEnabled,
   parseUserNotificationTypePreferences,
   serializeUserNotificationTypePreferences,
+  setTaskCompletionPopupMode,
   toggleUserNotificationChannelPreference,
   toggleUserNotificationTypePreference,
   type UserNotificationPreferenceChannel,
@@ -1281,7 +1283,10 @@ export function NotificationCenter({
                   <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                     {group.items.map((item) => {
                       const isEnabled = isUserNotificationTypeEnabled(preferences, item.key);
-                      const availableChannels = CHANNEL_OPTIONS.filter((channel) => item.channels.includes(channel.value));
+                      const hasCompletionPopupMode = item.key === 'taskCompleted'
+                        && item.channels.includes('forcedModal') && item.channels.includes('toast');
+                      const availableChannels = CHANNEL_OPTIONS.filter(({ value }) => item.channels.includes(value)
+                        && !(hasCompletionPopupMode && (value === 'forcedModal' || value === 'toast')));
                       return (
                         <div
                           key={item.key}
@@ -1307,7 +1312,7 @@ export function NotificationCenter({
                                 {item.requiresAction ? (
                                   <span className="inline-flex rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700">Требует действия</span>
                                 ) : null}
-                                {item.showToastByDefault ? (
+                                {item.showToastByDefault && !hasCompletionPopupMode ? (
                                   <span className="inline-flex rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700">Toast: {item.toastPriority}</span>
                                 ) : null}
                                 {item.pushEligible ? (
@@ -1324,6 +1329,27 @@ export function NotificationCenter({
                               </span>
                             </span>
                           </label>
+                          {hasCompletionPopupMode ? (
+                            <div className="mt-3">
+                              <span className="mb-1 block text-xs font-medium text-slate-700">Показ завершения задачи</span>
+                              <SystemSelect
+                                aria-label="Показ завершения задачи"
+                                className="w-full text-sm"
+                                value={getTaskCompletionPopupMode(preferences)}
+                                disabled={!isEnabled || preferencesSaving}
+                                onChange={(event) => {
+                                  const mode = event.target.value;
+                                  if (mode === 'forcedModal' || mode === 'toast' || mode === 'none') {
+                                    setPreferences((previous) => setTaskCompletionPopupMode(previous, mode));
+                                  }
+                                }}
+                              >
+                                <option value="forcedModal">Окно по центру</option>
+                                <option value="toast">Сообщение в углу</option>
+                                <option value="none">Без всплывающего сообщения</option>
+                              </SystemSelect>
+                            </div>
+                          ) : null}
                           {availableChannels.length > 0 ? (
                             <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
                               {availableChannels.map(({ value, label, Icon }) => {

@@ -106,6 +106,26 @@ export function isUserNotificationChannelEnabled(
     && !(preferences.disabledChannels[type] ?? []).includes(channel);
 }
 
+export type TaskCompletionPopupMode = 'forcedModal' | 'toast' | 'none';
+
+export function getTaskCompletionPopupMode(preferences: UserNotificationTypePreferences): TaskCompletionPopupMode {
+  const disabled = preferences.disabledChannels.taskCompleted ?? [];
+  if (!disabled.includes('forcedModal')) return 'forcedModal';
+  return disabled.includes('toast') ? 'none' : 'toast';
+}
+
+export function setTaskCompletionPopupMode(
+  preferences: UserNotificationTypePreferences,
+  mode: TaskCompletionPopupMode,
+): UserNotificationTypePreferences {
+  return toggleUserNotificationChannelPreference(
+    toggleUserNotificationChannelPreference(preferences, 'taskCompleted', 'forcedModal', mode === 'forcedModal'),
+    'taskCompleted',
+    'toast',
+    mode === 'toast',
+  );
+}
+
 export function toggleUserNotificationTypePreference(
   preferences: UserNotificationTypePreferences,
   type: string,

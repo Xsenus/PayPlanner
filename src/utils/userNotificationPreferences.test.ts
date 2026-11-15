@@ -2,6 +2,8 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  getTaskCompletionPopupMode,
+  setTaskCompletionPopupMode,
   isUserNotificationTypeEnabled,
   isUserNotificationChannelEnabled,
   parseUserNotificationTypePreferences,
@@ -29,6 +31,30 @@ describe('userNotificationPreferences', () => {
     expect(disabled.disabledTypes).toEqual(['taskComment']);
     expect(enabled.disabledTypes).toEqual([]);
     expect(serializeUserNotificationTypePreferences(disabled, ['taskComment'])).toBe('{"disabledTypes":["taskComment"],"disabledChannels":{}}');
+  });
+
+  it.each([
+    ['[]', 'forcedModal'],
+    ['["toast"]', 'forcedModal'],
+    ['["forcedModal"]', 'toast'],
+    ['["forcedModal","toast"]', 'none'],
+  ] as const)('reflects the active completion popup for an existing preference %s', (channels, mode) => {
+    const preferences = parseUserNotificationTypePreferences(`{"disabledChannels":{"taskCompleted":${channels}}}`);
+    expect(getTaskCompletionPopupMode(preferences)).toBe(mode);
+  });
+
+  it.each(['forcedModal', 'toast', 'none'] as const)('saves exactly the selected completion popup mode %s', (mode) => {
+    const initial = parseUserNotificationTypePreferences(
+      '{"disabledTypes":["taskCompleted"],"disabledChannels":{"taskCompleted":["max"],"taskAssigned":["toast"]}}',
+    );
+    const preferences = setTaskCompletionPopupMode(initial, mode);
+    expect(getTaskCompletionPopupMode(preferences)).toBe(mode);
+    expect(preferences.disabledTypes).toEqual(['taskCompleted']);
+    expect(preferences.disabledChannels.taskAssigned).toEqual(['toast']);
+    expect(preferences.disabledChannels.taskCompleted).toContain('max');
+    expect(preferences.disabledChannels.taskCompleted.includes('toast')).toBe(mode !== 'toast');
+    expect(preferences.disabledChannels.taskCompleted.includes('forcedModal')).toBe(mode !== 'forcedModal');
+    expect(initial.disabledChannels.taskCompleted).toEqual(['max']);
   });
 
   it('normalizes and toggles disabled channels by type', () => {

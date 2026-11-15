@@ -123,6 +123,37 @@ describe('NotificationCenter', () => {
     expect(screen.getByText('Срочные уведомления показывать сразу')).toBeTruthy();
   });
 
+  it('offers one completion popup mode and saves it independently of the other channels', async () => {
+    apiMock.getUserNotifications.mockResolvedValue(createPage([]));
+    apiMock.getUserNotificationTypes.mockResolvedValue([{
+      key: 'taskCompleted', label: 'Задача выполнена', description: 'Уведомление постановщику', tone: 'blue',
+      priority: 'normal', channels: ['inApp', 'forcedModal', 'toast', 'max'], domain: 'task', domainLabel: 'Задачи',
+      deduplicate: true, digestible: false, showToastByDefault: true, toastPriority: 'normal',
+      pushEligible: false, pushPriority: 'normal', groupingWindowSeconds: 0, requiresAction: true,
+    }]);
+    apiMock.getUserSetting.mockImplementation(async (key: string) => key === 'notifications.typePreferences.v1'
+      ? { value: '{"disabledChannels":{"taskCompleted":["max"]}}' } : null);
+    apiMock.upsertUserSetting.mockResolvedValue({});
+    render(<NotificationCenter />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Типы' }));
+
+    const chooseMode = async (label: string) => {
+      fireEvent.click(await screen.findByRole('combobox', { name: /Показ завершения задачи/ }));
+      fireEvent.click(await screen.findByRole('option', { name: label }));
+    };
+    expect(await screen.findByRole('combobox', { name: /Показ завершения задачи.*Окно по центру/ })).toBeTruthy();
+    await chooseMode('Сообщение в углу');
+    expect(screen.getByRole('combobox', { name: /Показ завершения задачи.*Сообщение в углу/ })).toBeTruthy();
+    await chooseMode('Без всплывающего сообщения');
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+
+    await waitFor(() => expect(apiMock.upsertUserSetting).toHaveBeenCalledWith(
+      'notifications.typePreferences.v1',
+      '{"disabledTypes":[],"disabledChannels":{"taskCompleted":["max","forcedModal","toast"]}}',
+    ));
+    expect(await screen.findByRole('combobox', { name: /Показ завершения задачи.*Без всплывающего сообщения/ })).toBeTruthy();
+  });
+
   it('selects notifications on the page and archives selected items', async () => {
     const first = createNotification({ id: 10, title: 'Первое уведомление' });
     const second = createNotification({ id: 11, title: 'Второе уведомление' });
