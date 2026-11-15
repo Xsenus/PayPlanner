@@ -4721,7 +4721,18 @@ describe('CaseDetailPage', () => {
       .mockImplementationOnce(() => new Promise(resolve => { finishFirstPage = resolve; }))
       .mockResolvedValueOnce({ items: [{ id: 19, caseMessage: message }], nextBefore: 'older' })
       .mockImplementationOnce(() => new Promise(resolve => { finishOlderPage = resolve; }))
-      .mockResolvedValueOnce({ items: [{ id: 20, caseMessage: { ...message, id: 20, text: 'Следующее сообщение' } }] });
+      .mockResolvedValueOnce({
+        items: [{ id: 20, caseMessage: { ...message, id: 20, text: 'Следующее сообщение' } }],
+        nextBefore: 'older-after-refresh',
+      })
+      .mockRejectedValueOnce(new ApiHttpFailure(503, 'Временный отказ'))
+      .mockResolvedValueOnce({
+        items: [{ id: 20, caseMessage: { ...message, id: 20, text: 'Следующее сообщение' } }],
+        nextBefore: 'older-after-retry',
+      })
+      .mockResolvedValueOnce({
+        items: [{ id: 5, caseMessage: { ...message, id: 5, text: 'Прежнее сообщение' } }],
+      });
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
     await screen.findByText('ЗЕМЦОВ - банкротство');
     fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
@@ -4750,10 +4761,29 @@ describe('CaseDetailPage', () => {
     const refresh = await screen.findByRole('button', { name: 'Проверить новые сообщения' });
     expect(screen.getByText('Прежнее сообщение')).toBeTruthy();
     expect(apiService.getCaseConversationFeed).toHaveBeenCalledTimes(3);
-    fireEvent.click(refresh);
-    await screen.findByText('Следующее сообщение');
-    expect(screen.queryByText('Прежнее сообщение')).toBeNull();
-    expect(apiService.getCaseConversationFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: undefined }));
+    const oldMessage = screen.getByText('Прежнее сообщение').closest('article')!;
+    vi.spyOn(oldMessage, 'getBoundingClientRect').mockReturnValue({ top: 20, bottom: 60 } as DOMRect);
+    const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+    const scroll = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scroll });
+    try {
+      fireEvent.click(refresh);
+      await screen.findByText('Не удалось обновить переписку.');
+      expect(screen.getByText('Прежнее сообщение').closest('article')).toBe(oldMessage);
+      expect(apiService.getCaseConversationFeed).toHaveBeenNthCalledWith(4, 15, expect.objectContaining({ before: undefined }));
+      expect(apiService.getCaseConversationFeed).toHaveBeenNthCalledWith(5, 15, expect.objectContaining({ before: 'older-after-refresh' }));
+
+      fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку' }));
+      await screen.findByText('Следующее сообщение');
+      const restored = screen.getByText('Прежнее сообщение').closest('article');
+      expect(restored?.getAttribute('data-conversation-message')).toBe('case:5');
+      expect(scroll.mock.contexts).toContain(restored);
+      expect(apiService.getCaseConversationFeed).toHaveBeenNthCalledWith(6, 15, expect.objectContaining({ before: undefined }));
+      expect(apiService.getCaseConversationFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: 'older-after-retry' }));
+    } finally {
+      if (originalScroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScroll);
+      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    }
   });
 
   it('refreshes the open case-only conversation for its case without discarding the search or draft', async () => {

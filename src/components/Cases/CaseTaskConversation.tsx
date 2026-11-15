@@ -20,6 +20,25 @@ type TaskConversationRequest = {
   task?: Pick<CaseTaskConversationMessage, 'taskId' | 'taskTitle'>;
 };
 
+type FeedItem = CaseConversationFeedPage['items'][number];
+type ConversationRefreshPosition = { pageCount: number; anchor?: FeedItem; publication?: number };
+
+function messageKey({ taskMessage, caseMessage }: FeedItem) {
+  if (taskMessage) return `task:${taskMessage.id}`;
+  return caseMessage ? `case:${caseMessage.id}` : undefined;
+}
+
+function findRefreshAnchor(items: FeedItem[], anchor?: FeedItem) {
+  if (anchor?.taskMessage) return items.find(item => item.taskMessage?.id === anchor.taskMessage?.id);
+  // Older case entries use their line position as the ID, which can change after an edit to the history.
+  const original = anchor?.caseMessage;
+  if (!original) return undefined;
+  const matches = items.filter(({ caseMessage }) => caseMessage && caseMessage.kind === original.kind
+    && caseMessage.occurredAt === original.occurredAt && caseMessage.authorName === original.authorName
+    && caseMessage.text === original.text);
+  return matches.find(item => item.caseMessage?.id === original.id) ?? (matches.length === 1 ? matches[0] : undefined);
+}
+
 export type CaseConversationFilters = Omit<TaskConversationRequest, 'before' | 'publication'>;
 export type CaseConversationSearchDraft = { searchInput: string; taskNumber: string; fromDate: string; toDate: string };
 
@@ -79,10 +98,12 @@ export function CaseTaskConversation({
   const [refreshAvailable, setRefreshAvailable] = useState(false);
   const queuedRefresh = useRef(false);
   const returnPosition = useRef(initialPosition);
+  const refreshPosition = useRef<ConversationRefreshPosition>();
   const pageCount = useRef(0);
-  const [returnedMessageId, setReturnedMessageId] = useState<number>();
+  const [restoredMessage, setRestoredMessage] = useState<{ key: string; focus: boolean }>();
   const [returnMessageMissing, setReturnMessageMissing] = useState(false);
-  const returnedMessage = useRef<HTMLElement>(null);
+  const conversation = useRef<HTMLElement>(null);
+  const restoredMessageElement = useRef<HTMLElement>(null);
   const { capture, begin, busy } = useDocumentDeliveryOwner(`case-task-conversation:${caseId}`);
   const allSources = includeCaseMessages && !request.task;
   const before = allSources && request.publication !== publication ? undefined : request.before;
@@ -115,26 +136,35 @@ export function CaseTaskConversation({
           nextBefore: page.nextBeforeId,
         }));
     const position = returnPosition.current;
+    const refresh = refreshPosition.current?.publication === publication ? refreshPosition.current : undefined;
+    refreshPosition.current = refresh;
     const load = async () => {
       let page = await loadPage(before);
       const items: CaseConversationFeedPage['items'] = [...page.items];
       let count = 1;
-      if (position) {
-        const containsMessage = () => items.some(item => item.taskMessage?.id === position.messageId);
-        while (current() && page.nextBefore && count < position.pageCount + 1 && !containsMessage()) {
+      if (position || refresh) {
+        const findMessage = () => position
+          ? items.find(item => item.taskMessage?.id === position.messageId)
+          : findRefreshAnchor(items, refresh?.anchor);
+        const previouslyOpen = position?.pageCount ?? refresh?.pageCount ?? 1;
+        const minimum = refresh?.pageCount ?? 1;
+        const hasAnchor = Boolean(position || refresh?.anchor);
+        let anchor = findMessage();
+        while (current() && page.nextBefore && (count < minimum || hasAnchor && count <= previouslyOpen && !anchor)) {
           page = await loadPage(page.nextBefore);
           items.push(...page.items);
           count++;
+          anchor = findMessage();
         }
-        return { items, nextBefore: page.nextBefore, count, found: containsMessage() };
+        return { items, nextBefore: page.nextBefore, count, anchor };
       }
-      return { items, nextBefore: page.nextBefore, count, found: false };
+      return { items, nextBefore: page.nextBefore, count, anchor: undefined };
     };
     const loadWithFreshCursor = async () => {
       try {
         return await load();
       } catch (error) {
-        if (!position || !allSources || !current() || !(error instanceof ApiHttpFailure) || error.status !== 409) {
+        if ((!position && !refresh) || !allSources || !current() || !(error instanceof ApiHttpFailure) || error.status !== 409) {
           throw error;
         }
         // A new case message can invalidate a cursor while we traverse the pages.
@@ -142,15 +172,17 @@ export function CaseTaskConversation({
       }
     };
     void loadWithFreshCursor()
-      .then(({ items, nextBefore: nextCursor, count, found }) => {
+      .then(({ items, nextBefore: nextCursor, count, anchor }) => {
         if (!current()) return;
         pageCount.current = before ? pageCount.current + count : count;
         setMessages((previous) => before ? [...previous, ...items] : items);
         setNextBefore(nextCursor ?? null);
-        if (position) {
+        if (position || refresh) {
           returnPosition.current = undefined;
-          setReturnedMessageId(found ? position.messageId : undefined);
-          setReturnMessageMissing(!found);
+          refreshPosition.current = undefined;
+          const key = anchor && messageKey(anchor);
+          setRestoredMessage(key ? { key, focus: Boolean(position) } : undefined);
+          setReturnMessageMissing(Boolean(position && !key));
         }
       })
       .catch((error: unknown) => {
@@ -158,16 +190,18 @@ export function CaseTaskConversation({
         const status = error instanceof ApiHttpFailure ? error.status : undefined;
         const transient = error instanceof TypeError || status === 408 || status === 429
           || (status !== undefined && status >= 500);
-        if (transient && (before || position)) {
+        if (transient && (before || position || refresh)) {
           setReadError({
-            message: position ? 'Не удалось вернуться к сообщению. Повторите загрузку.' : 'Не удалось загрузить более ранние сообщения.',
+            message: position ? 'Не удалось вернуться к сообщению. Повторите загрузку.'
+              : refresh ? 'Не удалось обновить переписку.' : 'Не удалось загрузить более ранние сообщения.',
             retrySameRequest: true,
           });
           return;
         }
         returnPosition.current = undefined;
+        refreshPosition.current = undefined;
         pageCount.current = 0;
-        setReturnedMessageId(undefined);
+        setRestoredMessage(undefined);
         setReturnMessageMissing(false);
         setMessages([]);
         setNextBefore(null);
@@ -181,17 +215,18 @@ export function CaseTaskConversation({
   }, [allSources, before, caseId, capture, publication, request]);
 
   useEffect(() => {
-    if (returnedMessageId === undefined || !returnedMessage.current) return;
-    returnedMessage.current.focus({ preventScroll: true });
-    returnedMessage.current.scrollIntoView?.({ block: 'nearest' });
-  }, [returnedMessageId]);
+    const element = restoredMessageElement.current;
+    if (!restoredMessage || !element) return;
+    if (restoredMessage.focus) element.focus({ preventScroll: true });
+    element.scrollIntoView?.({ block: restoredMessage.focus ? 'nearest' : 'start' });
+  }, [restoredMessage]);
 
   useEffect(() => {
     let pending: number | undefined;
     const refresh = () => {
       if (document.visibilityState !== 'visible' || !navigator.onLine || !capture()) return;
       queuedRefresh.current = false;
-      if (readError && returnPosition.current) return;
+      if (readError && (returnPosition.current || refreshPosition.current)) return;
       if (before || pageCount.current > 1) {
         if (!readError || readError.retrySameRequest) setRefreshAvailable(true);
         return;
@@ -236,7 +271,8 @@ export function CaseTaskConversation({
 
   const loadFirstPage = (filters: TaskConversationRequest) => {
     returnPosition.current = undefined;
-    setReturnedMessageId(undefined);
+    refreshPosition.current = undefined;
+    setRestoredMessage(undefined);
     setReturnMessageMissing(false);
     queuedRefresh.current = false;
     setMessages([]);
@@ -248,6 +284,23 @@ export function CaseTaskConversation({
       search: filters.search, fromDate: filters.fromDate, toDate: filters.toDate, unreadOnly: filters.unreadOnly, task: filters.task,
     });
     setRequest({ ...filters, before: undefined });
+  };
+
+  const refreshConversation = () => {
+    if (pageCount.current <= 1) {
+      loadFirstPage(request);
+      return;
+    }
+    const visibleRow = Array.from(conversation.current?.querySelectorAll<HTMLElement>('[data-conversation-message]') ?? [])
+      .find(row => {
+        const { top, bottom } = row.getBoundingClientRect();
+        return bottom > 0 && top < window.innerHeight;
+      });
+    const anchor = visibleRow && messages.find(item => messageKey(item) === visibleRow.dataset.conversationMessage);
+    refreshPosition.current = { pageCount: pageCount.current, anchor, publication };
+    queuedRefresh.current = false;
+    setLoading(true);
+    setRequest({ ...request, before: undefined });
   };
 
   const download = async (file: CaseTaskConversationMessage['attachments'][number]) => {
@@ -265,7 +318,7 @@ export function CaseTaskConversation({
   };
 
   return (
-    <section aria-label={includeCaseMessages ? 'Вся переписка' : 'Переписка по задачам'} className="space-y-3 rounded-xl border border-slate-200 p-3">
+    <section ref={conversation} aria-label={includeCaseMessages ? 'Вся переписка' : 'Переписка по задачам'} className="space-y-3 rounded-xl border border-slate-200 p-3">
       <form role="search" aria-label="Поиск в переписке" className="flex flex-wrap gap-2"
         onSubmit={(event) => {
           event.preventDefault();
@@ -302,13 +355,13 @@ export function CaseTaskConversation({
       </form>
       {invalidPeriod && <p role="alert" className="text-sm text-amber-900">Дата начала должна быть не позже даты окончания.</p>}
       {invalidTaskNumber && <p role="alert" className="text-sm text-amber-900">Укажите положительный номер задачи.</p>}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      <div className="sticky top-0 z-10 flex flex-wrap items-center gap-x-4 gap-y-2 bg-white py-1">
         <label className="inline-flex items-center gap-2 text-sm text-slate-700">
           <input type="checkbox" checked={request.unreadOnly ?? false}
             onChange={(event) => loadFirstPage({ ...request, unreadOnly: event.target.checked || undefined })} />
           {includeCaseMessages ? 'Непрочитанные по задачам' : 'Только непрочитанные'}
         </label>
-        <button type="button" disabled={loading || Boolean(readError && returnPosition.current)} onClick={() => loadFirstPage(request)}
+        <button type="button" disabled={loading || Boolean(readError && (returnPosition.current || refreshPosition.current))} onClick={refreshConversation}
           className="text-sm font-medium text-blue-700 hover:underline disabled:opacity-50">
           {refreshAvailable ? 'Проверить новые сообщения' : 'Обновить переписку'}
         </button>
@@ -323,10 +376,14 @@ export function CaseTaskConversation({
       </div> : null}
       {downloadFailed ? <p role="alert" className="text-sm text-amber-900">Не удалось скачать вложение.</p> : null}
       {returnMessageMissing ? <p role="status" className="text-sm text-slate-500">Не удалось вернуться к сообщению. Показана доступная переписка по текущему фильтру.</p> : null}
-      {messages.map(({ taskMessage: message, caseMessage }) => message ? (
-        <article key={`task:${message.id}`} ref={message.id === returnedMessageId ? returnedMessage : undefined}
-          tabIndex={message.id === returnedMessageId ? -1 : undefined}
-          className="space-y-2 rounded-lg border border-slate-100 p-3 focus:outline focus:outline-2 focus:outline-blue-500">
+      {messages.map(item => {
+        const { taskMessage: message, caseMessage } = item;
+        const key = messageKey(item);
+        const restored = key !== undefined && key === restoredMessage?.key;
+        return message ? (
+        <article key={key} data-conversation-message={key} ref={restored ? restoredMessageElement : undefined}
+          tabIndex={restored && restoredMessage?.focus ? -1 : undefined}
+          className="scroll-mt-14 space-y-2 rounded-lg border border-slate-100 p-3 focus:outline focus:outline-2 focus:outline-blue-500">
           <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
             {onOpenTask ? <button type="button" onClick={() => onOpenTask(message.taskId)} className="text-left font-semibold text-blue-700 hover:underline">
               {message.taskTitle}
@@ -356,7 +413,8 @@ export function CaseTaskConversation({
           </div> : null}
         </article>
       ) : caseMessage ? (
-        <article key={`case:${caseMessage.id}`} className="space-y-2 rounded-lg border border-slate-100 p-3">
+        <article key={key} data-conversation-message={key} ref={restored ? restoredMessageElement : undefined}
+          className="scroll-mt-14 space-y-2 rounded-lg border border-slate-100 p-3">
           <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
             <span className="font-semibold text-slate-800">{caseMessage.kind === 'comment' ? 'Комментарий по делу' : 'Сообщение по делу'}</span>
             <span className="text-xs text-slate-500">
@@ -370,7 +428,8 @@ export function CaseTaskConversation({
             {file.fileName || `Вложение №${file.documentId}`}
           </button>) : null}
         </article>
-      ) : null)}
+      ) : null;
+      })}
       {readError ? <div role="alert" className="text-sm text-amber-900">
         {readError.message}{' '}
         <button type="button" onClick={() => {
