@@ -770,6 +770,40 @@ describe('ForcedTaskRevisionModal', () => {
     expect(apiMock.markCurrentTaskCompletionRead).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('hides the previous result during the completion check (temporary failure: %s)', async temporaryFailure => {
+    const completion = createNotification({ id: 42, type: 'taskCompleted', taskId: 202, forcedModalEnabled: true,
+      bodyPreview: 'Прежний результат' });
+    mockNotificationPages([], [], [], [], [], [completion]);
+    render(<ForcedTaskRevisionModal />);
+    expect(await screen.findByText('Прежний результат')).toBeTruthy();
+
+    let finish!: (page: PagedResult<UserNotificationDto>) => void;
+    let fail!: (error: Error) => void;
+    apiMock.getUserNotifications.mockImplementation(({ type }) => type === 'taskCompleted'
+      ? new Promise((resolve, reject) => { finish = resolve; fail = reject; }) : Promise.resolve(createPage([])));
+    fireEvent(window, new CustomEvent(TASK_JOURNAL_REALTIME_EVENT));
+    await waitFor(() => expect(finish).toBeTypeOf('function'));
+    expect(screen.queryByText('Прежний результат')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Понятно' })).toBeNull();
+    expect(apiMock.markCurrentTaskCompletionRead).not.toHaveBeenCalled();
+
+    const refreshed = { ...completion, bodyPreview: 'Уточнённый результат' };
+    if (temporaryFailure) {
+      const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined);
+      try {
+        await act(async () => fail(new TypeError('Failed to fetch')));
+        expect(screen.queryByRole('dialog', { name: 'Задача выполнена' })).toBeNull();
+      } finally {
+        debug.mockRestore();
+      }
+      mockNotificationPages([], [], [], [], [], [refreshed]);
+      fireEvent(window, new CustomEvent(USER_NOTIFICATIONS_EVENT));
+    } else {
+      await act(async () => finish(createPage([refreshed])));
+    }
+    expect(await screen.findByText('Уточнённый результат')).toBeTruthy();
+  });
+
   it.each(['Понятно', 'К задаче'])('does not acknowledge a completion read in another tab via %s', async action => {
     const onOpenTask = vi.fn();
     const completion = createNotification({ id: 42, type: 'taskCompleted', taskId: 202, forcedModalEnabled: true });
@@ -880,12 +914,14 @@ describe('ForcedTaskRevisionModal', () => {
     apiMock.markCurrentTaskCompletionRead.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = () => resolve(true); }));
     apiMock.getTaskJournalItem.mockResolvedValueOnce(createApprovalTask({ id: 202, status: 'done' }));
     render(<ForcedTaskRevisionModal onOpenTask={onOpenTask} />);
-    const dialog = within(await screen.findByRole('dialog', { name: 'Задача выполнена' }));
-    fireEvent.click(dialog.getByRole('button', { name: 'К задаче' }));
+    const oldDialog = await screen.findByRole('dialog', { name: 'Задача выполнена' });
+    fireEvent.click(within(oldDialog).getByRole('button', { name: 'К задаче' }));
     await waitFor(() => expect(apiMock.markCurrentTaskCompletionRead).toHaveBeenCalledExactlyOnceWith(42, 202, expect.any(AbortSignal)));
 
     mockNotificationPages([], [], [], [], [], [next]);
     fireEvent(window, new CustomEvent(TASK_JOURNAL_REALTIME_EVENT));
+    expect(oldDialog.isConnected).toBe(false);
+    const dialog = within(await screen.findByRole('dialog', { name: 'Задача выполнена' }));
     await dialog.findByText('Следующая задача');
     expect(dialog.getByRole('button', { name: 'Понятно' })).toHaveProperty('disabled', true);
     await act(async () => finish());

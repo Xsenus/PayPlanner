@@ -387,6 +387,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
   const approvalDraftRef = useRef<{ key: string; dueAtEdited: boolean } | null>(null);
   const acknowledgedIdsRef = useRef<Set<number>>(new Set());
   const acknowledgementPending = useRef(false);
+  const completionLinkCheck = useRef<AbortController | null>(null);
   const openTaskRef = useRef(onOpenTask);
   openTaskRef.current = onOpenTask;
   const loadStateRef = useRef({ mounted: false, running: false, refreshRequested: false, revision: 0, taskRevision: 0 });
@@ -513,6 +514,10 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
     };
     const handleTasksChanged = () => {
       state.taskRevision += 1;
+      if (hasQueuedCompletion.current) {
+        completionLinkCheck.current?.abort();
+        setItems(previous => previous.filter(item => item.decisionKind !== 'completion'));
+      }
       if (state.running || hasQueuedCompletion.current) void loadItems();
     };
     const intervalId = window.setInterval(() => void loadItems(), FORCED_TASK_POLL_INTERVAL_MS);
@@ -534,7 +539,6 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
   const current = currentItem?.notification ?? null;
   const currentNotificationId = useRef(current?.id);
   currentNotificationId.current = current?.id;
-  const completionLinkCheck = useRef<AbortController | null>(null);
   useEffect(() => () => completionLinkCheck.current?.abort(), [current?.id]);
   useEffect(() => { setSnoozeError(null); }, [current?.id]);
   const decisionKind = currentItem?.decisionKind ?? null;
@@ -852,21 +856,21 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
         const controller = new AbortController();
         completionLinkCheck.current = controller;
         const stillCurrent = () => loadStateRef.current.mounted && !controller.signal.aborted
-          && currentNotificationId.current === current.id && (!openTask || Boolean(openTaskRef.current));
+          && currentNotificationId.current === current.id;
         try {
           if (openTask) {
             try {
               const task = await apiService.getTaskJournalItem(current.taskId, { cache: 'no-store', signal: controller.signal });
               if (task?.id !== current.taskId) throw new Error('Получена другая задача.');
             } catch {
-              if (stillCurrent()) setAcknowledgeError({ id: current.id,
+              if (stillCurrent() && openTaskRef.current) setAcknowledgeError({ id: current.id,
                 message: 'Не удалось открыть задачу. Попробуйте ещё раз или нажмите «Понятно», чтобы прочитать уведомление.' });
               return;
             }
           }
-          if (!stillCurrent()) return;
+          if (!stillCurrent() || (openTask && !openTaskRef.current)) return;
           const changed = await apiService.markCurrentTaskCompletionRead(current.id, current.taskId, controller.signal);
-          if (!loadStateRef.current.mounted) return;
+          if (!stillCurrent()) return;
           if (changed === false) {
             loadStateRef.current.revision += 1;
             setItems(previous => previous.filter(item => item.notification.id !== current.id));
