@@ -5,6 +5,7 @@ import {
   type MenuSectionPermissions,
   type RolePermissions,
 } from '../types/permissions';
+import type { UserNotificationsChangedDetail } from '../utils/userNotifications';
 
 const CHANGE_EVENT = 'pp.permissions.changed';
 
@@ -182,10 +183,18 @@ export function refreshRolePermissionsAfterSignal(roleId: number, signal: Event)
   }
   const existing = requests.get(roleId);
   if (existing) return existing;
+  const detail = (signal as CustomEvent<UserNotificationsChangedDetail>).detail;
+  const permissionsChanged = detail?.source === 'realtime' && detail.reason === 'role-permissions-changed';
+  if (permissionsChanged) {
+    cache.delete(roleId);
+    confirmedRoles.delete(roleId);
+    snapshotVersions.delete(roleId);
+  }
   generations.set(roleId, (generations.get(roleId) ?? 0) + 1);
   loading.delete(roleId);
   const request = fetchRolePermissions(roleId);
   requests.set(roleId, request);
+  if (permissionsChanged) notify(roleId);
   return request;
 }
 

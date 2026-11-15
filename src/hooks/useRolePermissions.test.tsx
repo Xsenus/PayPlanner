@@ -116,16 +116,26 @@ describe('useRolePermissions', () => {
     await waitFor(() => expect(result.current.tasks.canView).toBe(false));
   });
 
-  it('refreshes when the server signals a change to this user’s role', async () => {
+  it('suspends old access until the announced permissions change has been read', async () => {
     const roleId = 9024;
     apiServiceMock.getRolePermissions.mockResolvedValue(permissionsWithTaskScope(true, 'all'));
-    const { result } = renderHook(() => useRolePermissions(roleId));
-    await waitFor(() => expect(result.current.tasks.canView).toBe(true));
-    apiServiceMock.getRolePermissions.mockResolvedValue(permissionsWithTaskScope(false, 'own'));
+    const { result } = renderHook(() => ({
+      permissions: useRolePermissions(roleId),
+      loaded: useRolePermissionsLoaded(roleId),
+    }));
+    await waitFor(() => expect(result.current.permissions.tasks.canView).toBe(true));
+    expect(result.current.loaded).toBe(true);
+    let finishRefresh!: (permissions: RolePermissions) => void;
+    apiServiceMock.getRolePermissions.mockReturnValueOnce(new Promise(resolve => { finishRefresh = resolve; }));
     act(() => window.dispatchEvent(new CustomEvent('payplanner:user-notifications-changed', {
       detail: { source: 'realtime', reason: 'role-permissions-changed' },
     })));
-    await waitFor(() => expect(result.current.tasks.canView).toBe(false));
+    expect(result.current.permissions.tasks.canView).toBe(false);
+    expect(result.current.loaded).toBe(false);
+    await act(async () => finishRefresh(permissionsWithTaskScope(true, 'own')));
+    expect(result.current.loaded).toBe(true);
+    expect(result.current.permissions.tasks.canView).toBe(true);
+    expect(result.current.permissions.tasks.viewScope).toBe('own');
   });
 
   it('does not reuse an older in-flight permissions request after a server role-change signal', async () => {
