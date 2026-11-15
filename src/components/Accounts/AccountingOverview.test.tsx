@@ -1111,6 +1111,47 @@ describe('AccountingOverview', () => {
     expect(apiService.getInvoices).toHaveBeenCalledOnce();
   });
 
+  it('opens exactly the overdue invoices for each direction with separate outstanding pagination', async () => {
+    vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({
+      total: { amount: 2000, count: 12 }, paid: empty, pending: { amount: 1200, count: 12 },
+      overdue: empty, overdueOutstanding: 400, outstandingInvoiceCount: 12,
+    });
+    const list = vi.mocked(apiService.getInvoices);
+    list.mockImplementation(async query => ({
+      total: query?.overdueOnly ? 6 : 12, page: query?.page ?? 1, pageSize: 5, items: [{
+        id: query?.page ?? 1, number: `${query?.type}-${query?.overdueOnly ? 'просрочка' : 'остаток'}-${query?.page}`,
+        date: '2026-11-11', createdAt: '2026-11-11', amount: 500, type: query?.type ?? 'Income', status: 'Processing',
+        isPaid: false, outstandingAmount: 250, overdueOutstanding: query?.overdueOnly ? 100 : 0,
+      }],
+    }));
+    render(<AccountingOverview {...props} canViewAccounts />);
+    const income = within(screen.getByRole('heading', { name: 'Доходные счета за период' }).closest('section')!);
+    const expense = within(screen.getByRole('heading', { name: 'Расходные счета за период' }).closest('section')!);
+    fireEvent.click(await income.findByRole('button', { name: /^Показать просроченные доходные счета/ }));
+    const overdueRow = await income.findByRole('button', { name: 'Счёт № Income-просрочка-1' });
+    expect(within(overdueRow.closest('li')!).getByText('Просрочено 100 ₽')).toBeTruthy();
+    expect(list).toHaveBeenLastCalledWith({
+      from: '2026-11-01', to: '2026-11-13', type: 'Income', overdueOnly: true, page: 1, pageSize: 5, sortBy: 'date', sortDir: 'desc',
+    }, { signal: expect.any(AbortSignal), cache: 'no-store' });
+    const pages = within(income.getByRole('navigation', { name: 'Страницы просроченных счетов' }));
+    fireEvent.click(pages.getByRole('button', { name: 'Следующая страница' }));
+    await income.findByRole('button', { name: 'Счёт № Income-просрочка-2' });
+
+    fireEvent.click(income.getByRole('button', { name: /^Показать доходные счета с остатком/ }));
+    await income.findByRole('button', { name: 'Счёт № Income-остаток-1' });
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'Income', outstandingOnly: true, page: 1 }), expect.anything());
+    fireEvent.click(income.getByRole('button', { name: /^Показать просроченные доходные счета/ }));
+    await income.findByRole('button', { name: 'Счёт № Income-просрочка-2' });
+
+    fireEvent.click(expense.getByRole('button', { name: /^Показать просроченные расходные счета/ }));
+    fireEvent.click(await expense.findByRole('button', { name: 'Счёт № Expense-просрочка-1' }));
+    expect(props.onOpenInvoice).toHaveBeenCalledWith(1, 'Expense');
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'Expense', overdueOnly: true, page: 1 }), expect.anything());
+    expect(income.getByRole('button', { name: 'Счёт № Income-просрочка-2' })).toBeTruthy();
+  });
+
   it.each([[false, true], [true, false], [true, undefined], [true, true]])('requires a payment handler (%s) and confirmed access (%s)', async (hasHandler, canOpenPayment) => {
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });

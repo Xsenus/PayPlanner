@@ -278,7 +278,8 @@ public class InvoicesController : ControllerBase
         [FromQuery] bool outstandingOnly = false,
         [FromQuery] bool activeOnly = false,
         [FromQuery] bool closedRemainderOnly = false,
-        [FromQuery] string? exactNumber = null)
+        [FromQuery] string? exactNumber = null,
+        [FromQuery] bool overdueOnly = false)
     {
         page = page <= 0 ? 1 : page;
         pageSize = pageSize <= 0 ? 20 : Math.Min(pageSize, 200);
@@ -300,15 +301,21 @@ public class InvoicesController : ControllerBase
             return BadRequest("Укажите договор или период и направление счетов для отбора по остатку.");
         }
 
+        if (overdueOnly && (!from.HasValue || !to.HasValue || !type.HasValue || from > to))
+        {
+            return BadRequest("Укажите период и направление счетов для отбора по просрочке.");
+        }
+
         if (closedRemainderOnly && contractId is not > 0)
         {
             return BadRequest("Укажите договор для отбора счетов с закрытым неоплаченным остатком.");
         }
 
-        if (status.HasValue || outstandingOnly || activeOnly || closedRemainderOnly)
+        if (status.HasValue || outstandingOnly || overdueOnly || activeOnly || closedRemainderOnly)
         {
             var requiresMetadataBeforePagination = string.Equals(sortBy, "responsible", StringComparison.OrdinalIgnoreCase);
-            DateTime? debtAsOf = outstandingOnly && !contractId.HasValue ? await ResolveInvoiceTodayAsync(ct) : null;
+            DateTime? debtAsOf = overdueOnly || (outstandingOnly && !contractId.HasValue)
+                ? await ResolveInvoiceTodayAsync(ct) : null;
             var invoiceItems = await QueryInvoiceDtosAsync(
                 from,
                 to,
@@ -336,6 +343,7 @@ public class InvoicesController : ControllerBase
                 (!status.HasValue || item.Status == status.Value)
                 && (!activeOnly || IsActiveForSettlement(item))
                 && (!closedRemainderOnly || (item.SettlementCancelledOutstanding > 0m && IsActiveForSettlement(item)))
+                && (!overdueOnly || item.OverdueOutstanding is > 0m)
                 && (!outstandingOnly || (contractId.HasValue
                     ? item.OutstandingAmount > 0m && IsActiveForSettlement(item)
                     : HasOutstandingSummaryBalance(item))));

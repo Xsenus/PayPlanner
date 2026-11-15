@@ -125,6 +125,12 @@ public class InvoicesControllerCoverageTests
         var listed = Assert.Single(GetAnonymousProperty<List<InvoiceDto>>(Assert.IsType<OkObjectResult>(rows).Value, "items"));
         Assert.Equal(summary.OverdueOutstanding, listed.OverdueOutstanding);
 
+        var overdueRows = await controller.Get(issued, issued, null, clientId, null, null, null, null, null,
+            PaymentType.Income, "responsible", "asc", overdueOnly: true);
+        var overdueListed = Assert.Single(GetAnonymousProperty<List<InvoiceDto>>(Assert.IsType<OkObjectResult>(overdueRows).Value, "items"));
+        Assert.Equal(listed.Id, overdueListed.Id);
+        Assert.Equal(summary.OverdueOutstanding, overdueListed.OverdueOutstanding);
+
         Payment Installment(int day, decimal amount, decimal paid, PaymentStatus status) => new()
         {
             InvoiceId = invoice.InvoiceId,
@@ -190,6 +196,16 @@ public class InvoicesControllerCoverageTests
         var futureRow = Assert.Single(GetAnonymousProperty<List<InvoiceDto>>(secondPage.Value, "items"));
         Assert.Equal(futureId, futureRow.Id);
         Assert.Equal(0m, futureRow.OverdueOutstanding);
+
+        var overdueOnly = Assert.IsType<OkObjectResult>(await controller.Get(issued, tomorrow, null, clientId, null, null, null, null,
+            null, PaymentType.Expense, "date", "asc", page: 2, pageSize: 1, overdueOnly: true));
+        Assert.Equal(1, GetAnonymousProperty<int>(overdueOnly.Value, "total"));
+        Assert.Equal(1, GetAnonymousProperty<int>(overdueOnly.Value, "page"));
+        var filtered = Assert.Single(GetAnonymousProperty<List<InvoiceDto>>(overdueOnly.Value, "items"));
+        Assert.Equal(id, filtered.Id);
+        Assert.Equal(summary.OverdueOutstanding, filtered.OverdueOutstanding);
+        Assert.IsType<BadRequestObjectResult>(await controller.Get(null, tomorrow, null, clientId, null, null, null, null,
+            null, PaymentType.Expense, "date", "asc", overdueOnly: true));
 
         async Task<OkObjectResult> ReadPage(int page)
             => Assert.IsType<OkObjectResult>(await controller.Get(issued, tomorrow, null, clientId, null, null, null, null,
