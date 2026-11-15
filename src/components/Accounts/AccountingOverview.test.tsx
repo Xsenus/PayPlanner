@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AccountingOverview, { type AccountingOverviewView } from './AccountingOverview';
 import { apiService } from '../../services/api';
 import { documentCopyTestSession } from '../../test/documentCopySession';
+import type { MoneyPeriodTurnover } from '../../types';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { formatCurrencySmart } from '../../utils/formatters';
 
@@ -54,6 +55,12 @@ describe('AccountingOverview', () => {
     vi.mocked(apiService.getPlannedTaxPayments).mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 5 });
     vi.mocked(apiService.getInvoiceReceivables).mockResolvedValue({
       totalOutstanding: 0, invoiceCount: 0, counterpartyCount: 0, debtors: [],
+    });
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, paid: empty, pending: empty, overdue: empty });
+    vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
+      totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0,
+      supplierCount: 0, paymentCount: 0, dueBuckets: [], suppliers: [],
     });
   });
 
@@ -131,9 +138,13 @@ describe('AccountingOverview', () => {
       ...second, source: 'Bank', direction: 'Expense', accountingType: 'Plan', isAdvancePayment: false,
       createdAt: '2026-11-14T11:00:00Z', categoryName: 'Старая категория', effectiveCategoryName: 'Налоги и сборы',
     });
-    render(<AccountingOverview {...props} canViewMoney view={{
-      selection: { from: '2026-10-01', to: '2026-10-31' }, annualMovements: false, expandedInvoices: {},
-    }} />);
+    function OverviewWithPeriod() {
+      const [view, setView] = useState<AccountingOverviewView>({
+        selection: { from: '2026-10-01', to: '2026-10-31' }, annualMovements: false, expandedInvoices: {},
+      });
+      return <AccountingOverview {...props} canViewMoney view={view} onViewChange={setView} />;
+    }
+    render(<OverviewWithPeriod />);
 
     const panel = within(screen.getByRole('heading', { name: 'Плановые налоговые платежи' }).closest('section')!);
     expect(await panel.findByText('Плановая дата 24.11.2026')).toBeTruthy();
@@ -590,6 +601,64 @@ describe('AccountingOverview', () => {
     expect(cells('RUB')[0].textContent).toBe(`+${formatCurrencySmart(500).full}`);
     expect(cells('USD')[0].textContent).toContain('-100');
     expect(screen.getByText(/Сравнение охватывает только операции с указанной валютой/)).toBeTruthy();
+  });
+
+  it.each([
+    { currencyStatus: 'mixed', currency: null, income: null, expense: null,
+      byCurrency: [{ currency: 'EUR', income: 300, expense: 50 }, { currency: 'EUR', income: 400, expense: 0 }] },
+    { currencyStatus: 'single', currency: 'EUR', income: 300, expense: 50,
+      byCurrency: [{ currency: 'USD', income: 300, expense: 50 }] },
+    { currencyStatus: 'empty', currency: null, income: 100, expense: 0 },
+  ] satisfies MoneyPeriodTurnover[])('keeps balances usable while unconfirmed turnover awaits retry (%j)', async periodTurnover => {
+    vi.setSystemTime(new Date('2026-03-04T12:00:00Z'));
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    const page = {
+      items: [], total: 0, page: 1, pageSize: 5,
+      summary: { startBalance: 100, endBalance: 350, income: 300, expense: 50, currency: 'EUR',
+        currencyStatus: 'single' as const, incomeCount: 1, expenseCount: 1, bySource: [], periodTurnover },
+    };
+    vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValueOnce(page).mockResolvedValueOnce({
+      ...page, summary: { ...page.summary, periodTurnover: { currencyStatus: 'single', currency: 'EUR', income: 300, expense: 50 } },
+    });
+    const onOpenMoneyJournal = vi.fn();
+    render(<AccountingOverview {...props} canViewMoney onOpenMoneyJournal={onOpenMoneyJournal} />);
+    const panel = within(screen.getByRole('heading', { name: 'Денежные остатки и обороты' }).closest('section')!);
+    expect(await panel.findByText('Не удалось подтвердить обороты за выбранный период.')).toBeTruthy();
+    expect(panel.getByText('Остаток на конец периода').nextElementSibling?.textContent).toBe(formatCurrencySmart(350, { currency: 'EUR' }).full);
+    expect(panel.queryByRole('button', { name: /Открыть (поступления|расходы)/ })).toBeNull();
+    fireEvent.click(panel.getByRole('button', { name: 'Повторить загрузку оборотов' }));
+    fireEvent.click(await panel.findByRole('button', { name: 'Открыть поступления за период' }));
+    expect(onOpenMoneyJournal).toHaveBeenCalledExactlyOnceWith('moneyTotal', {
+      from: '2026-03-01', to: '2026-03-04', turnoverCurrency: 'EUR', direction: 'Income',
+    });
+  });
+
+  it('retries an unconfirmed previous turnover independently of the current reporting period', async () => {
+    vi.setSystemTime(new Date('2026-03-04T12:00:00Z'));
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    let previousReads = 0;
+    vi.mocked(apiService.getMoneyOperationsPaged).mockImplementation(async ({ from } = {}) => {
+      const previous = from === '2026-02-25';
+      return {
+        items: [], total: 0, page: 1, pageSize: 5,
+        summary: {
+          startBalance: 0, endBalance: 100, income: 100, expense: 0, currency: 'EUR', currencyStatus: 'single',
+          incomeCount: 1, expenseCount: 0, bySource: [],
+          periodTurnover: { currencyStatus: 'single', currency: 'EUR', income: previous ? 50 : 100, expense: 0,
+            ...(previous && ++previousReads === 1 && { byCurrency: [{ currency: 'EUR', income: 75, expense: 0 }] }) },
+        },
+      };
+    });
+    render(<AccountingOverview {...props} canViewMoney />);
+    const panel = within(screen.getByRole('heading', { name: 'Денежные остатки и обороты' }).closest('section')!);
+    fireEvent.click(panel.getByRole('checkbox', { name: 'Сравнить с предыдущим периодом' }));
+    expect(await panel.findByText('Не удалось подтвердить обороты за предыдущий период.')).toBeTruthy();
+    expect(panel.queryByText('Изменение поступлений')).toBeNull();
+    fireEvent.click(panel.getByRole('button', { name: 'Повторить сравнение оборотов' }));
+    expect((await panel.findByText('Изменение поступлений')).nextElementSibling?.textContent).toContain('(+100');
+    expect(vi.mocked(apiService.getMoneyOperationsPaged).mock.calls.map(([filters]) => filters?.from)).toEqual([
+      '2026-03-01', '2026-02-25', '2026-02-25',
+    ]);
   });
 
   it.each(['EUR', 'mixed', 'missingExternal', 'invalidEmpty'] as const)('does not compare incompatible turnover (%s)', async scenario => {

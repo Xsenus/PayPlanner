@@ -192,19 +192,49 @@ const loadMoney = async ({ from, to, page }: Period & { page?: number }, signal:
   return result;
 };
 
-const readTurnover = (summary: MoneyOperationsSummary) => summary.periodTurnover ?? {
-  currencyStatus: summary.currencyStatus === 'empty' && (summary.incomeCount !== 0 || summary.expenseCount !== 0)
-    ? 'unknown' : summary.currencyStatus,
-  currency: summary.currency,
-  income: summary.externalIncome,
-  expense: summary.externalExpense,
-};
+const currencyCode = /^[A-Z]{3}$/;
 
-type Turnover = ReturnType<typeof readTurnover>;
+function readTurnover(summary: MoneyOperationsSummary) {
+  const turnover = summary.periodTurnover;
+  if (turnover == null) {
+    return {
+      currencyStatus: summary.currencyStatus === 'empty' && (summary.incomeCount !== 0 || summary.expenseCount !== 0)
+        ? 'unknown' as const : summary.currencyStatus,
+      currency: summary.currency,
+      income: summary.externalIncome,
+      expense: summary.externalExpense,
+    };
+  }
+
+  const { currencyStatus, currency, income, expense, byCurrency, hasUnknownCurrency } = turnover;
+  if (hasUnknownCurrency !== undefined && typeof hasUnknownCurrency !== 'boolean') return null;
+  if (byCurrency != null && (!Array.isArray(byCurrency) || byCurrency.length > 32
+    || byCurrency.some(row => typeof row?.currency !== 'string' || !currencyCode.test(row.currency)
+      || !Number.isFinite(row.income) || !Number.isFinite(row.expense))
+    || new Set(byCurrency.map(row => row.currency)).size !== byCurrency.length)) return null;
+
+  switch (currencyStatus) {
+    case 'single':
+      return typeof currency === 'string' && currencyCode.test(currency) && Number.isFinite(income) && Number.isFinite(expense)
+        && !hasUnknownCurrency && (byCurrency == null || (byCurrency.length === 1 && byCurrency[0].currency === currency
+          && byCurrency[0].income === income && byCurrency[0].expense === expense)) ? turnover : null;
+    case 'empty':
+      return currency == null && income === 0 && expense === 0 && !hasUnknownCurrency && !byCurrency?.length ? turnover : null;
+    case 'mixed':
+      return currency == null && income == null && expense == null
+        && (byCurrency == null || byCurrency.length >= (hasUnknownCurrency ? 1 : 2)) ? turnover : null;
+    case 'unknown':
+      return currency == null && income == null && expense == null && !byCurrency?.length ? turnover : null;
+    default:
+      return null;
+  }
+}
+
+type Turnover = NonNullable<ReturnType<typeof readTurnover>>;
 const hasEmptyTurnover = (turnover: Turnover) =>
   turnover.currencyStatus === 'empty' && turnover.income === 0 && turnover.expense === 0;
 const turnoverCurrency = (turnover: Turnover) =>
-  turnover.currencyStatus === 'single' && turnover.currency && /^[A-Z]{3}$/.test(turnover.currency) ? turnover.currency : null;
+  turnover.currencyStatus === 'single' && turnover.currency && currencyCode.test(turnover.currency) ? turnover.currency : null;
 
 function TurnoverChange({ now, before, currency }: { now: number; before: number; currency: string }) {
   const difference = now - before;
@@ -216,15 +246,24 @@ function TurnoverChange({ now, before, currency }: { now: number; before: number
   </>;
 }
 
-function TurnoverComparison({ current, previous, period }: {
+function TurnoverComparison({ current, previous, period, onRetry }: {
   current: MoneyOperationsSummary;
   previous: Result<Awaited<ReturnType<typeof loadMoney>>> | null;
   period: Period;
+  onRetry: () => void;
 }) {
   if (!previous) return <p role="status" className="mt-3 text-sm text-slate-600">Загрузка оборотов за предыдущий период…</p>;
-  if ('error' in previous) return <p role="alert" className="mt-3 text-sm text-red-700">{previous.error}</p>;
-  const baseline = readTurnover(previous.data.summary);
+  const baseline = 'data' in previous ? readTurnover(previous.data.summary) : null;
   const currentTurnover = readTurnover(current);
+  if (!currentTurnover) return null;
+  if (!baseline || 'error' in previous) {
+    return (
+      <div className="mt-3 space-y-2 text-sm">
+        <p role="alert" className="text-red-700">{'error' in previous ? previous.error : 'Не удалось подтвердить обороты за предыдущий период.'}</p>
+        <button type="button" onClick={onRetry} className="font-medium text-indigo-700 underline">Повторить сравнение оборотов</button>
+      </div>
+    );
+  }
   const currentEmpty = hasEmptyTurnover(currentTurnover);
   const baselineEmpty = hasEmptyTurnover(baseline);
   if (currentEmpty && baselineEmpty) {
@@ -1717,6 +1756,7 @@ export default function AccountingOverview({
   };
   const [refreshCount, setRefreshCount] = useState(0);
   const [moneyRetry, setMoneyRetry] = useState(0);
+  const [comparisonRetry, setComparisonRetry] = useState(0);
   const [operationsRetry, setOperationsRetry] = useState(0);
   const [movementsRetry, setMovementsRetry] = useState(0);
   const [expenseCategoriesRetry, setExpenseCategoriesRetry] = useState(0);
@@ -1774,8 +1814,9 @@ export default function AccountingOverview({
   const validPeriod = Boolean(from && to && from <= to);
   const moneyResult = useOverviewData(canViewMoney && validPeriod, moneySnapshot, loadMoney);
   const comparisonPeriod = useMemo(() => previousComparisonPeriod(from, to), [from, to]);
-  const comparisonSnapshot = useMemo(() => ({ from: comparisonPeriod?.from ?? '', to: comparisonPeriod?.to ?? '', refreshCount }),
-    [comparisonPeriod, refreshCount]);
+  const comparisonSnapshot = useMemo(() => ({
+    from: comparisonPeriod?.from ?? '', to: comparisonPeriod?.to ?? '', refreshCount, comparisonRetry,
+  }), [comparisonPeriod, refreshCount, comparisonRetry]);
   const comparison = useOverviewData(canViewMoney && validPeriod && currentView.compareTurnover === true && comparisonPeriod !== null,
     comparisonSnapshot, loadMoney);
   const operations = useOverviewData(canViewMoney && validPeriod && operationPage > 1, operationsSnapshot, loadMoney);
@@ -2019,6 +2060,26 @@ export default function AccountingOverview({
               const incomparable = summary.currencyStatus === 'mixed' || summary.currencyStatus === 'unknown';
               const balanceCurrency = incomparable ? null : summary.currencyStatus === 'empty' ? 'RUB' : summary.currency;
               const periodTurnover = readTurnover(summary);
+              const balanceRows: [string, ReactNode][] = [
+                ['Остаток на начало периода', money(summary.startBalance, balanceCurrency)],
+                ['Остаток на конец периода', money(summary.endBalance, balanceCurrency)],
+              ];
+              const balanceNotice = incomparable && (
+                <p className="mb-3 text-sm text-amber-800">{summary.periodTurnover
+                  ? 'Общий остаток недоступен. В журнале есть разные валюты или операции без валюты.'
+                  : 'Общие суммы недоступны. В журнале есть разные валюты или операции без валюты.'}</p>
+              );
+              if (!periodTurnover) {
+                return (
+                  <div className="space-y-3">
+                    <p role="alert" className="text-sm text-red-700">Не удалось подтвердить обороты за выбранный период.</p>
+                    <button type="button" onClick={() => setMoneyRetry(value => value + 1)}
+                      className="text-sm font-medium text-indigo-700 underline">Повторить загрузку оборотов</button>
+                    {balanceNotice}
+                    <Metrics rows={balanceRows} />
+                  </div>
+                );
+              }
               const periodCurrency = turnoverCurrency(periodTurnover);
               const externalTurnover = periodTurnover.income != null && Number.isFinite(periodTurnover.income)
                 && periodTurnover.expense != null && Number.isFinite(periodTurnover.expense);
@@ -2027,10 +2088,6 @@ export default function AccountingOverview({
                 : balanceCurrency;
               const income = externalTurnover ? periodTurnover.income ?? null : summary.periodTurnover ? null : summary.income;
               const expense = externalTurnover ? periodTurnover.expense ?? null : summary.periodTurnover ? null : summary.expense;
-              const balanceRows: [string, ReactNode][] = [
-                ['Остаток на начало периода', money(summary.startBalance, balanceCurrency)],
-                ['Остаток на конец периода', money(summary.endBalance, balanceCurrency)],
-              ];
               const currencyRows = summary.periodTurnover?.byCurrency;
               const showCurrencyRows = !periodCurrency && !!currencyRows?.length;
               const turnover = (value: number | null, direction: 'Income' | 'Expense', code = periodCurrency ?? undefined) => {
@@ -2045,11 +2102,7 @@ export default function AccountingOverview({
               };
               return (
                 <>
-                  {incomparable && (
-                    <p className="mb-3 text-sm text-amber-800">{summary.periodTurnover
-                      ? 'Общий остаток недоступен. В журнале есть разные валюты или операции без валюты.'
-                      : 'Общие суммы недоступны. В журнале есть разные валюты или операции без валюты.'}</p>
-                  )}
+                  {balanceNotice}
                   {summary.periodTurnover && !externalTurnover && !showCurrencyRows && (
                     <p className="mb-3 text-sm text-amber-800">Обороты за период нельзя сложить из-за разных или неизвестных валют.</p>
                   )}
@@ -2087,7 +2140,8 @@ export default function AccountingOverview({
                   )}
                   <div className="mt-3"><Metrics rows={balanceRows} /></div>
                   {currentView.compareTurnover && comparisonPeriod &&
-                    <TurnoverComparison current={summary} previous={comparison} period={comparisonPeriod} />}
+                    <TurnoverComparison current={summary} previous={comparison} period={comparisonPeriod}
+                      onRetry={() => setComparisonRetry(value => value + 1)} />}
                 </>
               );
             }}</Panel>
