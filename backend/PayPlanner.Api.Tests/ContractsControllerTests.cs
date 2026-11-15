@@ -2332,12 +2332,22 @@ public class ContractsControllerTests
             });
     }
 
-    [Fact]
-    public async Task UpdateStatus_Terminated_RejectsUnpaidInvoicesAndKeepsContractActive()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UpdateStatus_Terminated_RequiresAgreementForContractsWithInvoices(bool paid)
     {
         await using var db = await CreateContextAsync();
         var client = await CreateClientAsync(db);
         var invoicePayment = await CreateInvoicePaymentAsync(db, "INV-STATUS-UNPAID", new DateTime(2026, 5, 11), 18_500m);
+        if (paid)
+        {
+            invoicePayment.PaidAmount = invoicePayment.Amount;
+            invoicePayment.PaidDate = invoicePayment.Date;
+            invoicePayment.IsPaid = true;
+            invoicePayment.Status = PaymentStatus.Completed;
+            await db.SaveChangesAsync();
+        }
         var controller = CreateAdminController(db);
 
         var createResult = await controller.Create(
@@ -2366,8 +2376,23 @@ public class ContractsControllerTests
 
         var badRequest = Assert.IsType<BadRequestObjectResult>(terminateAction.Result);
         var message = Assert.IsType<string>(badRequest.Value);
-        Assert.Contains("неоплаченные счета", message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Расторгнуть", message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("500", message, StringComparison.Ordinal);
+
+        var directUpdate = await controller.Update(createdDto.Id, new UpsertContractRequest
+        {
+            Number = createdDto.Number,
+            Date = new DateTime(2026, 5, 1),
+            BillingMode = ContractBillingMode.Fixed,
+            Status = ContractStatus.Terminated,
+            Amount = 18_500m,
+            Clients = [new UpsertContractClientRequest { ClientId = client.Id }],
+            InvoiceIds = [invoicePayment.Id],
+            TerminationDate = new DateTime(2026, 5, 20),
+            TerminationTerms = "Попытка сохранить соглашение через общее редактирование.",
+            TerminationFinancialTerms = "Сумма указана без сверки.",
+        }, default);
+        Assert.Equal(message, Assert.IsType<BadRequestObjectResult>(directUpdate.Result).Value);
 
         var stored = await db.Contracts.AsNoTracking().SingleAsync(contract => contract.Id == createdDto.Id);
         Assert.Equal(ContractStatus.Concluded, stored.Status);

@@ -120,10 +120,6 @@ vi.mock('../ui/TableColumnSettings', () => ({
   TableColumnSettings: () => <div data-testid="table-column-settings" />,
 }));
 
-vi.mock('../ui/StatusChangeModal', () => ({
-  StatusChangeModal: () => null,
-}));
-
 vi.mock('../../services/api', () => ({
   apiService: {
     getContracts: vi.fn(),
@@ -173,6 +169,23 @@ describe('Contracts', () => {
       pageSize: 20,
       total: 1,
     });
+  });
+
+  it('opens the original contract for termination without recording a quick status change', async () => {
+    const open = vi.fn();
+    useRolePermissionsMock.mockReturnValue({
+      ...defaultRolePermissions, contracts: { ...defaultRolePermissions.contracts, canEdit: true },
+    });
+    render(<Contracts initialFilters={{ counterpartyRole: 'Unspecified' }}
+      onBackToAccountingOverview={() => undefined} onOpenContract={open} />);
+
+    fireEvent.click(await screen.findByTitle('Изменить статус договора'));
+    fireEvent.click(screen.getByRole('button', { name: /^Расторгнут Расторжение/ }));
+    expect(screen.getByText(/В карточке нажмите «Расторгнуть»/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть карточку договора' }));
+
+    expect(open).toHaveBeenCalledExactlyOnceWith(concludedContract.id, expect.objectContaining({ counterpartyRole: 'Unspecified' }));
+    expect(apiService.updateContractStatus).not.toHaveBeenCalled();
   });
 
   it('checks an interrupted creation after remount and opens the confirmed contract', async () => {

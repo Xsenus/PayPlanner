@@ -38,7 +38,7 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
         FinancialSourceLease? lease = null;
         try
         {
-            // These five request paths have only read/preflight work before admission.
+            // Financial mutation routes have only read/preflight work before admission.
             // Never save, detach, or discard unrelated pending work from a reused context.
             RequireCleanTracker(db);
             lease = await BeginAsync(db, ct);

@@ -44,6 +44,7 @@ public class ContractsController : ControllerBase
     private const string DefaultContractNumberTemplate = "{N}-{DD}/{MM}-{YY}";
     private const string ContractNumberExhausted = "Следующий номер договора не помещается в допустимую длину.";
     private const string ContractTerminationClientEmailsEnabledKey = "notifications.email.contractTerminationClientEnabled";
+    private const string UseContractTerminationAction = "Откройте карточку договора и выберите «Расторгнуть», чтобы сверить расчёты и сохранить условия.";
 
     private readonly PaymentContext _db;
     private readonly IDocumentSellerService _documentSeller;
@@ -1449,6 +1450,26 @@ public class ContractsController : ControllerBase
             return ValidationError(nameof(request.Status), "Unknown contract status.");
         }
 
+        if (status != ContractStatus.Terminated)
+            return await UpdateStatusCoreAsync(id, status, request.Reason, null, ct);
+
+        var visibility = await ResolveContractsVisibilityAsync(ct);
+        if (visibility is null) return MissingContractsVisibilityResult();
+        if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct) is { } forbidden)
+            return forbidden;
+        if (!await _db.Contracts.AsNoTracking().ApplyContractVisibility(visibility).AnyAsync(contract => contract.Id == id, ct))
+            return NotFound();
+
+        return await FinancialSourceLease.RunAsync<ContractDto>(_db, async lease =>
+        {
+            await lease.AcquireContractAsync(id, null, ct);
+            return await UpdateStatusCoreAsync(id, status, request.Reason, lease, ct);
+        }, ct);
+    }
+
+    private async Task<ActionResult<ContractDto>> UpdateStatusCoreAsync(int id, string status, string? requestedReason,
+        FinancialSourceLease? lease, CancellationToken ct)
+    {
         var contract = await LoadEditableContractDetailAsync(id, ct);
         if (contract is null) return NotFound();
         if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct) is { } forbidden)
@@ -1459,19 +1480,19 @@ public class ContractsController : ControllerBase
         var originalStatus = contract.Status;
         var originalValidUntil = contract.ValidUntil;
         var originalAmount = contract.Amount;
-        if (string.Equals(status, ContractStatus.Terminated, StringComparison.OrdinalIgnoreCase))
+        var statusChanged = !string.Equals(contract.Status, status, StringComparison.OrdinalIgnoreCase);
+        if (status == ContractStatus.Terminated)
         {
-            var terminationCheck = BuildTerminationCheck(contract);
-            if (terminationCheck.HasUnpaidInvoices)
-            {
-                return BadRequest($"По договору есть неоплаченные счета: {terminationCheck.UnpaidInvoiceCount} шт. на сумму {terminationCheck.UnpaidInvoiceAmount:N2}. Используйте действие «Расторгнуть» и заполните финансовые условия.");
-            }
-            if (terminationCheck.HasStandaloneOutstanding)
-                return BadRequest("По договору есть неоплаченные платежи вне счетов. Используйте действие «Расторгнуть» и заполните финансовые условия.");
+            if (!statusChanged) return Ok(MapToDto(contract));
+            if (string.Equals(contract.Status, ContractStatus.Cancelled, StringComparison.OrdinalIgnoreCase))
+                return BadRequest("Аннулированный договор нельзя расторгнуть.");
+
+            var check = BuildTerminationCheck(contract);
+            if (check.InvoiceCount > 0 || check.HasStandaloneOutstanding || check.HasStandalonePayments)
+                return BadRequest(UseContractTerminationAction);
         }
 
-        var reason = Normalize(request.Reason);
-        var statusChanged = !string.Equals(contract.Status, status, StringComparison.OrdinalIgnoreCase);
+        var reason = Normalize(requestedReason);
         if (statusChanged)
         {
             var reasonError = await ValidateFinancialActionReasonAsync(reason, "изменения статуса договора", ct);
@@ -1542,6 +1563,7 @@ public class ContractsController : ControllerBase
         }
 
         await _db.SaveChangesAsync(ct);
+        if (lease is not null) await lease.CommitAsync(ct);
 
         var updatedContract = await BuildContractDetailQuery().FirstAsync(c => c.Id == contract.Id, ct);
         if (statusChanged)
@@ -1976,6 +1998,9 @@ public class ContractsController : ControllerBase
             {
                 return ValidationError(nameof(request.Status), "Unknown contract status.");
             }
+
+            if (status == ContractStatus.Terminated && !string.Equals(originalStatus, ContractStatus.Terminated, StringComparison.OrdinalIgnoreCase))
+                return BadRequest(UseContractTerminationAction);
 
             contract.Number = normalized.Number!;
             contract.Title = Normalize(request.Title);
