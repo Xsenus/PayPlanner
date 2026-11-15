@@ -2380,7 +2380,8 @@ export function MaxDiagnosticsPanel({
   const [deliveryFilter, setDeliveryFilter] = useState<Omit<NonNullable<Parameters<typeof apiService.getMaxOutboxMessages>[1]>, 'signal'>>({});
   const [deliveryHistory, setDeliveryHistory] = useState<{
     reminderEventKey?: string; taskId: number; recipientUserId?: number; label: string; returnPage: number;
-    returnToTask?: { recipientUserId?: number; page: number };
+    returnRecipientPage?: number;
+    returnToTask?: { recipientUserId?: number; page: number; returnRecipientPage?: number };
   } | null>(null);
   const [deliverySearchError, setDeliverySearchError] = useState('');
   const [deliveryRefresh, setDeliveryRefresh] = useState(0);
@@ -2774,8 +2775,8 @@ export function MaxDiagnosticsPanel({
             {deliveryHistory.reminderEventKey && deliveryHistory.recipientUserId !== undefined && (
               <button type="button" className="font-semibold underline" onClick={() => {
                 setDeliveries([]);
-                setDeliveryPage(0);
-                setDeliveryHistory({ ...deliveryHistory, recipientUserId: undefined });
+                setDeliveryPage(deliveryHistory.returnRecipientPage ?? 0);
+                setDeliveryHistory({ ...deliveryHistory, recipientUserId: undefined, returnRecipientPage: undefined });
               }}>Все получатели напоминания</button>
             )}
             {deliveryHistory.returnToTask && (
@@ -2786,6 +2787,7 @@ export function MaxDiagnosticsPanel({
                 setDeliveryPage(previous.page);
                 setDeliveryHistory({
                   taskId: deliveryHistory.taskId, recipientUserId: previous.recipientUserId,
+                  returnRecipientPage: previous.returnRecipientPage,
                   label: 'История уведомлений MAX', returnPage: deliveryHistory.returnPage,
                 });
               }}>Вернуться к истории задачи</button>
@@ -2793,7 +2795,7 @@ export function MaxDiagnosticsPanel({
             {(deliveryHistory.recipientUserId !== undefined || deliveryHistory.reminderEventKey !== undefined) && (
               <button type="button" className="font-semibold underline" onClick={() => {
                 setDeliveries([]);
-                setDeliveryPage(0);
+                setDeliveryPage(deliveryHistory.reminderEventKey ? 0 : deliveryHistory.returnRecipientPage ?? 0);
                 setDeliveryHistory({ taskId: deliveryHistory.taskId, label: 'История уведомлений MAX', returnPage: deliveryHistory.returnPage });
               }}>Все получатели по задаче</button>
             )}
@@ -2870,9 +2872,19 @@ export function MaxDiagnosticsPanel({
                       setDeliveryHistory({
                         reminderEventKey: item.eventKey, taskId, recipientUserId: recipientUserId ?? undefined,
                         label: reminderLabel, returnPage: deliveryHistory?.returnPage ?? deliveryPage,
-                        returnToTask: deliveryHistory ? { recipientUserId: deliveryHistory.recipientUserId, page: deliveryPage } : undefined,
+                        returnToTask: deliveryHistory ? { recipientUserId: deliveryHistory.recipientUserId, page: deliveryPage,
+                          returnRecipientPage: deliveryHistory.returnRecipientPage } : undefined,
                       });
                     }}>Все записи напоминания</button>
+                )}
+                {deliveryHistory && deliveryHistory.recipientUserId === undefined && recipientUserId != null && (
+                  <button type="button" className="font-semibold text-violet-700 underline"
+                    aria-label={`Доставки сотруднику №${recipientUserId}`}
+                    onClick={() => {
+                      setDeliveries([]);
+                      setDeliveryPage(0);
+                      setDeliveryHistory({ ...deliveryHistory, recipientUserId, returnRecipientPage: deliveryPage });
+                    }}>Доставки сотруднику</button>
                 )}
                 {!deliveryHistory && taskId != null && (
                   <button type="button" className="font-semibold text-violet-700 underline"
