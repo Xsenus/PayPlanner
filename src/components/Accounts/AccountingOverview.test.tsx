@@ -1923,6 +1923,52 @@ describe('AccountingOverview', () => {
     }
   });
 
+  it.each(['Income', 'Expense'] as const)('refreshes the %s debt group before showing documents from changed totals', async type => {
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
+    let refreshed = false;
+    const onOpenPayment = vi.fn();
+    const onOpenInvoice = vi.fn();
+    if (type === 'Income') {
+      vi.mocked(apiService.getInvoiceReceivables).mockImplementation(async options => {
+        const page = options?.documentPage ?? 1;
+        const amount = refreshed || page > 1 ? 5500 : 6000;
+        return {
+          totalOutstanding: amount, invoiceCount: 6, counterpartyCount: 1, debtorPage: 1,
+          debtors: [{ groupKey: 'client:8', name: 'Клиент 8', outstanding: amount, invoiceCount: 6, documentPage: page,
+            invoices: [{ id: page === 1 ? 801 : 806, number: page === 1 ? 'Д-801' : 'Д-806',
+              date: '2026-11-01', outstandingAmount: 500 }] }],
+        };
+      });
+    } else {
+      vi.mocked(apiService.getPayablesDashboard).mockImplementation(async options => {
+        const page = options?.documentPage ?? 1;
+        const asOfDate = refreshed || page > 1 ? '2026-11-19' : '2026-11-18';
+        return {
+          asOfDate, totalOutstanding: 6000, overdueOutstanding: 1000, upcomingOutstanding: 0,
+          supplierCount: 1, paymentCount: 6, dueBuckets: [], supplierPage: 1,
+          suppliers: [{ groupKey: 'entity:12', supplierName: 'Поставщик', totalOutstanding: 6000,
+            overdueOutstanding: 1000, paymentCount: 6, visiblePaymentCount: 6, caseCount: 0, documentPage: page,
+            outstandingPayments: [{ id: page === 1 ? 801 : 806, supplierName: 'Поставщик',
+              dueDate: '2026-11-01', outstandingAmount: 500 }] }],
+        };
+      });
+    }
+    render(<AccountingOverview {...props} canViewAccounts onOpenInvoice={onOpenInvoice} onOpenPayment={onOpenPayment} />);
+    const label = type === 'Income' ? 'Счета с остатком' : 'Платежи поставщику';
+    const secondRow = type === 'Income' ? 'Счёт № Д-806' : 'Платёж № 806';
+    fireEvent.click(await screen.findByRole('button', { name: label }));
+    const pager = screen.getByRole('navigation', { name: `Страницы документов: ${label}` });
+    fireEvent.click(within(pager).getByRole('button', { name: 'Следующая страница' }));
+    const refresh = await screen.findByRole('button', { name: 'Обновить задолженность' });
+    expect(screen.queryByRole('button', { name: secondRow })).toBeNull();
+    expect(screen.queryByRole('navigation', { name: `Страницы документов: ${label}` })).toBeNull();
+    refreshed = true;
+    fireEvent.click(refresh);
+    fireEvent.click(await screen.findByRole('button', { name: secondRow }));
+    expect(type === 'Income' ? onOpenInvoice : onOpenPayment).toHaveBeenCalledExactlyOnceWith(806, type);
+  });
+
   it('reopens the same debtor after return when its invoices and ranking have changed', async () => {
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
