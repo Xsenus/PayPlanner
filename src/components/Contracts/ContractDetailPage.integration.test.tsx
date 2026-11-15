@@ -2867,10 +2867,16 @@ describe('ContractDetailPage integration', () => {
     rolePermissionsResult.contracts.canEdit = true;
     const payment = { id: 44, reference: 'Доплата по договору', direction: 'Income' as const, dueDate: '2026-05-15',
       paid: 300, outstanding: 700 };
-    const check = { hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0, invoiceCount: 0,
-      hasStandaloneOutstanding: true, hasStandalonePayments: true, standalonePayments: [payment], financialReviewVersion: 'review-one' };
+    const invoice = { id: 44, number: 'Д-44', direction: 'Income' as const, amount: 1000, paid: 600, outstanding: 400,
+      ownershipConfirmed: true };
+    const check = { hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 400, invoiceCount: 1, invoices: [invoice],
+      hasStandaloneOutstanding: true, hasStandalonePayments: true, standalonePayments: [payment,
+        { ...payment, id: 45, reference: 'Платёж, который стал недоступен' }], financialReviewVersion: 'review-one' };
     vi.mocked(apiService.getContractTerminationCheck).mockResolvedValueOnce(check).mockResolvedValue({
-      ...check, financialReviewVersion: 'review-two', standalonePayments: [{ ...payment, paid: 450, outstanding: 550 }],
+      ...check, financialReviewVersion: 'review-two', unpaidInvoiceAmount: 300,
+      invoices: [{ ...invoice, outstanding: 300, cancelledOutstanding: 100 }],
+      standalonePayments: [{ ...payment, paid: 450, outstanding: 550 },
+        { ...payment, id: 46, reference: 'Новый платёж', paid: 0, outstanding: 200 }],
     });
     vi.mocked(apiService.terminateContract).mockImplementation(savedTermination);
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
@@ -2884,11 +2890,21 @@ describe('ContractDetailPage integration', () => {
     const save = dialog.getByRole('button', { name: 'Оформить расторжение' });
     expect(dialog.getByLabelText('Финансовые условия', { exact: true })).toHaveProperty('value', 'Остаток 700 руб.');
     expect(dialog.getByText('550 ₽')).toBeTruthy();
+    const reviewChanges = within(dialog.getByRole('table', { name: 'Изменения сумм при сверке' }));
+    const cells = (document: RegExp) => within(reviewChanges.getByRole('row', { name: document }))
+      .getAllByRole('cell').map(cell => cell.textContent?.replace(/\s/g, ''));
+    expect(cells(/^Счёт Д-44/)).toEqual(['600₽→600₽', '400₽→300₽', '0₽→100₽']);
+    expect(cells(/^Платёж Доплата по договору/)).toEqual(['300₽→450₽', '700₽→550₽', '—']);
+    expect(cells(/^Платёж Новый платёж/)).toEqual(['—→0₽', '—→200₽', '—']);
+    expect(reviewChanges.getByText('Появился в сверке')).toBeTruthy();
+    expect(dialog.getByText('Документов, которые больше не видны в сверке: 1.')).toBeTruthy();
+    expect(dialog.queryByText('Платёж, который стал недоступен')).toBeNull();
     expect(save).toHaveProperty('disabled', true);
     fireEvent.submit(element.querySelector('form')!);
     expect(apiService.terminateContract).not.toHaveBeenCalled();
     fireEvent.change(dialog.getByLabelText('Финансовые условия', { exact: true }), { target: { value: 'Остаток 550 руб.' } });
     fireEvent.click(accept);
+    expect(dialog.queryByRole('table', { name: 'Изменения сумм при сверке' })).toBeNull();
     fireEvent.click(save);
     await waitFor(() => expect(apiService.terminateContract).toHaveBeenCalledExactlyOnceWith(
       77, expect.any(String), 'Договор прекращается по соглашению', null, 'Остаток 550 руб.', { financialReviewVersion: 'review-two' }));

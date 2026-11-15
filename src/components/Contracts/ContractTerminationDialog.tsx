@@ -43,6 +43,7 @@ const invoiceHref = (invoice: { id: number; direction: string }) =>
 
 type TerminationInvoice = NonNullable<ContractTerminationCheck['invoices']>[number];
 type SettlementInvoice = Pick<TerminationInvoice, 'number' | 'paid' | 'outstanding' | 'cancelledOutstanding'>;
+type ReviewAmounts = Pick<TerminationInvoice, 'id' | 'paid' | 'outstanding' | 'cancelledOutstanding'>;
 type Installment = NonNullable<TerminationInvoice['installments']>[number];
 type SettlementOutcome = {
   additionalPayment: number;
@@ -90,6 +91,17 @@ function compareInstallments(previous: Installment[] | undefined, current: Insta
   }
   for (const [id, before] of remaining) changes.push({ id, before });
   return changes;
+}
+
+function compareReviewedAmounts<T extends ReviewAmounts>(previous: T[] = [], current: T[] = []) {
+  const remaining = new Map(previous.map(item => [item.id, item]));
+  const changes = current.flatMap(after => {
+    const before = remaining.get(after.id);
+    remaining.delete(after.id);
+    return !before || before.paid !== after.paid || before.outstanding !== after.outstanding
+      || (before.cancelledOutstanding ?? 0) !== (after.cancelledOutstanding ?? 0) ? [{ before, after }] : [];
+  });
+  return { changes, noLongerVisible: remaining.size };
 }
 
 const closableInvoiceAmount = (invoice: TerminationInvoice | undefined) =>
@@ -146,7 +158,7 @@ export function ContractTerminationDialog({
   const closedStatus = checkResult?.contractStatus === 'Terminated' || checkResult?.contractStatus === 'Cancelled'
     ? checkResult.contractStatus : null;
   const check = closedStatus ? null : checkResult;
-  const [reviewedFinancialVersion, setReviewedFinancialVersion] = useState<string | null>(null);
+  const [reviewedFinancialCheck, setReviewedFinancialCheck] = useState<ContractTerminationCheck | null>(null);
   const [checkError, setCheckError] = useState('');
   const [submitError, setSubmitError] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -186,7 +198,7 @@ export function ContractTerminationDialog({
         }
         closureToVerify.current = null;
       }
-      setReviewedFinancialVersion(previous => previous ?? value.financialReviewVersion ?? null);
+      if (value.financialReviewVersion) setReviewedFinancialCheck(previous => previous ?? value);
       setCheck(value);
     }).catch(error => {
       if (current()) setCheckError(extractDisplayErrorMessage(error, 'Не удалось проверить неоплаченные счета договора.'));
@@ -389,13 +401,29 @@ export function ContractTerminationDialog({
     ? previewInstallmentClosure(selectedInvoice, amountToClose, cancellation.scope === 'UnpaidInstallmentsOnly')
     : [];
   const invalidAgreedAmount = Boolean(agreedAmount.trim()) && difference === null;
-  const financialReviewChanged = Boolean(check?.financialReviewVersion && reviewedFinancialVersion
-    && check.financialReviewVersion !== reviewedFinancialVersion);
+  const financialReviewChanged = Boolean(check?.financialReviewVersion && reviewedFinancialCheck?.financialReviewVersion
+    && check.financialReviewVersion !== reviewedFinancialCheck.financialReviewVersion);
   const calculatedSettlementChanged = difference !== null && settlementBeforeRefresh !== null
     && check?.settlementVersion !== settlementBeforeRefresh.version;
   const settlementNeedsReview = financialReviewChanged || calculatedSettlementChanged;
+  const manualReviewChanged = financialReviewChanged && !calculatedSettlementChanged;
+  const invoiceReview = manualReviewChanged
+    ? compareReviewedAmounts(reviewedFinancialCheck?.invoices, check?.invoices) : null;
+  const paymentReview = manualReviewChanged
+    ? compareReviewedAmounts(reviewedFinancialCheck?.standalonePayments, check?.standalonePayments) : null;
+  const manualReviewRows: { key: string; label: string; before?: ReviewAmounts; after: ReviewAmounts; isInvoice: boolean }[] = [
+    ...(invoiceReview?.changes ?? []).map(({ before, after }) => ({
+      key: `invoice:${after.id}`, label: `Счёт ${after.number || `№ ${after.id}`}`, before, after, isInvoice: true,
+    })),
+    ...(paymentReview?.changes ?? []).map(({ before, after }) => ({
+      key: `payment:${after.id}`, label: `Платёж ${after.reference || `№ ${after.id}`}`, before, after, isInvoice: false,
+    })),
+  ];
+  const unseenReviewRows = (invoiceReview?.noLongerVisible ?? 0) + (paymentReview?.noLongerVisible ?? 0);
+  const showClosedDebt = manualReviewRows.some(({ isInvoice, before, after }) =>
+    isInvoice && (before?.cancelledOutstanding ?? 0) !== (after.cancelledOutstanding ?? 0));
   const confirmFinancialReview = () => {
-    setReviewedFinancialVersion(check?.financialReviewVersion ?? null);
+    setReviewedFinancialCheck(check?.financialReviewVersion ? check : null);
     setSettlementBeforeRefresh(null);
     setSubmitError('');
   };
@@ -965,9 +993,35 @@ export function ContractTerminationDialog({
               <textarea required={requiresFinancialTerms} maxLength={2000} rows={2} value={financialTerms}
                 onChange={event => setFinancialTerms(event.target.value)} className={inputClass} />
             </label>
-            {financialReviewChanged && !calculatedSettlementChanged && (
+            {manualReviewChanged && (
               <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
                 <p role="status">Счета или платежи изменились. Сверьте текущие суммы и проверьте введённые финансовые условия.</p>
+                {manualReviewRows.length > 0 && (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left tabular-nums">
+                      <caption className="pb-1 text-left font-semibold">Изменения сумм при сверке</caption>
+                      <thead><tr>
+                        <th scope="col" className="p-1">Документ</th>
+                        <th scope="col" className="p-1">Оплачено до и после</th>
+                        <th scope="col" className="p-1">Остаток до и после</th>
+                        {showClosedDebt && <th scope="col" className="p-1">Закрыто долга до и после</th>}
+                      </tr></thead>
+                      <tbody>{manualReviewRows.map(({ key, label, before, after, isInvoice }) => (
+                        <tr key={key} className="border-t border-amber-200">
+                          <th scope="row" className="p-1 font-medium">{label}
+                            {!before && <span className="block text-xs font-normal">Появился в сверке</span>}
+                          </th>
+                          <td className="p-1">{before ? money(before.paid) : '—'} → {money(after.paid)}</td>
+                          <td className="p-1">{before ? money(before.outstanding) : '—'} → {money(after.outstanding)}</td>
+                          {showClosedDebt && <td className="p-1">{isInvoice
+                            ? `${before ? money(before.cancelledOutstanding ?? 0) : '—'} → ${money(after.cancelledOutstanding ?? 0)}`
+                            : '—'}</td>}
+                        </tr>
+                      ))}</tbody>
+                    </table>
+                  </div>
+                )}
+                {unseenReviewRows > 0 && <p>Документов, которые больше не видны в сверке: {unseenReviewRows}.</p>}
                 <button type="button" className="font-medium underline" onClick={confirmFinancialReview}>Подтвердить сверку</button>
               </div>
             )}
