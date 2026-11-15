@@ -1211,6 +1211,45 @@ describe('TaskJournal', () => {
     expect(screen.queryByRole('button', { name: back })).toBeNull();
   });
 
+  it('clears the return to an old department when the selected employee moves', async () => {
+    const admin = { id: 7, name: 'Администратор', email: 'admin@example.test', departmentId: 1, department: 'Офис' };
+    const employee = { ...admin, id: 8, name: 'Анна', email: 'anna@example.test' };
+    const moved = { ...employee, departmentId: 2, department: 'Бухгалтерия' };
+    const key = 'pp.task_journal.filters.v1.user:7';
+    const label = 'Календарь сотрудника или отдела';
+    const back = 'Вернуться к отделу «Офис»';
+    await renderJournal([createTask()], { initialView: 'calendar', assignees: [admin, employee], waitForTitle: null });
+    const select = await screen.findByLabelText(label);
+    await within(select).findByText('Офис (отдел)');
+    fireEvent.change(select, { target: { value: 'department:1' } });
+    fireEvent.change(select, { target: { value: '8' } });
+    expect(screen.getByRole('button', { name: back })).toBeTruthy();
+
+    let resolveRoster!: (items: typeof admin[]) => void;
+    apiMock.getTaskJournalAssignees.mockImplementationOnce(() => new Promise(resolve => { resolveRoster = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить список календарей' }));
+    await waitFor(() => expect(resolveRoster).toBeTypeOf('function'));
+    expect(select).toHaveProperty('value', '8');
+    expect(screen.queryByRole('button', { name: back })).toBeNull();
+    expect(JSON.parse(window.localStorage.getItem(key) ?? '{}').calendarDepartmentReturn).toMatchObject({ value: '1' });
+
+    await act(async () => resolveRoster([admin, moved]));
+    await within(select).findByText('Бухгалтерия (отдел)');
+    expect(within(select).getByText('Офис (отдел)')).toBeTruthy();
+    expect(select).toHaveProperty('value', '8');
+    expect(screen.queryByRole('button', { name: back })).toBeNull();
+    await waitFor(() => expect(JSON.parse(window.localStorage.getItem(key) ?? '{}').calendarDepartmentReturn).toBeNull());
+
+    apiMock.getTaskJournalAssignees.mockResolvedValueOnce([admin, employee]);
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить список календарей' }));
+    await within(select).findByText('Анна');
+    expect(within(select).queryByText('Бухгалтерия (отдел)')).toBeNull();
+    expect(screen.queryByRole('button', { name: back })).toBeNull();
+    fireEvent.change(select, { target: { value: 'department:1' } });
+    fireEvent.change(select, { target: { value: '8' } });
+    expect(screen.getByRole('button', { name: back })).toBeTruthy();
+  });
+
   it.each(['still-visible', 'lost-access', 'legacy-name'] as const)(
     'revalidates the parent department when rights change in an employee calendar: %s',
     async (scenario) => {

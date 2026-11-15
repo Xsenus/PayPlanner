@@ -4692,7 +4692,13 @@ export function TaskJournal({
   const calendarEmployeeUnresolved = requestedCalendarEmployeeId !== null && !selectedCalendarEmployee;
   const returnDepartmentKey = selectedCalendarEmployee
     ? getCalendarDepartmentKey(calendarDepartmentReturn, calendarDepartmentScope, legacyCalendarDepartments, calendarDepartments) : null;
-  const returnDepartment = returnDepartmentKey ? calendarDepartments.get(returnDepartmentKey) : undefined;
+  const previousDepartment = returnDepartmentKey ? calendarDepartments.get(returnDepartmentKey) : undefined;
+  const returnDepartment = selectedCalendarEmployee && previousDepartment?.ids.has(selectedCalendarEmployee.id)
+    ? previousDepartment : undefined;
+  useEffect(() => {
+    if (!selectedCalendarEmployee || !calendarDepartmentReturn || returnDepartment) return;
+    setCalendarDepartmentReturn(previous => previous === calendarDepartmentReturn ? null : previous);
+  }, [calendarDepartmentReturn, returnDepartment, selectedCalendarEmployee]);
   const calendarSelectionUnresolved = calendarDepartmentUnresolved || calendarEmployeeUnresolved;
   const departmentCalendarRosterPending = calendarLayout && !isAdminUser && taskCalendarViewScope === 'department'
     && !calendarRosterReady && !offlineCalendarSnapshot;
