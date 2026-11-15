@@ -8,6 +8,8 @@ import { USER_NOTIFICATIONS_EVENT } from '../../utils/userNotifications';
 import { TaskJournal } from './TaskJournal';
 import type { CaseCalendarEvent } from '../../types';
 
+const fullCalendarPage = () => Array.from({ length: 200 }, (_, index) => createTask({ id: 101 + index }));
+
 describe('TaskJournal', () => {
   setupTaskJournalTests();
 
@@ -109,8 +111,8 @@ describe('TaskJournal', () => {
   });
 
   it('rejects a calendar load when an empty page arrives before the reported total', async () => {
-    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [createTask()], page: 1, pageSize: 200, total: 2 });
-    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [], page: 2, pageSize: 200, total: 2 });
+    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: fullCalendarPage(), page: 1, pageSize: 200, total: 201 });
+    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [], page: 2, pageSize: 200, total: 201 });
     await expect(loadAllTaskJournalItems()).rejects.toThrow('неполную выборку');
   });
 
@@ -253,14 +255,14 @@ describe('TaskJournal', () => {
   });
 
   it('rejects a changing total and stops paging an aborted calendar request', async () => {
-    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [createTask()], page: 1, pageSize: 200, total: 2 });
-    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [], page: 2, pageSize: 200, total: 1 });
+    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: fullCalendarPage(), page: 1, pageSize: 200, total: 201 });
+    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [], page: 2, pageSize: 200, total: 200 });
     await expect(loadAllTaskJournalItems()).rejects.toThrow('изменилась');
     apiMock.getTaskJournalItems.mockReset();
     const controller = new AbortController();
     apiMock.getTaskJournalItems.mockImplementationOnce(async () => {
       controller.abort();
-      return { items: [createTask()], page: 1, pageSize: 200, total: 2 };
+      return { items: [createTask()], page: 1, pageSize: 200, total: 1 };
     });
     await expect(loadAllTaskJournalItems(undefined, false, true, 'dueAt', 'asc', false, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
     expect(apiMock.getTaskJournalItems).toHaveBeenCalledTimes(1);
@@ -305,15 +307,15 @@ describe('TaskJournal', () => {
   });
 
   it('rejects repeated task IDs across calendar pages instead of counting them twice', async () => {
-    const first = createTask({ id: 101 });
-    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [first], page: 1, pageSize: 200, total: 2 });
-    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [first], page: 2, pageSize: 200, total: 2 });
+    const items = fullCalendarPage();
+    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items, page: 1, pageSize: 200, total: 201 });
+    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [items[0]], page: 2, pageSize: 200, total: 201 });
     await expect(loadAllTaskJournalItems()).rejects.toThrow('повторилась');
   });
 
   it('rejects a growing total and duplicate IDs on a single calendar page', async () => {
-    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [createTask({ id: 101 })], page: 1, pageSize: 200, total: 2 });
-    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [createTask({ id: 102 })], page: 2, pageSize: 200, total: 3 });
+    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: fullCalendarPage(), page: 1, pageSize: 200, total: 201 });
+    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [createTask({ id: 301 })], page: 2, pageSize: 200, total: 202 });
     await expect(loadAllTaskJournalItems()).rejects.toThrow('изменилась');
     apiMock.getTaskJournalItems.mockReset();
     const task = createTask({ id: 101 });
@@ -322,10 +324,24 @@ describe('TaskJournal', () => {
   });
 
   it('loads distinct tasks across all calendar pages in order', async () => {
-    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [createTask({ id: 101 })], page: 1, pageSize: 200, total: 2 });
-    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [createTask({ id: 102 })], page: 2, pageSize: 200, total: 2 });
+    const items = fullCalendarPage();
+    const last = createTask({ id: 301 });
+    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items, page: 1, pageSize: 200, total: 201 });
+    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [last], page: 2, pageSize: 200, total: 201 });
     const result = await loadAllTaskJournalItems();
-    expect(result.map((task) => task.id)).toEqual([101, 102]);
+    expect(result.map((task) => task.id)).toEqual([...items.map(task => task.id), last.id]);
+  });
+
+  it.each([
+    [{ page: 2 }, 'неподходящую страницу'],
+    [{ pageSize: 100 }, 'неподходящую страницу'],
+    [{ total: -1 }, 'неподходящую страницу'],
+    [{ total: 0 }, 'неполную выборку'],
+    [{ total: 2 }, 'неполную выборку'],
+  ] as const)('rejects task rows that conflict with their page metadata: %j', async (metadata, message) => {
+    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [createTask()], page: 1, pageSize: 200, total: 1, ...metadata });
+    await expect(loadAllTaskJournalItems()).rejects.toThrow(message);
+    expect(apiMock.getTaskJournalItems).toHaveBeenCalledTimes(1);
   });
 
   it('warns when a calendar refresh returns an incomplete page and clears the warning on retry', async () => {
@@ -333,7 +349,6 @@ describe('TaskJournal', () => {
     await screen.findByTestId('task-calendar-task-101');
     apiMock.getTaskJournalItems.mockReset();
     apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [createTask({ id: 102, title: 'Частичная задача' })], page: 1, pageSize: 200, total: 2 });
-    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [], page: 2, pageSize: 200, total: 2 });
     fireEvent.click(screen.getByRole('button', { name: /Нагрузка/i }));
     expect((await screen.findByRole('alert')).textContent).toContain('могут быть неполными или устаревшими');
     expect(screen.queryByTestId('task-timeline-task-102')).toBeNull();

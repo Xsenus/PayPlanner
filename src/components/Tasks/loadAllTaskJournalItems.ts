@@ -30,8 +30,15 @@ export async function loadAllTaskJournalItems(
       sortBy,
       sortDir,
     }, { signal });
+    signal?.throwIfAborted();
+    if (response.page !== page || response.pageSize !== pageSize || !Number.isSafeInteger(response.total) || response.total < 0) {
+      throw new Error('Сервер вернул неподходящую страницу задач календаря.');
+    }
     if (page > 1 && response.total !== total) {
       throw new Error('Выборка задач изменилась во время загрузки календаря.');
+    }
+    if (response.items.length !== Math.min(pageSize, response.total - items.length)) {
+      throw new Error('Сервер вернул неполную выборку задач календаря.');
     }
     for (const task of response.items) {
       if (seenIds.has(task.id)) throw new Error('Задача повторилась на страницах календаря.');
@@ -39,12 +46,6 @@ export async function loadAllTaskJournalItems(
     }
     items.push(...response.items);
     total = response.total;
-
-    if (response.items.length === 0) {
-      if (items.length < total) throw new Error('Сервер вернул неполную выборку задач календаря.');
-      break;
-    }
-
     page += 1;
   }
 
