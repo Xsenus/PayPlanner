@@ -52,6 +52,7 @@ export function CaseDiskFolder({
   const [choosingFolder, setChoosingFolder] = useState(false);
   const [relativePath, setRelativePath] = useState('');
   const verifiedBinding = useRef<{ caseId: number; scope: string; version: string | null } | null>(null);
+  const verifiedSubfolder = useRef<{ caseId: number; scope: string; bindingVersion: string; path: string; version: string } | null>(null);
   const pathSegments = relativePath ? relativePath.split('/') : [];
   const [offset, setOffset] = useState(0);
   const [previousOffsets, setPreviousOffsets] = useState<number[]>([]);
@@ -163,6 +164,7 @@ export function CaseDiskFolder({
         setOffset(0);
         setPreviousOffsets([]);
         setListingFolderVersion(undefined);
+        verifiedSubfolder.current = null;
         parentPages.current.clear();
       }
       verifiedBinding.current = { caseId, scope: ownerScope, version: value.version ?? null };
@@ -206,11 +208,33 @@ export function CaseDiskFolder({
     const current = () => operation.isCurrent() && isCurrentBindingEpoch(bindingEpoch) && !controller.signal.aborted;
     const { caseId, relativePath, offset, previousOffsets, binding, listingFolderVersion } = listingRequest;
     if (!binding.version) return;
-    const load = listingFolderVersion
-      ? apiService.listCaseDiskFolder(caseId, relativePath, offset, binding.version, controller.signal, listingFolderVersion)
+    const lastFolder = verifiedSubfolder.current;
+    const previousVersion = lastFolder?.caseId === caseId && lastFolder.scope === ownerScope
+      && lastFolder.bindingVersion === binding.version && lastFolder.path === relativePath ? lastFolder.version : undefined;
+    const expectedVersion = listingFolderVersion ?? previousVersion;
+    const unavailable = (message: string, notFound: boolean) => {
+      if (notFound) {
+        setCopySelection(null);
+        setCopyReceipt(null);
+        setMessage('');
+      }
+      setListingResult({ request: listingRequest, listing: { kind: 'unavailable', message, notFound } });
+    };
+    const changedFolder = 'Открытая подпапка изменилась. Выберите её заново из папки дела.';
+    const load = expectedVersion
+      ? apiService.listCaseDiskFolder(caseId, relativePath, offset, binding.version, controller.signal, expectedVersion)
       : apiService.listCaseDiskFolder(caseId, relativePath, offset, binding.version, controller.signal);
     void load.then(value => {
       if (!current()) return;
+      if (expectedVersion && value.folderVersion !== expectedVersion) {
+        unavailable(value.folderVersion ? changedFolder : 'Не удалось подтвердить подпапку. Повторите загрузку списка.',
+          Boolean(value.folderVersion));
+        return;
+      }
+      if (relativePath && value.folderVersion && binding.version) {
+        verifiedSubfolder.current = { caseId, scope: ownerScope, bindingVersion: binding.version,
+          path: relativePath, version: value.folderVersion };
+      }
       if (offset > 0 && value.items.length === 0 && value.nextOffset == null) {
         setOffset(previousOffsets.at(-1) ?? 0);
         setPreviousOffsets(previousOffsets.slice(0, -1));
@@ -225,24 +249,19 @@ export function CaseDiskFolder({
       } else {
         const changedSubfolder = failure instanceof ApiHttpFailure && failure.status === 409 && Boolean(relativePath);
         const notFound = failure instanceof ApiHttpFailure && failure.status === 404;
-        if (notFound || changedSubfolder) {
-          setCopySelection(null);
-          setCopyReceipt(null);
-          setMessage('');
-        }
-        const displayMessage = changedSubfolder ? 'Открытая подпапка изменилась. Выберите её заново из папки дела.'
+        const displayMessage = changedSubfolder ? changedFolder
           : notFound && relativePath ? 'Открытая подпапка недоступна. Проверьте её расположение в папке дела.' : message;
-        setListingResult({ request: listingRequest,
-          listing: { kind: 'unavailable', message: displayMessage, notFound: notFound || changedSubfolder } });
+        unavailable(displayMessage, notFound || changedSubfolder);
       }
     });
     return () => controller.abort();
-  }, [listingRequest, captureBindingEpoch, isCurrentBindingEpoch, markBindingUnavailable]);
+  }, [listingRequest, captureBindingEpoch, isCurrentBindingEpoch, markBindingUnavailable, ownerScope]);
 
   const navigate = useCallback((path: string, nextOffset = 0, expectedFolderVersion?: string) => {
     setError('');
     if (nextOffset === 0) setPreviousOffsets([]);
     if (path !== relativePath) {
+      verifiedSubfolder.current = null;
       setCopySelection(null);
       setCopySearch('');
       setMessage('');
@@ -348,7 +367,7 @@ export function CaseDiskFolder({
           setMessage('');
         }
         setError(failure.status === 409
-          ? 'Папка изменилась во время скачивания. Выберите файл в обновлённом списке.'
+          ? 'Папка изменилась во время скачивания.'
           : 'Файл недоступен для скачивания. Проверьте обновлённый список папки.');
         setListingRevision(value => value + 1);
       }

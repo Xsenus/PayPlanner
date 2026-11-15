@@ -365,24 +365,37 @@ it('offers to recheck the binding when the root folder is unavailable', async ()
   expect(list).toHaveBeenCalledOnce();
 });
 
-it.each([404, 409])('refreshes the same subfolder after a rejected download (%s)', async status => {
+it.each([404, 409])('uses the confirmed subfolder when recovering from a rejected download (%s)', async status => {
   const binding = vi.mocked(apiService.getCaseDiskFolder);
   binding.mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
   const list = vi.mocked(apiService.listCaseDiskFolder);
-  list.mockResolvedValueOnce({ items: [{ name: 'Суд', isDirectory: true, size: null, modified: null }], nextOffset: null, pageSize: 100 })
+  const root = { items: [{ name: 'Суд', isDirectory: true, size: null, modified: null }], nextOffset: null, pageSize: 100 };
+  const currentVersion = status === 409 ? 'refreshed-court' : 'original-court';
+  const refreshed = { items: [{ name: 'Оставшийся.pdf', isDirectory: false, size: 123, modified: null }],
+    nextOffset: null, pageSize: 100, folderVersion: currentVersion };
+  list.mockResolvedValueOnce(root)
     .mockResolvedValueOnce({ items: [{ name: 'Перемещённый.pdf', isDirectory: false, size: 123, modified: null }], nextOffset: null, pageSize: 100, folderVersion: 'original-court' })
-    .mockResolvedValueOnce({ items: [{ name: 'Оставшийся.pdf', isDirectory: false, size: 123, modified: null }], nextOffset: null, pageSize: 100, folderVersion: 'refreshed-court' });
+    .mockResolvedValueOnce(refreshed).mockResolvedValueOnce(root).mockResolvedValueOnce(refreshed);
   const download = vi.mocked(apiService.downloadCaseDiskFile);
   download.mockRejectedValueOnce(new ApiHttpFailure(status, 'Папка или файл недоступны.'));
   render(<StaffDiskFolder />);
   fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Открыть' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Скачать' }));
+  if (status === 409) {
+    const back = await screen.findByRole('button', { name: 'Вернуться в папку дела' });
+    expect(screen.getByText('Папка изменилась во время скачивания.')).toBeTruthy();
+    expect(screen.queryByText('Оставшийся.pdf')).toBeNull();
+    expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal), 'original-court');
+    fireEvent.click(back);
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть' }));
+  }
   expect(await screen.findByText('Оставшийся.pdf')).toBeTruthy();
   expect(screen.queryByText('Перемещённый.pdf')).toBeNull();
-  expect(screen.getByRole('alert').textContent).toContain(status === 409
-    ? 'Папка изменилась во время скачивания.' : 'Файл недоступен для скачивания.');
-  expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal));
+  if (status === 404) {
+    expect(screen.getByRole('alert').textContent).toContain('Файл недоступен для скачивания.');
+    expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal), 'original-court');
+  }
   expect(binding).toHaveBeenCalledOnce();
   expect(download).toHaveBeenCalledExactlyOnceWith(42, 'Суд/Перемещённый.pdf', '"bound"', undefined, 'original-court');
   expect(downloadBlob).not.toHaveBeenCalled();
@@ -390,7 +403,7 @@ it.each([404, 409])('refreshes the same subfolder after a rejected download (%s)
   download.mockResolvedValueOnce({ blob: newBlob, fileName: 'Оставшийся.pdf' });
   fireEvent.click(screen.getByRole('button', { name: 'Скачать' }));
   await waitFor(() => expect(downloadBlob).toHaveBeenCalledExactlyOnceWith(newBlob, 'Оставшийся.pdf'));
-  expect(download).toHaveBeenLastCalledWith(42, 'Суд/Оставшийся.pdf', '"bound"', undefined, 'refreshed-court');
+  expect(download).toHaveBeenLastCalledWith(42, 'Суд/Оставшийся.pdf', '"bound"', undefined, currentVersion);
 });
 
 it('waits for a confirmed subfolder before downloading a listed file', async () => {
@@ -417,6 +430,36 @@ it('waits for a confirmed subfolder before downloading a listed file', async () 
   fireEvent.click(screen.getByRole('button', { name: 'Скачать' }));
   await waitFor(() => expect(downloadBlob).toHaveBeenCalledExactlyOnceWith(blob, file.name));
   expect(download).toHaveBeenCalledExactlyOnceWith(42, 'Суд/Решение.pdf', '"bound"', undefined, 'court-folder');
+});
+
+it('checks the confirmed subfolder when refreshing its first page and requires reopening a replacement', async () => {
+  vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
+  const list = vi.mocked(apiService.listCaseDiskFolder);
+  const empty = { items: [], pageSize: 100, nextOffset: null };
+  const root = { ...empty, items: [{ name: 'Суд', isDirectory: true, size: null, modified: null }] };
+  const old = { ...empty, folderVersion: 'old', items: [{ name: 'Старый.pdf', isDirectory: false, size: 10, modified: null }] };
+  const replacement = { ...empty, folderVersion: 'new', items: [{ name: 'Новый.pdf', isDirectory: false, size: 10, modified: null }] };
+  list.mockResolvedValueOnce(root).mockResolvedValueOnce(old).mockResolvedValueOnce(old)
+    .mockResolvedValueOnce(replacement).mockResolvedValueOnce(root).mockResolvedValueOnce(replacement);
+
+  render(<StaffDiskFolder />);
+  fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Открыть' }));
+  await screen.findByText('Старый.pdf');
+  fireEvent.click(screen.getByRole('button', { name: 'Обновить список' }));
+  await screen.findByText('Старый.pdf');
+  expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal), 'old');
+  fireEvent.click(screen.getByRole('button', { name: 'Обновить список' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('Выберите её заново из папки дела');
+  expect(screen.queryByText('Новый.pdf')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Скачать' })).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Вернуться в папку дела' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Открыть' }));
+  expect(await screen.findByText('Новый.pdf')).toBeTruthy();
+  expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal));
+  expect(apiService.downloadCaseDiskFile).not.toHaveBeenCalled();
+  expect(apiService.uploadCaseDocumentToBoundDiskFolder).not.toHaveBeenCalled();
 });
 
 it('hides old files after a rejected download and lists the new folder only after refreshing the binding', async () => {
@@ -702,7 +745,7 @@ it.each([
   else if (available) await screen.findByText('На этой странице нет файлов и папок.');
   else expect(await screen.findByRole('button', { name: 'Вернуться в папку дела' })).toBeTruthy();
   expect(list).toHaveBeenCalledTimes(3);
-  expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal));
+  expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal), 'court-folder');
   expect(picker).toHaveProperty('value', '');
   expect(save).toHaveProperty('disabled', true);
   expect(copy).toHaveBeenCalledExactlyOnceWith(42, 17, '"bound"', undefined, 'Суд', 'court-folder');
@@ -720,7 +763,9 @@ it.each([new Error('Ответ потерян'), new ApiHttpFailure(503, 'Сер
     list.mockResolvedValueOnce({ ...empty, items: [{ ...file, name: 'Суд', isDirectory: true }] })
       .mockResolvedValueOnce({ ...empty, folderVersion: 'court-folder' })
       .mockImplementationOnce(() => new Promise(resolve => { completeList = resolve; }))
-      .mockImplementation(async () => ({ ...empty, folderVersion: failure === 'replaced after unknown' ? 'new-folder' : 'court-folder', items: [file] }));
+      .mockImplementation(async (_caseId, path) => path
+        ? { ...empty, folderVersion: failure === 'replaced after unknown' ? 'new-folder' : 'court-folder', items: [file] }
+        : { ...empty, items: [{ ...file, name: 'Суд', isDirectory: true }] });
     const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder);
     const replaced = failure === 'replaced after unknown';
     if (replaced) copy.mockRejectedValueOnce(new Error('Ответ потерян'));
@@ -744,20 +789,24 @@ it.each([new Error('Ответ потерян'), new ApiHttpFailure(503, 'Сер
     expect(screen.queryByRole('button', { name: 'Скачать сохранённую копию' })).toBeNull();
     const retry = screen.getByRole('button', { name: 'Повторить сохранение копии' });
     expect(retry).toHaveProperty('disabled', true);
-    expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal));
+    expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal), 'court-folder');
     expect(copy).toHaveBeenCalledTimes(1);
     const refreshedVersion = replaced ? 'new-folder' : 'court-folder';
     completeList({ ...empty, folderVersion: refreshedVersion, items: [file] });
-    expect(await screen.findByRole('button', { name: 'Скачать' })).toBeTruthy();
     expect(copy).toHaveBeenCalledTimes(1);
     if (replaced) {
-      expect(await screen.findByText(/Результат записи в прежнюю подпапку не подтверждён/)).toBeTruthy();
+      const root = await screen.findByRole('button', { name: 'Вернуться в папку дела' });
+      expect(screen.queryByRole('button', { name: 'Скачать' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'Повторить сохранение копии' })).toBeNull();
+      fireEvent.click(root);
+      fireEvent.click(await screen.findByRole('button', { name: 'Открыть' }));
+      await screen.findByRole('button', { name: 'Скачать' });
       const save = screen.getByRole('button', { name: 'Сохранить в открытую подпапку' });
       expect(save).toHaveProperty('disabled', true);
       fireEvent.change(screen.getByLabelText('Документ из карточки дела'), { target: { value: '17' } });
       fireEvent.click(save);
     } else {
+      expect(await screen.findByRole('button', { name: 'Скачать' })).toBeTruthy();
       fireEvent.click(retry);
     }
     expect(await screen.findByText('Документ сохранён в папке дела.')).toBeTruthy();
@@ -815,7 +864,7 @@ it.each([true, false])('keeps the subfolder open after a confirmed copy when its
   expect(download).toHaveBeenCalledExactlyOnceWith(42, savedPath, '"bound"', undefined, 'court-folder');
   expect(screen.getByText('Документ сохранён в папке дела.')).toBeTruthy();
   expect(copy).toHaveBeenCalledExactlyOnceWith(42, 17, '"bound"', undefined, 'Суд', 'court-folder');
-  expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal));
+  expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal), 'court-folder');
   fireEvent.click(screen.getByRole('button', { name: 'На уровень выше' }));
   expect(screen.queryByText('Документ сохранён в папке дела.')).toBeNull();
   expect(screen.queryByText(/Путь внутри папки дела:/)).toBeNull();
@@ -830,7 +879,7 @@ it.each([true, false])('keeps the subfolder open after a confirmed copy when its
   rerender(<StaffDiskFolder documents={[document]} bindingRevision={1} />);
   if (visible) await screen.findByRole('button', { name: 'Скачать' });
   else await screen.findByText('На этой странице нет файлов и папок.');
-  expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal));
+  expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal), 'court-folder');
   expect(screen.getByRole('button', { name: 'Сохранить в открытую подпапку' })).toHaveProperty('disabled', true);
   expect(screen.getByLabelText('Документ из карточки дела')).toHaveProperty('value', '');
   expect(copy).toHaveBeenCalledTimes(1);
