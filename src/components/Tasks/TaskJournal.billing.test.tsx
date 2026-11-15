@@ -2051,7 +2051,7 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
   });
 
-  it('leaves a match for manual review when a selected task on another page has the same name', async () => {
+  it('requires manual review of the same name across pages, including before linking', async () => {
     const first = createTask({ id: 700, title: 'Подготовка заявления', billingStatus: 'unbilled' });
     const repeated = createTask({ ...first, id: 800, title: ' ПОДГОТОВКА  заявления ' });
     const unique = createTask({ ...first, id: 801, title: 'Отправка документов' });
@@ -2081,9 +2081,29 @@ describe('TaskJournal', () => {
     expect(repeatedCheckbox).toHaveProperty('checked', false);
     fireEvent.click(dialog.getByText('Выбрано вне текущего списка (1)'));
     fireEvent.click(dialog.getByRole('button', { name: 'Снять отметку с задачи №700' }));
-    fireEvent.click(dialog.getByRole('button', { name: 'Отметить совпадения на странице (1)' }));
-    await waitFor(() => expect(repeatedCheckbox).toHaveProperty('checked', true));
+    const quickMatch = dialog.getByRole('button', { name: 'Отметить совпадения на странице (1)' });
+    fireEvent.click(quickMatch);
+    fireEvent.click(await dialog.findByText('Совпадения для ручной проверки (1)'));
+    expect(dialog.getByText(/У клиента есть несколько задач с таким названием/)).toBeTruthy();
+    expect(repeatedCheckbox).toHaveProperty('checked', false);
+    expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({
+      clientId: first.clientId, billingStatus: 'unbilled', status: 'all', page: 1, pageSize: 200,
+    }), expect.objectContaining({ cache: 'no-store' }));
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+
+    tasks.shift();
+    fireEvent.click(quickMatch);
+    await waitFor(() => expect(repeatedCheckbox).toHaveProperty('checked', true));
+    tasks.unshift(first);
+    fireEvent.click(dialog.getByRole('button', { name: 'Привязать к счёту' }));
+    await dialog.findByText(/Сняты быстрые отметки, которые больше не удалось подтвердить: 1/);
+    expect(repeatedCheckbox).toHaveProperty('checked', false);
+    expect(dialog.getByRole('checkbox', { name: /№801/ })).toHaveProperty('checked', true);
+    expect(dialogMock.confirm).not.toHaveBeenCalled();
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+
+    fireEvent.click(repeatedCheckbox);
+    expect(repeatedCheckbox).toHaveProperty('checked', true);
   });
 
   it.each(['complete', 'changed', 'large', 'wrong page'] as const)('checks already linked names before quick selection (%s)', async scenario => {

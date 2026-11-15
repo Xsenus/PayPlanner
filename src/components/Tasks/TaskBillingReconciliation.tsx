@@ -15,8 +15,8 @@ const taskPageSize = 100;
 const invoicePageSize = 25;
 const invoiceLinkTaskLimit = 100;
 const taskRefreshBatchSize = 75;
-const linkedMatchPageSize = 200;
-const linkedMatchMaxPages = 3;
+const workMatchPageSize = 200;
+const workMatchMaxPages = 3;
 const dateFormatter = new Intl.DateTimeFormat('ru-RU');
 const amountFormatter = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' });
 const quantityFormatter = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 6 });
@@ -60,12 +60,12 @@ type SelectionReviewRow = {
   invoiceId?: number;
 };
 
-function RemovedWorkDetails({ rows, clientId, legalEntityId }: {
-  rows: SelectionReviewRow[]; clientId?: number | null; legalEntityId?: number | null;
+function RemovedWorkDetails({ rows, clientId, legalEntityId, title = 'Какие задачи изменились' }: {
+  rows: SelectionReviewRow[]; clientId?: number | null; legalEntityId?: number | null; title?: string;
 }) {
   return (
     <details className="mt-1 rounded border px-2 py-1">
-      <summary className="cursor-pointer font-medium">Какие задачи изменились ({rows.length})</summary>
+      <summary className="cursor-pointer font-medium">{title} ({rows.length})</summary>
       <ul className="mt-1 max-h-40 space-y-1 overflow-y-auto">
         {rows.map(task => <li key={task.id} className="break-words">
           {task.title !== undefined ? <><CheckedTaskLinks ids={[task.id]} /> {task.title}</> : `№${task.id}`}
@@ -265,11 +265,11 @@ export async function readSelectedUnbilledTasks(
   });
 }
 
-function confirmLinkedTaskPage(
+function confirmWorkMatchPage(
   response: Awaited<ReturnType<typeof apiService.getTaskJournalItems>>,
-  invoiceId: number,
   page: number,
   pageSize: number,
+  matchesScope: (task: TaskJournalItem) => boolean,
 ) {
   if (!Number.isSafeInteger(response.total) || response.total < 0 || response.page !== page || response.pageSize !== pageSize) {
     throw new Error('Не удалось подтвердить количество и страницу связанных задач.');
@@ -278,37 +278,49 @@ function confirmLinkedTaskPage(
   if (response.items.length !== expectedCount || new Set(response.items.map(task => task.id)).size !== response.items.length) {
     throw new Error('Список связанных задач изменился при загрузке. Повторите запрос.');
   }
-  if (response.items.some(task => task.billingInvoiceId !== invoiceId)) {
+  if (!response.items.every(matchesScope)) {
     throw new Error('Не удалось подтвердить связь задач со счётом.');
   }
 }
 
-async function readLinkedWorkNames(invoiceId: number, positionNames: ReadonlySet<string>, signal: AbortSignal) {
-  const linkedNames = new Set<string>();
-  const seenIds = new Set<number>();
+async function readWorkMatchPages(
+  filters: TaskJournalListParams,
+  matchesScope: (task: TaskJournalItem) => boolean,
+  signal: AbortSignal,
+) {
+  const items = new Map<number, TaskJournalItem>();
   let total: number | undefined;
-  for (let page = 1; page <= linkedMatchMaxPages; page++) {
-    const response = await apiService.getTaskJournalItems({
-      billingInvoiceId: invoiceId, status: 'all', page, pageSize: linkedMatchPageSize,
-    }, { signal });
+  for (let page = 1; page <= workMatchMaxPages; page++) {
     signal.throwIfAborted();
-    confirmLinkedTaskPage(response, invoiceId, page, linkedMatchPageSize);
+    const response = await apiService.getTaskJournalItems({
+      ...filters, status: 'all', page, pageSize: workMatchPageSize,
+    }, { signal, cache: 'no-store' });
+    signal.throwIfAborted();
+    confirmWorkMatchPage(response, page, workMatchPageSize, matchesScope);
     total ??= response.total;
-    if (response.total !== total) {
-      throw new Error('Список связанных задач изменился.');
-    }
-    if (total > linkedMatchMaxPages * linkedMatchPageSize) return null;
+    if (response.total !== total) throw new Error('Список задач изменился при загрузке.');
+    if (total > workMatchMaxPages * workMatchPageSize) return null;
     for (const task of response.items) {
-      if (seenIds.has(task.id)) {
-        throw new Error('Не удалось подтвердить состав связанных задач.');
-      }
-      seenIds.add(task.id);
-      const name = normalizeWorkName(task.title);
-      if (positionNames.has(name)) linkedNames.add(name);
+      if (items.has(task.id)) throw new Error('Задача повторилась на нескольких страницах.');
+      items.set(task.id, task);
     }
-    if (seenIds.size === total) break;
+    if (items.size === total) break;
   }
-  return linkedNames;
+  return [...items.values()];
+}
+
+async function readLinkedWorkNames(invoiceId: number, positionNames: ReadonlySet<string>, signal: AbortSignal) {
+  const tasks = await readWorkMatchPages({ billingInvoiceId: invoiceId }, task => task.billingInvoiceId === invoiceId, signal);
+  return tasks && new Set(tasks.map(task => normalizeWorkName(task.title)).filter(name => positionNames.has(name)));
+}
+
+function findCandidateWorkIssue(task: TaskJournalItem, candidates: ReadonlyMap<string, TaskJournalItem | null>) {
+  const candidate = candidates.get(normalizeWorkName(task.title));
+  if (candidate === null) return 'У клиента есть несколько задач с таким названием.';
+  if (!candidate || candidate.id !== task.id || taskChangedSinceSelection(task, candidate)) {
+    return 'Задача изменилась или больше не подходит для сверки.';
+  }
+  return null;
 }
 
 function InvoiceLineQuantity({ item }: { item: InvoiceLineItem }) {
@@ -405,7 +417,7 @@ function LinkedInvoiceTasks({ invoiceId, expanded, onExpandedChange, position, o
     }, { signal: controller.signal })
       .then(data => {
         if (controller.signal.aborted) return;
-        confirmLinkedTaskPage(data, invoiceId, page, invoicePageSize);
+        confirmWorkMatchPage(data, page, invoicePageSize, task => task.billingInvoiceId === invoiceId);
         const lastPage = Math.max(1, Math.ceil(data.total / invoicePageSize));
         if (page > lastPage) {
           onPositionChange(previous => ({ ...previous, page: lastPage }));
@@ -587,6 +599,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const namedMatchCheck = useRef<AbortController | null>(null);
   const [linkedMatchNames, setLinkedMatchNames] = useState<{ invoice: Invoice; names: Set<string> } | null>(null);
   const [namedMatchError, setNamedMatchError] = useState<{ invoice: Invoice; message: string } | null>(null);
+  const [namedMatchReview, setNamedMatchReview] = useState<{ invoice: Invoice; rows: SelectionReviewRow[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [selectionToRefresh, setSelectionToRefresh] = useState<number[] | null>(() =>
     initialSelection.current.length ? initialSelection.current : null);
@@ -657,6 +670,22 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const hasCases = selected.length > 0 && selected.every(task => Boolean(task.clientCaseId));
   const invoiceCases = new Set([invoice?.clientCaseId, ...(invoice?.clientCaseIds ?? []), ...(invoice?.clientCases ?? []).map(item => item.id)]
     .filter((id): id is number => typeof id === 'number' && id > 0));
+  const readCandidateWork = async (names: ReadonlySet<string>, signal: AbortSignal) => {
+    // Search, contract and page filters in the dialog can hide another work with the same name.
+    const items = await readWorkMatchPages({
+      clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined, billingStatus: 'unbilled',
+    }, task => hasOwner(task) && task.billingStatus === 'unbilled', signal);
+    if (!items) return null;
+
+    const candidates = new Map<string, TaskJournalItem | null>();
+    for (const task of items) {
+      const name = normalizeWorkName(task.title);
+      if (!names.has(name) || task.billingInvoiceId != null || getChangedBillingStatus(task) || !task.clientCaseId
+        || (invoiceCases.size > 0 && !invoiceCases.has(task.clientCaseId))) continue;
+      candidates.set(name, candidates.has(name) ? null : task);
+    }
+    return candidates;
+  };
   const linkBlockReason = (task: TaskJournalItem) => {
     if (!canEditTask(task)) return 'Нет права менять учёт этой задачи.';
     if (task.billingInvoiceId != null) return 'Задача уже привязана к счёту.';
@@ -1130,6 +1159,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     saving.current = true;
     setBusy(true);
     setNamedMatchError(null);
+    setNamedMatchReview(null);
     try {
       const linkedNames = await readLinkedWorkNames(invoice.id, new Set(invoiceWorkPositions.keys()), controller.signal);
       if (controller.signal.aborted) return;
@@ -1138,7 +1168,24 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         return;
       }
       setLinkedMatchNames({ invoice, names: linkedNames });
-      const matches = matchingPageTasks.filter(task => !linkedNames.has(normalizeWorkName(task.title)));
+      const unlinked = matchingPageTasks.filter(task => !linkedNames.has(normalizeWorkName(task.title)));
+      if (!unlinked.length) return;
+      const candidates = await readCandidateWork(new Set(unlinked.map(task => normalizeWorkName(task.title))), controller.signal);
+      if (controller.signal.aborted || !active.current) return;
+      if (!candidates) {
+        setNamedMatchError({
+          invoice, message: 'У контрагента слишком много задач для быстрой проверки совпадений. Сверьте работы вручную.',
+        });
+        return;
+      }
+      const rows: SelectionReviewRow[] = [];
+      const matches = unlinked.filter(task => {
+        const reason = findCandidateWorkIssue(task, candidates);
+        if (!reason) return true;
+        rows.push({ id: task.id, title: task.title, removed: false, reason });
+        return false;
+      });
+      if (rows.length) setNamedMatchReview({ invoice, rows });
       for (const task of matches) {
         const position = quickMatchPosition(invoice.id, invoiceWorkPositions.get(normalizeWorkName(task.title)));
         if (position !== undefined) quickSelections.current.set(task.id, { position, task });
@@ -1146,7 +1193,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       selectTasks(matches);
     } catch {
       if (!controller.signal.aborted) setNamedMatchError({
-        invoice, message: 'Не удалось проверить задачи, уже привязанные к счёту. Повторите быструю отметку или сверьте работы вручную.',
+        invoice, message: 'Не удалось проверить задачи клиента и связи со счётом. Повторите быструю отметку или сверьте работы вручную.',
       });
     } finally {
       namedMatchCheck.current = null;
@@ -1387,8 +1434,13 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           setWriteError('Счёт изменился. Обновите задачи и счёт перед подтверждением привязки.');
           return;
         }
+        let candidates: Awaited<ReturnType<typeof readCandidateWork>> = null;
         try {
-          currentLinkedNames = await readLinkedWorkNames(invoice.id, new Set(invoiceWorkPositions.keys()), confirmation.signal);
+          const names = new Set(quickTasks.map(task => normalizeWorkName(task.title)));
+          [currentLinkedNames, candidates] = await Promise.all([
+            readLinkedWorkNames(invoice.id, new Set(invoiceWorkPositions.keys()), confirmation.signal),
+            readCandidateWork(names, confirmation.signal),
+          ]);
         } catch {
           if (confirmation.signal.aborted) return;
           currentLinkedNames = null;
@@ -1402,8 +1454,9 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           if (positionIssue) return [{ task, reason: positionIssue }];
           if (currentLinkedNames?.has(name)) return [{ task, reason: 'К счёту уже привязана задача с таким названием.' }];
           if ((taskWorkIds.get(name)?.size ?? 0) > 1) return [{ task, reason: 'Среди задач для сверки есть одноимённые работы.' }];
-          if (!currentLinkedNames) return [{ task, reason: 'Не удалось проверить задачи, уже привязанные к счёту.' }];
-          return [];
+          if (!currentLinkedNames || !candidates) return [{ task, reason: 'Не удалось проверить задачи клиента и связи со счётом.' }];
+          const candidateIssue = findCandidateWorkIssue(task, candidates);
+          return candidateIssue ? [{ task, reason: candidateIssue }] : [];
         });
         if (needsReview.length > 0) {
           unselectTasks(needsReview.map(({ task }) => task.id));
@@ -1603,9 +1656,16 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
                 {!canAddMatchingPageTasks && <span>За одну привязку можно выбрать до {invoiceLinkTaskLimit} задач.</span>}
               </div>
             ) : null}
-            {namedMatchCheck.current && <p role="status" className="text-sm">Проверяем задачи, уже привязанные к счёту…</p>}
+            {namedMatchCheck.current && <p role="status" className="text-sm">Проверяем задачи клиента и связи со счётом…</p>}
             {onlyNamedMatches && namedMatchError?.invoice === invoice && (
               <p role="alert" className="text-sm text-rose-700">{namedMatchError.message}</p>
+            )}
+            {onlyNamedMatches && namedMatchReview && namedMatchReview.invoice === invoice && (
+              <div role="status" className="text-sm text-amber-800">
+                <p>Часть совпадений требует ручной проверки. Эти задачи не отмечены автоматически.</p>
+                <RemovedWorkDetails rows={namedMatchReview.rows} clientId={clientId} legalEntityId={legalEntityId}
+                  title="Совпадения для ручной проверки" />
+              </div>
             )}
             {positionsByTask.size > 0 && (
               <p className="text-sm text-slate-600">

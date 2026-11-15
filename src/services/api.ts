@@ -5456,7 +5456,7 @@ export class ApiService {
 
   // ===== Task journal =====
   /** Загружает одну страницу задач; сервер применяет фильтры до COUNT и LIMIT. */
-  async getTaskJournalItems(params?: TaskJournalListParams, options?: Pick<RequestInit, 'signal'>) {
+  async getTaskJournalItems(params?: TaskJournalListParams, options?: Pick<RequestInit, 'signal' | 'cache'>) {
     const q = buildQuery({
       search: params?.search,
       status: params?.status,
