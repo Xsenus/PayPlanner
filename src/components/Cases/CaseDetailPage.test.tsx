@@ -4736,7 +4736,7 @@ describe('CaseDetailPage', () => {
     expect(screen.getByRole('textbox', { name: 'Номер задачи' })).toHaveProperty('value', '');
   });
 
-  it.each([true, false])('returns from one task to the earlier filtered case conversation (message visible: %s)', async visible => {
+  it.each(['same page', 'moved to first page', 'no longer visible'] as const)('returns from one task to the earlier filtered case conversation (%s)', async location => {
     const newer = { id: 21, taskId: 84, taskTitle: 'Проверить документы', text: 'Новое уточнение по другому вопросу',
       createdAt: '2026-05-19T11:00:00Z', attachments: [] };
     const older = { ...newer, id: 17, taskId: 42, taskTitle: 'Согласовать акт', text: 'Обсуждение на второй странице',
@@ -4747,8 +4747,11 @@ describe('CaseDetailPage', () => {
     feed.mockImplementation(async (_id, options) => {
       if (!options?.search) return { items: [] };
       if (options.before) {
-        const message = returning && !visible ? replacement : older;
+        const message = returning && location !== 'same page' ? replacement : older;
         return { items: [{ id: message.id, taskMessage: message }] };
+      }
+      if (returning && location === 'moved to first page') {
+        return { items: [{ id: older.id, taskMessage: older }], nextBefore: 'fresh-cursor' };
       }
       return { items: [{ id: newer.id, taskMessage: newer }], nextBefore: returning ? 'fresh-cursor' : 'first-cursor' };
     });
@@ -4779,15 +4782,17 @@ describe('CaseDetailPage', () => {
     await screen.findByText(older.text);
     returning = true;
     fireEvent.click(screen.getByRole('button', { name: 'Вернуться к прежней переписке' }));
-    const text = await screen.findByText(visible ? older.text : replacement.text);
-    expect(screen.getByText(newer.text)).toBeTruthy();
+    const moved = location === 'moved to first page';
+    const visible = location !== 'no longer visible';
+    await screen.findByText(moved || !visible ? replacement.text : older.text);
+    expect(screen.getByText(moved ? older.text : newer.text)).toBeTruthy();
     expect(search).toHaveProperty('value', 'Неприменённый поиск');
     expect(screen.getByRole('textbox', { name: 'Номер задачи' })).toHaveProperty('value', '');
     expect(feed).toHaveBeenLastCalledWith(15, expect.objectContaining({
       before: 'fresh-cursor', search: 'Уточнение', fromDate: '2026-05-01',
     }));
     if (visible) {
-      await waitFor(() => expect(document.activeElement).toBe(text.closest('article')));
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByText(older.text).closest('article')));
     } else {
       expect(screen.queryByText(older.text)).toBeNull();
       expect(screen.getByText(/Не удалось вернуться к сообщению/)).toBeTruthy();

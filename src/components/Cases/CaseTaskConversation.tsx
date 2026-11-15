@@ -172,10 +172,9 @@ export function CaseTaskConversation({
           ? items.find(item => item.taskMessage?.id === position.messageId)
           : findRefreshAnchor(items, refresh?.anchor);
         const previouslyOpen = position?.pageCount ?? refresh?.pageCount ?? 1;
-        const minimum = refresh?.pageCount ?? 1;
         const hasAnchor = Boolean(position || refresh?.anchor);
         let anchor = findMessage();
-        while (current() && page.nextBefore && (count < minimum || hasAnchor && count <= previouslyOpen && !anchor)) {
+        while (current() && page.nextBefore && (count < previouslyOpen || hasAnchor && count === previouslyOpen && !anchor)) {
           const cursor = page.nextBefore;
           page = await loadPage(cursor);
           validateConversationPage(sequence, page.items, cursor, page.nextBefore);
