@@ -282,6 +282,48 @@ it('does not offer group actions if the navigation settings cannot be loaded', a
   expect(screen.getByRole('heading', { name: 'Календарь' })).toBeTruthy();
 });
 
+it('shows a changed menu before closing its new set of sections and retains other edits', async () => {
+  const user = userEvent.setup();
+  const initial = {
+    order: ['group-accounting', 'accountingOverview', 'payments'], labels: {}, updatedAt: null,
+    groups: [{ id: 'group-accounting', name: 'Бухгалтерия', itemIds: ['accounts'] }],
+  };
+  const latest = {
+    ...initial,
+    order: ['group-accounting', 'accountingOverview', 'accounts'],
+    groups: [{ ...initial.groups[0], itemIds: ['payments'] }],
+  };
+  vi.mocked(apiService.getNavigationSettings)
+    .mockResolvedValueOnce(initial)
+    .mockResolvedValueOnce(latest)
+    .mockRejectedValueOnce(new Error('Нет связи'))
+    .mockResolvedValueOnce(latest);
+  const baseline = structuredClone(defaultRestrictedRolePermissions);
+  baseline.accounts.canView = true;
+  baseline.payments.canView = true;
+  vi.mocked(getRolePermissions).mockReturnValue(baseline);
+  render(<RolePermissionsModal role={{ id: 87, name: 'Секретарь' } as Role} canEdit onClose={() => {}} />);
+  await user.click(screen.getByRole('button', { name: /Клиенты и документы/ }));
+  const clients = within(screen.getByRole('heading', { name: 'Клиенты' }).closest('section')!);
+  await user.click(clients.getByRole('checkbox', { name: /^Просмотр(?:\s|$)/ }));
+  const button = await screen.findByRole('button', { name: 'Закрыть «Бухгалтерия»' });
+  await user.click(button);
+  expect(await screen.findByText(/Состав меню изменился/)).toBeTruthy();
+  expect(within(button.parentElement!).getByText('Платежи')).toBeTruthy();
+  expect(within(button.parentElement!).queryByRole('status')).toBeNull();
+  await user.click(button);
+  expect(await screen.findByText(/Не удалось проверить состав меню/)).toBeTruthy();
+  expect(within(button.parentElement!).queryByRole('status')).toBeNull();
+  await user.click(button);
+  expect(await within(button.parentElement!).findByText('Права разделов сняты в форме')).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Сохранить права' }));
+  await waitFor(() => expect(setRolePermissions).toHaveBeenCalledOnce());
+  const [, saved] = vi.mocked(setRolePermissions).mock.calls[0];
+  expect(saved.accounts.canView).toBe(true);
+  expect(saved.payments.canView).toBe(false);
+  expect(saved.clients.canView).toBe(true);
+});
+
 it('saves company profile view and edit separately without granting financial access', async () => {
   const user = userEvent.setup();
   render(<RolePermissionsModal role={{ id: 82, name: 'Сотрудник' } as Role} canEdit onClose={() => {}} />);

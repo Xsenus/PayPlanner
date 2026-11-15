@@ -4226,7 +4226,7 @@ export class ApiService {
   }
 
   async getNavigationSettings() {
-    return this.request<NavigationSettingsDto>('/navigation-settings');
+    return this.request<NavigationSettingsDto>('/navigation-settings', { cache: 'no-store' });
   }
 
   async updateNavigationSettings(order: string[], labels: Record<string, string>, groups: NavigationGroupDto[]) {

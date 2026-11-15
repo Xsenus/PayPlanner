@@ -39,7 +39,7 @@ import {
   subscribeOnPermissionsChange,
 } from '../../services/permissionsService';
 import { ApiHttpFailure, apiService, type NavigationSettingsDto, type RoleCalendarVisibleUserOptionDto } from '../../services/api';
-import { navigationEntriesLosingAccess, navigationGroupsLosingEntries, navigationGroupSections, revokeNavigationGroup } from './navigationGroupPermissions';
+import { navigationEntriesLosingAccess, navigationGroupLayoutKey, navigationGroupsLosingEntries, navigationGroupSections, revokeNavigationGroup } from './navigationGroupPermissions';
 import {
   MENU_PERMISSION_KEYS,
   type DataVisibilityScope,
@@ -594,10 +594,14 @@ export function RolePermissionsModal({
   };
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [checkingNavigationGroup, setCheckingNavigationGroup] = useState(false);
+  const [navigationGroupMessage, setNavigationGroupMessage] = useState<string | null>(null);
 
   useEffect(() => {
     setSaving(false);
     setResetting(false);
+    setCheckingNavigationGroup(false);
+    setNavigationGroupMessage(null);
   }, [role.id, isReadOnly]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [activeGroup, setActiveGroup] = useState<GroupKey>('core');
@@ -981,7 +985,7 @@ export function RolePermissionsModal({
   };
 
   const handleSave = async () => {
-    if (isReadOnly || saving || resetting || serverPermissionsChanged || checkingPermissions || !hasConfirmedRolePermissions(role.id)) return;
+    if (isReadOnly || saving || resetting || checkingNavigationGroup || serverPermissionsChanged || checkingPermissions || !hasConfirmedRolePermissions(role.id)) return;
     const owner = operationOwner.capture();
     setSaving(true);
     setErrorMessage(null);
@@ -1001,7 +1005,7 @@ export function RolePermissionsModal({
   };
 
   const handleReset = async () => {
-    if (isReadOnly || saving || resetting || serverPermissionsChanged || checkingPermissions || !hasConfirmedRolePermissions(role.id)) return;
+    if (isReadOnly || saving || resetting || checkingNavigationGroup || serverPermissionsChanged || checkingPermissions || !hasConfirmedRolePermissions(role.id)) return;
     const owner = operationOwner.capture();
     setResetting(true);
     setErrorMessage(null);
@@ -1018,6 +1022,29 @@ export function RolePermissionsModal({
       await handleWriteError(error, 'Не удалось сбросить права к стандартным значениям', owner);
     } finally {
       if (operationOwner.isCurrent(owner)) setResetting(false);
+    }
+  };
+
+  const handleCloseNavigationGroup = async (sections: MenuSectionKey[]) => {
+    if (!navigationSettings || isReadOnly || saving || resetting || checkingNavigationGroup) return;
+    const owner = operationOwner.capture();
+    setCheckingNavigationGroup(true);
+    setNavigationGroupMessage(null);
+    try {
+      const latest = await apiService.getNavigationSettings();
+      if (!operationOwner.isCurrent(owner)) return;
+      setNavigationSettings(latest);
+      if (navigationGroupLayoutKey(latest) !== navigationGroupLayoutKey(navigationSettings)) {
+        setNavigationGroupMessage('Состав меню изменился. Проверьте обновлённый список разделов и при необходимости нажмите кнопку закрытия группы ещё раз.');
+        return;
+      }
+      setPermissionsState(previous => revokeNavigationGroup(previous, sections));
+    } catch {
+      if (operationOwner.isCurrent(owner)) {
+        setNavigationGroupMessage('Не удалось проверить состав меню. Нажмите кнопку закрытия группы ещё раз.');
+      }
+    } finally {
+      if (operationOwner.isCurrent(owner)) setCheckingNavigationGroup(false);
     }
   };
 
@@ -1097,7 +1124,7 @@ export function RolePermissionsModal({
                   <button
                     type="button"
                     onClick={handleReset}
-                    disabled={isReadOnly || saving || resetting || serverPermissionsChanged || checkingPermissions || !permissionsConfirmed}
+                    disabled={isReadOnly || saving || resetting || checkingNavigationGroup || serverPermissionsChanged || checkingPermissions || !permissionsConfirmed}
                     className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 px-4 py-3 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <RotateCcw className="h-4 w-4" />
@@ -1228,6 +1255,8 @@ export function RolePermissionsModal({
                   <h3 className="font-semibold text-slate-900">Закрыть группу меню</h3>
                   <p className="mt-1 text-sm text-slate-600">Действие снимает права перечисленных разделов для всей роли, в том числе за пределами группы. Сохраните изменения внизу окна.</p>
                   {navigationGroupsError ? <p className="mt-2 text-sm text-red-700">Не удалось загрузить группы меню. Закрывайте разделы по отдельности.</p> : null}
+                  {checkingNavigationGroup && <p role="status" className="mt-2 text-sm text-slate-600">Проверяем состав меню…</p>}
+                  {navigationGroupMessage && <p role="alert" className="mt-2 text-sm text-amber-800">{navigationGroupMessage}</p>}
                   {navigationGroups.map((group) => {
                     const { sections, unsupported } = navigationGroupSections(group);
                     const affectedGroups = unsupported.length === 0
@@ -1240,8 +1269,8 @@ export function RolePermissionsModal({
                       && (key !== 'requests' || !permissions.requests.canViewAnalytics)
                       && (key !== 'tasks' || !(permissions.tasks.canEditOthers || permissions.tasks.canCompleteOthers || permissions.tasks.canDeleteOthers)));
                     return <div key={group.id} className="mt-3 flex flex-wrap items-center gap-2">
-                      <button type="button" disabled={isReadOnly || saving || resetting || unsupported.length > 0 || sections.length === 0}
-                        onClick={() => setPermissionsState((previous) => revokeNavigationGroup(previous, sections))}
+                      <button type="button" disabled={isReadOnly || saving || resetting || checkingNavigationGroup || unsupported.length > 0 || sections.length === 0}
+                        onClick={() => void handleCloseNavigationGroup(sections)}
                         className="rounded-lg border border-slate-300 px-3 py-1 text-sm disabled:opacity-50">
                         Закрыть «{group.name}»
                       </button>
@@ -1522,7 +1551,7 @@ export function RolePermissionsModal({
                 <button
                   type="button"
                   onClick={handleSave}
-                  disabled={saving || resetting || serverPermissionsChanged || checkingPermissions || !permissionsConfirmed}
+                  disabled={saving || resetting || checkingNavigationGroup || serverPermissionsChanged || checkingPermissions || !permissionsConfirmed}
                   className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <ShieldCheck className={`h-4 w-4 ${saving ? 'animate-spin' : ''}`} />

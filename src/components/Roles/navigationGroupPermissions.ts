@@ -1,4 +1,4 @@
-import type { NavigationGroupDto } from '../../services/api';
+import type { NavigationGroupDto, NavigationSettingsDto } from '../../services/api';
 import type { MenuSectionKey, RolePermissions } from '../../types/permissions';
 import { ACCOUNTING_OVERVIEW_SECTIONS } from '../../appRouting';
 
@@ -21,6 +21,14 @@ export function navigationGroupSections(group: NavigationGroupDto) {
   const unsupported = group.itemIds.filter((id) => !supported(id));
   const sections = [...new Set(group.itemIds.flatMap((id) => supported(id) ? SECTION_BY_ITEM[id] : []))];
   return { sections, unsupported };
+}
+
+export function navigationGroupLayoutKey(settings: NavigationSettingsDto): string {
+  const groupIds = new Set(settings.groups.map(group => group.id));
+  const groups = settings.groups.map(group =>
+    JSON.stringify([group.id, group.name, [...group.itemIds].sort()])).sort();
+  const rootItems = settings.order.filter(id => !groupIds.has(id)).sort();
+  return JSON.stringify([groups, rootItems]);
 }
 
 export function navigationEntriesLosingAccess(
