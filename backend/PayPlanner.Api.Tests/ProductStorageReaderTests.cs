@@ -50,7 +50,8 @@ public sealed class ProductStorageReaderTests(ITestOutputHelper output)
         Assert.Equal(verifiedAt.AddMinutes(2), copies[document.Id]);
         Assert.Equal(DateTimeKind.Utc, copies[document.Id].Kind);
 
-        var current = entry.Generations.Single(generation => generation.Generation == 2).Replicas.Single();
+        var currentGeneration = entry.Generations.Single(generation => generation.Generation == 2);
+        var current = currentGeneration.Replicas.Single();
         current.Status = StorageReplicaStatuses.Corrupt;
         await db.SaveChangesAsync();
         Assert.Empty(await reader.GetVerifiedS3CopiesAsync([document], default));
@@ -58,6 +59,25 @@ public sealed class ProductStorageReaderTests(ITestOutputHelper output)
         entry.OwnerId = "43";
         await db.SaveChangesAsync();
         Assert.Empty(await reader.GetVerifiedS3CopiesAsync([document], default));
+
+        entry.OwnerId = "42";
+        currentGeneration.Sha256 = current.Sha256 = new string('g', 64);
+        await db.SaveChangesAsync();
+        Assert.Empty(await reader.GetVerifiedS3CopiesAsync([document], default));
+
+        currentGeneration.Sha256 = current.Sha256 = hash;
+        current.Locator = " \t";
+        await db.SaveChangesAsync();
+        Assert.Empty(await reader.GetVerifiedS3CopiesAsync([document], default));
+
+        current.Locator = "file-2";
+        currentGeneration.SizeBytes = current.SizeBytes = document.SizeBytes = -1;
+        await db.SaveChangesAsync();
+        Assert.Empty(await reader.GetVerifiedS3CopiesAsync([document], default));
+
+        currentGeneration.SizeBytes = current.SizeBytes = document.SizeBytes = 4;
+        await db.SaveChangesAsync();
+        Assert.Equal(verifiedAt.AddMinutes(2), (await reader.GetVerifiedS3CopiesAsync([document], default))[document.Id]);
     }
 
     [Theory]

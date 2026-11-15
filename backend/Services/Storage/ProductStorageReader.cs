@@ -46,13 +46,14 @@ public sealed class ProductStorageReader(
                 .Where(binding => binding.Source == source && documentIds.Contains(binding.SourceId))
                 .ToDictionaryAsync(binding => binding.SourceId, binding => new { binding.StorageObjectId, binding.Version }, ct);
             var expectedIds = batch.ToDictionary(document => document.Id, document =>
-                bindings.GetValueOrDefault(document.Id)?.StorageObjectId ?? LegacyStorageSources.GetObjectId(source, document.Id)));
+                bindings.GetValueOrDefault(document.Id)?.StorageObjectId ?? LegacyStorageSources.GetObjectId(source, document.Id));
             var objectIds = expectedIds.Values.Distinct().ToArray();
             var copies = await db.StorageReplicas.AsNoTracking()
                 .Where(replica => objectIds.Contains(replica.StorageObjectGeneration.StorageObjectId)
                     && replica.ProviderKey == "s3" && replica.Status == StorageReplicaStatuses.Available
                     && replica.LastVerifiedAt.HasValue
                     && replica.SizeBytes == replica.StorageObjectGeneration.SizeBytes
+                    && replica.SizeBytes >= 0
                     && replica.Sha256 == replica.StorageObjectGeneration.Sha256
                     && replica.StorageObjectGeneration.Sha256.Length == 64
                     && replica.StorageObjectGeneration.Generation == replica.StorageObjectGeneration.StorageObject.CurrentGeneration
@@ -67,13 +68,16 @@ public sealed class ProductStorageReader(
                     replica.StorageObjectGeneration.StorageObject.LogicalName,
                     replica.StorageObjectGeneration.StorageObject.ContentType,
                     replica.SizeBytes,
+                    replica.StorageObjectGeneration.Sha256,
+                    replica.Locator,
                     VerifiedAt = replica.LastVerifiedAt!.Value,
                 }).ToListAsync(ct);
-            if (copies.Count == 0) continue;
+            var copiesByObject = copies.Where(copy => copy.Sha256.All(Uri.IsHexDigit) && !string.IsNullOrWhiteSpace(copy.Locator))
+                .ToLookup(copy => copy.StorageObjectId);
+            if (copiesByObject.Count == 0) continue;
             var currentBindings = await db.StorageProductBindings.AsNoTracking()
                 .Where(binding => binding.Source == source && documentIds.Contains(binding.SourceId))
                 .ToDictionaryAsync(binding => binding.SourceId, binding => new { binding.StorageObjectId, binding.Version }, ct);
-            var copiesByObject = copies.ToLookup(copy => copy.StorageObjectId);
             foreach (var document in batch)
             {
                 if (!Equals(bindings.GetValueOrDefault(document.Id), currentBindings.GetValueOrDefault(document.Id))) continue;
