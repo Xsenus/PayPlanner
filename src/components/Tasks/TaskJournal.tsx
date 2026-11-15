@@ -5876,10 +5876,9 @@ export function TaskJournal({
     clearBulkSelection();
     if (resolvedFilter) {
       setStatusFilter(resolvedFilter === 'fixed' || resolvedFilter === 'legacy' ? 'active' : 'all');
+      // The billing counters use the current date bounds. A metric can suppress the implicit period.
+      if (metricFilter !== 'none' && !listFilterParams.from && !listFilterParams.to) setPeriodMode('all');
       setMetricFilter('none');
-      setPeriodMode('all');
-      setDateFromFilter('');
-      setDateToFilter('');
       setSortBy('counterparty');
       setSortDir('asc');
     }

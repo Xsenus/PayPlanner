@@ -342,6 +342,47 @@ describe('TaskJournal', () => {
     expect(window.localStorage.getItem('pp.task_journal.filters.v1.billing.user:7')).toBeTruthy();
   });
 
+  it.each(['unbilled', 'unbilledWithoutClient'] as const)('opens the counted tasks for the selected dates (%s)', async filter => {
+    await renderJournal([
+      createTask({ id: 301, title: 'Работа клиента в периоде', status: 'done', billingStatus: 'unbilled', dueAt: '2026-11-10T10:00:00Z' }),
+      createTask({ id: 302, title: 'Работа без клиента в периоде', clientId: null, legalEntityId: null,
+        status: 'done', billingStatus: 'unbilled', dueAt: '2026-11-10T10:00:00Z' }),
+      createTask({ id: 303, title: 'Работа вне периода', clientId: null, legalEntityId: null,
+        billingStatus: 'unbilled', dueAt: '2026-11-02T10:00:00Z' }),
+    ], { billingAnalysisMode: true, waitForTitle: null });
+    const dateFrom = await screen.findByTestId('task-date-from-filter');
+    const dateTo = screen.getByTestId('task-date-to-filter');
+    fireEvent.change(dateFrom, { target: { value: '2026-11-10' } });
+    fireEvent.change(dateTo, { target: { value: '2026-11-12' } });
+    const counter = await screen.findByRole('button', { name: '2 задачи без счёта: 1 задача у 1 клиента, 1 задача без клиента' });
+    const request = apiMock.getTaskJournalSummary.mock.lastCall?.[0];
+    expect(request?.from).toBeTruthy();
+    expect(request?.to).toBeTruthy();
+    fireEvent.click(filter === 'unbilled' ? counter : screen.getByRole('button', { name: 'Показать задачи без клиента' }));
+    await screen.findByText('Работа без клиента в периоде');
+    expect(screen.queryByText('Работа вне периода')).toBeNull();
+    expect(apiMock.getTaskJournalItems).toHaveBeenLastCalledWith(expect.objectContaining({
+      billingStatus: filter, status: 'all', from: request?.from, to: request?.to,
+    }), expect.anything());
+    expect(dateFrom).toHaveProperty('value', '2026-11-10');
+    expect(dateTo).toHaveProperty('value', '2026-11-12');
+  });
+
+  it.each(['none', 'today'] as const)('preserves the effective weekly scope of the billing count with metric %s', async metricFilter => {
+    window.localStorage.setItem('pp.task_journal.filters.v1.billing.user:7',
+      JSON.stringify({ viewMode: 'list', periodMode: 'week', metricFilter }));
+    await renderJournal([createTask({ billingStatus: 'unbilled', dueAt: todayAt(11) })],
+      { billingAnalysisMode: true, waitForTitle: null });
+    const counter = await screen.findByRole('button', { name: '1 задача без счёта у 1 клиента' });
+    const request = apiMock.getTaskJournalSummary.mock.lastCall?.[0];
+    expect(request?.from).toEqual(metricFilter === 'none' ? expect.any(String) : undefined);
+    expect(request?.to).toEqual(metricFilter === 'none' ? expect.any(String) : undefined);
+    fireEvent.click(counter);
+    await waitFor(() => expect(apiMock.getTaskJournalItems).toHaveBeenLastCalledWith(expect.objectContaining({
+      billingStatus: 'unbilled', status: 'all', metric: undefined, from: request?.from, to: request?.to,
+    }), expect.anything()));
+  });
+
   it('shows unbilled work, distinct clients and unassigned tasks in one filter', async () => {
     await renderJournal([
       createTask({ id: 301, clientId: 10, billingStatus: 'unbilled' }),
