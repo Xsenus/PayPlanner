@@ -155,6 +155,7 @@ public sealed class MaxOutboxService(
     internal const string DuplicateTaskCompletion = "task-completion-duplicate";
     internal const string DuplicateTaskAssignment = "task-assignment-duplicate";
     internal const string DuplicateTaskDueAtChange = "task-due-at-duplicate";
+    internal const string DuplicateTaskComment = "task-comment-duplicate";
     internal const string ReassignmentStampFormat = "yyyyMMddHHmmssfff";
     private static readonly string[] AmbiguousProviderErrors =
         [UnknownDeliveryError, "provider-timeout", "invalid-response", "provider-error", "service-unavailable"];
@@ -431,6 +432,7 @@ public sealed class MaxOutboxService(
             UserNotificationTypes.TaskAssigned when IsTaskAssignmentKey(eventKey, taskId, recipientId) => "task-assignment:v1",
             UserNotificationTypes.TaskChanged when MaxTaskNotificationPresentation.TryReadDueAtChange(eventKey,
                 MaxTaskNotificationPresentation.DueAtPrefix(taskId), out _, out _, out _) => "task-due-at:v1",
+            UserNotificationTypes.TaskComment when MaxTaskNotificationPresentation.TryReadCommentId(eventKey, taskId, out _) => "task-comment:v1",
             _ => null,
         };
 
@@ -1021,6 +1023,7 @@ public sealed class MaxOutboxProcessor(
                 UserNotificationTypes.TaskReminder => MaxOutboxService.DuplicateTaskReminder,
                 UserNotificationTypes.TaskAssigned => MaxOutboxService.DuplicateTaskAssignment,
                 UserNotificationTypes.TaskChanged => MaxOutboxService.DuplicateTaskDueAtChange,
+                UserNotificationTypes.TaskComment => MaxOutboxService.DuplicateTaskComment,
                 _ => MaxOutboxService.DuplicateTaskCompletion,
             };
             var updated = await claimed.ExecuteUpdateAsync(set => set
@@ -1289,10 +1292,7 @@ public sealed class MaxOutboxProcessor(
         }
         else
         {
-            var prefix = FormattableString.Invariant($"task:{taskId}:comment:");
-            if (!eventKey.StartsWith(prefix, StringComparison.Ordinal)
-                || !int.TryParse(eventKey.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var commentId)
-                || commentId <= 0)
+            if (!MaxTaskNotificationPresentation.TryReadCommentId(eventKey, taskId, out var commentId))
                 return Task.FromResult<string?>(null);
 
             tasks = ForTaskParticipants(tasks, recipientId)

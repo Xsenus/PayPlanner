@@ -42,6 +42,15 @@ internal static class MaxTaskNotificationPresentation
 
     internal static string DueAtPrefix(int taskId) => FormattableString.Invariant($"task:{taskId}:due-at:");
 
+    internal static bool TryReadCommentId(string key, int taskId, out int commentId)
+    {
+        commentId = 0;
+        var prefix = FormattableString.Invariant($"task:{taskId}:comment:");
+        return key.StartsWith(prefix, StringComparison.Ordinal)
+            && int.TryParse(key.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out commentId)
+            && commentId > 0;
+    }
+
     internal static bool TryReadDueAtChange(string key, string prefix, out DateTime dueAt, out long precision, out long version)
     {
         const string legacyFormat = "yyyyMMddHHmm";
