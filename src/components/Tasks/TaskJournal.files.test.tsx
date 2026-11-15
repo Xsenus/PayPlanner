@@ -200,7 +200,7 @@ describe('TaskJournal', () => {
     expect(apiMock.listCaseDiskFolder).toHaveBeenLastCalledWith(100, 'Суд', 0, 'case-binding', expect.any(AbortSignal));
     if (outcome === 'missing version') {
       expect(selectFolder).toHaveProperty('disabled', true);
-      expect(content.getByRole('alert')).toHaveTextContent('Не удалось подтвердить выбранную подпапку.');
+      expect(content.getByRole('alert').textContent).toContain('Не удалось подтвердить выбранную подпапку.');
     } else if (outcome !== 'choosing') {
       fireEvent.click(selectFolder);
       expect(content.getByText('Папка для копии: Суд')).toBeTruthy();

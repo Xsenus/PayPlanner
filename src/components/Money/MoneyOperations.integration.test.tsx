@@ -3371,16 +3371,16 @@ describe('MoneyOperations integration', () => {
 
     const refresh = await screen.findByRole('button', { name: 'Обновить операцию' });
     const amount = screen.getByLabelText('Сумма для счёта А-34');
-    expect(amount).toBeDisabled();
+    expect(amount.matches(':disabled')).toBe(true);
     expect(amount).toHaveProperty('value', '40,00');
     expect(getMoneyOperationMock).not.toHaveBeenCalled();
     await user.click(refresh);
-    expect(await screen.findByRole('alert')).toHaveTextContent('Сеть недоступна');
+    expect((await screen.findByRole('alert')).textContent).toContain('Сеть недоступна');
     expect(amount).toHaveProperty('value', '40,00');
     await user.click(refresh);
 
-    const totals = within(await screen.findByLabelText('Зачтено по счетам'));
-    expect(totals.getByText('Счёт А-53')).toBeTruthy();
+    const history = within(await screen.findByRole('region', { name: 'История распределения' }));
+    expect(await history.findByText(/Счёт А-53 · Платёж №530/)).toBeTruthy();
     expect(screen.queryByLabelText('Сумма для счёта А-34')).toBeNull();
     expect(getMoneyOperationMock).toHaveBeenCalledTimes(2);
     expect(distributeMoneyOperationInvoicesMock).toHaveBeenCalledTimes(1);

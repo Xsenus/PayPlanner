@@ -195,7 +195,7 @@ describe('AccountingOverview', () => {
       'Налоговый платёж изменился. Закройте карточку и нажмите «Обновить» в обзоре.');
     expect(detail.queryByText('Текущее назначение')).toBeNull();
     fireEvent.click(detail.getByRole('button', { name: 'К обзору' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Обновить', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
     expect(await panel.findByText('На этот период налоговых платежей в плане нет.')).toBeTruthy();
   });
 
@@ -350,7 +350,7 @@ describe('AccountingOverview', () => {
     if (scenario === 'removed') {
       expect(panel().getByText('Нет остатков с подтверждённой валютой.')).toBeTruthy();
       expect(panel().queryByRole('list', { name: 'Итого по валютам' })).toBeNull();
-      expect(panel().getByRole('heading', { name: 'Остатки по источникам' })).toHaveFocus();
+      expect(document.activeElement).toBe(panel().getByRole('heading', { name: 'Остатки по источникам' }));
       fireEvent.change(panel().getByRole('combobox', { name: 'Компания по остаткам' }), { target: { value: '' } });
       expect(within(panel().getByRole('list', { name: 'Итого по валютам' })).getByRole('listitem').textContent)
         .toBe(formatCurrencySmart(300).full);
@@ -359,7 +359,7 @@ describe('AccountingOverview', () => {
 
     expect(panel().getByText('Счета · Банк (1)').closest('details')).toHaveProperty('open', true);
     const account = panel().getByRole('button', { name: 'Банк-партнёр' });
-    expect(scenario === 'already focused' ? periodStart : account).toHaveFocus();
+    expect(document.activeElement).toBe(scenario === 'already focused' ? periodStart : account);
     expect(open).toHaveBeenCalledTimes(1);
   });
 
@@ -2024,7 +2024,7 @@ describe('AccountingOverview', () => {
 
     if (relocated) {
       expect(await screen.findByRole('button', { name: 'Счёт № Д-806' })).toBeTruthy();
-      expect(screen.getByRole('button', { name: 'Счета с остатком' })).toHaveAttribute('aria-expanded', 'true');
+      expect(screen.getByRole('button', { name: 'Счета с остатком' }).getAttribute('aria-expanded')).toBe('true');
       expect(receivables).toHaveBeenLastCalledWith(expect.objectContaining({ debtorPage: 2, documentPage: 2 }));
     } else {
       expect(await screen.findByText('Открытых долгов по счетам нет.')).toBeTruthy();

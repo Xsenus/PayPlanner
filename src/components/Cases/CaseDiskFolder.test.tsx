@@ -754,7 +754,7 @@ it.each([new Error('Ответ потерян'), new ApiHttpFailure(503, 'Сер
       expect(await screen.findByText(/Результат записи в прежнюю подпапку не подтверждён/)).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Повторить сохранение копии' })).toBeNull();
       const save = screen.getByRole('button', { name: 'Сохранить в открытую подпапку' });
-      expect(save).toBeDisabled();
+      expect(save).toHaveProperty('disabled', true);
       fireEvent.change(screen.getByLabelText('Документ из карточки дела'), { target: { value: '17' } });
       fireEvent.click(save);
     } else {

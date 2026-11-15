@@ -1096,7 +1096,7 @@ describe('TaskJournal', () => {
         : [firstMatch, secondMatch, unresolved];
       return { items, total: items.length, page: 1, pageSize: 3 };
     });
-    const verify = reconciliation.getByRole('button', { name: 'Проверить связанные счета', exact: true });
+    const verify = reconciliation.getByRole('button', { name: 'Проверить связанные счета' });
     fireEvent.click(verify);
     expect(await reconciliation.findByText('Не удалось проверить связи задач со счетами. Повторите проверку.')).toBeTruthy();
     expect(reconciliation.queryByRole('button', { name: 'Проверить доступ к счёту' })).toBeNull();

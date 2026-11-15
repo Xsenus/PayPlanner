@@ -2111,15 +2111,15 @@ describe('PaymentModal integration', () => {
     render(<PaymentModal isOpen onClose={vi.fn()} onSubmit={onSubmit} payment={payment} />);
     const hint = await screen.findByText('В годовой серии нет следующего номера. Укажите свободный номер вручную.');
     const number = document.querySelector<HTMLInputElement>('input[name="paymentOrderNumber"]')!;
-    expect(number).toHaveAttribute('aria-describedby', hint.id);
+    expect(number.getAttribute('aria-describedby')).toBe(hint.id);
     const atLimit = 'А'.repeat(64);
     fireEvent.change(number, { target: { value: atLimit + 'А' } });
-    expect(number).toHaveAttribute('aria-invalid', 'true');
+    expect(number.getAttribute('aria-invalid')).toBe('true');
     expect(await screen.findByText('Номер кассового ордера должен содержать не более 64 символов.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'save' }));
     expect(onSubmit).not.toHaveBeenCalled();
     fireEvent.change(number, { target: { value: atLimit } });
-    expect(number).not.toHaveAttribute('aria-describedby');
+    expect(number.hasAttribute('aria-describedby')).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'save' }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
       paymentOrderNumber: atLimit, paymentDocumentDate: '2027-01-01',

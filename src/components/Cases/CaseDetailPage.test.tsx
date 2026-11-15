@@ -5996,12 +5996,12 @@ describe('CaseDetailPage', () => {
           nextOffset: null, pageSize: 100,
         });
         const panelToggle = screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' });
-        expect(panelToggle).toHaveAttribute('aria-expanded', 'false');
+        expect(panelToggle.getAttribute('aria-expanded')).toBe('false');
         fireEvent.click(folderButton);
         await waitFor(() => expect(list).toHaveBeenCalledExactlyOnceWith(15, 'Суд', 0, '"bound"', expect.any(AbortSignal)));
-        expect(panelToggle).toHaveAttribute('aria-expanded', 'true');
-        const download = await screen.findByRole('button', { name: 'Скачать', exact: true });
-        expect(download.closest('li')).toHaveTextContent('claim.pdf');
+        expect(panelToggle.getAttribute('aria-expanded')).toBe('true');
+        const download = await screen.findByRole('button', { name: 'Скачать' });
+        expect(download.closest('li')?.textContent).toContain('claim.pdf');
         expect(copy).toHaveBeenCalledTimes(1);
 
         dialogMock.confirm.mockResolvedValueOnce(true);

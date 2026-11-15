@@ -138,7 +138,7 @@ describe('журнал доставки', () => {
       attemptCount: 1, maxAttempts: 3, createdAt: '2026-11-13T00:00:00Z',
       nextAttemptAt: '2026-11-13T03:00:00Z',
     }));
-    const getMessages = vi.spyOn(apiService, 'getMaxOutboxMessages').mockImplementation(async (limit, filters) => {
+    const getMessages = vi.spyOn(apiService, 'getMaxOutboxMessages').mockImplementation(async (limit = 20, filters) => {
       const start = filters?.skip ?? 0;
       return initialDeliveries.slice(start, start + limit);
     });
@@ -204,7 +204,7 @@ describe('журнал доставки', () => {
       expect((await screen.findByText(duplicateDeadlineReason, { selector: 'span' })).getAttribute('title')).toBe('task-due-at-duplicate');
       expect(screen.getByText(duplicateDeadlineReason, { selector: 'option' })).toHaveProperty('value', 'task-due-at-duplicate');
       const duplicateCommentReason = 'По этому комментарию уже есть отправка или попытка с неизвестным результатом.';
-      expect(screen.getByText(duplicateCommentReason, { selector: 'span' })).toHaveAttribute('title', 'task-comment-duplicate');
+      expect(screen.getByText(duplicateCommentReason, { selector: 'span' }).getAttribute('title')).toBe('task-comment-duplicate');
       expect(screen.getByText(duplicateCommentReason, { selector: 'option' })).toHaveProperty('value', 'task-comment-duplicate');
       const recipientConflict = 'Один аккаунт MAX привязан к разным получателям CRM.';
       expect((await screen.findByText(recipientConflict, { selector: 'span' })).getAttribute('title')).toBe('recipient-link-conflict');
