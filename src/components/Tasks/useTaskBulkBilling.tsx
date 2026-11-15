@@ -28,6 +28,7 @@ type ActiveSnapshot = BillingSnapshot & {
 };
 type ContractPolicy = { operationId: number; authorityRevision: number; status: 'loading' | 'ready' | 'failed'; mode: ContractTaskBillingMode; error: string };
 const retryReadBatchSize = 25;
+const hasBillingContract = (task: TaskJournalItem) => task.billingContractId != null || Boolean(task.billingMode);
 
 /** The controller survives hiding its dialog and changing the visible page. No financial draft is persisted to storage. */
 export function useTaskBulkBilling(params: Params) {
@@ -37,6 +38,7 @@ export function useTaskBulkBilling(params: Params) {
   const [target, setTarget] = useState<BillingTarget>('internal');
   const [includeCompleted, setIncludeCompleted] = useState(false);
   const [allowContracts, setAllowContracts] = useState(false);
+  const [onlyNonContractRetry, setOnlyNonContractRetry] = useState(false);
   const [policy, setPolicy] = useState<ContractPolicy | null>(null);
   const [outcomes, setOutcomes] = useState<TaskBillingBulkItemResult[]>([]);
   const [needsRefresh, setRefreshRequired] = useState(false);
@@ -125,6 +127,7 @@ export function useTaskBulkBilling(params: Params) {
     try {
       setSnapshot({ ...freezeBillingSelection(params.tasks, params.scopeKey, params.scopeLabel), identityKey: params.identityKey, operationId: ++operationId.current });
       setAllowContracts(false);
+      setOnlyNonContractRetry(false);
       setTarget('internal'); setIncludeCompleted(false); setOutcomes([]); setAttempted(false);
       setRefreshRequired(false); setFreshRetry(null); setExcludedRetryIds(new Set()); setReadErrors({});
       setOpen(true); setError('');
@@ -150,6 +153,7 @@ export function useTaskBulkBilling(params: Params) {
       if (!mounted.current || revision !== authorityRef.current.revision || live.current.identityKey !== initial.identityKey || live.current.scopeKey !== initial.scopeKey
         || selectionKey(live.current.tasks) !== selectionKey(initial.tasks) || !live.current.canEdit || live.current.loading) return;
       setSnapshot({ ...next, identityKey: initial.identityKey, operationId: ++operationId.current }); setAllowContracts(false); setOutcomes([]); setRefreshRequired(false);
+      setOnlyNonContractRetry(false);
       if (params.internalOnly) setIncludeCompleted(false);
       setAttempted(false); setError('');
       setFreshRetry(null); setExcludedRetryIds(new Set()); setReadErrors({}); setOpen(true);
@@ -227,8 +231,15 @@ export function useTaskBulkBilling(params: Params) {
       const merged = new Map(outcomes.map((item) => [item.id, item]));
       result.items.forEach((item) => merged.set(item.id, item));
       const confirmed = [...merged.values()];
-      setOutcomes(confirmed); setFreshRetry(null);
-      setRefreshRequired(Boolean(snapshot?.tasks.some((task) => !['updated', 'unchanged'].includes(merged.get(task.id)?.outcome ?? ''))));
+      const unresolved = owner.tasks.filter(task => {
+        const outcome = merged.get(task.id)?.outcome;
+        return outcome !== 'updated' && outcome !== 'unchanged';
+      });
+      const onlyDeferredContracts = onlyNonContractRetry && unresolved.length > 0
+        && unresolved.every(task => hasBillingContract(task) && !readErrors[task.id]);
+      setOutcomes(confirmed);
+      setFreshRetry(onlyDeferredContracts ? { ids: [], revision } : null);
+      setRefreshRequired(unresolved.length > 0 && !onlyDeferredContracts);
       // Refresh only the originating visible scope. The frozen result remains available after navigation.
       if (currentOrigin() && revision === authorityRef.current.revision) {
         live.current.onResult?.(confirmed);
@@ -243,7 +254,7 @@ export function useTaskBulkBilling(params: Params) {
       }
     } finally { pendingConfirmation.current = null; saving.current = false; if (mounted.current) setBusy(false); }
   };
-  const refresh = async () => {
+  const refresh = async (skipContractTasks = onlyNonContractRetry) => {
     if (saving.current || !remaining.length || !currentScope()) return;
     saving.current = true; setBusy(true); setError('');
     setRefreshRequired(true);
@@ -258,7 +269,8 @@ export function useTaskBulkBilling(params: Params) {
     try {
       const freshPolicy = await loadPolicy(owner);
       if (!freshPolicy || !isCurrent()) return;
-      if (allowContracts && freshPolicy.mode !== 'allowFutureClassification') {
+      const includeContracts = allowContracts && !skipContractTasks;
+      if (includeContracts && freshPolicy.mode !== 'allowFutureClassification') {
         setError('Включение договорных задач отключено в настройках. Повтор не отправлен; параметры сохранены.'); return;
       }
       for (let start = 0; start < ids.length; start += retryReadBatchSize) {
@@ -299,7 +311,7 @@ export function useTaskBulkBilling(params: Params) {
       ids.forEach((id) => { if (!fetched.has(id) && !failures[id]) failures[id] = 'Свежие сведения не получены; в повтор не включена.'; });
       setSnapshot((previous) => previous ? { ...previous, tasks: previous.tasks.map((task) => fetched.get(task.id) ? { ...fetched.get(task.id)!, updatedAt: fetched.get(task.id)!.updatedAt ?? null } : task) } : previous);
       const desiredType = params.internalOnly ? 'internal' : target;
-      const contractMode = allowContracts ? freshPolicy.mode : 'retainContractTasks';
+      const contractMode = includeContracts ? freshPolicy.mode : 'retainContractTasks';
       const alreadyMatched = new Map<number, TaskBillingBulkItemResult>();
       if (attempted) {
         for (const task of fetched.values()) {
@@ -309,10 +321,11 @@ export function useTaskBulkBilling(params: Params) {
           }
         }
       }
-      const retryTaskIds = [...fetched.keys()].filter(id => !alreadyMatched.has(id));
+      const retryTaskIds = [...fetched.values()].filter(task => !alreadyMatched.has(task.id)
+        && (!skipContractTasks || !hasBillingContract(task))).map(task => task.id);
       setFreshRetry({ ids: retryTaskIds, revision });
       setReadErrors(failures);
-      setRefreshRequired(retryTaskIds.length === 0 && alreadyMatched.size < ids.length);
+      setRefreshRequired(retryTaskIds.length === 0 && Object.keys(failures).length > 0);
       if (Object.keys(failures).length) setError(`Обновлены сведения ${fetched.size} из ${ids.length} оставшихся задач. В повтор войдут только успешно прочитанные строки, для которых ещё нужна смена учёта. Остальные сохранены в списке.`);
       if (alreadyMatched.size > 0) {
         const confirmed = new Map(outcomes.map(item => [item.id, item]));
@@ -341,6 +354,14 @@ export function useTaskBulkBilling(params: Params) {
       busy={busy} attempted={attempted} error={visibleIdentity ? error : snapshot.identityKey !== params.identityKey
         ? 'Сотрудник изменился. Исходный набор недоступен в этой сессии.' : 'Право редактирования отозвано. Исходный набор сохранён, отправка заблокирована.'}
       scopeCurrent={currentScope()} refreshRequired={refreshRequired} remaining={remaining.length} candidateIds={new Set(candidates.map(task => task.id))} refreshedTaskIds={retryIds} readErrors={retryAccessChanged ? {} : readErrors}
+      deferredContracts={onlyNonContractRetry && retryIds ? remaining.filter(task =>
+        hasBillingContract(task) && !readErrors[task.id]).length : 0}
+      onContinueWithoutContracts={attempted && allowContracts && policyReady && policy?.mode === 'retainContractTasks' ? () => {
+        if (saving.current || !currentScope() || !remaining.length) return;
+        setAllowContracts(false);
+        setOnlyNonContractRetry(true);
+        void refresh(true);
+      } : undefined}
       excludedRetryIds={excludedRetryIds} onRetrySelection={(ids, selected) => {
         if (saving.current || !currentScope() || refreshRequired || !retryIds
           || ids.some(id => !retryIds.has(id) || settled.has(id) || readErrors[id])) return;

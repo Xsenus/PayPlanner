@@ -897,6 +897,48 @@ describe('shared safe bulk billing dialog', () => {
       expectedUpdatedAtById: { '2': '2026-10-24T03:04:05.1111111Z' }, allowContractClassification: true });
   });
 
+  it('continues with freshly confirmed non-contract tasks after contract policy is revoked', async () => {
+    const tasks = [
+      ...rows,
+      { ...rows[0], id: 3, billingContractId: 12, billingMode: 'Actual' as const },
+      { ...rows[0], id: 4 },
+    ];
+    mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' });
+    mocks.bulk.mockResolvedValueOnce({
+      requested: 4, updated: 1, unchanged: 0, skipped: 0, conflicted: 3,
+      items: [...result([1]).items, ...result([2, 3, 4], 'conflict').items],
+    });
+    mocks.get.mockImplementation(async (id: number) => ({
+      ...tasks.find(task => task.id === id),
+      ...(id === 4 ? { billingContractId: 15, billingMode: 'Actual' } : {}),
+      updatedAt: '2026-10-24T03:04:05.1111111Z',
+    }));
+    render(<Harness tasks={tasks} />);
+    await open();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Также включить договорные задачи/ }));
+    submit();
+    await screen.findByText(/Изменено: 1.*Конфликтов: 3/);
+
+    mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'retainContractTasks' });
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+    await screen.findByText(/Повтор не отправлен; параметры сохранены/);
+    fireEvent.click(screen.getByRole('button', { name: 'Продолжить без договорных задач' }));
+    await screen.findByText('Готово к повтору после свежего чтения: 1.');
+    expect(screen.getByText('Договорных задач оставлено для отдельной сверки: 2.')).toBeTruthy();
+    expect(mocks.list).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ taskIds: [2, 3, 4] }), expect.anything());
+    expect(mocks.bulk).toHaveBeenCalledTimes(1);
+
+    submit();
+    await screen.findByText(/Изменено: 2.*Конфликтов: 2/);
+    expect(mocks.bulk).toHaveBeenCalledTimes(2);
+    expect(mocks.bulk.mock.lastCall?.[0]).toEqual({
+      ids: [2], billingClassification: 'internal', includeCompleted: false,
+      expectedUpdatedAtById: { 2: '2026-10-24T03:04:05.1111111Z' },
+    });
+    expect(screen.getByText('Договорных задач оставлено для отдельной сверки: 2.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' })).toHaveProperty('disabled', true);
+  });
+
   it('does not POST when the post-confirmation policy read fails', async () => {
     mocks.settings.mockResolvedValueOnce({ contractTaskBillingMode: 'allowFutureClassification' }).mockRejectedValueOnce(new Error('HTTP 503 - Нет связи'));
     render(<Harness />); await open();
