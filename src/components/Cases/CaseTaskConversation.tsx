@@ -23,10 +23,26 @@ type TaskConversationRequest = {
 
 type FeedItem = CaseConversationFeedPage['items'][number];
 type ConversationRefreshPosition = { pageCount: number; anchor?: FeedItem; publication?: number };
+type ConversationPageSequence = { messageKeys: Set<string>; cursors: Set<string | number> };
+type ConversationReadError = { message: string; retry: 'same' | 'refresh' | 'first' };
 
 function messageKey({ taskMessage, caseMessage }: FeedItem) {
   if (taskMessage) return `task:${taskMessage.id}`;
   return caseMessage ? `case:${caseMessage.id}` : undefined;
+}
+
+class ConversationPageMismatch extends Error {}
+
+function validateConversationPage(
+  sequence: ConversationPageSequence, items: FeedItem[], cursor?: string | number, nextCursor?: string | number | null,
+) {
+  if (cursor !== undefined) sequence.cursors.add(cursor);
+  if (nextCursor != null && sequence.cursors.has(nextCursor)) throw new ConversationPageMismatch();
+  for (const item of items) {
+    const key = messageKey(item);
+    if (!key || sequence.messageKeys.has(key)) throw new ConversationPageMismatch();
+    sequence.messageKeys.add(key);
+  }
 }
 
 function findRefreshAnchor(items: FeedItem[], anchor?: FeedItem) {
@@ -95,7 +111,7 @@ export function CaseTaskConversation({
   const taskId = taskNumberText ? Number(taskNumberText) : undefined;
   const invalidTaskNumber = taskId !== undefined && (!/^\d+$/.test(taskNumberText) || taskId < 1 || taskId > 2147483647);
   const [loading, setLoading] = useState(true);
-  const [readError, setReadError] = useState<{ message: string; retrySameRequest: boolean } | null>(null);
+  const [readError, setReadError] = useState<ConversationReadError | null>(null);
   const [downloadFailed, setDownloadFailed] = useState(false);
   const [refreshAvailable, setRefreshAvailable] = useState(false);
   const queuedRefresh = useRef(false);
@@ -103,6 +119,7 @@ export function CaseTaskConversation({
   const taskFilterOrigin = useRef<{ taskId: number; position: CaseConversationPosition & { searchDraft: CaseConversationSearchDraft } }>();
   const refreshPosition = useRef<ConversationRefreshPosition>();
   const pageCount = useRef(0);
+  const loadedSequence = useRef<ConversationPageSequence>();
   const [restoredMessage, setRestoredMessage] = useState<{ key: string; focus: boolean }>();
   const [returnMessageMissing, setReturnMessageMissing] = useState(false);
   const conversation = useRef<HTMLElement>(null);
@@ -142,7 +159,12 @@ export function CaseTaskConversation({
     const refresh = refreshPosition.current?.publication === publication ? refreshPosition.current : undefined;
     refreshPosition.current = refresh;
     const load = async () => {
+      const sequence: ConversationPageSequence = {
+        messageKeys: new Set(before ? loadedSequence.current?.messageKeys : undefined),
+        cursors: new Set(before ? loadedSequence.current?.cursors : undefined),
+      };
       let page = await loadPage(before);
+      validateConversationPage(sequence, page.items, before, page.nextBefore);
       const items: CaseConversationFeedPage['items'] = [...page.items];
       let count = 1;
       if (position || refresh) {
@@ -154,14 +176,16 @@ export function CaseTaskConversation({
         const hasAnchor = Boolean(position || refresh?.anchor);
         let anchor = findMessage();
         while (current() && page.nextBefore && (count < minimum || hasAnchor && count <= previouslyOpen && !anchor)) {
-          page = await loadPage(page.nextBefore);
+          const cursor = page.nextBefore;
+          page = await loadPage(cursor);
+          validateConversationPage(sequence, page.items, cursor, page.nextBefore);
           items.push(...page.items);
           count++;
           anchor = findMessage();
         }
-        return { items, nextBefore: page.nextBefore, count, anchor };
+        return { items, nextBefore: page.nextBefore, count, anchor, sequence };
       }
-      return { items, nextBefore: page.nextBefore, count, anchor: undefined };
+      return { items, nextBefore: page.nextBefore, count, anchor: undefined, sequence };
     };
     const loadWithFreshCursor = async () => {
       try {
@@ -175,8 +199,9 @@ export function CaseTaskConversation({
       }
     };
     void loadWithFreshCursor()
-      .then(({ items, nextBefore: nextCursor, count, anchor }) => {
+      .then(({ items, nextBefore: nextCursor, count, anchor, sequence }) => {
         if (!current()) return;
+        loadedSequence.current = sequence;
         pageCount.current = before ? pageCount.current + count : count;
         setMessages((previous) => before ? [...previous, ...items] : items);
         setNextBefore(nextCursor ?? null);
@@ -191,26 +216,32 @@ export function CaseTaskConversation({
       .catch((error: unknown) => {
         if (!current()) return;
         const status = error instanceof ApiHttpFailure ? error.status : undefined;
+        if (error instanceof ConversationPageMismatch) {
+          setReadError({ message: 'Не удалось подтвердить порядок сообщений. Обновите переписку.',
+            retry: before && !position && !refresh ? 'refresh' : 'same' });
+          return;
+        }
         const transient = error instanceof TypeError || status === 408 || status === 429
           || (status !== undefined && status >= 500);
         if (transient && (before || position || refresh)) {
           setReadError({
             message: position ? 'Не удалось вернуться к сообщению. Повторите загрузку.'
               : refresh ? 'Не удалось обновить переписку.' : 'Не удалось загрузить более ранние сообщения.',
-            retrySameRequest: true,
+            retry: 'same',
           });
           return;
         }
         returnPosition.current = undefined;
         refreshPosition.current = undefined;
         pageCount.current = 0;
+        loadedSequence.current = undefined;
         setRestoredMessage(undefined);
         setReturnMessageMissing(false);
         setMessages([]);
         setNextBefore(null);
         setReadError({
           message: status === 409 ? 'Переписка изменилась. Загрузите её с начала.' : 'Не удалось загрузить переписку.',
-          retrySameRequest: false,
+          retry: 'first',
         });
       })
       .finally(() => { if (current()) setLoading(false); });
@@ -244,7 +275,7 @@ export function CaseTaskConversation({
       queuedRefresh.current = false;
       if (readError && (returnPosition.current || refreshPosition.current)) return;
       if (before || pageCount.current > 1) {
-        if (!readError || readError.retrySameRequest) setRefreshAvailable(true);
+        if (!readError || readError.retry !== 'first') setRefreshAvailable(true);
         return;
       }
       refreshConversation();
@@ -289,6 +320,8 @@ export function CaseTaskConversation({
     if (taskFilterOrigin.current?.taskId !== filters.task?.taskId) taskFilterOrigin.current = undefined;
     returnPosition.current = position;
     refreshPosition.current = undefined;
+    pageCount.current = 0;
+    loadedSequence.current = undefined;
     setRestoredMessage(undefined);
     setReturnMessageMissing(false);
     queuedRefresh.current = false;
@@ -454,7 +487,8 @@ export function CaseTaskConversation({
       {readError ? <div role="alert" className="text-sm text-amber-900">
         {readError.message}{' '}
         <button type="button" onClick={() => {
-          if (readError.retrySameRequest) {
+          if (readError.retry === 'refresh') refreshConversation();
+          else if (readError.retry === 'same') {
             setLoading(true);
             setReadError(null);
             setRequest({ ...request });

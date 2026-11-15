@@ -4655,6 +4655,35 @@ describe('CaseDetailPage', () => {
     expect(screen.queryByText(earlier.text)).toBeNull();
   });
 
+  it.each(['duplicate', 'cursor loop'] as const)('keeps the first page and restarts a mixed feed on %s', async mismatch => {
+    const newest = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Сообщение уже в ленте',
+      createdAt: '2026-05-18T11:00:00Z', attachments: [] };
+    const older = { ...newest, id: 15, text: 'Раннее сообщение для проверки' };
+    const load = vi.mocked(apiService.getCaseConversationFeed);
+    const firstPage = [{ id: newest.id, taskMessage: newest }];
+    const nextPage = [{ id: older.id, taskMessage: older }];
+    load.mockResolvedValueOnce({ items: firstPage, nextBefore: 'before-refresh' })
+      .mockResolvedValueOnce(mismatch === 'duplicate'
+        ? { items: [...firstPage, ...nextPage] }
+        : { items: nextPage, nextBefore: 'before-refresh' })
+      .mockResolvedValueOnce({ items: firstPage, nextBefore: 'after-refresh' })
+      .mockResolvedValueOnce({ items: nextPage });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
+    const initial = await screen.findByText(newest.text);
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить более ранние сообщения' }));
+    await screen.findByText(/Не удалось подтвердить порядок сообщений/);
+    expect(screen.getByText(newest.text)).toBe(initial);
+    expect(screen.queryByText(older.text)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Загрузить более ранние сообщения' }));
+    expect(await screen.findByText(older.text)).toBeTruthy();
+    expect(screen.getByText(newest.text)).toBe(initial);
+    expect(load.mock.calls.map(([, options]) => options?.before)).toEqual([undefined, 'before-refresh', undefined, 'after-refresh']);
+  });
+
   it('finds task conversations by title from the common feed and narrows them to one task', async () => {
     const taskMessage = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Согласен, можно отправлять', createdAt: '2026-05-18T11:00:00Z', attachments: [] };
     vi.mocked(apiService.getCaseConversationFeed).mockResolvedValueOnce({ items: [] })
