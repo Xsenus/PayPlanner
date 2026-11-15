@@ -2,10 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiService } from './api';
 import type { CashOrder } from '../types';
 import { documentCopyTestSession } from '../test/documentCopySession';
+import { getDocumentCreationScope, readPendingDocumentCreations } from '../utils/documentCreationRecovery';
 
 let session: ReturnType<typeof documentCopyTestSession>;
 beforeEach(() => { session = documentCopyTestSession(); });
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); session.restore(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); sessionStorage.clear(); session.restore(); });
 
 const draft: CashOrder = { id: 0, number: '', type: 'Incoming', status: 'Draft', date: '2026-10-30', amount: 99.95,
   currency: 'RUB', selectedMoneyAccountId: 103, clientId: null, paymentId: null, moneyOperationId: null, invoiceId: null,
@@ -69,5 +70,32 @@ describe('cash order creation', () => {
       .rejects.toMatchObject({ status: 409 });
     await expect(apiService.createCashOrder({ ...draft, createRequestId: requestId })).resolves.toMatchObject({ id: 77 });
     expect(fetch.mock.calls[2][0]).toBe(fetch.mock.calls[0][0]);
+  });
+
+  it('retains only the attempt ID when neither creation nor readback can be confirmed', async () => {
+    const requestId = '3ccd9427-1bc8-44b3-aab5-0bc9fd430e6e';
+    const scope = getDocumentCreationScope('cash-order');
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(Response.json('Касса недоступна.', { status: 400 }));
+    vi.stubGlobal('fetch', fetch);
+
+    await expect(apiService.createCashOrder({ ...draft, createRequestId: requestId })).rejects.toThrow('не подтверждено');
+    expect(readPendingDocumentCreations(scope)).toEqual([requestId]);
+    expect(sessionStorage.getItem(scope + requestId)).toBe('1');
+    await expect(apiService.createCashOrder({ ...draft, createRequestId: requestId })).rejects.toMatchObject({ status: 400 });
+    expect(readPendingDocumentCreations(scope)).toEqual([requestId]);
+    session.replace('login');
+    expect(readPendingDocumentCreations(getDocumentCreationScope('cash-order'))).toEqual([]);
+  });
+
+  it('removes the reminder after an unambiguous rejection of the first attempt', async () => {
+    const requestId = '3ccd9427-1bc8-44b3-aab5-0bc9fd430e6e';
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json('Укажите сумму.', { status: 400 }));
+    vi.stubGlobal('fetch', fetch);
+    await expect(apiService.createCashOrder({ ...draft, createRequestId: requestId })).rejects.toMatchObject({ status: 400 });
+    expect(readPendingDocumentCreations(getDocumentCreationScope('cash-order'))).toEqual([]);
+    expect(fetch).toHaveBeenCalledOnce();
   });
 });

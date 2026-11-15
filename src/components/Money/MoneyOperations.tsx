@@ -45,6 +45,7 @@ import { apiService } from '../../services/api';
 import { useTabNavigation } from '../../contexts/TabContext';
 import { fromInputToApiDate, toDateInputValue, todayYMDInTimeZone } from '../../utils/dateUtils';
 import { createClientRequestId } from '../../utils/clientRequestId';
+import { getDocumentCreationScope, readPendingDocumentCreations, setPendingDocumentCreation } from '../../utils/documentCreationRecovery';
 import { formatDateTimeInTimeZone } from '../../utils/timeZoneDate';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { MoneyTransferPairDialog } from './MoneyTransferPairDialog';
@@ -3279,6 +3280,13 @@ export function MoneyOperations({
   const cashOrderCreateAttempt = useRef<{ draft: CashOrder; requestId: string } | null>(null);
   const [cashOrderSaving, setCashOrderSaving] = useState(false);
   const cashOrderOpenRequest = useRef(0);
+  const cashOrderRecoveryScope = source === 'Cash' && permissions.payments.canView ? getDocumentCreationScope('cash-order') : null;
+  const pendingCashOrderCreations = readPendingDocumentCreations(cashOrderRecoveryScope);
+  const cashOrderRecoveryOwner = useDocumentDeliveryOwner(JSON.stringify([
+    cashOrderRecoveryScope, user?.role?.id, permissions.payments.viewScope, cashOrderModalOpen, modalOpen,
+  ]));
+  const [, refreshCashOrderRecovery] = useState(0);
+  const [cashOrderRecoveryMessage, setCashOrderRecoveryMessage] = useState<{ scope: string; text: string } | null>(null);
   const { begin: beginCashOrderCreation, capture: captureCashOrderView, busy: creatingCashOrderFromOperation } =
     useDocumentDeliveryOwner(JSON.stringify([
       'money-journal-cash-order', user?.id, source, moneyAccountId, modalOpen,
@@ -4672,6 +4680,42 @@ export function MoneyOperations({
       if (!isCurrent()) return;
       const message = extractDisplayErrorMessage(error, 'Не удалось открыть карточку кассового ордера.');
       toast.error(message, 'Касса');
+    }
+  };
+
+  const dismissCashOrderRecovery = (requestId: string) => {
+    setPendingDocumentCreation(cashOrderRecoveryScope, requestId, false);
+    setCashOrderRecoveryMessage(null);
+    refreshCashOrderRecovery(revision => revision + 1);
+  };
+
+  const recoverCashOrderCreation = async (requestId: string) => {
+    if (!cashOrderRecoveryScope || cashOrderModalOpen || modalOpen) return;
+    const operation = cashOrderRecoveryOwner.begin('recover');
+    if (!operation) return;
+    const request = ++cashOrderOpenRequest.current;
+    const isCurrent = () => operation.isCurrent() && request === cashOrderOpenRequest.current;
+    setCashOrderRecoveryMessage(null);
+    try {
+      const saved = await apiService.getCashOrderCreationResult(requestId);
+      if (!isCurrent()) return;
+      if (!saved) {
+        setCashOrderRecoveryMessage({ scope: cashOrderRecoveryScope, text: 'Сохранение пока не подтверждено. Результат можно проверить ещё раз.' });
+        return;
+      }
+      dismissCashOrderRecovery(requestId);
+      setSelectedCashOrder(saved);
+      setCashOrderModalOpen(true);
+      setCashOrdersRefreshKey(value => value + 1);
+    } catch (error) {
+      if (!isCurrent()) return;
+      setCashOrderRecoveryMessage({
+        scope: cashOrderRecoveryScope,
+        text: isHttpErrorStatus(error, 404) ? 'Сохранённый ордер недоступен или уже удалён.'
+          : extractDisplayErrorMessage(error, 'Не удалось проверить сохранение ордера.'),
+      });
+    } finally {
+      operation.finish();
     }
   };
 
@@ -7432,6 +7476,30 @@ export function MoneyOperations({
         previousLabel="Назад"
         nextLabel="Вперед"
       />
+
+      {pendingCashOrderCreations.length > 0 && (
+        <div className="mt-6 space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
+          <p>Есть попытки создания кассовых ордеров, сохранение которых ещё не подтверждено.</p>
+          <ul className="flex flex-wrap gap-x-4 gap-y-2">
+            {pendingCashOrderCreations.map((requestId, index) => (
+              <li key={requestId}>
+                <button type="button" className="font-medium text-indigo-700 hover:underline disabled:opacity-60"
+                  disabled={cashOrderRecoveryOwner.busy || cashOrderModalOpen || modalOpen}
+                  onClick={() => void recoverCashOrderCreation(requestId)}>
+                  {pendingCashOrderCreations.length === 1 ? 'Проверить сохранение ордера' : `Проверить сохранение ордера ${index + 1}`}
+                </button>
+                <button type="button" className="ml-2 text-slate-600 hover:underline disabled:opacity-60"
+                  disabled={cashOrderRecoveryOwner.busy || cashOrderModalOpen || modalOpen}
+                  aria-label={pendingCashOrderCreations.length === 1 ? 'Скрыть напоминание' : `Скрыть напоминание ${index + 1}`}
+                  onClick={() => dismissCashOrderRecovery(requestId)}>
+                  Скрыть
+                </button>
+              </li>
+            ))}
+          </ul>
+          {cashOrderRecoveryMessage?.scope === cashOrderRecoveryScope && <p role="status">{cashOrderRecoveryMessage?.text}</p>}
+        </div>
+      )}
 
       {source === 'Cash' && (
         <CashOrdersPanel

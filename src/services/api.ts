@@ -10286,24 +10286,43 @@ export class ApiService {
     if (!createRequestId) return this.request<CashOrder>(endpoint, options);
 
     const session = captureAuthSessionIdentity();
+    const scope = getDocumentCreationScope('cash-order', session);
+    const alreadyPending = readPendingDocumentCreations(scope).includes(createRequestId);
+    setPendingDocumentCreation(scope, createRequestId, true);
     let failure: unknown;
     try {
       const order = await this.request<CashOrder>(endpoint, options);
       assertAuthSessionIdentity(session);
-      if (Number.isSafeInteger(order?.id) && order.id > 0 && order.number?.trim()) return order;
+      if (Number.isSafeInteger(order?.id) && order.id > 0 && typeof order.number === 'string' && order.number.trim()) {
+        setPendingDocumentCreation(scope, createRequestId, false);
+        return order;
+      }
     } catch (error) {
       assertAuthSessionIdentity(session);
-      if (error instanceof ApiHttpFailure && error.status < 500 && error.status !== 408 && error.status !== 409)
+      if (error instanceof ApiHttpFailure && error.status < 500 && error.status !== 408 && error.status !== 409) {
+        if (!alreadyPending && [400, 403, 404, 422].includes(error.status))
+          setPendingDocumentCreation(scope, createRequestId, false);
         throw error;
+      }
       failure = error;
     }
 
-    const saved = await this.request<CashOrder | undefined>(
-      `/cash-orders/creation-result/${encodeURIComponent(createRequestId)}`, { cache: 'no-store' });
+    const saved = await this.getCashOrderCreationResult(createRequestId);
     assertAuthSessionIdentity(session);
-    if (saved && Number.isSafeInteger(saved.id) && saved.id > 0 && saved.number?.trim()) return { ...saved, recoveredCreate: true };
+    if (saved) {
+      setPendingDocumentCreation(scope, createRequestId, false);
+      return { ...saved, recoveredCreate: true };
+    }
     if (failure instanceof ApiHttpFailure && failure.status === 409) throw failure;
-    throw new Error('Сохранение кассового ордера пока не подтверждено. Повторите сохранение в этой карточке.');
+    throw new Error('Сохранение кассового ордера пока не подтверждено. Повторите сохранение в карточке или проверьте результат в журнале.');
+  }
+
+  async getCashOrderCreationResult(requestId: string) {
+    const saved = await this.request<CashOrder | undefined>(
+      `/cash-orders/creation-result/${encodeURIComponent(requestId)}`, { cache: 'no-store' });
+    if (saved && Number.isSafeInteger(saved.id) && saved.id > 0 && typeof saved.number === 'string' && saved.number.trim())
+      return saved;
+    return undefined;
   }
 
   async getCashOrdersPaged(params?: {

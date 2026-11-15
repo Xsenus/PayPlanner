@@ -3,10 +3,13 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MoneyOperations } from './MoneyOperations';
+import { documentCopyTestSession } from '../../test/documentCopySession';
+import { getDocumentCreationScope, readPendingDocumentCreations, setPendingDocumentCreation } from '../../utils/documentCreationRecovery';
 import type { BankStatementAutoImportRunResult, BankStatementImportRow, CashOrder, MoneyAccount, MoneyOperation, MoneyOperationsSummary } from '../../types';
 
 const {
   createCashOrderMock,
+  getCashOrderCreationResultMock,
   getNextCashOrderNumberMock,
   createCashInventoryMock,
   createCashOrderFromPaymentMock,
@@ -73,6 +76,7 @@ const {
 
   return {
     createCashOrderMock: vi.fn(),
+    getCashOrderCreationResultMock: vi.fn(),
     getNextCashOrderNumberMock: vi.fn(),
     createCashInventoryMock: vi.fn(),
     createCashOrderFromPaymentMock: vi.fn(),
@@ -234,6 +238,7 @@ vi.mock('../../hooks/usePersistedTableSettings', () => ({
 vi.mock('../../services/api', () => ({
   apiService: {
     createCashOrder: createCashOrderMock,
+    getCashOrderCreationResult: getCashOrderCreationResultMock,
     getNextCashOrderNumber: getNextCashOrderNumberMock,
     createCashInventory: createCashInventoryMock,
     createCashOrderFromPayment: createCashOrderFromPaymentMock,
@@ -438,6 +443,7 @@ describe('MoneyOperations integration', () => {
     nextId = 10;
 
     createCashOrderMock.mockReset();
+    getCashOrderCreationResultMock.mockReset();
     getNextCashOrderNumberMock.mockReset().mockRejectedValue(new Error('Предварительный номер недоступен'));
     createCashInventoryMock.mockReset();
     createCashOrderFromPaymentMock.mockReset();
@@ -4770,6 +4776,35 @@ describe('MoneyOperations integration', () => {
     expect(createCashOrderMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ date: expectedDate, number: '' }));
     expect(date).toHaveProperty('value', expectedDate);
   }, 15000);
+
+  it('recovers a previous cash order from the journal without repeating the write', async () => {
+    const session = documentCopyTestSession();
+    const requestId = '3ccd9427-1bc8-44b3-aab5-0bc9fd430e6e';
+    const scope = getDocumentCreationScope('cash-order');
+    setPendingDocumentCreation(scope, requestId, true);
+    try {
+      const saved = { ...(await getCashOrderMock(77)), number: 'ПКО-2027-0110' };
+      getCashOrderCreationResultMock.mockResolvedValueOnce(undefined).mockResolvedValueOnce(saved);
+      const initial = render(<MoneyOperations source="Cash" />);
+      await screen.findByRole('button', { name: 'Проверить сохранение ордера' });
+      initial.unmount();
+      render(<MoneyOperations source="Cash" />);
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Проверить сохранение ордера' }));
+      await screen.findByText('Сохранение пока не подтверждено. Результат можно проверить ещё раз.');
+      expect(readPendingDocumentCreations(scope)).toEqual([requestId]);
+      fireEvent.click(screen.getByRole('button', { name: 'Проверить сохранение ордера' }));
+
+      await screen.findByRole('heading', { name: 'Приходный кассовый ордер ПКО-2027-0110' });
+      expect(screen.queryByRole('button', { name: 'Проверить сохранение ордера' })).toBeNull();
+      expect(readPendingDocumentCreations(scope)).toEqual([]);
+      expect(getCashOrderCreationResultMock.mock.calls).toEqual([[requestId], [requestId]]);
+      expect(createCashOrderMock).not.toHaveBeenCalled();
+    } finally {
+      setPendingDocumentCreation(scope, requestId, false);
+      session.restore();
+    }
+  });
 
   it('keeps the cash order draft after a duplicate number and retries with automatic numbering', async () => {
     const user = userEvent.setup();
