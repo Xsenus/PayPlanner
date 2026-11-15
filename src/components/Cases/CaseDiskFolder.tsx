@@ -44,7 +44,7 @@ export function CaseDiskFolder({
   const openedFolderRequest = useRef<Props['requestedFolder']>(undefined);
   const binding = bindingStatus.kind === 'ready' ? bindingStatus.folder : null;
   const [bindingRetry, setBindingRetry] = useState(0);
-  const [connections, setConnections] = useState<YandexDiskConnectionDto[] | null>(null);
+  const [connectionRevision, setConnectionRevision] = useState(0);
   const [connectionId, setConnectionId] = useState('');
   const [folderPath, setFolderPath] = useState('');
   const [choosingFolder, setChoosingFolder] = useState(false);
@@ -94,6 +94,16 @@ export function CaseDiskFolder({
   const savedCopyPath = savedCopyName ? [relativePath, savedCopyName].filter(Boolean).join('/') : null;
   const { capture, begin } = owner;
   const ownerScope = owner.scope;
+  const connectionRequest = useMemo(
+    () => open && canConfigure ? { caseId, ownerScope, capture, connectionRevision } : null,
+    [open, canConfigure, caseId, ownerScope, capture, connectionRevision],
+  );
+  const [connectionResult, setConnectionResult] = useState<{
+    request: NonNullable<typeof connectionRequest>;
+    result: { items: YandexDiskConnectionDto[] } | { error: string };
+  } | null>(null);
+  const connectionState = connectionResult?.request === connectionRequest ? connectionResult.result : null;
+  const connections = connectionState && 'items' in connectionState ? connectionState.items : null;
   const listingRequest = useMemo(
     () => open && binding?.linked ? { caseId, relativePath, offset, previousOffsets, capture, binding, revision, listingRevision } : null,
     [open, binding, caseId, relativePath, offset, previousOffsets, capture, revision, listingRevision],
@@ -139,19 +149,22 @@ export function CaseDiskFolder({
   }, [bindingRetry, bindingRevision, caseId, capture, onBindingStatus, ownerScope]);
 
   useEffect(() => {
-    if (open && canConfigure) {
-      const operation = capture();
-      if (!operation) return;
-      let active = true;
-      const current = () => active && operation.isCurrent();
-      void apiService.getYandexDiskConnections().then(value => {
-        if (current()) setConnections(value.connections.filter(item => item.isEnabled && item.isConfigured && !item.requiresReconnect));
-      }).catch(failure => {
-        if (current()) setError(extractDisplayErrorMessage(failure, 'Не удалось загрузить подключения Яндекс.Диска.'));
-      });
-      return () => { active = false; };
-    }
-  }, [canConfigure, open, capture]);
+    if (!connectionRequest) return;
+    const operation = connectionRequest.capture();
+    if (!operation) return;
+    let active = true;
+    const current = () => active && operation.isCurrent();
+    void apiService.getYandexDiskConnections().then(value => {
+      if (current()) setConnectionResult({ request: connectionRequest, result: {
+        items: value.connections.filter(item => item.isEnabled && item.isConfigured && !item.requiresReconnect),
+      } });
+    }).catch(failure => {
+      if (current()) setConnectionResult({ request: connectionRequest, result: {
+        error: extractDisplayErrorMessage(failure, 'Не удалось загрузить подключения Яндекс.Диска.'),
+      } });
+    });
+    return () => { active = false; };
+  }, [connectionRequest]);
 
   useEffect(() => {
     if (!listingRequest) return;
@@ -322,7 +335,20 @@ export function CaseDiskFolder({
           </div>
         ) : bindingStatus.kind === 'loading' && <p role="status">Проверяем привязку папки…</p>}
         {binding && !binding.linked && <p className="text-slate-600">Папка к этому делу пока не привязана.</p>}
-        {canConfigure && binding && connections && <form className="space-y-2" onSubmit={event => {
+        {connectionRequest && (
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-slate-600">
+            {!connectionState && <p role="status">Проверяем подключения Яндекс.Диска…</p>}
+            {connectionState && 'error' in connectionState && <p role="alert" className="text-red-700">{connectionState.error}</p>}
+            <button type="button" disabled={busy || !connectionState} className="font-medium text-indigo-700 underline disabled:opacity-50"
+              onClick={() => {
+                setChoosingFolder(false);
+                setConnectionRevision(value => value + 1);
+              }}>
+              {connectionState && 'error' in connectionState ? 'Повторить загрузку подключений' : 'Обновить подключения'}
+            </button>
+          </div>
+        )}
+        {canConfigure && binding && <form className="space-y-2" onSubmit={event => {
           event.preventDefault();
           const version = binding.version;
           if (choosingFolder || !connectionAvailable || !folderPath.trim() || !version) return;
@@ -340,18 +366,18 @@ export function CaseDiskFolder({
         }}>
           <div className="flex flex-wrap items-end gap-2">
             <label className="grid gap-1">Подключение
-              <select value={connectionId} onChange={event => {
+              <select value={connectionAvailable ? connectionId : ''} onChange={event => {
                 setConnectionId(event.target.value);
                 setFolderPath('');
                 setChoosingFolder(false);
-              }} disabled={busy}
+              }} disabled={busy || !connections?.length}
                 className="rounded-md border border-slate-300 px-2 py-1.5">
                 <option value="">Выберите подключение</option>
-                {connections.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                {connections?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
               </select>
             </label>
             <label className="grid min-w-56 flex-1 gap-1">Путь внутри подключения
-              <input value={folderPath} onChange={event => setFolderPath(event.target.value)} disabled={busy || choosingFolder} maxLength={1000}
+              <input value={folderPath} onChange={event => setFolderPath(event.target.value)} disabled={busy || choosingFolder || !connectionAvailable} maxLength={1000}
                 placeholder="Клиенты/Папка дела" className="rounded-md border border-slate-300 px-2 py-1.5" />
             </label>
             <button type="button" disabled={busy || !connectionAvailable}
@@ -368,6 +394,7 @@ export function CaseDiskFolder({
                   if (!current()) return;
                   verifiedBinding.current = null;
                   onBindingStatus({ kind: 'ready', folder: value });
+                  setConnectionId('');
                   setFolderPath('');
                   parentPages.current.clear();
                   navigate('');
@@ -377,12 +404,16 @@ export function CaseDiskFolder({
             <button type="button" disabled={busy || choosingFolder} className="font-medium text-indigo-700 underline"
               onClick={refreshBinding}>Обновить привязку</button>
           </div>
-          {choosingFolder && <CaseDiskFolderPicker key={JSON.stringify([owner.scope, caseId, connectionId])}
+          {choosingFolder && connectionAvailable && <CaseDiskFolderPicker key={JSON.stringify([owner.scope, caseId, connectionId])}
             caseId={caseId} connectionId={connectionId} initialPath={folderPath} capture={capture} onSelect={path => {
               setFolderPath(path);
               setChoosingFolder(false);
             }} />}
-          {connections.length === 0 && <p className="text-slate-600">Добавьте доступное подключение в разделе «Яндекс.Диск».</p>}
+          {connections?.length === 0
+            ? <p className="text-slate-600">В разделе «Яндекс.Диск» добавьте подключение или восстановите действующее.</p>
+            : connections && connectionId && !connectionAvailable && (
+              <p className="text-slate-600">Выбранное подключение недоступно. Выберите другое или проверьте настройки в разделе «Яндекс.Диск».</p>
+            )}
         </form>}
         {binding?.linked && !binding.version && <p>Обновите страницу, чтобы открыть файлы папки.</p>}
         {binding?.linked && binding.version && <>

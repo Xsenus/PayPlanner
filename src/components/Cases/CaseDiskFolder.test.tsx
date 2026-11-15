@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { ApiHttpFailure, apiService } from '../../services/api';
@@ -81,7 +81,8 @@ it('lets an administrator browse pages, select an existing folder and bind it ex
   bind.mockResolvedValue({ linked: true, connectionId: 'work', path: 'Клиент/Дело', version: '"bound"' });
   render(<StaffDiskFolder administrator />);
   fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
-  fireEvent.change(await screen.findByLabelText('Подключение'), { target: { value: 'work' } });
+  await screen.findByRole('option', { name: 'Рабочий' });
+  fireEvent.change(screen.getByLabelText('Подключение'), { target: { value: 'work' } });
   fireEvent.click(screen.getByRole('button', { name: 'Выбрать папку' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Следующая страница папок' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Клиент' }));
@@ -123,7 +124,8 @@ it('lets an administrator check a new path after a folder moves before saving th
 
   render(<StaffDiskFolder administrator />);
   fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'Выбрать папку' }));
+  await screen.findByRole('option', { name: 'Рабочий' });
+  fireEvent.click(screen.getByRole('button', { name: 'Выбрать папку' }));
   await screen.findByText('Папка недоступна.');
   expect(screen.queryByRole('button', { name: 'Выбрать эту папку' })).toBeNull();
   const path = screen.getByLabelText('Открыть папку по пути');
@@ -144,6 +146,58 @@ it('lets an administrator check a new path after a folder moves before saving th
   expect(bind).toHaveBeenCalledExactlyOnceWith(42, 'work', 'Клиент/Новая папка', '"old"');
 });
 
+it('retries the connection catalog independently and preserves the draft until the connection returns', async () => {
+  const work = { id: 'work', name: 'Рабочий', isEnabled: true, isConfigured: true, requiresReconnect: false, rootPath: '/' };
+  const other = { ...work, id: 'other', name: 'Другой диск' };
+  const read = vi.mocked(apiService.getYandexDiskConnections);
+  read.mockRejectedValueOnce(new Error('Список подключений временно недоступен'))
+    .mockResolvedValueOnce({ connections: [work] });
+  vi.mocked(apiService.getCaseDiskFolder).mockResolvedValue({
+    linked: true, connectionId: 'work', path: 'Клиент/Старая папка', version: '"old"',
+  });
+  const list = vi.mocked(apiService.listCaseDiskFolder);
+  list.mockResolvedValue({ items: [{ name: 'Решение.pdf', isDirectory: false, size: 42, modified: null }],
+    nextOffset: null, pageSize: 100 });
+  const save = vi.mocked(apiService.setCaseDiskFolder);
+  save.mockResolvedValue({ linked: true, connectionId: 'work', path: 'Клиент/Новая папка', version: '"new"' });
+  render(<StaffDiskFolder administrator />);
+  fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+
+  expect(await screen.findByText('Список подключений временно недоступен')).toBeTruthy();
+  expect(await screen.findByText('Решение.pdf')).toBeTruthy();
+  const bind = screen.getByRole('button', { name: 'Привязать' });
+  expect(bind).toHaveProperty('disabled', true);
+  expect(screen.getByRole('button', { name: 'Снять привязку' })).toHaveProperty('disabled', false);
+  fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку подключений' }));
+  await screen.findByRole('option', { name: 'Рабочий' });
+  const path = screen.getByLabelText('Путь внутри подключения');
+  fireEvent.change(path, { target: { value: 'Клиент/Новая папка' } });
+  expect(bind).toHaveProperty('disabled', false);
+
+  let finishRead!: () => void;
+  read.mockImplementationOnce(() => new Promise(resolve => {
+    finishRead = () => resolve({ connections: [{ ...work, requiresReconnect: true }, other] });
+  })).mockResolvedValue({ connections: [work, other] });
+  fireEvent.click(screen.getByRole('button', { name: 'Обновить подключения' }));
+  expect(screen.queryByRole('option', { name: 'Рабочий' })).toBeNull();
+  expect(bind).toHaveProperty('disabled', true);
+  expect(path).toHaveProperty('value', 'Клиент/Новая папка');
+  expect(screen.getByText('Решение.pdf')).toBeTruthy();
+  await waitFor(() => expect(finishRead).toBeDefined());
+  await act(async () => finishRead());
+  await screen.findByText(/Выбранное подключение недоступно/);
+  expect(bind).toHaveProperty('disabled', true);
+  expect(list).toHaveBeenCalledOnce();
+  expect(save).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Обновить подключения' }));
+  await screen.findByRole('option', { name: 'Рабочий' });
+  expect(path).toHaveProperty('value', 'Клиент/Новая папка');
+  fireEvent.click(bind);
+  expect(await screen.findByText('Папка привязана к делу.')).toBeTruthy();
+  expect(save).toHaveBeenCalledExactlyOnceWith(42, 'work', 'Клиент/Новая папка', '"old"');
+});
+
 it('requires a fresh binding after a conflict and never resends the stale update', async () => {
   const read = vi.mocked(apiService.getCaseDiskFolder);
   read.mockResolvedValueOnce({ linked: true, connectionId: 'work', path: 'Старая', version: '"old"' })
@@ -157,7 +211,8 @@ it('requires a fresh binding after a conflict and never resends the stale update
     .mockResolvedValueOnce({ linked: true, connectionId: 'work', path: 'Выбранная', version: '"updated"' });
   render(<StaffDiskFolder administrator />);
   fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
-  const path = await screen.findByLabelText('Путь внутри подключения');
+  await screen.findByRole('option', { name: 'Рабочий' });
+  const path = screen.getByLabelText('Путь внутри подключения');
   fireEvent.change(path, { target: { value: 'Выбранная' } });
   fireEvent.click(screen.getByRole('button', { name: 'Привязать' }));
   expect(await screen.findByText('Настройки папки уже изменились.')).toBeTruthy();
