@@ -495,6 +495,43 @@ describe('shared safe bulk billing dialog', () => {
     expect(mocks.bulk.mock.calls[2][0]).toMatchObject({ ids: [3], expectedUpdatedAtById: { '3': updatedAt } });
   });
 
+  it.each([12, 14])('keeps the contract filter after refreshing a task now in contract %i', async newContractId => {
+    const tasks = [
+      { ...rows[0], billingContractId: 12, billingContractNumber: 'А-12' },
+      { ...rows[1], billingContractId: 13, billingContractNumber: 'А-13' },
+    ];
+    const skipped = result([1, 2], 'skipped');
+    mocks.bulk.mockResolvedValueOnce({ ...skipped, items: skipped.items.map(item => ({ ...item, reason: 'contractual' as const })) });
+    mocks.get.mockImplementation(async (id: number) => id === 1
+      ? { ...tasks[0], billingContractId: newContractId, billingContractNumber: `А-${newContractId}` }
+      : tasks[1]);
+
+    render(<Harness tasks={tasks} />);
+    await open();
+    submit();
+    await screen.findByText(/Пропущено: 2/);
+    const filter = screen.getByLabelText('Фильтр по договору');
+    fireEvent.change(filter, { target: { value: '12' } });
+    expect(screen.getByText('#1 · Выбранная 1')).toBeTruthy();
+    expect(screen.queryByText('#2 · Выбранная 2')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+    await screen.findByText('Готово к повтору после свежего чтения: 2.');
+    expect(screen.getByLabelText('Фильтр по договору')).toHaveProperty('value', '12');
+    expect(screen.queryByText('#2 · Выбранная 2')).toBeNull();
+    if (newContractId === 12) {
+      expect(screen.getByText('#1 · Выбранная 1')).toBeTruthy();
+    } else {
+      expect(screen.queryByText('#1 · Выбранная 1')).toBeNull();
+      expect(screen.getByText('В выбранной группе нет задач с текущими фильтрами.')).toBeTruthy();
+    }
+
+    fireEvent.change(screen.getByLabelText('Фильтр по договору'), { target: { value: '' } });
+    expect(screen.getByText('#1 · Выбранная 1')).toBeTruthy();
+    expect(screen.getByText('#2 · Выбранная 2')).toBeTruthy();
+    expect(mocks.bulk).toHaveBeenCalledOnce();
+  });
+
   it('lets the operator leave a refreshed task for manual review without losing it from the result', async () => {
     mocks.bulk.mockResolvedValueOnce(result([1, 2], 'skipped'));
     render(<Harness />);

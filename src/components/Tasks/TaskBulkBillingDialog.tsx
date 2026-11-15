@@ -28,7 +28,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const [retryView, setRetryView] = useState<'candidates' | 'readErrors' | null>(null);
   const [resultFilter, setResultFilter] = useState<TaskBillingBulkReason | ''>('');
   const [previewFilter, setPreviewFilter] = useState<{ snapshot: BillingSnapshot; group: BillingPreviewGroup } | null>(null);
-  const [contractFilter, setContractFilter] = useState<{ snapshot: BillingSnapshot; key: string } | null>(null);
+  const [contractFilter, setContractFilter] = useState('');
   const [taskSearch, setTaskSearch] = useState('');
   const byId = new Map(outcomes.map((item) => [item.id, item]));
   const tasks = snapshot?.tasks ?? [];
@@ -95,8 +95,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
       else contractGroups.set(key, { label, count: 1 });
     }
   }
-  const activeContract = scopeCurrent && contractFilter?.snapshot === snapshot && contractGroups.has(contractFilter.key)
-    ? contractFilter.key : '';
+  const activeContract = scopeCurrent ? contractFilter : '';
   const filteredTasks = activeContract ? tasksForReview.filter(task => getContractGroup(task).key === activeContract) : tasksForReview;
   const query = scopeCurrent ? taskSearch.trim().toLocaleLowerCase('ru-RU') : '';
   const taskNumber = /^#?(\d+)$/.exec(query)?.[1];
@@ -219,8 +218,11 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
             <label className="block text-sm">
               Показать задачи по договору
               <SystemSelect aria-label="Фильтр по договору" value={activeContract}
-                onChange={event => setContractFilter(event.target.value ? { snapshot, key: event.target.value } : null)}>
+                onChange={event => setContractFilter(event.target.value)}>
                 <option value="">Все выбранные задачи</option>
+                {activeContract && !contractGroups.has(activeContract) && (
+                  <option value={activeContract}>Выбранная группа (0)</option>
+                )}
                 {Array.from(contractGroups, ([key, { label, count }]) => (
                   <option key={key} value={key}>{label} ({count})</option>
                 ))}
@@ -340,8 +342,11 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         </ul>
         {query && !visibleTasks.length ? <p role="status" className="text-sm text-slate-600">По этому запросу задач нет.</p> : null}
         {!query && candidateView && !visibleTasks.length ? <p className="text-sm text-slate-600">Для отправки задачи не выбраны.</p> : null}
-        {!query && defaultResultView && isFiltered && !visibleTasks.length ? <p className="text-sm text-slate-600">Все задачи обработаны.</p> : null}
-        {!query && selectedPreviewGroup && !visibleTasks.length ? <p className="text-sm text-slate-600">В этой группе нет задач.</p> : null}
+        {!query && defaultResultView && activeContract && !visibleTasks.length ? (
+          <p className="text-sm text-slate-600">В выбранной группе нет задач с текущими фильтрами.</p>
+        ) : null}
+        {!query && defaultResultView && !activeContract && isFiltered && !visibleTasks.length ? <p className="text-sm text-slate-600">Все задачи обработаны.</p> : null}
+        {!query && !activeContract && selectedPreviewGroup && !visibleTasks.length ? <p className="text-sm text-slate-600">В этой группе нет задач.</p> : null}
       </> : null}
       {error ? <p role="alert" className="text-sm text-rose-700">{error}</p> : null}
       <div className="flex flex-wrap justify-end gap-2">
