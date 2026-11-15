@@ -351,6 +351,9 @@ public class WebPushNotificationServiceTests
     [InlineData("new", true, "removed-reminder", false, true)]
     [InlineData("new", true, "wrong-task", false, true)]
     [InlineData("new", true, "current-local-day", true, true)]
+    [InlineData("new", true, "daily-no-metadata", false, false)]
+    [InlineData("new", true, "daily-no-source-deadline", false, true)]
+    [InlineData("new", true, "ordinary-no-source-deadline", true, true)]
     [InlineData("new", true, "daily-deadline-moved", false, false)]
     [InlineData("new", true, "daily-deadline-moved", false, true)]
     [InlineData("new", true, "previous-local-day", false, true)]
@@ -368,7 +371,8 @@ public class WebPushNotificationServiceTests
         var user = await CreateUserWithSubscriptionAsync(db, "reminder-push@example.com");
         var subscription = await db.UserPushSubscriptions.SingleAsync();
         var dueAt = new DateTime(2026, 6, 4, 10, 0, 0, DateTimeKind.Utc);
-        var dailyOverdue = schedule is "current-local-day" or "previous-local-day" or "daily-deadline-moved";
+        var dailyOverdue = schedule is "current-local-day" or "previous-local-day" or "daily-deadline-moved"
+            or "daily-no-metadata" or "daily-no-source-deadline";
         if (dailyOverdue)
         {
             db.UserSettings.Add(new UserSetting
@@ -397,15 +401,20 @@ public class WebPushNotificationServiceTests
             {
                 "legacy" => $"task:{task.Id}:reminder",
                 "wrong-task" => $"task:{task.Id + 1}:reminder:before15m:20260604100000",
-                "current-local-day" or "daily-deadline-moved" => $"task:{task.Id}:reminder:dailyOverdue:20260605",
                 "previous-local-day" => $"task:{task.Id}:reminder:dailyOverdue:20260604",
+                _ when dailyOverdue => $"task:{task.Id}:reminder:dailyOverdue:20260605",
                 _ => $"task:{task.Id}:reminder:before15m:20260604100000",
             },
             Title = "Напоминание",
             ObjectType = "task",
             ObjectId = task.Id,
             TaskJournalItemId = task.Id,
-            MetadataJson = JsonSerializer.Serialize(new { dueAt }),
+            MetadataJson = schedule switch
+            {
+                "daily-no-metadata" => null,
+                "daily-no-source-deadline" or "ordinary-no-source-deadline" => "{}",
+                _ => JsonSerializer.Serialize(new { dueAt }),
+            },
         });
         db.UserNotifications.Add(notification);
         await db.SaveChangesAsync();

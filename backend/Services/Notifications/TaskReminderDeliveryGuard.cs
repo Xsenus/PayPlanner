@@ -74,6 +74,13 @@ internal static class TaskReminderDeliveryGuard
     internal static bool MatchesOriginalDueAt(string? metadataJson, DateTime currentDueAt)
         => CompareOriginalDueAt(metadataJson, currentDueAt) != false;
 
+    private static bool HasCurrentOriginalDueAt(string reminder, string? metadataJson, DateTime currentDueAt)
+    {
+        var matches = CompareOriginalDueAt(metadataJson, currentDueAt);
+        // An ordinary key records the deadline, while a daily key records only the local dispatch day.
+        return matches is true || (matches is null && reminder != "dailyOverdue");
+    }
+
     private static bool? CompareOriginalDueAt(string? metadataJson, DateTime currentDueAt)
     {
         if (string.IsNullOrWhiteSpace(metadataJson)) return null;
@@ -140,7 +147,7 @@ internal static class TaskReminderDeliveryGuard
             .SingleOrDefaultAsync(ct);
         return task is not null && ContainsSetting(task.ChannelsJson, NotificationChannels.InApp)
             && ContainsSetting(task.RemindersJson, parts[3])
-            && MatchesOriginalDueAt(notification.MetadataJson, task.DueAt)
+            && HasCurrentOriginalDueAt(parts[3], notification.MetadataJson, task.DueAt)
             && await MatchesCurrentScheduleAsync(context, notification.RecipientUserId, task.DueAt, parts[3], parts[4], nowUtc, ct);
     }
 
