@@ -263,6 +263,8 @@ function isKeyword(value: string | null | undefined): value is string {
   return Boolean(value);
 }
 
+type CalendarDepartmentPreference = { scope: string; value: string };
+
 type TaskJournalFilterPreferences = {
   viewMode: ViewMode;
   calendarColorMode: TaskCalendarColorMode;
@@ -278,7 +280,9 @@ type TaskJournalFilterPreferences = {
   counterpartyFilter: string;
   caseFilter: string;
   assigneeFilter: string;
-  calendarDepartment?: { scope: string; value: string } | null;
+  calendarDepartment?: CalendarDepartmentPreference | null;
+  calendarDepartmentReturn?: CalendarDepartmentPreference | null;
+  expandedCalendarDepartment?: CalendarDepartmentPreference | null;
   calendarEmployee?: string;
   calendarAnchor?: string;
   calendarSelectedDay?: string;
@@ -696,6 +700,11 @@ function getTaskDateRangeBounds(dateFrom: string, dateTo: string, timeZoneId: st
   return { from, to };
 }
 
+function readCalendarDepartmentPreference(value?: CalendarDepartmentPreference | null): CalendarDepartmentPreference | null {
+  return typeof value?.scope === 'string' && typeof value.value === 'string' && value.value.trim()
+    ? value : null;
+}
+
 function normalizeTaskJournalFilterPreferences(
   parsed: Partial<TaskJournalFilterPreferences> | null | undefined,
   defaults: TaskJournalFilterPreferences,
@@ -725,9 +734,9 @@ function normalizeTaskJournalFilterPreferences(
       ? parsed.caseFilter
       : defaults.caseFilter,
     assigneeFilter: !legacyCalendarEmployee && typeof savedAssignee === 'string' && savedAssignee ? savedAssignee : defaults.assigneeFilter,
-    calendarDepartment: typeof parsed?.calendarDepartment?.scope === 'string'
-      && typeof parsed.calendarDepartment.value === 'string' && parsed.calendarDepartment.value.trim()
-      ? parsed.calendarDepartment : null,
+    calendarDepartment: readCalendarDepartmentPreference(parsed?.calendarDepartment),
+    calendarDepartmentReturn: readCalendarDepartmentPreference(parsed?.calendarDepartmentReturn),
+    expandedCalendarDepartment: readCalendarDepartmentPreference(parsed?.expandedCalendarDepartment),
     calendarEmployee: parsed?.calendarEmployee === 'all' || (typeof parsed?.calendarEmployee === 'string' && /^[1-9]\d*$/.test(parsed.calendarEmployee))
       ? parsed.calendarEmployee
       : legacyCalendarEmployee ?? 'all',
@@ -2832,8 +2841,8 @@ export function TaskJournal({
   const [viewMode, setViewMode] = useState<ViewMode>(initialPreferences.viewMode);
   const calendarLayout = viewMode === 'calendar' || viewMode === 'timeline';
   const [calendarDepartment, setCalendarDepartment] = useState(initialPreferences.calendarDepartment ?? null);
-  const [calendarDepartmentReturn, setCalendarDepartmentReturn] = useState<typeof calendarDepartment>(null);
-  const [expandedCalendarDepartment, setExpandedCalendarDepartment] = useState<typeof calendarDepartment>(null);
+  const [calendarDepartmentReturn, setCalendarDepartmentReturn] = useState(initialPreferences.calendarDepartmentReturn ?? null);
+  const [expandedCalendarDepartment, setExpandedCalendarDepartment] = useState(initialPreferences.expandedCalendarDepartment ?? null);
   const calendarDepartmentMembersId = useId();
   const calendarSelectorContainer = useRef<HTMLDivElement>(null);
   const [calendarEmployee, setCalendarEmployee] = useState(initialPreferences.calendarEmployee ?? 'all');
@@ -3112,8 +3121,8 @@ export function TaskJournal({
     setCaseFilter(nextPreferences.caseFilter);
     setAssigneeFilter(nextPreferences.assigneeFilter);
     setCalendarDepartment(nextPreferences.calendarDepartment ?? null);
-    setCalendarDepartmentReturn(null);
-    setExpandedCalendarDepartment(null);
+    setCalendarDepartmentReturn(nextPreferences.calendarDepartmentReturn ?? null);
+    setExpandedCalendarDepartment(nextPreferences.expandedCalendarDepartment ?? null);
     setCalendarEmployee(nextPreferences.calendarEmployee ?? 'all');
     setCalendarAnchorPreference(nextPreferences.calendarAnchor);
     const nextCalendarDate = nextPreferences.calendarAnchor
@@ -3160,6 +3169,8 @@ export function TaskJournal({
       caseFilter,
       assigneeFilter,
       calendarDepartment,
+      calendarDepartmentReturn,
+      expandedCalendarDepartment,
       calendarEmployee,
       calendarAnchor: storedCalendarAnchor,
       calendarSelectedDay,
@@ -3169,7 +3180,10 @@ export function TaskJournal({
       sortBy,
       sortDir,
     }, preferenceMode);
-  }, [assigneeFilter, calendarColorMode, calendarConflictPolicy, calendarDepartment, calendarEmployee, calendarLoadWarningMode, calendarSelectedDay, caseFilter, counterpartyFilter, currentUserId, dateFromFilter, dateToFilter, icsReminderPreset, metricFilter, preferenceMode, periodMode, priorityFilter, quickFilter, search, sortBy, sortDir, statusFilter, storedCalendarAnchor, typeFilter, viewMode]);
+  }, [assigneeFilter, calendarColorMode, calendarConflictPolicy, calendarDepartment, calendarDepartmentReturn, calendarEmployee,
+    calendarLoadWarningMode, calendarSelectedDay, caseFilter, counterpartyFilter, currentUserId, dateFromFilter, dateToFilter,
+    expandedCalendarDepartment, icsReminderPreset, metricFilter, preferenceMode, periodMode, priorityFilter, quickFilter, search,
+    sortBy, sortDir, statusFilter, storedCalendarAnchor, typeFilter, viewMode]);
 
   const captureSavedViewFilters = (): TaskJournalFilterPreferences => ({
     viewMode,
@@ -4552,7 +4566,7 @@ export function TaskJournal({
     && (!visibleTaskCalendarUserIds || visibleTaskCalendarUserIds.has(requestedCalendarEmployeeId))
     ? assigneeById.get(requestedCalendarEmployeeId) : undefined;
   const calendarEmployeeUnresolved = requestedCalendarEmployeeId !== null && !selectedCalendarEmployee;
-  const returnDepartment = requestedCalendarEmployeeId !== null && calendarRosterReady
+  const returnDepartment = selectedCalendarEmployee && calendarRosterReady
     && calendarDepartmentReturn?.scope === calendarDepartmentScope
     ? calendarDepartments.get(calendarDepartmentReturn.value) : undefined;
   const calendarSelectionUnresolved = calendarDepartmentUnresolved || calendarEmployeeUnresolved;

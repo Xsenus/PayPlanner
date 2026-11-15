@@ -994,6 +994,33 @@ describe('TaskJournal', () => {
     expect(screen.queryByRole('list', { name: 'Состав отдела' })).toBeNull();
   });
 
+  it('restores the parent department and its expanded roster after reopening the calendar', async () => {
+    const assignees = [
+      { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },
+      { id: 8, name: 'Анна', email: 'anna@example.com', departmentId: 1, department: 'Офис' },
+    ];
+    const options = { initialView: 'calendar', assignees, waitForTitle: null } as const;
+    const first = await renderJournal([createTask()], options);
+    const label = 'Календарь сотрудника или отдела';
+    const select = await screen.findByLabelText(label);
+    await waitFor(() => expect(within(select).getByText('Офис (отдел)')).toBeTruthy());
+    fireEvent.change(select, { target: { value: 'department:1' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Сотрудники в календаре (2)' }));
+    fireEvent.click(within(screen.getByRole('list', { name: 'Состав отдела' }))
+      .getByRole('button', { name: 'Открыть календарь: Анна' }));
+    expect(select).toHaveProperty('value', '8');
+    first.unmount();
+
+    await renderJournal([createTask()], options);
+    const back = await screen.findByRole('button', { name: 'Вернуться к отделу «Офис»' });
+    const reopened = screen.getByLabelText(label);
+    expect(reopened).toHaveProperty('value', '8');
+    fireEvent.click(back);
+    expect(reopened).toHaveProperty('value', 'department:1');
+    expect(screen.getByRole('button', { name: 'Сотрудники в календаре (2)' })).toHaveAttribute('aria-expanded', 'true');
+    expect(within(screen.getByRole('list', { name: 'Состав отдела' })).getByText('Анна')).toBeTruthy();
+  });
+
   it('retries court events for the selected calendar and ignores the previous department response', async () => {
     const assignees = [
       { id: 7, name: 'Администратор', email: 'admin@example.com', departmentId: 1, department: 'Офис' },
