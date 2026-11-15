@@ -53,8 +53,11 @@ public sealed class CashOrderDocumentDateTests(PostgreSqlModelTemplate databases
                 }).ToArray();
             db.RolePermissions.AddRange(permissions);
 
+            var customer = new Client { Name = "Заказчик по документам" };
+            var otherCustomer = new Client { Name = "Другой заказчик" };
             var invoice = new Invoice { Number = "INV-10", Date = new DateTime(2098, 12, 1) };
             var contract = new Contract { Number = "CON-30", Date = new DateTime(2098, 11, 23), SellerCompanyId = companyId };
+            contract.ClientContracts.Add(new ClientContract { Client = customer });
             var header = new Payment
             {
                 Invoice = invoice,
@@ -64,8 +67,10 @@ public sealed class CashOrderDocumentDateTests(PostgreSqlModelTemplate databases
                 DocumentKind = DocumentKind.Invoice,
                 Type = PaymentType.Income,
                 SellerCompanyId = companyId,
+                Client = customer,
             };
             payment.Invoice = invoice;
+            payment.Client = customer;
             payment.SellerCompanyId = companyId;
             payment.Account = "INV-10";
             payment.Description = "Рассрочка по счету №INV-10 · платеж 2/3";
@@ -76,8 +81,10 @@ public sealed class CashOrderDocumentDateTests(PostgreSqlModelTemplate databases
                 Number = "ACT-20",
                 Date = new DateTime(2098, 12, 20),
                 SellerCompanyId = companyId,
+                Client = customer,
             };
             db.Acts.Add(act);
+            db.Clients.Add(otherCustomer);
             await db.SaveChangesAsync();
             db.ChangeTracker.Clear();
 
@@ -105,6 +112,7 @@ public sealed class CashOrderDocumentDateTests(PostgreSqlModelTemplate databases
                 Number = "ACT-OTHER",
                 Date = act.Date,
                 SellerCompanyId = companyId,
+                ClientId = customer.Id,
             };
             db.Acts.Add(secondAct);
             await db.SaveChangesAsync();
@@ -153,6 +161,16 @@ public sealed class CashOrderDocumentDateTests(PostgreSqlModelTemplate databases
             Assert.DoesNotContain("ACT-20", reduced);
             Assert.IsType<FileContentResult>(await controller.DownloadPdf(saved.Id, default));
             Assert.DoesNotContain("ACT-20", pdf.Html);
+
+            await db.ClientContracts.Where(link => link.ContractId == contract.Id).ExecuteDeleteAsync();
+            db.ClientContracts.Add(new ClientContract { ContractId = contract.Id, ClientId = otherCustomer.Id });
+            await db.SaveChangesAsync();
+            var wrongParty = Order(await controller.GetById(saved.Id, default)).PrintedBasis!;
+            Assert.Contains("Счёт №INV-10 от 01.12.2098", wrongParty);
+            Assert.DoesNotContain("CON-30", wrongParty);
+            var savedWithWrongParty = await PreviewAsync();
+            Assert.DoesNotContain("CON-30", savedWithWrongParty);
+            Assert.DoesNotContain("CON-EDITED", savedWithWrongParty);
         });
 
     [Theory]

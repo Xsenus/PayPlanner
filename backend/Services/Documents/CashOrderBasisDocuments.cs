@@ -149,7 +149,11 @@ internal static class CashOrderBasisDocuments
             .Where(contract => !linkedContracts.Any(other => other.Id != contract.Id)
                 && contract.Status != ContractStatus.Cancelled
                 && contract.SellerCompanyId == payment.SellerCompanyId
-                && contract.SellerBranchId == payment.SellerBranchId);
+                && contract.SellerBranchId == payment.SellerBranchId
+                && (payment.ClientId == null && payment.LegalEntityId == null
+                    || !contract.ClientContracts.Any() && !contract.LegalEntityContracts.Any()
+                    || payment.ClientId != null && contract.ClientContracts.Any(link => link.ClientId == payment.ClientId)
+                    || payment.LegalEntityId != null && contract.LegalEntityContracts.Any(link => link.LegalEntityId == payment.LegalEntityId)));
         if (!contractAccess.Visibility.IsAdmin)
             contracts = BankStatementImportAccess.ScopeKnownDocumentCompanies(db, contracts, access.AllowedCompanyIds);
 
