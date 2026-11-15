@@ -82,7 +82,9 @@ function compareInstallments(previous: Installment[] | undefined, current: Insta
   for (const after of current) {
     const before = remaining.get(after.id);
     remaining.delete(after.id);
-    if (!before || before.dueDate !== after.dueDate || before.paid !== after.paid || before.outstanding !== after.outstanding) {
+    if (!before || before.dueDate !== after.dueDate || before.amount !== after.amount || before.paid !== after.paid
+      || before.outstanding !== after.outstanding || before.cancelledAmount !== after.cancelledAmount
+      || before.hasReceivedMoney !== after.hasReceivedMoney) {
       changes.push({ id: after.id, before, after });
     }
   }
@@ -378,6 +380,11 @@ export function ContractTerminationDialog({
   const installmentChanges = cancellationNeedsReview
     ? compareInstallments(reviewedCancellation?.installments, selectedInvoice?.installments)
     : [];
+  const installmentAmountChanged = installmentChanges.some(({ before, after }) => before && after && before.amount !== after.amount);
+  const installmentCancelledChanged = installmentChanges.some(({ before, after }) => before && after && before.cancelledAmount !== after.cancelledAmount);
+  const installmentReceiptChanged = installmentChanges.some(({ before, after }) => before && after && before.hasReceivedMoney !== after.hasReceivedMoney);
+  const receiptLabel = (item: Installment | undefined) => item?.hasReceivedMoney === true ? 'Да'
+    : item?.hasReceivedMoney === false ? 'Нет' : '—';
   const installmentPreview = selectedInvoice && cancellation && validCancellationAmount && cancellation.scope !== 'DirectInvoiceRemainder'
     ? previewInstallmentClosure(selectedInvoice, amountToClose, cancellation.scope === 'UnpaidInstallmentsOnly')
     : [];
@@ -794,7 +801,10 @@ export function ContractTerminationDialog({
                           <caption className="text-left font-semibold">Изменившиеся взносы</caption>
                           <thead><tr>
                             <th scope="col" className="p-1 text-left">Дата взноса</th>
+                            {installmentAmountChanged && <th scope="col" className="p-1">Сумма до и после</th>}
                             <th scope="col" className="p-1">Оплачено до и после</th>
+                            {installmentReceiptChanged && <th scope="col" className="p-1">Поступление до и после</th>}
+                            {installmentCancelledChanged && <th scope="col" className="p-1">Закрыто до и после</th>}
                             <th scope="col" className="p-1">Остаток до и после</th>
                           </tr></thead>
                           <tbody>{installmentChanges.map(({ id, before, after }) => (
@@ -806,7 +816,10 @@ export function ContractTerminationDialog({
                                 {!before && ' · добавлен'}
                                 {!after && ' · исключён из графика'}
                               </th>
+                              {installmentAmountChanged && <td className="p-1">{before ? money(before.amount) : '—'} → {after ? money(after.amount) : '—'}</td>}
                               <td className="p-1">{before ? money(before.paid) : '—'} → {after ? money(after.paid) : '—'}</td>
+                              {installmentReceiptChanged && <td className="p-1">{receiptLabel(before)} → {receiptLabel(after)}</td>}
+                              {installmentCancelledChanged && <td className="p-1">{before ? money(before.cancelledAmount) : '—'} → {after ? money(after.cancelledAmount) : '—'}</td>}
                               <td className="p-1">{before ? money(before.outstanding) : '—'} → {after ? money(after.outstanding) : '—'}</td>
                             </tr>
                           ))}</tbody>

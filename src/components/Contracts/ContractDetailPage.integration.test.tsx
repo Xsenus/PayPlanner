@@ -3243,7 +3243,7 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
 
-  it('compares changed installments before confirming the updated closure', async () => {
+  it.each([false, true])('compares changed installments before confirming the updated closure (additional changes: %s)', async (additionalChanges) => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.accounts.canEdit = true;
     const invoice = {
@@ -3251,7 +3251,7 @@ describe('ContractDetailPage integration', () => {
       ownershipConfirmed: true, installmentCancellationVersion: 'first', closableInstallmentOutstanding: 500,
       installments: [
         { id: 51, dueDate: '2026-06-01', amount: 200, paid: 0, outstanding: 200, cancelledAmount: 0 },
-        { id: 52, dueDate: '2026-07-01', amount: 100, paid: 0, outstanding: 100, cancelledAmount: 0 },
+        { id: 52, dueDate: '2026-07-01', amount: 100, paid: 0, outstanding: 100, cancelledAmount: 0, hasReceivedMoney: false },
         { id: 53, dueDate: '2026-08-01', amount: 200, paid: 0, outstanding: 200, cancelledAmount: 0 },
       ],
     };
@@ -3261,7 +3261,11 @@ describe('ContractDetailPage integration', () => {
       .mockResolvedValueOnce({ ...check, invoices: [invoice] })
       .mockResolvedValueOnce({ ...check, unpaidInvoiceAmount: 450, invoices: [{
         ...invoice, paid: 50, outstanding: 450, closableInstallmentOutstanding: 450, installmentCancellationVersion: 'fresh',
-        installments: [{ ...june, dueDate: '2026-06-02', paid: 50, outstanding: 150 }, july, { ...august, id: 54, dueDate: '2026-09-01' }],
+        installments: [
+          { ...june, dueDate: '2026-06-02', paid: 50, outstanding: 150 },
+          additionalChanges ? { ...july, amount: 120, cancelledAmount: 20, hasReceivedMoney: true } : july,
+          { ...august, id: 54, dueDate: '2026-09-01' },
+        ],
       }] });
     vi.mocked(apiService.cancelInvoice).mockReset().mockRejectedValueOnce(new Error('HTTP 409 - {"message":"График изменился."}'));
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
@@ -3274,8 +3278,17 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(apply);
     const changes = within(await dialog.findByRole('table', { name: 'Изменившиеся взносы' }));
     const row = changes.getByRole('rowheader', { name: '01.06.2026 → 02.06.2026' }).closest('tr')!;
-    expect(within(row).getAllByRole('cell').map(cell => cell.textContent?.replace(/\s/g, ''))).toEqual(['0₽→50₽', '200₽→150₽']);
-    expect(changes.queryByRole('rowheader', { name: '01.07.2026' })).toBeNull();
+    const cells = (element: HTMLElement) => within(element).getAllByRole('cell').map(cell => cell.textContent?.replace(/\s/g, ''));
+    expect(cells(row)).toEqual(additionalChanges
+      ? ['200₽→200₽', '0₽→50₽', '—→—', '0₽→0₽', '200₽→150₽']
+      : ['0₽→50₽', '200₽→150₽']);
+    const julyRow = changes.queryByRole('rowheader', { name: '01.07.2026' })?.closest('tr') ?? null;
+    if (additionalChanges) {
+      expect(julyRow).not.toBeNull();
+      expect(cells(julyRow!)).toEqual(['100₽→120₽', '0₽→0₽', 'Нет→Да', '0₽→20₽', '100₽→100₽']);
+    } else {
+      expect(julyRow).toBeNull();
+    }
     expect(changes.getByRole('rowheader', { name: '01.08.2026 · исключён из графика' })).toBeTruthy();
     expect(changes.getByRole('rowheader', { name: '01.09.2026 · добавлен' })).toBeTruthy();
     const refreshedApply = dialog.getByRole('button', { name: 'Подтвердить отмену взносов' });
