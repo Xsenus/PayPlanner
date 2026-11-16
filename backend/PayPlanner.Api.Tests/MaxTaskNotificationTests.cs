@@ -2117,6 +2117,55 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
+    [InlineData("same-recipient", true)]
+    [InlineData("other-recipient", false)]
+    [InlineData("other-task", false)]
+    [InlineData("wrong-type", false)]
+    [InlineData("malformed", false)]
+    [InlineData("observer-notice", false)]
+    [InlineData("removal-notice", false)]
+    public async Task InitialAssignmentDoesNotRepeatASubsequentAssignmentToTheSameRecipient(string scenario, bool superseded)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        (await fixture.Db.RolePermissions.SingleAsync()).ViewScope = DataVisibilityScope.All;
+        var initialKey = $"task:{task.Id}:assigned";
+        var recipientInKey = scenario == "other-recipient" ? fixture.UserId + 1 : fixture.UserId;
+        var change = scenario switch
+        {
+            "observer-notice" => "observer",
+            "removal-notice" => "from",
+            _ => "to",
+        };
+        var stamp = scenario == "malformed" ? "20261314043100000" : "20261114043100000";
+        var latestKey = $"task:{task.Id}:reassigned-{change}:{recipientInKey}:{stamp}";
+        var type = change == "to" && scenario != "wrong-type" ? UserNotificationTypes.TaskAssigned : UserNotificationTypes.TaskChanged;
+        fixture.Db.UserNotifications.AddRange(new UserNotification
+        {
+            RecipientUserId = fixture.UserId, Type = UserNotificationTypes.TaskAssigned, EventKey = initialKey,
+            ObjectType = "task", ObjectId = task.Id, TaskJournalItemId = task.Id,
+            MetadataJson = JsonSerializer.Serialize(new { recipientWasAssignee = true }),
+        }, new UserNotification
+        {
+            RecipientUserId = fixture.UserId, Type = type, EventKey = latestKey, ObjectType = "task",
+            ObjectId = scenario == "other-task" ? task.Id + 1 : task.Id, TaskJournalItemId = task.Id,
+        });
+        await fixture.Db.SaveChangesAsync();
+        var request = TaskRequest(fixture, task) with { EventKey = initialKey, TaskId = task.Id };
+        var initial = await fixture.Outbox.QueueAsync(request, default);
+        var latest = superseded ? await fixture.Outbox.QueueAsync(request with { EventKey = latestKey }, default) : null;
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+
+        var expectedLabel = superseded ? "Задача назначена вам" : UserNotificationTypes.Find(UserNotificationTypes.TaskAssigned)!.Label;
+        Assert.Equal($"Задача: {task.Title}\n{expectedLabel}\nhttps://crm.example.test/tasks/{task.Id}", Assert.Single(api.Messages).Text);
+        Assert.Equal(superseded ? MaxOutboxStatuses.Cancelled : MaxOutboxStatuses.Sent, initial.Status);
+        Assert.Equal(superseded ? "task-reassignment-replaced" : null, initial.LastErrorCode);
+        if (latest is not null) Assert.Equal(MaxOutboxStatuses.Sent, latest.Status);
+    }
+
+    [Theory]
     [InlineData(false, true)]
     [InlineData(true, true)]
     [InlineData(false, false)]

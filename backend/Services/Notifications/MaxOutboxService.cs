@@ -1184,25 +1184,29 @@ public sealed class MaxOutboxProcessor(
         var assigned = ReassignmentRecipientPrefix(MaxTaskNotificationPresentation.ReassignedToPrefix(taskId), recipientId);
         var removed = ReassignmentRecipientPrefix(MaxTaskNotificationPresentation.ReassignedFromPrefix(taskId), recipientId);
         var observed = ReassignmentRecipientPrefix(MaxTaskNotificationPresentation.ReassignedObserverPrefix(taskId), recipientId);
+        var initialAssignment = notificationType == UserNotificationTypes.TaskAssigned
+            && eventKey == FormattableString.Invariant($"task:{taskId}:assigned");
         var original = ReadReassignmentStamp(eventKey, notificationType, assigned, removed, observed);
-        if (original is null) return false;
+        if (!initialAssignment && original is null) return false;
 
-        // The recipient can move between assignee and observer roles while messages are queued.
+        // A later assignment to the same recipient replaces the initial "new task" message.
+        // A notice to an observer does not replace that initial message.
         var stampLength = MaxOutboxService.ReassignmentStampFormat.Length;
-        var stamp = eventKey[^stampLength..];
+        var stamp = original.HasValue ? eventKey[^stampLength..] : null;
         var laterNotices = db.UserNotifications.AsNoTracking()
             .Where(item => item.RecipientUserId == recipientId && item.ObjectType == "task" && item.ObjectId == taskId
                 && (!item.TaskJournalItemId.HasValue || item.TaskJournalItemId == taskId)
                 && ((item.Type == UserNotificationTypes.TaskAssigned && item.EventKey.StartsWith(assigned)
                         && item.EventKey.Length == assigned.Length + stampLength)
-                    || (item.Type == UserNotificationTypes.TaskChanged
+                    || (!initialAssignment && item.Type == UserNotificationTypes.TaskChanged
                         && ((item.EventKey.StartsWith(removed) && item.EventKey.Length == removed.Length + stampLength)
                             || (item.EventKey.StartsWith(observed) && item.EventKey.Length == observed.Length + stampLength))))
-                && string.Compare(item.EventKey.Substring(item.EventKey.Length - stampLength), stamp) > 0)
+                && (stamp == null || string.Compare(item.EventKey.Substring(item.EventKey.Length - stampLength), stamp) > 0))
             .Select(item => new { item.EventKey, item.Type });
         await foreach (var notice in laterNotices.AsAsyncEnumerable().WithCancellation(ct))
         {
-            if (ReadReassignmentStamp(notice.EventKey, notice.Type, assigned, removed, observed) > original)
+            var replacement = ReadReassignmentStamp(notice.EventKey, notice.Type, assigned, removed, observed);
+            if (replacement.HasValue && (initialAssignment || replacement > original))
                 return true;
         }
         return false;
