@@ -20,6 +20,17 @@ export type CaseDiskBindingStatus =
 
 const normalizeCopySearch = (value: string) => value.trim().toLocaleLowerCase('ru').replace(/ё/g, 'е');
 
+type BindingDestination = Pick<CaseDiskFolderState, 'connectionId' | 'path'>;
+
+const unconfirmedBindingWrite = 'Не удалось подтвердить изменение привязки. Проверьте, какая папка сейчас связана с делом.';
+
+function confirmsBindingWrite(value: CaseDiskFolderState | null | undefined, previousVersion: string, destination: BindingDestination) {
+  return value != null && typeof value.version === 'string' && value.version.trim().length > 0
+    && value.version.trim() === value.version && value.version !== previousVersion
+    && value.linked === (destination.connectionId !== null)
+    && value.connectionId === destination.connectionId && value.path === destination.path;
+}
+
 type FolderListing = { kind: 'ready'; page: CaseDiskFolderPage } | { kind: 'unavailable'; message: string; notFound: boolean };
 export type CaseDiskFolderRequest = { caseId: number; scope: string; version: string; path: string };
 
@@ -148,6 +159,7 @@ export function CaseDiskFolder({
     }
   }, [copyReceipt, copySelection, copyUnconfirmed, folderVersion, page, relativePath]);
   const connectionAvailable = connections?.some(item => item.id === connectionId) === true;
+  const normalizedFolderPath = folderPath.trim().replace(/^\/+|\/+$/g, '');
 
   useEffect(() => {
     const operation = capture();
@@ -363,6 +375,31 @@ export function CaseDiskFolder({
     }
   }
 
+  function writeBinding(version: string, destination: BindingDestination, save: () => Promise<CaseDiskFolderState>) {
+    void run(async current => {
+      let value: CaseDiskFolderState;
+      try {
+        value = await save();
+      } catch (failure) {
+        if (failure instanceof ApiHttpFailure && failure.status >= 400 && failure.status < 500) throw failure;
+        if (current()) markBindingUnavailable(unconfirmedBindingWrite);
+        return;
+      }
+      if (!current()) return;
+      if (!confirmsBindingWrite(value, version, destination)) {
+        markBindingUnavailable(unconfirmedBindingWrite);
+        return;
+      }
+      verifiedBinding.current = { caseId, scope: ownerScope, version: value.version ?? null };
+      onBindingStatus({ kind: 'ready', folder: value });
+      setConnectionId(value.connectionId ?? '');
+      setFolderPath(value.path ?? '');
+      parentPages.current.clear();
+      navigate('');
+      setMessage(value.linked ? 'Папка привязана к делу.' : 'Привязка снята. Файлы остались на Диске.');
+    });
+  }
+
   async function verifyBindingAfterMissingFile(version: string, current: () => boolean) {
     if (!current()) return false;
     const confirmed = await confirmsCaseDiskBinding(caseId, version);
@@ -485,18 +522,9 @@ export function CaseDiskFolder({
         {canConfigure && binding && <form className="space-y-2" onSubmit={event => {
           event.preventDefault();
           const version = binding.version;
-          if (choosingFolder || !connectionAvailable || !folderPath.trim() || !version) return;
-          void run(async current => {
-            const value = await apiService.setCaseDiskFolder(caseId, connectionId, folderPath, version);
-            if (!current()) return;
-            verifiedBinding.current = { caseId, scope: ownerScope, version: value.version ?? null };
-            onBindingStatus({ kind: 'ready', folder: value });
-            setConnectionId(value.connectionId ?? '');
-            setFolderPath(value.path ?? '');
-            parentPages.current.clear();
-            navigate('');
-            setMessage('Папка привязана к делу.');
-          });
+          if (choosingFolder || !connectionAvailable || !normalizedFolderPath || !version) return;
+          writeBinding(version, { connectionId, path: normalizedFolderPath },
+            () => apiService.setCaseDiskFolder(caseId, connectionId, folderPath, version));
         }}>
           <div className="flex flex-wrap items-end gap-2">
             <label className="grid gap-1">Подключение
@@ -517,23 +545,13 @@ export function CaseDiskFolder({
             <button type="button" disabled={busy || !connectionAvailable}
               aria-expanded={choosingFolder} className="rounded-md border px-3 py-1.5 disabled:opacity-50"
               onClick={() => setChoosingFolder(value => !value)}>{choosingFolder ? 'Закрыть выбор папки' : 'Выбрать папку'}</button>
-            <button type="submit" disabled={busy || choosingFolder || !connectionAvailable || !folderPath.trim() || !binding.version}
+            <button type="submit" disabled={busy || choosingFolder || !connectionAvailable || !normalizedFolderPath || !binding.version}
               className="rounded-md border px-3 py-1.5 disabled:opacity-50">Привязать</button>
             {binding.linked && <button type="button" disabled={busy || choosingFolder || !binding.version} className="rounded-md border px-3 py-1.5 disabled:opacity-50"
               onClick={() => {
                 const version = binding.version;
                 if (!version) return;
-                void run(async current => {
-                  const value = await apiService.unbindCaseDiskFolder(caseId, version);
-                  if (!current()) return;
-                  verifiedBinding.current = null;
-                  onBindingStatus({ kind: 'ready', folder: value });
-                  setConnectionId('');
-                  setFolderPath('');
-                  parentPages.current.clear();
-                  navigate('');
-                  setMessage('Привязка снята. Файлы остались на Диске.');
-                });
+                writeBinding(version, { connectionId: null, path: null }, () => apiService.unbindCaseDiskFolder(caseId, version));
               }}>Снять привязку</button>}
             <button type="button" disabled={busy || choosingFolder} className="font-medium text-indigo-700 underline"
               onClick={refreshBinding}>Обновить привязку</button>

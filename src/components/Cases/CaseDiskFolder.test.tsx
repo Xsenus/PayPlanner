@@ -19,6 +19,7 @@ vi.mock('../../services/api', () => ({
     downloadCaseDiskFile: vi.fn(),
     listCaseDiskFolderChoices: vi.fn(),
     setCaseDiskFolder: vi.fn(),
+    unbindCaseDiskFolder: vi.fn(),
     uploadCaseDocumentToBoundDiskFolder: vi.fn(),
     verifyCaseDocumentOnBoundDisk: vi.fn(),
   },
@@ -204,6 +205,57 @@ it('retries the connection catalog independently and preserves the draft until t
   expect(await screen.findByText('Папка привязана к делу.')).toBeTruthy();
   expect(save).toHaveBeenCalledExactlyOnceWith(42, 'work', 'Клиент/Новая папка', '"old"');
 });
+
+it.each(['bind confirmed', 'unbind confirmed', 'wrong path', 'lost bind response', 'stale unbind'] as const)(
+  'checks the saved folder before applying the binding result (%s)', async scenario => {
+    const initial = { linked: true, connectionId: 'work', path: 'Старая', version: '"old"' };
+    const bound = { linked: true, connectionId: 'work', path: 'Клиент/Дело', version: '"new"' };
+    const unbound = { linked: false, connectionId: null, path: null, version: '"removed"' };
+    const removing = scenario === 'unbind confirmed' || scenario === 'stale unbind';
+    const read = vi.mocked(apiService.getCaseDiskFolder).mockResolvedValueOnce(initial)
+      .mockResolvedValue(removing ? unbound : bound);
+    vi.mocked(apiService.getYandexDiskConnections).mockResolvedValue({
+      connections: [{ id: 'work', name: 'Рабочий', isEnabled: true, isConfigured: true, requiresReconnect: false, rootPath: '/' }],
+    });
+    const list = vi.mocked(apiService.listCaseDiskFolder).mockResolvedValue({ items: [], nextOffset: null, pageSize: 100 });
+    const bind = vi.mocked(apiService.setCaseDiskFolder).mockResolvedValue(
+      scenario === 'wrong path' ? { ...bound, path: 'Другая папка' } : bound);
+    if (scenario === 'lost bind response') bind.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const unbind = vi.mocked(apiService.unbindCaseDiskFolder).mockResolvedValue(
+      scenario === 'stale unbind' ? { ...unbound, version: initial.version } : unbound);
+
+    render(<StaffDiskFolder administrator />);
+    fireEvent.click(screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' }));
+    await screen.findByRole('option', { name: 'Рабочий' });
+    const message = removing ? 'Привязка снята. Файлы остались на Диске.' : 'Папка привязана к делу.';
+    if (removing) {
+      fireEvent.click(screen.getByRole('button', { name: 'Снять привязку' }));
+    } else {
+      fireEvent.change(screen.getByLabelText('Путь внутри подключения'), { target: { value: ' /Клиент/Дело/ ' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Привязать' }));
+    }
+    if (scenario === 'bind confirmed' || scenario === 'unbind confirmed') {
+      expect(await screen.findByText(message)).toBeTruthy();
+      expect(read).toHaveBeenCalledTimes(1);
+    } else {
+      await screen.findByText('Не удалось подтвердить изменение привязки. Проверьте, какая папка сейчас связана с делом.');
+      expect(screen.queryByText(message)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Привязать' })).toBeNull();
+      expect(list.mock.calls.every(call => call[3] === initial.version)).toBe(true);
+      fireEvent.click(screen.getByRole('button', { name: 'Повторить проверку привязки' }));
+      expect(await screen.findByLabelText('Путь внутри подключения')).toHaveProperty('value', removing ? '' : bound.path);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText(message)).toBeNull();
+    }
+    if (removing) {
+      expect(unbind).toHaveBeenCalledExactlyOnceWith(42, initial.version);
+      expect(bind).not.toHaveBeenCalled();
+    } else {
+      expect(bind).toHaveBeenCalledExactlyOnceWith(42, 'work', ' /Клиент/Дело/ ', initial.version);
+      expect(unbind).not.toHaveBeenCalled();
+    }
+  },
+);
 
 it('requires a fresh binding after a conflict and never resends the stale update', async () => {
   const read = vi.mocked(apiService.getCaseDiskFolder);
