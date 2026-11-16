@@ -352,6 +352,37 @@ it.each([false, true])('requires the same subfolder on the next page and opens i
   }
 });
 
+it.each([false, true])('pins the chosen subfolder when reopening its path (server conflict: %s)', async conflict => {
+  const list = vi.mocked(apiService.listCaseDiskFolder);
+  const root = { items: [{ name: 'Суд', isDirectory: true, size: null, modified: null }], nextOffset: null, pageSize: 100 };
+  const original = { ...root, items: [{ ...root.items[0], name: 'Старые документы' }], folderVersion: 'old-court' };
+  const replacement = { ...root, items: [{ ...root.items[0], name: 'Новые документы' }], folderVersion: 'new-court' };
+  list.mockResolvedValueOnce(root).mockResolvedValueOnce(original);
+  if (conflict) list.mockRejectedValueOnce(new ApiHttpFailure(409, 'Подпапка дела изменилась. Выберите папку заново.'));
+  else list.mockResolvedValueOnce(replacement);
+  list.mockResolvedValueOnce(root).mockResolvedValueOnce(replacement);
+  const onSelect = vi.fn();
+  render(<CaseDiskFolderPicker caseId={42} version={'"bound"'} initialPath="" capture={owner.capture} onSelect={onSelect} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Суд' }));
+  await screen.findByRole('button', { name: 'Старые документы' });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Перейти к папке' }));
+  expect(await screen.findByRole('alert')).toHaveProperty('textContent', conflict
+    ? 'Подпапка дела изменилась. Выберите папку заново.'
+    : 'Открытая подпапка изменилась. Выберите её заново из родительской папки.');
+  expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal), 'old-court');
+  expect(screen.queryByRole('button', { name: 'Новые документы' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Выбрать эту папку' })).toBeNull();
+  expect(onSelect).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: 'К родительской папке' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Суд' }));
+  await screen.findByRole('button', { name: 'Новые документы' });
+  expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal));
+  fireEvent.click(screen.getByRole('button', { name: 'Выбрать эту папку' }));
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith('Суд', 'new-court');
+});
+
 it('offers to recheck the binding when the root folder is unavailable', async () => {
   const read = vi.mocked(apiService.getCaseDiskFolder);
   const bound = { linked: true, connectionId: null, path: null, version: '"bound"' };

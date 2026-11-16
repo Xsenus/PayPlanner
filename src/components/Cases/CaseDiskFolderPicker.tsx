@@ -48,7 +48,11 @@ export function CaseDiskFolderPicker({ caseId, connectionId, version, initialPat
       }))
       : apiService.listCaseDiskFolderChoices(caseId, connectionId, path, offset, controller.signal);
     void load.then(page => {
-      if (current()) setLoaded({ requestKey, isCurrent: current, value: { page } });
+      if (!current()) return;
+      if (expectedFolderVersion && (!('folderVersion' in page) || page.folderVersion !== expectedFolderVersion)) {
+        throw new Error('Открытая подпапка изменилась. Выберите её заново из родительской папки.');
+      }
+      setLoaded({ requestKey, isCurrent: current, value: { page } });
     }).catch(error => {
       if (current()) setLoaded({ requestKey, isCurrent: current,
         value: { error: extractDisplayErrorMessage(error, 'Не удалось загрузить папки.') } });
@@ -71,7 +75,7 @@ export function CaseDiskFolderPicker({ caseId, connectionId, version, initialPat
       return;
     }
     if (nextPath !== path) parentLocations.current.clear();
-    browse(nextPath);
+    browse(nextPath, [0], nextPath === path ? folderVersion ?? expectedFolderVersion : undefined);
   }
 
   const segments = path ? path.split('/') : [];
