@@ -20,6 +20,7 @@ import { DEFAULT_ACT_WORKFLOW_STATUS_LABELS, DEFAULT_INVOICE_WORKFLOW_STATUS_LAB
 
 type Period = { from: string; to: string };
 type InvoiceDebtFilter = 'outstanding' | 'overdue';
+type InvoiceListFilter = InvoiceDebtFilter | 'paid';
 export type AccountingActPeriod = Period & { status?: ActStatus; workflowStatus?: ActWorkflowStatus };
 export type AccountingInvoicePeriod = Period & { workflowStatus?: InvoiceWorkflowStatus };
 export type AccountingMoneyTab = 'moneyTotal' | 'moneyBank' | 'moneyCash' | 'moneyCards' | 'moneyEMoney';
@@ -44,10 +45,12 @@ export type AccountingOverviewView = {
   annualMovements: boolean;
   compareTurnover?: boolean;
   expandedInvoices: Partial<Record<Invoice['type'], boolean>>;
+  expandedPaidInvoices?: Partial<Record<Invoice['type'], boolean>>;
   expandedOutstandingInvoices?: Partial<Record<Invoice['type'], boolean>>;
   invoiceDebtFilters?: Partial<Record<Invoice['type'], InvoiceDebtFilter>>;
   expandedWorkflow?: Partial<Record<Invoice['type'] | 'Acts', boolean>>;
   invoicePages?: Period & { pages: Partial<Record<Invoice['type'], number>> };
+  paidInvoicePages?: Period & { pages: Partial<Record<Invoice['type'], number>> };
   outstandingInvoicePages?: Period & { pages: Partial<Record<Invoice['type'], number>> };
   overdueInvoicePages?: Period & { pages: Partial<Record<Invoice['type'], number>> };
   operationPage?: Period & { page: number };
@@ -350,12 +353,19 @@ function matchesInvoiceDebt(invoice: Invoice, filter: InvoiceDebtFilter) {
   return Number.isFinite(overdue) && overdue >= 0 && overdue <= outstanding && (filter === 'outstanding' || overdue > 0);
 }
 
-const loadRecentInvoices = async ({ from, to, type, page, debtFilter }: Period & {
-  type: Invoice['type']; page: number; debtFilter?: InvoiceDebtFilter;
+function matchesPaidInvoice(invoice: Invoice) {
+  return invoice.status === 'Completed' && invoice.workflowStatus !== 'Cancelled'
+    && Number.isFinite(invoice.amount)
+    && (invoice.paidAmount == null || (Number.isFinite(invoice.paidAmount) && invoice.paidAmount >= 0));
+}
+
+const loadRecentInvoices = async ({ from, to, type, page, listFilter }: Period & {
+  type: Invoice['type']; page: number; listFilter?: InvoiceListFilter;
 }, signal: AbortSignal) => {
   const result = await apiService.getInvoices({ from, to, type, page, pageSize: recentInvoiceLimit, sortBy: 'date', sortDir: 'desc',
-    ...(debtFilter === 'outstanding' && { outstandingOnly: true }),
-    ...(debtFilter === 'overdue' && { overdueOnly: true }) }, debtFilter ? { signal, cache: 'no-store' } : { signal });
+    ...(listFilter === 'outstanding' && { outstandingOnly: true }),
+    ...(listFilter === 'overdue' && { overdueOnly: true }),
+    ...(listFilter === 'paid' && { status: 'Completed' as const, activeOnly: true }) }, listFilter ? { signal, cache: 'no-store' } : { signal });
   if (!Array.isArray(result?.items) || !Number.isSafeInteger(result.total) || result.total < 0
     || result.pageSize !== recentInvoiceLimit || result.page !== Math.min(page, Math.max(1, Math.ceil(result.total / recentInvoiceLimit)))
     || result.items.length !== Math.min(recentInvoiceLimit, result.total - (result.page - 1) * recentInvoiceLimit)
@@ -363,10 +373,11 @@ const loadRecentInvoices = async ({ from, to, type, page, debtFilter }: Period &
       const day = typeof invoice?.date === 'string' ? invoice.date.slice(0, 10) : '';
       return invoice?.type !== type || !Number.isSafeInteger(invoice.id) || invoice.id <= 0
         || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day < from || day > to
-        || (debtFilter !== undefined && !matchesInvoiceDebt(invoice, debtFilter));
+        || (listFilter === 'paid' ? !matchesPaidInvoice(invoice) : listFilter !== undefined && !matchesInvoiceDebt(invoice, listFilter));
     }) || new Set(result.items.map(invoice => invoice.id)).size !== result.items.length) {
-    throw new Error(debtFilter === 'overdue' ? 'Не удалось подтвердить список просроченных счетов. Повторите загрузку.'
-      : debtFilter === 'outstanding' ? 'Не удалось подтвердить список счетов с остатком. Повторите загрузку.'
+    throw new Error(listFilter === 'overdue' ? 'Не удалось подтвердить список просроченных счетов. Повторите загрузку.'
+      : listFilter === 'outstanding' ? 'Не удалось подтвердить список счетов с остатком. Повторите загрузку.'
+        : listFilter === 'paid' ? 'Не удалось подтвердить список оплаченных счетов. Повторите загрузку.'
         : 'Не удалось подтвердить список счетов за выбранный период.');
   }
   return result;
@@ -804,7 +815,7 @@ function InvoiceWorkflowCounts({ type, period, labels, onOpen, expanded, onToggl
       </div>)} />;
 }
 
-function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, onExpandedChange, page, onPageChange, debtFilter, debtSummary }: {
+function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, onExpandedChange, page, onPageChange, listFilter, expectedSummary }: {
   type: Invoice['type'];
   period: Period & { debtAsOf?: string };
   refreshCount: number;
@@ -813,29 +824,32 @@ function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, o
   onExpandedChange: (expanded: boolean) => void;
   page: number;
   onPageChange: (page: number) => void;
-  debtFilter?: InvoiceDebtFilter;
-  debtSummary?: { count?: number; amount?: number; onRefresh: () => void };
+  listFilter?: InvoiceListFilter;
+  expectedSummary?: { count?: number; amount?: number; onRefresh: () => void };
 }) {
   const { from, to, debtAsOf } = period;
   const [retry, setRetry] = useState(0);
-  const key = useMemo(() => ({ from, to, type, page, refreshCount, retry, debtFilter, debtAsOf }),
-    [from, to, type, page, refreshCount, retry, debtFilter, debtAsOf]);
+  const key = useMemo(() => ({ from, to, type, page, refreshCount, retry, listFilter, debtAsOf }),
+    [from, to, type, page, refreshCount, retry, listFilter, debtAsOf]);
   const result = useOverviewData(expanded, key, loadRecentInvoices);
   const data = result && 'data' in result ? result.data : null;
-  const debtMismatch = data !== null && debtSummary !== undefined
-    && ((debtSummary.count !== undefined && data.total !== debtSummary.count)
-      || (data.debtAmount != null && debtSummary.amount !== undefined
-        && Math.round(data.debtAmount * 100) !== Math.round(debtSummary.amount * 100)));
+  const debtFilter = listFilter === 'outstanding' || listFilter === 'overdue' ? listFilter : undefined;
+  const paidOnly = listFilter === 'paid';
+  const summaryMismatch = data !== null && expectedSummary !== undefined
+    && ((expectedSummary.count !== undefined && data.total !== expectedSummary.count)
+      || (data.debtAmount != null && expectedSummary.amount !== undefined
+        && Math.round(data.debtAmount * 100) !== Math.round(expectedSummary.amount * 100)));
   const displayedPage = data?.page ?? page;
   useEffect(() => {
-    if (!debtMismatch && displayedPage >= 1 && displayedPage < page) onPageChange(displayedPage);
-  }, [debtMismatch, displayedPage, onPageChange, page]);
+    if (!summaryMismatch && displayedPage >= 1 && displayedPage < page) onPageChange(displayedPage);
+  }, [summaryMismatch, displayedPage, onPageChange, page]);
   return (
     <details className="mt-3 text-sm" open={expanded} onToggle={event => {
       if (event.currentTarget.open !== expanded) onExpandedChange(event.currentTarget.open);
     }}>
       <summary className="cursor-pointer font-medium text-slate-700">
-        {debtFilter === 'overdue' ? 'Посмотреть просроченные счета' : debtFilter === 'outstanding' ? 'Посмотреть счета с остатком'
+        {paidOnly ? 'Посмотреть полностью оплаченные счета'
+          : debtFilter === 'overdue' ? 'Посмотреть просроченные счета' : debtFilter === 'outstanding' ? 'Посмотреть счета с остатком'
           : type === 'Income' ? 'Последние доходные счета' : 'Последние расходные счета'}
       </summary>
       {expanded && (
@@ -845,12 +859,13 @@ function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, o
               <p>{result.error}</p>
               <button type="button" className="underline" onClick={() => setRetry(value => value + 1)}>Повторить загрузку счетов</button>
             </div>
-              : debtMismatch ? <div role="alert" className="text-amber-900">
+              : summaryMismatch ? <div role="alert" className="text-amber-900">
                 <p>Сводка и список счетов расходятся. Обновите обзор.</p>
-                <button type="button" className="underline" onClick={debtSummary?.onRefresh}>Обновить обзор</button>
+                <button type="button" className="underline" onClick={expectedSummary?.onRefresh}>Обновить обзор</button>
               </div>
               : result.data.items.length === 0 ? <p className="text-slate-600">
-                {debtFilter === 'overdue' ? 'За выбранный период просроченных счетов нет.'
+                {paidOnly ? 'За выбранный период полностью оплаченных счетов нет.'
+                  : debtFilter === 'overdue' ? 'За выбранный период просроченных счетов нет.'
                   : debtFilter === 'outstanding' ? 'За выбранный период счетов с остатком нет.' : 'За выбранный период счетов нет.'}
               </p>
                 : <>
@@ -862,6 +877,8 @@ function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, o
                       const name = names.find(value => value?.trim())?.trim();
                       const date = toRuDate(invoice.date);
                       const overdue = invoice.overdueOutstanding ?? 0;
+                      const amount = paidOnly ? invoice.paidAmount || Math.max(0, invoice.amount)
+                        : debtFilter ? invoice.outstandingAmount ?? null : invoice.amount;
                       return (
                         <li key={invoice.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
                           <div className="min-w-0">
@@ -876,8 +893,8 @@ function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, o
                           </div>
                           <div className="whitespace-nowrap text-right tabular-nums">
                             <p>
-                              {debtFilter && 'Остаток '}
-                              {money(debtFilter ? invoice.outstandingAmount ?? null : invoice.amount, 'RUB')}
+                              {paidOnly ? 'Оплачено ' : debtFilter ? 'Остаток ' : ''}
+                              {money(amount, 'RUB')}
                             </p>
                             {debtFilter && overdue > 0 && (
                               <p className="text-xs text-rose-700">Просрочено {money(overdue, 'RUB')}</p>
@@ -891,7 +908,7 @@ function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, o
                     <p className="mt-1 text-xs text-slate-600">Показано {result.data.items.length} из {result.data.total} счетов.</p>
                   )}
                 </>}
-          {!debtMismatch && <OverviewPagination label={debtFilter === 'overdue' ? 'Страницы просроченных счетов'
+          {!summaryMismatch && <OverviewPagination label={paidOnly ? 'Страницы полностью оплаченных счетов' : debtFilter === 'overdue' ? 'Страницы просроченных счетов'
             : debtFilter === 'outstanding' ? 'Страницы счетов с остатком' : type === 'Income' ? 'Страницы доходных счетов' : 'Страницы расходных счетов'}
             page={displayedPage} total={data?.total ?? 0}
             pageSize={data?.pageSize ?? recentInvoiceLimit} onPageChange={onPageChange} />}
@@ -1899,7 +1916,7 @@ export default function AccountingOverview({
   const to = presetPeriod?.to ?? selection?.to ?? today;
   const savedInvoicePages = currentView.invoicePages;
   const invoicePages = savedInvoicePages?.from === from && savedInvoicePages.to === to ? savedInvoicePages.pages : undefined;
-  const setInvoicePage = (key: 'invoicePages' | 'outstandingInvoicePages' | 'overdueInvoicePages', type: Invoice['type'], page: number) =>
+  const setInvoicePage = (key: 'invoicePages' | 'paidInvoicePages' | 'outstandingInvoicePages' | 'overdueInvoicePages', type: Invoice['type'], page: number) =>
     setView(previous => {
       const saved = previous[key];
       const pages = saved?.from === from && saved.to === to ? saved.pages : undefined;
@@ -1910,10 +1927,13 @@ export default function AccountingOverview({
     ? savedOutstandingPages.pages : undefined;
   const savedOverduePages = currentView.overdueInvoicePages;
   const overduePages = savedOverduePages?.from === from && savedOverduePages.to === to ? savedOverduePages.pages : undefined;
+  const savedPaidPages = currentView.paidInvoicePages;
+  const paidPages = savedPaidPages?.from === from && savedPaidPages.to === to ? savedPaidPages.pages : undefined;
   const savedOperationPage = currentView.operationPage;
   const operationPage = savedOperationPage?.from === from && savedOperationPage.to === to ? savedOperationPage.page : 1;
   const selectPeriod = (selection: NonNullable<AccountingOverviewView['selection']>) =>
-    setView({ selection, invoicePages: undefined, outstandingInvoicePages: undefined, overdueInvoicePages: undefined, operationPage: undefined });
+    setView({ selection, invoicePages: undefined, paidInvoicePages: undefined, outstandingInvoicePages: undefined,
+      overdueInvoicePages: undefined, operationPage: undefined });
   const period = useMemo(() => ({ from, to, refreshCount }), [from, to, refreshCount]);
   const moneySnapshot = useMemo(() => ({ ...period, moneyRetry }), [period, moneyRetry]);
   const operationsSnapshot = useMemo(() => ({ ...period, page: operationPage, operationsRetry }),
@@ -2118,11 +2138,28 @@ export default function AccountingOverview({
         onClick={() => showInvoiceDebt(type, filter)}>{content}</button>
     ) : content;
   };
+  const setPaidInvoicesExpanded = (type: Invoice['type'], expanded: boolean) => setView(previous => ({
+    expandedPaidInvoices: { ...previous.expandedPaidInvoices, [type]: expanded },
+  }));
+  const paidInvoiceMetric = (type: Invoice['type'], count: number) => count > 0 ? (
+    <button type="button" aria-expanded={currentView.expandedPaidInvoices?.[type] === true}
+      aria-label={`Показать полностью оплаченные ${type === 'Income' ? 'доходные' : 'расходные'} счета · ${count}`}
+      className="text-left text-indigo-700 underline decoration-indigo-300 underline-offset-2"
+      onClick={() => setPaidInvoicesExpanded(type, true)}>{count}</button>
+  ) : count;
+  const renderPaidInvoices = (type: Invoice['type'], count: number) =>
+    (count > 0 || currentView.expandedPaidInvoices?.[type] === true) && (
+      <RecentInvoices type={type} period={period} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice} listFilter="paid"
+        expectedSummary={{ count, onRefresh: () => setRefreshCount(value => value + 1) }}
+        expanded={currentView.expandedPaidInvoices?.[type] === true}
+        onExpandedChange={expanded => setPaidInvoicesExpanded(type, expanded)}
+        page={paidPages?.[type] ?? 1} onPageChange={page => setInvoicePage('paidInvoicePages', type, page)} />
+    );
   const renderInvoiceDebt = (type: Invoice['type'], summary: InvoiceSummary) => {
     const filter = currentView.invoiceDebtFilters?.[type] ?? 'outstanding';
     const pages = filter === 'overdue' ? overduePages : outstandingPages;
-    return <RecentInvoices type={type} period={invoiceDebtPeriod} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice} debtFilter={filter}
-      debtSummary={{ count: filter === 'outstanding' ? summary.outstandingInvoiceCount : undefined,
+    return <RecentInvoices type={type} period={invoiceDebtPeriod} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice} listFilter={filter}
+      expectedSummary={{ count: filter === 'outstanding' ? summary.outstandingInvoiceCount : undefined,
         amount: filter === 'overdue' ? summary.overdueOutstanding : summary.pending.amount + summary.overdue.amount,
         onRefresh: () => setRefreshCount(count => count + 1) }}
       expanded={currentView.expandedOutstandingInvoices?.[type] === true}
@@ -2473,11 +2510,12 @@ export default function AccountingOverview({
               <>
                 <Metrics rows={[
                   ['Выставлено счетов', <InvoiceTotal {...summary.total} />],
-                  ['Полностью оплачено счетов', summary.paid.count],
+                  ['Полностью оплачено счетов', paidInvoiceMetric('Income', summary.paid.count)],
                   ['Счетов с остатком', invoiceDebtMetric('Income', 'outstanding', 'Показать доходные счета с остатком', summary.outstandingInvoiceCount)],
                   ['Остаток к получению', money(summary.pending.amount + summary.overdue.amount, 'RUB')],
                   ['Просрочено к получению', invoiceDebtMetric('Income', 'overdue', 'Показать просроченные доходные счета', summary.overdueOutstanding)],
                 ]} />
+                {renderPaidInvoices('Income', summary.paid.count)}
                 {(summary.outstandingInvoiceCount !== undefined || (summary.overdueOutstanding ?? 0) > 0) && renderInvoiceDebt('Income', summary)}
                 {open('accountsIncome', 'Открыть доходные счета', onOpenInvoiceJournal && (() => onOpenInvoiceJournal('Income', { from, to })))}
               </>
@@ -2490,11 +2528,12 @@ export default function AccountingOverview({
               <>
                 <Metrics rows={[
                   ['Получено счетов', <InvoiceTotal {...summary.total} />],
-                  ['Полностью оплачено счетов', summary.paid.count],
+                  ['Полностью оплачено счетов', paidInvoiceMetric('Expense', summary.paid.count)],
                   ['Счетов с остатком', invoiceDebtMetric('Expense', 'outstanding', 'Показать расходные счета с остатком', summary.outstandingInvoiceCount)],
                   ['Остаток к оплате', money(summary.pending.amount + summary.overdue.amount, 'RUB')],
                   ['Просрочено к оплате', invoiceDebtMetric('Expense', 'overdue', 'Показать просроченные расходные счета', summary.overdueOutstanding)],
                 ]} />
+                {renderPaidInvoices('Expense', summary.paid.count)}
                 {(summary.outstandingInvoiceCount !== undefined || (summary.overdueOutstanding ?? 0) > 0) && renderInvoiceDebt('Expense', summary)}
                 {open('accountsExpense', 'Открыть расходные счета', onOpenInvoiceJournal && (() => onOpenInvoiceJournal('Expense', { from, to })))}
               </>

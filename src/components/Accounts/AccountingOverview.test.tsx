@@ -1540,6 +1540,45 @@ describe('AccountingOverview', () => {
     expect(apiService.getInvoices).toHaveBeenCalledOnce();
   });
 
+  it.each(['Income', 'Expense'] as const)('opens only confirmed fully paid %s invoices for the selected period', async type => {
+    vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
+    const empty = { amount: 0, count: 0 };
+    vi.mocked(apiService.getInvoicesSummary).mockImplementation(async query => ({
+      total: { amount: 1200, count: 12 }, paid: query?.type === type ? { amount: 700, count: 7 } : empty,
+      pending: empty, overdue: empty,
+    }));
+    const paid = { id: 41, number: 'О-41', date: '2026-11-11', createdAt: '2026-11-11',
+      amount: 100, paidAmount: 96.25, type, status: 'Completed', isPaid: true } as const;
+    const invoices = vi.mocked(apiService.getInvoices);
+    invoices.mockResolvedValueOnce(invoicePage(7, 1, { ...paid, workflowStatus: 'Cancelled' }))
+      .mockResolvedValueOnce(invoicePage(6, 1, paid))
+      .mockImplementation(async query => invoicePage(7, query?.page ?? 1, query?.page === 2
+        ? { ...paid, id: 42, number: 'О-42', paidAmount: 100 } : paid));
+    render(<AccountingOverview {...props} canViewAccounts />);
+    const panelName = type === 'Income' ? 'Доходные счета за период' : 'Расходные счета за период';
+    const panel = within(screen.getByRole('heading', { name: panelName }).closest('section')!);
+    const metric = await panel.findByRole('button', { name: /Показать полностью оплаченные .* счета · 7/ });
+    expect(invoices).not.toHaveBeenCalled();
+    fireEvent.click(metric);
+    expect(await panel.findByText('Не удалось подтвердить список оплаченных счетов. Повторите загрузку.')).toBeTruthy();
+    expect(panel.queryByRole('button', { name: 'Счёт № О-41' })).toBeNull();
+    fireEvent.click(panel.getByRole('button', { name: 'Повторить загрузку счетов' }));
+    expect(await panel.findByText('Сводка и список счетов расходятся. Обновите обзор.')).toBeTruthy();
+    expect(panel.queryByRole('button', { name: 'Счёт № О-41' })).toBeNull();
+    fireEvent.click(panel.getByRole('button', { name: 'Обновить обзор' }));
+    const invoice = await panel.findByRole('button', { name: 'Счёт № О-41' });
+    expect(within(invoice.closest('li')!).getByText(/^Оплачено 96,25 ₽$/)).toBeTruthy();
+    fireEvent.click(invoice);
+    expect(props.onOpenInvoice).toHaveBeenCalledExactlyOnceWith(41, type);
+    const pagination = within(panel.getByRole('navigation', { name: 'Страницы полностью оплаченных счетов' }));
+    fireEvent.click(pagination.getByRole('button', { name: 'Следующая страница' }));
+    expect(await panel.findByRole('button', { name: 'Счёт № О-42' })).toBeTruthy();
+    expect(invoices).toHaveBeenLastCalledWith({
+      from: '2026-11-01', to: '2026-11-13', type, status: 'Completed', activeOnly: true,
+      page: 2, pageSize: 5, sortBy: 'date', sortDir: 'desc',
+    }, { signal: expect.any(AbortSignal), cache: 'no-store' });
+  });
+
   it('opens exactly the overdue invoices for each direction with separate outstanding pagination', async () => {
     vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
     const empty = { amount: 0, count: 0 };
