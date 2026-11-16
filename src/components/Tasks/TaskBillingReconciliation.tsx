@@ -1262,7 +1262,8 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           && (!invoiceFilters.status || item.status === invoiceFilters.status)
           && (item.clientId ?? null) === (clientId ?? null) && (item.legalEntityId ?? null) === (legalEntityId ?? null));
         if (invoicePage !== confirmedPage) {
-          changeInvoicePage(confirmedPage);
+          // This was a server correction, so keep the chosen invoice until the new page and detail confirm it.
+          setInvoicePage(confirmedPage);
           return;
         }
         setInvoices({ items: page.items, total: page.total });
@@ -1277,7 +1278,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         setInvoiceError(extractDisplayErrorMessage(error, 'Не удалось загрузить счета.'));
       });
     return () => controller.abort();
-  }, [clientId, legalEntityId, contractFilter?.id, showAllOwnerInvoices, invoiceCaseFilter?.id, invoicePage, invoiceFilters, reload, invoiceListRetry, changeInvoicePage, markInvoiceUnavailable]);
+  }, [clientId, legalEntityId, contractFilter?.id, showAllOwnerInvoices, invoiceCaseFilter?.id, invoicePage, invoiceFilters, reload, invoiceListRetry, markInvoiceUnavailable]);
 
   useEffect(() => {
     if (invoiceMissing) markInvoiceUnavailable();
