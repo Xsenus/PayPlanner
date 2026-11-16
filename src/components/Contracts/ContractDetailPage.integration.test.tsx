@@ -3092,6 +3092,45 @@ describe('ContractDetailPage integration', () => {
       77, expect.any(String), 'По соглашению', null, 'Остаток 700 руб.', { financialReviewVersion: 'review-two' }));
   });
 
+  it.each(['manual', 'calculated', 'ownership lost'] as const)('explains a changed installment date before confirming the termination review (%s)', async mode => {
+    rolePermissionsResult.contracts.canEdit = true;
+    const calculated = mode === 'calculated';
+    const ownershipLost = mode === 'ownership lost';
+    const installment = { id: 81, dueDate: '2026-05-15', amount: 1000, paid: 600, outstanding: 400, cancelledAmount: 0 };
+    const invoice = { id: 44, number: 'Д-44', direction: 'Income' as const,
+      amount: 1000, paid: 600, outstanding: 400, ownershipConfirmed: true, installments: [installment] };
+    const check = { hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 400, invoiceCount: 1,
+      hasStandalonePayments: false, financialReviewVersion: 'review-one', settlementVersion: 'first', invoices: [invoice] };
+    const refreshed = { ...invoice, ownershipConfirmed: !ownershipLost,
+      installments: ownershipLost ? [] : [{ ...installment, dueDate: '2026-05-18' }] };
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValueOnce(check)
+      .mockResolvedValue({ ...check, financialReviewVersion: 'review-two', settlementVersion: 'updated', invoices: [refreshed] });
+    vi.mocked(apiService.terminateContract).mockImplementation(savedTermination);
+
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    const amount = await dialog.findByLabelText('Согласованная итоговая сумма по договору');
+    if (calculated) fireEvent.change(amount, { target: { value: '1000' } });
+    fireEvent.change(dialog.getByLabelText('Условия расторжения'), { target: { value: 'По соглашению' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Обновить счета и платежи' }));
+
+    const review = await dialog.findByRole('button', { name: calculated ? 'Подтвердить новый расчёт' : 'Подтвердить сверку' });
+    const tableName = 'Изменения графика по счёту Д-44';
+    if (ownershipLost) {
+      expect(dialog.queryByRole('table', { name: tableName })).toBeNull();
+      expect(dialog.queryByText('15.05.2026')).toBeNull();
+    } else {
+      const table = within(dialog.getByRole('table', { name: tableName }));
+      expect(table.getByRole('rowheader', { name: '15.05.2026 → 18.05.2026' })).toBeTruthy();
+      expect(table.getAllByRole('cell').map(cell => cell.textContent?.replace(/\s/g, ''))).toEqual(['600₽→600₽', '400₽→400₽']);
+    }
+    expect(dialog.getByRole('button', { name: 'Оформить расторжение' })).toHaveProperty('disabled', true);
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
+    fireEvent.click(review);
+    expect(dialog.queryByRole('table', { name: tableName })).toBeNull();
+  });
+
   it('keeps the closing draft after a conflict and uses the refreshed invoice on retry', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.accounts.canEdit = true;

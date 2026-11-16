@@ -116,6 +116,60 @@ function compareInstallments(previous: Installment[] | undefined, current: Insta
   return changes;
 }
 
+function InstallmentReviewTable({ installmentChanges, caption = 'Изменившиеся взносы' }: {
+  installmentChanges: ReturnType<typeof compareInstallments>;
+  caption?: string;
+}) {
+  if (!installmentChanges.length) return null;
+  const money = (value: number) => formatCurrencySmart(value).full;
+  const installmentAmountChanged = installmentChanges.some(({ before, after }) => before && after && before.amount !== after.amount);
+  const installmentCancelledChanged = installmentChanges.some(({ before, after }) => before && after && before.cancelledAmount !== after.cancelledAmount);
+  const installmentReceiptChanged = installmentChanges.some(({ before, after }) => before && after && before.hasReceivedMoney !== after.hasReceivedMoney);
+  const receiptLabel = (item: Installment | undefined) => item?.hasReceivedMoney === true ? 'Да'
+    : item?.hasReceivedMoney === false ? 'Нет' : '—';
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full whitespace-nowrap text-right tabular-nums">
+        <caption className="text-left font-semibold">{caption}</caption>
+        <thead><tr>
+          <th scope="col" className="p-1 text-left">Дата взноса</th>
+          {installmentAmountChanged && <th scope="col" className="p-1">Сумма до и после</th>}
+          <th scope="col" className="p-1">Оплачено до и после</th>
+          {installmentReceiptChanged && <th scope="col" className="p-1">Поступление до и после</th>}
+          {installmentCancelledChanged && <th scope="col" className="p-1">Закрыто до и после</th>}
+          <th scope="col" className="p-1">Остаток до и после</th>
+        </tr></thead>
+        <tbody>{installmentChanges.map(({ id, before, after }) => (
+          <tr key={id} className="border-t border-amber-200">
+            <th scope="row" className="p-1 text-left font-normal">
+              {before && after && before.dueDate !== after.dueDate
+                ? `${toRuDate(before.dueDate)} → ${toRuDate(after.dueDate)}`
+                : toRuDate(after?.dueDate ?? before?.dueDate)}
+              {!before && ' · добавлен'}
+              {!after && ' · исключён из графика'}
+            </th>
+            {installmentAmountChanged && <td className="p-1">{before ? money(before.amount) : '—'} → {after ? money(after.amount) : '—'}</td>}
+            <td className="p-1">{before ? money(before.paid) : '—'} → {after ? money(after.paid) : '—'}</td>
+            {installmentReceiptChanged && <td className="p-1">{receiptLabel(before)} → {receiptLabel(after)}</td>}
+            {installmentCancelledChanged && <td className="p-1">{before ? money(before.cancelledAmount) : '—'} → {after ? money(after.cancelledAmount) : '—'}</td>}
+            <td className="p-1">{before ? money(before.outstanding) : '—'} → {after ? money(after.outstanding) : '—'}</td>
+          </tr>
+        ))}</tbody>
+      </table>
+    </div>
+  );
+}
+
+function compareReviewedSchedules(previous: TerminationInvoice[] | undefined, current: TerminationInvoice[]) {
+  const previousById = new Map(previous?.map(invoice => [invoice.id, invoice]));
+  return current.flatMap(invoice => {
+    const before = previousById.get(invoice.id);
+    if (!invoice.ownershipConfirmed || !before?.ownershipConfirmed || before.direction !== invoice.direction) return [];
+    const changes = compareInstallments(before.installments, invoice.installments);
+    return changes.length > 0 ? [{ invoice, changes }] : [];
+  });
+}
+
 function compareFinancialReviewRows<T extends FinancialReviewRow>(previous: FinancialReviewRow[] = [], current: T[] = []) {
   const remaining = new Map(previous.map(item => [item.id, item]));
   const changes = current.flatMap(after => {
@@ -177,7 +231,7 @@ export function ContractTerminationDialog({
   const [settlementBeforeRefresh, setSettlementBeforeRefresh] = useState<{
     version: string; paidCents: number; outstandingCents: number; cancelledCents: number;
     outcome: SettlementOutcome | null;
-    invoices: FinancialReviewRow[];
+    invoices: TerminationInvoice[];
   } | null>(null);
   const [checkResult, setCheck] = useState<ContractTerminationCheck | null>(null);
   const closedStatus = checkResult?.contractStatus === 'Terminated' || checkResult?.contractStatus === 'Cancelled'
@@ -421,11 +475,6 @@ export function ContractTerminationDialog({
   const installmentChanges = cancellationNeedsReview
     ? compareInstallments(reviewedCancellation?.installments, selectedInvoice?.installments)
     : [];
-  const installmentAmountChanged = installmentChanges.some(({ before, after }) => before && after && before.amount !== after.amount);
-  const installmentCancelledChanged = installmentChanges.some(({ before, after }) => before && after && before.cancelledAmount !== after.cancelledAmount);
-  const installmentReceiptChanged = installmentChanges.some(({ before, after }) => before && after && before.hasReceivedMoney !== after.hasReceivedMoney);
-  const receiptLabel = (item: Installment | undefined) => item?.hasReceivedMoney === true ? 'Да'
-    : item?.hasReceivedMoney === false ? 'Нет' : '—';
   const installmentPreview = selectedInvoice && cancellation && validCancellationAmount && cancellation.scope !== 'DirectInvoiceRemainder'
     ? previewInstallmentClosure(selectedInvoice, amountToClose, cancellation.scope === 'UnpaidInstallmentsOnly')
     : [];
@@ -483,6 +532,12 @@ export function ContractTerminationDialog({
     ] as const).filter(([, previous, current]) => previous !== current)
     : [];
   const changedInvoices = calculatedInvoiceReview?.changes ?? [];
+  const schedulesBeforeReview = calculatedSettlementChanged ? settlementBeforeRefresh?.invoices
+    : manualReviewChanged ? reviewedFinancialCheck?.invoices : undefined;
+  const scheduleReview = schedulesBeforeReview && compareReviewedSchedules(schedulesBeforeReview, invoices).map(({ invoice, changes }) => (
+    <InstallmentReviewTable key={invoice.id} installmentChanges={changes}
+      caption={'Изменения графика по счёту ' + (invoice.number || ('№ ' + invoice.id))} />
+  ));
   const changedClosedDebt = changedInvoices.some(({ before, after }) =>
     (before?.cancelledOutstanding ?? 0) !== (after.cancelledOutstanding ?? 0));
   function rememberSettlement() {
@@ -493,7 +548,7 @@ export function ContractTerminationDialog({
 
       return {
         version, paidCents, outstandingCents, cancelledCents, outcome: settlementOutcome,
-        invoices: invoices.map(({ id, paid, outstanding, cancelledOutstanding }) => ({ id, paid, outstanding, cancelledOutstanding })),
+        invoices,
       };
     });
   }
@@ -691,6 +746,7 @@ export function ContractTerminationDialog({
                     {calculatedInvoiceReview && calculatedInvoiceReview.noLongerVisible > 0 && (
                       <p>Счетов, которые больше не входят в расчёт: {calculatedInvoiceReview.noLongerVisible}.</p>
                     )}
+                    {scheduleReview}
                     <button type="button" className="font-semibold underline disabled:opacity-50" disabled={invalidOffset} onClick={confirmFinancialReview}>Подтвердить новый расчёт</button>
                   </div>
                 )}
@@ -858,37 +914,7 @@ export function ContractTerminationDialog({
                         </>}
                       </dl>
                     )}
-                    {installmentChanges.length > 0 && (
-                      <div className="overflow-x-auto">
-                        <table className="w-full whitespace-nowrap text-right tabular-nums">
-                          <caption className="text-left font-semibold">Изменившиеся взносы</caption>
-                          <thead><tr>
-                            <th scope="col" className="p-1 text-left">Дата взноса</th>
-                            {installmentAmountChanged && <th scope="col" className="p-1">Сумма до и после</th>}
-                            <th scope="col" className="p-1">Оплачено до и после</th>
-                            {installmentReceiptChanged && <th scope="col" className="p-1">Поступление до и после</th>}
-                            {installmentCancelledChanged && <th scope="col" className="p-1">Закрыто до и после</th>}
-                            <th scope="col" className="p-1">Остаток до и после</th>
-                          </tr></thead>
-                          <tbody>{installmentChanges.map(({ id, before, after }) => (
-                            <tr key={id} className="border-t border-amber-200">
-                              <th scope="row" className="p-1 text-left font-normal">
-                                {before && after && before.dueDate !== after.dueDate
-                                  ? `${toRuDate(before.dueDate)} → ${toRuDate(after.dueDate)}`
-                                  : toRuDate(after?.dueDate ?? before?.dueDate)}
-                                {!before && ' · добавлен'}
-                                {!after && ' · исключён из графика'}
-                              </th>
-                              {installmentAmountChanged && <td className="p-1">{before ? money(before.amount) : '—'} → {after ? money(after.amount) : '—'}</td>}
-                              <td className="p-1">{before ? money(before.paid) : '—'} → {after ? money(after.paid) : '—'}</td>
-                              {installmentReceiptChanged && <td className="p-1">{receiptLabel(before)} → {receiptLabel(after)}</td>}
-                              {installmentCancelledChanged && <td className="p-1">{before ? money(before.cancelledAmount) : '—'} → {after ? money(after.cancelledAmount) : '—'}</td>}
-                              <td className="p-1">{before ? money(before.outstanding) : '—'} → {after ? money(after.outstanding) : '—'}</td>
-                            </tr>
-                          ))}</tbody>
-                        </table>
-                      </div>
-                    )}
+                    <InstallmentReviewTable installmentChanges={installmentChanges} />
                     <button type="button" className="font-semibold underline disabled:opacity-50" disabled={!validCancellationAmount}
                       onClick={() => setReviewedCancellation({ ...cancellation, installments: selectedInvoice?.installments })}>Подтвердить расчёт по счёту</button>
                   </div>
@@ -1078,6 +1104,7 @@ export function ContractTerminationDialog({
                   </div>
                 )}
                 {unseenReviewRows > 0 && <p>Документов, которые больше не видны в сверке: {unseenReviewRows}.</p>}
+                {scheduleReview}
                 <button type="button" className="font-medium underline" onClick={confirmFinancialReview}>Подтвердить сверку</button>
               </div>
             )}
