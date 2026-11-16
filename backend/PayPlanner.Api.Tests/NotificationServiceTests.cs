@@ -2870,7 +2870,10 @@ public partial class NotificationServiceTests
 
         var notifications = await db.UserNotifications.OrderBy(item => item.RecipientUserId).ToListAsync();
         Assert.Equal(2, notifications.Count);
-        Assert.Contains(notifications, item => item.RecipientUserId == previousAuthor.Id);
+        var formerAuthorNotice = Assert.Single(notifications, item => item.RecipientUserId == previousAuthor.Id);
+        using var formerAuthorMetadata = JsonDocument.Parse(formerAuthorNotice.MetadataJson!);
+        Assert.True(formerAuthorMetadata.RootElement.GetProperty("explicitlyIncludedRecipient").GetBoolean());
+        Assert.Equal(newAuthor.Id, formerAuthorMetadata.RootElement.GetProperty("authorUserId").GetInt32());
         Assert.Contains(notifications, item => item.RecipientUserId == assignee.Id);
         Assert.All(notifications, item =>
         {

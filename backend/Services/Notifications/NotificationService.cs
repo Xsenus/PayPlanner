@@ -4246,6 +4246,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                     {
                         actorUserId, actorName, taskTitle = task.Title, changeLabels = relevantChanges, hasDueAtChange,
                         explicitlyIncludedRecipient = additionalRecipientUserIds?.Contains(userId) == true,
+                        authorUserId = task.AuthorUserId,
                         statusTransitionToken = task.StatusTransitionToken,
                     },
                     cancellationToken,

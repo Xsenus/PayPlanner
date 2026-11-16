@@ -1501,6 +1501,11 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData("change-observer", true)]
     [InlineData("change-explicit", true)]
     [InlineData("change-explicit-after-close", false)]
+    [InlineData("change-explicit-current-author", true)]
+    [InlineData("change-explicit-author-restored", false)]
+    [InlineData("change-explicit-author-cleared", false)]
+    [InlineData("change-explicit-invalid-author", false)]
+    [InlineData("change-explicit-no-author", true)]
     [InlineData("change-former-assignee", true)]
     [InlineData("change-former-assignee-restored", false)]
     [InlineData("change-former-assignee-co-assignee", false)]
@@ -1563,12 +1568,35 @@ public sealed partial class MaxOutboxServiceTests
             var stamp = scenario == "change-former-assignee-invalid-timestamp" ? "20261314044000000" : "20261114044000000";
             key = $"task:{task.Id}:reassigned-from:{recipientInKey}:{stamp}";
         }
-        if (scenario is "change-explicit" or "change-explicit-after-close")
+        if (scenario.StartsWith("change-explicit", StringComparison.Ordinal))
         {
+            var usesRecordedAuthor = scenario is "change-explicit-current-author" or "change-explicit-author-restored"
+                or "change-explicit-author-cleared";
+            if (usesRecordedAuthor)
+            {
+                var author = new User
+                {
+                    Email = "replacement-author@example.test", FullName = "Новый постановщик", PasswordHash = "hash",
+                    RoleId = await fixture.Db.Roles.Select(role => role.Id).SingleAsync(),
+                };
+                task.AuthorUser = author;
+                await fixture.Db.SaveChangesAsync();
+            }
+            var metadata = scenario switch
+            {
+                "change-explicit-invalid-author" => """{"explicitlyIncludedRecipient":true,"authorUserId":"bad"}""",
+                "change-explicit-no-author" => """{"explicitlyIncludedRecipient":true,"authorUserId":null}""",
+                _ when usesRecordedAuthor => JsonSerializer.Serialize(new
+                {
+                    explicitlyIncludedRecipient = true,
+                    authorUserId = task.AuthorUserId,
+                }),
+                _ => """{"explicitlyIncludedRecipient":true}""",
+            };
             fixture.Db.UserNotifications.Add(new UserNotification
             {
                 RecipientUserId = fixture.UserId, Type = type, EventKey = key, ObjectType = "task", ObjectId = task.Id,
-                MetadataJson = """{"explicitlyIncludedRecipient":true}""",
+                MetadataJson = metadata,
             });
             await fixture.Db.SaveChangesAsync();
         }
@@ -1579,6 +1607,8 @@ public sealed partial class MaxOutboxServiceTests
 
         if (scenario == "comment-removed-recipient" || (!isComment && scenario != "change-former-assignee-restored"))
             task.AssigneeUserId = null;
+        if (scenario == "change-explicit-author-restored") task.AuthorUserId = fixture.UserId;
+        if (scenario == "change-explicit-author-cleared") task.AuthorUserId = null;
         if (scenario is "change-observer" or "change-former-assignee-co-assignee" or "change-former-assignee-wrong-recipient")
             task.Participants.Add(new TaskJournalParticipant
             {

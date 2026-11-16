@@ -1272,7 +1272,7 @@ public sealed class MaxOutboxProcessor(
         }
         else
         {
-            var (_, _, _, originalAssigneeId, recipientWasAssignee) = ReadTaskChangeContext(metadata);
+            var (_, _, _, originalAssigneeId, recipientWasAssignee, _, _) = ReadTaskChangeContext(metadata);
             // Initial creation also informs participants who were never assigned the task.
             tasks = (recipientWasAssignee ?? (originalAssigneeId == recipientId))
                 ? tasks.ForCurrentAssignee(recipientId)
@@ -1287,7 +1287,8 @@ public sealed class MaxOutboxProcessor(
         var tasks = visibleTasks.Where(task => task.Id == taskId);
         if (notificationType == UserNotificationTypes.TaskChanged)
         {
-            var (explicitRecipient, transitionToken, assigneeRecorded, recordedAssigneeId, _) = ReadTaskChangeContext(changeMetadata);
+            var (explicitRecipient, transitionToken, assigneeRecorded, recordedAssigneeId, _, authorRecorded, recordedAuthorId)
+                = ReadTaskChangeContext(changeMetadata);
             tasks = tasks.WhereOpenForTaskNotification();
             if (transitionToken is not null)
                 tasks = tasks.Where(task => task.StatusTransitionToken == transitionToken);
@@ -1312,6 +1313,10 @@ public sealed class MaxOutboxProcessor(
                 if (assigneeRecorded)
                     tasks = tasks.Where(task => task.AssigneeUserId == recordedAssigneeId);
             }
+            // The former author is included for an author change, even when no longer a participant.
+            // Send that event only while the replacement author is still current.
+            else if (explicitRecipient && authorRecorded)
+                tasks = tasks.Where(task => task.AuthorUserId == recordedAuthorId);
             else if (!explicitRecipient)
                 tasks = ForTaskParticipants(tasks, recipientId);
 
@@ -1334,7 +1339,7 @@ public sealed class MaxOutboxProcessor(
             if (!MaxTaskNotificationPresentation.TryReadCommentId(eventKey, taskId, out var commentId))
                 return Task.FromResult<string?>(null);
 
-            var (_, transitionToken, _, _, _) = ReadTaskChangeContext(changeMetadata);
+            var transitionToken = ReadTaskChangeContext(changeMetadata).TransitionToken;
             tasks = ForTaskParticipants(tasks.WhereOpenForTaskNotification(transitionToken), recipientId)
                 .Where(task => db.TaskJournalComments.Any(comment => comment.Id == commentId
                     && comment.TaskJournalItemId == task.Id && comment.ExternalDeletedAt == null
@@ -1505,7 +1510,8 @@ public sealed class MaxOutboxProcessor(
         return tasks.Select(task => task.Title).SingleOrDefaultAsync(ct);
     }
 
-    private static (bool ExplicitRecipient, string? TransitionToken, bool AssigneeRecorded, int? AssigneeId, bool? RecipientWasAssignee)
+    private static (bool ExplicitRecipient, string? TransitionToken, bool AssigneeRecorded, int? AssigneeId,
+        bool? RecipientWasAssignee, bool AuthorRecorded, int? AuthorId)
         ReadTaskChangeContext(string? metadata)
     {
         if (metadata is null) return default;
@@ -1534,8 +1540,17 @@ public sealed class MaxOutboxProcessor(
 
             bool? recipientWasAssignee = root.TryGetProperty("recipientWasAssignee", out var recipientRole)
                 && recipientRole.ValueKind is JsonValueKind.True or JsonValueKind.False ? recipientRole.GetBoolean() : null;
+            var authorRecorded = root.TryGetProperty("authorUserId", out var author);
+            int? authorId = null;
+            if (explicitRecipient && authorRecorded && author.ValueKind != JsonValueKind.Null)
+            {
+                if (author.ValueKind == JsonValueKind.Number && author.TryGetInt32(out var id) && id > 0)
+                    authorId = id;
+                else
+                    explicitRecipient = false;
+            }
             return (explicitRecipient, string.IsNullOrWhiteSpace(transitionToken) ? null : transitionToken,
-                assigneeRecorded, assigneeId, recipientWasAssignee);
+                assigneeRecorded, assigneeId, recipientWasAssignee, authorRecorded, authorId);
         }
         catch (JsonException)
         {
