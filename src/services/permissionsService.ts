@@ -6,6 +6,7 @@ import {
   type RolePermissions,
 } from '../types/permissions';
 import type { UserNotificationsChangedDetail } from '../utils/userNotifications';
+import { isUncertainSaveOutcome } from '../utils/errorUtils';
 
 const CHANGE_EVENT = 'pp.permissions.changed';
 
@@ -198,14 +199,30 @@ export function refreshRolePermissionsAfterSignal(roleId: number, signal: Event)
   return request;
 }
 
-export async function setRolePermissions(roleId: number, permissions: RolePermissions, version?: string) {
-  const normalized = normalizePermissions(permissions);
-  await apiService.updateRolePermissions(roleId, normalized, version);
+function invalidateRolePermissions(roleId: number) {
   cache.delete(roleId);
   confirmedRoles.delete(roleId);
   snapshotVersions.delete(roleId);
   generations.set(roleId, (generations.get(roleId) ?? 0) + 1);
   loading.delete(roleId);
+}
+
+async function writeRolePermissions(roleId: number, write: () => Promise<void>) {
+  try {
+    await write();
+  } catch (error) {
+    if (isUncertainSaveOutcome(error)) {
+      invalidateRolePermissions(roleId);
+      notify(roleId);
+    }
+    throw error;
+  }
+  invalidateRolePermissions(roleId);
+}
+
+export async function setRolePermissions(roleId: number, permissions: RolePermissions, version?: string) {
+  const normalized = normalizePermissions(permissions);
+  await writeRolePermissions(roleId, () => apiService.updateRolePermissions(roleId, normalized, version));
   const refresh = fetchRolePermissions(roleId);
   notify(roleId);
   await refresh;
@@ -213,12 +230,7 @@ export async function setRolePermissions(roleId: number, permissions: RolePermis
 }
 
 export async function resetRolePermissions(roleId: number, version?: string) {
-  await apiService.resetRolePermissions(roleId, version);
-  snapshotVersions.delete(roleId);
-  generations.set(roleId, (generations.get(roleId) ?? 0) + 1);
-  loading.delete(roleId);
-  cache.delete(roleId);
-  confirmedRoles.delete(roleId);
+  await writeRolePermissions(roleId, () => apiService.resetRolePermissions(roleId, version));
   notify(roleId);
 }
 

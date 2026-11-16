@@ -63,6 +63,65 @@ describe('permissionsService', () => {
     expect(apiService.updateRolePermissions).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ['update', 'network'], ['update', 'server'], ['reset', 'network'], ['reset', 'timeout'], ['update', 'rejected'],
+  ] as const)('rechecks a role after a %s loses its confirmed result (%s)', async (action, failure) => {
+    vi.resetModules();
+    const { apiService } = await import('./api');
+    const { defaultRolePermissions } = await import('../types/permissions');
+    const service = await import('./permissionsService');
+    const role = 83;
+    const earlierVersion = '"' + 'A'.repeat(64) + '"';
+    const laterVersion = '"' + 'B'.repeat(64) + '"';
+    const earlier = structuredClone(defaultRolePermissions);
+    earlier.accounts.canView = true;
+    earlier.acts.canView = true;
+    earlier.payments.canView = true;
+    const latest = structuredClone(earlier);
+    latest.payments.canView = false;
+    const first = { ...earlier, snapshotVersion: earlierVersion };
+    const fresh = { ...latest, snapshotVersion: laterVersion };
+    const read = vi.mocked(apiService.getRolePermissions);
+    read.mockResolvedValueOnce(first);
+    await service.refreshRolePermissions(role);
+    const error = failure === 'network' ? new TypeError('Failed to fetch')
+      : new Error(failure === 'server' ? 'HTTP 503 Service Unavailable'
+        : failure === 'timeout' ? 'HTTP 408 Request Timeout' : 'HTTP 412 Precondition Failed');
+    const write = action === 'update' ? apiService.updateRolePermissions : apiService.resetRolePermissions;
+    vi.mocked(write).mockRejectedValueOnce(error);
+    if (failure === 'rejected') {
+      await expect(service.setRolePermissions(role, latest, earlierVersion)).rejects.toBe(error);
+      expect(service.hasConfirmedRolePermissions(role)).toBe(true);
+      expect(service.getRolePermissionsVersion(role)).toBe(earlierVersion);
+      expect(service.getRolePermissions(role).payments.canView).toBe(true);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(write).toHaveBeenCalledTimes(1);
+      return;
+    }
+
+    let releaseEarlier!: (value: typeof first) => void;
+    read.mockReturnValueOnce(new Promise(resolve => { releaseEarlier = resolve; }));
+    const olderRead = service.refreshRolePermissions(role);
+    await expect(action === 'update' ? service.setRolePermissions(role, latest, earlierVersion)
+      : service.resetRolePermissions(role, earlierVersion)).rejects.toBe(error);
+    expect(service.hasConfirmedRolePermissions(role)).toBe(false);
+    expect(service.getRolePermissionsVersion(role)).toBeUndefined();
+    expect(service.hasLoadedRolePermissions(role)).toBe(false);
+    expect(read).toHaveBeenCalledTimes(2);
+
+    read.mockResolvedValueOnce(fresh);
+    await service.refreshRolePermissions(role);
+    releaseEarlier(first);
+    await olderRead;
+    expect(service.hasConfirmedRolePermissions(role)).toBe(true);
+    expect(service.getRolePermissionsVersion(role)).toBe(laterVersion);
+    expect(service.getRolePermissions(role)).toMatchObject({
+      accounts: { canView: true }, acts: { canView: true }, payments: { canView: false },
+    });
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
   it('allows a fresh request after reset while ignoring the older response', async () => {
     vi.resetModules();
     const { apiService } = await import('./api');

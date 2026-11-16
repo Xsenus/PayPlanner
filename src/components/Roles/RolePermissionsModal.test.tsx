@@ -298,6 +298,47 @@ it('removes only payment access for a secretary while keeping invoices and acts 
   expect(canAccessTab('moneyBank', saved)).toBe(false);
 });
 
+it('preserves the draft and checks saved financial rights after the write response is lost', async () => {
+  const user = userEvent.setup();
+  const role = { id: 88, name: 'Секретарь' } as Role;
+  const onSaved = vi.fn();
+  const onClose = vi.fn();
+  const baseline = structuredClone(defaultRestrictedRolePermissions);
+  baseline.accounts.canView = true;
+  baseline.acts.canView = true;
+  baseline.payments.canView = true;
+  vi.mocked(getRolePermissions).mockReturnValue(baseline);
+  vi.mocked(setRolePermissions).mockImplementationOnce(async (_id, permissions) => {
+    vi.mocked(hasConfirmedRolePermissions).mockReturnValue(false);
+    vi.mocked(refreshRolePermissions).mockImplementationOnce(async () => {
+      vi.mocked(getRolePermissions).mockReturnValue(permissions);
+      vi.mocked(hasConfirmedRolePermissions).mockReturnValue(true);
+      window.dispatchEvent(new CustomEvent('test:role-permissions', { detail: role.id }));
+    });
+    throw new TypeError('Failed to fetch');
+  });
+
+  render(<RolePermissionsModal role={role} canEdit onSaved={onSaved} onClose={onClose} />);
+  await user.click(screen.getByRole('button', { name: /Финансовый контур/ }));
+  const viewPermission = (name: string) => within(screen.getByRole('heading', { name }).closest('section')!)
+    .getByRole('checkbox', { name: /^Просмотр(?:\s|$)/ });
+  await user.click(within(screen.getByRole('heading', { name: 'Платежи' }).closest('section')!)
+    .getByRole('button', { name: 'Закрыть платежи и деньги' }));
+  const save = screen.getByRole('button', { name: 'Сохранить права' });
+  await user.click(save);
+  expect(await screen.findByText('Пока не удалось подтвердить сохранённые права роли.')).toBeTruthy();
+  expect(save).toHaveProperty('disabled', true);
+  expect(viewPermission('Счета')).toHaveProperty('checked', true);
+  expect(viewPermission('Акты')).toHaveProperty('checked', true);
+  expect(viewPermission('Платежи')).toHaveProperty('checked', false);
+  await user.click(screen.getByRole('button', { name: 'Проверить права ещё раз' }));
+  expect(screen.queryByText('Пока не удалось подтвердить сохранённые права роли.')).toBeNull();
+  expect(setRolePermissions).toHaveBeenCalledTimes(1);
+  expect(onSaved).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(save).toHaveProperty('disabled', false);
+});
+
 it.each([false, true])('reports a reset only after reading the saved rights (confirmed: %s)', async confirmed => {
   const role = { id: 88, name: 'Секретарь' } as Role;
   const close = vi.fn();

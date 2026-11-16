@@ -1093,6 +1093,10 @@ export function RolePermissionsModal({
       setErrorMessage('Права роли изменились перед записью. Проверьте текущие права и повторите действие.');
       return;
     }
+    if (!hasConfirmedRolePermissions(role.id)) {
+      setPermissionsConfirmed(false);
+      return;
+    }
     setErrorMessage(error instanceof Error ? error.message : fallback);
   };
 
