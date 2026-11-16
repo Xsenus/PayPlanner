@@ -3707,7 +3707,10 @@ describe('InvoiceModal integration', () => {
       expect(screen.getByLabelText(actNumberLabel)).toHaveProperty('value', 'ACT-901');
       fireEvent.change(screen.getByLabelText(actNumberLabel), { target: { value: '' } });
       expect(await screen.findByText(/Следующий номер серии 2028 года — 5/)).toBeTruthy();
+      vi.mocked(apiService.getNextActNumber).mockResolvedValueOnce({ year: 2027, nextNumber: '6' });
       fireEvent.change(screen.getByLabelText('Дата', { exact: true }), { target: { value: '2027-01-01' } });
+      expect(screen.queryByText(/Следующий номер серии/)).toBeNull();
+      expect(await screen.findByText(/Следующий номер серии 2027 года — 6/)).toBeTruthy();
     } else {
       fireEvent.change(actNumber, { target: { value: 'ACT-901' } });
     }

@@ -797,6 +797,42 @@ describe('ActModal integration', () => {
     expect(await screen.findByText(/Следующий номер серии 2028 года — 1/)).toBeTruthy();
     expect(number).toHaveProperty('required', false);
     expect(screen.queryByText(/Укажите свободный номер вручную/)).toBeNull();
+
+    let resolveRefreshed!: (value: { year: number; nextNumber: string }) => void;
+    getNextActNumberMock.mockReturnValueOnce(new Promise(resolve => { resolveRefreshed = resolve; }));
+    fireEvent.change(container.querySelector('input[type="date"]')!, { target: { value: '2027-12-31' } });
+    expect(number).toHaveProperty('required', false);
+    expect(screen.queryByText(/Укажите свободный номер вручную/)).toBeNull();
+    expect(screen.queryByText(/Следующий номер серии/)).toBeNull();
+    await act(async () => { resolveRefreshed({ year: 2027, nextNumber: '2' }); });
+    expect(await screen.findByText(/Следующий номер серии 2027 года — 2/)).toBeTruthy();
+  });
+
+  it('shows only a valid annual act number within the server length limit', async () => {
+    const largestNumber = '9'.repeat(100);
+    const { container } = render(<ActModal open mode="create" act={null} onClose={vi.fn()} onSubmit={vi.fn()} submitting={false}
+      clients={[createClient(7, 'Иван Иванов')]} responsibles={[]} lookupsLoading={false}
+      initialValues={{ date: '2026-12-31' }} presentation="page" />);
+    const date = container.querySelector('input[type="date"]')!;
+    const number = screen.getByLabelText('Номер акта');
+    expect(getNextActNumberMock).not.toHaveBeenCalled();
+    expect(number).toHaveProperty('required', true);
+
+    const invalidNumbers = ['0', '2026-001', '1\n', '9'.repeat(101)];
+    for (const [offset, nextNumber] of invalidNumbers.entries()) {
+      const year = 2027 + offset;
+      getNextActNumberMock.mockResolvedValueOnce({ year, nextNumber });
+      await act(async () => { fireEvent.change(date, { target: { value: `${year}-01-01` } }); });
+      expect(getNextActNumberMock).toHaveBeenLastCalledWith(`${year}-01-01`, expect.any(AbortSignal));
+      expect(screen.queryByText(/Следующий номер серии/)).toBeNull();
+      expect(number).toHaveProperty('required', false);
+      expect(number).toHaveProperty('value', '');
+    }
+
+    getNextActNumberMock.mockResolvedValueOnce({ year: 2031, nextNumber: largestNumber });
+    fireEvent.change(date, { target: { value: '2031-01-01' } });
+    expect(await screen.findByText(`Следующий номер серии 2031 года — ${largestNumber}. Окончательный номер присвоится при сохранении.`)).toBeTruthy();
+    expect(number).toHaveProperty('value', '');
   });
 
   it.each(['invoice', 'manual'])('submits exact cents for two rated lines in %s mode', async (mode) => {
