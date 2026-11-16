@@ -4670,6 +4670,45 @@ describe('CaseDetailPage', () => {
     expect(load.mock.calls.every(([, options]) => options.search === 'акт')).toBe(true);
   });
 
+  it.each([false, true])('restarts a continued return search after a stale cursor (manual retry: %s)', async mustRetry => {
+    const message = { id: 17, taskId: 42, taskTitle: 'Проверить акт', createdAt: '2026-05-18T11:00:00Z',
+      text: 'Исходное сообщение после обновления', attachments: [] };
+    const entry = (id: number, text: string) => ({ id, taskMessage: { ...message, id, text } });
+    const latest = entry(21, 'Верхняя страница');
+    const older = entry(20, 'Уже прочитанная страница');
+    const load = vi.mocked(apiService.getCaseConversationFeed)
+      .mockResolvedValueOnce({ items: [latest], nextBefore: 'old-1' })
+      .mockResolvedValueOnce({ items: [older], nextBefore: 'old-2' })
+      .mockRejectedValueOnce(new ApiHttpFailure(409, 'Курсор устарел'));
+    if (mustRetry) {
+      load.mockRejectedValueOnce(new ApiHttpFailure(409, 'Переписка снова изменилась'))
+        .mockRejectedValueOnce(new ApiHttpFailure(409, 'Курсор устарел'));
+    }
+    load.mockResolvedValueOnce({ items: [latest], nextBefore: 'fresh-1' })
+      .mockResolvedValueOnce({ items: [older], nextBefore: 'fresh-2' })
+      .mockResolvedValueOnce({ items: [{ id: message.id, taskMessage: message }] });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} navigation={{ tab: 'conversation',
+      conversationPosition: { source: 'all', messageId: message.id, pageCount: 1, filters: { search: 'акт' },
+        searchDraft: { searchInput: 'Черновик поиска', taskNumber: '', fromDate: '', toDate: '' } },
+    }} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Продолжить поиск сообщения' }));
+    if (mustRetry) {
+      const retry = await screen.findByRole('button', { name: 'Повторить загрузку' });
+      expect(screen.getByText(latest.taskMessage.text)).toBeTruthy();
+      expect(screen.getByText(older.taskMessage.text)).toBeTruthy();
+      fireEvent.click(retry);
+    }
+    const returned = await screen.findByText(message.text);
+    expect(screen.getAllByText(latest.taskMessage.text)).toHaveLength(1);
+    expect(screen.getAllByText(older.taskMessage.text)).toHaveLength(1);
+    expect(screen.getByRole('searchbox')).toHaveProperty('value', 'Черновик поиска');
+    expect(load.mock.calls.map(([, options]) => options.before)).toEqual(mustRetry
+      ? [undefined, 'old-1', 'old-2', undefined, 'old-2', undefined, 'fresh-1', 'fresh-2']
+      : [undefined, 'old-1', 'old-2', undefined, 'fresh-1', 'fresh-2']);
+    expect(load.mock.calls.every(([, options]) => options.search === 'акт')).toBe(true);
+    await waitFor(() => expect(document.activeElement).toBe(returned.closest('article')));
+  });
+
   it('shows fresh history when the message from the return position is no longer available', async () => {
     const message = { id: 7, taskId: 42, taskTitle: 'Проверить акт', createdAt: '2026-05-18T11:00:00Z',
       text: 'Доступное сообщение', attachments: [] };

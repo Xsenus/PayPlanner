@@ -190,21 +190,23 @@ export function CaseTaskConversation({
       || (pendingPosition && pendingReturnPosition.current !== pendingPosition);
     const refresh = refreshPosition.current?.publication === publication ? refreshPosition.current : undefined;
     refreshPosition.current = refresh;
-    const load = async () => {
+    const load = async (startBefore: TaskConversationRequest['before']) => {
+      const append = startBefore !== undefined;
+      const restore = position ?? (append ? undefined : pendingPosition);
       const sequence: ConversationPageSequence = {
-        messageKeys: new Set(before ? loadedSequence.current?.messageKeys : undefined),
-        cursors: new Set(before ? loadedSequence.current?.cursors : undefined),
+        messageKeys: new Set(append ? loadedSequence.current?.messageKeys : undefined),
+        cursors: new Set(append ? loadedSequence.current?.cursors : undefined),
       };
-      let page = await loadPage(before);
-      validateConversationPage(sequence, scope, page?.items, before, page?.nextBefore);
+      let page = await loadPage(startBefore);
+      validateConversationPage(sequence, scope, page?.items, startBefore, page?.nextBefore);
       const items: CaseConversationFeedPage['items'] = [...page.items];
       let count = 1;
-      if (position || refresh) {
-        const findMessage = () => position
-          ? items.find(item => item.taskMessage?.id === position.messageId)
+      if (restore || refresh) {
+        const findMessage = () => restore
+          ? items.find(item => item.taskMessage?.id === restore.messageId)
           : findRefreshAnchor(items, refresh?.anchor);
-        const previouslyOpen = position?.pageCount ?? refresh?.pageCount ?? 1;
-        const hasAnchor = Boolean(position || refresh?.anchor);
+        const previouslyOpen = restore?.pageCount ?? refresh?.pageCount ?? 1;
+        const hasAnchor = Boolean(restore || refresh?.anchor);
         let anchor = findMessage();
         while (current() && !returnWasReplaced() && page.nextBefore && (count < previouslyOpen || hasAnchor && count === previouslyOpen && !anchor)) {
           const cursor = page.nextBefore;
@@ -214,27 +216,28 @@ export function CaseTaskConversation({
           count++;
           anchor = findMessage();
         }
-        return { items, nextBefore: page.nextBefore, count, anchor, sequence };
+        return { items, nextBefore: page.nextBefore, count, anchor, sequence, append };
       }
-      return { items, nextBefore: page.nextBefore, count, anchor: undefined, sequence };
+      return { items, nextBefore: page.nextBefore, count, anchor: undefined, sequence, append };
     };
+    const restoringHistory = Boolean(position || pendingPosition || refresh);
     const loadWithFreshCursor = async () => {
       try {
-        return await load();
+        return await load(before);
       } catch (error) {
-        if ((!position && !refresh) || !allSources || !current() || returnWasReplaced() || !(error instanceof ApiHttpFailure) || error.status !== 409) {
+        if (!restoringHistory || !allSources || !current() || returnWasReplaced() || !(error instanceof ApiHttpFailure) || error.status !== 409) {
           throw error;
         }
         // A new case message can invalidate a cursor while we traverse the pages.
-        return load();
+        return load(undefined);
       }
     };
     void loadWithFreshCursor()
-      .then(({ items, nextBefore: nextCursor, count, anchor, sequence }) => {
+      .then(({ items, nextBefore: nextCursor, count, anchor, sequence, append }) => {
         if (!current() || returnWasReplaced()) return;
         loadedSequence.current = sequence;
-        pageCount.current = before ? pageCount.current + count : count;
-        setMessages((previous) => before ? [...previous, ...items] : items);
+        pageCount.current = append ? pageCount.current + count : count;
+        setMessages((previous) => append ? [...previous, ...items] : items);
         setNextBefore(nextCursor ?? null);
         const targetPosition = position ?? pendingPosition;
         const target = position ? anchor : pendingPosition
@@ -261,10 +264,10 @@ export function CaseTaskConversation({
           return;
         }
         const transient = error instanceof TypeError || status === 408 || status === 429
-          || (status !== undefined && status >= 500);
-        if (transient && (before || position || refresh)) {
+          || (status !== undefined && status >= 500) || (status === 409 && allSources && restoringHistory);
+        if (transient && (before || restoringHistory)) {
           setReadError({
-            message: position ? 'Не удалось вернуться к сообщению. Повторите загрузку.'
+            message: position || pendingPosition ? 'Не удалось вернуться к сообщению. Повторите загрузку.'
               : refresh ? 'Не удалось обновить переписку.' : 'Не удалось загрузить более ранние сообщения.',
             retry: 'same',
           });
