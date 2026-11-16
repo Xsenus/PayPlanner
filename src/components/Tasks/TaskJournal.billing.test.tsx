@@ -2732,7 +2732,7 @@ describe('TaskJournal', () => {
     },
   );
 
-  it.each([false, true])('prepares the selected contract across all pages without writing (repeated row: %s)', async repeated => {
+  it.each(['valid', 'repeated', 'already invoiced'] as const)('prepares the selected contract across all pages without writing (%s)', async response => {
     const first = createTask({ id: 700, title: 'Первая работа', billingStatus: 'unbilled',
       billingContractId: 101, billingContractNumber: 'А-101' });
     const tasks = Array.from({ length: 227 }, (_, offset) => createTask({
@@ -2744,10 +2744,11 @@ describe('TaskJournal', () => {
     }));
     await renderJournal(tasks, { billingAnalysisMode: true, waitForTitle: null });
     const ordinaryRead = apiMock.getTaskJournalItems.getMockImplementation()!;
-    if (repeated) apiMock.getTaskJournalItems.mockImplementation(async (params, options) => {
+    if (response !== 'valid') apiMock.getTaskJournalItems.mockImplementation(async (params, options) => {
       const page = await ordinaryRead(params, options);
       if (params?.pageSize === 200 && params?.page === 2 && params?.billingContractId === 101) {
-        return { ...page, items: [first, ...page.items.slice(1)] };
+        const row = response === 'repeated' ? first : { ...page.items[0], billingInvoiceId: 987 };
+        return { ...page, items: [row, ...page.items.slice(1)] };
       }
       return page;
     });
@@ -2766,8 +2767,10 @@ describe('TaskJournal', () => {
         clientId: first.clientId, billingContractId: 101, billingStatus: 'unbilled', pageSize: 200, page,
       }), { signal: expect.any(AbortSignal), cache: 'no-store' }));
     }
-    if (repeated) {
-      await dialog.findByText('Задача повторилась на нескольких страницах.');
+    if (response !== 'valid') {
+      await dialog.findByText(response === 'repeated'
+        ? 'Задача повторилась на нескольких страницах.'
+        : /Полученный список задач не соответствует выбранному отбору/);
       expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
     } else {
       await dialog.findByText('Выбрано задач: 227');
@@ -2778,7 +2781,7 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
   });
 
-  it.each(['short', 'wrong owner', 'wrong page'] as const)('keeps marked tasks while retrying an invalid queue page (%s)', async response => {
+  it.each(['short', 'wrong owner', 'wrong page', 'cancelled'] as const)('keeps marked tasks while retrying an invalid queue page (%s)', async response => {
     const first = createTask({ id: 700, title: 'Работа для сверки', billingStatus: 'unbilled' });
     const tasks = [first, ...Array.from({ length: 100 }, (_, index) =>
       createTask({ ...first, id: 701 + index, title: `Следующая работа ${index + 1}` }))];
@@ -2795,7 +2798,9 @@ describe('TaskJournal', () => {
     apiMock.getTaskJournalItems.mockImplementationOnce(async (...args) => {
       const page = await readTasks(...args);
       if (response === 'wrong page') return { ...page, page: 1 };
-      return { ...page, items: response === 'short' ? [] : [{ ...page.items[0], clientId: 11 }] };
+      if (response === 'short') return { ...page, items: [] };
+      const row = response === 'wrong owner' ? { ...page.items[0], clientId: 11 } : { ...page.items[0], status: 'cancelled' as const };
+      return { ...page, items: [row] };
     });
 
     fireEvent.click(nextPage);

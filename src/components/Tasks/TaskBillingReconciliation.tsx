@@ -304,6 +304,12 @@ function isCompleteRequestedTaskPage(
     && response.items.every(task => requested.delete(task.id) && matchesScope(task));
 }
 
+function isUnbilledWork(task: TaskJournalItem) {
+  return task.billingStatus === 'unbilled' && task.status !== 'cancelled'
+    && task.billingInvoiceId == null && task.billingMode?.toLowerCase() !== 'fixed'
+    && (task.clientBillingClassification ?? 'billable') === 'billable';
+}
+
 export async function readSelectedUnbilledTasks(
   selected: TaskJournalItem[],
   filters: TaskJournalListParams,
@@ -320,7 +326,7 @@ export async function readSelectedUnbilledTasks(
     }, { signal });
     signal.throwIfAborted();
     if (!isCompleteRequestedTaskPage(page, taskIds, task =>
-      task.billingStatus === 'unbilled'
+      isUnbilledWork(task)
       && (task.clientId ?? null) === (original.get(task.id)?.clientId ?? null)
       && (task.legalEntityId ?? null) === (original.get(task.id)?.legalEntityId ?? null)
       && (filters.billingContractId === undefined || task.billingContractId === filters.billingContractId)
@@ -328,10 +334,7 @@ export async function readSelectedUnbilledTasks(
       throw new Error('Получен неполный или неожиданный список выбранных задач.');
     }
     for (const task of page.items) {
-      if (task.status !== 'cancelled' && task.billingInvoiceId == null && task.clientCaseId
-        && task.billingMode !== 'Fixed' && (task.clientBillingClassification ?? 'billable') === 'billable') {
-        refreshed.set(task.id, task);
-      }
+      if (task.clientCaseId) refreshed.set(task.id, task);
     }
   }
   return selected.flatMap(task => {
@@ -768,7 +771,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     // Search, contract and page filters in the dialog can hide another work with the same name.
     const items = await readWorkMatchPages({
       clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined, billingStatus: 'unbilled',
-    }, task => hasOwner(task) && task.billingStatus === 'unbilled', signal);
+    }, task => hasOwner(task) && isUnbilledWork(task), signal);
     if (!items) return null;
 
     const candidates = new Map<string, TaskJournalItem | null>();
@@ -1025,7 +1028,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       .then(page => {
         if (controller.signal.aborted) return;
         confirmTaskJournalPage(page, taskPage, taskPageSize, task => (task.clientId ?? null) === (clientId ?? null)
-          && (task.legalEntityId ?? null) === (legalEntityId ?? null) && task.billingStatus === 'unbilled'
+          && (task.legalEntityId ?? null) === (legalEntityId ?? null) && isUnbilledWork(task)
           && (contractId === undefined || task.billingContractId === contractId)
           && (taskCaseId === undefined || task.clientCaseId === taskCaseId));
         const lastPage = Math.max(1, Math.ceil(page.total / taskPageSize));
@@ -1061,7 +1064,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         if (controller.signal.aborted) return;
         if (!isCompleteRequestedTaskPage(page, taskIds, task =>
           (task.clientId ?? null) === (clientId ?? null) && (task.legalEntityId ?? null) === (legalEntityId ?? null)
-          && task.billingStatus === 'unbilled' && task.billingInvoiceId == null && task.status !== 'cancelled'
+          && isUnbilledWork(task)
           && (!contractFilter || task.billingContractId === contractFilter.id)
           && (taskCaseId === undefined || task.clientCaseId === taskCaseId))) {
           throw new Error('Получен неполный или неожиданный список выбранных задач.');
@@ -1278,7 +1281,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     setTaskGroupSelectionError('');
     setRefreshNotice('');
     try {
-      const items = await readWorkMatchPages(taskQueueParams, task => hasOwner(task) && task.billingStatus === 'unbilled'
+      const items = await readWorkMatchPages(taskQueueParams, task => hasOwner(task) && isUnbilledWork(task)
         && (contractId === undefined || task.billingContractId === contractId)
         && (taskCaseId === undefined || task.clientCaseId === taskCaseId), controller.signal, TASK_BULK_BILLING_LIMIT);
       if (!operation.isCurrent() || controller.signal.aborted) return;
