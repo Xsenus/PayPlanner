@@ -294,15 +294,22 @@ public class NotificationInboxController : ControllerBase
     }
 
     [HttpPatch("{id:int}/completion-read")]
-    public async Task<ActionResult<bool>> MarkCurrentCompletionRead(int id, [FromQuery] int taskId, CancellationToken ct)
+    public async Task<ActionResult<bool>> MarkCurrentCompletionRead(
+        int id, [FromQuery] int taskId, CancellationToken ct, [FromQuery] string? channel = null)
     {
         var userId = User.GetUserId();
         if (!userId.HasValue) return Unauthorized();
-        if (taskId <= 0) return BadRequest();
+        if (taskId <= 0 || channel is not (null or NotificationChannels.ForcedModal or NotificationChannels.Toast))
+            return BadRequest();
 
         var preferences = await LoadNotificationPreferencesAsync(userId.Value, ct);
-        if (!UserNotificationPreferenceSettings.IsChannelEnabled(preferences, UserNotificationTypes.TaskCompleted, NotificationChannels.ForcedModal))
-            return Ok(false);
+        var modalEnabled = UserNotificationPreferenceSettings.IsChannelEnabled(
+            preferences, UserNotificationTypes.TaskCompleted, NotificationChannels.ForcedModal);
+        var popupEnabled = channel == NotificationChannels.Toast
+            ? !modalEnabled && UserNotificationPreferenceSettings.IsChannelEnabled(
+                preferences, UserNotificationTypes.TaskCompleted, NotificationChannels.Toast)
+            : modalEnabled;
+        if (!popupEnabled) return Ok(false);
         var quietHours = await LoadNotificationDoNotDisturbAsync(userId.Value, ct);
         var timeZone = quietHours.Enabled
             ? await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_context, userId.Value, ct)

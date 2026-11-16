@@ -18,6 +18,7 @@ import type { ToastDomain } from '../../contexts/toastContextCore';
 import { emitUserNotificationsChanged, USER_NOTIFICATIONS_EVENT, type UserNotificationsChangedDetail } from '../../utils/userNotifications';
 import { updateRealtimeNotificationDiagnostics } from '../../utils/realtimeNotificationDiagnostics';
 import { parseInstant } from '../../utils/timeZoneDate';
+import { TASK_JOURNAL_EVENT } from '../../utils/taskJournalStore';
 import {
   getClientCaseDocumentIdFromNotification,
   getClientCaseIdFromNotification,
@@ -628,24 +629,33 @@ export function RealtimeNotificationToasts({
         return action.run();
       };
       const isTaskCompleted = notification.type === 'taskCompleted';
-      const openCompletion = async () => {
-        if (disposed || openingCompletions.has(notification.id)) return;
+      const acknowledgeCompletion = async (openTask: boolean) => {
+        const taskId = getTaskIdFromNotification(notification, notification.taskJournalItemId);
+        const isVisible = () => document.visibilityState !== 'hidden';
+        if (disposed || !taskId || !isVisible() || openingCompletions.has(notification.id)) return;
         const controller = new AbortController();
         openingCompletions.set(notification.id, controller);
         const revision = completionRevision;
         try {
-          const current = await readCompletionForToast(notification, controller);
-          if (disposed) return;
-          if (!current || revision !== completionRevision) {
+          const changed = await apiService.markCurrentTaskCompletionRead(notification.id, taskId, controller.signal, 'toast');
+          if (disposed || controller.signal.aborted) return;
+          if (changed !== true) {
             toast.info('Не удалось подтвердить, что уведомление ещё актуально. Проверьте его в центре уведомлений.', 'Уведомления');
             return;
           }
-          void markRead();
-          resolveToastAction(toRealtimeNotification(current, userId), handlersRef.current).run();
+
+          const canOpen = openTask && revision === completionRevision && isVisible();
+          emitUserNotificationsChanged({ source: 'realtime', reason: 'toast-read', unreadDelta: -1, notificationId: notification.id });
+          if (canOpen) resolveToastAction(notification, handlersRef.current).run();
+        } catch (error) {
+          if (disposed || controller.signal.aborted) return;
+          console.error('Failed to acknowledge task completion toast.', error);
+          toast.error('Не удалось отметить уведомление прочитанным. Проверьте его в центре уведомлений.', 'Уведомления');
         } finally {
           openingCompletions.delete(notification.id);
         }
       };
+      const openCompletion = () => acknowledgeCompletion(true);
       const confirmCaseActivity = async () => {
         if (!caseId) return;
         try {
@@ -682,7 +692,7 @@ export function RealtimeNotificationToasts({
         ? [
             {
               label: 'Всё понятно',
-              run: markRead,
+              run: () => acknowledgeCompletion(false),
               variant: 'secondary',
             },
             {
@@ -1038,6 +1048,7 @@ export function RealtimeNotificationToasts({
         return;
       }
 
+      invalidateCompletionChecks();
       if (document.visibilityState === 'hidden') {
         persistReplayFrontier();
         return;
@@ -1064,6 +1075,7 @@ export function RealtimeNotificationToasts({
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('pagehide', handlePageHide);
     window.addEventListener(TASK_JOURNAL_REALTIME_EVENT, invalidateCompletionChecks);
+    window.addEventListener(TASK_JOURNAL_EVENT, invalidateCompletionChecks);
     window.addEventListener(USER_NOTIFICATIONS_EVENT, handleInboxChange);
 
     const start = async () => {
@@ -1178,6 +1190,7 @@ export function RealtimeNotificationToasts({
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener(TASK_JOURNAL_REALTIME_EVENT, invalidateCompletionChecks);
+      window.removeEventListener(TASK_JOURNAL_EVENT, invalidateCompletionChecks);
       window.removeEventListener(USER_NOTIFICATIONS_EVENT, handleInboxChange);
       stopFallbackPolling();
       connection.off(REALTIME_USER_NOTIFICATION_CREATED_EVENT);

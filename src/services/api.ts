@@ -5819,8 +5819,8 @@ export class ApiService {
     });
   }
 
-  async markCurrentTaskCompletionRead(id: number, taskId: number, signal?: AbortSignal) {
-    return this.request<boolean>(`/notifications/inbox/${id}/completion-read${buildQuery({ taskId })}`, {
+  async markCurrentTaskCompletionRead(id: number, taskId: number, signal?: AbortSignal, channel?: 'toast') {
+    return this.request<boolean>(`/notifications/inbox/${id}/completion-read${buildQuery({ taskId, channel })}`, {
       method: 'PATCH', signal,
     });
   }

@@ -13,6 +13,8 @@ import {
   resetRealtimeNotificationDiagnostics,
 } from '../../utils/realtimeNotificationDiagnostics';
 
+import { TASK_JOURNAL_EVENT } from '../../utils/taskJournalStore';
+
 const toastMock = vi.hoisted(() => ({
   showToast: vi.fn(),
   info: vi.fn(),
@@ -23,6 +25,7 @@ const toastMock = vi.hoisted(() => ({
 const apiMock = vi.hoisted(() => ({
   getUserNotifications: vi.fn(),
   markUserNotificationRead: vi.fn(),
+  markCurrentTaskCompletionRead: vi.fn(),
   markCaseActivity: vi.fn(),
   snoozeUserNotification: vi.fn(),
 }));
@@ -92,6 +95,7 @@ describe('RealtimeNotificationToasts', () => {
     });
     apiMock.markUserNotificationRead.mockReset();
     apiMock.markUserNotificationRead.mockResolvedValue({});
+    apiMock.markCurrentTaskCompletionRead.mockReset().mockResolvedValue(true);
     apiMock.markCaseActivity.mockReset();
     apiMock.markCaseActivity.mockResolvedValue({});
     apiMock.snoozeUserNotification.mockReset();
@@ -247,7 +251,8 @@ describe('RealtimeNotificationToasts', () => {
     await act(async () => {
       await toastOptions.actions[choice === 'acknowledge' ? 0 : 1].onClick();
     });
-    expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(142);
+    expect(apiMock.markCurrentTaskCompletionRead).toHaveBeenCalledExactlyOnceWith(142, 223, expect.any(AbortSignal), 'toast');
+    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
     if (choice === 'open') expect(openTask).toHaveBeenCalledExactlyOnceWith(223);
     else expect(openTask).not.toHaveBeenCalled();
   });
@@ -1323,8 +1328,8 @@ describe('RealtimeNotificationToasts', () => {
     }
   });
 
-  it.each(['reopened', 'another-task', 'request-error', 'invalidated', 'account-changed'])(
-    'does not open or mark a completion read when the click-time check cannot confirm it (%s)', async outcome => {
+  it.each(['obsolete', 'request-error', 'invalidated', 'local change', 'hidden tab', 'account-changed'])(
+    'only opens the task for a confirmed completion in the same view (%s)', async outcome => {
       const openTask = vi.fn();
       const { rerender } = render(<RealtimeNotificationToasts userId={5} onOpenTask={openTask} />);
       await flushRealtimeStart();
@@ -1332,17 +1337,14 @@ describe('RealtimeNotificationToasts', () => {
         bodyPreview: 'Готово.', tone: 'blue', objectType: 'task', objectId: 223, taskId: 223, toastEnabled: true,
         isRead: false, isArchived: false, createdAt: new Date().toISOString() };
       let actionSignal: AbortSignal | undefined;
-      let releaseActionRead: ((page: { items: typeof item[] }) => void) | undefined;
-      const finalRead = new Promise<{ items: typeof item[] }>(resolve => { releaseActionRead = resolve; });
-      let reads = 0;
-      apiMock.getUserNotifications.mockImplementation(async ({ notificationId }: { notificationId?: number }, signal?: AbortSignal) => {
-        if (notificationId !== item.id) return { items: [] };
-        if (++reads === 1) return { items: [item] };
-        if (outcome === 'reopened') return { items: [{ ...item, toastEnabled: false }] };
-        if (outcome === 'another-task') return { items: [{ ...item, taskId: 224, objectId: 224 }] };
-        if (outcome === 'request-error') throw new Error('Нет связи');
+      let finishRead: (changed: boolean) => void = () => undefined;
+      apiMock.getUserNotifications.mockImplementation(async ({ notificationId }: { notificationId?: number }) => ({
+        items: notificationId === item.id ? [item] : [],
+      }));
+      apiMock.markCurrentTaskCompletionRead.mockImplementationOnce(async (_id, _taskId, signal: AbortSignal) => {
         actionSignal = signal;
-        return finalRead;
+        if (outcome === 'request-error') throw new Error('Нет связи');
+        return new Promise<boolean>(resolve => { finishRead = resolve; });
       });
       await act(async () => connectionState.handlers.get(REALTIME_USER_NOTIFICATION_CREATED_EVENT)?.({
         ...item, recipientUserId: 5, taskJournalItemId: 223,
@@ -1351,18 +1353,27 @@ describe('RealtimeNotificationToasts', () => {
       let action: Promise<void> | undefined;
       act(() => { action = toastMock.showToast.mock.calls[0][0].actions[1].onClick(); });
       if (outcome === 'invalidated') act(() => window.dispatchEvent(new Event(TASK_JOURNAL_REALTIME_EVENT)));
+      if (outcome === 'local change') act(() => window.dispatchEvent(new Event(TASK_JOURNAL_EVENT)));
       if (outcome === 'account-changed') {
         rerender(<RealtimeNotificationToasts userId={6} onOpenTask={openTask} />);
         expect(actionSignal?.aborted).toBe(true);
       }
-      await act(async () => {
-        releaseActionRead?.({ items: [item] });
-        await action;
-      });
-      expect(reads).toBe(2);
+      const visibility = outcome === 'hidden tab'
+        ? vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden') : undefined;
+      try {
+        if (visibility) act(() => document.dispatchEvent(new Event('visibilitychange')));
+        await act(async () => {
+          finishRead(outcome !== 'obsolete');
+          await action;
+        });
+      } finally {
+        visibility?.mockRestore();
+      }
+      expect(apiMock.markCurrentTaskCompletionRead).toHaveBeenCalledExactlyOnceWith(item.id, item.taskId, expect.any(AbortSignal), 'toast');
       expect(openTask).not.toHaveBeenCalled();
       expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
-      expect(toastMock.info).toHaveBeenCalledTimes(outcome === 'account-changed' ? 0 : 1);
+      expect(toastMock.info).toHaveBeenCalledTimes(outcome === 'obsolete' ? 1 : 0);
+      expect(toastMock.error).toHaveBeenCalledTimes(outcome === 'request-error' ? 1 : 0);
     },
   );
 
