@@ -257,17 +257,22 @@ vi.mock('./components/Cases/CaseDetailPage', () => ({
 }));
 
 vi.mock('./components/Requests/SalesRequestsPage', () => ({
-  SalesRequestsPage: ({ currentUserId, initialRequestId, onOpenCaseTasks, onOpenResultCase }: {
+  SalesRequestsPage: ({ currentUserId, initialRequestId, initialPosition, onOpenCaseTasks, onOpenResultCase }: {
     currentUserId?: number | null;
     initialRequestId?: number | null;
     onOpenCaseTasks?: (caseId: number) => void;
-    onOpenResultCase?: (caseId: number, requestId: number) => void;
+    initialPosition?: import('./components/Requests/SalesRequestsPage').SalesRequestViewPosition;
+    onOpenResultCase?: (caseId: number, requestId: number, position: import('./components/Requests/SalesRequestsPage').SalesRequestViewPosition) => void;
   }) => (
     <section data-testid="requests-view">
       <span>request actor {currentUserId}</span>
       <span>open request {initialRequestId ?? 'none'}</span>
+      <span data-testid="request-position">{JSON.stringify(initialPosition ?? null)}</span>
       <button type="button" disabled={!onOpenCaseTasks} onClick={() => onOpenCaseTasks?.(91)}>open existing case tasks</button>
-      <button type="button" disabled={!onOpenResultCase} onClick={() => onOpenResultCase?.(92, 7)}>open result case</button>
+      <button type="button" disabled={!onOpenResultCase} onClick={() => onOpenResultCase?.(92, 7, {
+        filters: { statusId: '2', source: 'Max', responsibleUserId: '', q: 'private-search', closed: true, overdueOnly: false, page: 2 },
+        view: 'board', stagePages: { 2: 3 },
+      })}>open result case</button>
     </section>
   ),
 }));
@@ -836,7 +841,7 @@ describe('App calendar client navigation', () => {
     expect((await screen.findByTestId('case-detail')).textContent).toContain('case 92');
     expect(screen.getByTestId('case-navigation').textContent).toBe(JSON.stringify({ activeTab: 'overview' }));
     expect(window.location.pathname).toBe('/cases/92');
-    expect(window.location.search).not.toMatch(/requestId|summary/);
+    expect(window.location.search).not.toMatch(/requestId|summary|private-search/);
     if (revoked) {
       permissionsState.requestsCanView = false;
       view.rerender(<App />);
@@ -846,7 +851,10 @@ describe('App calendar client navigation', () => {
     } else {
       fireEvent.click(screen.getByRole('button', { name: 'К заявке' }));
       expect(await screen.findByText('open request 7')).toBeTruthy();
-      expect(window.location.search).not.toContain('summary');
+      expect(JSON.parse(screen.getByTestId('request-position').textContent ?? 'null')).toMatchObject({
+        filters: { q: 'private-search', source: 'Max', closed: true, page: 2 }, view: 'board', stagePages: { 2: 3 },
+      });
+      expect(window.location.search).not.toMatch(/summary|private-search/);
     }
   });
 

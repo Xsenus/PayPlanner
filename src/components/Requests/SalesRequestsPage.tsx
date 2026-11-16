@@ -20,16 +20,25 @@ import { SalesRequestJournal } from './SalesRequestJournal';
 import { SalesRequestReportPanel } from './SalesRequestReportPanel';
 import type { TaskJournalAssignee } from '../../utils/taskJournalStore';
 
+const defaultRequestFilters = { statusId: '', source: '', responsibleUserId: '', q: '', closed: false, overdueOnly: false, page: 1 };
+
+export type SalesRequestViewPosition = {
+  filters: typeof defaultRequestFilters;
+  view: 'list' | 'board';
+  stagePages?: Record<number, number>;
+};
+
 interface SalesRequestsPageProps {
   allowCreate: boolean;
   allowEdit: boolean;
   allowAnalytics: boolean;
   allowConfigure?: boolean;
   initialRequestId?: number | null;
+  initialPosition?: SalesRequestViewPosition;
   currentUserId?: number | null;
   canOpenTasks?: boolean;
   onOpenCaseTasks?: (caseId: number) => void;
-  onOpenResultCase?: (caseId: number, requestId: number) => void;
+  onOpenResultCase?: (caseId: number, requestId: number, position: SalesRequestViewPosition) => void;
 }
 
 const SOURCE_LABELS: Record<SalesRequestSource, string> = {
@@ -198,14 +207,14 @@ const emptyForm = () => ({
  * Раздел «Заявки»: список, создание с поиском клиента и проверкой дел, карточка с переходами по статусам.
  * Доступ задаёт серверный раздел прав «requests»; здесь только отображение и подсказки.
  */
-export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allowConfigure = false, initialRequestId = null, currentUserId = null, canOpenTasks = false, onOpenCaseTasks, onOpenResultCase }: SalesRequestsPageProps) {
+export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allowConfigure = false, initialRequestId = null, initialPosition, currentUserId = null, canOpenTasks = false, onOpenCaseTasks, onOpenResultCase }: SalesRequestsPageProps) {
   const toast = useToast();
   const dialog = useDialog();
   const timeZone = useUserTimeZone();
   const [statuses, setStatuses] = useState<SalesRequestStatusItem[]>([]);
   const [items, setItems] = useState<SalesRequestItem[]>([]);
   const [total, setTotal] = useState(0);
-  const [filters, setFilters] = useState({ statusId: '', source: '', responsibleUserId: '', q: '', closed: false, overdueOnly: false, page: 1 });
+  const [filters, setFilters] = useState(initialPosition?.filters ?? defaultRequestFilters);
   const [listStatus, setListStatus] = useState<{
     filters: typeof filters; actorId: number | null; revision: number; error?: string;
   } | null>(null);
@@ -227,7 +236,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   const contactPeriod = journalContactPeriod?.actorId === currentUserId && allowAnalytics ? journalContactPeriod : undefined;
   useEffect(() => { setJournalContactPeriod(undefined); }, [currentUserId, allowAnalytics]);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [view, setView] = useState<'list' | 'board'>('list');
+  const [view, setView] = useState<SalesRequestViewPosition['view']>(initialPosition?.view ?? 'list');
   const [revision, setRevision] = useState(0);
   const [boardRetry, setBoardRetry] = useState(0);
 
@@ -237,8 +246,6 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   const loadedDetailSequence = useRef(0);
   const loadedDetailActorId = useRef<number | null>(null);
   const caseNavigationPending = useRef(false);
-  const caseNavigationContext = useRef({ currentUserId, onOpenCaseTasks, onOpenResultCase, busy, request: detail?.request });
-  caseNavigationContext.current = { currentUserId, onOpenCaseTasks, onOpenResultCase, busy, request: detail?.request };
   const canEditRequest = useRef(allowEdit);
   canEditRequest.current = allowEdit;
 
@@ -254,7 +261,13 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
     overdueOnly: filters.overdueOnly || undefined,
   }), [filters.statusId, filters.source, filters.responsibleUserId, filters.q, filters.closed, filters.overdueOnly]);
   const stagePageScope = useMemo(() => ({ stageQuery, currentUserId }), [stageQuery, currentUserId]);
-  const [stagePages, setStagePages] = useState<{ scope: typeof stagePageScope; pages: Record<number, number> }>();
+  const [stagePages, setStagePages] = useState<{ scope: typeof stagePageScope; pages: Record<number, number> }>(() =>
+    initialPosition?.stagePages ? { scope: stagePageScope, pages: initialPosition.stagePages } : undefined);
+  const position: SalesRequestViewPosition = {
+    filters, view, stagePages: stagePages?.scope === stagePageScope ? stagePages.pages : undefined,
+  };
+  const caseNavigationContext = useRef({ currentUserId, onOpenCaseTasks, onOpenResultCase, busy, request: detail?.request, position });
+  caseNavigationContext.current = { currentUserId, onOpenCaseTasks, onOpenResultCase, busy, request: detail?.request, position };
   const changeStagePage = useCallback((statusId: number, page: number) => {
     setStagePages(previous => ({
       scope: stagePageScope,
@@ -430,7 +443,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
         || current.request?.id !== openedRequest.id) return;
       if (openingResult) {
         if (current.request.finalKind === 'Success' && current.request.resultClientCaseId === caseId)
-          current.onOpenResultCase?.(caseId, openedRequest.id);
+          current.onOpenResultCase?.(caseId, openedRequest.id, current.position);
       } else if (current.request.clientCaseId === caseId) {
         current.onOpenCaseTasks?.(caseId);
       }

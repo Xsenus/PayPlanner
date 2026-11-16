@@ -27,6 +27,7 @@ import type { ContractJournalPosition } from './components/Contracts/Contracts';
 import type { ActsJournalPosition } from './components/Acts/Acts';
 import type { AccountsJournalPosition } from './components/Accounts/Accounts';
 import type { MoneyJournalPosition } from './components/Money/MoneyOperations';
+import type { SalesRequestViewPosition } from './components/Requests/SalesRequestsPage';
 import type { AccountingActPeriod, AccountingInvoicePeriod, AccountingMoneyPeriod, AccountingMoneyTab, AccountingOverviewView } from './components/Accounts/AccountingOverview';
 import { useAuth } from './contexts/AuthContext';
 import { useRolePermissions, useRolePermissionsLoaded } from './hooks/useRolePermissions';
@@ -406,7 +407,8 @@ function AppContent() {
     setCaseNavigation(current => current?.view === view ? null : current);
   }, []);
   const [caseReturnTab, setCaseReturnTab] = useState<Tab>('cases');
-  const requestCaseOrigin = useRef<{ userId: number; requestId: number; caseId: number } | null>(null);
+  const requestCaseOrigin = useRef<{ userId: number; requestId: number; caseId: number; position: SalesRequestViewPosition } | null>(null);
+  const requestCaseReturn = useRef<{ userId: number; requestId: number; position: SalesRequestViewPosition } | null>(null);
   const [initialCaseId, setInitialCaseId] = useState<number | 'all'>('all');
   const [initialClientSection, setInitialClientSection] = useState<'payments' | 'accounts' | 'acts' | undefined>(undefined);
   const [authView, setAuthView] = useState<AuthView>('login');
@@ -796,6 +798,7 @@ function AppContent() {
 
       contractCaseDocumentOrigin.current = null;
       requestCaseOrigin.current = null;
+      requestCaseReturn.current = null;
       setCaseNavigation({ caseId, view: { tab: section } });
       setSelectedCaseId(caseId);
       setCaseReturnTab(activeTab === 'caseDetail' ? 'cases' : activeTab);
@@ -811,12 +814,12 @@ function AppContent() {
     openCaseDetailSection(caseId, 'tasks');
   }, [openCaseDetailSection, permissions.cases.canView, permissions.tasks.canView, permissionsLoaded, user]);
 
-  const openRequestResultCase = useCallback((caseId: number, requestId: number) => {
+  const openRequestResultCase = useCallback((caseId: number, requestId: number, position: SalesRequestViewPosition) => {
     if (!user || !permissionsLoaded || activeTab !== 'requests' || !permissions.requests.canView || !permissions.cases.canView
       || !Number.isSafeInteger(caseId) || caseId <= 0 || !Number.isSafeInteger(requestId) || requestId <= 0) return;
     window.history.replaceState({}, document.title, `/cases/${caseId}`);
     openCaseDetailSection(caseId, 'overview');
-    requestCaseOrigin.current = { userId: user.id, requestId, caseId };
+    requestCaseOrigin.current = { userId: user.id, requestId, caseId, position };
   }, [activeTab, openCaseDetailSection, permissions.cases.canView, permissions.requests.canView, permissionsLoaded, user]);
 
   const openTaskDetail = useCallback(
@@ -990,6 +993,7 @@ function AppContent() {
       setContractOrganization(null);
       contractCaseDocumentOrigin.current = null;
       contractTaskOrigin.current = null;
+      requestCaseReturn.current = null;
 
       if (tab !== 'userDetail') {
         setSelectedUserId(null);
@@ -1062,6 +1066,7 @@ function AppContent() {
       contractCaseDocumentOrigin.current = null;
       contractTaskOrigin.current = null;
       requestCaseOrigin.current = null;
+      requestCaseReturn.current = null;
       setSelectedLegalEntityId(null);
       setContractOrganization(null);
       setSelectedCaseId(null);
@@ -1575,7 +1580,11 @@ function AppContent() {
             )
           : renderNoAccess('Раздел юридических лиц недоступен для вашей роли.');
 
-      case 'requests':
+      case 'requests': {
+        const initialRequestId = Number(new URLSearchParams(window.location.search).get('requestId')) || null;
+        const returned = requestCaseReturn.current;
+        const initialPosition = returned && returned.userId === user?.id && returned.requestId === initialRequestId
+          ? returned.position : undefined;
         return permissions.requests?.canView
           ? (
               <SalesRequestsPage
@@ -1583,7 +1592,8 @@ function AppContent() {
                 allowEdit={permissions.requests?.canEdit === true}
                 allowAnalytics={isAdminRole || permissions.requests?.canViewAnalytics === true}
                 allowConfigure={isAdminRole}
-                initialRequestId={Number(new URLSearchParams(window.location.search).get('requestId')) || null}
+                initialRequestId={initialRequestId}
+                initialPosition={initialPosition}
                 currentUserId={user?.id ?? null}
                 canOpenTasks={Boolean(user && permissionsLoaded && permissions.tasks.canView)}
                 onOpenCaseTasks={user && permissionsLoaded && permissions.cases.canView && permissions.tasks.canView ? openRequestCaseTasks : undefined}
@@ -1591,6 +1601,7 @@ function AppContent() {
               />
             )
           : renderNoAccess('Раздел заявок недоступен для вашей роли.');
+      }
 
       case 'cases':
         return permissions.cases.canView
@@ -1654,7 +1665,7 @@ function AppContent() {
             )
           : renderNoAccess('Раздел судебных дел недоступен для вашей роли.');
 
-      case 'caseDetail':
+      case 'caseDetail': {
         if (!permissions.cases.canView) {
           return renderNoAccess('Карточка дела недоступна для вашей роли.');
         }
@@ -1709,7 +1720,9 @@ function AppContent() {
             onBack={() => {
               const origin = contractCaseDocumentOrigin.current;
               contractCaseDocumentOrigin.current = null;
-              if (requestReturnId && requestCaseOrigin.current === requestOrigin) {
+              requestCaseReturn.current = null;
+              if (requestReturnId && requestOrigin && requestCaseOrigin.current === requestOrigin) {
+                requestCaseReturn.current = requestOrigin;
                 window.history.replaceState({}, document.title, `/?ppTab=requests&requestId=${requestReturnId}`);
               }
               requestCaseOrigin.current = null;
@@ -1767,6 +1780,7 @@ function AppContent() {
             }}
           />
         );
+      }
 
       case 'clients':
         return permissions.clients.canView

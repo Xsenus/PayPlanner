@@ -107,8 +107,8 @@
 | SalesRequestFunnelSettings | src/components/Requests/SalesRequestFunnelSettings.tsx | 238 | да | docs/pay-33-36-implementation-log-2026-10-09.md |
 | SalesRequestJournal | src/components/Requests/SalesRequestJournal.tsx | 60 | да | нет |
 | SalesRequestReportPanel | src/components/Requests/SalesRequestReportPanel.tsx | 57 | нет | нет |
-| SalesRequestsPage | src/components/Requests/SalesRequestsPage.tsx | 155 | да | docs/claude-branch-review-2026-10-10.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-requests-roadmap-2026-10-14.md |
-| SalesRequestsPage | src/components/Requests/SalesRequestsPage.tsx | 1029 | да | docs/claude-branch-review-2026-10-10.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-requests-roadmap-2026-10-14.md |
+| SalesRequestsPage | src/components/Requests/SalesRequestsPage.tsx | 164 | да | docs/claude-branch-review-2026-10-10.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-requests-roadmap-2026-10-14.md |
+| SalesRequestsPage | src/components/Requests/SalesRequestsPage.tsx | 1042 | да | docs/claude-branch-review-2026-10-10.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-requests-roadmap-2026-10-14.md |
 | RoleModal | src/components/Roles/RoleModal.tsx | 121 | нет | docs/full-project-audit-2026-06-10.md |
 | S3Storage | src/components/S3Storage/S3Storage.tsx | 773 | да | docs/date-time-inventory.md, docs/development-pause-plan-2026-09-30.md, docs/file-upload-limits-2026-06-10.md, docs/full-project-audit-2026-06-10.md, docs/http-integration-error-coverage-2026-06-10.md, docs/s3-storage-acceptance-checklist.md, docs/storage-s3-backup-audit-2026-09-22.md, docs/unpushed-changes-map-2026-10-03.md |
 | NotificationSettings | src/components/Settings/NotificationSettings.tsx | 2710 | да | docs/full-project-audit-2026-06-10.md, docs/max-latest-reply-drafts-2026-10-15.md, docs/max-review-and-replies-2026-10-16.md, docs/max-today-reply-drafts-2026-10-14.md, docs/task-critical-notifications-audit-2026-07-09.md |

@@ -794,6 +794,29 @@ describe('SalesRequestsPage', () => {
     expect(screen.queryByRole('button', { name: 'Открыть задачи дела' })).toBeNull();
   });
 
+  it('restores the board filters and column page when reopening a request from its case', async () => {
+    const closed = request({ source: 'Max', statusId: 2, finalKind: 'Success', closedAt: '2026-11-13T00:00:00Z', resultClientCaseId: 99 });
+    vi.mocked(apiService.getSalesRequest).mockResolvedValue(detail(closed));
+    vi.mocked(apiService.getSalesRequestStageCounts).mockResolvedValue({ total: 11, stageCounts: [{ statusId: 2, total: 11 }] });
+    vi.mocked(apiService.getSalesRequests).mockResolvedValue({ items: [closed], total: 11, page: 2, pageSize: 10 });
+    const onOpenResultCase = vi.fn();
+    const initialPosition = {
+      filters: { statusId: '2', source: 'Max', responsibleUserId: '', q: 'Сверка', closed: true, overdueOnly: false, page: 1 },
+      view: 'board' as const, stagePages: { 2: 2 },
+    };
+    render(<SalesRequestsPage allowCreate={false} allowEdit={false} allowAnalytics={false} initialRequestId={7}
+      initialPosition={initialPosition} currentUserId={1} onOpenResultCase={onOpenResultCase} />);
+    expect(screen.getByRole('region', { name: 'Доска заявок' })).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'Поиск', exact: true })).toHaveProperty('value', 'Сверка');
+    expect(screen.getByRole('checkbox', { name: 'Закрытые' })).toHaveProperty('checked', true);
+    await waitFor(() => expect(apiService.getSalesRequests).toHaveBeenCalledWith(expect.objectContaining({
+      statusId: 2, source: 'Max', q: 'Сверка', closed: true, page: 2,
+    }), expect.anything()));
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Открыть созданное дело' }));
+    expect(onOpenResultCase).toHaveBeenCalledExactlyOnceWith(99, 7, initialPosition);
+  });
+
   it('opens the case created by successful closure without task access', async () => {
     const onOpenResultCase = vi.fn();
     const onOpenCaseTasks = vi.fn();
@@ -805,7 +828,9 @@ describe('SalesRequestsPage', () => {
 
     await userEvent.click(await screen.findByRole('button', { name: 'Открыть созданное дело' }));
 
-    expect(onOpenResultCase).toHaveBeenCalledExactlyOnceWith(99, 7);
+    expect(onOpenResultCase).toHaveBeenCalledExactlyOnceWith(99, 7, expect.objectContaining({
+      view: 'list', filters: expect.objectContaining({ closed: false, page: 1 }),
+    }));
     expect(screen.queryByRole('button', { name: 'Открыть задачи дела' })).toBeNull();
     expect(onOpenCaseTasks).not.toHaveBeenCalled();
     expect(apiService.transitionSalesRequest).not.toHaveBeenCalled();
