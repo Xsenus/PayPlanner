@@ -5733,6 +5733,10 @@ describe('MoneyOperations integration', () => {
         rowReconciliation = { operationMatchStatus: 'Matched' };
         return { ...operation, linkedInvoiceId: 201, matchStatus: 'Matched' };
       });
+      getMoneyOperationInvoiceAllocationsMock.mockResolvedValueOnce({
+        invoiceId: 201, overpayment: 0,
+        items: [{ invoiceId: 201, paymentId: 2010, amount: 25000, currency: 'RUB' }],
+      });
       const { dialog } = await openBatch(user);
       expect(within(dialog).getByText(/Для поступления выберите доходный счёт, для списания — расходный/)).toBeTruthy();
       await user.click(within(dialog).getByRole('checkbox', { name: 'Только операции к сверке' }));
@@ -5763,13 +5767,17 @@ describe('MoneyOperations integration', () => {
     });
 
     it.each([
-      { savedOverpayment: 5000, confirmed: true },
-      { savedOverpayment: 4999.99, confirmed: false },
-    ])('checks the saved invoice and overpayment after a lost single reconciliation response ($confirmed)', async ({
-      savedOverpayment, confirmed,
+      { response: 'lost', savedOverpayment: 5000, savedAmount: 5000, duplicatePayment: false, confirmed: true },
+      { response: 'lost', savedOverpayment: 4999.99, savedAmount: 5000, duplicatePayment: false, confirmed: false },
+      { response: 'acknowledged', savedOverpayment: 5000, savedAmount: 5000, duplicatePayment: false, confirmed: true },
+      { response: 'acknowledged', savedOverpayment: 4999.99, savedAmount: 5000, duplicatePayment: false, confirmed: false },
+      { response: 'acknowledged', savedOverpayment: 5000, savedAmount: 4999.99, duplicatePayment: false, confirmed: false },
+      { response: 'acknowledged', savedOverpayment: 5000, savedAmount: 5000, duplicatePayment: true, confirmed: false },
+    ])('checks saved single-invoice amounts ($response, $savedOverpayment, $savedAmount, $duplicatePayment)', async ({
+      response, savedOverpayment, savedAmount, duplicatePayment, confirmed,
     }) => {
       const user = userEvent.setup();
-      prepare('Income');
+      const operation = prepare('Income');
       const page = candidatePage();
       getMoneyOperationInvoiceCandidatePageMock.mockResolvedValue({
         ...page,
@@ -5777,12 +5785,14 @@ describe('MoneyOperations integration', () => {
       });
       updateMoneyOperationMock.mockImplementationOnce(async () => {
         rowReconciliation = { operationMatchStatus: 'Matched', linkedInvoiceNumber: '201' };
-        throw new TypeError('Failed to fetch');
+        if (response === 'lost') throw new TypeError('Failed to fetch');
+        return { ...operation, linkedInvoiceId: 201, matchStatus: 'Matched' };
       });
       const allocation = { invoiceId: 201, currency: 'RUB', plannedDate: '2026-04-29', createdAtUtc: '2026-04-29T10:00:00Z' };
       getMoneyOperationInvoiceAllocationsMock.mockResolvedValueOnce({
         invoiceId: 201, overpayment: savedOverpayment,
-        items: [{ ...allocation, paymentId: 2010, amount: 15000 }, { ...allocation, paymentId: 2011, amount: 5000 }],
+        items: [{ ...allocation, paymentId: 2010, amount: 15000 },
+          { ...allocation, paymentId: duplicatePayment ? 2010 : 2011, amount: savedAmount }],
       });
       const { dialog } = await openBatch(user);
       await user.click(within(dialog).getByRole('button', { name: 'Сверить со счётом строку 1' }));
@@ -5876,6 +5886,10 @@ describe('MoneyOperations integration', () => {
       updateMoneyOperationMock.mockImplementation(async () => {
         rowReconciliation = { operationMatchStatus: 'Matched', linkedInvoiceNumber: '201' };
         return { ...operation, linkedInvoiceId: 201, matchStatus: 'Matched' };
+      });
+      getMoneyOperationInvoiceAllocationsMock.mockResolvedValueOnce({
+        invoiceId: 201, overpayment: 0,
+        items: [{ invoiceId: 201, paymentId: 2010, amount: 25000, currency: 'RUB' }],
       });
       const { dialog } = await openBatch(user);
       await filteredSecondPage(user, dialog);

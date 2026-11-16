@@ -1932,9 +1932,12 @@ async function confirmSavedDistribution(
     if (request.signal.aborted || history?.invoiceId !== Math.min(...shares.map(share => share.invoiceId))
       || exactMoneyCents(history.overpayment ?? 0) !== expectedOverpayment || !Array.isArray(history.items)) return false;
     const totals = new Map<number, bigint>();
+    const paymentIds = new Set<number>();
     for (const item of history.items) {
       const cents = exactMoneyCents(item.amount);
-      if (!item.invoiceId || item.currency !== 'RUB' || cents === null || cents <= 0n) return false;
+      if (!item.invoiceId || item.currency !== 'RUB' || cents === null || cents <= 0n
+        || !Number.isSafeInteger(item.paymentId) || item.paymentId <= 0 || paymentIds.has(item.paymentId)) return false;
+      paymentIds.add(item.paymentId);
       totals.set(item.invoiceId, (totals.get(item.invoiceId) ?? 0n) + cents);
     }
     return totals.size === shares.length && shares.every(share => totals.get(share.invoiceId) === exactMoneyCents(share.amount));
@@ -5515,33 +5518,36 @@ export function MoneyOperations({
       } else if (editingOperation) {
         const operationId = editingOperation.id;
         const reconcileInvoice = importEditor?.reconcileInvoices === true;
-        let confirmed = !reconcileInvoice;
+        let expectedResult: UnconfirmedInvoiceReconciliation | undefined;
+        if (reconcileInvoice) {
+          const amount = exactMoneyCents(editingOperation.amount);
+          const outstandingAmount = prepared.expectedInvoiceOutstanding ?? NaN;
+          const outstanding = exactMoneyCents(outstandingAmount);
+          const invoiceId = prepared.linkedInvoiceId;
+          if (!invoiceId || !Number.isSafeInteger(invoiceId) || invoiceId <= 0
+            || amount === null || outstanding === null || amount <= 0n || outstanding <= 0n) {
+            throw new Error('Проверьте сумму операции и остаток по выбранному счёту перед сверкой.');
+          }
+          const coversOutstanding = amount >= outstanding;
+          expectedResult = new UnconfirmedInvoiceReconciliation(
+            operationId, [{ invoiceId, amount: coversOutstanding ? outstandingAmount : editingOperation.amount }],
+            coversOutstanding ? amount - outstanding : 0n,
+          );
+        }
         try {
-          const result = await apiService.updateMoneyOperation(operationId, {
+          await apiService.updateMoneyOperation(operationId, {
             ...prepared,
             updatedAt: editingOperation.updatedAt ?? null,
           });
-          confirmed ||= result?.id === operationId
-            && result.linkedInvoiceId === prepared.linkedInvoiceId && result.matchStatus === 'Matched';
         } catch (error) {
           if (!reconcileInvoice || !isUncertainSaveOutcome(error)) throw error;
         }
         if (!isCurrentImportEditor()) return;
-        if (!confirmed) {
-          const amount = exactMoneyCents(editingOperation.amount);
-          const outstanding = exactMoneyCents(prepared.expectedInvoiceOutstanding ?? NaN);
-          const invoiceId = prepared.linkedInvoiceId;
-          if (invoiceId && amount !== null && outstanding !== null && amount > 0n && outstanding > 0n) {
-            const applied = amount < outstanding ? amount : outstanding;
-            const shares = [{ invoiceId, amount: Number(applied) / 100 }];
-            confirmed = await confirmSavedDistribution(operationId, shares, amount - applied);
-            if (!isCurrentImportEditor()) return;
-            if (!confirmed) throw new UnconfirmedInvoiceReconciliation(operationId, shares, amount - applied);
-          }
+        // The write response identifies the link but does not contain the allocated amounts or overpayment.
+        if (expectedResult) {
+          const confirmed = await confirmSavedDistribution(operationId, expectedResult.shares, expectedResult.overpayment);
           if (!isCurrentImportEditor()) return;
-          if (!confirmed) {
-            throw new Error('Сервер не подтвердил сверку. Откройте операцию заново, чтобы проверить привязку.');
-          }
+          if (!confirmed) throw expectedResult;
         }
         await reload();
         if (!isCurrentImportEditor()) return;
