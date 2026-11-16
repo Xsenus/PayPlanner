@@ -296,10 +296,23 @@ public sealed class YandexDiskServiceTests
             await using var download = await service.OpenBoundFileAsync(connection.Id, folder, file, ct, version);
             Assert.Equal(1, download.File.Content.ReadByte());
             Assert.Equal(new[] { "upload link", "put", "download link", "download" }, transfers);
+            using var different = new MemoryStream([1, 9, 3]);
+            var mismatch = await Assert.ThrowsAsync<YandexDiskOperationException>(
+                () => service.OpenMatchingBoundFileAsync(connection.Id, folder, file, different, ct, version));
+            Assert.Equal(409, mismatch.StatusCode);
+            Assert.True(mismatch.FileContentChanged);
+            content.Position = 0;
+            await using var verified = await service.OpenMatchingBoundFileAsync(connection.Id, folder, file, content, ct, version);
+            Assert.Equal(3, verified.File.SizeBytes);
+            using var buffered = new MemoryStream();
+            await verified.File.Content.CopyToAsync(buffered, ct);
+            Assert.Equal(new byte[] { 1, 2, 3 }, buffered.ToArray());
+            Assert.Equal(3, transfers.Count(kind => kind == "download"));
             resourceId = "new-subfolder";
             var replaced = await Assert.ThrowsAsync<YandexDiskOperationException>(() => download.ConfirmFolderAsync(ct));
             Assert.Equal(409, replaced.StatusCode);
             Assert.True(replaced.FolderSelectionChanged);
+            Assert.True((await Assert.ThrowsAsync<YandexDiskOperationException>(() => verified.ConfirmFolderAsync(ct))).FolderSelectionChanged);
             return;
         }
 

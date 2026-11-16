@@ -3502,18 +3502,23 @@ export class ApiService {
     );
   }
 
-  async downloadCaseDiskFile(caseId: number, path: string, version: string, signal?: AbortSignal, folderVersion?: string) {
+  async downloadCaseDiskFile(caseId: number, path: string, version: string, signal?: AbortSignal, folderVersion?: string, documentId?: number) {
     const session = captureAuthSessionIdentity();
     const query = buildQuery({ path, folderVersion });
+    const documentRoute = documentId === undefined ? '' : `/documents/${documentId}`;
     const { response, sessionRefreshed } = await this.fetchWithSessionRefresh(
-      `${API_BASE_URL}/yandex-disk/crm/cases/${caseId}/folder/download${query}`,
+      `${API_BASE_URL}/yandex-disk/crm/cases/${caseId}/folder${documentRoute}/download${query}`,
       { signal, cache: 'no-store', headers: { 'If-Match': version } });
     assertAuthSessionIdentity(session);
     if (!response.ok) {
       if (response.status === 401 && !sessionRefreshed) notifyAuthSessionExpired();
+      const details = response.status === 409 ? await response.clone().json().catch(() => undefined) : undefined;
       const message = await extractResponseErrorMessage(response);
       assertAuthSessionIdentity(session);
-      throw new ApiHttpFailure(response.status, message);
+      throw new ApiHttpFailure(response.status, message, details);
+    }
+    if (documentId !== undefined && response.headers.get('content-type')?.split(';')[0]?.trim() !== 'application/octet-stream') {
+      throw new ApiHttpFailure(502, 'Сервер не подтвердил скачивание копии документа.');
     }
     const blob = await response.blob();
     assertAuthSessionIdentity(session);

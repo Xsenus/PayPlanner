@@ -9,8 +9,8 @@ import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatFileSize } from '../../utils/formatFileSize';
 import { formatDateTimeInTimeZone } from '../../utils/timeZoneDate';
 import { CaseDiskFolderPicker } from './CaseDiskFolderPicker';
-import { CHANGED_DISK_SUBFOLDER_MESSAGE, confirmsCaseDiskBinding, confirmedCaseDiskCopyPath,
-  DIFFERENT_DISK_FILE_MESSAGE, hasDifferentCaseDiskFile, invalidatesCaseDiskBinding, isChangedCaseDiskSubfolder,
+import { CHANGED_DISK_COPY_CONTENT_MESSAGE, CHANGED_DISK_SUBFOLDER_MESSAGE, confirmsCaseDiskBinding, confirmedCaseDiskCopyPath,
+  DIFFERENT_DISK_FILE_MESSAGE, hasDifferentCaseDiskFile, invalidatesCaseDiskBinding, isChangedCaseDiskCopyContent, isChangedCaseDiskSubfolder,
   UNCONFIRMED_DISK_BINDING_MESSAGE, type CaseDiskCopyDestination } from './caseDiskCopy';
 
 export type CaseDiskBindingStatus =
@@ -106,7 +106,7 @@ export function CaseDiskFolder({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
-  const [copyReceipt, setCopyReceipt] = useState<(CaseDiskCopyDestination & { name: string }) | null>(null);
+  const [copyReceipt, setCopyReceipt] = useState<(CaseDiskCopyDestination & { name: string; documentId: number }) | null>(null);
   const { capture, begin } = owner;
   const ownerScope = owner.scope;
   const { capture: captureBindingEpoch, isCurrent: isCurrentBindingEpoch, invalidate: invalidateBindingEpoch } =
@@ -141,9 +141,9 @@ export function CaseDiskFolder({
   const folderVersion = relativePath ? page?.folderVersion || undefined : undefined;
   const copyFolderReady = Boolean(page) && (!relativePath || Boolean(folderVersion));
   const hasCurrentCopySelection = copyFolderReady && copySelection?.folderVersion === folderVersion;
-  const savedCopyName = copyReceipt && copyReceipt.version === binding?.version && copyReceipt.folder === relativePath
-    && (!relativePath || (copyFolderReady && copyReceipt.folderVersion === folderVersion)) ? copyReceipt.name : null;
-  const savedCopyPath = savedCopyName ? [relativePath, savedCopyName].filter(Boolean).join('/') : null;
+  const savedCopy = copyReceipt && copyReceipt.version === binding?.version && copyReceipt.folder === relativePath
+    && (!relativePath || (copyFolderReady && copyReceipt.folderVersion === folderVersion)) ? copyReceipt : null;
+  const savedCopyPath = savedCopy ? [relativePath, savedCopy.name].filter(Boolean).join('/') : null;
 
   useEffect(() => {
     if (!page || !relativePath) return;
@@ -408,14 +408,16 @@ export function CaseDiskFolder({
     return confirmed;
   }
 
-  function downloadFile(path: string) {
+  function downloadFile(path: string, documentId?: number) {
     const version = binding?.version;
     if (!version || (relativePath && !folderVersion)) return;
     void run(async current => {
       try {
-        const result = folderVersion
-          ? await apiService.downloadCaseDiskFile(caseId, path, version, undefined, folderVersion)
-          : await apiService.downloadCaseDiskFile(caseId, path, version);
+        const result = documentId !== undefined
+          ? await apiService.downloadCaseDiskFile(caseId, path, version, undefined, folderVersion, documentId)
+          : folderVersion
+            ? await apiService.downloadCaseDiskFile(caseId, path, version, undefined, folderVersion)
+            : await apiService.downloadCaseDiskFile(caseId, path, version);
         if (current()) downloadBlob(result.blob, result.fileName);
       } catch (failure) {
         if (!(failure instanceof ApiHttpFailure) || (failure.status !== 404 && failure.status !== 409)) throw failure;
@@ -426,9 +428,9 @@ export function CaseDiskFolder({
           setCopyReceipt(null);
           setMessage('');
         }
-        setError(failure.status === 409
-          ? 'Папка изменилась во время скачивания.'
-          : 'Файл недоступен для скачивания. Проверьте обновлённый список папки.');
+        setError(isChangedCaseDiskCopyContent(failure) ? CHANGED_DISK_COPY_CONTENT_MESSAGE
+          : failure.status === 409 ? 'Папка изменилась во время скачивания.'
+            : 'Файл недоступен для скачивания. Проверьте обновлённый список папки.');
         setListingRevision(value => value + 1);
       }
     }, false);
@@ -444,7 +446,7 @@ export function CaseDiskFolder({
     setCopySelection(null);
     onCopied?.(id, destination);
     navigate(relativePath, offset, listingFolderVersion);
-    setCopyReceipt({ ...destination, name: fileName });
+    setCopyReceipt({ ...destination, name: fileName, documentId: id });
     setMessage(message);
   }
 
@@ -490,11 +492,11 @@ export function CaseDiskFolder({
       {open && <div className="mt-3 space-y-3 text-sm">
         {error && <p role="alert" className="text-red-700">{error}</p>}
         {message && <p role="status" className="text-emerald-800">{message}</p>}
-        {savedCopyPath && (
+        {savedCopy && savedCopyPath && (
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <p className="break-all text-emerald-800">Путь внутри папки дела: {savedCopyPath}</p>
             <button type="button" disabled={busy} className="font-medium text-indigo-700 underline disabled:opacity-50"
-              onClick={() => downloadFile(savedCopyPath)}>Скачать сохранённую копию</button>
+              onClick={() => downloadFile(savedCopyPath, savedCopy.documentId)}>Скачать сохранённую копию</button>
           </div>
         )}
         {bindingStatus.kind === 'unavailable' ? (
@@ -624,7 +626,7 @@ export function CaseDiskFolder({
               return <li key={item.name} className="flex items-center justify-between gap-2 py-2">
                 <span className="min-w-0 break-all">
                   {item.name}
-                  {!item.isDirectory && item.name === savedCopyName && (
+                  {!item.isDirectory && item.name === savedCopy?.name && (
                     <span className="ml-2 text-xs font-medium text-emerald-800">Сохранённая копия</span>
                   )}
                   {(size || modified) && <span className="mt-0.5 flex flex-wrap gap-x-3 break-normal text-xs text-slate-600">
@@ -634,7 +636,7 @@ export function CaseDiskFolder({
                 </span>
                 {item.isDirectory ? <button type="button" disabled={busy} className="text-indigo-700" onClick={() => openSubfolder(path)}>Открыть</button>
                   : <button type="button" disabled={busy || !copyFolderReady} className="text-indigo-700 disabled:opacity-50"
-                      onClick={() => downloadFile(path)}>Скачать</button>}
+                      onClick={() => downloadFile(path, savedCopy && item.name === savedCopy.name ? savedCopy.documentId : undefined)}>Скачать</button>}
               </li>;
             })}
           </ul>}

@@ -1189,8 +1189,17 @@ public sealed class YandexDiskController : ControllerBase
     }
 
     [HttpGet("crm/cases/{caseId:int}/folder/download")]
-    public async Task<IActionResult> DownloadCaseFolderFile(int caseId, [FromQuery] string? path,
+    public Task<IActionResult> DownloadCaseFolderFile(int caseId, [FromQuery] string? path,
         [FromHeader(Name = "If-Match")] string? version, CancellationToken ct, [FromQuery] string? folderVersion = null)
+        => DownloadCaseFolderFileAsync(caseId, path, version, folderVersion, null, ct);
+
+    [HttpGet("crm/cases/{caseId:int}/folder/documents/{documentId:int}/download")]
+    public Task<IActionResult> DownloadVerifiedCaseFolderFile(int caseId, int documentId, [FromQuery] string? path,
+        [FromHeader(Name = "If-Match")] string? version, CancellationToken ct, [FromQuery] string? folderVersion = null)
+        => DownloadCaseFolderFileAsync(caseId, path, version, folderVersion, documentId, ct);
+
+    private async Task<IActionResult> DownloadCaseFolderFileAsync(int caseId, string? path, string? version,
+        string? folderVersion, int? documentId, CancellationToken ct)
     {
         Response.Headers.CacheControl = "no-store";
         var clientCase = await FindVisibleDiskCaseAsync(caseId, ct);
@@ -1198,9 +1207,23 @@ public sealed class YandexDiskController : ControllerBase
         if (!TryCaseFolderPath(path, out var relative) || relative.Length == 0) return BadRequest("Выберите файл в папке дела.");
         var stored = await ReadCaseFolderValueAsync(caseId, ct);
         if (version != CaseFolderVersion(stored) || ReadBindingForCase(stored, clientCase) is not { } binding) return CaseFolderChanged();
+        ClientCaseDocument? document = null;
+        if (documentId is int expectedDocumentId)
+        {
+            var fileNameStart = relative.LastIndexOf('/') + 1;
+            if (fileNameStart > 0 && string.IsNullOrWhiteSpace(folderVersion))
+                return BadRequest("Выберите подпапку заново перед скачиванием копии.");
+            document = await _db.ClientCaseDocuments.AsNoTracking()
+                .SingleOrDefaultAsync(item => item.ClientCaseId == caseId && item.Id == expectedDocumentId, ct);
+            if (document is null || !TryCaseFolderPath(document.OriginalFileName, out var originalName)
+                || originalName != relative[fileNameStart..]) return NotFound();
+        }
+
         try
         {
-            var download = await _service.OpenBoundFileAsync(binding.ConnectionId, binding.Folder, relative, ct, folderVersion);
+            var download = document is null
+                ? await _service.OpenBoundFileAsync(binding.ConnectionId, binding.Folder, relative, ct, folderVersion)
+                : await OpenVerifiedCaseDiskCopyAsync(document, binding, relative, folderVersion, ct);
             var file = download.File;
             var handedOff = false;
             try
@@ -1209,6 +1232,7 @@ public sealed class YandexDiskController : ControllerBase
                 await AddAuditAsync("CrmCaseFolderFileDownloaded", "Запрошено скачивание файла из папки дела.", new { CaseId = caseId, file.FileName }, ct);
                 // Audit persistence and the provider request can wait while the binding or permissions change.
                 await download.ConfirmFolderAsync(ct);
+                if (document is not null && !await IsCurrentCaseDocumentAsync(document, ct)) return NotFound();
                 if (await CheckCaseFolderReadAsync(caseId, stored, ct) is { } changedBeforeHandoff) return changedBeforeHandoff;
                 handedOff = true;
                 return File(file.Content, "application/octet-stream", file.FileName);
@@ -1222,6 +1246,23 @@ public sealed class YandexDiskController : ControllerBase
         {
             return MapBoundFolderError(ex);
         }
+    }
+
+    private async Task<YandexDiskBoundFileDownload> OpenVerifiedCaseDiskCopyAsync(ClientCaseDocument document, CaseFolderBinding binding,
+        string relative, string? folderVersion, CancellationToken ct)
+    {
+        var read = await ReadCaseDocumentForDiskAsync(document, ct);
+        await using var verifiedFile = read.File;
+        if (read.Status == ProductStorageReadStatus.Deleted)
+            throw new YandexDiskOperationException(404, "Исходный документ больше недоступен.");
+        if (read.Status != ProductStorageReadStatus.Legacy
+            && (read.Status != ProductStorageReadStatus.Available || verifiedFile?.SizeBytes != document.SizeBytes))
+            throw new YandexDiskOperationException(503, "Проверенная копия исходного документа временно недоступна.");
+        await using var localFile = OpenLegacyCaseDocumentForDisk(document, read.Status);
+        var original = read.Status == ProductStorageReadStatus.Legacy ? localFile : verifiedFile?.Content;
+        if (original is null) throw new YandexDiskOperationException(404, "Исходный документ больше недоступен.");
+
+        return await _service.OpenMatchingBoundFileAsync(binding.ConnectionId, binding.Folder, relative, original, ct, folderVersion);
     }
 
     [HttpPost("crm/cases/{caseId:int}/folder/documents/{documentId:int}")]
@@ -1477,6 +1518,11 @@ public sealed class YandexDiskController : ControllerBase
                 {
                     code = "case-disk-folder-selection-changed",
                     message = "Подпапка дела изменилась. Выберите папку заново.",
+                }),
+                409 when ex.FileContentChanged => new ConflictObjectResult(new
+                {
+                    code = "case-disk-copy-content-changed",
+                    message = "Файл на Диске отличается от исходного документа в CRM.",
                 }),
                 409 => new ConflictObjectResult("Папка изменилась или файл с таким именем уже существует."),
                 412 => new ObjectResult("Не удалось подтвердить прежнюю папку на Яндекс.Диске. Если папку перенесли или заменили, администратору нужно привязать её заново.") { StatusCode = 412 },

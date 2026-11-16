@@ -93,6 +93,9 @@ public interface IYandexDiskService
     Task<YandexDiskBoundFileDownload> OpenBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder, string relative, CancellationToken ct,
         string? folderVersion = null)
         => throw new NotSupportedException();
+    Task<YandexDiskBoundFileDownload> OpenMatchingBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder,
+        string relative, Stream original, CancellationToken ct, string? folderVersion = null)
+        => throw new NotSupportedException();
     Task<YandexDiskOperationResultDto> UploadToExistingFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
         string fileName, Stream content, string? contentType, CancellationToken ct, string? folderVersion = null)
         => throw new NotSupportedException();
@@ -156,6 +159,7 @@ public sealed class YandexDiskOperationException : Exception
     // without a reliable acknowledgement. REST/link failures remain unavailable.
     public bool OutcomeUnknown { get; init; }
     public bool FolderSelectionChanged { get; init; }
+    public bool FileContentChanged { get; init; }
 }
 
 public sealed class YandexDiskService : IYandexDiskService
@@ -1029,7 +1033,8 @@ public sealed class YandexDiskService : IYandexDiskService
         }
     }
 
-    private static async Task<bool> HasSameContentsAsync(Stream content, YandexDiskStreamDownload existing, CancellationToken ct)
+    private static async Task<bool> HasSameContentsAsync(Stream content, YandexDiskStreamDownload existing, CancellationToken ct,
+        Stream? verifiedBytes = null)
     {
         if (content.CanSeek && existing.SizeBytes != content.Length - content.Position) return false;
         var expected = new byte[64 * 1024];
@@ -1043,10 +1048,61 @@ public sealed class YandexDiskService : IYandexDiskService
 
             await existing.Content.ReadExactlyAsync(actual.AsMemory(0, count), ct);
             if (!expected.AsSpan(0, count).SequenceEqual(actual.AsSpan(0, count))) return false;
+            if (verifiedBytes is not null) await verifiedBytes.WriteAsync(actual.AsMemory(0, count), ct);
             compared += count;
         }
 
         return compared == existing.SizeBytes && await existing.Content.ReadAsync(actual.AsMemory(0, 1), ct) == 0;
+    }
+
+    public async Task<YandexDiskBoundFileDownload> OpenMatchingBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder,
+        string relative, Stream original, CancellationToken ct, string? folderVersion = null)
+    {
+        using var transfer = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        transfer.CancelAfter(_httpClient.Timeout);
+        var token = transfer.Token;
+        try
+        {
+            // Hand off exactly the bytes compared, even if the provider replaces the file before the response starts.
+            FileStream? spool = null;
+            try
+            {
+                YandexDiskBoundFileDownload download;
+                await using (var remote = await OpenBoundFileAsync(connectionId, folder, relative, token, folderVersion))
+                {
+                    spool = CreateVerifiedDiskDownloadSpool();
+                    if (!await HasSameContentsAsync(original, remote.File, token, spool))
+                        throw new YandexDiskOperationException(409, "Файл на Диске отличается от исходного документа.") { FileContentChanged = true };
+
+                    spool.Position = 0;
+                    download = new(new(remote.File.FileName, remote.File.ContentType, spool, spool.Length, spool), remote.ConfirmFolderAsync);
+                }
+                spool = null;
+                return download;
+            }
+            finally
+            {
+                if (spool is not null) await spool.DisposeAsync();
+            }
+        }
+        catch (Exception ex) when (ex is not YandexDiskOperationException && IsBoundDestinationCheckFailure(ex, ct))
+        {
+            ct.ThrowIfCancellationRequested();
+            throw new YandexDiskOperationException(502, "Не удалось подтвердить содержимое копии на Яндекс.Диске.");
+        }
+    }
+
+    private static FileStream CreateVerifiedDiskDownloadSpool()
+    {
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.ReadWrite,
+            Share = FileShare.None,
+            Options = FileOptions.Asynchronous | FileOptions.SequentialScan | FileOptions.DeleteOnClose,
+        };
+        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        return new FileStream(Path.Combine(Path.GetTempPath(), $"pp_verified_disk_copy_{Guid.NewGuid():N}.tmp"), options);
     }
 
     private static bool IsBoundDestinationCheckFailure(Exception error, CancellationToken ct)

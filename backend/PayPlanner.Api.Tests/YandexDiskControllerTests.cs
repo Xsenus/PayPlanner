@@ -667,6 +667,29 @@ public sealed class YandexDiskControllerTests
         Assert.Equal(new byte[] { 1, 2, 3 }, service.BoundUploadContent);
         Assert.False(reader.Stream!.CanRead);
 
+        Assert.IsType<NotFoundResult>(await controller.DownloadVerifiedCaseFolderFile(clientCase.Id, document.Id, "other.pdf", bound.Version, ct));
+        Assert.IsType<BadRequestObjectResult>(await controller.DownloadVerifiedCaseFolderFile(clientCase.Id, document.Id, "Суд/report.pdf", bound.Version, ct));
+        var verified = Assert.IsType<FileStreamResult>(await controller.DownloadVerifiedCaseFolderFile(clientCase.Id, document.Id, "Суд/report.pdf",
+            bound.Version, ct, "selected-subfolder"));
+        Assert.False(reader.Stream!.CanRead);
+        Assert.Equal("selected-subfolder", service.LastBoundFileFolderVersion);
+        await using (var content = verified.FileStream)
+        {
+            Assert.Equal(1, content.ReadByte());
+        }
+        service.MatchingCopyChanged = true;
+        Assert.IsType<ConflictObjectResult>(await controller.DownloadVerifiedCaseFolderFile(clientCase.Id, document.Id, "report.pdf", bound.Version, ct));
+        Assert.False(reader.Stream!.CanRead);
+        service.MatchingCopyChanged = false;
+        service.BeforeBoundFolderConfirmation = async () =>
+        {
+            document.StoragePath = "different/report.pdf";
+            await db.SaveChangesAsync();
+        };
+        Assert.IsType<NotFoundResult>(await controller.DownloadVerifiedCaseFolderFile(clientCase.Id, document.Id, "report.pdf", bound.Version, ct));
+        Assert.False(service.LastBoundFileStream!.CanRead);
+        service.BeforeBoundFolderConfirmation = null;
+
         Assert.IsType<BadRequestObjectResult>((await controller.UploadBoundCaseDocumentToSubfolder(
             clientCase.Id, document.Id, bound.Version, "../Другое дело", ct)).Result);
         Assert.IsType<BadRequestObjectResult>((await controller.UploadBoundCaseDocumentToSubfolder(
@@ -1530,6 +1553,7 @@ public sealed class YandexDiskControllerTests
 
         public Func<Task>? BeforeBoundFileReturned { get; set; }
         public Func<Task>? BeforeBoundFolderConfirmation { get; set; }
+        public bool MatchingCopyChanged { get; set; }
         public int BoundFolderConfirmationCount { get; private set; }
         public MemoryStream? LastBoundFileStream { get; private set; }
         public string? LastBoundFileFolderVersion { get; private set; }
@@ -1546,6 +1570,17 @@ public sealed class YandexDiskControllerTests
                 BoundFolderConfirmationCount++;
                 if (BeforeBoundFolderConfirmation is { } confirm) await confirm();
             });
+        }
+
+        public async Task<YandexDiskBoundFileDownload> OpenMatchingBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder,
+            string relative, Stream original, CancellationToken ct, string? folderVersion = null)
+        {
+            using var buffer = new MemoryStream();
+            await original.CopyToAsync(buffer, ct);
+            Assert.Equal(new byte[] { 1, 2, 3 }, buffer.ToArray());
+            if (MatchingCopyChanged)
+                throw new YandexDiskOperationException(409, "Копия отличается от исходника.") { FileContentChanged = true };
+            return await OpenBoundFileAsync(connectionId, folder, relative, ct, folderVersion);
         }
 
         public YandexDiskOperationResultDto CreateFolderResult { get; set; } = new() { Success = true, Path = "/" };

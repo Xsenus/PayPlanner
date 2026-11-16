@@ -1096,10 +1096,19 @@ it.each([true, false])('keeps the subfolder open after a confirmed copy when its
   download.mockResolvedValueOnce({ blob, fileName: file.name });
   fireEvent.click(screen.getByRole('button', { name: 'Скачать сохранённую копию' }));
   await waitFor(() => expect(downloadBlob).toHaveBeenCalledExactlyOnceWith(blob, file.name));
-  expect(download).toHaveBeenCalledExactlyOnceWith(42, savedPath, '"bound"', undefined, 'court-folder');
+  expect(download).toHaveBeenCalledExactlyOnceWith(42, savedPath, '"bound"', undefined, 'court-folder', 17);
   expect(screen.getByText('Документ сохранён в папке дела.')).toBeTruthy();
   expect(copy).toHaveBeenCalledExactlyOnceWith(42, 17, '"bound"', undefined, 'Суд', 'court-folder');
   expect(list).toHaveBeenLastCalledWith(42, 'Суд', 0, '"bound"', expect.any(AbortSignal), 'court-folder');
+  if (visible) {
+    download.mockRejectedValueOnce(new ApiHttpFailure(409, 'Копия отличается от исходника.', { code: 'case-disk-copy-content-changed' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Скачать', exact: true }));
+    expect(await screen.findByText('Файл на Диске отличается от исходного документа в CRM.')).toBeTruthy();
+    expect(download).toHaveBeenLastCalledWith(42, savedPath, '"bound"', undefined, 'court-folder', 17);
+    expect(downloadBlob).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'Скачать сохранённую копию' })).toBeNull();
+    await screen.findByRole('button', { name: 'Скачать', exact: true });
+  }
   fireEvent.click(screen.getByRole('button', { name: 'На уровень выше' }));
   expect(screen.queryByText('Документ сохранён в папке дела.')).toBeNull();
   expect(screen.queryByText(/Путь внутри папки дела:/)).toBeNull();
