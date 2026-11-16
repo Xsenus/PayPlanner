@@ -139,12 +139,13 @@ export function CaseTaskConversation({
   const [refreshAvailable, setRefreshAvailable] = useState(false);
   const queuedRefresh = useRef(false);
   const returnPosition = useRef(initialPosition);
+  const pendingReturnMessage = useRef<number>();
   const taskFilterOrigin = useRef<{ taskId: number; position: CaseConversationPosition & { searchDraft: CaseConversationSearchDraft } }>();
   const refreshPosition = useRef<ConversationRefreshPosition>();
   const pageCount = useRef(0);
   const loadedSequence = useRef<ConversationPageSequence>();
   const [restoredMessage, setRestoredMessage] = useState<{ key: string; focus: boolean }>();
-  const [returnMessageMissing, setReturnMessageMissing] = useState(false);
+  const [returnStatus, setReturnStatus] = useState<'searching' | 'missing' | null>(null);
   const conversation = useRef<HTMLElement>(null);
   const restoredMessageElement = useRef<HTMLElement>(null);
   const { capture, begin, busy } = useDocumentDeliveryOwner(`case-task-conversation:${caseId}`);
@@ -183,6 +184,7 @@ export function CaseTaskConversation({
           };
         });
     const position = returnPosition.current;
+    const pendingMessageId = pendingReturnMessage.current;
     const refresh = refreshPosition.current?.publication === publication ? refreshPosition.current : undefined;
     refreshPosition.current = refresh;
     const load = async () => {
@@ -231,12 +233,19 @@ export function CaseTaskConversation({
         pageCount.current = before ? pageCount.current + count : count;
         setMessages((previous) => before ? [...previous, ...items] : items);
         setNextBefore(nextCursor ?? null);
-        if (position || refresh) {
+        const targetId = position?.messageId ?? pendingMessageId;
+        const target = position ? anchor : pendingMessageId !== undefined
+          ? items.find(item => item.taskMessage?.id === pendingMessageId) : undefined;
+        if (position || refresh || target) {
           returnPosition.current = undefined;
           refreshPosition.current = undefined;
-          const key = anchor && messageKey(anchor);
-          setRestoredMessage(key ? { key, focus: Boolean(position) } : undefined);
-          setReturnMessageMissing(Boolean(position && !key));
+          const match = target ?? anchor;
+          const key = match && messageKey(match);
+          setRestoredMessage(key ? { key, focus: target !== undefined } : undefined);
+        }
+        if (targetId !== undefined) {
+          pendingReturnMessage.current = !target && nextCursor ? targetId : undefined;
+          setReturnStatus(target ? null : nextCursor ? 'searching' : 'missing');
         }
       })
       .catch((error: unknown) => {
@@ -258,11 +267,12 @@ export function CaseTaskConversation({
           return;
         }
         returnPosition.current = undefined;
+        pendingReturnMessage.current = undefined;
         refreshPosition.current = undefined;
         pageCount.current = 0;
         loadedSequence.current = undefined;
         setRestoredMessage(undefined);
-        setReturnMessageMissing(false);
+        setReturnStatus(null);
         setMessages([]);
         setNextBefore(null);
         setReadError({
@@ -346,11 +356,12 @@ export function CaseTaskConversation({
   const loadFirstPage = (filters: TaskConversationRequest, position?: CaseConversationPosition) => {
     if (taskFilterOrigin.current?.taskId !== filters.task?.taskId) taskFilterOrigin.current = undefined;
     returnPosition.current = position;
+    pendingReturnMessage.current = undefined;
     refreshPosition.current = undefined;
     pageCount.current = 0;
     loadedSequence.current = undefined;
     setRestoredMessage(undefined);
-    setReturnMessageMissing(false);
+    setReturnStatus(null);
     queuedRefresh.current = false;
     setMessages([]);
     setNextBefore(null);
@@ -454,7 +465,9 @@ export function CaseTaskConversation({
         </button>
       </div> : null}
       {downloadFailed ? <p role="alert" className="text-sm text-amber-900">Не удалось скачать вложение.</p> : null}
-      {returnMessageMissing ? <p role="status" className="text-sm text-slate-500">Не удалось вернуться к сообщению. Показана доступная переписка по текущему фильтру.</p> : null}
+      {returnStatus && <p role="status" className="text-sm text-slate-500">{returnStatus === 'searching'
+        ? 'Исходное сообщение пока не найдено. Поиск можно продолжить в более ранних сообщениях.'
+        : 'Не удалось вернуться к сообщению. Показана доступная переписка по текущему фильтру.'}</p>}
       {messages.map(item => {
         const { taskMessage: message, caseMessage } = item;
         const key = messageKey(item);
@@ -528,7 +541,9 @@ export function CaseTaskConversation({
           : request.unreadOnly ? 'Нет непрочитанных сообщений по задачам.' : 'Пока нет доступных сообщений.'}
       </p> : null}
       {!loading && !readError && nextBefore ? <button type="button" onClick={() => setRequest({ ...request, before: nextBefore, publication })}
-        className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700">Загрузить более ранние сообщения</button> : null}
+        className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700">
+        {returnStatus === 'searching' ? 'Продолжить поиск сообщения' : 'Загрузить более ранние сообщения'}
+      </button> : null}
     </section>
   );
 }

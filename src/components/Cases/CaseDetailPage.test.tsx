@@ -4589,6 +4589,45 @@ describe('CaseDetailPage', () => {
     await waitFor(() => expect(document.activeElement).toBe(returned.closest('article')));
   });
 
+  it.each(['found', 'retry', 'exhausted'] as const)('continues a return search beyond the automatically restored pages (%s)', async result => {
+    const message = { id: 17, taskId: 42, taskTitle: 'Согласовать акт', createdAt: '2026-05-18T11:00:00Z',
+      text: 'Исходное сообщение', attachments: [] };
+    const newer = { ...message, id: 21, text: 'Первое доступное сообщение', createdAt: '2026-05-21T11:00:00Z' };
+    const older = { ...message, id: 20, text: 'Второе доступное сообщение', createdAt: '2026-05-20T11:00:00Z' };
+    const load = vi.mocked(apiService.getCaseConversationFeed);
+    load.mockResolvedValueOnce({ items: [{ id: newer.id, taskMessage: newer }], nextBefore: 'old-1' })
+      .mockResolvedValueOnce({ items: [{ id: older.id, taskMessage: older }], nextBefore: 'old-2' });
+    if (result === 'retry') load.mockRejectedValueOnce(new ApiHttpFailure(503, 'Переписка временно недоступна'));
+    load.mockResolvedValueOnce({ items: result === 'exhausted' ? [] : [{ id: message.id, taskMessage: message }] });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} navigation={{ tab: 'conversation',
+      conversationPosition: { source: 'all', messageId: message.id, pageCount: 1, filters: { search: 'акт' },
+        searchDraft: { searchInput: 'Уточнить акт', taskNumber: '', fromDate: '', toDate: '' } },
+    }} />);
+
+    const continuation = await screen.findByRole('button', { name: 'Продолжить поиск сообщения' });
+    expect(screen.getByText(newer.text)).toBeTruthy();
+    expect(screen.getByText(older.text)).toBeTruthy();
+    expect(load.mock.calls.map(([, options]) => options.before)).toEqual([undefined, 'old-1']);
+    fireEvent.click(continuation);
+    if (result === 'retry') {
+      const retry = await screen.findByRole('button', { name: 'Повторить загрузку' });
+      expect(screen.getByText(newer.text)).toBeTruthy();
+      fireEvent.click(retry);
+    }
+    if (result === 'exhausted') {
+      expect(await screen.findByText(/Не удалось вернуться к сообщению/)).toBeTruthy();
+    } else {
+      const found = await screen.findByText(message.text);
+      await waitFor(() => expect(document.activeElement).toBe(found.closest('article')));
+    }
+    expect(screen.queryByRole('button', { name: 'Продолжить поиск сообщения' })).toBeNull();
+    expect(screen.getByRole('searchbox', { name: /название задачи/ })).toHaveProperty('value', 'Уточнить акт');
+    expect(screen.getByText(newer.text)).toBeTruthy();
+    expect(load.mock.calls.map(([, options]) => options.before)).toEqual(result === 'retry'
+      ? [undefined, 'old-1', 'old-2', 'old-2'] : [undefined, 'old-1', 'old-2']);
+    expect(load.mock.calls.every(([, options]) => options.search === 'акт')).toBe(true);
+  });
+
   it('shows fresh history when the message from the return position is no longer available', async () => {
     const message = { id: 7, taskId: 42, taskTitle: 'Проверить акт', createdAt: '2026-05-18T11:00:00Z',
       text: 'Доступное сообщение', attachments: [] };
