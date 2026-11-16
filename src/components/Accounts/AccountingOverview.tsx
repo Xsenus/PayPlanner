@@ -7,7 +7,7 @@ import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { InvoiceAllocationHistory } from '../Money/InvoiceAllocationHistory';
 import { apiService } from '../../services/api';
-import type { ActWorkflowStatus, ContractStatus, DocumentWorkflowStatusCount, Invoice, InvoiceSummary, InvoiceWorkflowStatus, MoneyExpenseSlice, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationDirection, MoneyOperationsSummary, MoneyOperationSource, OwnCompanyOption, PayablesSupplierGroup } from '../../types';
+import type { ActWorkflowStatus, ContractStatus, DocumentWorkflowStatusCount, Invoice, InvoiceSummary, InvoiceWorkflowStatus, MoneyExpenseSlice, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationDirection, MoneyOperationsSummary, MoneyOperationSource, OwnCompanyOption, PayablesDashboard, PayablesSupplierGroup } from '../../types';
 import type { Tab } from '../../types/tabs';
 import { todayYMDInTimeZone, toRuDate } from '../../utils/dateUtils';
 import { downloadBlob } from '../../utils/downloadBlob';
@@ -377,18 +377,52 @@ const loadPayables = ({ includeOutstandingPayments, locateSupplierGroup }: {
     ...(includeOutstandingPayments && { includeOutstandingPayments: true, includeUpcomingPaymentAccess: true }),
     ...(locateSupplierGroup && { locateSupplierGroup }),
   } : undefined, { signal });
-const loadUpcomingPaymentsPage = async ({ page, includeOutstandingPayments, days, locateUpcomingPaymentId }: {
+const loadUpcomingPaymentsPage = ({ page, includeOutstandingPayments, days, locateUpcomingPaymentId }: {
   page: number; includeOutstandingPayments: boolean; days: UpcomingDays; locateUpcomingPaymentId?: number;
-}, signal: AbortSignal) => {
-  const summary = await apiService.getPayablesDashboard({
-    upcomingPage: page, ...(days !== 7 && { upcomingDays: days }),
-    ...(locateUpcomingPaymentId && { locateUpcomingPaymentId }),
-    ...(includeOutstandingPayments && { includeUpcomingPaymentAccess: true }),
-  }, { signal });
-  if ((summary.upcomingDays ?? 7) !== days)
-    throw new Error('Сервер не подтвердил выбранный период ближайших платежей.');
-  return summary;
-};
+}, signal: AbortSignal) => apiService.getPayablesDashboard({
+  upcomingPage: page, ...(days !== 7 && { upcomingDays: days }),
+  ...(locateUpcomingPaymentId && { locateUpcomingPaymentId }),
+  ...(includeOutstandingPayments && { includeUpcomingPaymentAccess: true }),
+}, { signal });
+
+function confirmUpcomingPayments(result: Result<PayablesDashboard> | null, page: number, days: UpcomingDays, today: string,
+  locatePaymentId?: number): Result<PayablesDashboard> | null {
+  if (!result || 'error' in result) return result;
+  const unconfirmed = { error: 'Сервер не подтвердил список ближайших платежей. Повторите загрузку.' };
+  const summary = result.data;
+  if (!summary) return unconfirmed;
+  if ((summary.upcomingDays ?? 7) !== days || (summary.asOfDate !== undefined && summary.asOfDate !== today)) {
+    return { error: 'Сервер не подтвердил выбранный период ближайших платежей.' };
+  }
+  if (!Number.isFinite(summary.upcomingOutstanding) || summary.upcomingOutstanding < 0) return unconfirmed;
+
+  const { upcomingPaymentPage: confirmedPage, upcomingPaymentCount: count, upcomingPayments: items } = summary;
+  // Older responses returned only the aggregate for the default horizon.
+  if (page === 1 && days === 7 && !locatePaymentId && confirmedPage === undefined && count === undefined && items === undefined) {
+    return result;
+  }
+  if (confirmedPage === undefined || !Number.isSafeInteger(confirmedPage) || confirmedPage < 1
+    || count === undefined || !Number.isSafeInteger(count) || count < 0 || !Array.isArray(items)) return unconfirmed;
+
+  const lastPage = Math.max(1, Math.ceil(count / upcomingPaymentPageSize));
+  const expectedCount = Math.min(upcomingPaymentPageSize, count - (confirmedPage - 1) * upcomingPaymentPageSize);
+  if (confirmedPage > lastPage || items.length !== expectedCount
+    || (confirmedPage !== Math.min(page, lastPage)
+      && (locatePaymentId === undefined || !items.some(item => item?.id === locatePaymentId)))) return unconfirmed;
+
+  const lastDay = new Date(Date.parse(today + 'T00:00:00Z') + days * millisecondsPerDay).toISOString().slice(0, 10);
+  const seenIds = new Set<number>();
+  for (const item of items) {
+    const dueAt = typeof item?.dueDate === 'string' ? Date.parse(item.dueDate + 'T00:00:00Z') : NaN;
+    if (!item || !Number.isSafeInteger(item.id) || item.id < 1 || seenIds.has(item.id)
+      || typeof item.supplierName !== 'string' || !Number.isFinite(item.outstandingAmount) || item.outstandingAmount <= 0
+      || !Number.isFinite(dueAt) || new Date(dueAt).toISOString().slice(0, 10) !== item.dueDate
+      || (summary.asOfDate !== undefined && (item.dueDate < today || item.dueDate > lastDay))) return unconfirmed;
+    seenIds.add(item.id);
+  }
+  return result;
+}
+
 const loadSupplierPage = ({ page, includeOutstandingPayments, documents, locateSupplierGroup }: {
   page: number; includeOutstandingPayments: boolean; documents?: SupplierDocumentSelection & { page: number }; locateSupplierGroup?: string;
 }, signal: AbortSignal) => apiService.getPayablesDashboard({
@@ -1899,7 +1933,11 @@ export default function AccountingOverview({
     [currentSnapshot, upcomingPaymentPage, upcomingDays, upcomingPaymentsRetry, includeOutstandingPayments, locateUpcomingPaymentId],
   );
   const upcomingPayments = useOverviewData(canViewAccounts && !useDefaultUpcoming, upcomingPaymentSnapshot, loadUpcomingPaymentsPage);
-  const upcomingResult = useDefaultUpcoming ? payables : upcomingPayments;
+  const upcomingSource = useDefaultUpcoming ? payables : upcomingPayments;
+  const upcomingResult = useMemo(
+    () => confirmUpcomingPayments(upcomingSource, upcomingPaymentPage, upcomingDays, today, locateUpcomingPaymentId),
+    [upcomingSource, upcomingPaymentPage, upcomingDays, today, locateUpcomingPaymentId],
+  );
   const displayedUpcomingPage = upcomingResult && 'data' in upcomingResult
     ? upcomingResult.data.upcomingPaymentPage ?? 1 : upcomingPaymentPage;
   useEffect(() => {

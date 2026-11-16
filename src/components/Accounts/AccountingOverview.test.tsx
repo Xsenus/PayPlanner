@@ -1573,10 +1573,13 @@ describe('AccountingOverview', () => {
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
     vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
       totalOutstanding: 10_000, overdueOutstanding: 3000, upcomingOutstanding: 7000,
-      supplierCount: 2, paymentCount: 8, dueBuckets: [], suppliers: [], upcomingPaymentCount: 6,
+      supplierCount: 2, paymentCount: 8, dueBuckets: [], suppliers: [], upcomingPaymentCount: 6, upcomingPaymentPage: 1,
       upcomingPayments: [
         { id: 77, supplierName: 'Поставщик услуг', accountNumber: 'А-52', dueDate: '2026-11-18', outstandingAmount: 1250,
           canOpenPayment, expenseInvoiceId: 52, descriptionPreview: canOpenPayment ? 'Взнос за бухгалтерское сопровождение' : null },
+        ...Array.from({ length: 4 }, (_, index) => ({
+          id: 80 + index, supplierName: 'Ещё поставщик', dueDate: '2026-11-19', outstandingAmount: 100,
+        })),
       ],
     });
     const onOpenPayment = vi.fn();
@@ -1587,7 +1590,7 @@ describe('AccountingOverview', () => {
     expect(row.getByText(/Счёт № А-52/)).toBeTruthy();
     expect(row.getByText(/^1 250 ₽$/)).toBeTruthy();
     expect(Boolean(row.queryByText('Взнос за бухгалтерское сопровождение'))).toBe(Boolean(canOpenPayment));
-    expect(screen.getByText('Показано 1 из 6 платежей.')).toBeTruthy();
+    expect(screen.getByText('Показано 5 из 6 платежей.')).toBeTruthy();
     const action = row.queryByRole('button', { name: 'Открыть платёж №77 · Поставщик услуг' });
     if (hasHandler && canOpenPayment) {
       fireEvent.click(action!);
@@ -1617,7 +1620,11 @@ describe('AccountingOverview', () => {
         upcomingPaymentPage: page, upcomingPaymentCount: 6,
         upcomingPayments: [{ id: (page === 2) !== moved ? 75 : 70, supplierName: (page === 2) !== moved ? 'Последний поставщик' : 'Первый поставщик',
           accountNumber: null, dueDate: '2026-11-18', outstandingAmount: 1000, canOpenPayment: true,
-          ...(documentType === 'invoice' && { expenseInvoiceId: 52 }) }],
+          ...(documentType === 'invoice' && { expenseInvoiceId: 52 }) },
+          ...Array.from({ length: page === 1 ? 4 : 0 }, (_, index) => ({
+            id: 100 + index, supplierName: 'Ещё поставщик', dueDate: '2026-11-19', outstandingAmount: 1000,
+          })),
+        ],
       };
     });
     function Harness() {
@@ -1652,6 +1659,42 @@ describe('AccountingOverview', () => {
     expect(await screen.findByText('Первый поставщик')).toBeTruthy();
     expect(apiService.getPayablesDashboard).toHaveBeenCalledWith({ upcomingPage: 2, includeUpcomingPaymentAccess: true }, expect.anything());
   });
+
+  it.each(['short', 'duplicate', 'wrong page', 'wrong day'] as const)(
+    'hides the unconfirmed page of upcoming payments and keeps the supplier balance (%s)', async scenario => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.setSystemTime(new Date('2026-11-16T09:00:00.000Z'));
+      const payment = { id: 101, supplierName: 'Поставщик со второй страницы', dueDate: '2026-11-20', outstandingAmount: 1000 };
+      const firstPage = Array.from({ length: 5 }, (_, index) => ({ ...payment, id: index + 1, supplierName: 'Другой поставщик' }));
+      const secondPage = [payment, { ...payment, id: 102 }];
+      let returnBadPage = true;
+      vi.mocked(apiService.getPayablesDashboard).mockImplementation(async options => {
+        const page = options?.upcomingPage ?? 1;
+        const malformed = returnBadPage && page === 2;
+        if (malformed) returnBadPage = false;
+        return {
+          asOfDate: '2026-11-16', totalOutstanding: 7500, overdueOutstanding: 500, upcomingOutstanding: 7000,
+          supplierCount: 7, paymentCount: 7, dueBuckets: [], suppliers: [],
+          upcomingDays: 7, upcomingPaymentPage: malformed && scenario === 'wrong page' ? 1 : page,
+          upcomingPaymentCount: 7, upcomingPayments: !malformed ? (page === 2 ? secondPage : firstPage)
+            : scenario === 'short' ? [payment]
+              : scenario === 'duplicate' ? [payment, payment]
+                : scenario === 'wrong day' ? [payment, { ...payment, id: 102, dueDate: '2026-11-24' }] : firstPage,
+        };
+      });
+
+      render(<AccountingOverview {...props} canViewAccounts />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Следующие платежи' }));
+      const panel = within(screen.getByRole('heading', { name: 'Предстоящие расходные платежи' }).closest('section')!);
+      await panel.findByText(/Сервер не подтвердил список ближайших платежей/);
+      expect(panel.queryByText(payment.supplierName)).toBeNull();
+      const debt = within(screen.getByRole('heading', { name: 'Мы должны' }).closest('section')!);
+      expect(debt.getByText('Всего к оплате').nextElementSibling?.textContent).toBe(formatCurrencySmart(7500).full);
+      fireEvent.click(panel.getByRole('button', { name: 'Повторить загрузку ближайших платежей' }));
+      expect(await panel.findByText('Платежи 6–7 из 7.')).toBeTruthy();
+      expect(apiService.getPayablesDashboard).toHaveBeenLastCalledWith({ upcomingPage: 2 }, expect.anything());
+    },
+  );
 
   it('remembers the last available page when paying the final upcoming payment removes its page', async () => {
     const empty = { amount: 0, count: 0 };
@@ -1702,7 +1745,9 @@ describe('AccountingOverview', () => {
         supplierCount: 0, paymentCount: 8, dueBuckets: [], suppliers: [],
         upcomingDays: days === 0 ? 7 : days,
         upcomingPaymentPage: params?.upcomingPage ?? 1, upcomingPaymentCount: days === 30 ? 8 : 0,
-        upcomingPayments: [],
+        upcomingPayments: Array.from({ length: days !== 30 ? 0 : params?.upcomingPage === 2 ? 3 : 5 }, (_, index) => ({
+          id: (params?.upcomingPage ?? 1) * 10 + index, supplierName: 'Поставщик', dueDate: '2026-11-18', outstandingAmount: 100,
+        })),
       };
     });
     render(<AccountingOverview {...props} canViewAccounts />);
@@ -1728,7 +1773,8 @@ describe('AccountingOverview', () => {
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
     vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
       totalOutstanding: 7500, overdueOutstanding: 1250, upcomingOutstanding: 0,
-      supplierCount: 6, supplierGroupCount: 6, paymentCount: 6, dueBuckets: [], upcomingPayments: [],
+      supplierCount: 6, supplierGroupCount: 6, paymentCount: 6, dueBuckets: [],
+      upcomingPayments: [], upcomingPaymentPage: 1, upcomingPaymentCount: 0,
       suppliers: Array.from({ length: 6 }, (_, index) => ({
         supplierId: index + 1, supplierName: `Поставщик ${index + 1}`, totalOutstanding: 1250,
         overdueOutstanding: index === 0 ? 1250 : 0, paymentCount: 1, caseCount: 0,
