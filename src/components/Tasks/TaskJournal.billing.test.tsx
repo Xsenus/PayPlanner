@@ -1921,8 +1921,9 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledExactlyOnceWith(invoice.id, null, { [updated.id]: updated.updatedAt });
   });
 
-  it.each(['partial', 'all', 'mixed', 'retry check', 'other invoice check failed', 'prior results changed', 'case changed', 'billing changed', 'cancelled', 'unavailable'] as const)('checks the saved invoice links after a lost response (%s)', async outcome => {
-    const allLinked = outcome === 'all';
+  it.each(['partial', 'all', 'linked during check', 'mixed', 'retry check', 'other invoice check failed', 'prior results changed', 'case changed', 'billing changed', 'cancelled', 'unavailable'] as const)('checks the saved invoice links after a lost response (%s)', async outcome => {
+    const linkedDuringCheck = outcome === 'linked during check';
+    const allLinked = outcome === 'all' || linkedDuringCheck;
     const partialCheck = outcome === 'other invoice check failed' || outcome === 'prior results changed';
     const mixed = outcome === 'mixed' || partialCheck;
     const first = createTask({ id: 341, title: 'Работа для сверки', clientCaseTitle: 'Сверяемое дело', billingStatus: 'unbilled' });
@@ -1942,7 +1943,7 @@ describe('TaskJournal', () => {
     apiMock.getInvoices.mockResolvedValue({ items: [original], total: 1 });
     apiMock.getInvoice.mockResolvedValueOnce(original).mockResolvedValueOnce(original).mockResolvedValueOnce(original).mockResolvedValue(current);
     apiMock.bulkLinkTaskBillingInvoice.mockImplementationOnce(async () => {
-      tasks[0] = allLinked
+      tasks[0] = outcome === 'all'
         ? { ...first, billingStatus: 'invoiced', billingInvoiceId: original.id }
         : { ...first, updatedAt: taskVersion };
       tasks[1] = { ...second, billingStatus: 'invoiced', billingInvoiceId: original.id };
@@ -1979,6 +1980,19 @@ describe('TaskJournal', () => {
     expect(dialog.getByText(/Перед переходом к другому контрагенту проверьте результат привязки/)).toBeTruthy();
     expect(link.disabled).toBe(true);
     expect(dialog.getByRole<HTMLButtonElement>('button', { name: 'Отметить как внутренние' }).disabled).toBe(true);
+    if (linkedDuringCheck) {
+      const readTasks = apiMock.getTaskJournalItems.getMockImplementation()!;
+      let linked = false;
+      apiMock.getTaskJournalItems.mockImplementation(async (...args) => {
+        const page = await readTasks(...args);
+        if (!linked && args[0]?.billingStatus === 'unbilled' && args[0].taskIds?.includes(first.id)) {
+          expect(page.items.some(task => task.id === first.id)).toBe(true);
+          linked = true;
+          tasks[0] = { ...first, billingStatus: 'invoiced', billingInvoiceId: original.id };
+        }
+        return page;
+      });
+    }
     if (partialCheck) {
       const readTasks = apiMock.getTaskJournalItems.getMockImplementation()!;
       let failed = false;
@@ -2025,7 +2039,7 @@ describe('TaskJournal', () => {
     }
     fireEvent.click(dialog.getByRole('button', { name: 'Обновить задачи и счёт' }));
     expect(await dialog.findByText('Обновлённый состав')).toBeTruthy();
-    const checkedIds = allLinked ? [first.id, second.id] : verifyThird ? [second.id, third.id] : [second.id];
+    const checkedIds = (verifyThird ? [first, second, third] : [first, second]).map(task => task.id);
     const receipt = within(await dialog.findByRole('region', { name: 'Итог последней проверки привязки' }));
     const confirmedLink = await receipt.findByRole('link', { name: 'Открыть задачу №342 в новой вкладке' });
     expect(confirmedLink.getAttribute('href')).toBe('/tasks/342');
@@ -2154,9 +2168,8 @@ describe('TaskJournal', () => {
       expect(dialog.queryByRole('button', { name: 'Повторить проверку привязки' })).toBeNull();
       expect(dialog.queryByText(/Не удалось проверить связи со счётом №СВ-987/)).toBeNull();
       const retryReads = apiMock.getTaskJournalItems.mock.calls.slice(readsBeforeRetry).map(([params]) => params);
-      const expectedLinkedRead = outcome === 'prior results changed' ? [first.id, third.id] : [second.id, third.id];
       expect(retryReads.filter(params => params?.billingInvoiceId === original.id && params.taskIds)).toEqual([
-        expect.objectContaining({ taskIds: expectedLinkedRead, page: 1, pageSize: 2 }),
+        expect.objectContaining({ taskIds: [first.id, second.id, third.id], page: 1, pageSize: 3 }),
       ]);
       expect(retryReads.flatMap(params => params?.taskIds ?? [])).toEqual(expect.arrayContaining([first.id, second.id, third.id]));
       expect(within(summary).getByText('Задач без счёта среди проверенных: 1.')).toBeTruthy();

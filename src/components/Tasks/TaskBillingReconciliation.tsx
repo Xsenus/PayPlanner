@@ -1106,9 +1106,9 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       const removed = removedIds.length ? await explainRemovedWork(removedIds, controller.signal) : [];
       if (controller.signal.aborted) return;
       if (attempt) {
-        const taskIds = attempt.taskIds.filter(id => !refreshed.has(id));
-        const unconfirmed = new Set(taskIds);
+        const taskIds = attempt.taskIds;
         const linkedIds: number[] = [];
+        let queueChanged = false;
         if (taskIds.length > 0) {
           try {
             const page = await apiService.getTaskJournalItems({
@@ -1123,7 +1123,9 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
             }
             for (const task of page.items) {
               linkedIds.push(task.id);
-              unconfirmed.delete(task.id);
+              // The invoice read is newer than the unbilled snapshot. A concurrent link
+              // must remove the row from both the remaining count and the selection.
+              if (refreshed.delete(task.id)) queueChanged = true;
             }
           } catch {
             if (controller.signal.aborted) return;
@@ -1131,6 +1133,8 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           }
         }
         const remainingIds = attempt.taskIds.filter(id => refreshed.has(id));
+        const classifiedIds = new Set([...linkedIds, ...remainingIds]);
+        const unconfirmed = new Set(taskIds.filter(id => !classifiedIds.has(id)));
         const otherInvoiceTasks: LinkCheckResult['otherInvoiceTasks'] = new Map();
         const outsideSelectionIds: number[] = [];
         const changedBilling: LinkCheckResult['changedBilling'] = [];
@@ -1174,6 +1178,10 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         });
         const newlyConfirmed = linkedIds.filter(id => !previouslyConfirmedLinkIds.current.has(id));
         if (newlyConfirmed.length > 0) notifyChanged.current(newlyConfirmed);
+        if (queueChanged) {
+          setTasks(null);
+          setTaskListRetry(value => value + 1);
+        }
         pendingLinkCheck.current = null;
         previouslyConfirmedLinkIds.current = new Set();
         setLinkCheckRequested(false);
