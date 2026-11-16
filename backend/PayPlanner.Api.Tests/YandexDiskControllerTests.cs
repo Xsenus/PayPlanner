@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using PayPlanner.Api.Controllers;
 using PayPlanner.Api.Data;
@@ -419,6 +420,82 @@ public sealed class YandexDiskControllerTests
         Assert.IsType<NotFoundResult>(response.Result);
         Assert.False(service.UploadCrmDocumentCalled);
         Assert.Empty(scope.Db.ObjectAuditEvents);
+    }
+
+    [Theory]
+    [InlineData("unchanged")]
+    [InlineData("rights changed during audit")]
+    [InlineData("binding removed during audit")]
+    [InlineData("folder replaced after audit")]
+    [InlineData("rights changed during provider check")]
+    public async Task CaseDiskDownloadRechecksFolderAndAccessBeforeHandingOffBytes(string change)
+    {
+        var audit = new AfterCaseDiskDownloadAudit();
+        await using var scope = await CreateDbScopeAsync(audit);
+        var db = scope.Db;
+        var admin = await SeedUserAsync(db, permission => permission);
+        var adminRole = await db.Roles.FindAsync(admin.RoleId);
+        adminRole!.Name = "admin";
+        admin.IsApproved = true;
+        var lawyer = await SeedUserAsync(db, permission => permission,
+            (section, permission) => section == RolePermissionCatalog.Cases
+                ? permission with { CanView = true, CanEdit = false, ViewScope = DataVisibilityScope.Own }
+                : permission);
+        lawyer.IsApproved = true;
+        var client = new Client { Name = "Клиент", ResponsibleUserId = lawyer.Id, IsActive = true };
+        var clientCase = new ClientCase { Title = "Дело", Client = client, ResponsibleUserId = lawyer.Id };
+        db.ClientCases.Add(clientCase);
+        await db.SaveChangesAsync();
+        var service = new FakeYandexDiskService();
+        var administrator = CreateController(db, service, CreateUserPrincipal(admin.Id));
+        var employee = CreateController(db, service, CreateUserPrincipal(lawyer.Id));
+        var ct = CancellationToken.None;
+        var original = (await administrator.GetCaseFolder(clientCase.Id, ct)).Value!.Version;
+        var bound = (await administrator.SetCaseFolder(clientCase.Id, new("test-disk", "Clients/Case", original), ct)).Value!;
+
+        async Task RevokeCaseAccessAsync()
+        {
+            var affected = await db.RolePermissions
+                .Where(item => item.RoleId == lawyer.RoleId && item.Section == RolePermissionCatalog.Cases)
+                .ExecuteUpdateAsync(set => set.SetProperty(item => item.CanView, false), ct);
+            Assert.Equal(1, affected);
+        }
+
+        audit.AfterSave = async () =>
+        {
+            if (change == "rights changed during audit") await RevokeCaseAccessAsync();
+            if (change == "binding removed during audit")
+            {
+                var key = $"integrations.yandexDisk.caseFolder.{clientCase.Id}";
+                Assert.Equal(1, await db.SystemSettings.Where(item => item.Key == key).ExecuteDeleteAsync(ct));
+            }
+        };
+        service.BeforeBoundFolderConfirmation = async () =>
+        {
+            Assert.True(audit.Triggered);
+            if (change == "folder replaced after audit")
+                throw new YandexDiskOperationException(409, "Подпапка изменилась.") { FolderSelectionChanged = true };
+            if (change == "rights changed during provider check") await RevokeCaseAccessAsync();
+        };
+
+        var result = await employee.DownloadCaseFolderFile(clientCase.Id, "Court/report.pdf", bound.Version, ct, "chosen-folder");
+
+        Assert.True(audit.Triggered);
+        Assert.Equal(1, service.BoundFolderConfirmationCount);
+        Assert.Equal("no-store", employee.Response.Headers.CacheControl.ToString());
+        if (change == "unchanged")
+        {
+            var file = Assert.IsType<FileStreamResult>(result);
+            await using var stream = file.FileStream;
+            Assert.Equal(1, stream.ReadByte());
+        }
+        else
+        {
+            if (change == "binding removed during audit") Assert.Equal(412, Assert.IsType<ObjectResult>(result).StatusCode);
+            else if (change == "folder replaced after audit") Assert.IsType<ConflictObjectResult>(result);
+            else Assert.IsType<NotFoundResult>(result);
+            Assert.False(service.LastBoundFileStream!.CanRead);
+        }
     }
 
     [Fact]
@@ -1325,18 +1402,35 @@ public sealed class YandexDiskControllerTests
         return new ClaimsPrincipal(new ClaimsIdentity(claims, "test"));
     }
 
-    private static async Task<TestDbScope> CreateDbScopeAsync()
+    private static async Task<TestDbScope> CreateDbScopeAsync(SaveChangesInterceptor? interceptor = null)
     {
         var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
 
-        var options = new DbContextOptionsBuilder<PaymentContext>()
-            .UseSqlite(connection)
-            .Options;
-        var db = new PaymentContext(options, useObjectAuditModel: false);
+        var options = new DbContextOptionsBuilder<PaymentContext>().UseSqlite(connection);
+        if (interceptor is not null) options.AddInterceptors(interceptor);
+        var db = new PaymentContext(options.Options, useObjectAuditModel: false);
         await db.Database.EnsureCreatedAsync();
 
         return new TestDbScope(connection, db);
+    }
+
+    private sealed class AfterCaseDiskDownloadAudit : SaveChangesInterceptor
+    {
+        public Func<Task>? AfterSave { get; set; }
+        public bool Triggered { get; private set; }
+
+        public override async ValueTask<int> SavedChangesAsync(SaveChangesCompletedEventData eventData, int result,
+            CancellationToken cancellationToken = default)
+        {
+            if (AfterSave is not { } callback) return result;
+            AfterSave = null;
+            Assert.True(await eventData.Context!.Set<ObjectAuditEvent>()
+                .AnyAsync(item => item.Action == "CrmCaseFolderFileDownloaded", cancellationToken));
+            Triggered = true;
+            await callback();
+            return result;
+        }
     }
 
     private sealed class BoundFolderProductReader(int documentId, string expectedSource = LegacyStorageSources.CaseDocuments) : IProductStorageReader
@@ -1435,17 +1529,23 @@ public sealed class YandexDiskControllerTests
         }
 
         public Func<Task>? BeforeBoundFileReturned { get; set; }
+        public Func<Task>? BeforeBoundFolderConfirmation { get; set; }
+        public int BoundFolderConfirmationCount { get; private set; }
         public MemoryStream? LastBoundFileStream { get; private set; }
         public string? LastBoundFileFolderVersion { get; private set; }
 
-        public async Task<YandexDiskStreamDownload> OpenBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder,
+        public async Task<YandexDiskBoundFileDownload> OpenBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder,
             string relative, CancellationToken ct, string? folderVersion = null)
         {
             LastBoundFileFolderVersion = folderVersion;
             var stream = new MemoryStream([1, 2, 3]);
             LastBoundFileStream = stream;
             if (BeforeBoundFileReturned is { } beforeReturn) await beforeReturn();
-            return new YandexDiskStreamDownload(relative, "application/pdf", stream, stream.Length, stream);
+            return new(new YandexDiskStreamDownload(relative, "application/pdf", stream, stream.Length, stream), async _ =>
+            {
+                BoundFolderConfirmationCount++;
+                if (BeforeBoundFolderConfirmation is { } confirm) await confirm();
+            });
         }
 
         public YandexDiskOperationResultDto CreateFolderResult { get; set; } = new() { Success = true, Path = "/" };

@@ -1192,6 +1192,7 @@ public sealed class YandexDiskController : ControllerBase
     public async Task<IActionResult> DownloadCaseFolderFile(int caseId, [FromQuery] string? path,
         [FromHeader(Name = "If-Match")] string? version, CancellationToken ct, [FromQuery] string? folderVersion = null)
     {
+        Response.Headers.CacheControl = "no-store";
         var clientCase = await FindVisibleDiskCaseAsync(caseId, ct);
         if (clientCase is null) return NotFound();
         if (!TryCaseFolderPath(path, out var relative) || relative.Length == 0) return BadRequest("Выберите файл в папке дела.");
@@ -1199,19 +1200,22 @@ public sealed class YandexDiskController : ControllerBase
         if (version != CaseFolderVersion(stored) || ReadBindingForCase(stored, clientCase) is not { } binding) return CaseFolderChanged();
         try
         {
-            var file = await _service.OpenBoundFileAsync(binding.ConnectionId, binding.Folder, relative, ct, folderVersion);
+            var download = await _service.OpenBoundFileAsync(binding.ConnectionId, binding.Folder, relative, ct, folderVersion);
+            var file = download.File;
             var handedOff = false;
             try
             {
                 if (await CheckCaseFolderReadAsync(caseId, stored, ct) is { } changed) return changed;
-                await AddAuditAsync("CrmCaseFolderFileDownloaded", "Файл скачан из папки дела.", new { CaseId = caseId, file.FileName }, ct);
-                Response.Headers.CacheControl = "no-store";
+                await AddAuditAsync("CrmCaseFolderFileDownloaded", "Запрошено скачивание файла из папки дела.", new { CaseId = caseId, file.FileName }, ct);
+                // Audit persistence and the provider request can wait while the binding or permissions change.
+                await download.ConfirmFolderAsync(ct);
+                if (await CheckCaseFolderReadAsync(caseId, stored, ct) is { } changedBeforeHandoff) return changedBeforeHandoff;
                 handedOff = true;
                 return File(file.Content, "application/octet-stream", file.FileName);
             }
             finally
             {
-                if (!handedOff) await file.DisposeAsync();
+                if (!handedOff) await download.DisposeAsync();
             }
         }
         catch (YandexDiskOperationException ex)

@@ -90,7 +90,7 @@ public interface IYandexDiskService
     Task<YandexDiskBoundFolderListing> ListBoundFolderAsync(string connectionId, YandexDiskFolderIdentity folder, string relative, int offset,
         CancellationToken ct, string? folderVersion = null)
         => throw new NotSupportedException();
-    Task<YandexDiskStreamDownload> OpenBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder, string relative, CancellationToken ct,
+    Task<YandexDiskBoundFileDownload> OpenBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder, string relative, CancellationToken ct,
         string? folderVersion = null)
         => throw new NotSupportedException();
     Task<YandexDiskOperationResultDto> UploadToExistingFolderAsync(string connectionId, YandexDiskFolderIdentity folder,
@@ -106,6 +106,13 @@ public enum BoundDiskFileVerification { Unconfirmed, Match, Different }
 public sealed record YandexDiskFolderIdentity(string ResourceId, string FullPath);
 
 public sealed record YandexDiskBoundFolderListing(YandexDiskListResponseDto Page, string? FolderVersion);
+
+public sealed record YandexDiskBoundFileDownload(
+    YandexDiskStreamDownload File,
+    Func<CancellationToken, Task> ConfirmFolderAsync) : IAsyncDisposable
+{
+    public ValueTask DisposeAsync() => File.DisposeAsync();
+}
 
 public sealed record YandexDiskDownload(string FileName, string ContentType, byte[] Content);
 
@@ -898,7 +905,7 @@ public sealed class YandexDiskService : IYandexDiskService
         return new(listing, version);
     }
 
-    public async Task<YandexDiskStreamDownload> OpenBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder,
+    public async Task<YandexDiskBoundFileDownload> OpenBoundFileAsync(string connectionId, YandexDiskFolderIdentity folder,
         string relative, CancellationToken ct, string? folderVersion = null)
     {
         var settings = await LoadConfiguredConnectionAsync(connectionId, ct);
@@ -909,7 +916,7 @@ public sealed class YandexDiskService : IYandexDiskService
         try
         {
             await validateFolder(ct);
-            return download;
+            return new(download, validateFolder);
         }
         catch
         {

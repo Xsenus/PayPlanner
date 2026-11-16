@@ -149,7 +149,7 @@ public sealed class YandexDiskServiceTests
             if (change == "unchanged")
             {
                 await using var file = await open();
-                Assert.Equal(1, file.Content.ReadByte());
+                Assert.Equal(1, file.File.Content.ReadByte());
             }
             else
             {
@@ -294,8 +294,12 @@ public sealed class YandexDiskServiceTests
             Assert.True((await copy()).Success);
             Assert.Equal(new[] { "upload link", "put" }, transfers);
             await using var download = await service.OpenBoundFileAsync(connection.Id, folder, file, ct, version);
-            Assert.Equal(1, download.Content.ReadByte());
+            Assert.Equal(1, download.File.Content.ReadByte());
             Assert.Equal(new[] { "upload link", "put", "download link", "download" }, transfers);
+            resourceId = "new-subfolder";
+            var replaced = await Assert.ThrowsAsync<YandexDiskOperationException>(() => download.ConfirmFolderAsync(ct));
+            Assert.Equal(409, replaced.StatusCode);
+            Assert.True(replaced.FolderSelectionChanged);
             return;
         }
 
