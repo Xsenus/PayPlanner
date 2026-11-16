@@ -105,7 +105,7 @@ interface ActsProps {
   onCreateActPage?: (initialValues?: ActCreateInitialValues, position?: ActsJournalPosition) => void;
   onOpenClient?: (clientId: number, position?: ActsJournalPosition) => void;
   onOpenInvoiceEditor?: (invoiceId: number, position?: ActsJournalPosition) => void;
-  overviewPeriod?: { from: string; to: string; workflowStatus?: ActWorkflowStatus };
+  overviewPeriod?: { from: string; to: string; status?: ActStatus; workflowStatus?: ActWorkflowStatus };
   initialPosition?: ActsJournalPosition;
   onBackToAccountingOverview?: () => void;
 }
@@ -153,7 +153,7 @@ export function Acts({
   const [typeFilter, setTypeFilter] = useState<'All' | PaymentKind>(() => (
     lockType && defaultType ? defaultType : savedViewState?.typeFilter ?? defaultType ?? 'All'
   ));
-  const [statusFilter, setStatusFilter] = useState<'all' | ActStatus>(() => savedViewState?.statusFilter ?? 'all');
+  const [statusFilter, setStatusFilter] = useState<'all' | ActStatus>(() => savedViewState?.statusFilter ?? overviewPeriod?.status ?? 'all');
   const [workflowStatusFilter, setWorkflowStatusFilter] = useState<'all' | ActWorkflowStatus>(
     () => savedViewState?.workflowStatusFilter ?? overviewPeriod?.workflowStatus ?? 'all',
   );

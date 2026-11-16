@@ -7,7 +7,7 @@ import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { InvoiceAllocationHistory } from '../Money/InvoiceAllocationHistory';
 import { apiService } from '../../services/api';
-import type { ActWorkflowStatus, ContractStatus, DocumentWorkflowStatusCount, Invoice, InvoiceSummary, InvoiceWorkflowStatus, MoneyExpenseSlice, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationDirection, MoneyOperationsSummary, MoneyOperationSource, OwnCompanyOption, PayablesDashboard, PayablesSupplierGroup } from '../../types';
+import type { ActStatus, ActWorkflowStatus, ContractStatus, DocumentWorkflowStatusCount, Invoice, InvoiceSummary, InvoiceWorkflowStatus, MoneyExpenseSlice, MoneyOperation, MoneyOperationAccountSummary, MoneyOperationDailyBalance, MoneyOperationDirection, MoneyOperationsSummary, MoneyOperationSource, OwnCompanyOption, PayablesDashboard, PayablesSupplierGroup } from '../../types';
 import type { Tab } from '../../types/tabs';
 import { todayYMDInTimeZone, toRuDate } from '../../utils/dateUtils';
 import { downloadBlob } from '../../utils/downloadBlob';
@@ -20,7 +20,7 @@ import { DEFAULT_ACT_WORKFLOW_STATUS_LABELS, DEFAULT_INVOICE_WORKFLOW_STATUS_LAB
 
 type Period = { from: string; to: string };
 type InvoiceDebtFilter = 'outstanding' | 'overdue';
-export type AccountingActPeriod = Period & { workflowStatus?: ActWorkflowStatus };
+export type AccountingActPeriod = Period & { status?: ActStatus; workflowStatus?: ActWorkflowStatus };
 export type AccountingInvoicePeriod = Period & { workflowStatus?: InvoiceWorkflowStatus };
 export type AccountingMoneyTab = 'moneyTotal' | 'moneyBank' | 'moneyCash' | 'moneyCards' | 'moneyEMoney';
 export type AccountingMoneyPeriod = Period & {
@@ -2637,12 +2637,17 @@ export default function AccountingOverview({
           <Panel title="Акты за период" result={acts}
             retry={{ label: 'Повторить загрузку актов', onClick: () => setActsRetry(value => value + 1) }}>{summary => (
             <>
-              <Metrics rows={[
-                ['Создано', summary.created.count],
-                ['Передано', summary.transferred.count],
-                ['Подписано', summary.signed.count],
-                ['Расторгнуто', summary.terminated.count],
-              ]} />
+              <p className="mb-2 text-sm text-slate-600">По дате акта и его текущему статусу.</p>
+              <Metrics rows={([
+                ['Создано', 'Created', 'Открыть созданные акты', summary.created.count],
+                ['Передано', 'Transferred', 'Открыть переданные акты', summary.transferred.count],
+                ['Подписано', 'Signed', 'Открыть подписанные акты', summary.signed.count],
+                ['Расторгнуто', 'Terminated', 'Открыть расторгнутые акты', summary.terminated.count],
+              ] as const).map(([label, status, actionLabel, count]) => [label, onOpenActJournal && count > 0 ? (
+                <button type="button" aria-label={`${actionLabel} · ${count}`}
+                  className="text-left text-indigo-700 underline decoration-indigo-300 underline-offset-2 hover:text-indigo-900"
+                  onClick={() => onOpenActJournal({ from, to, status })}>{count}</button>
+              ) : count])} />
               {open('acts', 'Открыть акты', onOpenActJournal && (() => onOpenActJournal({ from, to })))}
             </>
           )}</Panel>

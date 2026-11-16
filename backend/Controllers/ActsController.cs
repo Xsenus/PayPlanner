@@ -243,6 +243,7 @@ public class ActsController : ControllerBase
         var query = _db.Acts.AsNoTracking()
             .ApplyActVisibility(visibility)
             .ApplyActFilters(from, to, status, type, clientId, responsibleId, search)
+            .ApplyActWorkflowStatus(normalizedWorkflowStatus)
             .ApplyActSort(sortBy, sortDir);
 
         if (legalEntityId.HasValue)
@@ -258,11 +259,6 @@ public class ActsController : ControllerBase
                     invoice.Id == act.InvoiceId.Value
                     && (invoice.ClientCaseId == caseId.Value
                         || invoice.InvoiceClientCases.Any(link => link.ClientCaseId == caseId.Value))));
-        }
-
-        if (normalizedWorkflowStatus is not null)
-        {
-            query = query.Where(act => act.WorkflowStatus == normalizedWorkflowStatus);
         }
 
         if (signedWithDateOnly)
@@ -965,7 +961,8 @@ public class ActsController : ControllerBase
 
         var query = _db.Acts.AsNoTracking()
             .ApplyActVisibility(visibility)
-            .ApplyActFilters(from, to, status, type, clientId, responsibleId, search);
+            .ApplyActFilters(from, to, status, type, clientId, responsibleId, search)
+            .ApplyActWorkflowStatus(normalizedWorkflowStatus);
 
         if (legalEntityId.HasValue)
         {
@@ -980,11 +977,6 @@ public class ActsController : ControllerBase
                     invoice.Id == act.InvoiceId.Value
                     && (invoice.ClientCaseId == caseId.Value
                         || invoice.InvoiceClientCases.Any(link => link.ClientCaseId == caseId.Value))));
-        }
-
-        if (normalizedWorkflowStatus is not null)
-        {
-            query = query.Where(act => act.WorkflowStatus == normalizedWorkflowStatus);
         }
 
         if (contractId.HasValue)
@@ -1859,7 +1851,7 @@ public class ActsController : ControllerBase
             : act.ContractActs.Select(link => (int?)link.ContractId).FirstOrDefault(),
         CounterpartyInn = act.CounterpartyInn,
         Status = act.Status,
-        WorkflowStatus = act.WorkflowStatus,
+        WorkflowStatus = ActWorkflowStatus.Normalize(act.WorkflowStatus) ?? act.WorkflowStatus,
         SentForSigningAt = ActDomainService.NormalizeUtcInstant(act.SentForSigningAt),
         SignedAt = ActDomainService.NormalizeUtcInstant(act.SignedAt),
         CancelledAt = ActDomainService.NormalizeUtcInstant(act.CancelledAt),
@@ -1935,7 +1927,7 @@ public class ActsController : ControllerBase
             : act.ContractActs.Select(link => (int?)link.ContractId).FirstOrDefault(),
         CounterpartyInn = act.CounterpartyInn,
         Status = act.Status,
-        WorkflowStatus = act.WorkflowStatus,
+        WorkflowStatus = ActWorkflowStatus.Normalize(act.WorkflowStatus) ?? act.WorkflowStatus,
         SentForSigningAt = ActDomainService.NormalizeUtcInstant(act.SentForSigningAt),
         SignedAt = ActDomainService.NormalizeUtcInstant(act.SignedAt),
         CancelledAt = ActDomainService.NormalizeUtcInstant(act.CancelledAt),

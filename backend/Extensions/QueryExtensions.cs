@@ -51,6 +51,13 @@ namespace PayPlanner.Api.Extensions
             return q;
         }
 
+        public static IQueryable<Act> ApplyActWorkflowStatus(this IQueryable<Act> q, string? status)
+        {
+            if (status is null) return q;
+            var key = status.ToUpperInvariant();
+            return q.Where(act => act.WorkflowStatus != null && act.WorkflowStatus.Trim().ToUpper() == key);
+        }
+
         public static IQueryable<Act> ApplyActSort(this IQueryable<Act> q, string? sortBy, string? sortDir)
         {
             bool desc = string.Equals(sortDir, "desc", StringComparison.OrdinalIgnoreCase);

@@ -4,8 +4,8 @@ import { Acts } from './Acts';
 import type { Act } from '../../types';
 import { getDocumentCreationScope, setPendingDocumentCreation } from '../../utils/documentCreationRecovery';
 
-const { getInvoices, getActCreationResult, rows } = vi.hoisted(() => ({
-  getInvoices: vi.fn(), getActCreationResult: vi.fn(), rows: [] as Act[],
+const { getInvoices, getActCreationResult, readFilters, rows } = vi.hoisted(() => ({
+  getInvoices: vi.fn(), getActCreationResult: vi.fn(), readFilters: vi.fn(), rows: [] as Act[],
 }));
 
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 701 } }) }));
@@ -18,7 +18,10 @@ vi.mock('../../hooks/useRolePermissions', () => ({
 vi.mock('../../hooks/useDocumentStatusSettings', () => ({ useDocumentStatusSettings: () => null }));
 vi.mock('../DateRange/DatePeriodPicker', () => ({ DatePeriodPicker: () => null }));
 vi.mock('../../hooks/useActs', () => ({
-  useActs: () => ({ acts: rows, pagination: { total: rows.length, pageSize: 20 } }),
+  useActs: (filters: unknown) => {
+    readFilters(filters);
+    return { acts: rows, pagination: { total: rows.length, pageSize: 20 } };
+  },
 }));
 vi.mock('../../services/api', () => ({ apiService: { getInvoices, getActCreationResult } }));
 
@@ -40,6 +43,24 @@ it('opens the saved invoice ID and keeps an unlinked invoice number as text', ()
   expect(within(historical).getByText('Связь со счётом не указана')).toBeTruthy();
   expect(within(historical).queryByRole('button', { name: '17' })).toBeNull();
   expect(getInvoices).not.toHaveBeenCalled();
+});
+
+it('uses the accounting status and restores the journal filters after visiting an act', () => {
+  const overviewPeriod = { from: '2026-11-01', to: '2026-11-13', status: 'Transferred' as const };
+  const first = render(<Acts overviewPeriod={overviewPeriod} />);
+  expect(readFilters).toHaveBeenLastCalledWith(expect.objectContaining({
+    from: '2026-11-01', to: '2026-11-13', status: 'Transferred', workflowStatus: undefined,
+  }));
+  first.unmount();
+
+  render(<Acts overviewPeriod={overviewPeriod} initialPosition={{
+    period: { mode: 'custom', from: '2026-11-02', to: '2026-11-10' },
+    statusFilter: 'Signed', workflowStatusFilter: 'Signed', typeFilter: 'All', search: '',
+    sortState: { key: 'date', direction: 'desc' }, page: 1,
+  }} />);
+  expect(readFilters).toHaveBeenLastCalledWith(expect.objectContaining({
+    from: '2026-11-02', to: '2026-11-10', status: 'Signed', workflowStatus: 'Signed',
+  }));
 });
 
 it('keeps an unresolved act in the journal until it can open the confirmed act', async () => {

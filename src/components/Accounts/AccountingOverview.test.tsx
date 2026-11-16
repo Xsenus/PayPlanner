@@ -2357,7 +2357,8 @@ describe('AccountingOverview', () => {
       byWorkflowStatus: [{ status: 'OnApproval', count: 2 }],
     });
     vi.mocked(apiService.getActsSummary).mockResolvedValue({
-      created: empty, transferred: empty, signed: empty, terminated: empty, totalAmount: 0, totalCount: 4,
+      created: { amount: 300, count: 1 }, transferred: empty, signed: { amount: 600, count: 2 },
+      terminated: { amount: 200, count: 1 }, totalAmount: 1100, totalCount: 4,
       byWorkflowStatus: [{ status: 'Signed', count: 3 }, { status: null, count: 1 }],
     });
     vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
@@ -2392,6 +2393,14 @@ describe('AccountingOverview', () => {
     expect(act.getByText('Статус не распознан').nextElementSibling?.textContent).toMatch(/^1\s+\(25\s*%\)$/);
     fireEvent.click(act.getByText('Подписан клиентом'));
     expect(onOpenActJournal).toHaveBeenLastCalledWith({ from: '2026-11-01', to: '2026-11-13', workflowStatus: 'Signed' });
+    const actTotals = within(screen.getByRole('heading', { name: 'Акты за период' }).closest('section')!);
+    expect(actTotals.queryByRole('button', { name: /Открыть переданные акты/ })).toBeNull();
+    fireEvent.click(actTotals.getByRole('button', { name: 'Открыть подписанные акты · 2' }));
+    expect(onOpenActJournal).toHaveBeenLastCalledWith({ from: '2026-11-01', to: '2026-11-13', status: 'Signed' });
+    fireEvent.click(actTotals.getByRole('button', { name: 'Открыть созданные акты · 1' }));
+    expect(onOpenActJournal).toHaveBeenLastCalledWith({ from: '2026-11-01', to: '2026-11-13', status: 'Created' });
+    fireEvent.click(actTotals.getByRole('button', { name: 'Открыть расторгнутые акты · 1' }));
+    expect(onOpenActJournal).toHaveBeenLastCalledWith({ from: '2026-11-01', to: '2026-11-13', status: 'Terminated' });
     fireEvent.click(screen.getByRole('button', { name: 'Открыть акты' }));
     expect(onOpenActJournal).toHaveBeenLastCalledWith({ from: '2026-11-01', to: '2026-11-13' });
     overview.unmount();

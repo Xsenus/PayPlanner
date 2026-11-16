@@ -2569,7 +2569,7 @@ public class ActsControllerTests
                 Amount = 10_000m,
                 ClientId = client.Id,
                 Status = ActStatus.Created,
-                WorkflowStatus = ActWorkflowStatus.OnApproval,
+                WorkflowStatus = " onapproval ",
             },
             new Act
             {
@@ -2637,6 +2637,21 @@ public class ActsControllerTests
             response.GetType().GetProperty("byWorkflowStatus")?.GetValue(response));
         Assert.Contains(new DocumentWorkflowStatusCountDto(ActWorkflowStatus.OnApproval, 1), statuses);
         Assert.Equal(5, statuses.Sum(row => row.Count));
+
+        var date = new DateTime(2026, 4, 21);
+        var filteredList = Assert.IsType<OkObjectResult>(await controller.Get(date, date, ActStatus.Created,
+            null, null, null, null, null, null, null, null, workflowStatus: ActWorkflowStatus.OnApproval));
+        var payload = JsonSerializer.SerializeToElement(filteredList.Value);
+        Assert.Equal(1, payload.GetProperty("total").GetInt32());
+        var item = Assert.Single(payload.GetProperty("items").EnumerateArray());
+        Assert.Equal("ACT-305-1", item.GetProperty("Number").GetString());
+        Assert.Equal(ActWorkflowStatus.OnApproval, item.GetProperty("WorkflowStatus").GetString());
+
+        var filteredSummary = Assert.IsType<OkObjectResult>(await controller.GetSummary(date, date, ActStatus.Created,
+            null, null, null, null, workflowStatus: ActWorkflowStatus.OnApproval));
+        var summaryPayload = JsonSerializer.SerializeToElement(filteredSummary.Value);
+        Assert.Equal(1, summaryPayload.GetProperty("totalCount").GetInt32());
+        Assert.Equal(10_000m, summaryPayload.GetProperty("created").GetProperty("amount").GetDecimal());
     }
 
     [Fact]
