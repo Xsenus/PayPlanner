@@ -1270,6 +1270,37 @@ describe('TaskJournal', () => {
     expect(date).toHaveProperty('value', '2026-11-20');
   });
 
+  it('keeps the day when switching directly between employees in different time zones and to a department', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-11-20T15:30:00.000Z'));
+    apiMock.getUserSetting.mockImplementation(async (key: string) => key === 'profile.timeZoneId'
+      ? { key, value: 'Europe/Moscow' } : null);
+    const moscow = { id: 7, name: 'Администратор', email: 'admin@example.test', departmentId: 1, department: 'Офис',
+      timeZoneId: 'Europe/Moscow' };
+    const kamchatka = { ...moscow, id: 8, name: 'Анна', email: 'anna@example.test', departmentId: 2, department: 'Камчатка',
+      timeZoneId: 'Asia/Kamchatka' };
+    window.localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({ viewMode: 'calendar', periodMode: 'day' }));
+    await renderJournal([], { initialView: 'calendar', assignees: [moscow, kamchatka], waitForTitle: null });
+    const selector = await screen.findByLabelText('Календарь сотрудника или отдела');
+    await within(selector).findByText('Анна');
+    const date = screen.getByLabelText('Перейти к дате календаря');
+    await waitFor(() => expect(date).toHaveProperty('value', '2026-11-20'));
+    fireEvent.change(selector, { target: { value: '7' } });
+    fireEvent.change(selector, { target: { value: '8' } });
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(expect.objectContaining({
+      responsibleUserId: 8, calendarTimeZoneId: 'Asia/Kamchatka', from: '2026-11-20', to: '2026-11-20',
+    }), expect.anything()));
+    expect(date).toHaveProperty('value', '2026-11-20');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Сегодня', exact: true }));
+    expect(date).toHaveProperty('value', '2026-11-21');
+    fireEvent.change(selector, { target: { value: 'department:1' } });
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(expect.objectContaining({
+      responsibleUserId: 7, from: '2026-11-21', to: '2026-11-21',
+    }), expect.anything()));
+    expect(date).toHaveProperty('value', '2026-11-21');
+  });
+
   it.each(['refresh', 'retry'] as const)('keeps the open day when an employee time zone changes during roster %s', async scenario => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.setSystemTime(new Date('2026-11-20T15:30:00.000Z'));

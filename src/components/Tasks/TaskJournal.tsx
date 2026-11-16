@@ -4722,7 +4722,8 @@ export function TaskJournal({
     const originKey = requestedCalendarDepartment ?? returnDepartmentKey;
     const parent = originKey && origin?.ids.has(Number(value))
       ? calendarDepartmentPreference(calendarDepartmentScope, originKey) : null;
-    if (parent && effectiveAssigneeFilter !== value) {
+    // Keeping the displayed date makes calendars comparable across time zones.
+    if ((selectedCalendarDepartment || selectedCalendarEmployee) && calendarPickerValue !== value) {
       setCalendarAnchorPreference(toLocalDateKey(calendarAnchorDate));
     }
     setCalendarDepartment(department ? calendarDepartmentPreference(calendarDepartmentScope, department) : null);
