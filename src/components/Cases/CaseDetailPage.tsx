@@ -1977,6 +1977,12 @@ function CaseDetailScreen({
   const acknowledgeDiskFolderOpen = useCallback((request: CaseDiskFolderRequest) => {
     setRequestedDiskFolder(previous => previous === request ? undefined : previous);
   }, []);
+  const requireFreshCopyDestination = useCallback(({ version, folder, folderVersion }: CaseDiskCopyDestination) => {
+    if (currentDiskCopyVersion.current !== version) return;
+    setPendingDiskCopies(copies => copies.map(copy => !copy.requiresFolderSelection
+      && copy.version === version && copy.folder === folder && copy.folderVersion === folderVersion
+      ? { ...copy, error: CHANGED_DISK_SUBFOLDER_MESSAGE, requiresFolderSelection: true } : copy));
+  }, [setPendingDiskCopies]);
   const [diskCopyReceipt, setDiskCopyReceipt] = useState<{
     scope: string; version: string; path: string; documentId: number; folderVersion?: string; unavailable?: boolean;
     subfolderChanged?: boolean; contentChanged?: boolean;
@@ -3481,7 +3487,8 @@ function CaseDetailScreen({
         });
         if (!approved) return;
       }
-      if (controller.signal.aborted || !operation.isCurrent() || currentDiskCopyVersion.current !== target.version) return;
+      if (controller.signal.aborted || !operation.isCurrent() || currentDiskCopyVersion.current !== target.version
+        || !retainedDiskCopies.current.includes(copy)) return;
       await copyDocumentToBoundFolder(caseItem.id, copy.id, copy.fileName, target, operation.isCurrent);
     } finally {
       if (diskCopyRetryPrompt.current === controller) diskCopyRetryPrompt.current = null;
@@ -3495,7 +3502,8 @@ function CaseDetailScreen({
       || (copy.folder && !copy.folderVersion) || currentDiskCopyVersion.current !== copy.version) return;
     const operation = childCaseOwner.begin('document:verifyDiskCopy');
     if (!operation) return;
-    const isCurrent = () => operation.isCurrent() && currentDiskCopyVersion.current === copy.version;
+    const isCurrent = () => operation.isCurrent() && currentDiskCopyVersion.current === copy.version
+      && retainedDiskCopies.current.includes(copy);
     const recordError = (error: string, differentFile = false, requiresFolderSelection = false) => setPendingDiskCopies(previous =>
       previous.map(item => item === copy ? { ...item, error, differentFile, requiresFolderSelection } : item));
     setNotice(null);
@@ -6106,6 +6114,7 @@ function CaseDetailScreen({
               <CaseDiskFolder caseId={caseItem.id} timeZoneId={caseTimeZoneId} canConfigure={canConfigureCaseDiskFolder} canEdit={canManageDocuments}
                 documents={documents} owner={childCaseOwner} revision={diskFolderRevision} bindingRevision={diskBindingRevision}
                 requestedFolder={requestedDiskFolder} onFolderOpened={acknowledgeDiskFolderOpen}
+                onSubfolderReplaced={requireFreshCopyDestination}
                 bindingStatus={caseDiskBindingStatus} onBindingStatus={handleCaseDiskBindingStatus}
                 onCopyStarted={rememberFolderCopy} onCopied={clearPendingDiskCopy} />
               {canManageDocuments ? <CaseDocumentUploadStatusPanel key={caseItem.id} caseId={caseItem.id} revision={uploadRevision}

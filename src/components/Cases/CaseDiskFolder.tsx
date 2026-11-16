@@ -46,6 +46,7 @@ type Props = {
   bindingStatus: CaseDiskBindingStatus;
   requestedFolder?: CaseDiskFolderRequest;
   onFolderOpened?: (request: CaseDiskFolderRequest) => void;
+  onSubfolderReplaced?: (destination: CaseDiskCopyDestination) => void;
   onBindingStatus: (status: CaseDiskBindingStatus) => void;
   onCopyStarted?: (documentId: number, fileName: string, destination: CaseDiskCopyDestination) => (() => void) | undefined;
   onCopied?: (documentId: number, destination: CaseDiskCopyDestination) => void;
@@ -53,7 +54,7 @@ type Props = {
 
 export function CaseDiskFolder({
   caseId, timeZoneId, canConfigure, canEdit, documents, owner, revision, bindingRevision = 0,
-  bindingStatus, requestedFolder, onFolderOpened, onBindingStatus, onCopyStarted, onCopied,
+  bindingStatus, requestedFolder, onFolderOpened, onSubfolderReplaced, onBindingStatus, onCopyStarted, onCopied,
 }: Props) {
   const [open, setOpen] = useState(false);
   const folderToggle = useRef<HTMLButtonElement>(null);
@@ -239,12 +240,18 @@ export function CaseDiskFolder({
       setListingResult({ request: listingRequest, listing: { kind: 'unavailable', message, notFound } });
     };
     const changedFolder = 'Открытая подпапка изменилась. Выберите её заново из папки дела.';
+    const reportReplacement = () => {
+      if (relativePath && expectedVersion) {
+        onSubfolderReplaced?.({ version: bindingVersion, folder: relativePath, folderVersion: expectedVersion });
+      }
+    };
     const load = expectedVersion
       ? apiService.listCaseDiskFolder(caseId, relativePath, offset, bindingVersion, controller.signal, expectedVersion)
       : apiService.listCaseDiskFolder(caseId, relativePath, offset, bindingVersion, controller.signal);
     void load.then(value => {
       if (!current()) return;
       if (expectedVersion && value.folderVersion !== expectedVersion) {
+        if (value.folderVersion) reportReplacement();
         unavailable(value.folderVersion ? changedFolder : 'Не удалось подтвердить подпапку. Повторите загрузку списка.',
           Boolean(value.folderVersion));
         return;
@@ -277,12 +284,13 @@ export function CaseDiskFolder({
         }
       }
       const changedSubfolder = failure instanceof ApiHttpFailure && failure.status === 409 && Boolean(relativePath);
+      if (isChangedCaseDiskSubfolder(failure)) reportReplacement();
       const displayMessage = changedSubfolder ? changedFolder
         : notFound && relativePath ? 'Открытая подпапка недоступна. Проверьте её расположение в папке дела.' : message;
       unavailable(displayMessage, notFound || changedSubfolder);
     });
     return () => controller.abort();
-  }, [listingRequest, captureBindingEpoch, isCurrentBindingEpoch, markBindingUnavailable, ownerScope]);
+  }, [listingRequest, captureBindingEpoch, isCurrentBindingEpoch, markBindingUnavailable, onSubfolderReplaced, ownerScope]);
 
   const navigate = useCallback((path: string, nextOffset = 0, expectedFolderVersion?: string) => {
     setError('');
