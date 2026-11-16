@@ -1574,6 +1574,7 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
 type RetainedCaseConversation = {
   filters?: CaseConversationFilters;
   searchDraft?: CaseConversationSearchDraft;
+  returnPosition?: CaseConversationPosition;
   text?: string;
   files?: File[];
   pendingSend?: ReturnType<typeof apiService.addCaseConversationEntry>;
@@ -1733,10 +1734,20 @@ function CaseDetailScreen({
   const [timeline, setTimeline] = useState<ClientCaseTimelineEntry[]>([]);
   const [conversation, setConversation] = useState<ClientCaseConversationEntry[]>([]);
   const [conversationSearch, setConversationSearch] = useState('');
+  const conversationPosition = useRef(navigation?.conversationPosition ?? retainedConversation.returnPosition);
   const [conversationSource, setConversationSource] = useState<CaseConversationSource>(
-    canViewTasks ? navigation?.conversationPosition?.source ?? initialViewState.conversationSource ?? 'case' : 'case',
+    canViewTasks ? conversationPosition.current?.source ?? initialViewState.conversationSource ?? 'case' : 'case',
   );
-  const conversationPosition = useRef(navigation?.conversationPosition);
+  const saveConversationReturnPosition = useCallback((position: CaseConversationPosition | undefined) => {
+    if (!captureScreen()) return;
+    retainedConversation.returnPosition = position ? { ...position, searchDraft: retainedConversation.searchDraft ?? position.searchDraft } : undefined;
+  }, [captureScreen, retainedConversation]);
+  const changeConversationSource = (source: CaseConversationSource) => {
+    if (source === conversationSource) return;
+    conversationPosition.current = undefined;
+    saveConversationReturnPosition(undefined);
+    setConversationSource(source);
+  };
   const [financeDetail, setFinanceDetail] = useState<ClientCaseFinanceDetail | null>(null);
   const [workOrder, setWorkOrder] = useState<ClientCaseWorkOrder | null>(null);
   const workOrderReadSequence = useRef(0);
@@ -2187,12 +2198,15 @@ function CaseDetailScreen({
         ? 'overview' : navigation.tab,
     );
     if (navigation.courtOverview !== undefined) setCourtOverview(navigation.courtOverview);
+    if (canViewTasks && navigation.tab === 'conversation' && navigation.conversationPosition) {
+      retainedConversation.returnPosition = navigation.conversationPosition;
+    }
     if (navigation.tab === 'documents' && navigation.documentId !== undefined) {
       setDocumentListFilters({ searchTerm: `№ ${navigation.documentId}`, typeFilter: 'all', statusFilter: 'all',
         backupFilter: 'all', latestOnly: false, dateSortDirection: 'desc' });
     }
     onNavigationApplied?.(navigation);
-  }, [canViewFinance, canViewTasks, captureScreen, navigation, onNavigationApplied]);
+  }, [canViewFinance, canViewTasks, captureScreen, navigation, onNavigationApplied, retainedConversation]);
 
   const visibleDetailTabs = useMemo(
     () => DETAIL_TABS.filter((tab) =>
@@ -6124,15 +6138,15 @@ function CaseDetailScreen({
             <div className="space-y-4">
               {canViewTasks ? (
                 <div role="group" aria-label="Источник переписки" className="flex flex-wrap gap-2">
-                  <button type="button" aria-pressed={conversationSource === 'case'} onClick={() => setConversationSource('case')}
+                  <button type="button" aria-pressed={conversationSource === 'case'} onClick={() => changeConversationSource('case')}
                     className="rounded-lg border border-slate-200 px-3 py-2 text-sm aria-pressed:border-blue-200 aria-pressed:bg-blue-50">
                     По делу
                   </button>
-                  <button type="button" aria-pressed={conversationSource === 'tasks'} onClick={() => setConversationSource('tasks')}
+                  <button type="button" aria-pressed={conversationSource === 'tasks'} onClick={() => changeConversationSource('tasks')}
                     className="rounded-lg border border-slate-200 px-3 py-2 text-sm aria-pressed:border-blue-200 aria-pressed:bg-blue-50">
                     По задачам
                   </button>
-                  <button type="button" aria-pressed={conversationSource === 'all'} onClick={() => setConversationSource('all')}
+                  <button type="button" aria-pressed={conversationSource === 'all'} onClick={() => changeConversationSource('all')}
                     className="rounded-lg border border-slate-200 px-3 py-2 text-sm aria-pressed:border-blue-200 aria-pressed:bg-blue-50">
                     Все сообщения
                   </button>
@@ -6238,7 +6252,7 @@ function CaseDetailScreen({
                         </button>
                       )}
                       {!retryableConversationSendId && canViewTasks && conversationSource !== 'case' && (
-                        <button type="button" className="font-semibold underline" onClick={() => setConversationSource('case')}>
+                        <button type="button" className="font-semibold underline" onClick={() => changeConversationSource('case')}>
                           Открыть переписку по делу
                         </button>
                       )}
@@ -6270,14 +6284,20 @@ function CaseDetailScreen({
                     if (captureScreen()) retainedConversation.filters = filters;
                   }}
                   onSearchDraftChange={draft => {
-                    if (captureScreen()) retainedConversation.searchDraft = draft;
+                    if (!captureScreen()) return;
+                    retainedConversation.searchDraft = draft;
+                    if (retainedConversation.returnPosition) {
+                      retainedConversation.returnPosition = { ...retainedConversation.returnPosition, searchDraft: draft };
+                    }
                   }}
                   onPositionApplied={filters => {
                     if (!conversationPosition.current || !captureScreen()) return;
                     retainedConversation.filters = filters;
                     retainedConversation.searchDraft = conversationPosition.current.searchDraft;
+                    retainedConversation.returnPosition = conversationPosition.current;
                     conversationPosition.current = undefined;
                   }}
+                  onReturnPositionChange={saveConversationReturnPosition}
                   publication={conversationSource === 'all' ? conversationPublication : undefined}
                   timeZoneId={caseTimeZoneId}
                   onOpenTask={onOpenTask} onOpenTaskChat={onOpenTaskChat}

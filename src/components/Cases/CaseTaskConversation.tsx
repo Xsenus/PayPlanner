@@ -97,7 +97,7 @@ function filtersFromPosition({ filters, taskId }: CaseConversationPosition): Cas
 
 export function CaseTaskConversation({
   caseId, includeCaseMessages = false, publication, timeZoneId, initialPosition, initialFilters, initialSearchDraft,
-  onFiltersApplied, onSearchDraftChange, onPositionApplied, onOpenTask, onOpenTaskChat, onDownloadCaseFile,
+  onFiltersApplied, onSearchDraftChange, onPositionApplied, onReturnPositionChange, onOpenTask, onOpenTaskChat, onDownloadCaseFile,
 }: {
   caseId: number;
   includeCaseMessages?: boolean;
@@ -110,6 +110,7 @@ export function CaseTaskConversation({
   onFiltersApplied?: (filters: CaseConversationFilters) => void;
   onSearchDraftChange?: (draft: CaseConversationSearchDraft) => void;
   onPositionApplied?: (filters: CaseConversationFilters) => void;
+  onReturnPositionChange?: (position: CaseConversationPosition | undefined) => void;
   onOpenTaskChat?: (id: number, position: CaseConversationPosition) => void;
   onDownloadCaseFile?: (file: ClientCaseConversationAttachment) => void;
 }) {
@@ -139,7 +140,7 @@ export function CaseTaskConversation({
   const [refreshAvailable, setRefreshAvailable] = useState(false);
   const queuedRefresh = useRef(false);
   const returnPosition = useRef(initialPosition);
-  const pendingReturnMessage = useRef<number>();
+  const pendingReturnPosition = useRef<CaseConversationPosition>();
   const taskFilterOrigin = useRef<{ taskId: number; position: CaseConversationPosition & { searchDraft: CaseConversationSearchDraft } }>();
   const refreshPosition = useRef<ConversationRefreshPosition>();
   const pageCount = useRef(0);
@@ -184,7 +185,9 @@ export function CaseTaskConversation({
           };
         });
     const position = returnPosition.current;
-    const pendingMessageId = pendingReturnMessage.current;
+    const pendingPosition = pendingReturnPosition.current;
+    const returnWasReplaced = () => (position && returnPosition.current !== position)
+      || (pendingPosition && pendingReturnPosition.current !== pendingPosition);
     const refresh = refreshPosition.current?.publication === publication ? refreshPosition.current : undefined;
     refreshPosition.current = refresh;
     const load = async () => {
@@ -203,7 +206,7 @@ export function CaseTaskConversation({
         const previouslyOpen = position?.pageCount ?? refresh?.pageCount ?? 1;
         const hasAnchor = Boolean(position || refresh?.anchor);
         let anchor = findMessage();
-        while (current() && page.nextBefore && (count < previouslyOpen || hasAnchor && count === previouslyOpen && !anchor)) {
+        while (current() && !returnWasReplaced() && page.nextBefore && (count < previouslyOpen || hasAnchor && count === previouslyOpen && !anchor)) {
           const cursor = page.nextBefore;
           page = await loadPage(cursor);
           validateConversationPage(sequence, scope, page?.items, cursor, page?.nextBefore);
@@ -219,7 +222,7 @@ export function CaseTaskConversation({
       try {
         return await load();
       } catch (error) {
-        if ((!position && !refresh) || !allSources || !current() || !(error instanceof ApiHttpFailure) || error.status !== 409) {
+        if ((!position && !refresh) || !allSources || !current() || returnWasReplaced() || !(error instanceof ApiHttpFailure) || error.status !== 409) {
           throw error;
         }
         // A new case message can invalidate a cursor while we traverse the pages.
@@ -228,14 +231,14 @@ export function CaseTaskConversation({
     };
     void loadWithFreshCursor()
       .then(({ items, nextBefore: nextCursor, count, anchor, sequence }) => {
-        if (!current()) return;
+        if (!current() || returnWasReplaced()) return;
         loadedSequence.current = sequence;
         pageCount.current = before ? pageCount.current + count : count;
         setMessages((previous) => before ? [...previous, ...items] : items);
         setNextBefore(nextCursor ?? null);
-        const targetId = position?.messageId ?? pendingMessageId;
-        const target = position ? anchor : pendingMessageId !== undefined
-          ? items.find(item => item.taskMessage?.id === pendingMessageId) : undefined;
+        const targetPosition = position ?? pendingPosition;
+        const target = position ? anchor : pendingPosition
+          ? items.find(item => item.taskMessage?.id === pendingPosition.messageId) : undefined;
         if (position || refresh || target) {
           returnPosition.current = undefined;
           refreshPosition.current = undefined;
@@ -243,13 +246,14 @@ export function CaseTaskConversation({
           const key = match && messageKey(match);
           setRestoredMessage(key ? { key, focus: target !== undefined } : undefined);
         }
-        if (targetId !== undefined) {
-          pendingReturnMessage.current = !target && nextCursor ? targetId : undefined;
+        if (targetPosition) {
+          pendingReturnPosition.current = !target && nextCursor ? { ...targetPosition, pageCount: pageCount.current } : undefined;
+          onReturnPositionChange?.(pendingReturnPosition.current);
           setReturnStatus(target ? null : nextCursor ? 'searching' : 'missing');
         }
       })
       .catch((error: unknown) => {
-        if (!current()) return;
+        if (!current() || returnWasReplaced()) return;
         const status = error instanceof ApiHttpFailure ? error.status : undefined;
         if (error instanceof ConversationPageMismatch) {
           setReadError({ message: error.message || 'Не удалось подтвердить порядок сообщений. Обновите переписку.',
@@ -267,7 +271,8 @@ export function CaseTaskConversation({
           return;
         }
         returnPosition.current = undefined;
-        pendingReturnMessage.current = undefined;
+        if (position || pendingPosition) onReturnPositionChange?.(undefined);
+        pendingReturnPosition.current = undefined;
         refreshPosition.current = undefined;
         pageCount.current = 0;
         loadedSequence.current = undefined;
@@ -282,7 +287,7 @@ export function CaseTaskConversation({
       })
       .finally(() => { if (current()) setLoading(false); });
     return () => controller.abort();
-  }, [allSources, before, caseId, capture, publication, request]);
+  }, [allSources, before, caseId, capture, onReturnPositionChange, publication, request]);
 
   useEffect(() => {
     const element = restoredMessageElement.current;
@@ -356,7 +361,8 @@ export function CaseTaskConversation({
   const loadFirstPage = (filters: TaskConversationRequest, position?: CaseConversationPosition) => {
     if (taskFilterOrigin.current?.taskId !== filters.task?.taskId) taskFilterOrigin.current = undefined;
     returnPosition.current = position;
-    pendingReturnMessage.current = undefined;
+    pendingReturnPosition.current = undefined;
+    onReturnPositionChange?.(position);
     refreshPosition.current = undefined;
     pageCount.current = 0;
     loadedSequence.current = undefined;

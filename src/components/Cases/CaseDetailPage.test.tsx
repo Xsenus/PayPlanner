@@ -4589,6 +4589,48 @@ describe('CaseDetailPage', () => {
     await waitFor(() => expect(document.activeElement).toBe(returned.closest('article')));
   });
 
+  it.each(['resume return', 'replace return'] as const)('keeps the current conversation intent during a reconnect (%s)', async scenario => {
+    const message = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Исходное сообщение из задачи',
+      createdAt: '2026-05-18T11:00:00Z', attachments: [] };
+    const newer = { ...message, id: 18, text: 'Сообщение по новому запросу' };
+    const load = vi.mocked(apiService.getCaseConversationFeed);
+    let completeOldPage!: (page: Awaited<ReturnType<typeof apiService.getCaseConversationFeed>>) => void;
+    load.mockResolvedValueOnce({ items: [], nextBefore: 'old-cursor' })
+      .mockImplementationOnce(() => new Promise(resolve => { completeOldPage = resolve; }));
+    const onNavigationApplied = vi.fn();
+    const props = { caseId: 15, onBack: vi.fn(), onNavigationApplied };
+    const view = render(<CaseDetailPage {...props} caseRefreshKey={0} navigation={{ tab: 'conversation',
+      conversationPosition: { source: 'all', messageId: 17, pageCount: 2, filters: { search: 'акт' },
+        searchDraft: { searchInput: 'Прежний черновик', taskNumber: '', fromDate: '', toDate: '' } },
+    }} />);
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    expect(onNavigationApplied).toHaveBeenCalledOnce();
+    view.rerender(<CaseDetailPage {...props} caseRefreshKey={0} />);
+    const oldSignal = load.mock.calls[1][1].signal!;
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Новый ввод' } });
+
+    if (scenario === 'replace return') {
+      load.mockResolvedValue({ items: [{ id: 18, taskMessage: newer }] });
+      fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+      await screen.findByText(newer.text);
+    } else {
+      load.mockResolvedValueOnce({ items: [], nextBefore: 'new-cursor' })
+        .mockResolvedValueOnce({ items: [{ id: 17, taskMessage: message }] });
+    }
+
+    view.rerender(<CaseDetailPage {...props} caseRefreshKey={1} />);
+    const expected = scenario === 'resume return' ? message : newer;
+    const shown = await screen.findByText(expected.text);
+    expect(oldSignal.aborted).toBe(true);
+    expect(screen.getByRole('searchbox')).toHaveProperty('value', 'Новый ввод');
+    expect(load.mock.calls.slice(2).map(([, options]) => [options.before, options.search])).toEqual(scenario === 'resume return'
+      ? [[undefined, 'акт'], ['new-cursor', 'акт']]
+      : [[undefined, 'Новый ввод'], [undefined, 'Новый ввод']]);
+    await act(async () => completeOldPage({ items: [{ id: 19, taskMessage: { ...message, id: 19, text: 'Устаревший ответ' } }] }));
+    expect(screen.queryByText('Устаревший ответ')).toBeNull();
+    if (scenario === 'resume return') await waitFor(() => expect(document.activeElement).toBe(shown.closest('article')));
+  });
+
   it.each(['found', 'retry', 'exhausted'] as const)('continues a return search beyond the automatically restored pages (%s)', async result => {
     const message = { id: 17, taskId: 42, taskTitle: 'Согласовать акт', createdAt: '2026-05-18T11:00:00Z',
       text: 'Исходное сообщение', attachments: [] };
