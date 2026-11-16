@@ -19,6 +19,7 @@ using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Companies;
+using PayPlanner.Api.Services.Contracts;
 using PayPlanner.Api.Services.Documents;
 using PayPlanner.Api.Services.Invoices;
 using PayPlanner.Api.Services.Notifications;
@@ -1113,7 +1114,7 @@ public class InvoicesController : ControllerBase
             if (_db.Database.IsNpgsql()) await _db.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout = '2s'", ct);
             if (!await _db.Users.AsNoTracking().AnyAsync(user => user.Id == actorId.Value && user.IsActive && user.IsApproved, ct))
                 return Unauthorized();
-            result = await CancelCoreAsync(id, request, scope, ct);
+            result = await CancelCoreAsync(id, request, scope, lease, ct);
             if (result.Result is OkObjectResult) await lease.CommitAsync(ct);
         }
         catch (CashOrderNumberingExhaustedException error) when (!ct.IsCancellationRequested)
@@ -1133,7 +1134,8 @@ public class InvoicesController : ControllerBase
         public Func<Task>? AfterCommit { get; set; }
     }
 
-    private async Task<ActionResult<InvoiceDto>> CancelCoreAsync(int id, CancelInvoiceRequest request, InvoiceCancellationWriteScope scope, CancellationToken ct)
+    private async Task<ActionResult<InvoiceDto>> CancelCoreAsync(int id, CancelInvoiceRequest request, InvoiceCancellationWriteScope scope,
+        BalanceApplicationLease lease, CancellationToken ct)
     {
         var visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
         if (visibility is null)
@@ -1201,6 +1203,13 @@ public class InvoicesController : ControllerBase
             || string.IsNullOrWhiteSpace(request.ExpectedInstallmentCancellationVersion)
             || request.ReceivedMoneyAction != InvoiceCancellationMoneyAction.Reject))
             return BadRequest("Подтвердите актуальный график и сумму закрываемого остатка в карточке договора.");
+        if (request.ExpectedContractFinancialReviewVersion is not null
+            && (request.CancellationScope == InvoiceCancellationScope.All || request.ExpectedContractId is not > 0
+                || request.ExpectedUnpaidInstallmentAmount is not > 0 || string.IsNullOrWhiteSpace(request.ExpectedInstallmentCancellationVersion)))
+            return BadRequest("Для закрытия остатка подтвердите актуальные счета и платежи договора.");
+        if (request.ContractAgreedAmount is decimal agreedAmount && (!ContractTerminationReview.IsValidAgreedAmount(agreedAmount)
+            || request.ExpectedContractFinancialReviewVersion is null))
+            return BadRequest("Подтвердите расчёт договора и согласованную сумму с точностью до копеек.");
 
         await LockInvoiceCancellationAggregateAsync(invoiceEntityId.Value, ct);
         if (request.CancellationScope == InvoiceCancellationScope.All
@@ -1237,6 +1246,30 @@ public class InvoicesController : ControllerBase
                 && (item.ContractId == expectedContractId || item.ContractId == null
                     && _db.ContractInvoices.Any(link => link.InvoiceId == item.Id && link.ContractId == expectedContractId)), ct))
                 return Conflict(new { message = "Счёт больше не связан с этим договором. Обновите расчёт." });
+
+            if (request.ExpectedContractFinancialReviewVersion is { } expectedReviewVersion)
+            {
+                var review = new ContractTerminationReview(_db, User);
+                var contract = await review.LoadAsync(expectedContractId, ct);
+                if (contract is null) return Conflict(new { message = "Договор недоступен. Обновите расчёт." });
+
+                // Protect the other invoices in the reviewed contract as well as the target invoice.
+                await lease.LockPaymentsAsync(ContractTerminationReview.GetPaymentIds(contract), ct);
+                var current = await review.PrepareAsync(contract, ct);
+                if (!string.Equals(expectedReviewVersion, current.FinancialReviewVersion, StringComparison.Ordinal)
+                    || current.Invoices.All(invoice => invoice.Id != payment.Id))
+                    return Conflict(new { message = "Счета или платежи договора изменились. Обновите расчёт." });
+
+                if (request.ContractAgreedAmount is decimal agreed)
+                {
+                    if (current.SettlementVersion is null)
+                        return Conflict(new { message = "Нужна сверка счетов и платежей договора перед закрытием остатка по соглашению." });
+                    var limit = ContractTerminationReview.DebtToCancel(agreed, current.Invoices.Sum(invoice => invoice.Paid),
+                        current.Invoices.Sum(invoice => invoice.Outstanding));
+                    if ((partialClose ?? request.ExpectedUnpaidInstallmentAmount!.Value) > limit)
+                        return Conflict(new { message = "Сумма к закрытию превышает остаток, который можно отменить по соглашению. Обновите расчёт." });
+                }
+            }
         }
         var originalStatus = payment.Status;
         var originalWorkflowStatus = payment.InvoiceWorkflowStatus;

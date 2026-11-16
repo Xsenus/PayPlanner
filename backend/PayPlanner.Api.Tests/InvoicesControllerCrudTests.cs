@@ -1955,6 +1955,83 @@ public class InvoicesControllerCrudTests
     }
 
     [Fact]
+    public async Task Cancel_ContractRemainderRechecksOtherInvoicesAndEnforcesTheAgreementAmount()
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserAsync(db, "Agreement remainder admin", roleName: "admin");
+        var client = await CreateClientAsync(db, "Agreement remainder client");
+        var contractId = await CreateContractAsync(db, client, "CTR-AGREEMENT-REMAINDER");
+        var controller = CreateController(db, isAdmin: true, userId: actor);
+        var contracts = new ContractsController(db, new NoopFormRequirementsService()) { ControllerContext = controller.ControllerContext };
+        var date = DateTime.UtcNow.Date.AddDays(-2);
+        var first = await CreatePartiallyPaidInvoiceAsync("INV-AGREEMENT-FIRST", 1_000m, 600m);
+        var second = await CreatePartiallyPaidInvoiceAsync("INV-AGREEMENT-SECOND", 200m, 100m);
+        var before = await ReadReviewAsync();
+        var firstBefore = Assert.Single(before.Invoices, invoice => invoice.Id == first.Id);
+        var secondBefore = Assert.Single(before.Invoices, invoice => invoice.Id == second.Id);
+        Assert.Equal(500m, before.UnpaidInvoiceAmount);
+
+        var competingClosure = await controller.Cancel(second.Id, Closure(secondBefore, before, 70m), default);
+        Assert.IsType<OkObjectResult>(competingClosure.Result);
+        db.ChangeTracker.Clear();
+
+        var staged = Closure(firstBefore, before, 60m);
+        staged.ContractAgreedAmount = 1_100m;
+        var stale = Assert.IsType<ConflictObjectResult>((await controller.Cancel(first.Id, staged, default)).Result);
+        Assert.Contains("Счета или платежи договора изменились", stale.Value?.ToString());
+
+        var refreshed = await ReadReviewAsync();
+        var firstRefreshed = Assert.Single(refreshed.Invoices, invoice => invoice.Id == first.Id);
+        Assert.Equal(firstBefore.InstallmentCancellationVersion, firstRefreshed.InstallmentCancellationVersion);
+        Assert.Equal(430m, refreshed.UnpaidInvoiceAmount);
+        Assert.NotEqual(before.FinancialReviewVersion, refreshed.FinancialReviewVersion);
+        staged.ExpectedContractFinancialReviewVersion = refreshed.FinancialReviewVersion;
+        db.ChangeTracker.Clear();
+        Assert.IsType<ConflictObjectResult>((await controller.Cancel(first.Id, staged, default)).Result);
+        Assert.Equal(1, await db.Payments.AsNoTracking().CountAsync(payment => payment.InvoiceId == first.InvoiceEntityId));
+        Assert.Empty(await db.MoneyOperations.AsNoTracking().ToListAsync());
+
+        db.ChangeTracker.Clear();
+        staged.InstallmentAmountToClose = 30m;
+        var accepted = await controller.Cancel(first.Id, staged, default);
+        var invoiceAfter = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>(accepted.Result).Value);
+        Assert.Equal(600m, invoiceAfter.PaidAmount);
+        Assert.Equal(370m, invoiceAfter.OutstandingAmount);
+        var after = await ReadReviewAsync();
+        Assert.Equal(400m, after.UnpaidInvoiceAmount);
+        Assert.Equal(100m, after.Invoices.Sum(invoice => invoice.CancelledOutstanding));
+
+        CancelInvoiceRequest Closure(ContractTerminationInvoiceDto row, ContractTerminationCheckDto review, decimal amount) => new()
+        {
+            Reason = "Согласовано при расторжении",
+            CancellationScope = InvoiceCancellationScope.DirectInvoiceRemainder,
+            ExpectedContractId = contractId,
+            ExpectedUnpaidInstallmentAmount = row.ClosableDirectOutstanding,
+            ExpectedInstallmentCancellationVersion = Assert.IsType<string>(row.InstallmentCancellationVersion),
+            ExpectedContractFinancialReviewVersion = Assert.IsType<string>(review.FinancialReviewVersion),
+            InstallmentAmountToClose = amount,
+        };
+
+        async Task<InvoiceDto> CreatePartiallyPaidInvoiceAsync(string number, decimal total, decimal paid)
+        {
+            var request = CreateRequest(number, client, date, total);
+            request.ContractId = contractId;
+            var created = await controller.Create(request, default);
+            var invoice = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(created.Result).Value);
+            var payment = await db.Payments.SingleAsync(item => item.Id == invoice.Id);
+            payment.Status = PaymentStatus.Processing;
+            payment.PaidAmount = paid;
+            payment.PaidDate = date;
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            return invoice;
+        }
+
+        async Task<ContractTerminationCheckDto> ReadReviewAsync()
+            => Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>((await contracts.GetTerminationCheck(contractId, default)).Result).Value);
+    }
+
+    [Fact]
     public async Task Cancel_OverdueDirectInvoiceRemainderRequiresConfirmedPaymentDate()
     {
         await using var db = await CreateContextAsync();

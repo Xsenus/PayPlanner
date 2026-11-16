@@ -40,4 +40,7 @@ public class CancelInvoiceRequest
     public int? ExpectedContractId { get; set; }
     [StringLength(64, MinimumLength = 64)]
     public string? ExpectedInstallmentCancellationVersion { get; set; }
+    [StringLength(64, MinimumLength = 64)]
+    public string? ExpectedContractFinancialReviewVersion { get; set; }
+    public decimal? ContractAgreedAmount { get; set; }
 }

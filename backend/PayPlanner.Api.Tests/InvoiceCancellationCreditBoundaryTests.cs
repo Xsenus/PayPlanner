@@ -7,6 +7,7 @@ using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Contracts;
 using PayPlanner.Api.Services.Notifications;
 using System.Security.Claims;
 using System.Reflection;
@@ -310,6 +311,64 @@ public sealed class InvoiceCancellationCreditBoundaryTests
 
 public sealed class InvoiceCancellationCreditPostgresTests(PostgreSqlModelTemplate template) : IClassFixture<PostgreSqlModelTemplate>
 {
+    [Fact]
+    public async Task NativeContractRemainder_BusyOtherInvoiceRejectsBeforeWriting()
+    {
+        await using var database = await template.CreateDatabaseAsync();
+        Fixture fixture;
+        int otherId;
+        int contractId;
+        await using (var seed = Open(database.ConnectionString))
+        {
+            fixture = await InvoiceCancellationCreditBoundaryTests.SeedInvoiceAsync(seed, false);
+            otherId = await InvoiceCancellationCreditBoundaryTests.AddTargetAsync(seed, fixture);
+            var roleId = await seed.Users.Where(user => user.Id == fixture.ActorId).Select(user => user.RoleId).SingleAsync();
+            seed.RolePermissions.Add(new RolePermission { RoleId = roleId, Section = "contracts", CanView = true, CanEdit = true, ViewScope = "all" });
+            var contract = new Contract { Number = "Synthetic remainder agreement", Status = ContractStatus.Concluded, Date = new DateTime(2026, 10, 31) };
+            seed.Contracts.Add(contract);
+            var invoices = await seed.Payments.Where(payment => payment.Id == fixture.PaymentId || payment.Id == otherId).ToListAsync();
+            foreach (var invoice in invoices)
+            {
+                invoice.Contract = contract;
+                invoice.Status = PaymentStatus.Processing;
+                invoice.PaidAmount = 25m;
+                invoice.PaidDate = contract.Date;
+            }
+            await seed.SaveChangesAsync();
+            contractId = contract.Id;
+        }
+
+        await using var cancelling = Open(database.ConnectionString);
+        var controller = InvoiceCancellationCreditBoundaryTests.Controller(cancelling, fixture);
+        var reader = new ContractTerminationReview(cancelling, controller.User);
+        var saved = Assert.IsType<Contract>(await reader.LoadAsync(contractId, default));
+        var quote = await reader.PrepareAsync(saved, default);
+        var row = Assert.Single(quote.Invoices, invoice => invoice.Id == fixture.PaymentId);
+        Assert.True(row.ClosableDirectOutstanding > 1m);
+        var request = new CancelInvoiceRequest
+        {
+            Reason = "Synthetic remainder cancellation",
+            CancellationScope = InvoiceCancellationScope.DirectInvoiceRemainder,
+            ExpectedContractId = contractId,
+            ExpectedUnpaidInstallmentAmount = row.ClosableDirectOutstanding,
+            ExpectedInstallmentCancellationVersion = Assert.IsType<string>(row.InstallmentCancellationVersion),
+            ExpectedContractFinancialReviewVersion = Assert.IsType<string>(quote.FinancialReviewVersion),
+            InstallmentAmountToClose = 1m,
+        };
+        var before = await InvoiceCancellationCreditBoundaryTests.SnapshotAsync(cancelling);
+
+        await using var holder = Open(database.ConnectionString);
+        await using var transaction = await holder.Database.BeginTransactionAsync();
+        await holder.Database.ExecuteSqlInterpolatedAsync($"SELECT \"Id\" FROM \"Payments\" WHERE \"Id\" = {otherId} FOR UPDATE");
+        var rejected = await controller.Cancel(fixture.PaymentId, request, default).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.IsType<ConflictObjectResult>(rejected.Result);
+        Assert.Equal(before, await InvoiceCancellationCreditBoundaryTests.SnapshotAsync(cancelling));
+        await transaction.RollbackAsync();
+
+        Assert.IsType<OkObjectResult>((await controller.Cancel(fixture.PaymentId, request, default)).Result);
+        Assert.Equal(25m, (await cancelling.Payments.AsNoTracking().SingleAsync(payment => payment.Id == fixture.PaymentId)).PaidAmount);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

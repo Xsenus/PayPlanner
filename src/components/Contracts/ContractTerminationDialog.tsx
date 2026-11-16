@@ -388,6 +388,8 @@ export function ContractTerminationDialog({
         cancellation.scope,
         { expectedUnpaidInstallmentAmount: cancellation.amount, expectedContractId: contractId,
           expectedInstallmentCancellationVersion: cancellation.version,
+          ...(check.financialReviewVersion && { expectedContractFinancialReviewVersion: check.financialReviewVersion,
+            ...(difference !== null ? { contractAgreedAmount: amountCents / 100 } : {}) }),
           ...(partialClose ? { installmentAmountToClose: amountToClose / 100 } : {}) });
       if (updated?.id !== cancellation.id) throw new Error('CRM не подтвердила результат закрытия остатка.');
       if (owner.isCurrent()) {
