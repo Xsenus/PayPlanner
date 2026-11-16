@@ -797,7 +797,7 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Equal(MaxOutboxStatuses.Sent, message.Status);
     }
 
-    private enum DeliveryChangeMoment { LeaseWritten, TimeZoneRead, NoticeHistoryRead }
+    private enum DeliveryChangeMoment { LeaseWritten, TimeZoneRead, NoticeHistoryRead, ScheduleCandidatesRead }
 
     private sealed class ChangeTaskAfterDeliveryLease(string changeKind, DeliveryChangeMoment moment = DeliveryChangeMoment.LeaseWritten) : DbCommandInterceptor
     {
@@ -834,6 +834,8 @@ public sealed partial class MaxOutboxServiceTests
                     && (command.CommandText.Contains($"'{timeZoneKey}'", StringComparison.Ordinal)
                         || command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, timeZoneKey))),
                 DeliveryChangeMoment.NoticeHistoryRead => command.CommandText.Contains("FROM \"UserNotifications\"", StringComparison.Ordinal),
+                DeliveryChangeMoment.ScheduleCandidatesRead => command.CommandText.Contains("FROM \"TaskJournalItems\"", StringComparison.Ordinal)
+                    && command.Parameters.Cast<DbParameter>().Any(parameter => parameter.ParameterName.Contains("candidateIds", StringComparison.Ordinal)),
                 _ => false,
             };
             if (matches)
@@ -862,6 +864,7 @@ public sealed partial class MaxOutboxServiceTests
                 "unassigned" => ("""UPDATE "TaskJournalItems" SET "AssigneeUserId" = NULL WHERE "Id" = @id""", TaskId),
                 "channel-disabled" => ("""UPDATE "TaskJournalItems" SET "ChannelsJson" = '["email"]' WHERE "Id" = @id""", TaskId),
                 "deadline-changed" => ("""UPDATE "TaskJournalItems" SET "DueAt" = '2026-07-30 18:00:00' WHERE "Id" = @id""", TaskId),
+                "duration-changed" => ("""UPDATE "TaskJournalItems" SET "PlannedDurationMinutes" = 75 WHERE "Id" = @id""", TaskId),
                 "approval-deadline-changed" => ("""UPDATE "TaskJournalItems" SET "ApprovalDueAt" = '2026-08-01 15:50:00' WHERE "Id" = @id""", TaskId),
                 "approver-changed" => ("""UPDATE "TaskJournalParticipants" SET "UserId" = NULL WHERE "Id" = @id""", ApproverId),
                 "access-revoked" => ("""UPDATE "RolePermissions" SET "CanView" = 0 WHERE "RoleId" = (SELECT "RoleId" FROM "Users" WHERE "Id" = @id) AND "Section" = 'tasks'""", UserId),
@@ -1892,9 +1895,16 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData("no-shared-assignee", false)]
     [InlineData("recipient-removed", false)]
     [InlineData("malformed-key", false)]
+    [InlineData("late-closed", false)]
+    [InlineData("late-unassigned", false)]
+    [InlineData("late-deadline-changed", false)]
+    [InlineData("late-duration-changed", false)]
+    [InlineData("late-renamed", true)]
     public async Task ScheduleConflictDeliveryRechecksOriginalOverlapAndAudience(string scenario, bool shouldSend)
     {
-        await using var fixture = await Fixture.CreateAsync();
+        var change = scenario.StartsWith("late-", StringComparison.Ordinal)
+            ? new ChangeTaskAfterDeliveryLease(scenario[5..], DeliveryChangeMoment.ScheduleCandidatesRead) : null;
+        await using var fixture = await Fixture.CreateAsync(interceptor: change);
         var task = await AddMaxTaskAsync(fixture);
         (await fixture.Db.RolePermissions.SingleAsync()).ViewScope = DataVisibilityScope.All;
         var conflict = new TaskJournalItem
@@ -1918,6 +1928,7 @@ public sealed partial class MaxOutboxServiceTests
             ActionUrl = scenario == "legacy-link" ? "https://crm.example.test/" : $"https://crm.example.test/tasks/{task.Id}",
         };
         var queued = await fixture.Outbox.QueueAsync(request, default);
+        if (change is not null) change.TaskId = task.Id;
 
         switch (scenario)
         {
@@ -1965,12 +1976,14 @@ public sealed partial class MaxOutboxServiceTests
         await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
 
         Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, queued.Status);
+        if (change is not null) Assert.True(change.Triggered);
         Assert.Equal(shouldSend ? null : "task-schedule-conflict-no-longer-current", queued.LastErrorCode);
         if (shouldSend)
         {
             var message = Assert.Single(api.Messages);
             Assert.Equal($"https://crm.example.test/tasks/{task.Id}", message.Url?.AbsoluteUri);
-            Assert.Equal($"Задача: {task.Title}\nКонфликт расписания\nhttps://crm.example.test/tasks/{task.Id}", message.Text);
+            var title = scenario == "late-renamed" ? "Актуальное название" : task.Title;
+            Assert.Equal($"Задача: {title}\nКонфликт расписания\nhttps://crm.example.test/tasks/{task.Id}", message.Text);
         }
         else Assert.Empty(api.Messages);
     }

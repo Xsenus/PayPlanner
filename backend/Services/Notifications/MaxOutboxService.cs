@@ -1433,14 +1433,18 @@ public sealed class MaxOutboxProcessor(
             candidateIds[index] = id;
         }
 
-        var current = await ForTaskParticipants(visibleTasks, recipientId)
-            .Where(task => task.Id == taskId && TaskScheduleConflicts.ActiveTaskStatuses.Contains(task.Status)
-                && task.PlannedDurationMinutes == duration)
-            .Include(task => task.Participants).SingleOrDefaultAsync(ct);
+        var currentTask = ForTaskParticipants(visibleTasks, recipientId)
+            .Where(task => task.Id == taskId && task.PlannedDurationMinutes == duration);
+        // Read both sides of the conflict, including assignees, in one statement.
+        var tasks = await db.TaskJournalItems.AsNoTracking()
+            .Where(task => TaskScheduleConflicts.ActiveTaskStatuses.Contains(task.Status)
+                && (candidateIds.Contains(task.Id) || currentTask.Any(current => current.Id == task.Id)))
+            .Include(task => task.Participants).AsSingleQuery().ToListAsync(ct);
+        var current = tasks.SingleOrDefault(task => task.Id == taskId);
         if (current is null || current.DueAt < start || current.DueAt - start >= TimeSpan.FromMinutes(1))
             return null;
 
-        return (await TaskScheduleConflicts.FindAsync(db, current, ct, candidateIds)).Count > 0 ? current.Title : null;
+        return TaskScheduleConflicts.HasOverlap(current, tasks) ? current.Title : null;
     }
 
     private Task<string?> ReadCurrentApprovalDecisionTitleAsync(IQueryable<TaskJournalItem> visibleTasks, int taskId,

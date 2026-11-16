@@ -19,7 +19,7 @@ internal static class TaskScheduleConflicts
     }
 
     internal static async Task<IReadOnlyList<TaskJournalItem>> FindAsync(
-        PaymentContext db, TaskJournalItem task, CancellationToken ct, int[]? candidateIds = null)
+        PaymentContext db, TaskJournalItem task, CancellationToken ct)
     {
         var (assigneeIds, assigneeNames) = ReadAssignees(task);
         if (assigneeIds.Count == 0 && assigneeNames.Count == 0) return [];
@@ -28,17 +28,29 @@ internal static class TaskScheduleConflicts
         var windowStart = task.DueAt.Date == DateTime.MinValue.Date ? DateTime.MinValue : task.DueAt.Date.AddDays(-1);
         var windowEnd = end.Date == DateTime.MaxValue.Date ? DateTime.MaxValue : end.Date.AddDays(1);
 
-        var query = db.TaskJournalItems.AsNoTracking().Include(candidate => candidate.Participants)
+        var candidates = await db.TaskJournalItems.AsNoTracking().Include(candidate => candidate.Participants)
             .Where(candidate => candidate.Id != task.Id && ActiveTaskStatuses.Contains(candidate.Status)
-                && candidate.DueAt >= windowStart && candidate.DueAt < windowEnd);
-        if (candidateIds is not null)
-            query = query.Where(candidate => candidateIds.Contains(candidate.Id));
-        var candidates = await query.ToListAsync(ct);
+                && candidate.DueAt >= windowStart && candidate.DueAt < windowEnd)
+            .ToListAsync(ct);
 
-        return candidates.Where(candidate => candidate.DueAt < end && task.DueAt < EndAt(candidate)
-                && SharesAssignee(candidate, assigneeIds, assigneeNames))
+        return candidates.Where(candidate => Overlaps(task, candidate, end, assigneeIds, assigneeNames))
             .OrderBy(candidate => candidate.DueAt).ThenBy(candidate => candidate.Id).ToList();
     }
+
+    internal static bool HasOverlap(TaskJournalItem task, IEnumerable<TaskJournalItem> candidates)
+    {
+        var (assigneeIds, assigneeNames) = ReadAssignees(task);
+        if (assigneeIds.Count == 0 && assigneeNames.Count == 0) return false;
+
+        var end = EndAt(task);
+        return candidates.Any(candidate => candidate.Id != task.Id
+            && Overlaps(task, candidate, end, assigneeIds, assigneeNames));
+    }
+
+    private static bool Overlaps(TaskJournalItem task, TaskJournalItem candidate, DateTime end,
+        HashSet<int> assigneeIds, HashSet<string> assigneeNames)
+        => candidate.DueAt < end && task.DueAt < EndAt(candidate)
+            && SharesAssignee(candidate, assigneeIds, assigneeNames);
 
     private static (HashSet<int> Ids, HashSet<string> Names) ReadAssignees(TaskJournalItem task)
     {
