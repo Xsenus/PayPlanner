@@ -1946,6 +1946,11 @@ function CaseDetailScreen({
   const [diskFolderRevision, setDiskFolderRevision] = useState(0);
   const [diskBindingRevision, setDiskBindingRevision] = useState(0);
   const [pendingDiskCopies, setVisiblePendingDiskCopies] = useState(() => retainedDiskCopies.current);
+  useEffect(() => {
+    if (activeTab === 'documents' && !editPageOpen && captureScreen()) {
+      setVisiblePendingDiskCopies(retainedDiskCopies.current);
+    }
+  }, [activeTab, captureScreen, editPageOpen, retainedDiskCopies]);
   const observedDiskUploadRevision = useRef(retainedDiskCopies.lateUploadRevision);
   useEffect(() => {
     const refreshAfterUpload = () => {
@@ -1991,6 +1996,20 @@ function CaseDetailScreen({
   const recheckCaseDiskFolder = () => {
     handleCaseDiskBindingStatus({ kind: 'loading' });
     setDiskBindingRevision(value => value + 1);
+  };
+  const rememberFolderCopy = (id: number, fileName: string, destination: CaseDiskCopyDestination) => {
+    if (!childCaseOwner.capture() || currentDiskCopyVersion.current !== destination.version
+      || retainedDiskCopies.current.some(copy => copy.id === id)) return undefined;
+
+    // Keep the attempt before the request so a reconnect can offer a read-only check.
+    const attempt: PendingCaseDiskCopy = {
+      ...destination, id, fileName, error: 'Результат отправки ещё не подтверждён.', outcomeUnknown: true,
+    };
+    setPendingDiskCopies(copies => [...copies, attempt], false);
+    return () => {
+      if (childCaseOwner.capture() && retainedDiskCopies.current.includes(attempt))
+        setPendingDiskCopies(copies => copies.filter(copy => copy !== attempt));
+    };
   };
   const clearPendingDiskCopy = (documentId: number, destination?: CaseDiskCopyDestination) => {
     if (destination && !retainedDiskCopies.current.some(copy => copy.id === documentId
@@ -6084,7 +6103,8 @@ function CaseDetailScreen({
               <CaseDiskFolder caseId={caseItem.id} timeZoneId={caseTimeZoneId} canConfigure={canConfigureCaseDiskFolder} canEdit={canManageDocuments}
                 documents={documents} owner={childCaseOwner} revision={diskFolderRevision} bindingRevision={diskBindingRevision}
                 requestedFolder={requestedDiskFolder} onFolderOpened={acknowledgeDiskFolderOpen}
-                bindingStatus={caseDiskBindingStatus} onBindingStatus={handleCaseDiskBindingStatus} onCopied={clearPendingDiskCopy} />
+                bindingStatus={caseDiskBindingStatus} onBindingStatus={handleCaseDiskBindingStatus}
+                onCopyStarted={rememberFolderCopy} onCopied={clearPendingDiskCopy} />
               {canManageDocuments ? <CaseDocumentUploadStatusPanel key={caseItem.id} caseId={caseItem.id} revision={uploadRevision}
                 actionOwner={childCaseOwner}
                 onPublished={(signal) => refreshPublishedDocuments(signal, captureScreen())} /> : null}

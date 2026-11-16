@@ -47,12 +47,13 @@ type Props = {
   requestedFolder?: CaseDiskFolderRequest;
   onFolderOpened?: (request: CaseDiskFolderRequest) => void;
   onBindingStatus: (status: CaseDiskBindingStatus) => void;
+  onCopyStarted?: (documentId: number, fileName: string, destination: CaseDiskCopyDestination) => (() => void) | undefined;
   onCopied?: (documentId: number, destination: CaseDiskCopyDestination) => void;
 };
 
 export function CaseDiskFolder({
   caseId, timeZoneId, canConfigure, canEdit, documents, owner, revision, bindingRevision = 0,
-  bindingStatus, requestedFolder, onFolderOpened, onBindingStatus, onCopied,
+  bindingStatus, requestedFolder, onFolderOpened, onBindingStatus, onCopyStarted, onCopied,
 }: Props) {
   const [open, setOpen] = useState(false);
   const folderToggle = useRef<HTMLButtonElement>(null);
@@ -685,6 +686,7 @@ export function CaseDiskFolder({
                 const version = binding.version;
                 if (!version || !selectedCopyDocument || !hasCurrentCopySelection) return;
                 const { id, fileName } = selectedCopyDocument;
+                const discardRejectedCopy = onCopyStarted?.(id, fileName, { version, folder: relativePath, folderVersion });
                 setCopyReceipt(null);
                 try {
                   const result = relativePath
@@ -695,6 +697,9 @@ export function CaseDiskFolder({
                   }
                 } catch (failure) {
                   if (!current()) return;
+                  if (failure instanceof ApiHttpFailure && failure.status < 500 && failure.status !== 408) {
+                    discardRejectedCopy?.();
+                  }
                   if (failure instanceof ApiHttpFailure && (failure.status === 404 || failure.status === 409)) {
                     if (failure.status === 404 && !await verifyBindingAfterMissingFile(version, current)) return;
                     if (!current()) return;
