@@ -3139,7 +3139,7 @@ export function TaskJournal({
     return () => window.removeEventListener('storage', onStorage);
   }, [currentUserId, isRouteTaskPage, onRouteTaskChange, toast, viewMode]);
   const processedDeadlineChangeRequestIdsRef = useRef<Set<number>>(new Set());
-  const previousCalendarTimeZoneRef = useRef(currentTimeZoneId);
+  const previousCalendarTimeZoneRef = useRef({ timeZoneId: currentTimeZoneId, employeeId: null as number | null, ownerKey: filterOwnerKey });
   const skipNextFilterSaveRef = useRef(false);
   const previousInitialViewRef = useRef(initialView);
   const icsReminderMinutes = useMemo(
@@ -4813,19 +4813,22 @@ export function TaskJournal({
   }, [effectiveTaskJournalTimeZoneId]);
 
   useEffect(() => {
-    const previousTimeZoneId = previousCalendarTimeZoneRef.current;
-    if (previousTimeZoneId === effectiveTaskJournalTimeZoneId) {
-      return;
-    }
+    if (calendarScopeUnconfirmed) return;
 
-    const previousTodayKey = toTimeZoneDateKey(new Date(), previousTimeZoneId);
-    const nextToday = getCurrentCalendarDate();
-    if (!storedCalendarAnchor) {
-      setCalendarAnchorDate((current) => (toLocalDateKey(current) === previousTodayKey ? nextToday : current));
-      setCalendarSelectedDate((current) => (toLocalDateKey(current) === previousTodayKey ? nextToday : current));
-    }
-    previousCalendarTimeZoneRef.current = effectiveTaskJournalTimeZoneId;
-  }, [storedCalendarAnchor, effectiveTaskJournalTimeZoneId]);
+    const previous = previousCalendarTimeZoneRef.current;
+    previousCalendarTimeZoneRef.current = {
+      timeZoneId: effectiveTaskJournalTimeZoneId, employeeId: calendarResponsibleUserId, ownerKey: filterOwnerKey,
+    };
+    const sameEmployeeCalendar = calendarResponsibleUserId !== null
+      && previous.employeeId === calendarResponsibleUserId && previous.ownerKey === filterOwnerKey;
+    if (storedCalendarAnchor || sameEmployeeCalendar || previous.timeZoneId === effectiveTaskJournalTimeZoneId) return;
+
+    const now = new Date();
+    const previousTodayKey = toTimeZoneDateKey(now, previous.timeZoneId);
+    const nextToday = getCurrentCalendarDate(now);
+    setCalendarAnchorDate((current) => (toLocalDateKey(current) === previousTodayKey ? nextToday : current));
+    setCalendarSelectedDate((current) => (toLocalDateKey(current) === previousTodayKey ? nextToday : current));
+  }, [calendarResponsibleUserId, calendarScopeUnconfirmed, effectiveTaskJournalTimeZoneId, filterOwnerKey, storedCalendarAnchor]);
 
   const buildCaseCalendarParams = useCallback(() => {
     return {

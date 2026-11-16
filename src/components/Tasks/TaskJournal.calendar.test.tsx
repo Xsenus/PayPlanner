@@ -1270,6 +1270,51 @@ describe('TaskJournal', () => {
     expect(date).toHaveProperty('value', '2026-11-20');
   });
 
+  it.each(['refresh', 'retry'] as const)('keeps the open day when an employee time zone changes during roster %s', async scenario => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-11-20T15:30:00.000Z'));
+    apiMock.getUserSetting.mockImplementation(async (key: string) => key === 'profile.timeZoneId'
+      ? { key, value: 'Europe/Moscow' } : null);
+    const first = { id: 7, name: 'Администратор', email: 'admin@example.test', timeZoneId: 'Europe/Moscow' };
+    const employee = { ...first, id: 8, name: 'Анна', email: 'anna@example.test' };
+    const moved = { ...employee, timeZoneId: 'Asia/Kamchatka' };
+    window.localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({ viewMode: 'calendar', periodMode: 'day' }));
+
+    await renderJournal([], { initialView: 'calendar', assignees: [first, employee], waitForTitle: null });
+    const select = await screen.findByLabelText('Календарь сотрудника или отдела');
+    await within(select).findByText('Анна');
+    const date = screen.getByLabelText('Перейти к дате календаря');
+    await waitFor(() => expect(date).toHaveProperty('value', '2026-11-20'));
+    fireEvent.change(select, { target: { value: '8' } });
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(expect.objectContaining({
+      responsibleUserId: 8, from: '2026-11-20', to: '2026-11-20',
+    }), expect.anything()));
+
+    const refresh = screen.getByRole('button', { name: 'Обновить список календарей' });
+    if (scenario === 'retry') {
+      apiMock.getTaskJournalAssignees.mockRejectedValueOnce(new Error('Список временно недоступен'));
+      fireEvent.click(refresh);
+      await screen.findByRole('button', { name: 'Повторить загрузку календарей' });
+      expect(date).toHaveProperty('value', '2026-11-20');
+    }
+
+    let resolveRoster!: (items: typeof employee[]) => void;
+    apiMock.getTaskJournalAssignees.mockImplementationOnce(() => new Promise(resolve => { resolveRoster = resolve; }));
+    fireEvent.click(scenario === 'retry'
+      ? screen.getByRole('button', { name: 'Повторить загрузку календарей' }) : refresh);
+    await waitFor(() => expect(resolveRoster).toBeTypeOf('function'));
+    expect(select).toHaveProperty('value', '8');
+    expect(date).toHaveProperty('value', '2026-11-20');
+
+    await act(async () => resolveRoster([first, moved]));
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(expect.objectContaining({
+      responsibleUserId: 8, calendarTimeZoneId: 'Asia/Kamchatka', from: '2026-11-20', to: '2026-11-20',
+    }), expect.anything()));
+    expect(date).toHaveProperty('value', '2026-11-20');
+    fireEvent.click(screen.getByRole('button', { name: 'Сегодня', exact: true }));
+    expect(date).toHaveProperty('value', '2026-11-21');
+  });
+
   it('clears the return to an old department when the selected employee moves', async () => {
     const admin = { id: 7, name: 'Администратор', email: 'admin@example.test', departmentId: 1, department: 'Офис' };
     const employee = { ...admin, id: 8, name: 'Анна', email: 'anna@example.test' };
