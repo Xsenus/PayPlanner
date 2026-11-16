@@ -16,6 +16,13 @@ function operationLabel(operation: MoneyOperation, timeZoneId: string | null | u
     amount, operation.paymentOrderNumber, operation.counterpartyName, operation.purpose].filter(Boolean).join(' · ');
 }
 
+function isConfirmedCounterpart(operation: MoneyOperation, candidate: MoneyOperation | undefined) {
+  if (!candidate || !Number.isSafeInteger(candidate.id) || candidate.id <= 0 || candidate.id === operation.id) return false;
+  return candidate.isInternalTransfer === true
+    && ((operation.direction === 'Income' && candidate.direction === 'Expense')
+      || (operation.direction === 'Expense' && candidate.direction === 'Income'));
+}
+
 async function confirmTransferChange(operation: MoneyOperation, candidate: MoneyOperation, unlink: boolean, signal: AbortSignal) {
   if (unlink) {
     const [original, other] = await Promise.all([
@@ -28,7 +35,7 @@ async function confirmTransferChange(operation: MoneyOperation, candidate: Money
 
   const pair = await apiService.getConfirmedMoneyTransferPair(operation.id, signal);
   return Array.isArray(pair) && pair.length === 1 && pair[0]?.id === candidate.id
-    && pair[0].direction === candidate.direction && pair[0].isInternalTransfer === true;
+    && pair[0].direction === candidate.direction && isConfirmedCounterpart(operation, pair[0]);
 }
 
 export function MoneyTransferPairDialog({ operation, onClose, onSaved }: {
@@ -61,15 +68,20 @@ export function MoneyTransferPairDialog({ operation, onClose, onSaved }: {
 
   useEffect(() => {
     const controller = new AbortController();
-    void apiService.getMoneyTransferCandidates(operation.id, lookup.candidateId, controller.signal).then(
-      items => { if (!controller.signal.aborted) setLoaded({ lookup, items }); },
-      cause => {
-        if (controller.signal.aborted) return;
-        setError(extractDisplayErrorMessage(cause, 'Не удалось загрузить операции.'));
-      },
-    );
+    const load = unlink ? apiService.getConfirmedMoneyTransferPair(operation.id, controller.signal)
+      : apiService.getMoneyTransferCandidates(operation.id, lookup.candidateId, controller.signal);
+    void load.then(items => {
+      if (controller.signal.aborted) return;
+      if (unlink && (!Array.isArray(items) || items.length > 1
+        || (items.length === 1 && !isConfirmedCounterpart(operation, items[0])))) {
+        throw new Error('Не удалось подтвердить вторую сторону перевода.');
+      }
+      setLoaded({ lookup, items });
+    }).catch(cause => {
+      if (!controller.signal.aborted) setError(extractDisplayErrorMessage(cause, 'Не удалось загрузить операции.'));
+    });
     return () => controller.abort();
-  }, [operation.id, lookup]);
+  }, [operation, lookup, unlink]);
 
   const runTransferAction = async (target: MoneyOperation, checkOnly: boolean) => {
     if (savingRef.current) return;
@@ -143,9 +155,14 @@ export function MoneyTransferPairDialog({ operation, onClose, onSaved }: {
           </form>
         )}
         {error && <p className="mt-3 text-sm text-red-700" role="alert">{error}</p>}
+        {unlink && candidates === null && error && <button type="button"
+          className="mt-2 text-sm font-semibold text-indigo-700 underline" onClick={() => {
+            setError(null);
+            setLookup(previous => ({ ...previous }));
+          }}>Обновить данные перевода</button>}
         {candidates === null && !error && <p className="mt-3 text-sm" role="status">Загрузка операций…</p>}
         {candidates?.length === 0 && <p className="mt-3 text-sm text-slate-600">
-          {unlink ? 'Связанная операция недоступна.' : 'Подходящих операций не найдено. Если известен ID второй операции, укажите его в поиске.'}
+          {unlink ? 'Подтверждённая пара недоступна. Проверьте актуальные данные в журнале или выписке.' : 'Подходящих операций не найдено. Если известен ID второй операции, укажите его в поиске.'}
         </p>}
         {!!candidates?.length && (
           unlink ? <p className="mt-3 text-sm text-slate-700">{operationLabel(candidates[0], timeZoneId)}</p> : (

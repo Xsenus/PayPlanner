@@ -2525,7 +2525,7 @@ describe('MoneyOperations integration', () => {
   it.each([false, true])('shows the linked expense before unlinking from the income side (lost reply: %s)', async lostReply => {
     const user = userEvent.setup();
     operations = [createOperation({ id: 92, direction: 'Income', moneyAccountId: 101, isInternalTransfer: true })];
-    getMoneyTransferCandidatesMock.mockResolvedValue([
+    getConfirmedMoneyTransferPairMock.mockResolvedValue([
       createOperation({ id: 71, moneyAccountId: 102, accountName: 'Резервный счёт', isInternalTransfer: true }),
     ]);
     changeMoneyTransferPairMock.mockResolvedValue(undefined);
@@ -2538,6 +2538,8 @@ describe('MoneyOperations integration', () => {
     await user.click(await screen.findByRole('button', { name: 'Открыть внутренний перевод' }));
     const dialog = within(screen.getByRole('dialog', { name: 'Подтверждённый внутренний перевод' }));
     expect(await dialog.findByText(/№ 71.*Резервный счёт/)).toBeTruthy();
+    expect(getConfirmedMoneyTransferPairMock).toHaveBeenCalledExactlyOnceWith(92, expect.any(AbortSignal));
+    expect(getMoneyTransferCandidatesMock).not.toHaveBeenCalled();
     await user.click(dialog.getByRole('button', { name: 'Снять подтверждение' }));
     await waitFor(() => expect(changeMoneyTransferPairMock).toHaveBeenCalledExactlyOnceWith(71, 92, true));
     if (lostReply) {
@@ -2545,6 +2547,40 @@ describe('MoneyOperations integration', () => {
       expect(getMoneyOperationMock.mock.calls.map(([id]) => id)).toEqual([92, 71]);
     }
   });
+
+  it.each(['already unlinked', 'multiple rows', 'wrong direction'] as const)(
+    'keeps unlink unavailable until the confirmed pair is known (%s)', async problem => {
+      const user = userEvent.setup();
+      const original = createOperation({ id: 92, direction: 'Income', moneyAccountId: 101, isInternalTransfer: true });
+      operations = [original];
+      const expected = createOperation({ id: 71, moneyAccountId: 102, accountName: 'Подтверждённый счёт', isInternalTransfer: true });
+      const other = createOperation({ id: 72, moneyAccountId: 103, accountName: 'Похожая операция' });
+      getMoneyTransferCandidatesMock.mockResolvedValue([other]);
+      const invalid = problem === 'already unlinked' ? []
+        : problem === 'multiple rows' ? [expected, { ...other, isInternalTransfer: true }]
+          : [{ ...expected, direction: 'Income' }];
+      getConfirmedMoneyTransferPairMock.mockResolvedValueOnce(invalid).mockResolvedValue([expected]);
+      render(<MoneyOperations source="Bank" />);
+      await user.click(await screen.findByRole('button', { name: 'Открыть внутренний перевод' }));
+      const dialog = within(screen.getByRole('dialog', { name: 'Подтверждённый внутренний перевод' }));
+      const unlink = dialog.getByRole('button', { name: 'Снять подтверждение' });
+      if (problem === 'already unlinked') {
+        expect(await dialog.findByText(/Подтверждённая пара недоступна/)).toBeTruthy();
+      } else {
+        expect((await dialog.findByRole('alert')).textContent).toContain('Не удалось подтвердить вторую сторону перевода.');
+      }
+      expect(unlink).toHaveProperty('disabled', true);
+      expect(dialog.queryByText(/Похожая операция|Подтверждённый счёт/)).toBeNull();
+      expect(getMoneyTransferCandidatesMock).not.toHaveBeenCalled();
+      expect(changeMoneyTransferPairMock).not.toHaveBeenCalled();
+      if (problem !== 'already unlinked') {
+        await user.click(dialog.getByRole('button', { name: 'Обновить данные перевода' }));
+        expect(await dialog.findByText(/№ 71.*Подтверждённый счёт/)).toBeTruthy();
+        expect(unlink).toHaveProperty('disabled', false);
+        expect(getConfirmedMoneyTransferPairMock).toHaveBeenCalledTimes(2);
+        expect(changeMoneyTransferPairMock).not.toHaveBeenCalled();
+      }
+    });
 
   it('shows total turnover cards across all money sources', async () => {
     operations = [
