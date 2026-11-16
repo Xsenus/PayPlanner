@@ -699,7 +699,7 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData("renamed", null)]
     public async Task DailyTaskReminder_UsesCurrentTaskAndDayAfterReadingTheTimeZone(string changeKind, string? expectedCode)
     {
-        var change = new ChangeTaskAfterDeliveryLease(changeKind, waitForTimeZoneRead: true);
+        var change = new ChangeTaskAfterDeliveryLease(changeKind, DeliveryChangeMoment.TimeZoneRead);
         await using var fixture = await Fixture.CreateAsync(interceptor: change);
         var beforeMidnight = new DateTimeOffset(2026, 8, 1, 16, 59, 59, TimeSpan.Zero);
         fixture.MoveTimeTo(beforeMidnight);
@@ -797,12 +797,15 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Equal(MaxOutboxStatuses.Sent, message.Status);
     }
 
-    private sealed class ChangeTaskAfterDeliveryLease(string changeKind, bool waitForTimeZoneRead = false) : DbCommandInterceptor
+    private enum DeliveryChangeMoment { LeaseWritten, TimeZoneRead, NoticeHistoryRead }
+
+    private sealed class ChangeTaskAfterDeliveryLease(string changeKind, DeliveryChangeMoment moment = DeliveryChangeMoment.LeaseWritten) : DbCommandInterceptor
     {
         private bool _leaseWritten;
         public int TaskId { get; set; }
         public int UserId { get; set; }
         public int ConflictingLinkId { get; set; }
+        public int ApproverId { get; set; }
         public Action? AdvanceClock { get; set; }
         public bool Triggered { get; private set; }
 
@@ -815,7 +818,7 @@ public sealed partial class MaxOutboxServiceTests
                     || command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, UnknownDeliveryError))))
             {
                 _leaseWritten = true;
-                if (!waitForTimeZoneRead) await ApplyChangeAsync(command, cancellationToken);
+                if (moment == DeliveryChangeMoment.LeaseWritten) await ApplyChangeAsync(command, cancellationToken);
             }
             return result;
         }
@@ -824,10 +827,16 @@ public sealed partial class MaxOutboxServiceTests
             CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
         {
             const string timeZoneKey = CalendarTimeZoneHelper.UserTimeZoneSettingKey;
-            if (waitForTimeZoneRead && _leaseWritten && !Triggered
-                && command.CommandText.Contains("FROM \"UserSettings\"", StringComparison.Ordinal)
-                && (command.CommandText.Contains($"'{timeZoneKey}'", StringComparison.Ordinal)
-                    || command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, timeZoneKey))))
+            if (!_leaseWritten || Triggered) return result;
+            var matches = moment switch
+            {
+                DeliveryChangeMoment.TimeZoneRead => command.CommandText.Contains("FROM \"UserSettings\"", StringComparison.Ordinal)
+                    && (command.CommandText.Contains($"'{timeZoneKey}'", StringComparison.Ordinal)
+                        || command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, timeZoneKey))),
+                DeliveryChangeMoment.NoticeHistoryRead => command.CommandText.Contains("FROM \"UserNotifications\"", StringComparison.Ordinal),
+                _ => false,
+            };
+            if (matches)
             {
                 await ApplyChangeAsync(command, cancellationToken);
             }
@@ -853,6 +862,8 @@ public sealed partial class MaxOutboxServiceTests
                 "unassigned" => ("""UPDATE "TaskJournalItems" SET "AssigneeUserId" = NULL WHERE "Id" = @id""", TaskId),
                 "channel-disabled" => ("""UPDATE "TaskJournalItems" SET "ChannelsJson" = '["email"]' WHERE "Id" = @id""", TaskId),
                 "deadline-changed" => ("""UPDATE "TaskJournalItems" SET "DueAt" = '2026-07-30 18:00:00' WHERE "Id" = @id""", TaskId),
+                "approval-deadline-changed" => ("""UPDATE "TaskJournalItems" SET "ApprovalDueAt" = '2026-08-01 15:50:00' WHERE "Id" = @id""", TaskId),
+                "approver-changed" => ("""UPDATE "TaskJournalParticipants" SET "UserId" = NULL WHERE "Id" = @id""", ApproverId),
                 "access-revoked" => ("""UPDATE "RolePermissions" SET "CanView" = 0 WHERE "RoleId" = (SELECT "RoleId" FROM "Users" WHERE "Id" = @id) AND "Section" = 'tasks'""", UserId),
                 "max-unlinked" => ("""UPDATE "MaxRecipientLinks" SET "Status" = 'opted-out' WHERE "UserId" = @id""", UserId),
                 "max-link-conflict" => ("""UPDATE "MaxRecipientLinks" SET "Status" = 'verified' WHERE "Id" = @id""", ConflictingLinkId),
@@ -1135,11 +1146,39 @@ public sealed partial class MaxOutboxServiceTests
     [InlineData("missing-source", false)]
     [InlineData("channel-disabled", false)]
     [InlineData("late-channel-disabled", false)]
+    [InlineData("late-closed-at-time-zone", false)]
+    [InlineData("late-deadline-at-time-zone", false)]
+    [InlineData("late-approver-at-time-zone", false)]
+    [InlineData("late-channel-at-time-zone", false)]
+    [InlineData("late-midnight-at-time-zone", false)]
+    [InlineData("late-rename-at-time-zone", true)]
     [InlineData("changed-approver", false)]
     public async Task ApprovalDeliveryRechecksStageRecipientAndDeadline(string state, bool shouldSend)
     {
-        var lateChange = state == "late-channel-disabled" ? new ChangeTaskAfterDeliveryLease("channel-disabled") : null;
+        var lateChange = state switch
+        {
+            "late-channel-disabled" => new ChangeTaskAfterDeliveryLease("channel-disabled"),
+            "late-closed-at-time-zone" => new ChangeTaskAfterDeliveryLease("closed", DeliveryChangeMoment.TimeZoneRead),
+            "late-deadline-at-time-zone" => new ChangeTaskAfterDeliveryLease("approval-deadline-changed", DeliveryChangeMoment.TimeZoneRead),
+            "late-approver-at-time-zone" => new ChangeTaskAfterDeliveryLease("approver-changed", DeliveryChangeMoment.TimeZoneRead),
+            "late-channel-at-time-zone" => new ChangeTaskAfterDeliveryLease("channel-disabled", DeliveryChangeMoment.TimeZoneRead),
+            "late-midnight-at-time-zone" => new ChangeTaskAfterDeliveryLease("midnight", DeliveryChangeMoment.TimeZoneRead),
+            "late-rename-at-time-zone" => new ChangeTaskAfterDeliveryLease("renamed", DeliveryChangeMoment.TimeZoneRead),
+            _ => null,
+        };
         await using var fixture = await Fixture.CreateAsync(interceptor: lateChange);
+        if (state.EndsWith("-at-time-zone", StringComparison.Ordinal))
+        {
+            var beforeMidnight = new DateTimeOffset(2026, 8, 1, 16, 59, 59, TimeSpan.Zero);
+            fixture.MoveTimeTo(beforeMidnight);
+            fixture.Db.UserSettings.Add(new UserSetting
+            {
+                UserId = fixture.UserId,
+                Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey,
+                Value = "Asia/Novosibirsk",
+            });
+            if (state == "late-midnight-at-time-zone") lateChange!.AdvanceClock = () => fixture.MoveTimeTo(beforeMidnight.AddSeconds(2));
+        }
         var task = await AddMaxTaskAsync(fixture);
         (await fixture.Db.RolePermissions.SingleAsync()).ViewScope = DataVisibilityScope.All;
         task.AssigneeUserId = null;
@@ -1153,7 +1192,7 @@ public sealed partial class MaxOutboxServiceTests
         await fixture.Db.SaveChangesAsync();
 
         var overdue = state is "current-overdue" or "legacy-overdue" or "overdue-new-cycle" or "moved-deadline"
-            or "missing-source" or "previous-day" or "channel-disabled" or "late-channel-disabled" or "changed-approver";
+            or "missing-source" or "previous-day" or "channel-disabled" or "changed-approver" || lateChange is not null;
         var type = overdue ? UserNotificationTypes.TaskApprovalOverdue : UserNotificationTypes.TaskApprovalRequested;
         var zone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(fixture.Db, fixture.UserId, default);
         var day = CalendarTimeZoneHelper.ToUserLocal(fixture.Now, zone).AddDays(state == "previous-day" ? -1 : 0);
@@ -1189,7 +1228,11 @@ public sealed partial class MaxOutboxServiceTests
         if (state == "moved-deadline") task.ApprovalDueAt = fixture.Now.AddSeconds(-10);
         if (state == "channel-disabled") task.ChannelsJson = """["email"]""";
         if (state == "changed-approver") approver.UserId = null;
-        if (lateChange is not null) lateChange.TaskId = task.Id;
+        if (lateChange is not null)
+        {
+            lateChange.TaskId = task.Id;
+            lateChange.ApproverId = approver.Id;
+        }
         await fixture.Db.SaveChangesAsync();
         if (state is "reopened" or "overdue-new-cycle")
         {
@@ -1203,6 +1246,8 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, message.Status);
         Assert.Equal(shouldSend ? null : "task-approval-no-longer-current", message.LastErrorCode);
         Assert.Equal(shouldSend ? 1 : 0, api.Messages.Count);
+        if (state == "late-rename-at-time-zone")
+            Assert.Contains("Задача: Актуальное название\n", Assert.Single(api.Messages).Text, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -1708,6 +1753,43 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Equal(superseded ? MaxOutboxStatuses.Cancelled : MaxOutboxStatuses.Sent, first.Status);
         Assert.Equal(superseded ? "task-due-at-no-longer-current" : null, first.LastErrorCode);
         if (latest is not null) Assert.Equal(MaxOutboxStatuses.Sent, latest.Status);
+    }
+
+    [Theory]
+    [InlineData(false, "closed", "task-due-at-no-longer-current")]
+    [InlineData(false, "deadline-changed", "task-due-at-no-longer-current")]
+    [InlineData(false, "renamed", null)]
+    [InlineData(true, "closed", "task-assignment-no-longer-current")]
+    [InlineData(true, "unassigned", "task-assignment-no-longer-current")]
+    [InlineData(true, "renamed", null)]
+    public async Task TaskDelivery_ReadsCurrentStateAfterNoticeHistory(bool reassignment, string changeKind, string? expectedCode)
+    {
+        var change = new ChangeTaskAfterDeliveryLease(changeKind, DeliveryChangeMoment.NoticeHistoryRead);
+        await using var fixture = await Fixture.CreateAsync(interceptor: change);
+        var task = await AddMaxTaskAsync(fixture);
+        var type = reassignment ? UserNotificationTypes.TaskAssigned : UserNotificationTypes.TaskChanged;
+        var key = reassignment
+            ? FormattableString.Invariant($"task:{task.Id}:reassigned-to:{fixture.UserId}:{fixture.Now:yyyyMMddHHmmssfff}")
+            : DeadlineChangeKey(task.Id, task.DueAt, 1, fixture.Now);
+        var message = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, type) with { EventKey = key, TaskId = task.Id }, default);
+        change.TaskId = task.Id;
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+
+        Assert.True(change.Triggered);
+        Assert.Equal(expectedCode, message.LastErrorCode);
+        if (expectedCode is null)
+        {
+            Assert.Equal(MaxOutboxStatuses.Sent, message.Status);
+            Assert.Contains("Задача: Актуальное название\n", Assert.Single(api.Messages).Text, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Empty(api.Messages);
+            Assert.Equal(MaxOutboxStatuses.Cancelled, message.Status);
+            Assert.Null(message.SentAt);
+        }
     }
 
     [Theory]

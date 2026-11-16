@@ -1116,6 +1116,12 @@ public sealed class MaxOutboxProcessor(
                 eventKey, metadata, timeProvider, ct);
         }
 
+        var isDueAtChange = notificationType == UserNotificationTypes.TaskChanged
+            && eventKey.StartsWith(MaxTaskNotificationPresentation.DueAtPrefix(taskId), StringComparison.Ordinal);
+        // Read the notice history before the state query, so changes made during the lookup
+        // are visible when checking the current task and recipient.
+        var reassignmentReplaced = await HasNewerReassignmentNoticeAsync(taskId, recipientId, notificationType, eventKey, ct);
+        var dueAtReplaced = isDueAtChange && await HasNewerDueAtNoticeAsync(taskId, recipientId, eventKey, ct);
         var title = notificationType switch
         {
             UserNotificationTypes.TaskCompleted => await ReadCurrentCompletionTitleAsync(tasks, taskId, recipientId, eventKey, ct),
@@ -1124,8 +1130,7 @@ public sealed class MaxOutboxProcessor(
             UserNotificationTypes.TaskChanged or UserNotificationTypes.TaskComment =>
                 await ReadCurrentDiscussionTitleAsync(tasks, taskId, recipientId, notificationType, eventKey, metadata, ct),
             UserNotificationTypes.TaskApprovalRequested or UserNotificationTypes.TaskApprovalOverdue =>
-                await ReadCurrentApprovalTitleAsync(tasks, taskId, recipientId, notificationType, eventKey, metadata,
-                    timeProvider.GetUtcNow().UtcDateTime, ct),
+                await ReadCurrentApprovalTitleAsync(tasks, taskId, recipientId, notificationType, eventKey, metadata, ct),
             UserNotificationTypes.TaskApproved or UserNotificationTypes.TaskRevisionRequested =>
                 await ReadCurrentApprovalDecisionTitleAsync(tasks, taskId, recipientId, notificationType, eventKey, metadata, ct),
             UserNotificationTypes.TaskDeadlineChangeRequested =>
@@ -1138,21 +1143,16 @@ public sealed class MaxOutboxProcessor(
         };
         var cancellationCode = notificationType switch
         {
-            UserNotificationTypes.TaskChanged when eventKey.StartsWith(MaxTaskNotificationPresentation.DueAtPrefix(taskId), StringComparison.Ordinal)
+            UserNotificationTypes.TaskChanged when isDueAtChange
                 => "task-due-at-no-longer-current",
             UserNotificationTypes.TaskChanged when eventKey.StartsWith(MaxTaskNotificationPresentation.ReassignedFromPrefix(taskId), StringComparison.Ordinal)
                 => "task-removal-no-longer-current",
             _ => TaskDeliveryCancellationCode(notificationType),
         };
-        if (title is not null
-            && await HasNewerReassignmentNoticeAsync(taskId, recipientId, notificationType, eventKey, ct))
+        if (title is not null && reassignmentReplaced)
             return (null, null, "task-reassignment-replaced");
 
-        if (title is not null && cancellationCode == "task-due-at-no-longer-current"
-            && await HasNewerDueAtNoticeAsync(taskId, recipientId, eventKey, ct))
-            return (null, null, cancellationCode);
-
-        return (title, null, title is null ? cancellationCode : null);
+        return title is null || dueAtReplaced ? (null, null, cancellationCode) : (title, null, null);
     }
 
     private async Task<bool> HasNewerDueAtNoticeAsync(int taskId, int recipientId, string eventKey, CancellationToken ct)
@@ -1340,8 +1340,11 @@ public sealed class MaxOutboxProcessor(
     }
 
     private async Task<string?> ReadCurrentApprovalTitleAsync(IQueryable<TaskJournalItem> visibleTasks, int taskId, int recipientId,
-        string notificationType, string eventKey, string? metadata, DateTime nowUtc, CancellationToken ct)
+        string notificationType, string eventKey, string? metadata, CancellationToken ct)
     {
+        var zone = notificationType == UserNotificationTypes.TaskApprovalOverdue
+            ? await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(db, recipientId, ct)
+            : null;
         var current = await visibleTasks.Where(task => task.Id == taskId
                 && (task.Status.ToLower() == "onapproval" || task.Status.ToLower() == "overdueapproval"))
             .Select(task => new
@@ -1361,11 +1364,11 @@ public sealed class MaxOutboxProcessor(
         if (current?.Approver is not { } approver || (!current.IsParticipant && approver.UserId != recipientId))
             return null;
 
-        if (notificationType == UserNotificationTypes.TaskApprovalOverdue)
+        if (zone is not null)
         {
+            var nowUtc = timeProvider.GetUtcNow().UtcDateTime;
             if (current.ApprovalDueAt is not { } due || due > nowUtc || metadata is null
                 || !TaskReminderDeliveryGuard.HasInAppChannel(current.ChannelsJson)) return null;
-            var zone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(db, recipientId, ct);
             var day = CalendarTimeZoneHelper.ToUserLocal(nowUtc, zone).ToString("yyyyMMdd", CultureInfo.InvariantCulture);
             if (eventKey != FormattableString.Invariant($"task:{taskId}:approval-overdue:{day}")) return null;
             try
