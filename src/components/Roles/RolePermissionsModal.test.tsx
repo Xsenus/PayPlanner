@@ -2,7 +2,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { defaultRestrictedRolePermissions } from '../../types/permissions';
-import { getRolePermissions, hasConfirmedRolePermissions, refreshRolePermissions, refreshRolePermissionsAfterSignal, setRolePermissions } from '../../services/permissionsService';
+import { getRolePermissions, hasConfirmedRolePermissions, refreshRolePermissions, refreshRolePermissionsAfterSignal, resetRolePermissions, setRolePermissions } from '../../services/permissionsService';
 import { USER_NOTIFICATIONS_EVENT } from '../../utils/userNotifications';
 import { ApiHttpFailure, apiService } from '../../services/api';
 import { canAccessTab } from '../../appRouting';
@@ -296,6 +296,56 @@ it('removes only payment access for a secretary while keeping invoices and acts 
   expect(canAccessTab('paymentsIncome', saved)).toBe(false);
   expect(canAccessTab('paymentsExpense', saved)).toBe(false);
   expect(canAccessTab('moneyBank', saved)).toBe(false);
+});
+
+it.each([false, true])('reports a reset only after reading the saved rights (confirmed: %s)', async confirmed => {
+  const role = { id: 88, name: 'Секретарь' } as Role;
+  const close = vi.fn();
+  const onSaved = vi.fn();
+  const baseline = structuredClone(defaultRestrictedRolePermissions);
+  baseline.accounts.canView = true;
+  baseline.acts.canView = true;
+  const standard = structuredClone(baseline);
+  standard.payments.canView = true;
+  vi.mocked(getRolePermissions).mockReturnValue(baseline);
+  vi.mocked(resetRolePermissions).mockResolvedValueOnce(undefined);
+  vi.mocked(refreshRolePermissions).mockResolvedValueOnce(undefined).mockImplementationOnce(async () => {
+    vi.mocked(hasConfirmedRolePermissions).mockReturnValue(confirmed);
+    if (confirmed) vi.mocked(getRolePermissions).mockReturnValue(standard);
+  });
+  render(<RolePermissionsModal role={role} canEdit onClose={close} onSaved={onSaved} />);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole('button', { name: /Финансовый контур/ }));
+  const invoices = within(screen.getByRole('heading', { name: 'Счета' }).closest('section')!);
+  const invoiceView = invoices.getByRole('checkbox', { name: /^Просмотр(?:\s|$)/ });
+  await user.click(invoiceView);
+  expect(invoiceView).toHaveProperty('checked', false);
+  const reset = screen.getByRole('button', { name: 'Сбросить к стандарту' });
+  await user.click(reset);
+  await waitFor(() => expect(resetRolePermissions).toHaveBeenCalledExactlyOnceWith(88, savedVersion));
+
+  if (confirmed) {
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    expect(invoiceView).toHaveProperty('checked', true);
+  } else {
+    const retry = await screen.findByRole('button', { name: 'Проверить права ещё раз' });
+    expect(reset).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: 'Сохранить права' })).toHaveProperty('disabled', true);
+    expect(invoiceView).toHaveProperty('checked', false);
+    expect(onSaved).not.toHaveBeenCalled();
+
+    vi.mocked(refreshRolePermissions).mockImplementationOnce(async () => {
+      vi.mocked(hasConfirmedRolePermissions).mockReturnValue(true);
+      vi.mocked(getRolePermissions).mockReturnValue(standard);
+      window.dispatchEvent(new CustomEvent('test:role-permissions', { detail: role.id }));
+    });
+    await user.click(retry);
+    expect(await screen.findByText(/Сохранённые права роли изменились/)).toBeTruthy();
+    expect(invoiceView).toHaveProperty('checked', false);
+    expect(resetRolePermissions).toHaveBeenCalledOnce();
+    expect(setRolePermissions).not.toHaveBeenCalled();
+  }
+  expect(close).not.toHaveBeenCalled();
 });
 
 it('does not allow group permission changes for a protected role', async () => {

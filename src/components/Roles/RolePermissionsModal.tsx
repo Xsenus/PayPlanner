@@ -1139,7 +1139,10 @@ export function RolePermissionsModal({
       await resetRolePermissions(role.id, version);
       await refreshRolePermissions(role.id);
       if (!operationOwner.isCurrent(owner)) return;
-      if (hasConfirmedRolePermissions(role.id)) setPermissionDraft(newPermissionsDraft(getRolePermissions(role.id)));
+      const confirmed = hasConfirmedRolePermissions(role.id);
+      setPermissionsConfirmed(confirmed);
+      if (!confirmed) return;
+      setPermissionDraft(newPermissionsDraft(getRolePermissions(role.id)));
       onSaved?.();
     } catch (error) {
       await handleWriteError(error, 'Не удалось сбросить права к стандартным значениям', owner);
