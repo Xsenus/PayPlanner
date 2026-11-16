@@ -6033,7 +6033,10 @@ function CaseDetailScreen({
                         aria-label={`Открыть папку копии на Яндекс.Диске: ${copy.fileName}`}
                         onClick={() => {
                           if (!childCaseOwner.capture() || currentDiskCopyVersion.current !== copy.version) return;
-                          setRequestedDiskFolder({ caseId: caseItem.id, scope: childCaseOwner.scope, version: copy.version, path: copy.folder });
+                          setRequestedDiskFolder({
+                            caseId: caseItem.id, scope: childCaseOwner.scope, version: copy.version,
+                            path: copy.folder, folderVersion: copy.folderVersion,
+                          });
                         }}>Открыть папку копии на Яндекс.Диске</button>
                       {copy.outcomeUnknown && (
                         <button type="button" disabled={childCaseOwner.busy} onClick={() => void verifyPendingDiskCopy(copy.id)}

@@ -32,7 +32,7 @@ function confirmsBindingWrite(value: CaseDiskFolderState | null | undefined, pre
 }
 
 type FolderListing = { kind: 'ready'; page: CaseDiskFolderPage } | { kind: 'unavailable'; message: string; notFound: boolean };
-export type CaseDiskFolderRequest = { caseId: number; scope: string; version: string; path: string };
+export type CaseDiskFolderRequest = { caseId: number; scope: string; version: string; path: string; folderVersion?: string };
 
 type Props = {
   caseId: number;
@@ -308,7 +308,7 @@ export function CaseDiskFolder({
     setOpen(true);
     setChoosingFolder(false);
     parentPages.current.clear();
-    navigate(requestedFolder.path);
+    navigate(requestedFolder.path, 0, requestedFolder.folderVersion);
     folderToggle.current?.focus();
     onFolderOpened?.(requestedFolder);
   }, [binding, capture, caseId, navigate, onFolderOpened, ownerScope, requestedFolder]);

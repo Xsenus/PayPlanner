@@ -6282,7 +6282,8 @@ describe('CaseDetailPage', () => {
     expect(crm).toHaveBeenCalledOnce();
   });
 
-  it.each(['saved', 'retry', 'rebound', 'replaced', 'verify replaced', 'download replaced'] as const)('copies a new case document into a confirmed subfolder: %s', async outcome => {
+  it.each(['saved', 'retry', 'rebound', 'replaced', 'verify replaced', 'open replaced folder', 'download replaced'] as const)(
+    'copies a new case document into a confirmed subfolder: %s', async outcome => {
     const binding = vi.mocked(apiService.getCaseDiskFolder);
     binding.mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
     const list = vi.mocked(apiService.listCaseDiskFolder);
@@ -6296,7 +6297,9 @@ describe('CaseDetailPage', () => {
     const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder);
     copy.mockReset().mockResolvedValue({ success: true, path: 'Суд/claim.pdf' });
     const changedSubfolder = new ApiHttpFailure(409, 'Подпапка дела изменилась.', { code: 'case-disk-folder-selection-changed' });
-    if (outcome === 'retry' || outcome === 'verify replaced') copy.mockRejectedValueOnce(new ApiHttpFailure(502, 'Результат записи неизвестен.'));
+    if (outcome === 'retry' || outcome === 'verify replaced' || outcome === 'open replaced folder') {
+      copy.mockRejectedValueOnce(new ApiHttpFailure(502, 'Результат записи неизвестен.'));
+    }
     if (outcome === 'rebound') copy.mockRejectedValueOnce(new ApiHttpFailure(412, 'Папка изменилась.'));
     if (outcome === 'replaced') copy.mockRejectedValueOnce(changedSubfolder);
     const verify = vi.mocked(apiService.verifyCaseDocumentOnBoundDisk);
@@ -6388,18 +6391,30 @@ describe('CaseDetailPage', () => {
       expect(copy).toHaveBeenCalledTimes(2);
       expect(copy).toHaveBeenLastCalledWith(15, 9, bindingVersion, undefined, 'Процесс', 'next-folder');
     } else {
-      if (outcome === 'retry') {
+      if (outcome === 'retry' || outcome === 'open replaced folder') {
         const folderButton = await screen.findByRole('button', { name: 'Открыть папку копии на Яндекс.Диске: claim.pdf' });
         expect(screen.getByText('Папка назначения: Суд')).toBeTruthy();
         list.mockClear().mockResolvedValueOnce({
           items: [{ name: 'claim.pdf', isDirectory: false, size: 5, modified: null }],
-          nextOffset: null, pageSize: 100,
+          nextOffset: null, pageSize: 100, folderVersion: outcome === 'retry' ? 'court-folder-original' : 'court-folder-replacement',
         });
         const panelToggle = screen.getByRole('button', { name: 'Папка дела на Яндекс.Диске' });
         expect(panelToggle.getAttribute('aria-expanded')).toBe('false');
         fireEvent.click(folderButton);
-        await waitFor(() => expect(list).toHaveBeenCalledExactlyOnceWith(15, 'Суд', 0, '"bound"', expect.any(AbortSignal)));
+        await waitFor(() => expect(list).toHaveBeenCalledExactlyOnceWith(
+          15, 'Суд', 0, '"bound"', expect.any(AbortSignal), 'court-folder-original',
+        ));
         expect(panelToggle.getAttribute('aria-expanded')).toBe('true');
+        if (outcome === 'open replaced folder') {
+          const folder = within(panelToggle.closest('section')!);
+          expect(await folder.findByRole('alert')).toHaveProperty('textContent',
+            'Открытая подпапка изменилась. Выберите её заново из папки дела.');
+          expect(folder.queryByText('claim.pdf')).toBeNull();
+          expect(folder.queryByRole('button', { name: 'Скачать' })).toBeNull();
+          expect(folder.getByRole('button', { name: 'Вернуться в папку дела' })).toBeTruthy();
+          expect(copy).toHaveBeenCalledOnce();
+          return;
+        }
         const download = await screen.findByRole('button', { name: 'Скачать' });
         expect(download.closest('li')?.textContent).toContain('claim.pdf');
         expect(copy).toHaveBeenCalledTimes(1);
