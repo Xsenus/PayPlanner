@@ -5,6 +5,10 @@ import { TaskJournal } from './TaskJournal';
 import { ApiHttpFailure } from '../../services/api';
 import type { TaskJournalItem } from '../../utils/taskJournalStore';
 
+function reconciliationInvoicePage<T>(items: T[], page = 1, total = items.length) {
+  return { items, total, page, pageSize: 25 };
+}
+
 describe('TaskJournal', () => {
   setupTaskJournalTests();
   beforeEach(() => {
@@ -434,7 +438,7 @@ describe('TaskJournal', () => {
 
   it('opens reconciliation for a counterparty selected in the search without selecting a task', async () => {
     const task = createTask({ id: 340, title: 'Работа по делу Иванова', billingStatus: 'unbilled', status: 'done' });
-    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([]));
     await renderJournal([task], { billingAnalysisMode: true, waitForTitle: null });
     const search = screen.getByRole('textbox', { name: 'Поиск по контрагенту, делу или наименованию задачи' });
     fireEvent.change(search, { target: { value: 'Иванов' } });
@@ -451,7 +455,7 @@ describe('TaskJournal', () => {
   it('loads a task selected in the journal by ID even when it is outside the first reconciliation page', async () => {
     const selected = createTask({ id: 340, title: 'Работа с другой страницы', billingStatus: 'unbilled' });
     const firstPageTask = createTask({ ...selected, id: 341, title: 'Работа на первой странице сверки' });
-    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([]));
     await renderJournal([selected, firstPageTask], { billingAnalysisMode: true });
     fireEvent.click(screen.getByRole('button', { name: '2 задачи без счёта у 1 клиента' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа с другой страницы' }));
@@ -479,7 +483,7 @@ describe('TaskJournal', () => {
     const remaining = createTask({ id: 341, title: 'Оставшаяся работа', billingStatus: 'unbilled' });
     const handled = vi.fn();
     const onCreateInvoiceDraft = vi.fn();
-    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([]));
     await renderJournal([billed, remaining], {
       billingAnalysisMode: true,
       invoiceTaskReviewRequest: { key: 9, review: { taskIds: [340, 341], clientId: remaining.clientId ?? null, legalEntityId: null } },
@@ -503,7 +507,7 @@ describe('TaskJournal', () => {
     const contract = state === 'other contract' ? { billingContractId: 501, billingContractNumber: 'А-501' } : {};
     const billed = createTask({ id: 340, title: 'Работа из исходного выбора', billingStatus: 'unbilled', ...contract });
     const remaining = createTask({ id: 341, title: 'Работа без счёта', billingStatus: 'unbilled', ...contract });
-    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([]));
     await renderJournal([billed, remaining], { billingAnalysisMode: true, onCreateInvoiceDraft });
     fireEvent.click(await screen.findByRole('button', { name: '2 задачи без счёта у 1 клиента' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: `Выбрать задачу ${billed.title}` }));
@@ -581,7 +585,7 @@ describe('TaskJournal', () => {
   ] as const)('opens contract reconciliation after %s and checks the fresh %s on return', async (reason, laterState) => {
     const task = createTask({ id: 341, title: 'Работа для сверки договора', billingStatus: 'unbilled',
       billingContractId: 501, billingContractNumber: 'А-501', billingMode: 'Actual', updatedAt: '2026-10-24T02:03:04.7654321Z' });
-    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([]));
     await renderJournal([task], { billingAnalysisMode: true, settings: { contractTaskBillingMode: 'retainContractTasks' } });
     const skipped = reason === 'contractual';
     apiMock.bulkUpdateTaskJournalItems.mockResolvedValueOnce({ requested: 1, updated: 0, unchanged: 0,
@@ -630,7 +634,7 @@ describe('TaskJournal', () => {
     const first = createTask({ id: 341, title: 'Первая работа', billingStatus: 'unbilled', billingContractId: 101, billingContractNumber: 'А-101' });
     const second = createTask({ ...first, id: 342, title: 'Вторая работа', clientCaseId: 104 });
     const other = createTask({ ...first, id: 343, title: 'Работа по другому договору', billingContractId: 102 });
-    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([]));
     await renderJournal([first, second, other], { billingAnalysisMode: true });
     fireEvent.click(screen.getByRole('button', { name: '3 задачи без счёта у 1 клиента' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Первая работа' }));
@@ -667,7 +671,7 @@ describe('TaskJournal', () => {
       legalEntityId: 20, legalEntityName: 'ООО Ромашка', status: 'done' });
     const second = createTask({ ...organization, id: 342, title: 'Вторая задача организации' });
     const withoutOwner = createTask({ ...first, id: 343, title: 'Задача без клиента', clientId: null, legalEntityId: null });
-    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([]));
     await renderJournal([first, organization, second, withoutOwner], { billingAnalysisMode: true });
     const firstInQueue = await screen.findByRole('button', { name: 'Начать с первого в очереди: ООО Ромашка · 2' });
     expect(screen.getByRole('combobox', { name: 'Контрагенты с задачами без счёта' })).toBeTruthy();
@@ -691,7 +695,7 @@ describe('TaskJournal', () => {
     const other = createTask({ ...first, id: 341, title: 'Работа организации', clientId: null,
       legalEntityId: 20, legalEntityName: 'ООО Ромашка', billingStatus: 'unbilled' });
     const tasks = [first, other, { ...other, id: 342, title: 'Вторая работа организации' }];
-    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([]));
     const journal = await renderJournal(tasks, { billingAnalysisMode: true });
     const picker = await screen.findByRole('combobox', { name: 'Контрагенты с задачами без счёта' });
     fireEvent.change(picker, { target: { value: 'Иванов' } });
@@ -724,7 +728,7 @@ describe('TaskJournal', () => {
     window.localStorage.setItem(`pp.task_journal.filters.v1.billing.user:${authState.user.id}`, JSON.stringify({
       viewMode: 'list', periodMode: 'all', statusFilter: 'active', assigneeFilter: '7', search: 'договора',
     }));
-    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([]));
     await renderJournal([included, otherAssignee, otherTitle], { billingAnalysisMode: true, waitForTitle: null });
     const picker = await screen.findByRole('combobox', { name: 'Контрагенты с задачами без счёта' });
     fireEvent.change(picker, { target: { value: 'Иванов' } });
@@ -762,10 +766,8 @@ describe('TaskJournal', () => {
     }
     const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
       clientId: first.clientId, clientCaseId: first.clientCaseId, description: 'Проверенный состав' };
-    apiMock.getInvoices.mockImplementation(async params => ({
-      items: params?.clientId === first.clientId ? [invoice] : [],
-      total: params?.clientId === first.clientId ? 1 : 0,
-    }));
+    apiMock.getInvoices.mockImplementation(async params =>
+      reconciliationInvoicePage(params?.clientId === first.clientId ? [invoice] : []));
     apiMock.getInvoice.mockResolvedValue(invoice);
     apiMock.bulkLinkTaskBillingInvoice.mockImplementation(async () => {
       tasks[0] = { ...first, billingStatus: 'invoiced', billingInvoiceId: invoice.id };
@@ -838,7 +840,7 @@ describe('TaskJournal', () => {
     const clientTask = createTask({ id: 340, title: 'Работа для Иванова', billingStatus: 'unbilled' });
     const legalTask = createTask({ id: 341, title: 'Работа для организации', clientId: null,
       legalEntityId: 20, legalEntityName: 'ООО Ромашка', billingStatus: 'unbilled' });
-    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([]));
     await renderJournal([clientTask, legalTask], { billingAnalysisMode: true });
     fireEvent.click(screen.getByRole('button', { name: '2 задачи без счёта у 2 клиентов' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа для Иванова' }));
@@ -881,7 +883,7 @@ describe('TaskJournal', () => {
       id: 987, number: 'СЧ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending', clientId: task.clientId,
       lineItems: [{ id: 1, name: 'Работа из открытого счёта', quantity: 1, unit: 'шт', price: 1000 }],
     };
-    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([invoice]));
     apiMock.getInvoice.mockResolvedValue(invoice);
     await renderJournal([task, remaining], { billingAnalysisMode: true, waitForTitle: null });
     fireEvent.change(screen.getByRole('textbox', { name: 'Поиск по контрагенту, делу или наименованию задачи' }), { target: { value: 'Иванов' } });
@@ -1077,7 +1079,7 @@ describe('TaskJournal', () => {
   it('keeps unconfirmed rows in the client summary when only part of a lost write can be verified', async () => {
     const first = createTask({ id: 340, title: 'Работа с подтверждённым учётом', billingStatus: 'unbilled' });
     const second = createTask({ ...first, id: 341, title: 'Работа без свежих данных' });
-    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([]));
     await renderJournal([first, second], { billingAnalysisMode: true, waitForTitle: null });
     fireEvent.change(screen.getByRole('textbox', { name: 'Поиск по контрагенту, делу или наименованию задачи' }), { target: { value: 'Иванов' } });
     fireEvent.click(await screen.findByRole('option', { name: 'Иванов Иван Иванович' }));
@@ -1128,7 +1130,7 @@ describe('TaskJournal', () => {
     const second = createTask({ ...first, id: 352, title: 'Вторая работа по счёту' });
     const unresolved = createTask({ ...first, id: 353, title: 'Работа без подтверждённого счёта' });
     const tasks = [first, second, unresolved];
-    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([]));
     await renderJournal(tasks, { billingAnalysisMode: true, waitForTitle: null });
     fireEvent.change(screen.getByRole('textbox', { name: 'Поиск по контрагенту, делу или наименованию задачи' }), { target: { value: 'Иванов' } });
     fireEvent.click(await screen.findByRole('option', { name: 'Иванов Иван Иванович' }));
@@ -1205,7 +1207,7 @@ describe('TaskJournal', () => {
     const anotherInvoice = { ...invoice, id: 988, number: 'SYNTHETIC-988', lineItems: [
       { id: 11, name: 'Подготовка отчёта', quantity: 2, unit: 'шт', price: 450 },
     ] };
-    apiMock.getInvoices.mockResolvedValue({ items: [invoice, anotherInvoice], total: 2 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([invoice, anotherInvoice]));
     apiMock.getInvoice.mockImplementation(async id => id === anotherInvoice.id ? anotherInvoice : invoice);
     await renderJournal(tasks, { billingAnalysisMode: true });
     fireEvent.click(screen.getByRole('button', { name: /4 задачи без счёта/ }));
@@ -1265,7 +1267,7 @@ describe('TaskJournal', () => {
         { id: 3, name: '  ПОДАЧА   заявления  ', quantity: 1, unit: 'шт', price: 0 },
         { id: 4, name: wrongCase.title, quantity: 1, unit: 'шт', price: 0 },
       ] };
-    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([invoice]));
     apiMock.getInvoice.mockResolvedValue(invoice);
     apiMock.bulkLinkTaskBillingInvoice.mockImplementation(async () => {
       tasks[0] = { ...first, billingStatus: 'invoiced', billingInvoiceId: invoice.id };
@@ -1435,10 +1437,10 @@ describe('TaskJournal', () => {
       clientId: task.clientId, clientCaseId: task.clientCaseId, description: 'Состав старого счёта' };
     const pendingInvoice = { ...invoice, id: 988, number: 'СВ-988', status: 'Pending' };
     apiMock.getInvoices.mockImplementation(async query => {
-      if (query?.search === task.title) return { items: [invoice], total: 1 };
+      if (query?.search === task.title) return reconciliationInvoicePage([invoice]);
       const items = query?.from === '2026-10-01'
         ? [invoice, pendingInvoice].filter(item => !query.status || item.status === query.status) : [];
-      return { items, total: items.length };
+      return reconciliationInvoicePage(items);
     });
     apiMock.getInvoice.mockResolvedValueOnce({ ...invoice, status: 'Processing' }).mockResolvedValue(invoice);
     await renderJournal([task], { billingAnalysisMode: true });
@@ -1509,7 +1511,7 @@ describe('TaskJournal', () => {
   it('narrows both sides of reconciliation to one case and rechecks the marked tasks', async () => {
     const first = createTask({ id: 341, title: 'Работа по первому делу', clientCaseId: 101, clientCaseTitle: 'Первое дело', billingStatus: 'unbilled' });
     const second = createTask({ ...first, id: 342, title: 'Работа по второму делу', clientCaseId: 102, clientCaseTitle: 'Второе дело' });
-    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([]));
     await renderJournal([first, second], { billingAnalysisMode: true });
     fireEvent.click(screen.getByRole('button', { name: '2 задачи без счёта у 1 клиента' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа по первому делу' }));
@@ -1540,7 +1542,7 @@ describe('TaskJournal', () => {
       clientCaseTitle: 'Первое дело', billingStatus: 'unbilled', billingContractId: 501, billingContractNumber: 'А-501' });
     const second = createTask({ ...first, id: 342, title: 'Следующая работа', clientCaseId: 102, billingContractId: 502 });
     const other = createTask({ ...first, id: 343, title: 'Другой клиент', clientId: 11 });
-    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([]));
     await renderJournal([first, second, other], { billingAnalysisMode: true });
     fireEvent.click(screen.getByRole('button', { name: '3 задачи без счёта у 2 клиентов' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа по первому делу' }));
@@ -1577,7 +1579,7 @@ describe('TaskJournal', () => {
   it('opens a case directly from marked journal tasks only when they share that case', async () => {
     const first = createTask({ id: 341, title: 'Работа по первому делу', clientCaseId: 101, clientCaseTitle: 'Первое дело', billingStatus: 'unbilled' });
     const second = createTask({ ...first, id: 342, title: 'Работа по второму делу', clientCaseId: 102, clientCaseTitle: 'Второе дело' });
-    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([]));
     await renderJournal([first, second], { billingAnalysisMode: true });
     fireEvent.click(screen.getByRole('button', { name: '2 задачи без счёта у 1 клиента' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа по первому делу' }));
@@ -1601,12 +1603,21 @@ describe('TaskJournal', () => {
       expect.objectContaining({ caseId: 101, activeOnly: true, clientId: first.clientId }), expect.anything());
   });
 
-  it('retries the invoice list and detail independently without losing selected work', async () => {
+  it.each(['transport error', 'short page', 'wrong page', 'duplicates', 'wrong owner'] as const)(
+    'retries the invoice list and detail independently without losing selected work (%s)', async failure => {
     const task = createTask({ id: 341, title: 'Работа для повторной загрузки', billingStatus: 'unbilled' });
     const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Completed',
       clientId: task.clientId, clientCaseId: task.clientCaseId, description: 'Состав оплаченного счёта' };
-    apiMock.getInvoices.mockRejectedValueOnce(new Error('Список счетов временно недоступен'))
-      .mockResolvedValue({ items: [invoice], total: 1 });
+    if (failure === 'transport error') {
+      apiMock.getInvoices.mockRejectedValueOnce(new Error('Список счетов временно недоступен'));
+    } else {
+      const invalidPage = failure === 'short page' ? reconciliationInvoicePage([invoice], 1, 2)
+        : failure === 'wrong page' ? reconciliationInvoicePage([invoice], 2)
+        : failure === 'duplicates' ? reconciliationInvoicePage([invoice, invoice])
+        : reconciliationInvoicePage([{ ...invoice, clientId: 45678 }]);
+      apiMock.getInvoices.mockResolvedValueOnce(invalidPage);
+    }
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([invoice]));
     apiMock.getInvoice.mockRejectedValueOnce(new Error('Состав временно недоступен')).mockResolvedValue(invoice);
     await renderJournal([task], { billingAnalysisMode: true });
     fireEvent.click(screen.getByRole('button', { name: '1 задача без счёта у 1 клиента' }));
@@ -1615,8 +1626,11 @@ describe('TaskJournal', () => {
     const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
     expect(await dialog.findByText('Выбрано задач: 1')).toBeTruthy();
     const taskReads = apiMock.getTaskJournalItems.mock.calls.length;
-    fireEvent.click(await dialog.findByRole('button', { name: 'Повторить загрузку счетов' }));
+    const retryList = await dialog.findByRole('button', { name: 'Повторить загрузку счетов' });
     const picker = dialog.getByRole('combobox', { name: /^Счёт для сверки/ });
+    expect(picker).toHaveProperty('disabled', true);
+    expect(apiMock.getInvoice).not.toHaveBeenCalled();
+    fireEvent.click(retryList);
     await waitFor(() => expect(picker).toHaveProperty('disabled', false));
     fireEvent.click(picker);
     const paidOption = await screen.findByRole('option', { name: /СВ-987.*Оплачен/ });
@@ -1645,7 +1659,7 @@ describe('TaskJournal', () => {
 
     const invoiceDetailReads = apiMock.getInvoice.mock.calls.length;
     const nextInvoice = { ...invoice, id: 988, number: 'СВ-988', description: 'Другой счёт клиента' };
-    apiMock.getInvoices.mockResolvedValueOnce({ items: [nextInvoice], total: 1 });
+    apiMock.getInvoices.mockResolvedValueOnce(reconciliationInvoicePage([nextInvoice]));
     fireEvent.click(dialog.getByRole('button', { name: 'Обновить счета' }));
     expect(await dialog.findByText('Выбранного счёта больше нет на этой странице. Измените отбор или выберите другой счёт.')).toBeTruthy();
     expect(apiMock.getInvoice).toHaveBeenCalledTimes(invoiceDetailReads);
@@ -1671,7 +1685,7 @@ describe('TaskJournal', () => {
     const tasks = [first, second, ...Array.from({ length: 99 }, (_, i) => ({ ...first, id: 702 + i, title: `Работа ${i + 1}` }))];
     const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Completed',
       clientId: first.clientId, clientCaseId: first.clientCaseId, description: 'Состав для сверки' };
-    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([invoice]));
     apiMock.getInvoice.mockResolvedValue(invoice);
     await renderJournal(tasks, { billingAnalysisMode: true, waitForTitle: null });
     fireEvent.click(await screen.findByRole('button', { name: '101 задача без счёта у 1 клиента' }));
@@ -1755,7 +1769,7 @@ describe('TaskJournal', () => {
       clientId: task.clientId, description: 'Старый состав счёта', billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z' };
     const current = { ...invoice, description: 'Новый состав счёта', billingReconciliationUpdatedAt: '2026-11-01T09:00:00Z' };
     const updated = { ...task, title: 'Уточнённая работа', updatedAt: '2026-11-01T09:15:00Z' };
-    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([invoice]));
     apiMock.getInvoice.mockResolvedValueOnce(invoice);
     const attempted = timing === 'after confirmation' ? 1 : 0;
     if (attempted) {
@@ -1805,7 +1819,7 @@ describe('TaskJournal', () => {
     const tasks = [task];
     const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
       clientId: task.clientId, description: 'Состав для повторной сверки', billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z' };
-    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([invoice]));
     apiMock.getInvoice.mockResolvedValue(invoice);
     await renderJournal(tasks, { billingAnalysisMode: true });
     fireEvent.click(screen.getByRole('button', { name: '1 задача без счёта у 1 клиента' }));
@@ -1863,7 +1877,7 @@ describe('TaskJournal', () => {
     const tasks = [first, second];
     const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
       clientId: first.clientId, description: 'Состав счёта' };
-    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([invoice]));
     apiMock.getInvoice.mockImplementation(async id => {
       if (id === 987) return invoice;
       if (access === 'denied') return { ...invoice, id: 988, clientId: 999, number: 'Чужой счёт' };
@@ -1940,7 +1954,7 @@ describe('TaskJournal', () => {
       description: 'Старый состав' };
     const current = { ...original, description: 'Обновлённый состав', billingReconciliationUpdatedAt: '2026-11-01T09:00:00Z' };
     const taskVersion = '2026-11-01T09:15:00Z';
-    apiMock.getInvoices.mockResolvedValue({ items: [original], total: 1 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([original]));
     apiMock.getInvoice.mockResolvedValueOnce(original).mockResolvedValueOnce(original).mockResolvedValueOnce(original).mockResolvedValue(current);
     apiMock.bulkLinkTaskBillingInvoice.mockImplementationOnce(async () => {
       tasks[0] = outcome === 'all'
@@ -2207,7 +2221,7 @@ describe('TaskJournal', () => {
         { id: 1, name: 'Подача заявления', quantity: 1, unit: 'усл', price: 1000 },
         { id: 2, name: 'Работа с другим названием', quantity: 1, unit: 'усл', price: 0 },
       ] };
-    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([invoice]));
     apiMock.getInvoice.mockResolvedValue(invoice);
     await renderJournal([first, second, other], { billingAnalysisMode: true });
     fireEvent.click(screen.getByRole('button', { name: '3 задачи без счёта у 1 клиента' }));
@@ -2268,7 +2282,7 @@ describe('TaskJournal', () => {
       clientId: first.clientId, lineItems: [first.title, unique.title].map((name, index) => ({
         id: index + 1, name, quantity: 1, unit: 'шт', price: 500,
       })) };
-    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([invoice]));
     apiMock.getInvoice.mockResolvedValue(invoice);
     await renderJournal(tasks, { billingAnalysisMode: true, waitForTitle: null });
     fireEvent.change(screen.getByRole('textbox', { name: 'Поиск по контрагенту, делу или наименованию задачи' }), { target: { value: 'Иванов' } });
@@ -2323,7 +2337,7 @@ describe('TaskJournal', () => {
       ...first, id: 1000 + index, title: `Связанная работа ${index + 1}`, billingStatus: 'invoiced', billingInvoiceId: invoice.id,
     }));
     const lastLink = { ...earlierLinks[0], id: 1200, title: ' ПОДГОТОВКА  заявления ' };
-    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([invoice]));
     apiMock.getInvoice.mockResolvedValue(invoice);
     await renderJournal([first, unique], { billingAnalysisMode: true });
     const readTasks = apiMock.getTaskJournalItems.getMockImplementation()!;
@@ -2372,11 +2386,12 @@ describe('TaskJournal', () => {
     };
     const other = { ...invoice, id: 988, number: 'СВ-988' };
     if (scenario === 'shrunk invoice page') {
+      const firstPage = [other, ...Array.from({ length: 24 }, (_, i) => ({ ...other, id: 2000 + i, number: `ТЕСТ-${i}` }))];
       apiMock.getInvoices.mockImplementation(async params => params?.page === 2
-        ? { items: [invoice], total: 26 }
-        : { items: [other], total: 26 });
+        ? reconciliationInvoicePage([invoice], 2, 26)
+        : reconciliationInvoicePage(firstPage, 1, 26));
     } else {
-      apiMock.getInvoices.mockResolvedValue({ items: [invoice, other], total: 2 });
+      apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([invoice, other]));
     }
     apiMock.getInvoice.mockResolvedValueOnce(invoice);
     if (scenario === 'unavailable') {
@@ -2418,8 +2433,8 @@ describe('TaskJournal', () => {
     } else if (scenario === 'shrunk invoice page') {
       let finishInvoiceRefresh!: () => void;
       apiMock.getInvoices.mockImplementationOnce(() => new Promise(resolve => {
-        finishInvoiceRefresh = () => resolve({ items: [], total: 1 });
-      })).mockResolvedValue({ items: [other], total: 1 });
+        finishInvoiceRefresh = () => resolve(reconciliationInvoicePage([other]));
+      })).mockResolvedValue(reconciliationInvoicePage([other]));
       fireEvent.click(dialog.getByRole('button', { name: 'Обновить счета' }));
       await waitFor(() => expect(finishInvoiceRefresh).toBeDefined());
       expect(dialog.getByRole('button', { name: 'Подготовить новый счёт' })).toHaveProperty('disabled', true);
@@ -2440,7 +2455,7 @@ describe('TaskJournal', () => {
           finishSelectionRefresh = () => resolve(readTasks(params, options));
         });
       });
-      apiMock.getInvoices.mockResolvedValueOnce({ items: [other], total: 1 });
+      apiMock.getInvoices.mockResolvedValueOnce(reconciliationInvoicePage([other]));
       const refresh = dialog.getByRole('button', { name: /^Обновить$/ });
       fireEvent.click(refresh);
       await waitFor(() => expect(finishSelectionRefresh).toBeDefined());
@@ -2450,7 +2465,7 @@ describe('TaskJournal', () => {
       await waitFor(() => expect(refresh).toHaveProperty('disabled', false));
     } else {
       if (scenario === 'missing from list') {
-        apiMock.getInvoices.mockResolvedValueOnce({ items: [other], total: 1 });
+        apiMock.getInvoices.mockResolvedValueOnce(reconciliationInvoicePage([other]));
       } else if (scenario === 'list denied') {
         apiMock.getInvoices.mockRejectedValueOnce(new ApiHttpFailure(403, 'Список счетов недоступен.'));
       } else {
@@ -2494,7 +2509,7 @@ describe('TaskJournal', () => {
         id: index + 1, name: task.title, quantity: 1, unit: 'шт', price: 500,
       })),
     };
-    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([invoice]));
     apiMock.getInvoice.mockResolvedValue(invoice);
     const onCreateInvoiceDraft = vi.fn();
     await renderJournal(tasks, { billingAnalysisMode: true, onCreateInvoiceDraft });
@@ -2562,7 +2577,7 @@ describe('TaskJournal', () => {
       clientId: matched.clientId, billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z',
       lineItems: [{ id: 1, name: matched.title, quantity: 1, unit: 'шт', price: 500 }],
     };
-    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([invoice]));
     apiMock.getInvoice.mockResolvedValue(invoice);
     await renderJournal([matched, manual], { billingAnalysisMode: true });
     fireEvent.click(screen.getByRole('button', { name: /2 задачи без счёта/ }));
@@ -2623,7 +2638,7 @@ describe('TaskJournal', () => {
     const current = { ...invoice, description: 'Новый состав счёта', billingReconciliationUpdatedAt: '2026-11-01T09:00:00Z',
       lineItems: change === 'linked duplicate' ? invoice.lineItems : [{ ...invoice.lineItems[0], price: 400 }, invoice.lineItems[1]],
     };
-    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([invoice]));
     apiMock.getInvoice.mockResolvedValueOnce(invoice);
     if (change !== 'changed before confirmation') {
       apiMock.getInvoice.mockResolvedValueOnce(invoice).mockResolvedValueOnce(invoice);
@@ -2695,7 +2710,7 @@ describe('TaskJournal', () => {
       const current = scenario === 'new contract' ? { ...invoice, contractId: 41 }
         : scenario === 'new paid amount' ? { ...invoice, paidAmount: 50 }
           : { ...invoice, lineItems: [{ ...invoice.lineItems[0], quantity: 2, price: 500 }] };
-      apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+      apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([invoice]));
       apiMock.getInvoice.mockResolvedValue(invoice);
       await renderJournal([task], { billingAnalysisMode: true });
       fireEvent.click(screen.getByRole('button', { name: '1 задача без счёта у 1 клиента' }));
@@ -2730,7 +2745,7 @@ describe('TaskJournal', () => {
       expect(dialog.getByRole('checkbox', { name: /№700/ })).toHaveProperty('checked', true);
       expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
       expect(dialogMock.confirm).toHaveBeenCalledTimes(scenario === 'before opening' ? 0 : 1);
-      apiMock.getInvoices.mockResolvedValue({ items: [current], total: 1 });
+      apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([current]));
       apiMock.getInvoice.mockResolvedValue(current);
       apiMock.bulkLinkTaskBillingInvoice.mockResolvedValueOnce([{ ...task, billingInvoiceId: invoice.id }]);
       fireEvent.click(refresh);
@@ -2752,7 +2767,7 @@ describe('TaskJournal', () => {
       const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 500, type: 'Income',
         status: 'Pending', clientId: before.clientId, description: 'Состав для сверки',
         billingReconciliationUpdatedAt: '2026-11-01T09:00:00Z' };
-      apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+      apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([invoice]));
       apiMock.getInvoice.mockResolvedValue(invoice);
       await renderJournal(tasks, { billingAnalysisMode: true });
       fireEvent.click(screen.getByRole('button', { name: /2 задачи без счёта/ }));
@@ -2813,7 +2828,7 @@ describe('TaskJournal', () => {
       clientId: anchor.clientId, clientCaseIds: [anchor.clientCaseId!], contractId: 40,
       lineItems: [{ id: 1, name: same.title, quantity: 1, unit: 'шт', price: 500 }],
     };
-    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([invoice]));
     apiMock.getInvoice.mockResolvedValue(invoice);
     await renderJournal([anchor, same, different], { billingAnalysisMode: true });
     fireEvent.click(screen.getByRole('button', { name: /3 задачи без счёта/ }));
@@ -2858,7 +2873,7 @@ describe('TaskJournal', () => {
           id: index + 1, name: task.title, quantity: 1, unit: 'шт', price: 500,
         })),
       };
-      apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+      apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([invoice]));
       apiMock.getInvoice.mockResolvedValue(invoice);
       await renderJournal(tasks, { billingAnalysisMode: true });
       fireEvent.click(screen.getByRole('button', { name: /3 задачи без счёта/ }));
@@ -2965,7 +2980,7 @@ describe('TaskJournal', () => {
     const first = createTask({ id: 700, title: 'Работа для сверки', billingStatus: 'unbilled' });
     const tasks = [first, ...Array.from({ length: 100 }, (_, index) =>
       createTask({ ...first, id: 701 + index, title: `Следующая работа ${index + 1}` }))];
-    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([]));
     await renderJournal(tasks, { billingAnalysisMode: true, waitForTitle: null });
     fireEvent.click(await screen.findByRole('button', { name: '101 задача без счёта у 1 клиента' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа для сверки' }));
@@ -3013,8 +3028,8 @@ describe('TaskJournal', () => {
       description: 'Состав счёта' };
     const otherInvoice = { ...invoice, id: 988, clientCaseId: 901, clientCaseTitle: 'Другое дело', description: 'Состав другого счёта' };
     apiMock.getInvoices.mockImplementation(async params => params?.contractId === 101
-      ? { items: [invoice], total: 1 }
-      : { items: [invoice, otherInvoice], total: 2 });
+      ? reconciliationInvoicePage([invoice])
+      : reconciliationInvoicePage([invoice, otherInvoice]));
     apiMock.getInvoice.mockImplementation(async id => id === otherInvoice.id ? otherInvoice : invoice);
     const freshVersion = '2026-11-01T09:15:00Z';
     apiMock.bulkLinkTaskBillingInvoice.mockImplementationOnce(async () => {
@@ -3122,7 +3137,7 @@ describe('TaskJournal', () => {
     }));
     let invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
       clientId: first.clientId, billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z', description: 'Состав счёта' };
-    apiMock.getInvoices.mockImplementation(async () => ({ items: [invoice], total: 1 }));
+    apiMock.getInvoices.mockImplementation(async () => reconciliationInvoicePage([invoice]));
     apiMock.getInvoice.mockImplementation(async () => invoice);
     await renderJournal(tasks, { billingAnalysisMode: true, waitForTitle: null });
     fireEvent.change(screen.getByRole('textbox', { name: 'Поиск по контрагенту, делу или наименованию задачи' }), { target: { value: 'Иванов' } });
@@ -3180,7 +3195,7 @@ describe('TaskJournal', () => {
     }));
     const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
       clientId: first.clientId, description: 'Работы по счёту' };
-    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([invoice]));
     apiMock.getInvoice.mockResolvedValue(invoice);
     await renderJournal(tasks, { billingAnalysisMode: true, waitForTitle: null });
     fireEvent.change(screen.getByRole('textbox', { name: 'Поиск по контрагенту, делу или наименованию задачи' }), { target: { value: 'Иванов' } });

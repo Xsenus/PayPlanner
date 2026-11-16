@@ -470,6 +470,31 @@ const isActiveIncomeInvoice = (invoice: Invoice) =>
   invoice.type === 'Income' && invoice.status !== 'Cancelled'
   && invoice.workflowStatus !== 'Cancelled' && !invoice.auditIsDeleted;
 
+function confirmReconciliationInvoicePage(
+  response: Awaited<ReturnType<typeof apiService.getInvoices>>,
+  requestedPage: number,
+  matchesScope: (invoice: Invoice) => boolean,
+) {
+  if (!Number.isSafeInteger(response.total) || response.total < 0 || response.pageSize !== invoicePageSize) {
+    throw new Error('Не удалось подтвердить количество и страницу счетов.');
+  }
+  // The active invoice endpoint returns the last page when the list has shrunk.
+  const page = Math.min(requestedPage, Math.max(1, Math.ceil(response.total / invoicePageSize)));
+  if (response.page !== page) {
+    throw new Error('Не удалось подтвердить количество и страницу счетов.');
+  }
+  const count = Math.min(invoicePageSize, response.total - (page - 1) * invoicePageSize);
+  const ids = new Set<number>();
+  if (response.items.length !== count || !response.items.every(item => {
+    if (!Number.isSafeInteger(item.id) || item.id <= 0 || ids.has(item.id) || !matchesScope(item)) return false;
+    ids.add(item.id);
+    return true;
+  })) {
+    throw new Error('Получен неполный или неожиданный список счетов. Повторите загрузку.');
+  }
+  return page;
+}
+
 function getInvoiceCaseIds(invoice: Invoice | null) {
   const ids = [invoice?.clientCaseId, ...(invoice?.clientCaseIds ?? []), ...(invoice?.clientCases ?? []).map(item => item.id)];
   return new Set(ids.filter((id): id is number => typeof id === 'number' && id > 0));
@@ -1230,21 +1255,22 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       page: invoicePage, pageSize: invoicePageSize,
       search: invoiceFilters.search || undefined, from: invoiceFilters.from || undefined,
       to: invoiceFilters.to || undefined, status: invoiceFilters.status || undefined,
-      sortBy: 'date', sortDir: 'desc' }, { signal: controller.signal })
+      sortBy: 'date', sortDir: 'desc' }, { signal: controller.signal, cache: 'no-store' })
       .then(page => {
         if (controller.signal.aborted) return;
-        const lastPage = Math.max(1, Math.ceil(page.total / invoicePageSize));
-        if (invoicePage > lastPage) {
-          changeInvoicePage(lastPage);
-          return;
-        }
-        const items = page.items.filter(item => isActiveIncomeInvoice(item)
+        const confirmedPage = confirmReconciliationInvoicePage(page, invoicePage, item => isActiveIncomeInvoice(item)
           && (!invoiceFilters.status || item.status === invoiceFilters.status)
           && (item.clientId ?? null) === (clientId ?? null) && (item.legalEntityId ?? null) === (legalEntityId ?? null));
-        setInvoices({ items, total: page.total });
+        if (invoicePage !== confirmedPage) {
+          changeInvoicePage(confirmedPage);
+          return;
+        }
+        setInvoices({ items: page.items, total: page.total });
       })
       .catch(error => {
         if (controller.signal.aborted) return;
+        setInvoices(null);
+        setInvoice(null);
         if (error instanceof ApiHttpFailure && (error.status === 403 || error.status === 404)) {
           markInvoiceUnavailable();
         }
