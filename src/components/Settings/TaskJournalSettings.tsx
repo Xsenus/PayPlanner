@@ -339,7 +339,9 @@ export function TaskJournalSettings({
       toast.success('Настройки журнала задач сохранены.', 'Журнал задач');
     } catch (error) {
       const message = extractDisplayErrorMessage(error, 'Не удалось сохранить настройки журнала задач.');
-      if (message === 'Ответственному за итоговые отчёты нужен доступ ко всем делам.') reloadFinalReportAssignees();
+      if (/^Ответственному за итоговые отчёты нужен доступ ко всем делам(?: и к журналу задач)?\.$/.test(message)) {
+        reloadFinalReportAssignees();
+      }
       toast.error(message, 'Журнал задач');
     } finally {
       setSaving(false);
@@ -768,7 +770,7 @@ export function TaskJournalSettings({
           {finalReportAssigneeUnavailable && (
             <p role="alert" className="mt-2 text-xs text-rose-700">Выбранный сотрудник больше не подходит. Выберите другого или снимите назначение перед сохранением.</p>
           )}
-          <p className="mt-2 text-xs text-gray-600">Выбранному сотруднику нужен доступ ко всем делам. Пока он не назначен, закрытие судебного дела попросит настроить ответственного.</p>
+          <p className="mt-2 text-xs text-gray-600">Выбранному сотруднику нужен доступ ко всем делам и к журналу задач. Назначьте его перед закрытием судебного дела.</p>
         </section>
 
         <section className="rounded-xl border border-cyan-200 bg-cyan-50/50 p-3 text-sm text-gray-700">

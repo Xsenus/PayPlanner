@@ -133,7 +133,7 @@ public class CasesController : ControllerBase
                 : null;
             if (isCourtCase && finalReportAssignee is null)
             {
-                return BadRequest("Перед закрытием дела выберите в настройках журнала задач ответственного за итоговые отчёты с доступом ко всем делам.");
+                return BadRequest(ClientCaseFinalReportTaskService.MissingAssigneeError());
             }
             previousCourtDecisionAt = e.CourtDecisionAt;
             previousNextHearingAt = e.NextHearingAt;

@@ -566,7 +566,7 @@ public class TasksController : ControllerBase
         if (caseFinalReportAssigneeUserId > 0
             && (await ClientCaseFinalReportTaskService.GetEligibleAssigneesAsync(_db, ct, caseFinalReportAssigneeUserId)).Count == 0)
         {
-            return BadRequest(new { message = "Ответственному за итоговые отчёты нужен доступ ко всем делам." });
+            return BadRequest(new { message = ClientCaseFinalReportTaskService.AssigneeAccessError });
         }
         if (courtEventLeaderUserId > 0)
         {

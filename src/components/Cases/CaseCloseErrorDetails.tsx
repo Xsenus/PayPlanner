@@ -1,6 +1,6 @@
 import { useAuth } from '../../contexts/AuthContext';
 
-const finalReportAssigneeError = /^Перед закрытием (?:дела|дел) выберите в настройках журнала задач ответственного за итоговые отчёты с доступом ко всем делам\.$/;
+const finalReportAssigneeError = /^Перед закрытием (?:дела|дел) выберите в настройках журнала задач ответственного за итоговые отчёты с доступом ко всем делам(?: и к журналу задач)?\.$/;
 
 export function isMissingCaseFinalReportAssignee(message: string) {
   return finalReportAssigneeError.test(message);
@@ -16,7 +16,7 @@ export function CaseCloseErrorDetails({ message, onRefresh, refreshLabel = 'Об
   if (!isMissingCaseFinalReportAssignee(message)) return message;
 
   return <>
-    <p>Судебное дело нельзя закрыть, пока в CRM не назначен ответственный за итоговые отчёты с доступом ко всем делам.</p>
+    <p>Для закрытия судебного дела назначьте ответственного за итоговые отчёты. Сотруднику нужен доступ ко всем делам и к журналу задач.</p>
     {isAdmin() ? (
       <p className="mt-1">
         <a href="/?ppTab=settings&settingsSection=tasks#case-final-report" target="_blank" rel="noopener noreferrer"

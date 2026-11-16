@@ -369,7 +369,7 @@ describe('TaskJournalSettings', () => {
 
   it('reloads the final report assignees when the selected employee loses access before saving', async () => {
     apiMock.getCaseFinalReportAssignees.mockResolvedValueOnce([{ id: 8, name: 'Иван Петров' }]).mockResolvedValueOnce([]);
-    apiMock.updateTaskJournalSettings.mockRejectedValueOnce(new Error('Ответственному за итоговые отчёты нужен доступ ко всем делам.'));
+    apiMock.updateTaskJournalSettings.mockRejectedValueOnce(new Error('Ответственному за итоговые отчёты нужен доступ ко всем делам и к журналу задач.'));
     render(<TaskJournalSettings />);
     fireEvent.click(await screen.findByRole('combobox', { name: /Ответственный за итоговые отчёты/u }));
     fireEvent.click(screen.getByRole('option', { name: 'Иван Петров' }));

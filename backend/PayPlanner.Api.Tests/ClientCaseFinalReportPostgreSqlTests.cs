@@ -64,6 +64,7 @@ public sealed class ClientCaseFinalReportPostgreSqlTests
                         CanView = true,
                         ViewScope = DataVisibilityScope.All,
                     },
+                    new RolePermission { Section = RolePermissionCatalog.Tasks, CanView = true, ViewScope = DataVisibilityScope.Own },
                 ],
             };
             var assignee = new User

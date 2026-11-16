@@ -29,6 +29,7 @@ public partial class CasesV2ControllerTests
         await using var seed = Open(); var (user, ids) = await SeedBulkCasesAsync(seed);
         var outsider = await CreateUserAsync(seed, "bulk-outsider@example.local", "Другой", DataVisibilityScope.All);
         var assignee = await CreateUserAsync(seed, "bulk-assignee@example.local", "Новый ответственный", DataVisibilityScope.All);
+        await GrantSectionPermissionAsync(seed, assignee, RolePermissionCatalog.Tasks, viewScope: DataVisibilityScope.Own);
         var clientId = await seed.ClientCases.Where(row => row.Id == ids[0]).Select(row => row.ClientId!.Value).SingleAsync();
         var taskId = await seed.TaskJournalItems.Where(row => row.Status == "new").OrderBy(row => row.Id).Select(row => row.Id).FirstAsync();
         if (target is "owner" or "department")
@@ -114,6 +115,7 @@ public partial class CasesV2ControllerTests
         await using var seed = Open();
         var (actor, ids) = await SeedBulkCasesAsync(seed);
         var newAssignee = await CreateUserAsync(seed, "bulk-new-report-owner@example.test", "Новый получатель отчёта", DataVisibilityScope.All);
+        await GrantSectionPermissionAsync(seed, newAssignee, RolePermissionCatalog.Tasks, viewScope: DataVisibilityScope.Own);
 
         await using var other = Open();
         await using var transaction = await other.Database.BeginTransactionAsync();

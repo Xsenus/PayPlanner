@@ -10809,7 +10809,7 @@ public partial class CasesV2Controller : ControllerBase
                 : null;
             if (isCourtCase && finalReportAssignee is null)
             {
-                return BadRequest("Перед закрытием дела выберите в настройках журнала задач ответственного за итоговые отчёты с доступом ко всем делам.");
+                return BadRequest(ClientCaseFinalReportTaskService.MissingAssigneeError());
             }
             previousNextHearingAt = e.NextHearingAt;
             previousCourtDecisionAt = e.CourtDecisionAt;
@@ -11075,7 +11075,7 @@ public partial class CasesV2Controller : ControllerBase
                 : null;
             if (requiresFinalReportAssignee && finalReportAssignee is null)
             {
-                return BadRequest("Перед закрытием дел выберите в настройках журнала задач ответственного за итоговые отчёты с доступом ко всем делам.");
+                return BadRequest(ClientCaseFinalReportTaskService.MissingAssigneeError(bulk: true));
             }
 
             var actorUserId = User.GetUserId();

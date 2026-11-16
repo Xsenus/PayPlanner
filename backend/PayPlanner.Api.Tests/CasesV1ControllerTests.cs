@@ -19,6 +19,7 @@ public class CasesV1ControllerTests
         await using var db = await CreateContextAsync();
         var lawyer = await CreateUserAsync(db, "v1-final-lawyer@example.com");
         var reportOwner = await CreateUserAsync(db, "v1-final-owner@example.com", viewScope: DataVisibilityScope.All);
+        db.RolePermissions.Add(new RolePermission { RoleId = reportOwner.RoleId, Section = RolePermissionCatalog.Tasks, CanView = true });
         var clientCase = await CreateCaseAsync(db, lawyer.Id, "Судебное дело V1");
         clientCase.CourtName = "Суд общей юрисдикции";
         await db.SaveChangesAsync();

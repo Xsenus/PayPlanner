@@ -118,6 +118,7 @@ public partial class CasesV2ControllerTests
     private static async Task<(User User, int[] Ids)> SeedBulkCasesAsync(PaymentContext db)
     {
         var user = await CreateUserAsync(db, "bulk-atomic@example.local", "Юрист", DataVisibilityScope.All);
+        await GrantSectionPermissionAsync(db, user, RolePermissionCatalog.Tasks, viewScope: DataVisibilityScope.Own);
         var client = new Client { Name = "Синтетический клиент", IsActive = true, ResponsibleUserId = user.Id };
         var first = new ClientCase { Client = client, ResponsibleUserId = user.Id, Title = "Судебное дело", CourtName = "Суд", Status = ClientCaseStatus.Open, EventHistory = "Исходная история", CourtClaimAmount = 123.45m };
         var second = new ClientCase { Client = client, ResponsibleUserId = user.Id, Title = "Обычное дело", Status = ClientCaseStatus.Open, EventHistory = "Исходная история", CourtClaimAmount = 123.45m };

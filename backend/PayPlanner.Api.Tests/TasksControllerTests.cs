@@ -410,9 +410,27 @@ public partial class TasksControllerTests : IDisposable
         var admin = await CreateAdminUserAsync(db, "report-options-admin@example.test", "Администратор");
         var roles = new[]
         {
-            new Role { Name = "report-all", Permissions = [new RolePermission { Section = RolePermissionCatalog.Cases, CanView = true, ViewScope = " ALL " }] },
+            new Role
+            {
+                Name = "report-all",
+                Permissions =
+                [
+                    new RolePermission { Section = RolePermissionCatalog.Cases, CanView = true, ViewScope = " ALL " },
+                    new RolePermission { Section = RolePermissionCatalog.Tasks, CanView = true, ViewScope = DataVisibilityScope.Own },
+                ],
+            },
             new Role { Name = "report-own", Permissions = [new RolePermission { Section = RolePermissionCatalog.Cases, CanView = true, ViewScope = DataVisibilityScope.Own }] },
             new Role { Name = "report-no-view", Permissions = [new RolePermission { Section = RolePermissionCatalog.Cases, CanView = false, ViewScope = DataVisibilityScope.All }] },
+            new Role { Name = "report-no-tasks", Permissions = [new RolePermission { Section = RolePermissionCatalog.Cases, CanView = true, ViewScope = DataVisibilityScope.All }] },
+            new Role
+            {
+                Name = "report-denied-tasks",
+                Permissions =
+                [
+                    new RolePermission { Section = RolePermissionCatalog.Cases, CanView = true, ViewScope = DataVisibilityScope.All },
+                    new RolePermission { Section = RolePermissionCatalog.Tasks, CanView = false, ViewScope = DataVisibilityScope.All },
+                ],
+            },
         };
         var staff = roles.Select((role, index) => new User
         {
@@ -672,8 +690,11 @@ public partial class TasksControllerTests : IDisposable
         Assert.DoesNotContain(page.Items, item => item.Id == hiddenTask.Id);
     }
 
-    [Fact]
-    public async Task UpdateSettings_RejectsFinalReportOwnerWithoutAllCasesAccess()
+    [Theory]
+    [InlineData("own cases")]
+    [InlineData("missing tasks permission")]
+    [InlineData("tasks denied")]
+    public async Task UpdateSettings_RejectsFinalReportOwnerWithoutRequiredAccess(string limitation)
     {
         await using var db = await CreateContextAsync();
         var admin = await CreateAdminUserAsync(db, "final-report-settings-admin@example.com", "Администратор");
@@ -693,13 +714,22 @@ public partial class TasksControllerTests : IDisposable
                     {
                         Section = RolePermissionCatalog.Cases,
                         CanView = true,
-                        ViewScope = DataVisibilityScope.Own,
+                        ViewScope = limitation == "own cases" ? DataVisibilityScope.Own : DataVisibilityScope.All,
                     },
                 ],
             },
         };
         db.Users.Add(restricted);
         await db.SaveChangesAsync();
+        if (limitation != "missing tasks permission")
+        {
+            db.RolePermissions.Add(new RolePermission
+            {
+                RoleId = restricted.RoleId, Section = RolePermissionCatalog.Tasks,
+                CanView = limitation == "own cases", ViewScope = DataVisibilityScope.Own,
+            });
+            await db.SaveChangesAsync();
+        }
 
         var result = await CreateController(db, new RecordingNotificationService(), admin)
             .UpdateSettings(new TaskJournalSettingsRequest
@@ -707,7 +737,8 @@ public partial class TasksControllerTests : IDisposable
                 CaseFinalReportAssigneeUserId = restricted.Id,
             }, CancellationToken.None);
 
-        Assert.IsType<BadRequestObjectResult>(result.Result);
+        var rejected = Assert.IsType<BadRequestObjectResult>(result.Result);
+        Assert.Equal(ClientCaseFinalReportTaskService.AssigneeAccessError, JsonSerializer.SerializeToElement(rejected.Value).GetProperty("message").GetString());
         Assert.False(await db.SystemSettings.AnyAsync(item => item.Key == ClientCaseFinalReportTaskService.AssigneeUserIdSettingKey));
     }
 

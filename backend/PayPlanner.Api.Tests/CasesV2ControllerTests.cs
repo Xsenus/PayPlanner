@@ -7233,6 +7233,12 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
 
         reportAssigneeSetting = await db.SystemSettings.SingleAsync(row => row.Id == reportAssigneeSetting.Id);
         reportAssigneeSetting.Value = reportOwner.Id.ToString();
+        await db.SaveChangesAsync();
+        var hiddenTask = Assert.IsType<BadRequestObjectResult>(await controller.Update(clientCase.Id, closedModel, CancellationToken.None));
+        Assert.Equal(ClientCaseFinalReportTaskService.MissingAssigneeError(), hiddenTask.Value);
+        Assert.Equal(ClientCaseStatus.Open, (await db.ClientCases.AsNoTracking().SingleAsync(item => item.Id == clientCase.Id)).Status);
+        Assert.False(await db.TaskJournalItems.AnyAsync(item => item.IsCaseFinalReport));
+        await GrantSectionPermissionAsync(db, reportOwner, RolePermissionCatalog.Tasks, viewScope: DataVisibilityScope.Own);
         var userTaggedTask = new TaskJournalItem
         {
             ClientId = clientCase.ClientId,
@@ -7508,11 +7514,22 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         });
         await db.SaveChangesAsync();
 
-        var result = await CreateController(db, lawyer).BulkUpdate(new CasesV2Controller.BulkUpdateCasesRequest
+        var controller = CreateController(db, lawyer);
+        var request = new CasesV2Controller.BulkUpdateCasesRequest
         {
             Ids = [courtCase.Id, regularCase.Id],
             Status = ClientCaseStatus.Closed,
-        }, CancellationToken.None);
+        };
+        await GrantSectionPermissionAsync(db, reportOwner, RolePermissionCatalog.Tasks, viewScope: DataVisibilityScope.Own);
+        await db.RolePermissions.Where(item => item.RoleId == reportOwner.RoleId && item.Section == RolePermissionCatalog.Tasks)
+            .ExecuteUpdateAsync(set => set.SetProperty(item => item.CanView, false));
+        Assert.IsType<BadRequestObjectResult>(await controller.BulkUpdate(request, CancellationToken.None));
+        Assert.All(await db.ClientCases.AsNoTracking().ToListAsync(), item => Assert.Equal(ClientCaseStatus.Open, item.Status));
+        Assert.Empty(await db.TaskJournalItems.ToListAsync());
+
+        await db.RolePermissions.Where(item => item.RoleId == reportOwner.RoleId && item.Section == RolePermissionCatalog.Tasks)
+            .ExecuteUpdateAsync(set => set.SetProperty(item => item.CanView, true));
+        var result = await controller.BulkUpdate(request, CancellationToken.None);
 
         Assert.IsType<OkObjectResult>(result);
         var task = Assert.Single(await db.TaskJournalItems.ToListAsync());

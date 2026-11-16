@@ -37,6 +37,7 @@ public partial class CasesV2ControllerTests
             await seed.Clients.Where(row => row.Id == nextClient.Id).ExecuteUpdateAsync(set => set.SetProperty(row => row.ResponsibleUserId, assignee.Id));
         }
         var close = target is "report-user" or "report-permission" or "task" or "new-task";
+        if (close) await GrantSectionPermissionAsync(seed, assignee, RolePermissionCatalog.Tasks, viewScope: DataVisibilityScope.Own);
         if (close) await seed.SystemSettings.ExecuteUpdateAsync(set => set.SetProperty(row => row.Value, assignee.Id.ToString()));
         var source = await seed.ClientCases.AsNoTracking().SingleAsync(row => row.Id == ids[0]); var input = V1CaseInput(source, close ? ClientCaseStatus.Closed : null); input.Title = "Сохранение V1";
         if (target == "legal-delete") { input.ClientId = null; input.LegalEntityId = nextLegal.Id; }
@@ -56,7 +57,7 @@ public partial class CasesV2ControllerTests
                 else if (target == "owner") await other.Clients.Where(row => row.Id == nextClient.Id).ExecuteUpdateAsync(set => set.SetProperty(row => row.ResponsibleUserId, outsider.Id), ct);
                 else if (target == "department") await other.Users.Where(row => row.Id == assignee.Id).ExecuteUpdateAsync(set => set.SetProperty(row => row.DepartmentId, (int?)null).SetProperty(row => row.Department, "Другой отдел"), ct);
                 else if (target == "report-user") await other.Users.Where(row => row.Id == assignee.Id).ExecuteUpdateAsync(set => set.SetProperty(row => row.IsActive, false), ct);
-                else if (target == "report-permission") await other.RolePermissions.Where(row => row.RoleId == assignee.RoleId).ExecuteUpdateAsync(set => set.SetProperty(row => row.CanView, false), ct);
+                else if (target == "report-permission") await other.RolePermissions.Where(row => row.RoleId == assignee.RoleId && row.Section == RolePermissionCatalog.Tasks).ExecuteUpdateAsync(set => set.SetProperty(row => row.CanView, false), ct);
                 else if (target == "task") await other.TaskJournalItems.Where(row => row.Id == taskId).ExecuteUpdateAsync(set => set.SetProperty(row => row.Result, "Параллельный результат"), ct);
                 else { other.TaskJournalItems.Add(new TaskJournalItem { ClientCaseId = source.Id, Title = "Параллельная задача", Status = "new", Result = "", TagsJson = "[]" }); await other.SaveChangesAsync(ct); }
                 await transaction.CommitAsync(ct); committed = true;
@@ -80,7 +81,14 @@ public partial class CasesV2ControllerTests
                 var tasks = await verify.TaskJournalItems.AsNoTracking().ToArrayAsync(); Assert.Equal(4, tasks.Length); Assert.Equal("new", Assert.Single(tasks, row => row.ClientCaseId == ids[1]).Status); Assert.Equal("Сохранённый результат", Assert.Single(tasks, row => row.Title == "Завершённая задача").Result); Assert.Equal(assignee.Id, Assert.Single(tasks, row => row.IsCaseFinalReport).AssigneeUserId); Assert.DoesNotContain(tasks, row => row.Result == "Параллельный результат");
             }
         }
-        Assert.True(await verify.Users.Where(row => row.Id == user.Id).Select(row => row.IsActive).SingleAsync()); Assert.True(await verify.RolePermissions.Where(row => row.RoleId == user.RoleId).Select(row => row.CanEdit).SingleAsync()); Assert.True(await verify.Users.Where(row => row.Id == assignee.Id).Select(row => row.IsActive).SingleAsync()); Assert.True(await verify.RolePermissions.Where(row => row.RoleId == assignee.RoleId).Select(row => row.CanView).SingleAsync()); Assert.True(await verify.Clients.AnyAsync(row => row.Id == nextClient.Id)); Assert.True(await verify.LegalEntities.AnyAsync(row => row.Id == nextLegal.Id)); Assert.Empty(await verify.Payments.ToArrayAsync());
+        Assert.True(await verify.Users.Where(row => row.Id == user.Id).Select(row => row.IsActive).SingleAsync());
+        Assert.True(await verify.RolePermissions.Where(row => row.RoleId == user.RoleId && row.Section == RolePermissionCatalog.Cases).Select(row => row.CanEdit).SingleAsync());
+        Assert.True(await verify.Users.Where(row => row.Id == assignee.Id).Select(row => row.IsActive).SingleAsync());
+        if (close)
+            Assert.True(await verify.RolePermissions.Where(row => row.RoleId == assignee.RoleId && row.Section == RolePermissionCatalog.Tasks).Select(row => row.CanView).SingleAsync());
+        Assert.True(await verify.Clients.AnyAsync(row => row.Id == nextClient.Id));
+        Assert.True(await verify.LegalEntities.AnyAsync(row => row.Id == nextLegal.Id));
+        Assert.Empty(await verify.Payments.ToArrayAsync());
     }
 
     [Fact]

@@ -815,7 +815,7 @@ describe('CasesRegistry', () => {
   it('asks the administrator for a final report assignee when a case editor cannot archive a court case', async () => {
     authState.isAdmin = false;
     vi.mocked(apiService.bulkUpdateCases).mockRejectedValueOnce(new Error(
-      'HTTP 400 Bad Request - Перед закрытием дел выберите в настройках журнала задач ответственного за итоговые отчёты с доступом ко всем делам.'));
+      'HTTP 400 Bad Request - Перед закрытием дел выберите в настройках журнала задач ответственного за итоговые отчёты с доступом ко всем делам и к журналу задач.'));
     render(<CasesRegistry />);
     await screen.findByText('ЗЕМЦОВ - банкротство');
     fireEvent.click(screen.getAllByLabelText('Выбрать дело 2026-001')[0]);
