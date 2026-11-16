@@ -4722,6 +4722,9 @@ export function TaskJournal({
     const originKey = requestedCalendarDepartment ?? returnDepartmentKey;
     const parent = originKey && origin?.ids.has(Number(value))
       ? calendarDepartmentPreference(calendarDepartmentScope, originKey) : null;
+    if (parent && effectiveAssigneeFilter !== value) {
+      setCalendarAnchorPreference(toLocalDateKey(calendarAnchorDate));
+    }
     setCalendarDepartment(department ? calendarDepartmentPreference(calendarDepartmentScope, department) : null);
     setCalendarDepartmentReturn(parent);
     if (!parent) setExpandedCalendarDepartment(null);
@@ -7553,6 +7556,7 @@ export function TaskJournal({
               <button type="button" className="font-semibold text-blue-700 underline"
                 onClick={() => {
                   calendarSelectorContainer.current?.querySelector<HTMLButtonElement>('button[role="combobox"]')?.focus();
+                  setCalendarAnchorPreference(toLocalDateKey(calendarAnchorDate));
                   setCalendarDepartment(calendarDepartmentPreference(calendarDepartmentScope, returnDepartmentKey));
                   setCalendarDepartmentReturn(null);
                   setCalendarEmployee('all');

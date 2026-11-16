@@ -1241,6 +1241,35 @@ describe('TaskJournal', () => {
     expect(date).toHaveProperty('value', '2026-11-21');
   });
 
+  it('keeps the open day in the department when switching to an employee whose local date differs', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-11-20T15:30:00.000Z'));
+    apiMock.getUserSetting.mockImplementation(async (key: string) => key === 'profile.timeZoneId'
+      ? { key, value: 'Europe/Moscow' } : null);
+    const moscow = { id: 7, name: 'Администратор', email: 'admin@example.test', departmentId: 1, department: 'Офис',
+      timeZoneId: 'Europe/Moscow' };
+    const kamchatka = { ...moscow, id: 8, name: 'Анна', email: 'anna@example.test', timeZoneId: 'Asia/Kamchatka' };
+    window.localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({ viewMode: 'calendar', periodMode: 'day' }));
+
+    await renderJournal([createTask()], { initialView: 'calendar', assignees: [moscow, kamchatka], waitForTitle: null });
+    const selector = await screen.findByLabelText('Календарь сотрудника или отдела');
+    await within(selector).findByText('Офис (отдел)');
+    const date = screen.getByLabelText('Перейти к дате календаря');
+    await waitFor(() => expect(date).toHaveProperty('value', '2026-11-20'));
+    fireEvent.change(selector, { target: { value: 'department:1' } });
+    fireEvent.change(selector, { target: { value: '7' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Следующий сотрудник: Анна' }));
+
+    expect(selector).toHaveProperty('value', '8');
+    expect(date).toHaveProperty('value', '2026-11-20');
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(expect.objectContaining({
+      responsibleUserId: 8, calendarTimeZoneId: 'Asia/Kamchatka', from: '2026-11-20', to: '2026-11-20',
+    }), expect.anything()));
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуться к отделу «Офис»' }));
+    expect(selector).toHaveProperty('value', 'department:1');
+    expect(date).toHaveProperty('value', '2026-11-20');
+  });
+
   it('clears the return to an old department when the selected employee moves', async () => {
     const admin = { id: 7, name: 'Администратор', email: 'admin@example.test', departmentId: 1, department: 'Офис' };
     const employee = { ...admin, id: 8, name: 'Анна', email: 'anna@example.test' };
