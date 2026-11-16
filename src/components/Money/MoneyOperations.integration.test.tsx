@@ -4803,6 +4803,24 @@ describe('MoneyOperations integration', () => {
     expect(createCashOrderMock).not.toHaveBeenCalled();
   });
 
+  it.each(['РКО-2026-0042', 'ПКО-2025-0042', 'Ручной номер'])('discards an unconfirmed automatic cash order number (%s)', async suggestion => {
+    const date = '2026-12-31';
+    const unconfirmed = Promise.resolve({ type: 'Incoming', date, number: suggestion });
+    getNextCashOrderNumberMock.mockImplementation((type: string, day: string) => day === date
+      ? unconfirmed : Promise.resolve({ type, date: day, number: `ПКО-${day.slice(0, 4)}-0001` }));
+    render(<MoneyOperations source="Cash" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Создать ордер' }));
+    const fields = within(await screen.findByRole('group', { name: 'Реквизиты кассового ордера' }));
+    fireEvent.change(fields.getByLabelText('Дата'), { target: { value: date } });
+    await waitFor(() => expect(getNextCashOrderNumberMock).toHaveBeenLastCalledWith('Incoming', date, expect.any(AbortSignal)));
+    await act(async () => { await unconfirmed; });
+    const number = fields.getByLabelText('Номер ордера');
+    expect(number).toHaveProperty('placeholder', 'При сохранении');
+    expect(number).toHaveProperty('value', '');
+    expect(number).toHaveProperty('required', false);
+    expect(createCashOrderMock).not.toHaveBeenCalled();
+  });
+
   it('requires a manual cash order number only for the selected exhausted series', async () => {
     operations = [];
     getNextCashOrderNumberMock.mockImplementation(async (type: string, date: string) => {

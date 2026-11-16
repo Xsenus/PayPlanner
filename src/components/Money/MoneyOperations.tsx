@@ -45,7 +45,7 @@ import { apiService } from '../../services/api';
 import { useTabNavigation } from '../../contexts/TabContext';
 import { fromInputToApiDate, toDateInputValue, todayYMDInTimeZone } from '../../utils/dateUtils';
 import { createClientRequestId } from '../../utils/clientRequestId';
-import { CASH_ORDER_NUMBER_MAX_LENGTH, CASH_ORDER_NUMBER_SERIES_MESSAGE, matchesCashOrderSeries } from '../../utils/cashOrderNumbers';
+import { CASH_ORDER_NUMBER_MAX_LENGTH, CASH_ORDER_NUMBER_SERIES_MESSAGE, isCashOrderSeriesSuggestion, matchesCashOrderSeries } from '../../utils/cashOrderNumbers';
 import { getDocumentCreationScope, readPendingDocumentCreations, setPendingDocumentCreation } from '../../utils/documentCreationRecovery';
 import { formatDateTimeInTimeZone } from '../../utils/timeZoneDate';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
@@ -928,7 +928,7 @@ function CashOrderModal({
     const controller = new AbortController();
     void apiService.getNextCashOrderNumber(previewType, previewDate, controller.signal).then(next => {
       if (!controller.signal.aborted && next.type === previewType && next.date.slice(0, 10) === previewDate && next.number
-        && matchesCashOrderSeries(next.number, previewType, previewDate)) {
+        && isCashOrderSeriesSuggestion(next.number, previewType, previewDate)) {
         setNumberPreview({ order, type: previewType, date: previewDate, number: next.number });
       }
     }).catch(error => {

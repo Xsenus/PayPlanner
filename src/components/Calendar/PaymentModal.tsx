@@ -31,7 +31,7 @@ import type {
 } from '../../types';
 import { toDateInputValue, fromInputToApiDate, todayYMDInTimeZone, toRuDate } from '../../utils/dateUtils';
 import { buildOptionsWithSelected } from '../../utils/formOptions';
-import { CASH_ORDER_NUMBER_LENGTH_MESSAGE, CASH_ORDER_NUMBER_MAX_LENGTH, CASH_ORDER_NUMBER_SERIES_MESSAGE, matchesCashOrderSeries } from '../../utils/cashOrderNumbers';
+import { CASH_ORDER_NUMBER_LENGTH_MESSAGE, CASH_ORDER_NUMBER_MAX_LENGTH, CASH_ORDER_NUMBER_SERIES_MESSAGE, isCashOrderSeriesSuggestion, matchesCashOrderSeries } from '../../utils/cashOrderNumbers';
 import { isHttpErrorStatus } from '../../utils/errorUtils';
 import { ClientStatusBadge } from '../Clients/ClientStatusBadge';
 import { useDialog } from '../../hooks/useDialog';
@@ -997,7 +997,7 @@ export function PaymentModal({
       .getNextCashOrderNumber(cashOrderType, documentDate, controller.signal)
       .then((result) => {
         if (!current() || !result?.number || result.type !== cashOrderType || toDateInputValue(result.date) !== documentDate
-          || !matchesCashOrderSeries(result.number, cashOrderType, documentDate)) return;
+          || !isCashOrderSeriesSuggestion(result.number, cashOrderType, documentDate)) return;
 
         setFormData((prev) => {
           if (!current() || prev.paymentSourceId !== cashOrderSourceId || prev.type !== paymentType
