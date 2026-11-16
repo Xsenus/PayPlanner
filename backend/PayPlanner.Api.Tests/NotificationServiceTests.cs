@@ -2551,6 +2551,50 @@ public partial class NotificationServiceTests
         Assert.False(await db.NotificationDeliveries.AnyAsync());
     }
 
+    [Theory]
+    [InlineData("unchanged")]
+    [InlineData("closed")]
+    [InlineData("cancelled")]
+    [InlineData("assignee removed")]
+    public async Task NotifyTaskReminderAsync_RechecksAssignmentAndStatusBeforeCreatingInboxEntry(string change)
+    {
+        var interceptor = new ChangeTaskDuringReminderDuplicateCheck(change);
+        await using var db = await CreateContextAsync(interceptor);
+        var assignee = await CreateUserAsync(db, "inbox-reminder-assignee@example.com");
+        var dueAt = new DateTime(2026, 6, 4, 10, 0, 0, DateTimeKind.Utc);
+        var task = new TaskJournalItem
+        {
+            ObjectName = "Дело клиента",
+            Title = "Напоминание исполнителю",
+            AssigneeUserId = assignee.Id,
+            DueAt = dueAt,
+            RemindersJson = "[\"atDue\"]",
+            ChannelsJson = "[\"inApp\"]",
+            Status = "new",
+        };
+        db.TaskJournalItems.Add(task);
+        await db.SaveChangesAsync();
+        var snapshot = await db.TaskJournalItems.AsNoTracking().SingleAsync();
+        interceptor.TaskId = task.Id;
+        var realtime = new RecordingRealtimeNotificationPublisher();
+        var service = CreateService(db, new RecordingEmailService(), new RecordingTelegramService(), realtime);
+
+        Assert.Empty(await service.NotifyTaskReminderAsync(snapshot, "atDue", dueAt));
+
+        Assert.True(interceptor.Triggered);
+        if (change == "unchanged")
+        {
+            var notification = await db.UserNotifications.SingleAsync();
+            Assert.Equal(assignee.Id, notification.RecipientUserId);
+            Assert.Equal(notification.Id, Assert.Single(realtime.Notifications).Id);
+        }
+        else
+        {
+            Assert.False(await db.UserNotifications.AnyAsync());
+            Assert.Empty(realtime.Notifications);
+        }
+    }
+
     [Fact]
     public async Task NotifyTaskReminderAsync_SendsWebPushForAtDueWhenEnabled()
     {
@@ -12278,6 +12322,41 @@ public partial class NotificationServiceTests
         {
             ReaderCommands.Add(command.CommandText);
             return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class ChangeTaskDuringReminderDuplicateCheck(string change) : DbCommandInterceptor
+    {
+        public int TaskId { get; set; }
+        public bool Triggered { get; private set; }
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (TaskId <= 0 || Triggered
+                || !command.CommandText.Contains("FROM \"UserNotifications\"", StringComparison.Ordinal)
+                || !command.Parameters.Cast<DbParameter>().Any(parameter =>
+                    Equals(parameter.Value, $"task:{TaskId}:reminder:atDue:20260604100000")))
+                return result;
+
+            Triggered = true;
+            if (change == "unchanged") return result;
+            using var update = command.Connection!.CreateCommand();
+            update.Transaction = command.Transaction;
+            update.CommandText = change switch
+            {
+                "closed" => """UPDATE "TaskJournalItems" SET "Status" = 'done' WHERE "Id" = @id""",
+                "cancelled" => """UPDATE "TaskJournalItems" SET "Status" = 'cancelled' WHERE "Id" = @id""",
+                "assignee removed" => """UPDATE "TaskJournalItems" SET "AssigneeUserId" = NULL WHERE "Id" = @id""",
+                _ => throw new ArgumentOutOfRangeException(nameof(change)),
+            };
+            var id = update.CreateParameter();
+            id.ParameterName = "@id";
+            id.Value = TaskId;
+            update.Parameters.Add(id);
+            Assert.Equal(1, await update.ExecuteNonQueryAsync(cancellationToken));
+            return result;
         }
     }
 

@@ -669,11 +669,11 @@ public sealed class YandexDiskControllerTests
 
         Assert.IsType<NotFoundResult>(await controller.DownloadVerifiedCaseFolderFile(clientCase.Id, document.Id, "other.pdf", bound.Version, ct));
         Assert.IsType<BadRequestObjectResult>(await controller.DownloadVerifiedCaseFolderFile(clientCase.Id, document.Id, "Суд/report.pdf", bound.Version, ct));
-        var verified = Assert.IsType<FileStreamResult>(await controller.DownloadVerifiedCaseFolderFile(clientCase.Id, document.Id, "Суд/report.pdf",
+        var verifiedDownload = Assert.IsType<FileStreamResult>(await controller.DownloadVerifiedCaseFolderFile(clientCase.Id, document.Id, "Суд/report.pdf",
             bound.Version, ct, "selected-subfolder"));
         Assert.False(reader.Stream!.CanRead);
         Assert.Equal("selected-subfolder", service.LastBoundFileFolderVersion);
-        await using (var content = verified.FileStream)
+        await using (var content = verifiedDownload.FileStream)
         {
             Assert.Equal(1, content.ReadByte());
         }

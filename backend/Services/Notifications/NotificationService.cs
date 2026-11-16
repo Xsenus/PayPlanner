@@ -688,12 +688,9 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 .Where(recipientNotificationChannels[recipientUserId].Contains)
                 .ToList();
             externalRecipients.TryGetValue(recipientUserId, out var recipient);
-            if ((!inAppEnabled && (enabledChannels.Count == 0 || recipient is null))
-                || !await _context.TaskJournalItems.AsNoTracking().ForCurrentAssignee(recipientUserId)
-                    .AnyAsync(current => current.Id == task.Id
-                        && current.DueAt == task.DueAt
-                        && current.RemindersJson == task.RemindersJson
-                        && current.ChannelsJson == task.ChannelsJson, cancellationToken))
+            var hasExternalDelivery = enabledChannels.Count > 0 && recipient is not null;
+            if ((!inAppEnabled && !hasExternalDelivery)
+                || (hasExternalDelivery && !await IsTaskReminderSnapshotCurrentAsync(task, recipientUserId, cancellationToken)))
             {
                 continue;
             }
@@ -742,6 +739,14 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
 
         return deliveries;
     }
+
+    private Task<bool> IsTaskReminderSnapshotCurrentAsync(TaskJournalItem task, int recipientUserId, CancellationToken ct)
+        => _context.TaskJournalItems.AsNoTracking().ForCurrentAssignee(recipientUserId)
+            .AnyAsync(current => current.Id == task.Id
+                && current.DueAt == task.DueAt
+                && current.RemindersJson == task.RemindersJson
+                && current.ChannelsJson == task.ChannelsJson
+                && current.SalesRequestId == task.SalesRequestId, ct);
 
     public async Task<IReadOnlyList<NotificationDelivery>> NotifyTaskAssignedAsync(
         TaskJournalItem task,
@@ -5111,6 +5116,11 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 notificationEvent.ObjectId);
             return false;
         }
+
+        // The scheduled snapshot can become stale while looking up duplicates or visibility.
+        if (type == UserNotificationTypes.TaskReminder && notificationEvent.Task is { } reminderTask
+            && !await IsTaskReminderSnapshotCurrentAsync(reminderTask, notificationEvent.RecipientUserId, cancellationToken))
+            return false;
 
         var notification = new UserNotification
         {

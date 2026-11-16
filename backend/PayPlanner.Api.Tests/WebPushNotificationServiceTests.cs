@@ -420,7 +420,7 @@ public class WebPushNotificationServiceTests
             TaskJournalItemId = task.Id,
             MetadataJson = schedule switch
             {
-                "daily-no-metadata" => null,
+                "daily-no-metadata" => string.Empty,
                 "daily-no-source-deadline" or "ordinary-no-source-deadline" => "{}",
                 _ => JsonSerializer.Serialize(new { dueAt }),
             },
