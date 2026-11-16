@@ -1211,6 +1211,36 @@ describe('TaskJournal', () => {
     expect(screen.queryByRole('button', { name: back })).toBeNull();
   });
 
+  it('moves between current department members without changing the selected calendar date', async () => {
+    const first = { id: 7, name: 'Администратор', email: 'admin@example.test', departmentId: 1, department: 'Офис' };
+    const second = { ...first, id: 8, name: 'Анна', email: 'anna@example.test' };
+    const third = { ...first, id: 9, name: 'Борис', email: 'boris@example.test' };
+    const other = { ...first, id: 10, name: 'Мария', departmentId: 2, department: 'Бухгалтерия' };
+    await renderJournal([createTask()], { initialView: 'calendar', assignees: [first, second, third, other], waitForTitle: null });
+    const select = await screen.findByLabelText('Календарь сотрудника или отдела');
+    await within(select).findByText('Офис (отдел)');
+    const date = screen.getByLabelText('Перейти к дате календаря');
+    fireEvent.change(date, { target: { value: '2026-11-21' } });
+    fireEvent.change(select, { target: { value: 'department:1' } });
+    fireEvent.change(select, { target: { value: '8' } });
+    const group = () => within(screen.getByRole('group', { name: 'Календари сотрудников отдела' }));
+    expect(group().getByRole('button', { name: 'Предыдущий сотрудник: Администратор' })).toBeTruthy();
+    fireEvent.click(group().getByRole('button', { name: 'Следующий сотрудник: Борис' }));
+    expect(select).toHaveProperty('value', '9');
+    expect(date).toHaveProperty('value', '2026-11-21');
+    expect(group().getByRole('button', { name: 'Следующий сотрудник' })).toHaveProperty('disabled', true);
+    fireEvent.click(group().getByRole('button', { name: 'Предыдущий сотрудник: Анна' }));
+    expect(select).toHaveProperty('value', '8');
+    apiMock.getTaskJournalAssignees.mockResolvedValueOnce([first, second,
+      { ...third, departmentId: 2, department: 'Бухгалтерия' }, other]);
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить список календарей' }));
+    await waitFor(() => expect(group().getByRole('button', { name: 'Следующий сотрудник' })).toHaveProperty('disabled', true));
+    expect(group().queryByRole('button', { name: /Борис|Мария/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуться к отделу «Офис»' }));
+    expect(select).toHaveProperty('value', 'department:1');
+    expect(date).toHaveProperty('value', '2026-11-21');
+  });
+
   it('clears the return to an old department when the selected employee moves', async () => {
     const admin = { id: 7, name: 'Администратор', email: 'admin@example.test', departmentId: 1, department: 'Офис' };
     const employee = { ...admin, id: 8, name: 'Анна', email: 'anna@example.test' };

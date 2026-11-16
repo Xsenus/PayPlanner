@@ -4695,6 +4695,11 @@ export function TaskJournal({
   const previousDepartment = returnDepartmentKey ? calendarDepartments.get(returnDepartmentKey) : undefined;
   const returnDepartment = selectedCalendarEmployee && previousDepartment?.ids.has(selectedCalendarEmployee.id)
     ? previousDepartment : undefined;
+  const returnDepartmentEmployees = returnDepartment
+    ? calendarAssigneeLabels.filter(employee => returnDepartment.ids.has(employee.id)) : [];
+  const employeeIndex = returnDepartmentEmployees.findIndex(employee => employee.id === selectedCalendarEmployee?.id);
+  const previousDepartmentEmployee = employeeIndex > 0 ? returnDepartmentEmployees[employeeIndex - 1] : undefined;
+  const nextDepartmentEmployee = employeeIndex >= 0 ? returnDepartmentEmployees[employeeIndex + 1] : undefined;
   useEffect(() => {
     if (!selectedCalendarEmployee || !calendarDepartmentReturn || returnDepartment) return;
     setCalendarDepartmentReturn(previous => previous === calendarDepartmentReturn ? null : previous);
@@ -7529,6 +7534,20 @@ export function TaskJournal({
               <p id={calendarPickerStatusId} role="status" className="basis-full text-xs font-normal text-slate-600">
                 {calendarPickerStatus}
               </p>
+            )}
+            {returnDepartment && returnDepartmentEmployees.length > 1 && (
+              <div role="group" aria-label="Календари сотрудников отдела" className="inline-flex flex-wrap gap-2">
+                {([
+                  ['Предыдущий сотрудник', previousDepartmentEmployee],
+                  ['Следующий сотрудник', nextDepartmentEmployee],
+                ] as const).map(([label, employee]) => (
+                  <button key={label} type="button" disabled={!employee}
+                    className="font-semibold text-blue-700 underline disabled:text-slate-500 disabled:no-underline"
+                    onClick={() => { if (employee) selectCalendar(String(employee.id)); }}>
+                    {employee ? `${label}: ${employee.label}` : label}
+                  </button>
+                ))}
+              </div>
             )}
             {returnDepartment && returnDepartmentKey && (
               <button type="button" className="font-semibold text-blue-700 underline"
