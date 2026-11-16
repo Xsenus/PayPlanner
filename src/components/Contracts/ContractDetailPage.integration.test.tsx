@@ -3078,6 +3078,43 @@ describe('ContractDetailPage integration', () => {
       { expectedUnpaidInstallmentAmount: 400, expectedContractId: 77, expectedInstallmentCancellationVersion: 'reviewed' });
   });
 
+  it('requires the whole eligible schedule before closing even a small part of its debt', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.accounts.canEdit = true;
+    const first = { id: 51, dueDate: '2026-07-01', amount: 700, paid: 600, outstanding: 100,
+      cancelledAmount: 0, hasReceivedMoney: true };
+    const last = { id: 52, dueDate: '2026-08-01', amount: 300, paid: 0, outstanding: 300,
+      cancelledAmount: 0, hasReceivedMoney: false };
+    const invoice = { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1000, paid: 600, outstanding: 400,
+      ownershipConfirmed: true, installmentCancellationVersion: 'schedule-version', closableInstallmentOutstanding: 400 };
+    const check = { contractId: 77, contractStatus: 'Concluded' as const, financialReviewVersion: 'first',
+      hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 400, invoiceCount: 1,
+      hasStandalonePayments: false, standalonePayments: [], settlementVersion: 'first',
+      invoices: [{ ...invoice, installments: [first] }] };
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValueOnce(check).mockResolvedValueOnce({
+      ...check, financialReviewVersion: 'second', settlementVersion: 'second', invoices: [{ ...invoice, installments: [first, last] }],
+    });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    fireEvent.change(await dialog.findByLabelText('Согласованная итоговая сумма по договору'), { target: { value: '900' } });
+    expect(dialog.getByText(/Не удалось сверить остаток по графику/)).toBeTruthy();
+    expect(dialog.getByText(/В этом окне можно закрыть 0 ₽\. Отдельно нужно сверить 100 ₽/)).toBeTruthy();
+    expect(dialog.getByRole('button', { name: 'Закрыть остатки взносов' })).toHaveProperty('disabled', true);
+    expect(apiService.cancelInvoice).not.toHaveBeenCalled();
+
+    fireEvent.click(dialog.getByRole('button', { name: 'Обновить счета и платежи' }));
+    const confirm = await dialog.findByRole('button', { name: 'Подтвердить новый расчёт' });
+    expect(dialog.getByRole('button', { name: 'Закрыть остатки взносов' })).toHaveProperty('disabled', true);
+    fireEvent.click(confirm);
+    fireEvent.click(dialog.getByRole('button', { name: 'Закрыть остатки взносов' }));
+    expect(dialog.getByLabelText('Сумма к закрытию по счёту Д-41')).toHaveProperty('value', '100');
+    const preview = within(dialog.getByRole('table', { name: 'Что изменится в графике' }));
+    expect(preview.getByRole('rowheader', { name: '01.08.2026' })).toBeTruthy();
+    expect(preview.queryByRole('rowheader', { name: '01.07.2026' })).toBeNull();
+    expect(apiService.cancelInvoice).not.toHaveBeenCalled();
+  });
+
   it('submits the confirmed outstanding amount for an invoice without installments', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.accounts.canEdit = true;

@@ -231,9 +231,21 @@ function compareFinancialReviewRows<T extends FinancialReviewRow>(previous: Fina
 const closableInvoiceAmount = (invoice: TerminationInvoice | undefined) =>
   invoice?.closableDirectOutstanding || invoice?.closableInstallmentOutstanding || invoice?.cancellableInstallmentAmount || 0;
 
-function invoiceClosureLimitCents(invoice: TerminationInvoice, agreementLimit: number | null): number {
+function confirmsClosableInstallments(invoice: TerminationInvoice): boolean {
+  if (invoice.closableDirectOutstanding) return true;
+  const schedule = invoice.installments;
+  if (!schedule?.length) return false;
+  const unpaidOnly = !invoice.closableInstallmentOutstanding;
+  if (unpaidOnly && schedule.some(item => item.outstanding > 0 && item.hasReceivedMoney === undefined)) return false;
+  const eligible = schedule.reduce((sum, item) =>
+    sum + (unpaidOnly && item.hasReceivedMoney ? 0 : nonnegativeCents(item.outstanding)), 0);
+  return eligible === nonnegativeCents(closableInvoiceAmount(invoice));
+}
+
+function invoiceClosureLimitCents(invoice: TerminationInvoice, agreementLimit: number | null, requireConfirmedSchedule: boolean): number {
   const available = nonnegativeCents(Math.min(invoice.outstanding, closableInvoiceAmount(invoice)));
   if (!invoice.installmentCancellationVersion || !Number.isSafeInteger(available) || available <= 0) return 0;
+  if (requireConfirmedSchedule && !confirmsClosableInstallments(invoice)) return 0;
   return agreementLimit === null ? available : Math.min(available, agreementLimit);
 }
 
@@ -534,11 +546,13 @@ export function ContractTerminationDialog({
     : settlementOutcome?.offset ? 'Зачёт нужно оформить отдельной операцией.' : null;
   const hasPendingDebtClosure = difference !== null && debtToCancel > 0;
   const agreementLimit = difference === null ? null : debtToCancel;
+  const requireConfirmedSchedule = check?.contractId !== undefined;
   const availableClosureCents = canCancelInstallments && hasPendingDebtClosure
-    ? invoices.reduce((sum, invoice) => Math.min(debtToCancel, sum + invoiceClosureLimitCents(invoice, agreementLimit)), 0)
+    ? invoices.reduce((sum, invoice) => Math.min(debtToCancel, sum + invoiceClosureLimitCents(invoice, agreementLimit, requireConfirmedSchedule)), 0)
     : 0;
   const cancellationCents = cancellation ? nonnegativeCents(cancellation.amount) : 0;
-  const cancellationLimit = selectedInvoice ? invoiceClosureLimitCents(selectedInvoice, agreementLimit) : 0;
+  const cancellationScheduleConfirmed = !selectedInvoice || !requireConfirmedSchedule || confirmsClosableInstallments(selectedInvoice);
+  const cancellationLimit = selectedInvoice ? invoiceClosureLimitCents(selectedInvoice, agreementLimit, requireConfirmedSchedule) : 0;
   const amountToClose = inputCents(cancellationAmount);
   const validCancellationAmount = Number.isSafeInteger(amountToClose) && amountToClose > 0 && amountToClose <= cancellationLimit;
   const partialClose = validCancellationAmount && amountToClose < cancellationCents;
@@ -854,7 +868,7 @@ export function ContractTerminationDialog({
                   </thead>
                   <tbody>{invoices.map(invoice => {
                     const closableAmount = closableInvoiceAmount(invoice);
-                    const limitCents = invoiceClosureLimitCents(invoice, agreementLimit);
+                    const limitCents = invoiceClosureLimitCents(invoice, agreementLimit, requireConfirmedSchedule);
                     return (
                       <tr key={invoice.id} className="border-t border-slate-100">
                         <th scope="row" className="px-3 py-2 text-left font-normal">
@@ -884,7 +898,9 @@ export function ContractTerminationDialog({
                                 setNotice('');
                               }}>{invoice.closableDirectOutstanding ? 'Закрыть остаток счёта'
                                 : invoice.closableInstallmentOutstanding ? 'Закрыть остатки взносов' : 'Отменить взносы'}</button>
-                            {hasPendingDebtClosure && <p className="mt-1 text-xs text-slate-600">
+                            {requireConfirmedSchedule && !confirmsClosableInstallments(invoice) ? (
+                              <p className="mt-1 text-xs text-amber-900">Не удалось сверить остаток по графику. Обновите счета и платежи.</p>
+                            ) : hasPendingDebtClosure && <p className="mt-1 text-xs text-slate-600">
                               По соглашению можно закрыть до {moneyFromCents(limitCents)}
                             </p>}
                           </>)}
@@ -942,7 +958,9 @@ export function ContractTerminationDialog({
             })}
             {cancellation && (
               <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
-                {cancellationConflict ? (
+                {!cancellationScheduleConfirmed ? (
+                  <p role="alert">Не удалось сверить остаток по графику выбранного счёта. Обновите счета и платежи.</p>
+                ) : cancellationConflict ? (
                   <p role="alert">По соглашению можно отменить не больше {moneyFromCents(debtToCancel)} текущего долга. По счёту {cancellation.number} эта операция закрывает {money(cancellation.amount)}. Вернитесь к списку счетов и проверьте, какой остаток можно закрыть целиком.</p>
                 ) : !validCancellationAmount ? (
                   <>
