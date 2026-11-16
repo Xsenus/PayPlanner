@@ -45,6 +45,14 @@ const props = {
   onOpenInvoice: vi.fn(),
 };
 
+function invoicePage(total: number, page: number, first: Invoice) {
+  const pageSize = 5;
+  const count = Math.min(pageSize, Math.max(0, total - (page - 1) * pageSize));
+  const items = Array.from({ length: count }, (_, index) => index === 0 ? first
+    : { ...first, id: first.id + 1000 + index, number: `${first.number}-${index}` });
+  return { total, page, pageSize, items };
+}
+
 describe('AccountingOverview', () => {
   afterEach(() => vi.useRealTimers());
 
@@ -1540,12 +1548,10 @@ describe('AccountingOverview', () => {
       overdue: empty, overdueOutstanding: 400, outstandingInvoiceCount: 12,
     });
     const list = vi.mocked(apiService.getInvoices);
-    list.mockImplementation(async query => ({
-      total: query?.overdueOnly ? 6 : 12, page: query?.page ?? 1, pageSize: 5, items: [{
-        id: query?.page ?? 1, number: `${query?.type}-${query?.overdueOnly ? 'просрочка' : 'остаток'}-${query?.page}`,
-        date: '2026-11-11', createdAt: '2026-11-11', amount: 500, type: query?.type ?? 'Income', status: 'Processing',
-        isPaid: false, outstandingAmount: 250, overdueOutstanding: query?.overdueOnly ? 100 : 0,
-      }],
+    list.mockImplementation(async query => invoicePage(query?.overdueOnly ? 6 : 12, query?.page ?? 1, {
+      id: query?.page ?? 1, number: `${query?.type}-${query?.overdueOnly ? 'просрочка' : 'остаток'}-${query?.page}`,
+      date: '2026-11-11', createdAt: '2026-11-11', amount: 500, type: query?.type ?? 'Income', status: 'Processing',
+      isPaid: false, outstandingAmount: 250, overdueOutstanding: query?.overdueOnly ? 100 : 0,
     }));
     render(<AccountingOverview {...props} canViewAccounts />);
     const income = within(screen.getByRole('heading', { name: 'Доходные счета за период' }).closest('section')!);
@@ -2481,16 +2487,15 @@ describe('AccountingOverview', () => {
     vi.mocked(apiService.getPayablesDashboard).mockResolvedValue({
       totalOutstanding: 0, overdueOutstanding: 0, upcomingOutstanding: 0, supplierCount: 0, paymentCount: 0, dueBuckets: [], suppliers: [],
     });
-    vi.mocked(apiService.getInvoices).mockImplementation(async params => ({
-      total: params?.type === 'Income' ? 7 : 1, page: 1, pageSize: 5,
-      items: [{
-        id: params?.type === 'Income' ? 17 : 48,
-        number: params?.type === 'Income' ? 'Д-17' : 'Р-48',
+    vi.mocked(apiService.getInvoices).mockImplementation(async params => {
+      const income = params?.type === 'Income';
+      return invoicePage(income ? 7 : 1, 1, {
+        id: income ? 17 : 48, number: income ? 'Д-17' : 'Р-48',
         date: '2026-11-12', createdAt: '2026-11-12', amount: 1250,
         type: params?.type ?? 'Income', status: 'Pending', isPaid: false,
-        clientName: 'Клиент', expenseLegalEntityName: 'Поставщик',
-      }],
-    }));
+        ...(income ? { clientName: 'Клиент' } : { expenseLegalEntityName: 'Поставщик' }),
+      });
+    });
     render(<AccountingOverview {...props} canViewAccounts />);
 
     const income = within((await screen.findByRole('heading', { name: 'Доходные счета за период' })).closest('section')!);
@@ -2501,9 +2506,10 @@ describe('AccountingOverview', () => {
 
     fireEvent.click(incomeToggle);
     const incomeInvoice = await income.findByRole('button', { name: 'Счёт № Д-17' });
-    expect(income.getByText('12.11.2026').getAttribute('datetime')).toBe('2026-11-12');
-    expect(income.getByText(/Клиент/)).toBeTruthy();
-    expect(income.getByText('Показано 1 из 7 счетов.')).toBeTruthy();
+    const incomeRow = within(incomeInvoice.closest('li')!);
+    expect(incomeRow.getByText('12.11.2026').getAttribute('datetime')).toBe('2026-11-12');
+    expect(incomeRow.getByText(/Клиент/)).toBeTruthy();
+    expect(income.getByText('Показано 5 из 7 счетов.')).toBeTruthy();
     expect(apiService.getInvoices).toHaveBeenCalledExactlyOnceWith(
       { from: '2026-11-01', to: '2026-11-13', type: 'Income', page: 1, pageSize: 5, sortBy: 'date', sortDir: 'desc' },
       { signal: expect.any(AbortSignal) },
@@ -2548,11 +2554,10 @@ describe('AccountingOverview', () => {
       const type = query?.type ?? 'Income';
       const page = paid || query?.to === '2026-11-12' ? 1 : query?.page ?? 1;
       const id = (type === 'Income' ? 100 : 200) + page;
-      return {
-        total: paid ? 5 : 6, page, pageSize: 5,
-        items: [{ id, number: String(id), date: '2026-11-12', createdAt: '2026-11-12',
-          type, amount: 150, outstandingAmount: 100, status: 'Pending', isPaid: false }],
-      };
+      return invoicePage(paid ? 5 : 6, page, {
+        id, number: String(id), date: '2026-11-12', createdAt: '2026-11-12',
+        type, amount: 150, outstandingAmount: 100, status: 'Pending', isPaid: false,
+      });
     });
 
     function OverviewRoute() {
@@ -2588,7 +2593,7 @@ describe('AccountingOverview', () => {
       .toEqual([['Expense', 1, '2026-11-12'], ['Income', 1, '2026-11-12']]);
   });
 
-  it.each(['direction', 'period', 'page', 'duplicate'] as const)('rejects an unconfirmed page of recent invoices (%s)', async mismatch => {
+  it.each(['direction', 'period', 'page', 'duplicate', 'truncated', 'empty'] as const)('rejects an unconfirmed page of recent invoices (%s)', async mismatch => {
     vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({
@@ -2596,12 +2601,14 @@ describe('AccountingOverview', () => {
     });
     const invoice: Invoice = { id: 17, number: 'Д-17', date: '2026-11-12', createdAt: '2026-11-12',
       amount: 1250, type: 'Income', status: 'Pending', isPaid: false };
-    const correct = { total: 6, page: 1, pageSize: 5, items: [invoice] };
+    const correct = invoicePage(6, 1, invoice);
     const invalid = {
-      direction: { ...correct, items: [{ ...invoice, type: 'Expense' as const }] },
-      period: { ...correct, items: [{ ...invoice, date: '2026-11-14' }] },
+      direction: { ...correct, items: [{ ...invoice, type: 'Expense' as const }, ...correct.items.slice(1)] },
+      period: { ...correct, items: [{ ...invoice, date: '2026-11-14' }, ...correct.items.slice(1)] },
       page: { ...correct, page: 2 },
-      duplicate: { ...correct, items: [invoice, invoice] },
+      duplicate: { ...correct, items: [invoice, invoice, ...correct.items.slice(2)] },
+      truncated: { ...correct, items: correct.items.slice(0, 4) },
+      empty: { ...correct, items: [] },
     }[mismatch];
     const invoices = vi.mocked(apiService.getInvoices).mockResolvedValueOnce(invalid).mockResolvedValueOnce(correct);
     render(<AccountingOverview {...props} canViewAccounts />);
@@ -2636,11 +2643,10 @@ describe('AccountingOverview', () => {
         throw new Error('Счета временно недоступны.');
       }
       const id = page === 1 ? 17 : 23;
-      return {
-        total: 6, page, pageSize: 5,
-        items: [{ id, number: `Д-${id}`, date: '2026-10-12', createdAt: '2026-10-12', amount: 1250,
-          type: 'Income', status: 'Pending', isPaid: false }],
-      };
+      return invoicePage(6, page, {
+        id, number: `Д-${id}`, date: '2026-10-12', createdAt: '2026-10-12', amount: 1250,
+        type: 'Income', status: 'Pending', isPaid: false,
+      });
     });
     function OverviewRoute() {
       const [view, setView] = useState<AccountingOverviewView>();
@@ -2680,10 +2686,10 @@ describe('AccountingOverview', () => {
     vi.mocked(apiService.getInvoices).mockImplementation(async query => {
       const page = Math.min(query?.page ?? 1, Math.ceil(total / 5));
       const id = page === 1 ? 17 : 23;
-      return { total, page, pageSize: 5, items: [{
+      return invoicePage(total, page, {
         id, number: `Д-${id}`, date: '2026-11-12', createdAt: '2026-11-12', amount: 1250,
         type: 'Income', status: 'Pending', isPaid: false,
-      }] };
+      });
     });
     function OverviewRoute() {
       const [view, setView] = useState<AccountingOverviewView>();

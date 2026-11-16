@@ -358,7 +358,7 @@ const loadRecentInvoices = async ({ from, to, type, page, debtFilter }: Period &
     ...(debtFilter === 'overdue' && { overdueOnly: true }) }, debtFilter ? { signal, cache: 'no-store' } : { signal });
   if (!Array.isArray(result?.items) || !Number.isSafeInteger(result.total) || result.total < 0
     || result.pageSize !== recentInvoiceLimit || result.page !== Math.min(page, Math.max(1, Math.ceil(result.total / recentInvoiceLimit)))
-    || result.items.length > Math.min(result.total, recentInvoiceLimit)
+    || result.items.length !== Math.min(recentInvoiceLimit, result.total - (result.page - 1) * recentInvoiceLimit)
     || result.items.some(invoice => {
       const day = typeof invoice?.date === 'string' ? invoice.date.slice(0, 10) : '';
       return invoice?.type !== type || !Number.isSafeInteger(invoice.id) || invoice.id <= 0
