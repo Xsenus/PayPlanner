@@ -28,6 +28,8 @@ const { dialogConfirmMock, dialogPromptMock, rolePermissionsResult, authState, d
   },
 }));
 
+const hiddenTableIdentifier = vi.hoisted(() => ({ settingsKey: '' }));
+
 function createPersistedTableSettings(
   columns: Array<{ key: string; defaultWidth?: number; defaultVisible?: boolean }>,
   defaultPageSize: number,
@@ -91,10 +93,13 @@ vi.mock('../../hooks/usePersistedTableSettings', () => ({
   usePersistedTableSettings: ({
     columns,
     defaultPageSize,
+    settingsKey,
   }: {
     columns: Array<{ key: string; defaultWidth?: number; defaultVisible?: boolean }>;
     defaultPageSize: number;
-  }) => createPersistedTableSettings(columns, defaultPageSize),
+    settingsKey: string;
+  }) => createPersistedTableSettings(hiddenTableIdentifier.settingsKey === settingsKey
+    ? columns.filter(column => column.key !== 'id' && column.key !== 'number') : columns, defaultPageSize),
 }));
 
 vi.mock('../../hooks/useRolePermissions', () => ({
@@ -212,6 +217,7 @@ async function expectSavedAgreementTerms(...terms: string[]) {
 describe('ContractDetailPage integration', () => {
   beforeEach(() => {
     configureDocumentDeliveryTestApi('contract', 0, 0, false);
+    hiddenTableIdentifier.settingsKey = '';
     deliveryToastSuccess.mockClear(); deliveryToastError.mockClear(); deliveryToastInfo.mockClear();
     Object.assign(rolePermissionsResult.yandexDisk, { canView: true, canCreate: true, viewScope: 'all' });
     vi.useRealTimers();
@@ -1677,6 +1683,55 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.getPaymentsV2).toHaveBeenLastCalledWith({
       contractId: 77, excludeInvoiceDocuments: true, page: 1, pageSize: 10, sortBy: 'date', sortDir: 'desc',
     });
+  });
+
+  it.each([
+    { list: 'invoices', openList: 'Открыть счета договора', search: 'Поиск счетов', openRow: 'Открыть счёт Д-87', id: 87 },
+    { list: 'acts', openList: 'Открыть акты договора', search: 'Поиск актов', openRow: 'Открыть акт А-201', id: 201 },
+    { list: 'payments', openList: 'Открыть платежи договора', search: 'Поиск платежей', openRow: 'Открыть платёж 146', id: 146 },
+  ] as const)('opens a document with its identifier column hidden ($list)', async ({ list, openList, search, openRow, id }) => {
+    hiddenTableIdentifier.settingsKey = `contract_detail_${list}_table`;
+    const openDocument = vi.fn<(id: number, position: ContractDocumentListPosition) => void>();
+    const openPayment = vi.fn<(id: number, type: Payment['type'], position: ContractPaymentListPosition) => void>();
+    vi.mocked(apiService.getInvoices).mockResolvedValue({
+      items: [{ id: 87, number: 'Д-87', date: '2026-11-04', createdAt: '2026-11-04', amount: 250,
+        paidAmount: 250, outstandingAmount: 0, isPaid: true, status: 'Completed', type: 'Expense' }],
+      total: 1, page: 1, pageSize: 10,
+    });
+    vi.mocked(apiService.getActs).mockResolvedValue({
+      items: [{ id: 201, number: 'А-201', date: '2026-11-12', amount: 100, status: 'Signed' } as Act],
+      total: 1, page: 1, pageSize: 10,
+    });
+    vi.mocked(apiService.getPaymentsV2).mockResolvedValue({
+      items: [{ id: 146, type: 'Expense', date: '2026-11-05', amount: 500, paidAmount: 120 } as Payment],
+      total: 1, page: 1, pageSize: 10,
+      summary: { income: 0, expense: 120, balance: -120, incomeCount: 0, expenseCount: 1, total: 1 },
+    });
+    const props = { contractId: 77, onBack: vi.fn(), onOpenInvoiceEditor: openDocument,
+      onOpenActEditor: openDocument, onOpenMoneyEditor: openPayment };
+    const view = render(<ContractDetailPage {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: openList }));
+    fireEvent.change(screen.getByRole('searchbox', { name: search }), { target: { value: 'проверка' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+    expect(screen.queryByRole('columnheader', { name: /^(Номер счёта|Номер счета|Номер акта|ID)/ })).toBeNull();
+    const open = await screen.findByRole('button', { name: openRow });
+    expect(within(open.closest('tr')!).getByRole('checkbox')).toHaveProperty('disabled', true);
+    fireEvent.click(open);
+    const expectedPosition = expect.objectContaining({ page: 1, search: 'проверка', openedDocumentId: id });
+    if (list === 'payments') {
+      expect(openPayment).toHaveBeenCalledExactlyOnceWith(id, 'Expense', expectedPosition);
+    } else {
+      expect(openDocument).toHaveBeenCalledExactlyOnceWith(id, expectedPosition);
+    }
+    const returnProps = { initialDocumentListPosition: openDocument.mock.calls[0]?.[1],
+      initialPaymentListPosition: openPayment.mock.calls[0]?.[2] };
+    view.unmount();
+
+    const restored = render(<ContractDetailPage {...props} {...returnProps} />);
+    expect(await screen.findByRole('button', { name: openRow })).toBe(document.activeElement);
+    expect(screen.getByRole('searchbox', { name: search })).toHaveProperty('value', 'проверка');
+    restored.rerender(<ContractDetailPage contractId={77} onBack={props.onBack} {...returnProps} />);
+    expect(screen.queryByRole('button', { name: openRow })).toBeNull();
   });
 
   it.each(['found', 'removed', 'error', 'focus moved', 'error and focus moved'] as const)('restores the filtered payment list and focus on return (%s)', async outcome => {

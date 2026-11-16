@@ -1287,6 +1287,9 @@ export function ContractDetailPage({
     () => mapVisibleColumns(PAYMENT_TABLE_COLUMNS, paymentOrderedVisibleColumns),
     [paymentOrderedVisibleColumns],
   );
+  const showInvoiceNumber = invoiceOrderedVisibleColumns.includes('number');
+  const showActNumber = actOrderedVisibleColumns.includes('number');
+  const showPaymentId = paymentOrderedVisibleColumns.includes('id');
 
   const startEditing = () => {
     if (!contract || !canEditContract || !editOwner.capture() || workflowSaving) return;
@@ -1704,6 +1707,49 @@ export function ContractDetailPage({
   const reconciliationWarnings = getContractReconciliationWarnings(contract);
   const timelineContract = editSnapshot?.scope === detailScope ? editSnapshot.contract : contract;
   const invoiceSettlement = settlementResult && !('error' in settlementResult) ? settlementResult : null;
+  const financialListButton = (id: number, label: string | number, onOpen: () => void, fallbackLabel?: string) => (
+    <button
+      ref={id === focusDocumentId ? financialDocumentButton : undefined}
+      type="button"
+      className={fallbackLabel ? 'mr-2 text-blue-700 hover:underline' : 'text-blue-700 hover:underline'}
+      aria-label={fallbackLabel}
+      onClick={onOpen}
+    >
+      {fallbackLabel ? 'Открыть' : label}
+    </button>
+  );
+  const invoiceListButton = (item: Invoice) => financialListButton(item.id, item.number, () => {
+    if (!canViewInvoices) return;
+    onOpenInvoiceEditor?.(item.id, {
+      tab: 'invoices', scope: invoiceListScope, page: invoicePage, openedDocumentId: item.id,
+      relatedScope: invoiceScope, outstandingType: outstandingInvoiceType,
+      ...(settlementInvoiceType && { settlementType: settlementInvoiceType }),
+      ...(closedRemainderOnly && { closedRemainderOnly: true }),
+      ...(invoiceSearch && { search: invoiceSearch }),
+      ...(canReturnToAgreement && { fromTerminationAgreement: true }),
+      ...(canReturnToAccountingDocuments && { fromAccountingDocuments: true }),
+      ...(canReturnToChronology && { fromChronologyList: true }),
+      ...(returnToSettlement && { settlementOrigin: returnToSettlement }),
+    });
+  }, showInvoiceNumber ? undefined : `Открыть счёт ${item.number}`);
+  const actListButton = (item: Act) => financialListButton(item.id, item.number, () => {
+    if (!canViewActs) return;
+    onOpenActEditor?.(item.id, {
+      tab: 'acts', scope: actListScope, page: actPage, relatedScope: actScope, openedDocumentId: item.id,
+      ...(signedActsOnly && { signedWithDateOnly: true }),
+      ...(actSearch && { search: actSearch }),
+      ...(canReturnToAccountingDocuments && { fromAccountingDocuments: true }),
+      ...(canReturnToChronology && { fromChronologyList: true }),
+    });
+  }, showActNumber ? undefined : `Открыть акт ${item.number}`);
+  const paymentListButton = (item: Payment) => financialListButton(item.id, item.id, () => {
+    onOpenMoneyEditor?.(item.id, item.type, {
+      scope: paymentListScope, page: paymentPage, type: standalonePaymentType, openedDocumentId: item.id,
+      ...(paymentSearch && { search: paymentSearch }),
+      ...(canReturnToAgreement && { fromTerminationAgreement: true }),
+      ...(canReturnToChronology && { fromChronologyList: true }),
+    });
+  }, showPaymentId ? undefined : `Открыть платёж ${item.id}`);
   const lifecycle: {
     label: string; date?: string | null; target?: 'invoices' | 'acts' | 'money'; direction?: Invoice['type'];
     paymentId?: number | null; invoice?: { id?: number | null; number?: string | null };
@@ -2885,23 +2931,7 @@ export function ContractDetailPage({
                         >
                           {column.key === 'number' ? (
                             <>
-                              <button
-                                ref={item.id === focusDocumentId ? financialDocumentButton : undefined}
-                                className="text-blue-700 hover:underline"
-                                onClick={() => canViewInvoices && onOpenInvoiceEditor?.(item.id, {
-                                  tab: 'invoices', scope: invoiceListScope, page: invoicePage, openedDocumentId: item.id,
-                                  relatedScope: invoiceScope, outstandingType: outstandingInvoiceType,
-                                  ...(settlementInvoiceType && { settlementType: settlementInvoiceType }),
-                                  ...(closedRemainderOnly && { closedRemainderOnly: true }),
-                                  ...(invoiceSearch && { search: invoiceSearch }),
-                                  ...(canReturnToAgreement && { fromTerminationAgreement: true }),
-                                  ...(canReturnToAccountingDocuments && { fromAccountingDocuments: true }),
-                                  ...(canReturnToChronology && { fromChronologyList: true }),
-                                  ...(returnToSettlement && { settlementOrigin: returnToSettlement }),
-                                })}
-                              >
-                                {item.number}
-                              </button>
+                              {invoiceListButton(item)}
                               {(item.closedRemainderAmount ?? 0) > 0 && (
                                 <span className="block text-xs text-slate-600">Закрыто {formatAmount(item.closedRemainderAmount)} ₽</span>
                               )}
@@ -2924,6 +2954,7 @@ export function ContractDetailPage({
                         </td>
                       ))}
                       <td className="px-3 py-2 text-right">
+                        {!showInvoiceNumber && onOpenInvoiceEditor && invoiceListButton(item)}
                         <SystemCheckbox
                           type="checkbox"
                           disabled={!editMode}
@@ -3119,19 +3150,7 @@ export function ContractDetailPage({
                           }`}
                         >
                           {column.key === 'number' ? (
-                            <button
-                              ref={item.id === focusDocumentId ? financialDocumentButton : undefined}
-                              className="text-blue-700 hover:underline"
-                              onClick={() => canViewActs && onOpenActEditor?.(item.id, {
-                                tab: 'acts', scope: actListScope, page: actPage, relatedScope: actScope, openedDocumentId: item.id,
-                                ...(signedActsOnly && { signedWithDateOnly: true }),
-                                ...(actSearch && { search: actSearch }),
-                                ...(canReturnToAccountingDocuments && { fromAccountingDocuments: true }),
-                                ...(canReturnToChronology && { fromChronologyList: true }),
-                              })}
-                            >
-                              {item.number}
-                            </button>
+                            actListButton(item)
                           ) : column.key === 'client' ? (
                             item.clientName || '—'
                           ) : column.key === 'date' ? (
@@ -3149,6 +3168,7 @@ export function ContractDetailPage({
                         </td>
                       ))}
                       <td className="px-3 py-2 text-right">
+                        {!showActNumber && onOpenActEditor && actListButton(item)}
                         {(() => {
                           const linkedViaInvoice =
                             typeof item.invoiceId === 'number' && (contract.invoiceIds ?? []).includes(item.invoiceId);
@@ -3330,20 +3350,7 @@ export function ContractDetailPage({
                           }`}
                         >
                           {column.key === 'id' ? (
-                            onOpenMoneyEditor ? <button
-                              ref={item.id === focusDocumentId ? financialDocumentButton : undefined}
-                              type="button"
-                              className="text-blue-700 hover:underline"
-                              onClick={() => onOpenMoneyEditor(item.id, item.type, {
-                                scope: paymentListScope, page: paymentPage, type: standalonePaymentType,
-                                openedDocumentId: item.id,
-                                ...(paymentSearch && { search: paymentSearch }),
-                                ...(canReturnToAgreement && { fromTerminationAgreement: true }),
-                                ...(canReturnToChronology && { fromChronologyList: true }),
-                              })}
-                            >
-                              {item.id}
-                            </button> : item.id
+                            onOpenMoneyEditor ? paymentListButton(item) : item.id
                           ) : column.key === 'date' ? (
                             formatDate(standalonePaymentType ? item.lastPaymentDate ?? item.paidDate : item.date)
                           ) : column.key === 'client' ? (
@@ -3356,6 +3363,7 @@ export function ContractDetailPage({
                         </td>
                       ))}
                       <td className="px-3 py-2 text-right">
+                        {!showPaymentId && onOpenMoneyEditor && paymentListButton(item)}
                         <SystemCheckbox
                           type="checkbox"
                           disabled={!editMode}
