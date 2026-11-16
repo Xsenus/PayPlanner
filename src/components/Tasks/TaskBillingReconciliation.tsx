@@ -475,6 +475,23 @@ function getInvoiceCaseIds(invoice: Invoice | null) {
   return new Set(ids.filter((id): id is number => typeof id === 'number' && id > 0));
 }
 
+function hasSameInvoiceLinkDetails(previous: Invoice, current: Invoice) {
+  const previousLines = previous.lineItems ?? [];
+  const currentLines = current.lineItems ?? [];
+  return (previous.billingReconciliationUpdatedAt ?? null) === (current.billingReconciliationUpdatedAt ?? null)
+    && previous.number === current.number && previous.date === current.date
+    && previous.status === current.status && previous.amount === current.amount
+    && (previous.outstandingAmount ?? 0) === (current.outstandingAmount ?? 0)
+    && (previous.description ?? '') === (current.description ?? '')
+    && previousLines.length === currentLines.length
+    && previousLines.every((line, index) => {
+      const fresh = currentLines[index];
+      return (line.id ?? null) === (fresh.id ?? null) && line.name.trim() === fresh.name.trim()
+        && line.quantity === fresh.quantity && line.unit === fresh.unit
+        && line.price === fresh.price && (line.vatRate ?? null) === (fresh.vatRate ?? null);
+    });
+}
+
 const initialLinkedTaskPosition = { page: 1, searchInput: '', search: '' };
 type LinkedTaskPosition = typeof initialLinkedTaskPosition;
 const invoicePaymentStatuses = ['Pending', 'Processing', 'Completed', 'Overdue'] as const;
@@ -1528,11 +1545,26 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       const name = normalizeWorkName(task.title);
       selectedNameCounts.set(name, (selectedNameCounts.get(name) ?? 0) + 1);
     }
-    try {
-      const quickTasks = batch.filter(task => quickSelections.current.has(task.id));
-      let freshInvoice: Invoice;
+    const verifyInvoice = async () => {
       try {
-        freshInvoice = await apiService.getInvoice(invoice.id, { signal: confirmation.signal });
+        const fresh = await apiService.getInvoice(invoice.id, { signal: confirmation.signal });
+        if (confirmation.signal.aborted || !active.current) return false;
+        if (fresh.id !== invoice.id || !hasOwner(fresh) || !isActiveIncomeInvoice(fresh)) {
+          markInvoiceUnavailable();
+          setWriteError('Счёт изменился или недоступен. Обновите задачи и счёт.');
+          return false;
+        }
+        const freshCases = getInvoiceCaseIds(fresh);
+        if (freshCases.size !== invoiceCases.size || [...invoiceCases].some(id => !freshCases.has(id))) {
+          markInvoiceUnavailable();
+          setWriteError('Список дел в счёте изменился. Обновите задачи и счёт перед привязкой.');
+          return false;
+        }
+        if (!hasSameInvoiceLinkDetails(invoice, fresh)) {
+          setWriteError('Счёт изменился. Обновите задачи и счёт перед подтверждением привязки.');
+          return false;
+        }
+        return true;
       } catch (error) {
         if (!confirmation.signal.aborted && active.current) {
           if (error instanceof ApiHttpFailure && (error.status === 403 || error.status === 404)) {
@@ -1540,24 +1572,12 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           }
           setWriteError(extractDisplayErrorMessage(error, 'Не удалось проверить состав счёта. Обновите задачи и счёт.'));
         }
-        return;
+        return false;
       }
-      if (confirmation.signal.aborted || !active.current) return;
-      if (freshInvoice.id !== invoice.id || !hasOwner(freshInvoice) || !isActiveIncomeInvoice(freshInvoice)) {
-        markInvoiceUnavailable();
-        setWriteError('Счёт изменился или недоступен. Обновите задачи и счёт.');
-        return;
-      }
-      const freshInvoiceCases = getInvoiceCaseIds(freshInvoice);
-      if (freshInvoiceCases.size !== invoiceCases.size || [...invoiceCases].some(id => !freshInvoiceCases.has(id))) {
-        markInvoiceUnavailable();
-        setWriteError('Список дел в счёте изменился. Обновите задачи и счёт перед привязкой.');
-        return;
-      }
-      if (freshInvoice.billingReconciliationUpdatedAt !== invoice.billingReconciliationUpdatedAt) {
-        setWriteError('Счёт изменился. Обновите задачи и счёт перед подтверждением привязки.');
-        return;
-      }
+    };
+    try {
+      if (!await verifyInvoice()) return;
+      const quickTasks = batch.filter(task => quickSelections.current.has(task.id));
       let freshTasks: TaskJournalItem[];
       try {
         freshTasks = await readSelectedWork(batch, confirmation.signal);
@@ -1612,18 +1632,6 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       }
 
       let currentLinkedNames = namesAlreadyLinked;
-      if (quickTasks.length > 0) {
-        const freshPositions = indexInvoiceWork(freshInvoice);
-        const changedPosition = quickTasks.some(task => {
-          const name = normalizeWorkName(task.title);
-          return quickMatchPosition(invoice.id, invoiceWorkPositions.get(name))
-            !== quickMatchPosition(invoice.id, freshPositions.get(name));
-        });
-        if (changedPosition) {
-          setWriteError('Счёт изменился. Обновите задачи и счёт перед подтверждением привязки.');
-          return;
-        }
-      }
       const recheckQuickSelections = async () => {
         if (!quickTasks.length) return true;
         let candidates: Awaited<ReturnType<typeof readCandidateWork>> = null;
@@ -1710,6 +1718,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       if (!accepted || confirmation.signal.aborted || !active.current) return;
       // Another work can become ambiguous while the confirmation is open, even if the selected rows did not change.
       if (!await recheckQuickSelections() || confirmation.signal.aborted || !active.current) return;
+      if (!await verifyInvoice() || confirmation.signal.aborted || !active.current) return;
       setRemovedQuickCount(0);
       setRefreshNotice('');
       setLinkCheckResult(null);
