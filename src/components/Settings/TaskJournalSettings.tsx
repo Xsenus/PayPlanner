@@ -320,6 +320,13 @@ export function TaskJournalSettings({
     setMessage(null);
     try {
       const response = await apiService.updateTaskJournalSettings(settings);
+      if ((response?.caseFinalReportAssigneeUserId ?? null) !== (settings.caseFinalReportAssigneeUserId ?? null)) {
+        const text = 'CRM не подтвердила назначение ответственного за итоговые отчёты. Проверьте выбранного сотрудника.';
+        setMessage(text);
+        toast.error(text, 'Журнал задач');
+        reloadFinalReportAssignees();
+        return;
+      }
       setSettings({
         ...response,
         contractTaskBillingMode: response.contractTaskBillingMode === 'allowFutureClassification'

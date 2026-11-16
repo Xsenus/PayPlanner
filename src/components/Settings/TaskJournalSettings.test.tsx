@@ -291,6 +291,29 @@ describe('TaskJournalSettings', () => {
     ));
   });
 
+  it.each([null, 12])('leaves the requested assignee in the form when saving returns %s', async savedId => {
+    apiMock.updateTaskJournalSettings.mockResolvedValueOnce({
+      ...settings, caseFinalReportAssigneeUserId: savedId, caseFinalReportAssigneeUserName: '',
+    });
+    apiMock.getCaseFinalReportAssignees.mockResolvedValue([{ id: 8, name: 'Иван Петров' }]);
+    render(<TaskJournalSettings />);
+    fireEvent.click(await screen.findByRole('combobox', { name: /Ответственный за итоговые отчёты/u }));
+    fireEvent.click(screen.getByRole('option', { name: 'Иван Петров' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+
+    expect(await screen.findByText(/CRM не подтвердила назначение ответственного/)).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: /Ответственный за итоговые отчёты.*Иван Петров/u })).toBeTruthy();
+    expect(toastMock.success).not.toHaveBeenCalled();
+    expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(apiMock.getCaseFinalReportAssignees).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText('Настройки сохранены.')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    expect(await screen.findByText('Настройки сохранены.')).toBeTruthy();
+    expect(apiMock.updateTaskJournalSettings).toHaveBeenLastCalledWith(expect.objectContaining({ caseFinalReportAssigneeUserId: 8 }));
+    expect(toastMock.success).toHaveBeenCalledOnce();
+  });
+
   it('loads the saved rules before allowing an administrator to appoint a final report assignee after a read failure', async () => {
     const savedSettings = { ...settings, requireCompletionResult: false,
       caseInactivityAutomationEnabled: true, caseInactivityLimit: 13 };
