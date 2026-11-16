@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AccountingOverview, { type AccountingOverviewView } from './AccountingOverview';
 import { apiService } from '../../services/api';
 import { documentCopyTestSession } from '../../test/documentCopySession';
-import type { Invoice, MoneyPeriodTurnover } from '../../types';
+import type { Invoice, MoneyOperation, MoneyPeriodTurnover } from '../../types';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { formatCurrencySmart } from '../../utils/formatters';
 
@@ -51,6 +51,12 @@ function invoicePage(total: number, page: number, first: Invoice) {
   const items = Array.from({ length: count }, (_, index) => index === 0 ? first
     : { ...first, id: first.id + 1000 + index, number: `${first.number}-${index}` });
   return { total, page, pageSize, items };
+}
+
+function operationRows(total: number, page: number, first: MoneyOperation) {
+  const count = Math.min(5, Math.max(0, total - (page - 1) * 5));
+  return Array.from({ length: count }, (_, index) => index === 0 ? first
+    : { ...first, id: first.id + 1000 + index, purpose: `Операция ${page}-${index}` });
 }
 
 describe('AccountingOverview', () => {
@@ -546,7 +552,7 @@ describe('AccountingOverview', () => {
     const balances = within(screen.getByRole('heading', { name: 'Денежные остатки и обороты' }).closest('section')!);
     expect(balances.getAllByRole('definition').map(value => value.textContent)).toEqual(Array(5).fill('—'));
     expect(screen.queryByRole('button', { name: 'Открыть поступления за период' })).toBeNull();
-    expect((await screen.findByRole('alert')).textContent).toContain('График недоступен');
+    expect(await screen.findByText('График недоступен')).toHaveProperty('role', 'alert');
     expect(screen.getByRole('button', { name: 'Открыть журнал операций' })).toBeTruthy();
   });
 
@@ -1012,12 +1018,12 @@ describe('AccountingOverview', () => {
         throw new Error('Операции временно недоступны.');
       }
       return {
-        items: [{
+        items: operationRows(6, page, {
           id: page === 1 ? 15 : -22, relatedPaymentId: page === 2 ? 22 : undefined, isReadonly: page === 2,
           source: 'Bank', direction: 'Income', accountingType: 'Fact', amount: 900,
           currency: 'RUB', date: '2026-11-12', isAdvancePayment: false, createdAt: '2026-11-12',
           purpose: page === 1 ? 'Новая операция' : 'Исходный платёж',
-        }],
+        }),
         total: 6, page, pageSize: 5,
         summary: { startBalance: 200, endBalance: page === 1 ? 1100 : 2200, income: page === 1 ? 900 : 2000,
           expense: 0, incomeCount: 6, expenseCount: 0, bySource: [] },
@@ -1054,7 +1060,8 @@ describe('AccountingOverview', () => {
     ]);
   });
 
-  it.each(['page', 'period', 'plan', 'duplicate'] as const)('rejects an unexpected recent operations page (%s) without replacing the turnover', async mismatch => {
+  it.each(['page', 'period', 'plan', 'duplicate', 'short', 'extra'] as const)(
+    'rejects an unexpected recent operations page (%s) without replacing the turnover', async mismatch => {
     vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
     vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
     const operation = { id: 15, amount: 900, currency: 'RUB', source: 'Bank', direction: 'Income',
@@ -1062,14 +1069,17 @@ describe('AccountingOverview', () => {
     const next = { ...operation, id: 16, purpose: 'Операция после повтора' };
     const summary = { startBalance: 200, endBalance: 1100, income: 900, expense: 0, currency: 'RUB',
       currencyStatus: 'single' as const, incomeCount: 6, expenseCount: 0, bySource: [] };
-    const first = { items: [operation], total: 7, page: 1, pageSize: 5, summary };
-    const second = { ...first, items: [next], page: 2, summary: { ...summary, income: 5000 } };
+    const first = { items: operationRows(7, 1, operation), total: 7, page: 1, pageSize: 5, summary };
+    const tail = { ...next, id: 17, purpose: 'Ещё одна операция' };
+    const second = { ...first, items: [next, tail], page: 2, summary: { ...summary, income: 5000 } };
     const wrong = { ...next, purpose: 'Неподтверждённая операция' };
     const unexpected = {
-      page: { ...second, page: 1, items: [wrong] },
-      period: { ...second, items: [{ ...wrong, date: '2026-11-14' }] },
-      plan: { ...second, items: [{ ...wrong, accountingType: 'Plan' as const }] },
+      page: { ...second, page: 1, items: [wrong, tail] },
+      period: { ...second, items: [{ ...wrong, date: '2026-11-14' }, tail] },
+      plan: { ...second, items: [{ ...wrong, accountingType: 'Plan' as const }, tail] },
       duplicate: { ...second, items: [wrong, wrong] },
+      short: { ...second, items: [wrong] },
+      extra: { ...second, items: [wrong, tail, { ...tail, id: 18 }] },
     };
     const read = vi.mocked(apiService.getMoneyOperationsPaged);
     read.mockResolvedValueOnce(first).mockResolvedValueOnce(unexpected[mismatch]).mockResolvedValueOnce(second);
@@ -1093,6 +1103,36 @@ describe('AccountingOverview', () => {
     expect(openJournal).toHaveBeenCalledExactlyOnceWith('moneyTotal', { from: '2026-11-01', to: '2026-11-13' });
   });
 
+  it('keeps period totals visible when the first operations page is incomplete', async () => {
+    vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
+    vi.mocked(apiService.getMoneyOperationDailyBalances).mockResolvedValue([]);
+    const row = { id: 15, source: 'Bank', direction: 'Income', accountingType: 'Fact', amount: 900,
+      currency: 'RUB', date: '2026-11-12', isAdvancePayment: false, createdAt: '2026-11-12',
+      purpose: 'Первая операция периода' } as const;
+    const page = { items: [row], total: 2, page: 1, pageSize: 5,
+      summary: { startBalance: 0, endBalance: 1800, income: 1800, expense: 0, currency: 'RUB',
+        currencyStatus: 'single' as const, incomeCount: 2, expenseCount: 0, bySource: [] } };
+    const read = vi.mocked(apiService.getMoneyOperationsPaged);
+    read.mockResolvedValueOnce(page).mockResolvedValue({ ...page, items: operationRows(2, 1, row) });
+    render(<AccountingOverview {...props} canViewMoney />);
+
+    const operations = within(screen.getByRole('heading', { name: 'Последние операции' }).closest('section')!);
+    expect((await operations.findByRole('alert')).textContent).toContain('Сервер не подтвердил список операций');
+    expect(operations.queryByRole('button', { name: row.purpose })).toBeNull();
+    const totals = within(screen.getByRole('heading', { name: 'Денежные остатки и обороты' }).closest('section')!);
+    const readTotals = () => totals.getAllByRole('definition').map(value => value.textContent);
+    const confirmed = readTotals();
+    expect(confirmed).toContain(formatCurrencySmart(1800, { currency: 'RUB' }).full);
+
+    fireEvent.click(operations.getByRole('button', { name: 'Повторить загрузку операций' }));
+    expect(await operations.findByRole('button', { name: row.purpose })).toBeTruthy();
+    expect(operations.queryByRole('alert')).toBeNull();
+    expect(readTotals()).toEqual(confirmed);
+    expect(read.mock.calls.map(([query]) => query)).toEqual(Array(2).fill({
+      from: '2026-11-01', to: '2026-11-13', accountingType: 'Fact', includePeriodTurnover: true, pageSize: 5,
+    }));
+  });
+
   it.each([1, 2])('recovers an empty saved operations page to the available page %s', async lastPage => {
     const period = { from: '2026-10-01', to: '2026-10-31' };
     const returnView: AccountingOverviewView = {
@@ -1103,11 +1143,11 @@ describe('AccountingOverview', () => {
     const paged = vi.mocked(apiService.getMoneyOperationsPaged).mockImplementation(async query => {
       const page = query?.page ?? 1;
       return {
-        items: page > lastPage ? [] : [{
+        items: operationRows((lastPage - 1) * 5 + 1, page, {
           id: page, source: 'Bank', direction: 'Income', accountingType: 'Fact', amount: 900,
           currency: 'RUB', date: '2026-10-12', isAdvancePayment: false, createdAt: '2026-10-12',
           purpose: `Операция со страницы ${page}`,
-        }],
+        }),
         total: (lastPage - 1) * 5 + 1, page, pageSize: 5,
         summary: { startBalance: 200, endBalance: 1100, income: 900,
           expense: 0, incomeCount: 1, expenseCount: 0, bySource: [] },

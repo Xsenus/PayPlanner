@@ -180,6 +180,7 @@ function useOverviewData<K, T>(
 }
 
 const operationPageSize = 5;
+const unconfirmedOperations = 'Сервер не подтвердил список операций за выбранный период.';
 const loadMoney = async ({ from, to, page }: Period & { page?: number }, signal: AbortSignal) => {
   const result = await apiService.getMoneyOperationsPaged({
     from, to, accountingType: 'Fact', pageSize: operationPageSize,
@@ -193,7 +194,7 @@ const loadMoney = async ({ from, to, page }: Period & { page?: number }, signal:
         || !Number.isSafeInteger(item.id) || item.id === 0;
     })
     || new Set(result.items.map(item => item.id)).size !== result.items.length) {
-    throw new Error('Сервер не подтвердил список операций за выбранный период.');
+    throw new Error(unconfirmedOperations);
   }
   return result;
 };
@@ -1990,14 +1991,18 @@ export default function AccountingOverview({
   const operations = useOverviewData(canViewMoney && validPeriod && operationPage > 1, operationsSnapshot, loadMoney);
   const selectedOperations = operationPage === 1 ? moneyResult : operations;
   const selectedOperationData = selectedOperations && 'data' in selectedOperations ? selectedOperations.data : null;
+  const expectedOperationCount = selectedOperationData
+    ? Math.min(operationPageSize, Math.max(0, selectedOperationData.total - (operationPage - 1) * operationPageSize))
+    : 0;
+  const incompleteOperationPage = selectedOperationData !== null && selectedOperationData.items.length !== expectedOperationCount;
   const lastOperationPage = selectedOperationData
     ? Math.max(1, Math.ceil(selectedOperationData.total / selectedOperationData.pageSize)) : operationPage;
-  const recoverOperationPage = selectedOperationData?.items.length === 0 && operationPage > lastOperationPage;
+  const recoverOperationPage = selectedOperationData !== null && !incompleteOperationPage && operationPage > lastOperationPage;
   useEffect(() => {
     if (recoverOperationPage) setView({ operationPage: { from, to, page: lastOperationPage } });
   }, [recoverOperationPage, lastOperationPage, from, to, setView]);
-  const operationResult = recoverOperationPage ? null : selectedOperations;
-  const operationData = recoverOperationPage ? null : selectedOperationData;
+  const operationResult = recoverOperationPage ? null : incompleteOperationPage ? { error: unconfirmedOperations } : selectedOperations;
+  const operationData = recoverOperationPage || incompleteOperationPage ? null : selectedOperationData;
   const movementsSnapshot = useMemo(() => ({ ...movementPeriod, movementsRetry }), [movementPeriod, movementsRetry]);
   const expenseCategoriesSnapshot = useMemo(() => ({ ...period, expenseCategoriesRetry }), [period, expenseCategoriesRetry]);
   const accountBalancesSnapshot = useMemo(() => ({ ...period, accountBalancesRetry }), [period, accountBalancesRetry]);
