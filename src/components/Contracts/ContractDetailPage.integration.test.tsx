@@ -3280,6 +3280,7 @@ describe('ContractDetailPage integration', () => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.accounts.canEdit = true;
     const check = {
+      contractId: 77, contractStatus: 'Concluded' as const, financialReviewVersion: 'before-review', standalonePayments: [],
       hasUnpaidInvoices: true, unpaidInvoiceCount: 2, unpaidInvoiceAmount: 500, invoiceCount: 2,
       hasStandalonePayments: false, settlementVersion: 'reviewed-contract',
       invoices: [
@@ -3291,8 +3292,9 @@ describe('ContractDetailPage integration', () => {
     };
     vi.mocked(apiService.getContractTerminationCheck)
       .mockResolvedValueOnce(check)
+      .mockResolvedValueOnce(check)
       .mockResolvedValueOnce({
-        ...check, unpaidInvoiceAmount: 440, settlementVersion: 'updated-contract',
+        ...check, unpaidInvoiceAmount: 440, settlementVersion: 'updated-contract', financialReviewVersion: 'after-review',
         invoices: [{ ...check.invoices[0], outstanding: 340, closableDirectOutstanding: 340, cancelledOutstanding: 60 }, check.invoices[1]],
       });
     vi.mocked(apiService.cancelInvoice).mockReset().mockResolvedValueOnce({ id: 41 } as Awaited<ReturnType<typeof apiService.cancelInvoice>>);
@@ -3345,6 +3347,53 @@ describe('ContractDetailPage integration', () => {
     expect(dialog.getByLabelText('Сумма к закрытию по счёту Д-41')).toHaveProperty('value', '40');
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
+
+  it.each(['another invoice changed', 'review unavailable', 'review belongs to another contract'] as const)(
+    'stops debt closure before writing when %s', async scenario => {
+      rolePermissionsResult.contracts.canEdit = true;
+      rolePermissionsResult.accounts.canEdit = true;
+      const invoice = { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1000, paid: 600,
+        outstanding: 400, ownershipConfirmed: true, installmentCancellationVersion: 'invoice-41', closableDirectOutstanding: 400 };
+      const other = { ...invoice, id: 42, number: 'Д-42', amount: 200, paid: 100, outstanding: 100,
+        installmentCancellationVersion: 'invoice-42', closableDirectOutstanding: 100 };
+      const check = { contractId: 77, contractStatus: 'Concluded' as const, financialReviewVersion: 'reviewed',
+        hasUnpaidInvoices: true, unpaidInvoiceCount: 2, unpaidInvoiceAmount: 500, invoiceCount: 2,
+        hasStandalonePayments: false, settlementVersion: 'before', standalonePayments: [], invoices: [invoice, other] };
+      const load = vi.mocked(apiService.getContractTerminationCheck).mockResolvedValueOnce(check);
+      if (scenario === 'review unavailable') load.mockRejectedValueOnce(new Error('Сверка временно недоступна.'));
+      else if (scenario === 'review belongs to another contract') load.mockResolvedValueOnce({ ...check, contractId: 78 });
+      else load.mockResolvedValueOnce({ ...check, financialReviewVersion: 'updated', settlementVersion: 'after', unpaidInvoiceAmount: 430,
+        invoices: [invoice, { ...other, outstanding: 30, cancelledOutstanding: 70, closableDirectOutstanding: 30,
+          installmentCancellationVersion: 'invoice-42-updated' }] });
+
+      render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+      const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+      fireEvent.change(await dialog.findByLabelText('Согласованная итоговая сумма по договору'), { target: { value: '1100' } });
+      const directRow = dialog.getByRole('rowheader', { name: 'Д-41' }).closest('tr')!;
+      fireEvent.click(within(directRow).getByRole('button', { name: 'Закрыть остаток счёта' }));
+      const amount = dialog.getByLabelText('Сумма к закрытию по счёту Д-41');
+      const reason = dialog.getByLabelText('Причина закрытия остатка');
+      fireEvent.change(amount, { target: { value: '60' } });
+      fireEvent.change(reason, { target: { value: 'По соглашению' } });
+      const confirm = dialog.getByRole('button', { name: 'Подтвердить закрытие остатка' });
+      fireEvent.click(confirm);
+      if (scenario === 'another invoice changed') {
+        const review = await dialog.findByRole('button', { name: 'Подтвердить новый расчёт' });
+        expect(dialog.getByText(/Введите сумму больше нуля и не больше 30 ₽/)).toBeTruthy();
+        fireEvent.click(review);
+      } else {
+        expect(await dialog.findByText(scenario === 'review unavailable' ? 'Сверка временно недоступна.'
+          : /Не удалось подтвердить сведения о счетах и платежах договора/)).toBeTruthy();
+      }
+      expect(dialog.getByRole('button', { name: 'Подтвердить закрытие остатка' }))
+        .toHaveProperty('disabled', scenario === 'another invoice changed');
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(dialog.getByLabelText('Сумма к закрытию по счёту Д-41')).toHaveProperty('value', '60');
+      expect(dialog.getByLabelText('Причина закрытия остатка')).toHaveProperty('value', 'По соглашению');
+      expect(apiService.cancelInvoice).not.toHaveBeenCalled();
+      expect(apiService.terminateContract).not.toHaveBeenCalled();
+    });
 
   it.each(['lost response', 'reopen after lost response', 'unconfirmed lost response', 'mismatched check', 'delayed verification'] as const)(
     'verifies debt closure from the current invoice after %s', async scenario => {

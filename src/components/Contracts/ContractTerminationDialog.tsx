@@ -219,6 +219,7 @@ export function ContractTerminationDialog({
   const offsetHintId = useId();
   const container = useRef<HTMLDivElement>(null);
   const submitting = useRef(false);
+  const closureReviewRequest = useRef<AbortController | null>(null);
   const openedReviewDocument = useRef(false);
   const [date, setDate] = useState(initialDate);
   const [terms, setTerms] = useState('');
@@ -286,6 +287,8 @@ export function ContractTerminationDialog({
     return () => controller.abort();
   }, [attempt, contractId, owner, onDebtClosureRecovery, recoveryKey]);
 
+  useEffect(() => () => closureReviewRequest.current?.abort(), [contractId, owner]);
+
   async function openClosedContract() {
     if (!closedStatus || submitting.current || !owner.isCurrent()) return;
     submitting.current = true;
@@ -332,7 +335,7 @@ export function ContractTerminationDialog({
 
   async function cancelInstallments() {
     const reason = cancellationReason.trim();
-    if (!cancellation || !reason || !validCancellationAmount || invalidAgreedAmount || settlementNeedsReview || cancellationNeedsReview || unconfirmedCancellation
+    if (!check || !cancellation || !reason || !validCancellationAmount || invalidAgreedAmount || settlementNeedsReview || cancellationNeedsReview || unconfirmedCancellation
       || closureToVerify.current || scheduleUnconfirmed || !canCancelInstallments || submitting.current || !owner.isCurrent()) return;
     const evidence: CancellationEvidence = {
       invoiceId: cancellation.id, requested: amountToClose / 100,
@@ -346,22 +349,41 @@ export function ContractTerminationDialog({
       return;
     }
     const recovery = { attemptId, evidence, scope: cancellation.scope, partial: partialClose };
-    if (!writeDebtClosureRecovery(recoveryKey, recovery)) {
-      const pending = readDebtClosureRecovery(recoveryKey);
-      if (pending) {
-        closureToVerify.current = pending;
-        onDebtClosureRecovery(pending);
-        refreshCheck();
-      }
-      return;
-    }
-    closureToVerify.current = recovery;
-    onDebtClosureRecovery(recovery);
     submitting.current = true;
     setBusy(true);
     setSubmitError('');
     setNotice('');
+    let refreshAfterWrite = false;
     try {
+      // The selected invoice can be unchanged while another invoice changes the agreement's debt limit.
+      if (check.financialReviewVersion) {
+        const controller = new AbortController();
+        closureReviewRequest.current = controller;
+        const result = await apiService.getContractTerminationCheck(contractId, controller.signal);
+        if (controller.signal.aborted || !owner.isCurrent()) return;
+        const fresh = validateContractTerminationCheck(result, contractId);
+        if (!fresh.financialReviewVersion || fresh.contractId !== check.contractId) {
+          throw new Error('Не удалось подтвердить актуальный расчёт по этому договору.');
+        }
+        if (fresh.financialReviewVersion !== check.financialReviewVersion || fresh.settlementVersion !== check.settlementVersion) {
+          rememberSettlement();
+          openedReviewDocument.current = false;
+          setCheck(fresh);
+          return;
+        }
+      }
+      if (!writeDebtClosureRecovery(recoveryKey, recovery)) {
+        const pending = readDebtClosureRecovery(recoveryKey);
+        if (pending) {
+          closureToVerify.current = pending;
+          onDebtClosureRecovery(pending);
+          refreshAfterWrite = true;
+        }
+        return;
+      }
+      closureToVerify.current = recovery;
+      onDebtClosureRecovery(recovery);
+      refreshAfterWrite = true;
       const updated = await apiService.cancelInvoice(cancellation.id, reason, 'Reject', null, null, null,
         cancellation.scope,
         { expectedUnpaidInstallmentAmount: cancellation.amount, expectedContractId: contractId,
@@ -374,7 +396,11 @@ export function ContractTerminationDialog({
         setCancellationReason('');
       }
     } catch (error) {
-      if (owner.isCurrent()) {
+      if (owner.isCurrent() && !closureReviewRequest.current?.signal.aborted) {
+        if (!refreshAfterWrite) {
+          setSubmitError(extractDisplayErrorMessage(error, 'Не удалось перепроверить счета договора. Повторите попытку.'));
+          return;
+        }
         rememberSettlement();
         const conflict = isHttpErrorStatus(error, 409);
         const rejected = [400, 401, 403, 404, 422].some(status => isHttpErrorStatus(error, status));
@@ -388,10 +414,11 @@ export function ContractTerminationDialog({
         if (!conflict) setCancellationInvoiceId(null);
       }
     } finally {
+      closureReviewRequest.current = null;
       submitting.current = false;
       if (owner.isCurrent()) {
         setBusy(false);
-        refreshCheck();
+        if (refreshAfterWrite) refreshCheck();
       }
     }
   }
