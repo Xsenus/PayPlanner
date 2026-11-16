@@ -365,14 +365,23 @@ public class WebPushNotificationServiceTests
     [InlineData("new", true, "personal-push-disabled", false, true)]
     [InlineData("new", true, "role-reminders-disabled", false, true)]
     [InlineData("new", true, "task-access-allowed", true, true)]
+    [InlineData("new", true, "closed-during-time-zone", false, false)]
+    [InlineData("new", true, "closed-during-time-zone", false, true)]
+    [InlineData("new", true, "unassigned-during-time-zone", false, false)]
+    [InlineData("new", true, "unassigned-during-time-zone", false, true)]
+    [InlineData("new", true, "midnight-during-time-zone", false, false)]
+    [InlineData("new", true, "midnight-during-time-zone", false, true)]
     public async Task TaskReminder_WebPushChecksCurrentTask(string status, bool assigned, string schedule, bool shouldSend, bool retry)
     {
-        await using var db = await CreateContextAsync();
+        var timeZoneChange = schedule.EndsWith("-during-time-zone", StringComparison.Ordinal)
+            ? new DailyReminderTimeZoneInterceptor(schedule) : null;
+        await using var db = await CreateContextAsync(timeZoneChange);
         var user = await CreateUserWithSubscriptionAsync(db, "reminder-push@example.com");
         var subscription = await db.UserPushSubscriptions.SingleAsync();
         var dueAt = new DateTime(2026, 6, 4, 10, 0, 0, DateTimeKind.Utc);
-        var dailyOverdue = schedule is "current-local-day" or "previous-local-day" or "daily-deadline-moved"
-            or "daily-no-metadata" or "daily-no-source-deadline";
+        var dailyOverdue = timeZoneChange is not null
+            || schedule is "current-local-day" or "previous-local-day" or "daily-deadline-moved"
+                or "daily-no-metadata" or "daily-no-source-deadline";
         if (dailyOverdue)
         {
             db.UserSettings.Add(new UserSetting
@@ -473,8 +482,20 @@ public class WebPushNotificationServiceTests
             });
         }
         await db.SaveChangesAsync();
-        var now = dailyOverdue ? dueAt.AddHours(8) : schedule == "expired-window" ? dueAt : dueAt.AddMinutes(-5);
-        var service = new SuccessfulWebPushNotificationService(db, notification.EventKey, new FixedTimeProvider(now));
+        var now = schedule switch
+        {
+            "midnight-during-time-zone" => new DateTime(2026, 6, 5, 16, 59, 59, DateTimeKind.Utc),
+            _ when dailyOverdue => dueAt.AddHours(8),
+            "expired-window" => dueAt,
+            _ => dueAt.AddMinutes(-5),
+        };
+        var clock = new FixedTimeProvider(now);
+        if (timeZoneChange is not null)
+        {
+            timeZoneChange.TaskId = task.Id;
+            timeZoneChange.AdvanceClock = () => clock.UtcNow = new DateTimeOffset(now.AddSeconds(1));
+        }
+        var service = new SuccessfulWebPushNotificationService(db, notification.EventKey, clock);
 
         if (retry)
         {
@@ -493,6 +514,7 @@ public class WebPushNotificationServiceTests
         Assert.Equal(shouldSend ? NotificationDeliveryStatus.Sent : NotificationDeliveryStatus.Skipped,
             (await db.NotificationDeliveries.SingleAsync(delivery => delivery.Id != original.Id)).Status);
         Assert.Equal(shouldSend ? 1 : 0, service.TransportCalls);
+        if (timeZoneChange is not null) Assert.True(timeZoneChange.Triggered);
     }
 
     [Fact]
@@ -792,6 +814,43 @@ public class WebPushNotificationServiceTests
         }
     }
 
+    private sealed class DailyReminderTimeZoneInterceptor(string scenario) : DbCommandInterceptor
+    {
+        public int TaskId { get; set; }
+        public Action? AdvanceClock { get; set; }
+        public bool Triggered { get; private set; }
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            const string timeZoneKey = CalendarTimeZoneHelper.UserTimeZoneSettingKey;
+            if (TaskId <= 0 || Triggered || !command.CommandText.Contains("FROM \"UserSettings\"", StringComparison.Ordinal)
+                || (!command.CommandText.Contains($"'{timeZoneKey}'", StringComparison.Ordinal)
+                    && !command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, timeZoneKey))))
+                return result;
+
+            Triggered = true;
+            if (scenario == "midnight-during-time-zone")
+            {
+                AdvanceClock!.Invoke();
+                return result;
+            }
+
+            using var update = command.Connection!.CreateCommand();
+            update.Transaction = command.Transaction;
+            update.CommandText = scenario == "closed-during-time-zone"
+                ? """UPDATE "TaskJournalItems" SET "Status" = 'done' WHERE "Id" = @id"""
+                : """UPDATE "TaskJournalItems" SET "AssigneeUserId" = NULL WHERE "Id" = @id""";
+            var id = update.CreateParameter();
+            id.ParameterName = "@id";
+            id.Value = TaskId;
+            update.Parameters.Add(id);
+            Assert.Equal(1, await update.ExecuteNonQueryAsync(cancellationToken));
+            return result;
+        }
+    }
+
     private sealed class FailingWebPushNotificationService : WebPushNotificationService
     {
         private readonly PaymentContext _db;
@@ -841,7 +900,8 @@ public class WebPushNotificationServiceTests
 
     private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow() => utcNow;
+        public DateTimeOffset UtcNow { get; set; } = utcNow;
+        public override DateTimeOffset GetUtcNow() => UtcNow;
     }
 
     private sealed class SuccessfulWebPushNotificationService : WebPushNotificationService

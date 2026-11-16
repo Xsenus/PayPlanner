@@ -120,7 +120,7 @@ internal static class TaskReminderDeliveryGuard
         => ContainsSetting(channelsJson, NotificationChannels.InApp);
 
     internal static async Task<bool> CanSendWebPushAsync(PaymentContext context, UserNotification notification,
-        DateTime nowUtc, CancellationToken ct)
+        TimeProvider timeProvider, CancellationToken ct)
     {
         if (notification.Type != UserNotificationTypes.TaskReminder)
             return true;
@@ -152,6 +152,8 @@ internal static class TaskReminderDeliveryGuard
         var access = await context.ResolveSectionAccessAsync(principal, RolePermissionCatalog.Tasks, ct, requireApprovedUser: true);
         if (access is null) return false;
 
+        var reminder = parts[3];
+        var zone = await ResolveScheduleTimeZoneAsync(context, recipientId, reminder, ct);
         var task = await context.TaskJournalItems.AsNoTracking()
             .ForCurrentAssignee(recipientId)
             .Where(item => item.Id == taskId)
@@ -159,9 +161,9 @@ internal static class TaskReminderDeliveryGuard
             .Select(item => new { item.DueAt, item.RemindersJson, item.ChannelsJson })
             .SingleOrDefaultAsync(ct);
         return task is not null && HasInAppChannel(task.ChannelsJson)
-            && ContainsSetting(task.RemindersJson, parts[3])
-            && HasCurrentOriginalDueAt(parts[3], notification.MetadataJson, task.DueAt)
-            && await MatchesCurrentScheduleAsync(context, notification.RecipientUserId, task.DueAt, parts[3], parts[4], nowUtc, ct);
+            && ContainsSetting(task.RemindersJson, reminder)
+            && HasCurrentOriginalDueAt(reminder, notification.MetadataJson, task.DueAt)
+            && MatchesCurrentSchedule(task.DueAt, reminder, parts[4], timeProvider.GetUtcNow().UtcDateTime, zone);
     }
 
     internal static IQueryable<TaskJournalItem> ForCurrentAssignee(

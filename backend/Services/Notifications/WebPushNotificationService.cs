@@ -116,7 +116,7 @@ public class WebPushNotificationService : IWebPushNotificationService
             }
 
             if (!await TaskReminderDeliveryGuard.CanSendWebPushAsync(_context, notification,
-                _timeProvider.GetUtcNow().UtcDateTime, cancellationToken))
+                _timeProvider, cancellationToken))
             {
                 delivery.Status = NotificationDeliveryStatus.Skipped;
                 delivery.Error = "Напоминание больше не актуально для получателя.";
@@ -252,7 +252,7 @@ public class WebPushNotificationService : IWebPushNotificationService
             return null;
 
         if (!await TaskReminderDeliveryGuard.CanSendWebPushAsync(_context, notification,
-            _timeProvider.GetUtcNow().UtcDateTime, cancellationToken))
+            _timeProvider, cancellationToken))
         {
             retry.Status = NotificationDeliveryStatus.Skipped;
             retry.Error = "Напоминание больше не актуально для получателя.";
