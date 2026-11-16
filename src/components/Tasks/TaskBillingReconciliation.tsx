@@ -1540,27 +1540,29 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       if (controller.signal.aborted || !active.current) return;
       const currentIds = new Set(current.map(task => task.id));
       const removedIds = selected.filter(task => !currentIds.has(task.id)).map(task => task.id);
-      const updated = current.some(task => {
+      const updated = current.filter(task => {
         const previous = selection.get(task.id);
         return !previous || taskChangedSinceSelection(previous, task);
       });
-      if (removedIds.length > 0 || updated) {
+      if (removedIds.length > 0 || updated.length > 0) {
         const removed = await explainRemovedWork(removedIds, controller.signal, null);
         if (controller.signal.aborted || !active.current) return;
         const refreshed = new Map(current.map(task => [task.id, task]));
         const changedQuick = removeChangedQuickSelections(refreshed, quickSelections.current);
-        const review = [...removed, ...changedQuick];
+        const changedManual = updated.filter(task => refreshed.has(task.id)).map(task => ({
+          id: task.id, title: task.title, removed: false, reason: 'Данные обновлены. Ручная отметка сохранена.',
+        }));
         setSelection(refreshed);
         for (const id of removedIds) quickSelections.current.delete(id);
         setTasks(null);
         setTaskListRetry(value => value + 1);
-        setRefreshNotice(review.length > 0
-          ? <>
-              {removed.length > 0 && <p>{`Для нового счёта больше не подходят задачи: ${removed.length}. Проверьте оставшиеся отметки перед подготовкой счёта.`}</p>}
-              {changedQuick.length > 0 && <p>Сняты быстрые отметки с изменившихся задач: {changedQuick.length}.</p>}
-              <RemovedWorkDetails rows={review} clientId={clientId} legalEntityId={legalEntityId} />
-            </>
-          : 'Данные выбранных задач изменились. Проверьте список и снова нажмите «Подготовить новый счёт».');
+        setRefreshNotice(<>
+          {removed.length > 0 && <p>Для нового счёта больше не подходят задачи: {removed.length}.</p>}
+          {changedQuick.length > 0 && <p>Сняты быстрые отметки с изменившихся задач: {changedQuick.length}.</p>}
+          {changedManual.length > 0 && <p>Обновлены задачи с ручными отметками: {changedManual.length}.</p>}
+          <RemovedWorkDetails rows={[...removed, ...changedQuick, ...changedManual]} clientId={clientId} legalEntityId={legalEntityId} />
+          <p>Проверьте оставшиеся задачи и снова нажмите «Подготовить новый счёт».</p>
+        </>);
         return;
       }
       if (current.some(task => quickSelections.current.has(task.id))) {

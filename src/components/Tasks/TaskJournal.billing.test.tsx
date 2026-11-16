@@ -452,18 +452,20 @@ describe('TaskJournal', () => {
     expect(apiMock.getInvoices).toHaveBeenCalledWith(expect.objectContaining({ clientId: task.clientId, clientRole: 'counterparty' }), expect.anything());
   });
 
-  it('loads a task selected in the journal by ID even when it is outside the first reconciliation page', async () => {
+  it('reviews changes to a selected task outside the first reconciliation page before preparing an invoice', async () => {
     const selected = createTask({ id: 340, title: 'Работа с другой страницы', billingStatus: 'unbilled' });
     const firstPageTask = createTask({ ...selected, id: 341, title: 'Работа на первой странице сверки' });
+    const onCreateInvoiceDraft = vi.fn();
     apiMock.getInvoices.mockResolvedValue(reconciliationInvoicePage([]));
-    await renderJournal([selected, firstPageTask], { billingAnalysisMode: true });
+    await renderJournal([selected, firstPageTask], { billingAnalysisMode: true, onCreateInvoiceDraft });
     fireEvent.click(screen.getByRole('button', { name: '2 задачи без счёта у 1 клиента' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Работа с другой страницы' }));
     const firstPage = [firstPageTask, ...Array.from({ length: 99 }, (_, index) =>
       createTask({ ...firstPageTask, id: 342 + index, title: `Работа ${index + 2}` }))];
     const readTasks = apiMock.getTaskJournalItems.getMockImplementation()!;
+    let selectedSnapshot = selected;
     apiMock.getTaskJournalItems.mockImplementation(async (...args) => args[0]?.taskIds
-      ? { items: [selected], total: 1, page: 1, pageSize: 1 }
+      ? { items: [selectedSnapshot], total: 1, page: 1, pageSize: 1 }
       : args[0]?.clientId === selected.clientId && args[0]?.billingStatus === 'unbilled'
         ? { items: firstPage, total: 101, page: 1, pageSize: 100 }
         : readTasks(...args));
@@ -476,6 +478,21 @@ describe('TaskJournal', () => {
     expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({
       taskIds: [340], clientId: selected.clientId, billingStatus: 'unbilled',
     }), expect.anything());
+
+    selectedSnapshot = { ...selected, title: 'Уточнённая работа с другой страницы', updatedAt: '2026-11-16T08:15:00Z' };
+    const prepare = dialog.getByRole('button', { name: 'Подготовить новый счёт' });
+    fireEvent.click(prepare);
+    const details = (await dialog.findByText('Какие задачи изменились (1)')).closest('details')!;
+    details.open = true;
+    expect(within(details).getByRole('link', { name: /№340/ }).getAttribute('href')).toBe('/tasks/340');
+    expect(within(details).getByText(/Уточнённая работа с другой страницы.*Ручная отметка сохранена\./)).toBeTruthy();
+    expect(onCreateInvoiceDraft).not.toHaveBeenCalled();
+
+    await waitFor(() => expect(prepare).toHaveProperty('disabled', false));
+    fireEvent.click(prepare);
+    await waitFor(() => expect(onCreateInvoiceDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      billingTaskIds: [340], expectedBillingTaskUpdatedAtById: { 340: selectedSnapshot.updatedAt },
+    })));
   });
 
   it('revalidates the original invoice selection on returning to client reconciliation', async () => {
@@ -547,8 +564,12 @@ describe('TaskJournal', () => {
     apiMock.getInvoice.mockResolvedValue({ id: 988, number: 'СВ-988', type: 'Income', clientId: billed.clientId });
     fireEvent.click(dialog.getByRole('button', { name: 'Подготовить новый счёт' }));
     expect(await dialog.findByText(/Для нового счёта больше не подходят задачи: 1/)).toBeTruthy();
-    const details = dialog.getByText('Какие задачи изменились (1)').closest('details')!;
+    const details = dialog.getByText('Какие задачи изменились (2)').closest('details')!;
     details.open = true;
+    expect(dialog.getByText('Обновлены задачи с ручными отметками: 1.')).toBeTruthy();
+    const retained = within(details).getByRole('link', { name: /№341/ }).closest('li')!;
+    expect(retained.textContent).toContain(`${fresh.title}. Данные обновлены. Ручная отметка сохранена.`);
+    expect(retained.textContent).not.toContain('Отметка снята');
     expect(apiMock.getInvoice).not.toHaveBeenCalled();
     if (state === 'invoiced') {
       expect(within(details).getByText(/Работа уже привязана к счёту\. Отметка снята\./)).toBeTruthy();
@@ -558,7 +579,7 @@ describe('TaskJournal', () => {
       expect(within(details).getByText(state === 'unchecked'
         ? /№340.*Задача выбыла из сверки. Причину уточнить не удалось/
         : /№340.*Задача больше недоступна для сверки/)).toBeTruthy();
-      expect(within(details).queryByRole('link')).toBeNull();
+      expect(within(details).queryByRole('link', { name: /№340/ })).toBeNull();
     } else {
       const reason = {
         internal: 'Внутренняя задача.',
@@ -2564,11 +2585,15 @@ describe('TaskJournal', () => {
       fireEvent.click(scenario === 'refresh tasks' ? dialog.getByRole('button', { name: 'Обновить задачи' }) : draft);
       await dialog.findByText('Сняты быстрые отметки с изменившихся задач: 1.');
     }
-    const changed = dialog.getByText('Какие задачи изменились (1)').closest('details')!;
+    const changed = dialog.getByText(`Какие задачи изменились (${scenario === 'prepare draft' ? 2 : 1})`).closest('details')!;
     changed.open = true;
     const review = within(changed);
     expect(review.getByRole('link', { name: /№700/ }).getAttribute('href')).toBe('/tasks/700');
     expect(review.getByText(invoiceRefresh ? /Изменился счёт или его позиция/ : /Проверьте совпадение с позицией счёта вручную/)).toBeTruthy();
+    if (scenario === 'prepare draft') {
+      expect(review.getByRole('link', { name: /№701/ }).getAttribute('href')).toBe('/tasks/701');
+      expect(review.getByText(/Данные обновлены\. Ручная отметка сохранена\./)).toBeTruthy();
+    }
     expect(await dialog.findByRole('checkbox', { name: /№700/ })).toHaveProperty('checked', false);
     expect(dialog.getByRole('checkbox', { name: /№701/ })).toHaveProperty('checked', true);
     expect(dialog.getByRole('checkbox', { name: /№702/ })).toHaveProperty('checked', true);
