@@ -1288,8 +1288,8 @@ function getTaskDateKey(value: string | Date, timeZoneId = activeTaskJournalTime
   return toTimeZoneDateKey(value, timeZoneId);
 }
 
-function getCurrentCalendarDate(now = new Date()) {
-  const key = getTaskDateKey(now);
+function getCurrentCalendarDate(now = new Date(), timeZoneId = activeTaskJournalTimeZoneId) {
+  const key = getTaskDateKey(now, timeZoneId);
   return key ? dateKeyToCalendarDate(key) : new Date(now);
 }
 
@@ -3054,7 +3054,7 @@ export function TaskJournal({
   const [highlightedTaskId, setHighlightedTaskId] = useState<number | null>(routeTaskId);
   const [calendarAnchorPreference, setCalendarAnchorPreference] = useState(initialPreferences.calendarAnchor);
   const [calendarAnchorDate, setCalendarAnchorDate] = useState(() => initialPreferences.calendarAnchor
-    ? dateKeyToCalendarDate(initialPreferences.calendarAnchor) : getCurrentCalendarDate());
+    ? dateKeyToCalendarDate(initialPreferences.calendarAnchor) : getCurrentCalendarDate(undefined, currentTimeZoneId));
   const [calendarSelectedDate, setCalendarSelectedDate] = useState(() => restoreCalendarSelectedDay(initialPreferences, calendarAnchorDate));
   const calendarSelectedDay = isSameDay(calendarSelectedDate, calendarAnchorDate) ? undefined : toLocalDateKey(calendarSelectedDate);
   const storedCalendarAnchor = calendarAnchorPreference ?? (calendarSelectedDay ? toLocalDateKey(calendarAnchorDate) : undefined);
@@ -3217,7 +3217,7 @@ export function TaskJournal({
     setCalendarEmployee(nextPreferences.calendarEmployee ?? 'all');
     setCalendarAnchorPreference(nextPreferences.calendarAnchor);
     const nextCalendarDate = nextPreferences.calendarAnchor
-      ? dateKeyToCalendarDate(nextPreferences.calendarAnchor) : getCurrentCalendarDate();
+      ? dateKeyToCalendarDate(nextPreferences.calendarAnchor) : getCurrentCalendarDate(undefined, currentTimeZoneId);
     setCalendarAnchorDate(nextCalendarDate);
     setCalendarSelectedDate(restoreCalendarSelectedDay(nextPreferences, nextCalendarDate));
     setTypeFilter(nextPreferences.typeFilter);
@@ -3225,7 +3225,7 @@ export function TaskJournal({
     setPeriodMode(nextPreferences.periodMode);
     setSortBy(nextPreferences.sortBy);
     setSortDir(nextPreferences.sortDir);
-  }, [currentUserId, filterOwnerKey, initialView, isRouteTaskPage, preferenceMode]);
+  }, [currentTimeZoneId, currentUserId, filterOwnerKey, initialView, isRouteTaskPage, preferenceMode]);
 
   useEffect(() => {
     const nextOwnerKey = getTaskJournalSavedViewsStorageKey(currentUserId, preferenceMode);
@@ -4826,7 +4826,7 @@ export function TaskJournal({
 
     const now = new Date();
     const previousTodayKey = toTimeZoneDateKey(now, previous.timeZoneId);
-    const nextToday = getCurrentCalendarDate(now);
+    const nextToday = getCurrentCalendarDate(now, effectiveTaskJournalTimeZoneId);
     setCalendarAnchorDate((current) => (toLocalDateKey(current) === previousTodayKey ? nextToday : current));
     setCalendarSelectedDate((current) => (toLocalDateKey(current) === previousTodayKey ? nextToday : current));
   }, [calendarResponsibleUserId, calendarScopeUnconfirmed, effectiveTaskJournalTimeZoneId, filterOwnerKey, storedCalendarAnchor]);
@@ -5788,7 +5788,7 @@ export function TaskJournal({
   };
 
   const resetCalendarPeriod = () => {
-    const today = getCurrentCalendarDate();
+    const today = getCurrentCalendarDate(undefined, effectiveTaskJournalTimeZoneId);
     setCalendarAnchorDate(today);
     setCalendarSelectedDate(today);
     setCalendarAnchorPreference(undefined);

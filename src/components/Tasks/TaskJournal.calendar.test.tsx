@@ -1270,6 +1270,35 @@ describe('TaskJournal', () => {
     expect(date).toHaveProperty('value', '2026-11-20');
   });
 
+  it('opens the current day of the profile after leaving a calendar in a different time zone', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-11-20T15:30:00.000Z'));
+    apiMock.getUserSetting.mockImplementation(async (key: string) => key === 'profile.timeZoneId'
+      ? { key, value: 'Europe/Moscow' } : null);
+    const assignees = [
+      { id: 7, name: 'Администратор', email: 'admin@example.test', departmentId: 1, department: 'Офис', timeZoneId: 'Europe/Moscow' },
+      { id: 8, name: 'Анна', email: 'anna@example.test', departmentId: 2, department: 'Камчатка', timeZoneId: 'Asia/Kamchatka' },
+    ];
+    const view = await renderJournal([], { initialView: 'calendar', periodMode: 'day', assignees, waitForTitle: null });
+    const employee = await screen.findByLabelText('Календарь сотрудника или отдела');
+    await within(employee).findByText('Анна');
+    fireEvent.change(employee, { target: { value: '8' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Сегодня', exact: true }));
+    expect(screen.getByLabelText('Перейти к дате календаря')).toHaveProperty('value', '2026-11-21');
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(expect.objectContaining({
+      responsibleUserId: 8, calendarTimeZoneId: 'Asia/Kamchatka', from: '2026-11-21', to: '2026-11-21',
+    }), expect.anything()));
+    view.unmount();
+
+    window.localStorage.setItem('pp.task_journal.filters.v1.calendar.user:7', JSON.stringify({ viewMode: 'calendar', periodMode: 'day' }));
+    render(<TaskJournal initialView="calendar" calendarEntry />);
+    expect(await screen.findByLabelText('Календарь сотрудника или отдела')).toHaveProperty('value', 'all');
+    await waitFor(() => expect(screen.getByLabelText('Перейти к дате календаря')).toHaveProperty('value', '2026-11-20'));
+    await waitFor(() => expect(apiMock.getCaseCalendarEvents).toHaveBeenLastCalledWith(expect.objectContaining({
+      responsibleUserId: undefined, from: '2026-11-20', to: '2026-11-20',
+    }), expect.anything()));
+  });
+
   it('keeps the day when switching directly between employees in different time zones and to a department', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.setSystemTime(new Date('2026-11-20T15:30:00.000Z'));
