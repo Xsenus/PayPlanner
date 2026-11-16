@@ -6372,7 +6372,7 @@ export function TaskJournal({
     const expectedResult = (result ?? task.result).trim();
     const options = expectedUpdatedAt !== undefined
       ? { expectedUpdatedAt }
-      : status === 'done' && task.status !== 'done'
+      : isTaskResultStatus(status) && (status !== 'done' || task.status !== 'done')
         ? { completionSnapshot: getTaskCompletionSnapshot(task) }
         : undefined;
     try {

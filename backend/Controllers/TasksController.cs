@@ -4580,6 +4580,19 @@ public class TasksController : ControllerBase
             }
         }
 
+        if (request.CompletionSnapshot is { } approvalSnapshot && IsApprovalActiveStatus(nextStatus))
+        {
+            var isCompleted = string.Equals(entity.Status, "done", StringComparison.OrdinalIgnoreCase);
+            var originalResult = NormalizeOptional(approvalSnapshot.Result);
+            var currentResult = NormalizeOptional(entity.Result);
+            if (approvalSnapshot.WasCompleted != isCompleted
+                || (!string.Equals(currentResult, originalResult, StringComparison.Ordinal)
+                    && !string.Equals(currentResult, requestedResult ?? originalResult, StringComparison.Ordinal)))
+            {
+                return Conflict(new { message = "Задача или её результат уже изменились. Откройте задачу заново перед согласованием." });
+            }
+        }
+
         var nextResult = NormalizeCompletionResult(nextStatus, isCompletedResultCorrection ? requestedResult : requestedResult ?? entity.Result);
         var authorApproverAdded = await AddAuthorAsApproverIfMissingAsync(entity, nextStatus, ct);
 

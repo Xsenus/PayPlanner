@@ -41,6 +41,8 @@ describe('TaskJournal', () => {
       101,
       'onApproval',
       'Работа выполнена, результат готов к проверке.',
+      undefined,
+      { completionSnapshot: { wasCompleted: false, result: '' } },
     ));
     expect(toastMock.success).toHaveBeenCalledWith('Задача отправлена на согласование.', 'Журнал задач');
     expect(toastMock.error).not.toHaveBeenCalledWith(
@@ -673,6 +675,8 @@ describe('TaskJournal', () => {
       101,
       'onApproval',
       'Заявление подготовлено и приложено к задаче.',
+      undefined,
+      { completionSnapshot: { wasCompleted: false, result: '' } },
     ));
     expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
   });
@@ -726,6 +730,8 @@ describe('TaskJournal', () => {
       101,
       'onApproval',
       'Замечания устранены, исправленный результат приложен.',
+      undefined,
+      { completionSnapshot: { wasCompleted: false, result: '' } },
     ));
     expect(toastMock.success).toHaveBeenCalledWith('Задача отправлена на согласование.', 'Журнал задач');
     expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
@@ -1072,12 +1078,8 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Добавить результат по задаче' })).toBeNull());
     expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledTimes(2);
     expect(apiMock.getTaskJournalItem).toHaveBeenLastCalledWith(101, { cache: 'no-store' });
-    if (targetStatus === 'done') {
-      expect(apiMock.updateTaskJournalStatus).toHaveBeenLastCalledWith(101, targetStatus, 'Работа выполнена.', undefined,
-        { completionSnapshot: { wasCompleted: false, result: '' } });
-    } else {
-      expect(apiMock.updateTaskJournalStatus).toHaveBeenLastCalledWith(101, targetStatus, 'Работа выполнена.');
-    }
+    expect(apiMock.updateTaskJournalStatus).toHaveBeenLastCalledWith(101, targetStatus, 'Работа выполнена.', undefined,
+      { completionSnapshot: { wasCompleted: false, result: '' } });
     expect(apiMock.uploadTaskJournalFile).toHaveBeenCalledTimes(1);
     expect(committedSubmissions).toBe(1);
     cleanup();
@@ -1161,6 +1163,8 @@ describe('TaskJournal', () => {
       101,
       'onApproval',
       'Работа выполнена, результат передан постановщику.',
+      undefined,
+      { completionSnapshot: { wasCompleted: false, result: '' } },
     ));
     expect(apiMock.uploadTaskJournalFile.mock.invocationCallOrder[0])
       .toBeLessThan(apiMock.updateTaskJournalStatus.mock.invocationCallOrder[0]);

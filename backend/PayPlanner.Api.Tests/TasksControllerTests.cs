@@ -3460,6 +3460,38 @@ public partial class TasksControllerTests : IDisposable
         Assert.Null(stored.Result);
     }
 
+    [Theory]
+    [InlineData("onApproval", "inProgress", null)]
+    [InlineData("onApproval", "inProgress", "Мой результат")]
+    [InlineData("overdueApproval", "inProgress", "Мой результат")]
+    [InlineData("onApproval", "done", "Сохранённый результат")]
+    public async Task UpdateStatus_RejectsStaleResultWhenSubmittingForApproval(string status, string currentStatus, string? result)
+    {
+        await using var db = await CreateContextAsync();
+        var author = await CreateAdminUserAsync(db, "approval-snapshot-author@fixture.local", "Автор");
+        var client = await CreateClientAsync(db, "Синтетический клиент");
+        var task = await CreateTaskAsync(db, author.Id, client.Id, author.Id, result: "Сохранённый результат", status: currentStatus);
+        var notifications = new RecordingNotificationService();
+        var controller = CreateController(db, notifications, author);
+
+        var response = await controller.UpdateStatus(task.Id, new UpdateTaskJournalStatusRequest
+        {
+            Status = status,
+            Result = result,
+            CompletionSnapshot = new TaskJournalCompletionSnapshotRequest { WasCompleted = false, Result = "Прежний результат" },
+        }, CancellationToken.None);
+
+        Assert.IsType<ConflictObjectResult>(response.Result);
+        db.ChangeTracker.Clear();
+        var stored = await db.TaskJournalItems.AsNoTracking().SingleAsync(row => row.Id == task.Id);
+        Assert.Equal(currentStatus, stored.Status);
+        Assert.Equal("Сохранённый результат", stored.Result);
+        Assert.Equal(task.UpdatedAt, stored.UpdatedAt);
+        Assert.Empty(await db.TaskJournalComments.Where(row => row.TaskJournalItemId == task.Id).ToListAsync());
+        Assert.Empty(await db.TaskStatusNotificationOutboxes.Where(row => row.TaskJournalItemId == task.Id).ToListAsync());
+        Assert.Empty(notifications.ApprovalRequestedTaskIds);
+    }
+
     [Fact]
     public async Task UpdateStatus_OnApprovalWithResultSavesResultAndStartsApproval()
     {
@@ -3484,6 +3516,7 @@ public partial class TasksControllerTests : IDisposable
         {
             Status = "onApproval",
             Result = "Работа выполнена, документы приложены к задаче.",
+            CompletionSnapshot = new TaskJournalCompletionSnapshotRequest { WasCompleted = false, Result = null },
         }, CancellationToken.None);
 
         var ok = Assert.IsType<OkObjectResult>(result.Result);
