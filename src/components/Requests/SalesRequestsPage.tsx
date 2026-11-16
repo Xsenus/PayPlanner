@@ -245,7 +245,11 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   const detailSequence = useRef(0);
   const loadedDetailSequence = useRef(0);
   const loadedDetailActorId = useRef<number | null>(null);
-  const caseNavigationPending = useRef(false);
+  const caseNavigationPending = useRef<AbortController | null>(null);
+  const cancelCaseNavigation = useCallback(() => {
+    caseNavigationPending.current?.abort();
+    caseNavigationPending.current = null;
+  }, []);
   const canEditRequest = useRef(allowEdit);
   canEditRequest.current = allowEdit;
 
@@ -330,8 +334,11 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
     setConflict(false);
     setTaskForm({ assigneeUserId: '', title: '' });
     setContactComment('');
-    return () => { sequence.current++; };
-  }, [currentUserId]);
+    return () => {
+      sequence.current++;
+      cancelCaseNavigation();
+    };
+  }, [cancelCaseNavigation, currentUserId]);
 
   useEffect(() => {
     if (initialRequestId) {
@@ -388,6 +395,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   }, [creating, form.clientId, form.newClient, form.query]);
 
   const openDetail = async (id: number) => {
+    cancelCaseNavigation();
     const sequence = ++detailSequence.current;
     const actorId = currentUserId;
     try {
@@ -407,6 +415,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   };
 
   const closeDetail = () => {
+    cancelCaseNavigation();
     // Ответ запроса, отправленного до закрытия карточки, не должен её снова открыть.
     detailSequence.current++;
     setDetail(null);
@@ -418,19 +427,29 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
     const openedRequest = detail?.request;
     if (!openedRequest) return;
     const openingResult = destination === 'result';
-    if (openingResult && openedRequest.finalKind !== 'Success') return;
-    const caseId = openingResult ? openedRequest.resultClientCaseId : openedRequest.clientCaseId;
-    const canNavigate = openingResult ? onOpenResultCase : onOpenCaseTasks;
+    const resolveCaseId = (request: SalesRequestItem) => openingResult
+      ? (request.finalKind === 'Success' ? request.resultClientCaseId : null)
+      : request.clientCaseId;
+    const caseId = resolveCaseId(openedRequest);
     const sequence = detailSequence.current;
     const actorId = currentUserId;
-    if (!canNavigate || currentUserId === null || loadedDetailActorId.current !== currentUserId
+    if (currentUserId === null || loadedDetailActorId.current !== currentUserId
       || busy || caseNavigationPending.current || loadedDetailSequence.current !== sequence
       || typeof caseId !== 'number' || !Number.isSafeInteger(caseId) || caseId <= 0) return;
 
-    caseNavigationPending.current = true;
+    const controller = new AbortController();
+    const currentNavigation = () => {
+      const current = caseNavigationContext.current;
+      const canNavigate = openingResult ? current.onOpenResultCase : current.onOpenCaseTasks;
+      return canNavigate && !controller.signal.aborted && sequence === detailSequence.current && actorId === current.currentUserId && !current.busy
+        && current.request?.id === openedRequest.id && resolveCaseId(current.request) === caseId ? current : null;
+    };
+    if (!currentNavigation()) return;
+    caseNavigationPending.current = controller;
     try {
       if (editing || creating || taskForm.title.trim() || taskForm.assigneeUserId || contactComment.trim()) {
         const confirmed = await dialog.confirm({
+          signal: controller.signal,
           title: openingResult ? 'Перейти к созданному делу?' : 'Перейти к задачам дела?',
           description: 'Открытые формы заявки и незавершённое поручение будут закрыты. Введённые данные не сохранятся.',
           confirmLabel: 'Перейти',
@@ -438,17 +457,23 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
         });
         if (!confirmed) return;
       }
-      const current = caseNavigationContext.current;
-      if (sequence !== detailSequence.current || actorId !== current.currentUserId || current.busy
-        || current.request?.id !== openedRequest.id) return;
-      if (openingResult) {
-        if (current.request.finalKind === 'Success' && current.request.resultClientCaseId === caseId)
-          current.onOpenResultCase?.(caseId, openedRequest.id, current.position);
-      } else if (current.request.clientCaseId === caseId) {
-        current.onOpenCaseTasks?.(caseId);
+      if (!currentNavigation()) return;
+      const latest = await apiService.getSalesRequest(openedRequest.id, controller.signal);
+      const current = currentNavigation();
+      if (!current) return;
+      if (latest?.request?.id !== openedRequest.id) throw new Error('Не удалось подтвердить номер открытой заявки.');
+      if (resolveCaseId(latest.request) !== caseId) {
+        setDetail(latest);
+        setRevision(value => value + 1);
+        toast.info('Связь заявки с делом изменилась. Проверьте обновлённую карточку.', 'Заявки');
+        return;
       }
+      if (openingResult) current.onOpenResultCase?.(caseId, openedRequest.id, current.position);
+      else current.onOpenCaseTasks?.(caseId);
+    } catch (error) {
+      if (currentNavigation()) toast.error(extractDisplayErrorMessage(error, 'Не удалось проверить связь заявки с делом.'), 'Заявки');
     } finally {
-      caseNavigationPending.current = false;
+      if (caseNavigationPending.current === controller) caseNavigationPending.current = null;
     }
   };
 

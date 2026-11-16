@@ -866,6 +866,50 @@ describe('SalesRequestsPage', () => {
     expect(onOpenResultCase).not.toHaveBeenCalled();
   });
 
+  it.each(['tasks', 'result'] as const)('reloads the request without navigating when its %s case changed', async kind => {
+    const openingResult = kind === 'result';
+    const initial = request(openingResult ? { finalKind: 'Success', resultClientCaseId: 99 } : { clientCaseId: 45 });
+    const latest = request(openingResult ? { finalKind: 'Success', resultClientCaseId: 101, version: initial.version + 1 }
+      : { clientCaseId: 50, version: initial.version + 1 });
+    vi.mocked(apiService.getSalesRequest).mockResolvedValueOnce(detail(initial)).mockResolvedValue(detail(latest));
+    const onOpenCaseTasks = vi.fn();
+    const onOpenResultCase = vi.fn();
+    const navigate = openingResult ? onOpenResultCase : onOpenCaseTasks;
+    render(<SalesRequestsPage allowCreate allowEdit allowAnalytics={false} initialRequestId={7} currentUserId={1}
+      onOpenCaseTasks={onOpenCaseTasks} onOpenResultCase={onOpenResultCase} />);
+
+    const action = await screen.findByRole('button', { name: openingResult ? 'Открыть созданное дело' : 'Открыть задачи дела' });
+    if (!openingResult) await userEvent.type(screen.getByRole('textbox', { name: 'Текст задачи' }), 'Незавершённое поручение');
+    await userEvent.click(action);
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith('Связь заявки с делом изменилась. Проверьте обновлённую карточку.', 'Заявки'));
+    expect(navigate).not.toHaveBeenCalled();
+    expect(apiService.getSalesRequest).toHaveBeenCalledTimes(2);
+    if (openingResult) expect(screen.getByText(/Создано дело №101/)).toBeTruthy();
+    else expect(screen.getByRole('textbox', { name: 'Текст задачи' })).toHaveProperty('value', 'Незавершённое поручение');
+    await userEvent.click(action);
+    await waitFor(() => openingResult
+      ? expect(navigate).toHaveBeenCalledExactlyOnceWith(101, 7, expect.objectContaining({ view: 'list' }))
+      : expect(navigate).toHaveBeenCalledExactlyOnceWith(50));
+    expect(apiService.getSalesRequest).toHaveBeenCalledTimes(3);
+    expect(apiService.createSalesRequestTask).not.toHaveBeenCalled();
+  });
+
+  it('does not navigate after case rights are revoked during the request refresh', async () => {
+    const initial = detail(request({ clientCaseId: 45 }));
+    let finish!: (item: typeof initial) => void;
+    vi.mocked(apiService.getSalesRequest).mockResolvedValueOnce(initial)
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const onOpenCaseTasks = vi.fn();
+    const props = { allowCreate: false, allowEdit: false, allowAnalytics: false, initialRequestId: 7, currentUserId: 1 };
+    const view = render(<SalesRequestsPage {...props} onOpenCaseTasks={onOpenCaseTasks} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Открыть задачи дела' }));
+    await waitFor(() => expect(apiService.getSalesRequest).toHaveBeenCalledTimes(2));
+
+    view.rerender(<SalesRequestsPage {...props} />);
+    await act(async () => { finish(initial); });
+    expect(onOpenCaseTasks).not.toHaveBeenCalled();
+  });
+
   it('keeps a request draft when case navigation is cancelled', async () => {
     const onOpenCaseTasks = vi.fn();
     confirm.mockResolvedValue(false);
@@ -939,7 +983,7 @@ describe('SalesRequestsPage', () => {
     let finishOldRead!: (value: ReturnType<typeof detail>) => void;
     vi.mocked(apiService.getSalesRequest)
       .mockImplementationOnce(() => new Promise((resolve) => { finishOldRead = resolve; }))
-      .mockResolvedValueOnce(detail(request({ clientCaseId: 88 })));
+      .mockResolvedValue(detail(request({ clientCaseId: 88 })));
     const onOpenCaseTasks = vi.fn();
     const props = { allowCreate: true, allowEdit: true, allowAnalytics: false, initialRequestId: 7, onOpenCaseTasks };
     const view = render(<SalesRequestsPage {...props} currentUserId={1} />);

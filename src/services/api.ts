@@ -7046,8 +7046,8 @@ export class ApiService {
     return this.request<{ total: number; stageCounts: { statusId: number; total: number }[] }>(`/requests${query}`, { signal, cache: 'no-store' });
   }
 
-  async getSalesRequest(id: number) {
-    return this.request<SalesRequestDetail>(`/requests/${id}`, { cache: 'no-store' });
+  async getSalesRequest(id: number, signal?: AbortSignal) {
+    return this.request<SalesRequestDetail>(`/requests/${id}`, { signal, cache: 'no-store' });
   }
 
   async getSalesRequestServiceInvoice(id: number) {
