@@ -6032,6 +6032,51 @@ describe('CaseDetailPage', () => {
     expect(apiService.uploadCaseDocument).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['same folder', 'new folder', 'revoked access', 'wrong receipt'] as const)(
+    'keeps a confirmed CRM upload for manual Disk delivery after reconnect (%s)', async scenario => {
+      const binding = vi.mocked(apiService.getCaseDiskFolder);
+      binding.mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"bound"' });
+      const crm = vi.mocked(apiService.uploadCaseDocument);
+      let completeCrm!: (document: ClientCaseDocument) => void;
+      crm.mockReturnValueOnce(new Promise(resolve => { completeCrm = resolve; }));
+      const copy = vi.mocked(apiService.uploadCaseDocumentToBoundDiskFolder).mockReset()
+        .mockResolvedValue({ success: true, path: 'claim.pdf' });
+      const props = { caseId: 15, onBack: vi.fn(), navigation: { tab: 'documents' as const } };
+      const view = render(<CaseDetailPage {...props} caseRefreshKey={0} />);
+      fireEvent.change(await screen.findByLabelText('Файл документа'), { target: { files: [new File(['claim'], 'claim.pdf')] } });
+      fireEvent.click(await screen.findByRole('checkbox', { name: 'Сохранить копию в папку дела на Яндекс.Диске' }));
+      fireEvent.click(screen.getByRole('button', { name: /^Загрузить$/u }));
+      await waitFor(() => expect(crm).toHaveBeenCalledOnce());
+      expect(copy).not.toHaveBeenCalled();
+
+      if (scenario === 'new folder') binding.mockResolvedValue({ linked: true, connectionId: null, path: null, version: '"new"' });
+      view.rerender(<CaseDetailPage {...props} caseRefreshKey={1} canEdit={scenario !== 'revoked access'} />);
+      if (scenario !== 'revoked access') await screen.findByLabelText('Файл документа');
+      const documents = vi.mocked(apiService.getCaseDocuments);
+      const reads = documents.mock.calls.length;
+      await act(async () => completeCrm(createCaseDocument({ id: 9, originalFileName: 'claim.pdf',
+        clientCaseId: scenario === 'wrong receipt' ? 26 : 15 })));
+      expect(copy).not.toHaveBeenCalled();
+
+      if (scenario === 'revoked access' || scenario === 'wrong receipt') {
+        if (scenario === 'revoked access') {
+          view.rerender(<CaseDetailPage {...props} caseRefreshKey={2} canEdit />);
+          await screen.findByLabelText('Файл документа');
+        }
+        expect(screen.queryByRole('region', { name: 'Копии на Яндекс.Диске' })).toBeNull();
+        return;
+      }
+      const notice = within(await screen.findByRole('region', { name: 'Копии на Яндекс.Диске' }));
+      expect(notice.getByText('Документ «claim.pdf» сохранён в CRM. Яндекс.Диск: Отправка не началась при переподключении.')).toBeTruthy();
+      expect(notice.queryByRole('button', { name: /Проверить копию/ })).toBeNull();
+      await waitFor(() => expect(documents.mock.calls.length).toBeGreaterThan(reads));
+      const label = scenario === 'new folder' ? 'Отправить в текущую папку на Яндекс.Диске' : 'Отправить на Яндекс.Диск';
+      fireEvent.click(await notice.findByRole('button', { name: `${label}: claim.pdf` }));
+      expect(await screen.findByText('Копия в папке дела: claim.pdf')).toBeTruthy();
+      expect(copy).toHaveBeenCalledExactlyOnceWith(15, 9, scenario === 'new folder' ? '"new"' : '"bound"');
+      expect(crm).toHaveBeenCalledOnce();
+    });
+
   it.each(['before-copy', 'late-success', 'late-412'] as const)('leaves the new disk binding intact after %s', async scenario => {
     const binding = vi.mocked(apiService.getCaseDiskFolder);
     binding.mockResolvedValue({ linked: true, connectionId: null, path: 'Прежняя папка', version: '"original"' });

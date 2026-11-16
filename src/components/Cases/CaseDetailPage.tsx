@@ -1552,10 +1552,11 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
     scope: accessScope,
     draft: { current: null as CaseEditDraft | null },
     conversation: {} as RetainedCaseConversation,
-    diskCopies: { current: [] as PendingCaseDiskCopy[] },
+    diskCopies: { current: [], completed: new Set<number>(), lateUploadRevision: 0 } as RetainedCaseDiskCopies,
   });
   if (retained.current.scope !== accessScope)
-    retained.current = { scope: accessScope, draft: { current: null }, conversation: {}, diskCopies: { current: [] } };
+    retained.current = { scope: accessScope, draft: { current: null }, conversation: {},
+      diskCopies: { current: [], completed: new Set(), lateUploadRevision: 0 } };
   const owner = useDocumentDeliveryOwner(JSON.stringify([accessScope, props.caseRefreshKey]));
   const guard = <Args extends unknown[],>(callback: ((...args: Args) => void) | undefined) => callback
     ? (...args: Args) => { if (owner.capture()) callback(...args); } : undefined;
@@ -1602,7 +1603,20 @@ type PendingCaseDiskCopy = CaseDiskCopyDestination & {
   requiresFolderSelection?: boolean;
   outcomeUnknown: boolean;
   differentFile?: boolean;
+  notStarted?: boolean;
 };
+
+type RetainedCaseDiskCopies = {
+  current: PendingCaseDiskCopy[];
+  completed: Set<number>;
+  lateUploadRevision: number;
+  onLateUpload?: () => void;
+};
+
+function diskCopySendLabel(copy: PendingCaseDiskCopy, currentVersion: string | null) {
+  if (currentVersion !== copy.version) return 'Отправить в текущую папку на Яндекс.Диске';
+  return copy.notStarted ? 'Отправить на Яндекс.Диск' : 'Повторить отправку на Яндекс.Диск';
+}
 
 function CaseDetailScreen({
   screenOwner,
@@ -1640,7 +1654,7 @@ function CaseDetailScreen({
   screenOwner: CaseOperationParent;
   retainedEditorDraft: { current: CaseEditDraft | null };
   retainedConversation: RetainedCaseConversation;
-  retainedDiskCopies: { current: PendingCaseDiskCopy[] };
+  retainedDiskCopies: RetainedCaseDiskCopies;
   markedViewedCaseIdRef: { current: number | null };
 }) {
   const { confirm, prompt } = useDialog();
@@ -1921,6 +1935,20 @@ function CaseDetailScreen({
   const [diskFolderRevision, setDiskFolderRevision] = useState(0);
   const [diskBindingRevision, setDiskBindingRevision] = useState(0);
   const [pendingDiskCopies, setVisiblePendingDiskCopies] = useState(() => retainedDiskCopies.current);
+  const observedDiskUploadRevision = useRef(retainedDiskCopies.lateUploadRevision);
+  useEffect(() => {
+    const refreshAfterUpload = () => {
+      if (observedDiskUploadRevision.current === retainedDiskCopies.lateUploadRevision || !captureScreen()) return;
+      observedDiskUploadRevision.current = retainedDiskCopies.lateUploadRevision;
+      setVisiblePendingDiskCopies(retainedDiskCopies.current);
+      setDocumentReloadToken(value => value + 1);
+    };
+    retainedDiskCopies.onLateUpload = refreshAfterUpload;
+    refreshAfterUpload();
+    return () => {
+      if (retainedDiskCopies.onLateUpload === refreshAfterUpload) delete retainedDiskCopies.onLateUpload;
+    };
+  }, [captureScreen, retainedDiskCopies]);
   const setPendingDiskCopies = useCallback((
     update: (copies: PendingCaseDiskCopy[]) => PendingCaseDiskCopy[], showOnScreen = true,
   ) => {
@@ -1957,6 +1985,7 @@ function CaseDetailScreen({
     if (destination && !retainedDiskCopies.current.some(copy => copy.id === documentId
       && copy.version === destination.version && copy.folder === destination.folder
       && copy.folderVersion === destination.folderVersion)) return;
+    retainedDiskCopies.completed.add(documentId);
     setPendingDiskCopies(copies => copies.filter(copy => copy.id !== documentId));
     setDiskCopyRetryPicker(previous => previous?.id === documentId ? null : previous);
   };
@@ -3295,7 +3324,25 @@ function CaseDetailScreen({
       if (documentKey) {
         payload.documentKey = documentKey;
       }
-      const uploaded = await awaitOwnedUiResult(() => apiService.uploadCaseDocument(caseItem.id, documentFile, payload), operation.isCurrent);
+      if (!operation.isCurrent()) return;
+      const uploaded = await apiService.uploadCaseDocument(caseItem.id, documentFile, payload);
+      if (requestedDiskCopy && (!Number.isSafeInteger(uploaded?.id) || uploaded.id <= 0 || uploaded.clientCaseId !== caseItem.id)) {
+        throw new Error('CRM не подтвердила сохранение документа в этом деле.');
+      }
+      if (!operation.isCurrent()) {
+        if (requestedDiskCopy && !retainedDiskCopies.completed.has(uploaded.id)
+          && !retainedDiskCopies.current.some(copy => copy.id === uploaded.id)) {
+          const { version, folder, folderVersion } = requestedDiskCopy;
+          setPendingDiskCopies(copies => [...copies, {
+            id: uploaded.id, fileName: uploaded.originalFileName || documentFile.name,
+            version, folder, folderVersion, error: 'Отправка не началась при переподключении.',
+            notStarted: true, outcomeUnknown: false,
+          }], false);
+          retainedDiskCopies.lateUploadRevision++;
+          retainedDiskCopies.onLateUpload?.();
+        }
+        return;
+      }
       const fileName = documentFile.name;
       setDocumentTypeDraft('');
       setDocumentStatusDraft('');
@@ -5966,9 +6013,9 @@ function CaseDetailScreen({
                     )}
                     {diskCopyVersion && !copy.requiresFolderSelection && (!copy.folder || diskCopyVersion === copy.version) ? (
                       <button type="button" disabled={childCaseOwner.busy} onClick={() => void retryDiskCopy(copy.id)}
-                        aria-label={`${diskCopyVersion === copy.version ? 'Повторить отправку на Яндекс.Диск' : 'Отправить в текущую папку на Яндекс.Диске'}: ${copy.fileName}`}
+                        aria-label={`${diskCopySendLabel(copy, diskCopyVersion)}: ${copy.fileName}`}
                         className="font-semibold underline disabled:opacity-50">
-                        {diskCopyVersion === copy.version ? 'Повторить отправку на Яндекс.Диск' : 'Отправить в текущую папку на Яндекс.Диске'}
+                        {diskCopySendLabel(copy, diskCopyVersion)}
                       </button>
                     ) : null}
                     {diskCopyVersion && (
