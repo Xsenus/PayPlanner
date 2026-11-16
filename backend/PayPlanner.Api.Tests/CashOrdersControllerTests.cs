@@ -2976,7 +2976,7 @@ public class CashOrdersControllerTests
     }
 
     [Fact]
-    public async Task PrintForPayment_UsesOfficialIncomingFormWithoutCreatingCashOrder()
+    public async Task PrintForPayment_MarksUnissuedIncomingFormAndReceipt()
     {
         await using var db = await CreateContextAsync();
         var userId = await CreateUserWithPaymentsPermissionAsync(db, canView: true);
@@ -3020,7 +3020,12 @@ public class CashOrdersControllerTests
         Assert.Contains("Приходный кассовый ордер", content.Content);
         Assert.Contains("Игнатьев Борис Никифорович", content.Content);
         Assert.Contains("Оплата по счету №1556", content.Content);
-        Assert.Contains($">{payment.Id}<", content.Content);
+        var preview = System.Net.WebUtility.HtmlDecode(content.Content!);
+        Assert.Contains("""<td class="value">—</td>""", preview);
+        Assert.DoesNotContain($">{payment.Id}<", preview);
+        const string notice = """<div class="payment-preview">Предпросмотр. Ордер ещё не оформлен.</div>""";
+        Assert.Contains(notice, preview.Split("""<section class="receipt">""", StringSplitOptions.None)[0]);
+        Assert.Contains(notice, preview.Split("""<section class="receipt">""", StringSplitOptions.None)[1]);
         Assert.Contains("Без налога (НДС) 0,00 руб.", content.Content);
         Assert.DoesNotContain("НДС 833,33 руб.", content.Content);
         Assert.Empty(await db.CashOrders.ToListAsync());
@@ -3129,6 +3134,7 @@ public class CashOrdersControllerTests
         if (scenario is "matching" or "matching-own")
         {
             Assert.Contains("ПКО-2026-0042", content.Content);
+            Assert.DoesNotContain("Ордер ещё не оформлен", content.Content);
             Assert.Contains("Плательщик из ордера", content.Content);
             Assert.Contains("НДС 833,33 руб.", content.Content);
         }

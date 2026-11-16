@@ -1578,6 +1578,7 @@ public class CashOrdersController : ControllerBase
                 .Take(2).ToListAsync(ct);
             if (legacy.Count == 1) order = legacy[0];
         }
+        var paymentPreview = order is null;
         if (order is null)
         {
             var documents = await CashOrderBasisDocuments.ResolveAsync(_db, User, _companyAccess!, payment, ct);
@@ -1586,7 +1587,8 @@ public class CashOrdersController : ControllerBase
         }
 
         var printContext = await ResolvePrintContextAsync(order, ct);
-        return Content(BuildPrintHtml(order, printContext, await ResolvePrintedBasisAsync(order, ct)), "text/html; charset=utf-8", Encoding.UTF8);
+        return Content(BuildPrintHtml(order, printContext, await ResolvePrintedBasisAsync(order, ct), paymentPreview),
+            "text/html; charset=utf-8", Encoding.UTF8);
     }
 
     [HttpGet("{id:int}/pdf")]
@@ -1718,8 +1720,7 @@ public class CashOrdersController : ControllerBase
 
         return new CashOrder
         {
-            Number = Normalize(payment.PaymentOrderNumber)
-                ?? payment.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            Number = Normalize(payment.PaymentOrderNumber) ?? "—",
             Type = type,
             Status = payment.Status == PaymentStatus.Cancelled
                 ? CashOrderStatus.Cancelled
@@ -2352,7 +2353,10 @@ public class CashOrdersController : ControllerBase
             "Без налога (НДС) 0,00 руб.");
     }
 
-    private static string BuildIncomingCashOrderPrintHtml(CashOrder order, CashOrderPrintContext context, string? printedBasis)
+    private const string PaymentPreviewNotice = """<div class="payment-preview">Предпросмотр. Ордер ещё не оформлен.</div>""";
+
+    private static string BuildIncomingCashOrderPrintHtml(CashOrder order, CashOrderPrintContext context, string? printedBasis,
+        bool paymentPreview)
     {
         var number = Html(order.Number);
         var organization = Html(context.OrganizationName);
@@ -2386,6 +2390,7 @@ public class CashOrdersController : ControllerBase
         var cancelNotice = order.Status == CashOrderStatus.Cancelled
             ? $"""<div class="cancelled">Документ отменён{(order.CancelledAt.HasValue ? $" {order.CancelledAt:dd.MM.yyyy HH:mm}" : string.Empty)}{(string.IsNullOrWhiteSpace(order.CancelledReason) ? string.Empty : $": {Html(order.CancelledReason)}")}</div>"""
             : string.Empty;
+        var previewNotice = paymentPreview ? PaymentPreviewNotice : string.Empty;
 
         return $$"""
 <!doctype html>
@@ -2580,6 +2585,7 @@ public class CashOrdersController : ControllerBase
     .cashier-sign > div:nth-child(3) { left: 26.65mm; width: 30.1mm; }
     .receipt .cashier-sign .sign-label { position: relative; top: .75pt; }
     .order > .cancelled { position: absolute; top: 340pt; left: 0; width: 100%; margin: 0; border: 1px solid #111; padding: 3px 5px; font-size: 5.5pt; line-height: 1.15; font-weight: 700; }
+    .payment-preview { position: absolute; top: -7mm; left: 0; right: 0; border: 1px solid #111; padding: 1mm; font-size: 7pt; font-weight: 700; text-align: center; }
     .ko1.dense-content .order-received { align-items: start; }
     .ko1.dense-content .order-received .line { min-height: 18pt; max-height: 18pt; padding-top: 0; font-size: 4.5pt; line-height: 1.12; overflow-wrap: anywhere; }
     .ko1.dense-content .order-basis { top: 212pt; align-items: start; }
@@ -2599,6 +2605,7 @@ public class CashOrdersController : ControllerBase
     .ko1.dense-content .basis-field .line { min-height: 34pt; max-height: 34pt; padding-top: 0; font-size: 4.5pt; line-height: 1.12; overflow-wrap: anywhere; }
     .ko1.dense-content .receipt-words .line { max-height: 14pt; font-size: 4.5pt; line-height: 1.08; overflow-wrap: anywhere; }
     .ko1.dense-content .doc-meta { width: 45mm; }
+    .ko1.dense-content .title { width: calc(100% - 47mm); margin-left: 0; font-size: 8.5pt; }
     .ko1.dense-content .doc-meta td:first-child { width: 29mm; }
     .ko1.dense-content .doc-meta td:last-child { width: 16mm; }
     .ko1.dense-content .doc-meta .number-very-compact { font-size: 2.25pt !important; line-height: 1; }
@@ -2618,6 +2625,7 @@ public class CashOrdersController : ControllerBase
   <main class="ko1{{layoutClass}}">
     <div hidden><span class="word-chief">{{chiefAccountant}}</span><span class="word-cashier">{{cashier}}</span><span class="word-tax">{{taxText}}</span></div>
     <section class="order">
+      {{previewNotice}}
       <div class="top-note">
         <div>Унифицированная форма № КО-1</div>
         <div>Утверждена постановлением Госкомстата</div>
@@ -2682,6 +2690,7 @@ public class CashOrdersController : ControllerBase
     </section>
     <div class="cut"><span>Линия отреза</span></div>
     <section class="receipt">
+      {{previewNotice}}
       <div class="org-line"><span>{{organization}}</span></div>
       <div class="hint">(организация)</div>
       <div class="receipt-title">Квитанция</div>
@@ -2716,16 +2725,16 @@ public class CashOrdersController : ControllerBase
 """;
     }
 
-    private static string BuildPrintHtml(CashOrder order, CashOrderPrintContext context, string? printedBasis)
+    private static string BuildPrintHtml(CashOrder order, CashOrderPrintContext context, string? printedBasis, bool paymentPreview = false)
     {
         if (order.Type == CashOrderType.Incoming)
         {
-            return BuildIncomingCashOrderPrintHtml(order, context, printedBasis);
+            return BuildIncomingCashOrderPrintHtml(order, context, printedBasis, paymentPreview);
         }
 
         if (order.Type == CashOrderType.Outgoing)
         {
-            return BuildOutgoingCashOrderPrintHtml(order, context);
+            return BuildOutgoingCashOrderPrintHtml(order, context, paymentPreview);
         }
 
         var isIncoming = order.Type == CashOrderType.Incoming;
@@ -2848,7 +2857,7 @@ public class CashOrdersController : ControllerBase
 """;
     }
 
-    private static string BuildOutgoingCashOrderPrintHtml(CashOrder order, CashOrderPrintContext context)
+    private static string BuildOutgoingCashOrderPrintHtml(CashOrder order, CashOrderPrintContext context, bool paymentPreview)
     {
         var number = Html(order.Number);
         var organization = Html(context.OrganizationName);
@@ -2873,6 +2882,7 @@ public class CashOrdersController : ControllerBase
         var cancelNotice = order.Status == CashOrderStatus.Cancelled
             ? $"""<div class="cancelled">Документ отменён{(order.CancelledAt.HasValue ? $" {order.CancelledAt:dd.MM.yyyy HH:mm}" : string.Empty)}{(string.IsNullOrWhiteSpace(order.CancelledReason) ? string.Empty : $": {Html(order.CancelledReason)}")}</div>"""
             : string.Empty;
+        var previewNotice = paymentPreview ? PaymentPreviewNotice : string.Empty;
 
         return $$"""
 <!doctype html>
@@ -2991,10 +3001,12 @@ public class CashOrdersController : ControllerBase
     .rko-received-words .line { text-align: center; font-size: 9px; }
     .identity-note { font-size: 7px; }
     .ko2 > .cancelled { position: absolute; top: 154mm; left: 0; width: 100%; margin: 0; border: 1px solid #111; padding: 1.5mm 2mm; font-size: 7px; line-height: 1.15; font-weight: 700; }
+    .payment-preview { position: absolute; top: -7mm; left: 0; right: 0; border: 1px solid #111; padding: 1mm; font-size: 7pt; font-weight: 700; text-align: center; }
   </style>
 </head>
 <body>
   <main class="ko2">
+    {{previewNotice}}
     <div hidden><span class="word-leader-position">{{leaderPosition}}</span><span class="word-leader-name">{{leaderName}}</span><span class="word-chief">{{chiefAccountant}}</span><span class="word-cashier">{{cashier}}</span></div>
     <div class="top-note">
       <div>Унифицированная форма № КО-2</div>

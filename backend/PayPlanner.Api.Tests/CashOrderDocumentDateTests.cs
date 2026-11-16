@@ -191,6 +191,8 @@ public sealed class CashOrderDocumentDateTests(PostgreSqlModelTemplate databases
             var preview = Assert.IsType<ContentResult>(await controller.PrintForPayment(payment.Id, CancellationToken.None));
             Assert.Contains(expected, preview.Content);
             Assert.Contains("счет №ТЕСТ-001", preview.Content);
+            const string tag = """<div class="payment-preview">Предпросмотр. Ордер ещё не оформлен.</div>""";
+            Assert.Equal(type == PaymentType.Income ? 2 : 1, preview.Content!.Split(tag, StringSplitOptions.None).Length - 1);
             Assert.Empty(await db.CashOrders.ToListAsync());
             var created = CreatedOrder(await controller.CreateFromPayment(payment.Id, CancellationToken.None));
             Assert.Equal(orderType, created.Type);
@@ -199,6 +201,8 @@ public sealed class CashOrderDocumentDateTests(PostgreSqlModelTemplate databases
             Assert.Equal(payment.PaidAmount, created.Amount);
             var savedPrint = Assert.IsType<ContentResult>(await controller.Print(created.Id, CancellationToken.None));
             Assert.Contains(expected, savedPrint.Content);
+            Assert.DoesNotContain(tag, savedPrint.Content);
+            Assert.DoesNotContain(tag, Assert.IsType<ContentResult>(await controller.PrintForPayment(payment.Id, default)).Content);
             Assert.Contains("счет №ТЕСТ-001", savedPrint.Content);
             var repeated = Order(await controller.CreateFromPayment(payment.Id, CancellationToken.None));
             Assert.Equal(created.Id, repeated.Id);
