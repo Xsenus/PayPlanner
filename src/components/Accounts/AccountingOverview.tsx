@@ -13,6 +13,7 @@ import { todayYMDInTimeZone, toRuDate } from '../../utils/dateUtils';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
+import { exactMoneyCents } from '../../utils/lineItemMoney';
 import { resolvePreset } from '../../utils/periodUtils';
 import { DEFAULT_CONTRACT_STATUS_LABELS, type ContractJournalFilters } from '../../utils/contracts';
 import { DEFAULT_ACT_WORKFLOW_STATUS_LABELS, DEFAULT_INVOICE_WORKFLOW_STATUS_LABELS, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
@@ -488,8 +489,48 @@ async function loadDebtDocuments(request: DebtDocumentRequest, signal: AbortSign
   };
 }
 const loadActs = ({ from, to }: Period, signal: AbortSignal) => apiService.getActsSummary({ from, to }, { signal });
-const loadContracts = ({ from, to }: Period, signal: AbortSignal) =>
-  apiService.getContractStatusSummary({ from, to }, { signal });
+type ContractCount = { count: number; fixedAmount?: number | null; fixedAmountCount?: number };
+
+function validContractCount(row: ContractCount | undefined) {
+  if (!row || !Number.isSafeInteger(row.count) || row.count < 0) return false;
+  const fixedCount = row.fixedAmountCount ?? 0;
+  return Number.isSafeInteger(fixedCount) && fixedCount >= 0 && fixedCount <= row.count
+    && (fixedCount > 0 ? typeof row.fixedAmount === 'number' && exactMoneyCents(row.fixedAmount) !== null : row.fixedAmount == null);
+}
+
+function matchesContractActivity(total: ContractCount | undefined, groups: ContractCount[]) {
+  if (!total || ![total, ...groups].every(validContractCount)) return false;
+  return groups.reduce((sum, row) => sum + row.count, 0) === total.count
+    && groups.reduce((sum, row) => sum + (row.fixedAmountCount ?? 0), 0) === (total.fixedAmountCount ?? 0)
+    && groups.reduce((sum, row) => sum + (exactMoneyCents(row.fixedAmount ?? 0) ?? 0n), 0n) === exactMoneyCents(total.fixedAmount ?? 0);
+}
+
+type ContractSummary = Awaited<ReturnType<typeof apiService.getContractStatusSummary>>;
+
+function matchesContractSummary(summary: ContractSummary, from: string, to: string) {
+  const { byStatus, byCounterpartyRole } = summary;
+  if (summary.from !== from || summary.to !== to || byStatus.some(row => !validContractCount(row)
+    || (row.status != null && !Object.prototype.hasOwnProperty.call(DEFAULT_CONTRACT_STATUS_LABELS, row.status)))
+    || new Set(byStatus.map(row => row.status ?? null)).size !== byStatus.length
+    || byStatus.reduce((sum, row) => sum + row.count, 0) !== summary.total) return false;
+
+  if (!Array.isArray(byCounterpartyRole) || byCounterpartyRole.length !== 3
+    || byCounterpartyRole.some(group => !group || (group.role != null && group.role !== 'Client' && group.role !== 'Supplier'))
+    || new Set(byCounterpartyRole.map(group => group.role ?? null)).size !== 3) return false;
+
+  return matchesContractActivity(summary.signedInPeriod, byCounterpartyRole.map(group => group.signed))
+    && matchesContractActivity(summary.terminatedInPeriod, byCounterpartyRole.map(group => group.terminated));
+}
+
+const loadContracts = async ({ from, to }: Period, signal: AbortSignal) => {
+  const summary = await apiService.getContractStatusSummary({ from, to }, { signal });
+  const reportsPeriod = summary?.from != null || summary?.to != null;
+  if (!Array.isArray(summary?.byStatus) || summary.byStatus.some(row => !row) || !Number.isSafeInteger(summary.total) || summary.total < 0
+    || (reportsPeriod && !matchesContractSummary(summary, from, to))) {
+    throw new Error('Не удалось подтвердить сводку договоров за выбранный период.');
+  }
+  return { ...summary, byStatus: summary.byStatus.map(row => ({ ...row, status: row.status ?? null })) };
+};
 const loadTaxCompanies = (_refreshCount: number, signal: AbortSignal) => apiService.getOwnCompanyOptions({ signal });
 const taxEntriesPageSize = 10;
 const loadTaxBook = async ({ companyId, year, page, pageSize }: {
@@ -1843,6 +1884,7 @@ export default function AccountingOverview({
   const [debtorPageRetry, setDebtorPageRetry] = useState(0);
   const [upcomingPaymentsRetry, setUpcomingPaymentsRetry] = useState(0);
   const [actsRetry, setActsRetry] = useState(0);
+  const [contractsRetry, setContractsRetry] = useState(0);
   const [taxCompaniesRetry, setTaxCompaniesRetry] = useState(0);
   const [year, month, day] = today.split('-').map(Number);
   const profileDate = new Date(year, month - 1, day, 12);
@@ -2041,7 +2083,8 @@ export default function AccountingOverview({
   const acts = useOverviewData(canViewActs && validPeriod, actsSnapshot, loadActs);
   const actWorkflowRows = acts && 'data' in acts ? acts.data.byWorkflowStatus : undefined;
   const actWorkflowExpanded = currentView.expandedWorkflow?.Acts === true;
-  const contracts = useOverviewData(canViewContracts && validPeriod, period, loadContracts);
+  const contractsSnapshot = useMemo(() => ({ ...period, contractsRetry }), [period, contractsRetry]);
+  const contracts = useOverviewData(canViewContracts && validPeriod, contractsSnapshot, loadContracts);
   const statusSettings = useDocumentStatusSettings({ enabled: (canViewContracts || canViewAccounts || canViewActs) && validPeriod });
   const contractLabels = getDocumentStatusLabels(statusSettings, 'contract', DEFAULT_CONTRACT_STATUS_LABELS);
   const invoiceLabels = getDocumentStatusLabels(statusSettings, 'invoice', DEFAULT_INVOICE_WORKFLOW_STATUS_LABELS);
@@ -2591,7 +2634,8 @@ export default function AccountingOverview({
           )}</Panel>
         )}
         {canViewActs && validPeriod && (
-          <Panel title="Акты за период" result={acts}>{summary => (
+          <Panel title="Акты за период" result={acts}
+            retry={{ label: 'Повторить загрузку актов', onClick: () => setActsRetry(value => value + 1) }}>{summary => (
             <>
               <Metrics rows={[
                 ['Создано', summary.created.count],
@@ -2605,6 +2649,7 @@ export default function AccountingOverview({
         )}
         {canViewContracts && validPeriod && (
           <Panel title="Договоры за период" result={contracts}
+            retry={{ label: 'Повторить загрузку договоров', onClick: () => setContractsRetry(value => value + 1) }}
             footer={(
               <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2">
                 <button type="button" className="text-sm font-medium text-indigo-700 hover:underline"

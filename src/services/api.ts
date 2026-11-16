@@ -3925,12 +3925,14 @@ export class ApiService {
     type ActivityCount = { count: number; fixedAmount?: number | null; fixedAmountCount?: number };
     return this.request<{
       total: number;
-      byStatus: { status: ContractStatus | null; count: number; fixedAmount?: number | null; fixedAmountCount?: number }[];
+      from?: string | null;
+      to?: string | null;
+      byStatus: { status?: ContractStatus | null; count: number; fixedAmount?: number | null; fixedAmountCount?: number }[];
       signedInPeriod?: ActivityCount;
       terminatedInPeriod?: ActivityCount;
       byCounterpartyRole?: { role?: 'Client' | 'Supplier' | null; signed: ActivityCount; terminated: ActivityCount }[];
     }>(
-      `/contracts/summary${buildQuery(params)}`, options,
+      `/contracts/summary${buildQuery(params)}`, { ...options, cache: 'no-store' },
     );
   }
 

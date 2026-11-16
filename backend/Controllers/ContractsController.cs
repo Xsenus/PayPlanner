@@ -347,8 +347,11 @@ public class ContractsController : ControllerBase
             return ValidationError(nameof(counterpartyRole), "Выберите роль контрагента.");
         if (counterpartyRole is not null)
         {
-            var role = counterpartyRole == "Unspecified" ? null : counterpartyRole;
-            source = source.Where(item => item.CounterpartyRole == role);
+            var role = counterpartyRole.ToUpperInvariant();
+            source = role == "UNSPECIFIED"
+                ? source.Where(item => item.CounterpartyRole == null
+                    || (item.CounterpartyRole.Trim().ToUpper() != "CLIENT" && item.CounterpartyRole.Trim().ToUpper() != "SUPPLIER"))
+                : source.Where(item => item.CounterpartyRole != null && item.CounterpartyRole.Trim().ToUpper() == role);
         }
         if (dateBasis is not null)
         {
@@ -404,8 +407,10 @@ public class ContractsController : ControllerBase
         var signed = await CountActivityAsync(ApplyActivityPeriod(source, "signed", from, to, timeZone), ct);
         var terminated = await CountActivityAsync(ApplyActivityPeriod(source, "terminated", from, to, timeZone), ct);
         var byRole = new string?[] { "Client", "Supplier", null }.Select(role => new ContractCounterpartyActivityDto(
-            role, SumActivity(signed.Where(item => item.Role == role)), SumActivity(terminated.Where(item => item.Role == role)))).ToArray();
-        return Ok(new ContractStatusSummaryDto(groups.Sum(group => group.Count), byStatus, SumActivity(signed), SumActivity(terminated), byRole));
+            role, SumActivity(signed.Where(item => MatchesActivityRole(item, role))),
+            SumActivity(terminated.Where(item => MatchesActivityRole(item, role))))).ToArray();
+        return Ok(new ContractStatusSummaryDto(groups.Sum(group => group.Count), byStatus, SumActivity(signed), SumActivity(terminated), byRole,
+            DateOnly.FromDateTime(from.Value), DateOnly.FromDateTime(to.Value)));
     }
 
     private static IQueryable<Contract> ApplyActivityPeriod(IQueryable<Contract> source, string dateBasis, DateTime? from, DateTime? to, TimeZoneInfo timeZone)
@@ -434,9 +439,19 @@ public class ContractsController : ControllerBase
 
     private sealed record ContractActivityGroup(string? Role, string BillingMode, int Count, int AmountCount, decimal? Amount);
 
+    private static bool MatchesActivityRole(ContractActivityGroup group, string? role)
+        => NormalizeCounterpartyRole(group.Role) == role;
+
+    private static string? NormalizeCounterpartyRole(string? role) => role?.Trim().ToUpperInvariant() switch
+    {
+        "CLIENT" => "Client",
+        "SUPPLIER" => "Supplier",
+        _ => null,
+    };
+
     private static Task<List<ContractActivityGroup>> CountActivityAsync(IQueryable<Contract> source, CancellationToken ct)
-        => source.GroupBy(item => new { item.CounterpartyRole, item.BillingMode })
-            .Select(group => new ContractActivityGroup(group.Key.CounterpartyRole, group.Key.BillingMode, group.Count(),
+        => source.GroupBy(item => new { Role = item.CounterpartyRole == null ? null : item.CounterpartyRole.Trim().ToUpper(), item.BillingMode })
+            .Select(group => new ContractActivityGroup(group.Key.Role, group.Key.BillingMode, group.Count(),
                 group.Count(item => item.Amount.HasValue), group.Sum(item => item.Amount))).ToListAsync(ct);
 
     private static ContractStatusCountDto SumActivity(IEnumerable<ContractActivityGroup> groups)
@@ -1972,7 +1987,7 @@ public class ContractsController : ControllerBase
         Title = contract.Title,
         Description = contract.Description,
         BillingMode = contract.BillingMode,
-        CounterpartyRole = contract.CounterpartyRole,
+        CounterpartyRole = NormalizeCounterpartyRole(contract.CounterpartyRole),
         Status = contract.Status,
         SentForSigningAt = ContractDomainService.NormalizeUtcInstant(contract.SentForSigningAt),
         ConcludedAt = ContractDomainService.NormalizeUtcInstant(contract.ConcludedAt),
@@ -2628,7 +2643,7 @@ public class ContractsController : ControllerBase
             Title = contract.Title,
             Description = contract.Description,
             BillingMode = contract.BillingMode,
-            CounterpartyRole = contract.CounterpartyRole,
+            CounterpartyRole = NormalizeCounterpartyRole(contract.CounterpartyRole),
             Status = contract.Status,
             SentForSigningAt = ContractDomainService.NormalizeUtcInstant(contract.SentForSigningAt),
             ConcludedAt = ContractDomainService.NormalizeUtcInstant(contract.ConcludedAt),

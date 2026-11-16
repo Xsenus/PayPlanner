@@ -115,6 +115,47 @@ describe('AccountingOverview', () => {
     expect(apiService.getContractStatusSummary).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['other period', 'duplicate role', 'wrong total', 'wrong amount', 'missing amount'] as const)(
+    'retries the same period when the contract summary has %s', async issue => {
+      const load = vi.mocked(apiService.getContractStatusSummary);
+      const makeSummary = (period: { from: string; to: string }) => ({
+        ...period,
+        total: 3,
+        byStatus: [{ status: 'Concluded' as const, count: 2, fixedAmount: 100.25, fixedAmountCount: 1 }, { count: 1 }],
+        signedInPeriod: { count: 2, fixedAmount: 100.25, fixedAmountCount: 1 },
+        terminatedInPeriod: { count: 0 },
+        byCounterpartyRole: [
+          { role: 'Client' as const, signed: { count: 1, fixedAmount: 100.25, fixedAmountCount: 1 }, terminated: { count: 0 } },
+          { role: 'Supplier' as const, signed: { count: 0 }, terminated: { count: 0 } },
+          { role: null, signed: { count: 1 }, terminated: { count: 0 } },
+        ],
+      });
+      load.mockImplementationOnce(async (period) => {
+        const summary = makeSummary(period);
+        if (issue === 'other period') return { ...summary, from: '2025-01-01' };
+        if (issue === 'duplicate role') return { ...summary, byCounterpartyRole: [summary.byCounterpartyRole[0],
+          summary.byCounterpartyRole[1], { ...summary.byCounterpartyRole[2], role: 'Supplier' }] };
+        if (issue === 'wrong total') return { ...summary, total: 4 };
+        return { ...summary, signedInPeriod: { ...summary.signedInPeriod,
+          fixedAmount: issue === 'missing amount' ? null : 100.26 } };
+      }).mockImplementationOnce(async (period) => makeSummary(period));
+      render(<AccountingOverview {...props} canViewContracts />);
+
+      const panel = within(screen.getByRole('heading', { name: 'Договоры за период' }).closest('section')!);
+      expect((await panel.findByRole('alert')).textContent).toContain('Не удалось подтвердить сводку договоров за выбранный период.');
+      expect(panel.queryByRole('button', { name: 'Подписано за период' })).toBeNull();
+      expect(panel.queryByRole('heading', { name: 'Договоры с клиентами' })).toBeNull();
+      fireEvent.click(panel.getByRole('button', { name: 'Повторить загрузку договоров' }));
+      expect(await panel.findByRole('heading', { name: 'Договоры с клиентами' })).toBeTruthy();
+      expect(panel.getByText('Статус не распознан')).toBeTruthy();
+      expect(panel.queryByRole('alert')).toBeNull();
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(load.mock.calls[1][0]).toEqual(load.mock.calls[0][0]);
+      fireEvent.click(within(panel.getByRole('heading', { name: 'Роль не указана' }).closest('section')!)
+        .getByRole('button', { name: 'Подписано' }));
+      expect(props.onOpenContracts).toHaveBeenLastCalledWith({ ...load.mock.calls[0][0], dateBasis: 'signed', counterpartyRole: 'Unspecified' });
+    });
+
   it('uses recorded plans for the tax payment dates and opens the selected operation', async () => {
     vi.setSystemTime(new Date('2026-11-15T12:00:00Z'));
     vi.mocked(apiService.getMoneyOperationsPaged).mockResolvedValue({
