@@ -1,6 +1,12 @@
 import { captureAuthSessionIdentity } from '../services/authService';
 
-export type DebtClosureInstallmentEvidence = { id: number; dueDate: string; paidCents: number; outstandingAfterCents: number };
+export type DebtClosureInstallmentEvidence = {
+  id: number;
+  dueDate: string;
+  paidCents: number;
+  outstandingAfterCents: number;
+  balance?: { amountCents: number; cancelledCents: number; closesCents: number };
+};
 
 export type DebtClosureRecovery = {
   attemptId: string;

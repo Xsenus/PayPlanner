@@ -77,15 +77,35 @@ function confirmsInstallmentClosure(installments: Installment[] | undefined, exp
   if (expected === undefined) return true;
   if (!Array.isArray(expected) || expected.length === 0 || !installments || installments.length < expected.length) return false;
   const remaining = new Map(installments.map(item => [item.id, item]));
+  const compareBalances = expected.some(proof => proof?.balance !== undefined);
+  const expectedNewRows = new Map<string, number>();
   for (const proof of expected) {
     const current = proof && remaining.get(proof.id);
     if (!current || current.dueDate !== proof.dueDate || nonnegativeCents(current.paid) !== proof.paidCents
       || nonnegativeCents(current.outstanding) !== proof.outstandingAfterCents) return false;
     remaining.delete(proof.id);
+    if (!compareBalances) continue;
+    if (!proof.balance) return false;
+    const { amountCents, cancelledCents, closesCents } = proof.balance;
+    if (![amountCents, cancelledCents, closesCents].every(value => Number.isSafeInteger(value) && value >= 0)) return false;
+    const amount = nonnegativeCents(current.amount);
+    const cancelled = nonnegativeCents(current.cancelledAmount);
+    if (amount === amountCents && cancelled === cancelledCents + closesCents) continue;
+    // Closing part of a payment can reduce its original row and add a cancelled row on the same date.
+    if (closesCents <= 0 || amount !== amountCents - closesCents || cancelled !== cancelledCents) return false;
+    const key = JSON.stringify([proof.dueDate, closesCents]);
+    expectedNewRows.set(key, (expectedNewRows.get(key) ?? 0) + 1);
   }
-  // Partial cancellations can add a closed accounting row alongside the original installment.
-  return [...remaining.values()].every(item => item.paid === 0 && item.outstanding === 0
-    && item.cancelledAmount > 0 && item.amount === item.cancelledAmount);
+  for (const item of remaining.values()) {
+    if (item.paid !== 0 || item.outstanding !== 0 || item.cancelledAmount <= 0 || item.amount !== item.cancelledAmount) return false;
+    if (!compareBalances) continue;
+    const key = JSON.stringify([item.dueDate, nonnegativeCents(item.cancelledAmount)]);
+    const count = expectedNewRows.get(key);
+    if (!count) return false;
+    if (count === 1) expectedNewRows.delete(key);
+    else expectedNewRows.set(key, count - 1);
+  }
+  return expectedNewRows.size === 0;
 }
 
 function confirmsDebtClosure(invoice: TerminationInvoice | undefined, expected: CancellationEvidence) {
@@ -507,13 +527,18 @@ export function ContractTerminationDialog({
   const installmentPreview = selectedInvoice && cancellation && validCancellationAmount && cancellation.scope !== 'DirectInvoiceRemainder'
     ? previewInstallmentClosure(selectedInvoice, amountToClose, cancellation.scope === 'UnpaidInstallmentsOnly')
     : [];
-  const previewBalances = new Map(installmentPreview.map(item => [item.id, item.after]));
+  const previewBalances = new Map(installmentPreview.map(item => [item.id, item]));
   const expectedInstallments = installmentPreview.length ? selectedInvoice?.installments?.map(item => ({
     id: item.id, dueDate: item.dueDate, paidCents: nonnegativeCents(item.paid),
-    outstandingAfterCents: previewBalances.get(item.id) ?? nonnegativeCents(item.outstanding),
+    outstandingAfterCents: previewBalances.get(item.id)?.after ?? nonnegativeCents(item.outstanding),
+    balance: {
+      amountCents: nonnegativeCents(item.amount), cancelledCents: nonnegativeCents(item.cancelledAmount),
+      closesCents: previewBalances.get(item.id)?.closed ?? 0,
+    },
   })) : undefined;
   const scheduleUnconfirmed = cancellation !== null && cancellation.scope !== 'DirectInvoiceRemainder' && validCancellationAmount
-    && (expectedInstallments?.some(item => !Number.isSafeInteger(item.paidCents) || !Number.isSafeInteger(item.outstandingAfterCents))
+    && (expectedInstallments?.some(item => [item.paidCents, item.outstandingAfterCents,
+      item.balance.amountCents, item.balance.cancelledCents].some(value => !Number.isSafeInteger(value)))
       || (check?.contractId !== undefined && !expectedInstallments));
   const invalidAgreedAmount = Boolean(agreedAmount.trim()) && difference === null;
   const financialReviewChanged = Boolean(check?.financialReviewVersion && reviewedFinancialCheck?.financialReviewVersion

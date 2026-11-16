@@ -3540,7 +3540,7 @@ describe('ContractDetailPage integration', () => {
     }
   });
 
-  it.each(['same-schedule', 'accounting-row', 'different-installment', 'changed-payment'] as const)(
+  it.each(['same-schedule', 'accounting-row', 'wrong-accounting-date', 'wrong-cancelled-amount', 'different-installment', 'changed-payment'] as const)(
     'checks installment closure against the preview (%s)', async outcome => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.accounts.canEdit = true;
@@ -3559,9 +3559,13 @@ describe('ContractDetailPage integration', () => {
       { ...june, outstanding: 250, cancelledAmount: 50 },
       { ...july, outstanding: 0, cancelledAmount: 100 },
     ];
-    if (outcome === 'accounting-row') {
+    if (outcome === 'accounting-row' || outcome === 'wrong-accounting-date') {
       updatedSchedule[1] = { ...june, amount: 250, outstanding: 250 };
-      updatedSchedule.push({ ...june, id: 54, amount: 50, outstanding: 0, cancelledAmount: 50 });
+      updatedSchedule.push({ ...june, id: 54, amount: 50, outstanding: 0, cancelledAmount: 50,
+        dueDate: outcome === 'wrong-accounting-date' ? july.dueDate : june.dueDate });
+    } else if (outcome === 'wrong-cancelled-amount') {
+      updatedSchedule[1] = { ...updatedSchedule[1], cancelledAmount: 25 };
+      updatedSchedule[2] = { ...updatedSchedule[2], cancelledAmount: 125 };
     } else if (outcome === 'different-installment') {
       updatedSchedule[1] = { ...june, outstanding: 150, cancelledAmount: 150 };
       updatedSchedule[2] = july;
@@ -3583,8 +3587,8 @@ describe('ContractDetailPage integration', () => {
     expect(dialog.getByText(/будет закрыто 150 ₽ из 400 ₽ задолженности/)).toBeTruthy();
     const preview = within(dialog.getByRole('table', { name: 'Что изменится в графике' }));
     expect(preview.getAllByRole('rowheader').map(cell => cell.textContent)).toEqual(['01.07.2026', '01.06.2026']);
-    const june = preview.getByRole('rowheader', { name: '01.06.2026' }).closest('tr')!;
-    expect(within(june).getAllByRole('cell').map(cell => cell.textContent?.replace(/\s/g, ''))).toEqual(['0₽', '50₽', '250₽']);
+    const junePreview = preview.getByRole('rowheader', { name: '01.06.2026' }).closest('tr')!;
+    expect(within(junePreview).getAllByRole('cell').map(cell => cell.textContent?.replace(/\s/g, ''))).toEqual(['0₽', '50₽', '250₽']);
     expect(apiService.cancelInvoice).not.toHaveBeenCalled();
     fireEvent.change(dialog.getByLabelText('Причина отмены взносов'), { target: { value: 'По соглашению' } });
     fireEvent.click(dialog.getByRole('button', { name: 'Подтвердить отмену взносов' }));
