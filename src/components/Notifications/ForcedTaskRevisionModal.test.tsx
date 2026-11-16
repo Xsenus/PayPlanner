@@ -707,6 +707,48 @@ describe('ForcedTaskRevisionModal', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Действие в карточке' }));
   });
 
+  it.each([false, true])('rechecks completion when returning to the browser tab (still current: %s)', async stillCurrent => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    const onOpenTask = vi.fn();
+    const completion = createNotification({ id: 42, type: 'taskCompleted', taskId: 202, forcedModalEnabled: true,
+      bodyPreview: 'Прежний текст результата' });
+    let completionReads = 0;
+    let finishReturn!: (value: PagedResult<UserNotificationDto>) => void;
+    let finishOpen!: (value: ReturnType<typeof createApprovalTask>) => void;
+    apiMock.getTaskJournalItem.mockImplementationOnce(() => new Promise(resolve => { finishOpen = resolve; }));
+    apiMock.getUserNotifications.mockImplementation(({ type }) => {
+      if (type !== 'taskCompleted') return Promise.resolve(createPage([]));
+      if (++completionReads === 1) return Promise.resolve(createPage([completion]));
+      return new Promise(resolve => { finishReturn = resolve; });
+    });
+
+    try {
+      render(<ForcedTaskRevisionModal onOpenTask={onOpenTask} />);
+      const modal = await screen.findByRole('dialog', { name: 'Задача выполнена' });
+      fireEvent.click(within(modal).getByRole('button', { name: 'К задаче' }));
+      const options = apiMock.getTaskJournalItem.mock.calls[0][1];
+      visibility.mockReturnValue('hidden');
+      fireEvent(document, new Event('visibilitychange'));
+      expect(screen.queryByRole('dialog', { name: 'Задача выполнена' })).toBeNull();
+      expect(options?.signal?.aborted).toBe(true);
+      await act(async () => finishOpen(createApprovalTask({ id: 202, status: 'done' })));
+      expect(apiMock.markCurrentTaskCompletionRead).not.toHaveBeenCalled();
+      expect(onOpenTask).not.toHaveBeenCalled();
+
+      visibility.mockReturnValue('visible');
+      fireEvent(document, new Event('visibilitychange'));
+      await waitFor(() => expect(finishReturn).toBeTypeOf('function'));
+      expect(screen.queryByText('Прежний текст результата')).toBeNull();
+      await act(async () => finishReturn(createPage(stillCurrent
+        ? [{ ...completion, bodyPreview: 'Актуальный текст результата' }] : [])));
+      expect(screen.queryByText('Прежний текст результата')).toBeNull();
+      expect(Boolean(screen.queryByText('Актуальный текст результата'))).toBe(stillCurrent);
+      expect(completionReads).toBe(2);
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
   it('opens a completed task notification while another notification type is unavailable', async () => {
     const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined);
     const completion = createNotification({

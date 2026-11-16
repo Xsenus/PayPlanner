@@ -437,7 +437,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
 
           const nextItems = new Map<number, ForcedTaskQueueItem>();
           FORCED_TASK_NOTIFICATION_RULES.forEach((rule) => {
-            if (rule.type === 'taskCompleted' && state.taskRevision !== taskRevision) return;
+            if (rule.type === 'taskCompleted' && (state.taskRevision !== taskRevision || document.visibilityState === 'hidden')) return;
             const page = pages.get(rule.type);
             if (!page) return;
             page.items.forEach((notification) => {
@@ -466,8 +466,11 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
 
           setItems(previous => {
             if (state.revision !== revision) return previous;
-            const isCurrent = (item: ForcedTaskQueueItem) => item.rule.type !== 'taskCompleted' || state.taskRevision === taskRevision;
-            const retained = previous.filter(item => (!isCurrent(item) || !pages.has(item.rule.type))
+            const visible = document.visibilityState !== 'hidden';
+            const isCurrent = (item: ForcedTaskQueueItem) => item.decisionKind !== 'completion'
+              || (state.taskRevision === taskRevision && visible);
+            const retained = previous.filter(item => (item.decisionKind !== 'completion' || visible)
+              && (!isCurrent(item) || !pages.has(item.rule.type))
               && !acknowledgedIdsRef.current.has(item.notification.id));
             const refreshed = [...nextItems.values()].filter(item => isCurrent(item) && !acknowledgedIdsRef.current.has(item.notification.id));
             return [...retained, ...refreshed].sort(sortQueueItems);
@@ -512,18 +515,24 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
     const handleNotificationsChanged = () => {
       void loadItems();
     };
-    const handleTasksChanged = () => {
+    const invalidateCompletion = () => {
       state.taskRevision += 1;
-      if (hasQueuedCompletion.current) {
-        completionLinkCheck.current?.abort();
-        setItems(previous => previous.filter(item => item.decisionKind !== 'completion'));
-      }
+      completionLinkCheck.current?.abort();
+      if (hasQueuedCompletion.current) setItems(previous => previous.filter(item => item.decisionKind !== 'completion'));
+    };
+    const handleTasksChanged = () => {
+      invalidateCompletion();
       if (state.running || hasQueuedCompletion.current) void loadItems();
+    };
+    const handleVisibilityChanged = () => {
+      invalidateCompletion();
+      if (document.visibilityState !== 'hidden') void loadItems();
     };
     const intervalId = window.setInterval(() => void loadItems(), FORCED_TASK_POLL_INTERVAL_MS);
     window.addEventListener(USER_NOTIFICATIONS_EVENT, handleNotificationsChanged);
     window.addEventListener(TASK_JOURNAL_REALTIME_EVENT, handleTasksChanged);
     window.addEventListener(TASK_JOURNAL_EVENT, handleTasksChanged);
+    document.addEventListener('visibilitychange', handleVisibilityChanged);
 
     return () => {
       state.mounted = false;
@@ -532,6 +541,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
       window.removeEventListener(USER_NOTIFICATIONS_EVENT, handleNotificationsChanged);
       window.removeEventListener(TASK_JOURNAL_REALTIME_EVENT, handleTasksChanged);
       window.removeEventListener(TASK_JOURNAL_EVENT, handleTasksChanged);
+      document.removeEventListener('visibilitychange', handleVisibilityChanged);
     };
   }, [loadItems]);
 
@@ -853,10 +863,11 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
     let wasCurrent = false;
     try {
       if (decisionKind === 'completion' && current.taskId) {
+        if (document.visibilityState === 'hidden') return;
         const controller = new AbortController();
         completionLinkCheck.current = controller;
         const stillCurrent = () => loadStateRef.current.mounted && !controller.signal.aborted
-          && currentNotificationId.current === current.id;
+          && document.visibilityState !== 'hidden' && currentNotificationId.current === current.id;
         try {
           if (openTask) {
             try {
