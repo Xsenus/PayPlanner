@@ -106,6 +106,27 @@ type TabListState<T> = {
 const PAGE_SIZE_OPTIONS = [10, 25, 50, 100];
 const TABLE_STORAGE_PREFIX = 'pp.contract_detail_table';
 
+function isConsistentInvoiceSettlement(row: InvoiceSettlementSummary | undefined): row is InvoiceSettlementSummary {
+  if (!row) return false;
+  const { count, paid, outstanding, outstandingInvoiceCount, cancelledOutstanding, lastPaymentInvoicePaidAmount } = row;
+
+  if (!Number.isSafeInteger(count) || count < 0
+    || !Number.isFinite(paid) || paid < 0
+    || !Number.isFinite(outstanding) || outstanding < 0) return false;
+
+  if (cancelledOutstanding !== undefined && (!Number.isFinite(cancelledOutstanding) || cancelledOutstanding < 0)) {
+    return false;
+  }
+  if (count === 0 && (paid > 0 || outstanding > 0 || (cancelledOutstanding ?? 0) > 0)) return false;
+
+  if (outstandingInvoiceCount !== undefined
+    && (!Number.isSafeInteger(outstandingInvoiceCount) || outstandingInvoiceCount < 0
+      || outstandingInvoiceCount > count || (outstandingInvoiceCount > 0) !== (outstanding > 0))) return false;
+
+  return lastPaymentInvoicePaidAmount == null
+    || (Number.isFinite(lastPaymentInvoicePaidAmount) && lastPaymentInvoicePaidAmount > 0 && lastPaymentInvoicePaidAmount <= paid);
+}
+
 type DetailTableColumn<K extends string> = {
   key: K;
   label: string;
@@ -502,9 +523,8 @@ export function ContractDetailPage({
     const controller = new AbortController();
     void apiService.getInvoicesSummary({ contractId }, { signal: controller.signal }).then(response => {
       if (controller.signal.aborted) return;
-      const { incomeSettlement: income, expenseSettlement: expense } = response;
-      const result = income && expense && [income, expense].every(row =>
-        Number.isFinite(row.paid) && Number.isFinite(row.outstanding) && Number.isInteger(row.count) && row.count >= 0)
+      const { incomeSettlement: income, expenseSettlement: expense } = response ?? {};
+      const result = isConsistentInvoiceSettlement(income) && isConsistentInvoiceSettlement(expense)
         ? { income, expense } : { error: 'Сводка оплат по договору недоступна.' };
       setSettlement({ key: settlementKey, result });
     }).catch(error => {

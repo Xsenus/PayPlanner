@@ -1743,6 +1743,41 @@ describe('ContractDetailPage integration', () => {
     await screen.findByRole('button', { name: '146' });
   });
 
+  it.each([
+    { side: 'incomeSettlement', inconsistent: { count: 1, paid: -10, outstanding: 30 } },
+    { side: 'expenseSettlement', inconsistent: { count: 1, paid: 20, outstanding: -30 } },
+    { side: 'incomeSettlement', inconsistent: { count: 0, paid: 0, outstanding: 0, cancelledOutstanding: 15 } },
+    { side: 'expenseSettlement', inconsistent: { count: 0, paid: 20, outstanding: 30 } },
+    { side: 'incomeSettlement', inconsistent: { count: 1, paid: 20, outstanding: 30, outstandingInvoiceCount: 2 } },
+    { side: 'expenseSettlement', inconsistent: { count: 1, paid: 20, outstanding: 30, outstandingInvoiceCount: 0 } },
+    { side: 'incomeSettlement', inconsistent: { count: 1, paid: 20, outstanding: 0, outstandingInvoiceCount: 1 } },
+    { side: 'expenseSettlement', inconsistent: { count: 1, paid: 20, outstanding: 0, lastPaymentInvoicePaidAmount: 25 } },
+  ] as const)('withholds contradictory $side totals until a valid summary arrives ($inconsistent)', async ({ side, inconsistent }) => {
+    const summaries = vi.mocked(apiService.getInvoicesSummary);
+    const baseline = await apiService.getInvoicesSummary();
+    summaries.mockClear().mockResolvedValue({
+      ...baseline, [side]: inconsistent,
+    });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+
+    const section = within(await screen.findByRole('region', { name: 'Оплаты и остатки по счетам' }));
+    expect((await section.findByRole('alert')).textContent).toBe('Сводка оплат по договору недоступна.');
+    expect(section.queryByText('Нет доступных действующих счетов по договору.')).toBeNull();
+    expect(section.queryByText('Счетов с остатком')).toBeNull();
+    expect(section.queryByRole('button', { name: /счета с остатком/ })).toBeNull();
+
+    summaries.mockResolvedValue({
+      ...baseline,
+      incomeSettlement: { count: 2, paid: 20, outstanding: 30, outstandingInvoiceCount: 1, cancelledOutstanding: 15 },
+    });
+    fireEvent.click(section.getByRole('button', { name: 'Обновить оплаты' }));
+    expect((await section.findByText('Осталось получить')).nextElementSibling?.textContent).toBe('30 ₽');
+    expect(section.getByText('Счетов с остатком').nextElementSibling?.textContent).toBe('1');
+    expect(section.queryByRole('alert')).toBeNull();
+    expect(summaries).toHaveBeenCalledTimes(2);
+    expect(summaries).toHaveBeenLastCalledWith({ contractId: 77 }, { signal: expect.any(AbortSignal) });
+  });
+
   it('opens only expense invoices with an outstanding balance and clears the filter on scope changes', async () => {
     const summary = await apiService.getInvoicesSummary();
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({
