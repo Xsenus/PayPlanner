@@ -11076,18 +11076,45 @@ public partial class NotificationServiceTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task TaskReminderExternalDelivery_UsesOriginalDailyDeadlineWhenAvailable(bool retry, bool moved)
+    [InlineData(false, false, null)]
+    [InlineData(false, true, null)]
+    [InlineData(true, false, null)]
+    [InlineData(true, true, null)]
+    [InlineData(false, false, "closed")]
+    [InlineData(true, false, "closed")]
+    [InlineData(false, false, "unassigned")]
+    [InlineData(true, false, "unassigned")]
+    [InlineData(false, false, "midnight")]
+    [InlineData(true, false, "midnight")]
+    [InlineData(false, false, "closed-during-chat-lookup")]
+    [InlineData(true, false, "closed-during-chat-lookup")]
+    public async Task TaskReminderExternalDelivery_UsesOriginalDailyDeadlineWhenAvailable(bool retry, bool moved, string? duringDelivery)
     {
         var deadlineChange = !retry && moved ? new MoveDeadlineAfterDeliveryReservation() : null;
-        await using var db = await CreateContextAsync(deadlineChange);
+        var now = duringDelivery == "midnight"
+            ? new DateTime(2026, 6, 4, 23, 59, 59, DateTimeKind.Utc)
+            : new DateTime(2026, 6, 4, 10, 0, 0, DateTimeKind.Utc);
+        var clock = new FixedTimeProvider(now);
+        var scheduleChange = duringDelivery is not null ? new ChangeReminderBeforeTransport(duringDelivery, clock) : null;
+        await using var db = await CreateContextAsync(scheduleChange is null ? deadlineChange : scheduleChange);
         await SeedEmailSettingsAsync(db);
-        var user = await CreateUserAsync(db, "overdue-reminder-original-deadline@example.com");
+        var user = await CreateUserAsync(db, "overdue-reminder-original-deadline@example.com",
+            chatId: duringDelivery == "closed-during-chat-lookup" ? 765432 : null);
+        var channel = NotificationChannels.Email;
+        NotificationSender? sender = null;
+        if (duringDelivery == "closed-during-chat-lookup")
+        {
+            channel = NotificationChannels.Telegram;
+            sender = CreateTelegramSender("Тестовый бот", NotificationPurposes.TaskReminder);
+            db.NotificationSenders.Add(sender);
+            await db.SaveChangesAsync();
+            db.NotificationBotSubscriptions.Add(new NotificationBotSubscription
+            {
+                NotificationSenderId = sender.Id, UserId = user.Id, TelegramUserId = "765432", ChatId = 765432,
+                IsActive = true, CreatedAt = now, LastSeenAt = now,
+            });
+        }
         db.UserSettings.Add(new UserSetting { UserId = user.Id, Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey, Value = "UTC" });
-        var now = new DateTime(2026, 6, 4, 10, 0, 0, DateTimeKind.Utc);
         var originalDueAt = now.AddDays(-2);
         var task = new TaskJournalItem
         {
@@ -11097,21 +11124,24 @@ public partial class NotificationServiceTests
             DueAt = retry && moved ? originalDueAt.AddHours(1) : originalDueAt,
             Status = "new",
             RemindersJson = "[\"dailyOverdue\"]",
-            ChannelsJson = "[\"email\"]",
+            ChannelsJson = JsonSerializer.Serialize(new[] { channel }),
         };
         db.TaskJournalItems.Add(task);
         await db.SaveChangesAsync();
+        if (scheduleChange is not null) scheduleChange.TaskId = task.Id;
         var key = $"task:{task.Id}:reminder:dailyOverdue:20260604";
         var email = new RecordingEmailService();
-        var service = CreateService(db, email, new RecordingTelegramService(), timeProvider: new FixedTimeProvider(now));
+        var telegram = new RecordingTelegramService();
+        var service = CreateService(db, email, telegram, timeProvider: clock);
 
         IReadOnlyList<NotificationDelivery> deliveries;
         if (retry)
         {
             var original = new NotificationDelivery
             {
-                EventKey = key, Channel = NotificationChannels.Email, RecipientUserId = user.Id,
-                RecipientAddress = user.Email, Subject = "Просроченная задача", Status = NotificationDeliveryStatus.Failed,
+                EventKey = key, Channel = channel, RecipientUserId = user.Id, NotificationSenderId = sender?.Id,
+                RecipientAddress = sender is null ? user.Email : "765432",
+                Subject = "Просроченная задача", Status = NotificationDeliveryStatus.Failed,
             };
             db.NotificationDeliveries.Add(original);
             db.UserNotifications.Add(new UserNotification
@@ -11134,8 +11164,11 @@ public partial class NotificationServiceTests
             if (deadlineChange is not null) Assert.True(deadlineChange.Triggered);
         }
 
-        Assert.Equal(moved ? NotificationDeliveryStatus.Skipped : NotificationDeliveryStatus.Sent, Assert.Single(deliveries).Status);
-        Assert.Equal(moved ? 0 : 1, email.Messages.Count);
+        if (scheduleChange is not null) Assert.True(scheduleChange.Triggered);
+        var shouldSkip = moved || scheduleChange is not null;
+        Assert.Equal(shouldSkip ? NotificationDeliveryStatus.Skipped : NotificationDeliveryStatus.Sent, Assert.Single(deliveries).Status);
+        Assert.Equal(shouldSkip ? 0 : 1, email.Messages.Count);
+        Assert.Empty(telegram.Messages);
     }
 
     [Theory]
@@ -12248,6 +12281,48 @@ public partial class NotificationServiceTests
         }
     }
 
+    private sealed class ChangeReminderBeforeTransport(string change, FixedTimeProvider clock) : DbCommandInterceptor
+    {
+        public int TaskId { get; set; }
+        public bool Triggered { get; private set; }
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            const string timeZoneKey = CalendarTimeZoneHelper.UserTimeZoneSettingKey;
+            var match = change == "closed-during-chat-lookup"
+                ? command.CommandText.Contains("FROM \"NotificationBotSubscriptions\"", StringComparison.Ordinal)
+                : command.CommandText.Contains("FROM \"UserSettings\"", StringComparison.Ordinal)
+                    && (command.CommandText.Contains($"'{timeZoneKey}'", StringComparison.Ordinal)
+                        || command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, timeZoneKey)));
+            if (TaskId <= 0 || Triggered || !match
+                || eventData.Context is not PaymentContext db
+                || !db.ChangeTracker.Entries<NotificationDelivery>().Any(entry => entry.Entity.Id > 0
+                    && entry.Entity.Status == NotificationDeliveryStatus.Pending))
+                return result;
+
+            Triggered = true;
+            if (change == "midnight")
+            {
+                clock.UtcNow = clock.UtcNow.AddSeconds(1);
+                return result;
+            }
+
+            using var update = command.Connection!.CreateCommand();
+            update.Transaction = command.Transaction;
+            update.CommandText = change is "closed" or "closed-during-chat-lookup"
+                ? """UPDATE "TaskJournalItems" SET "Status" = 'done' WHERE "Id" = @id"""
+                : """UPDATE "TaskJournalItems" SET "AssigneeUserId" = NULL WHERE "Id" = @id""";
+            var id = update.CreateParameter();
+            id.ParameterName = "@id";
+            id.Value = TaskId;
+            update.Parameters.Add(id);
+            Assert.Equal(1, await update.ExecuteNonQueryAsync(cancellationToken));
+            return result;
+        }
+    }
+
     private sealed class MoveDeadlineAfterDeliveryReservation : SaveChangesInterceptor
     {
         public int TaskId { get; set; }
@@ -12452,7 +12527,8 @@ public partial class NotificationServiceTests
 
     private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow() => utcNow;
+        public DateTimeOffset UtcNow { get; set; } = utcNow;
+        public override DateTimeOffset GetUtcNow() => UtcNow;
     }
 
     private sealed class RecordingRealtimeNotificationPublisher : IRealtimeNotificationPublisher

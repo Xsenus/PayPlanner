@@ -60,18 +60,13 @@ internal static class TaskReminderDeliveryGuard
             : (null, null, "task-reminder-outside-current-schedule");
     }
 
-    internal static async Task<bool> MatchesCurrentScheduleAsync(PaymentContext context, int recipientUserId,
-        DateTime taskDueAt, string reminder, string dateKey, DateTime nowUtc, CancellationToken ct)
-        => MatchesCurrentSchedule(taskDueAt, reminder, dateKey, nowUtc,
-            await ResolveScheduleTimeZoneAsync(context, recipientUserId, reminder, ct));
-
-    private static Task<TimeZoneInfo> ResolveScheduleTimeZoneAsync(PaymentContext context, int recipientUserId,
+    internal static Task<TimeZoneInfo> ResolveScheduleTimeZoneAsync(PaymentContext context, int recipientUserId,
         string reminder, CancellationToken ct)
         => reminder == "dailyOverdue"
             ? CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(context, recipientUserId, ct)
             : Task.FromResult(TimeZoneInfo.Utc);
 
-    private static bool MatchesCurrentSchedule(DateTime taskDueAt, string reminder, string dateKey, DateTime nowUtc, TimeZoneInfo zone)
+    internal static bool MatchesCurrentSchedule(DateTime taskDueAt, string reminder, string dateKey, DateTime nowUtc, TimeZoneInfo zone)
     {
         var dueAt = DateTime.SpecifyKind(taskDueAt, DateTimeKind.Utc);
         var expectedKey = reminder == "dailyOverdue"

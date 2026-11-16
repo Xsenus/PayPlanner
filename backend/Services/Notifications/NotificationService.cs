@@ -4645,6 +4645,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             return;
         }
 
+        var telegramChatId = delivery.Channel == NotificationChannels.Telegram
+            ? await ResolveTelegramChatIdAsync(recipient, target.Id, cancellationToken) : null;
         if (!await CanSendTaskReminderDeliveryAsync(delivery, message.TaskReminderDueAt, cancellationToken))
         {
             delivery.Status = NotificationDeliveryStatus.Skipped;
@@ -4683,8 +4685,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
 
         if (delivery.Channel == NotificationChannels.Telegram)
         {
-            var chatId = await ResolveTelegramChatIdAsync(recipient, target.Id, cancellationToken);
-            if (!chatId.HasValue)
+            if (!telegramChatId.HasValue)
             {
                 delivery.Status = NotificationDeliveryStatus.Skipped;
                 delivery.Error = target.Id.HasValue
@@ -4694,9 +4695,9 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             }
 
             var result = string.IsNullOrWhiteSpace(target.TelegramBotToken)
-                ? await _telegramService.SendMessageAsync(chatId.Value, message.Body, cancellationToken)
+                ? await _telegramService.SendMessageAsync(telegramChatId.Value, message.Body, cancellationToken)
                 : await _telegramService.SendMessageWithTokenAsync(
-                    chatId.Value,
+                    telegramChatId.Value,
                     message.Body,
                     target.TelegramBotToken,
                     cancellationToken,
@@ -4755,6 +4756,22 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             return false;
 
         var recipientId = delivery.RecipientUserId.Value;
+        var reminder = parts[3];
+        var channels = await ResolveUserNotificationChannelsAsync(recipientId, UserNotificationTypes.TaskReminder, [delivery.Channel], ct);
+        if (!channels.Contains(delivery.Channel, StringComparer.OrdinalIgnoreCase)) return false;
+
+        string? metadata = null;
+        if (originalDueAt is null && reminder == "dailyOverdue")
+        {
+            var root = GetTaskReminderRootKey(delivery.EventKey);
+            metadata = await _context.UserNotifications.AsNoTracking()
+                .Where(notification => notification.EventKey == root && notification.RecipientUserId == recipientId
+                    && notification.Type == UserNotificationTypes.TaskReminder)
+                .Select(notification => notification.MetadataJson)
+                .SingleOrDefaultAsync(ct);
+        }
+
+        var zone = await TaskReminderDeliveryGuard.ResolveScheduleTimeZoneAsync(_context, recipientId, reminder, ct);
         var principal = new ClaimsPrincipal(new ClaimsIdentity(
             [new Claim(ClaimTypes.NameIdentifier, recipientId.ToString(CultureInfo.InvariantCulture))], "TaskReminder"));
         var access = await _context.ResolveSectionAccessAsync(principal, RolePermissionCatalog.Tasks, ct, requireApprovedUser: true);
@@ -4765,28 +4782,16 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             .ApplyTaskVisibility(access.Visibility, _context)
             .Select(current => new { current.DueAt, current.RemindersJson, current.ChannelsJson })
             .SingleOrDefaultAsync(ct);
-        if (task is null || !DeserializeList(task.RemindersJson).Contains(parts[3], StringComparer.OrdinalIgnoreCase)
+        if (task is null || !DeserializeList(task.RemindersJson).Contains(reminder, StringComparer.OrdinalIgnoreCase)
             || !DeserializeList(task.ChannelsJson).Contains(delivery.Channel, StringComparer.OrdinalIgnoreCase))
             return false;
 
         if (originalDueAt is DateTime plannedDueAt
             && CalendarTimeZoneHelper.NormalizeUtcInstant(plannedDueAt) != CalendarTimeZoneHelper.NormalizeUtcInstant(task.DueAt))
             return false;
-        if (originalDueAt is null && parts[3] == "dailyOverdue")
-        {
-            var root = GetTaskReminderRootKey(delivery.EventKey);
-            var metadata = await _context.UserNotifications.AsNoTracking()
-                .Where(notification => notification.EventKey == root && notification.RecipientUserId == recipientId
-                    && notification.Type == UserNotificationTypes.TaskReminder)
-                .Select(notification => notification.MetadataJson)
-                .SingleOrDefaultAsync(ct);
-            if (!TaskReminderDeliveryGuard.MatchesOriginalDueAt(metadata, task.DueAt)) return false;
-        }
-
-        var channels = await ResolveUserNotificationChannelsAsync(recipientId, UserNotificationTypes.TaskReminder, [delivery.Channel], ct);
-        return channels.Contains(delivery.Channel, StringComparer.OrdinalIgnoreCase)
-            && await TaskReminderDeliveryGuard.MatchesCurrentScheduleAsync(_context,
-                recipientId, task.DueAt, parts[3], parts[4], _timeProvider.GetUtcNow().UtcDateTime, ct);
+        return TaskReminderDeliveryGuard.MatchesOriginalDueAt(metadata, task.DueAt)
+            && TaskReminderDeliveryGuard.MatchesCurrentSchedule(task.DueAt, reminder, parts[4],
+                _timeProvider.GetUtcNow().UtcDateTime, zone);
     }
 
     private static NotificationRecipient? BuildRetryRecipient(NotificationDelivery delivery, string channel)
