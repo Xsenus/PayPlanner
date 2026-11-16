@@ -2729,6 +2729,69 @@ describe('TaskJournal', () => {
     },
   );
 
+  it.each(['renamed', 'already invoiced', 'read failed'] as const)(
+    'checks manual work again after acceptance and keeps the invoice open (%s)',
+    async scenario => {
+      const before = createTask({ id: 700, title: 'Подготовка заявления', billingStatus: 'unbilled',
+        updatedAt: '2026-11-01T08:00:00Z' });
+      const companion = createTask({ ...before, id: 701, title: 'Передача документов' });
+      const tasks = [before, companion];
+      const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 500, type: 'Income',
+        status: 'Pending', clientId: before.clientId, description: 'Состав для сверки',
+        billingReconciliationUpdatedAt: '2026-11-01T09:00:00Z' };
+      apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+      apiMock.getInvoice.mockResolvedValue(invoice);
+      await renderJournal(tasks, { billingAnalysisMode: true });
+      fireEvent.click(screen.getByRole('button', { name: /2 задачи без счёта/ }));
+      fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Подготовка заявления' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+      const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+      fireEvent.click(await dialog.findByRole('checkbox', { name: /№701/ }));
+      fireEvent.click(dialog.getByRole('combobox', { name: /^Счёт для сверки/ }));
+      fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
+      const link = dialog.getByRole('button', { name: 'Привязать к счёту' });
+      await waitFor(() => expect(link).toHaveProperty('disabled', false));
+      let completeAcceptance!: (accepted: boolean) => void;
+      dialogMock.confirm.mockReturnValueOnce(new Promise(resolve => { completeAcceptance = resolve; }));
+      fireEvent.click(link);
+      await waitFor(() => expect(dialogMock.confirm).toHaveBeenCalledOnce());
+
+      if (scenario === 'renamed') tasks[0] = { ...before, title: 'Уточнение заявления' };
+      if (scenario === 'already invoiced') tasks[0] = { ...before, billingStatus: 'invoiced', billingInvoiceId: 988 };
+      if (scenario === 'read failed') apiMock.getTaskJournalItems.mockRejectedValueOnce(new Error('Задачи временно недоступны'));
+      await act(async () => completeAcceptance(true));
+
+      if (scenario === 'read failed') {
+        const retry = await dialog.findByRole('button', { name: 'Повторить проверку выбранных задач' });
+        expect(dialog.getByText('Выбрано задач: 2')).toBeTruthy();
+        expect(link).toHaveProperty('disabled', true);
+        fireEvent.click(retry);
+      } else {
+        await dialog.findByText(/Выбранные задачи изменились/);
+        if (scenario === 'renamed') {
+          expect(await dialog.findByRole('checkbox', { name: /Уточнение заявления/ })).toHaveProperty('checked', true);
+        } else {
+          expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
+          const details = dialog.getByText('Какие задачи изменились (1)').closest('details')!;
+          details.open = true;
+          expect(within(details).getByText(/Работа уже привязана к другому счёту/)).toBeTruthy();
+        }
+      }
+      expect(dialog.getByText('Состав для сверки')).toBeTruthy();
+      expect(dialog.getByRole('checkbox', { name: /№701/ })).toHaveProperty('checked', true);
+      expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+      expect(dialogMock.confirm).toHaveBeenCalledOnce();
+
+      const expected = scenario === 'already invoiced' ? [companion] : tasks;
+      await waitFor(() => expect(link).toHaveProperty('disabled', false));
+      apiMock.bulkLinkTaskBillingInvoice.mockResolvedValueOnce(expected.map(task => ({ ...task, billingInvoiceId: invoice.id })));
+      fireEvent.click(link);
+      await waitFor(() => expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledExactlyOnceWith(invoice.id,
+        invoice.billingReconciliationUpdatedAt, Object.fromEntries(expected.map(task => [task.id, task.updatedAt]))));
+      expect(dialogMock.confirm).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it('does not quick-select an identically named task from another contract and warns on manual selection', async () => {
     const anchor = createTask({ id: 700, title: 'Ручная сверка', billingStatus: 'unbilled' });
     const same = createTask({ ...anchor, id: 701, title: 'Подготовка заявления', billingContractId: 40 });

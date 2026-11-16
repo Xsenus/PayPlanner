@@ -1586,9 +1586,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         return false;
       }
     };
-    try {
-      if (!await verifyInvoice()) return;
-      const quickTasks = batch.filter(task => quickSelections.current.has(task.id));
+    const verifySelectedWork = async () => {
       let freshTasks: TaskJournalItem[];
       try {
         freshTasks = await readSelectedWork(batch, confirmation.signal);
@@ -1596,14 +1594,14 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         if (!confirmation.signal.aborted && active.current) {
           setSelectionRefreshError(extractDisplayErrorMessage(error, 'Не удалось проверить выбранные задачи.'));
         }
-        return;
+        return false;
       }
-      if (confirmation.signal.aborted || !active.current) return;
+      if (confirmation.signal.aborted || !active.current) return false;
       const refreshed = new Map(freshTasks.map(task => [task.id, task]));
       const missingIds = batch.filter(task => !refreshed.has(task.id)).map(task => task.id);
       const removedWork = await explainRemovedWork(missingIds, confirmation.signal, invoice.id);
       const review = new Map(removedWork.map(row => [row.id, row]));
-      if (confirmation.signal.aborted || !active.current) return;
+      if (confirmation.signal.aborted || !active.current) return false;
       for (const task of batch) {
         const fresh = refreshed.get(task.id);
         if (!fresh) {
@@ -1639,9 +1637,13 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
           <p>Выбранные задачи изменились. {removed > 0 && `Снято отметок: ${removed}. `}Проверьте обновлённый список перед привязкой.</p>
           <RemovedWorkDetails rows={rows} clientId={clientId} legalEntityId={legalEntityId} />
         </>);
-        return;
+        return false;
       }
-
+      return true;
+    };
+    try {
+      if (!await verifyInvoice() || !await verifySelectedWork()) return;
+      const quickTasks = batch.filter(task => quickSelections.current.has(task.id));
       let currentLinkedNames = namesAlreadyLinked;
       const recheckQuickSelections = async () => {
         if (!quickTasks.length) return true;
@@ -1732,6 +1734,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         confirmLabel: 'Привязать к счёту',
       });
       if (!accepted || confirmation.signal.aborted || !active.current) return;
+      if (!await verifySelectedWork()) return;
       // Another work can become ambiguous while the confirmation is open, even if the selected rows did not change.
       if (!await recheckQuickSelections() || confirmation.signal.aborted || !active.current) return;
       if (!await verifyInvoice() || confirmation.signal.aborted || !active.current) return;
