@@ -448,7 +448,15 @@ public partial class TasksControllerTests : IDisposable
         var result = await CreateController(db, new RecordingNotificationService(), admin).GetCaseFinalReportAssignees(CancellationToken.None);
         var items = Assert.IsType<CaseFinalReportAssigneeOption[]>(Assert.IsType<OkObjectResult>(result.Result).Value);
         Assert.Equal(new[] { admin.Id, staff[0].Id }.Order(), items.Select(item => item.Id).Order());
-        Assert.Equal(staff[0].FullName, Assert.Single(items, item => item.Id == staff[0].Id).Name);
+        Assert.Equal(new CaseFinalReportAssigneeOption(staff[0].Id, staff[0].FullName, false, false),
+            Assert.Single(items, item => item.Id == staff[0].Id));
+        Assert.Equal(new CaseFinalReportAssigneeOption(admin.Id, admin.FullName, true, true),
+            Assert.Single(items, item => item.Id == admin.Id));
+        await db.RolePermissions.Where(permission => permission.RoleId == staff[0].RoleId && permission.Section == RolePermissionCatalog.Tasks)
+            .ExecuteUpdateAsync(set => set.SetProperty(permission => permission.CanEdit, true));
+        var refreshed = await CreateController(db, new RecordingNotificationService(), admin).GetCaseFinalReportAssignees(CancellationToken.None);
+        items = Assert.IsType<CaseFinalReportAssigneeOption[]>(Assert.IsType<OkObjectResult>(refreshed.Result).Value);
+        Assert.True(Assert.Single(items, item => item.Id == staff[0].Id).CanEditOwnTasks);
         foreach (var user in new[] { staff[0], unapproved })
         {
             var denied = await CreateController(db, new RecordingNotificationService(), user).GetCaseFinalReportAssignees(CancellationToken.None);

@@ -291,6 +291,36 @@ describe('TaskJournalSettings', () => {
     ));
   });
 
+  it.each([
+    { isAdmin: false, canEditOwnTasks: true, restrict: true, allowed: [], warning: true },
+    { isAdmin: false, canEditOwnTasks: false, restrict: false, allowed: [], warning: true },
+    { isAdmin: false, canEditOwnTasks: true, restrict: false, allowed: [], warning: false },
+    { isAdmin: false, canEditOwnTasks: false, restrict: true, allowed: [8], warning: false },
+    { isAdmin: true, canEditOwnTasks: true, restrict: true, allowed: [], warning: false },
+  ])('shows the final report assignee completion access for $isAdmin, $canEditOwnTasks, $restrict and $allowed',
+    async ({ isAdmin, canEditOwnTasks, restrict, allowed, warning }) => {
+      apiMock.getTaskJournalSettings.mockResolvedValue({
+        ...settings, caseFinalReportAssigneeUserId: 8, caseFinalReportAssigneeUserName: 'Иван Петров',
+        restrictExecutorEditing: restrict, executorCompletionAllowedUserIds: allowed,
+      });
+      apiMock.getCaseFinalReportAssignees.mockResolvedValue([{ id: 8, name: 'Иван Петров', isAdmin, canEditOwnTasks }]);
+      render(<TaskJournalSettings />);
+      const picker = await screen.findByRole('combobox', { name: /Ответственный за итоговые отчёты/u });
+      await waitFor(() => expect(picker).toHaveProperty('disabled', false));
+      if (!warning) {
+        expect(screen.queryByRole('button', { name: 'право завершения задач' })).toBeNull();
+        return;
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'право завершения задач' }));
+      const permission = screen.getByRole('checkbox', { name: /Иван Петров.*ivan@example.com/u });
+      expect(document.activeElement).toBe(permission);
+      expect(permission).toHaveProperty('checked', false);
+      expect(apiMock.updateTaskJournalSettings).not.toHaveBeenCalled();
+      fireEvent.click(permission);
+      expect(screen.queryByRole('button', { name: 'право завершения задач' })).toBeNull();
+      expect(apiMock.updateTaskJournalSettings).not.toHaveBeenCalled();
+    });
+
   it.each([null, 12])('leaves the requested assignee in the form when saving returns %s', async savedId => {
     apiMock.updateTaskJournalSettings.mockResolvedValueOnce({
       ...settings, caseFinalReportAssigneeUserId: savedId, caseFinalReportAssigneeUserName: '',

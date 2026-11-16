@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ExternalLink, Loader2, RefreshCcw, RotateCcw, Save, Search, ShieldCheck, X } from 'lucide-react';
 import {
   apiService,
+  type CaseFinalReportAssigneeOption,
   type TaskJournalAutomationDiagnosticsDto,
   type TaskJournalAutomationPreviewCategory,
   type TaskJournalAutomationPreviewDetailsDto,
@@ -213,7 +214,7 @@ export function TaskJournalSettings({
   const toast = useToast();
   const [settings, setSettings] = useState<TaskJournalSettingsDto>(DEFAULT_SETTINGS);
   const [assignees, setAssignees] = useState<TaskJournalAssignee[]>([]);
-  const [finalReportAssignees, setFinalReportAssignees] = useState<Pick<TaskJournalAssignee, 'id' | 'name'>[] | null>(null);
+  const [finalReportAssignees, setFinalReportAssignees] = useState<CaseFinalReportAssigneeOption[] | null>(null);
   const [finalReportAssigneesError, setFinalReportAssigneesError] = useState(false);
   const [finalReportAssigneesRetry, setFinalReportAssigneesRetry] = useState(0);
   const [diagnostics, setDiagnostics] = useState<TaskJournalAutomationDiagnosticsDto | null>(null);
@@ -236,6 +237,8 @@ export function TaskJournalSettings({
   const [settingsReadAttempt, setSettingsReadAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const finalReportSection = useRef<HTMLElement>(null);
+  const executorCompletionSection = useRef<HTMLElement>(null);
+  const reportAssigneeCompletionCheckbox = useRef<HTMLInputElement>(null);
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -258,8 +261,13 @@ export function TaskJournalSettings({
   }, [finalReportAssigneesRetry]);
 
   const finalReportAssigneeId = settings.caseFinalReportAssigneeUserId;
+  const finalReportAssignee = finalReportAssignees?.find(assignee => assignee.id === finalReportAssigneeId);
   const finalReportAssigneeUnavailable = finalReportAssigneeId != null
-    && finalReportAssignees !== null && !finalReportAssignees.some(assignee => assignee.id === finalReportAssigneeId);
+    && finalReportAssignees !== null && !finalReportAssignee;
+  const reportAssigneeNeedsCompletionPermission = finalReportAssignee?.isAdmin === false
+    && typeof finalReportAssignee.canEditOwnTasks === 'boolean'
+    && !settings.executorCompletionAllowedUserIds.includes(finalReportAssignee.id)
+    && (settings.restrictExecutorEditing || !finalReportAssignee.canEditOwnTasks);
   const reloadFinalReportAssignees = () => {
     setFinalReportAssignees(null);
     setFinalReportAssigneesError(false);
@@ -771,6 +779,16 @@ export function TaskJournalSettings({
             <p role="alert" className="mt-2 text-xs text-rose-700">Выбранный сотрудник больше не подходит. Выберите другого или снимите назначение перед сохранением.</p>
           )}
           <p className="mt-2 text-xs text-gray-600">Выбранному сотруднику нужен доступ ко всем делам и к журналу задач. Назначьте его перед закрытием судебного дела.</p>
+          {reportAssigneeNeedsCompletionPermission && (
+            <p role="status" className="mt-2 text-xs text-amber-900">
+              По этим настройкам сотрудник не сможет сам завершить отчёт по делу, которое закрыл другой сотрудник.
+              {' '}Если ему нужно завершать отчёты самостоятельно, проверьте{' '}
+              <button type="button" disabled={loading || saving} className="font-semibold underline disabled:opacity-50"
+                onClick={() => (reportAssigneeCompletionCheckbox.current ?? executorCompletionSection.current)?.focus()}>
+                право завершения задач
+              </button>.
+            </p>
+          )}
         </section>
 
         <section className="rounded-xl border border-cyan-200 bg-cyan-50/50 p-3 text-sm text-gray-700">
@@ -789,10 +807,11 @@ export function TaskJournalSettings({
           <p className="mt-2 text-xs text-gray-600">Нужен доступ ко всем делам. Если руководитель не назначен или потеряет доступ, дополнительные уведомления ему не отправляются.</p>
         </section>
 
-        <section className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-3 text-sm text-gray-700">
+        <section ref={executorCompletionSection} tabIndex={-1} aria-labelledby="task-executor-completion-heading"
+          className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-3 text-sm text-gray-700">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
             <div>
-              <h5 className="font-semibold text-gray-900">Кто может завершать назначенные задачи</h5>
+              <h5 id="task-executor-completion-heading" className="font-semibold text-gray-900">Кто может завершать назначенные задачи</h5>
               <p className="mt-1 text-gray-500">
                 Все назначенные исполнители могут приложить результат и отправить задачу постановщику или выбранному согласующему. Отмеченные ниже сотрудники дополнительно могут закрывать созданные другим пользователем задачи напрямую, без согласования.
               </p>
@@ -829,6 +848,7 @@ export function TaskJournalSettings({
               return (
                 <label key={assignee.id} className="flex cursor-pointer items-start gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 hover:border-emerald-300">
                   <SystemCheckbox
+                    ref={assignee.id === finalReportAssigneeId ? reportAssigneeCompletionCheckbox : undefined}
                     type="checkbox"
                     checked={checked}
                     onChange={(event) => setSettings((prev) => ({

@@ -470,7 +470,7 @@ public class TasksController : ControllerBase
         if (!await _db.IsApprovedUserAdminAsync(User, ct)) return Forbid();
 
         var users = await ClientCaseFinalReportTaskService.GetEligibleAssigneesAsync(_db, ct);
-        return Ok(users.Select(user => new CaseFinalReportAssigneeOption(user.Id, user.Name))
+        return Ok(users.Select(user => new CaseFinalReportAssigneeOption(user.Id, user.Name, user.IsAdmin, user.CanEditOwnTasks))
             .OrderBy(item => item.Name, StringComparer.CurrentCulture)
             .ThenBy(item => item.Id)
             .ToArray());

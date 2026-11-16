@@ -2204,6 +2204,13 @@ export interface DocumentTemplateVersionDto {
 
 export type ContractTaskBillingMode = 'retainContractTasks' | 'allowFutureClassification';
 
+export interface CaseFinalReportAssigneeOption {
+  id: number;
+  name: string;
+  isAdmin?: boolean;
+  canEditOwnTasks?: boolean;
+}
+
 export interface TaskJournalSettingsDto {
   restrictExecutorEditing: boolean;
   allowExecutorDeadlineChangeRequests: boolean;
@@ -5539,7 +5546,7 @@ export class ApiService {
   }
 
   async getCaseFinalReportAssignees(options?: Pick<RequestInit, 'signal'>) {
-    return this.request<Pick<TaskJournalAssignee, 'id' | 'name'>[]>('/tasks/settings/case-final-report-assignees',
+    return this.request<CaseFinalReportAssigneeOption[]>('/tasks/settings/case-final-report-assignees',
       { ...options, cache: 'no-store' });
   }
 

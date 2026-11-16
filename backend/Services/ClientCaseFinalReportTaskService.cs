@@ -13,7 +13,7 @@ public static class ClientCaseFinalReportTaskService
     internal const string AssigneeAccessError = "Ответственному за итоговые отчёты нужен доступ ко всем делам и к журналу задач.";
     private const string TaskTitle = "Закрыть дело, сформировать отчёт";
 
-    public sealed record Assignee(int Id, string Name, string Email);
+    public sealed record Assignee(int Id, string Name, string Email, bool IsAdmin, bool CanEditOwnTasks);
 
     internal static string MissingAssigneeError(bool bulk = false)
         => $"Перед закрытием {(bulk ? "дел" : "дела")} выберите в настройках журнала задач ответственного за итоговые отчёты с доступом ко всем делам и к журналу задач.";
@@ -91,16 +91,20 @@ public static class ClientCaseFinalReportTaskService
                     .Where(permission => permission.RoleId == user.RoleId && permission.Section == RolePermissionCatalog.Cases && permission.CanView)
                     .Select(permission => permission.ViewScope)
                     .FirstOrDefault(),
-                CanViewTasks = db.RolePermissions.Any(permission =>
-                    permission.RoleId == user.RoleId && permission.Section == RolePermissionCatalog.Tasks && permission.CanView),
+                CanEditVisibleTasks = db.RolePermissions
+                    .Where(permission => permission.RoleId == user.RoleId && permission.Section == RolePermissionCatalog.Tasks && permission.CanView)
+                    .Select(permission => (bool?)permission.CanEdit)
+                    .FirstOrDefault(),
             })
             .ToListAsync(ct);
         return candidates
-            .Where(candidate => string.Equals(candidate.RoleName, "admin", StringComparison.OrdinalIgnoreCase)
-                || candidate.CanViewTasks
-                    && DataVisibilityScope.Normalize(candidate.CaseScope, DataVisibilityScope.Own) == DataVisibilityScope.All)
-            .Select(candidate => new Assignee(candidate.Id,
-                string.IsNullOrWhiteSpace(candidate.FullName) ? candidate.Email : candidate.FullName.Trim(), candidate.Email))
+            .Select(candidate => new { Candidate = candidate, IsAdmin = string.Equals(candidate.RoleName, "admin", StringComparison.OrdinalIgnoreCase) })
+            .Where(entry => entry.IsAdmin
+                || entry.Candidate.CanEditVisibleTasks.HasValue
+                    && DataVisibilityScope.Normalize(entry.Candidate.CaseScope, DataVisibilityScope.Own) == DataVisibilityScope.All)
+            .Select(entry => new Assignee(entry.Candidate.Id,
+                string.IsNullOrWhiteSpace(entry.Candidate.FullName) ? entry.Candidate.Email : entry.Candidate.FullName.Trim(),
+                entry.Candidate.Email, entry.IsAdmin, entry.IsAdmin || entry.Candidate.CanEditVisibleTasks == true))
             .ToArray();
     }
 

@@ -210,7 +210,7 @@ public class TaskJournalAssigneeDto
     public string? TimeZoneId { get; set; }
 }
 
-public sealed record CaseFinalReportAssigneeOption(int Id, string Name);
+public sealed record CaseFinalReportAssigneeOption(int Id, string Name, bool IsAdmin, bool CanEditOwnTasks);
 
 public class TaskJournalCaseAutomationCandidateDto
 {
