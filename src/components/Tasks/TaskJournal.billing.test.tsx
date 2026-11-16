@@ -2670,15 +2670,18 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledTimes(attempted);
   });
 
-  it.each(['before opening', 'while open', 'new cases', 'access revoked'] as const)(
+  it.each(['before opening', 'while open', 'new cases', 'new contract', 'new paid amount', 'access revoked'] as const)(
     'requires a fresh invoice when the confirmed invoice changes %s even with the same version',
     async scenario => {
       const task = createTask({ id: 700, title: 'Подготовка заявления', billingStatus: 'unbilled' });
       const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 1000, type: 'Income', status: 'Pending',
         clientId: task.clientId, clientCaseIds: [task.clientCaseId!], billingReconciliationUpdatedAt: '2026-11-01T08:00:00Z',
+        contractId: 40, paidAmount: 0,
         lineItems: [{ id: 1, name: task.title, quantity: 1, unit: 'шт', price: 1000 }],
       };
-      const current = { ...invoice, lineItems: [{ ...invoice.lineItems[0], quantity: 2, price: 500 }] };
+      const current = scenario === 'new contract' ? { ...invoice, contractId: 41 }
+        : scenario === 'new paid amount' ? { ...invoice, paidAmount: 50 }
+          : { ...invoice, lineItems: [{ ...invoice.lineItems[0], quantity: 2, price: 500 }] };
       apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
       apiMock.getInvoice.mockResolvedValue(invoice);
       await renderJournal([task], { billingAnalysisMode: true });
@@ -2725,6 +2728,46 @@ describe('TaskJournal', () => {
       expect(apiMock.bulkLinkTaskBillingInvoice).toHaveBeenCalledOnce();
     },
   );
+
+  it('does not quick-select an identically named task from another contract and warns on manual selection', async () => {
+    const anchor = createTask({ id: 700, title: 'Ручная сверка', billingStatus: 'unbilled' });
+    const same = createTask({ ...anchor, id: 701, title: 'Подготовка заявления', billingContractId: 40 });
+    const different = createTask({ ...same, id: 702, billingContractId: 41 });
+    const invoice = { id: 987, number: 'СВ-987', date: '2026-10-30', amount: 500, type: 'Income', status: 'Pending',
+      clientId: anchor.clientId, clientCaseIds: [anchor.clientCaseId!], contractId: 40,
+      lineItems: [{ id: 1, name: same.title, quantity: 1, unit: 'шт', price: 500 }],
+    };
+    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoice.mockResolvedValue(invoice);
+    await renderJournal([anchor, same, different], { billingAnalysisMode: true });
+    fireEvent.click(screen.getByRole('button', { name: /3 задачи без счёта/ }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Выбрать задачу Ручная сверка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    fireEvent.click(await dialog.findByRole('combobox', { name: /^Счёт для сверки/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /СВ-987/ }));
+    expect(await dialog.findByText('В счёте указан другой договор. Сверьте работу вручную.')).toBeTruthy();
+    expect(dialog.getByRole('button', { name: 'Отметить по делу и правам (1)' })).toBeTruthy();
+
+    const named = dialog.getByRole('checkbox', { name: 'Только совпадения с позициями счёта на этой странице' });
+    fireEvent.click(named);
+    expect(dialog.queryByRole('checkbox', { name: /№702/ })).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: 'Отметить совпадения на странице (1)' }));
+    await waitFor(() => expect(dialog.getByRole('checkbox', { name: /№701/ })).toHaveProperty('checked', true));
+
+    fireEvent.click(named);
+    fireEvent.click(dialog.getByRole('checkbox', { name: /№702/ }));
+    dialogMock.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(dialog.getByRole('button', { name: 'Привязать к счёту' }));
+    await waitFor(() => expect(dialogMock.confirm).toHaveBeenCalledOnce());
+    const confirmation = render(dialogMock.confirm.mock.lastCall?.[0].content);
+    const entry = confirmation.getByText('№702 Подготовка заявления').closest('li')!;
+    expect(within(entry).getByText('В счёте указан другой договор. Сверьте работу вручную.')).toBeTruthy();
+    expect(within(entry).getByText('Позиции с тем же названием для ручной сверки №1')).toBeTruthy();
+    expect(within(entry).queryByText(/Совпадение по названию/)).toBeNull();
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+    confirmation.unmount();
+  });
 
   it.each(['new candidate', 'already linked', 'still unique', 'cancelled'] as const)(
     'rechecks quick marks after the linking confirmation (%s)',

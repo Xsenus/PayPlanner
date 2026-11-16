@@ -475,12 +475,20 @@ function getInvoiceCaseIds(invoice: Invoice | null) {
   return new Set(ids.filter((id): id is number => typeof id === 'number' && id > 0));
 }
 
+const differentInvoiceContract = 'В счёте указан другой договор. Сверьте работу вручную.';
+
+function hasDifferentInvoiceContract(task: TaskJournalItem, invoice: Invoice | null) {
+  return invoice?.contractId != null && task.billingContractId != null && invoice.contractId !== task.billingContractId;
+}
+
 function hasSameInvoiceLinkDetails(previous: Invoice, current: Invoice) {
   const previousLines = previous.lineItems ?? [];
   const currentLines = current.lineItems ?? [];
   return (previous.billingReconciliationUpdatedAt ?? null) === (current.billingReconciliationUpdatedAt ?? null)
     && previous.number === current.number && previous.date === current.date
     && previous.status === current.status && previous.amount === current.amount
+    && (previous.contractId ?? null) === (current.contractId ?? null)
+    && (previous.paidAmount ?? null) === (current.paidAmount ?? null)
     && (previous.outstandingAmount ?? 0) === (current.outstandingAmount ?? 0)
     && (previous.description ?? '') === (current.description ?? '')
     && previousLines.length === currentLines.length
@@ -799,7 +807,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     for (const task of items) {
       const name = normalizeWorkName(task.title);
       if (!names.has(name) || task.billingInvoiceId != null || getChangedBillingStatus(task) || !task.clientCaseId
-        || (invoiceCases.size > 0 && !invoiceCases.has(task.clientCaseId))) continue;
+        || (invoiceCases.size > 0 && !invoiceCases.has(task.clientCaseId)) || hasDifferentInvoiceContract(task, invoice)) continue;
       candidates.set(name, candidates.has(name) ? null : task);
     }
     return candidates;
@@ -868,7 +876,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     for (const task of pageTasks) knownTasks.set(task.id, task);
     for (const task of knownTasks.values()) {
       const name = normalizeWorkName(task.title);
-      if (!invoiceWorkPositions.has(name) || linkBlockReason(task)) continue;
+      if (!invoiceWorkPositions.has(name) || linkBlockReason(task) || hasDifferentInvoiceContract(task, invoice)) continue;
       const ids = taskWorkIds.get(name) ?? new Set<number>();
       ids.add(task.id);
       taskWorkIds.set(name, ids);
@@ -876,7 +884,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
     for (const task of pageTasks) {
       const name = normalizeWorkName(task.title);
       const positions = invoiceWorkPositions.get(name);
-      if (!positions || linkBlockReason(task)) continue;
+      if (!positions || linkBlockReason(task) || hasDifferentInvoiceContract(task, invoice)) continue;
       positionsByTask.set(task.id, positions);
     }
   }
@@ -892,6 +900,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const selectedOutsideList = selected.filter(task => !visibleTaskIds.has(task.id));
   const matchingPageTasks = canLink && invoiceReady
     ? shownPageTasks.filter(task => !selection.has(task.id) && !linkBlockReason(task)
+      && !hasDifferentInvoiceContract(task, invoice)
       && (!onlyNamedMatches || !repeatedNameTaskIds.has(task.id))) : [];
   const blockedOutsideList = selectedOutsideList.filter(task => linkBlocks.has(task.id)).length;
   const canAddMatchingPageTasks = selected.length + matchingPageTasks.length <= invoiceLinkTaskLimit;
@@ -1258,7 +1267,8 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       if (quickSelections.current.size > 0) {
         const positions = indexInvoiceWork(item);
         for (const [id, quick] of quickSelections.current) {
-          const reason = invoiceQuickMatchIssue(item.id, positions.get(normalizeWorkName(quick.task.title)), quick.position);
+          const reason = hasDifferentInvoiceContract(quick.task, item) ? differentInvoiceContract
+            : invoiceQuickMatchIssue(item.id, positions.get(normalizeWorkName(quick.task.title)), quick.position);
           if (reason) rows.push({ id, title: quick.task.title, removed: true, reason });
         }
         if (rows.length > 0) unselectTasks(rows.map(row => row.id));
@@ -1536,6 +1546,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       || writeError || selectionRefreshError) return;
     const batch = selected.slice(0, invoiceLinkTaskLimit);
     const deferredCount = selected.length - batch.length;
+    const differentContracts = batch.filter(task => hasDifferentInvoiceContract(task, invoice)).length;
     const confirmation = new AbortController();
     pendingLinkConfirmation.current = confirmation;
     saving.current = true;
@@ -1648,6 +1659,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         if (confirmation.signal.aborted || !active.current) return false;
         setLinkedMatchNames(currentLinkedNames ? { invoice, names: currentLinkedNames } : null);
         const needsReview = quickTasks.flatMap(task => {
+          if (hasDifferentInvoiceContract(task, invoice)) return [{ task, reason: differentInvoiceContract }];
           const name = normalizeWorkName(task.title);
           const positions = invoiceWorkPositions.get(name);
           const positionIssue = invoiceQuickMatchIssue(invoice.id, positions, quickSelections.current.get(task.id)?.position);
@@ -1678,6 +1690,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
         signal: confirmation.signal,
         title: `Привязать выбранные задачи к счёту №${invoice.number} от ${toRuDate(invoice.date)}?`,
         description: `Выбранный счёт: ${formatReconciliationInvoiceOption(invoice, true)}. Подтвердите, что все выбранные работы (${batch.length}) уже учтены в этом счёте.`
+          + (differentContracts ? ` У ${differentContracts} из выбранных задач указан другой договор.` : '')
           + (deferredCount > 0 ? ` После этой привязки останутся отмечены задачи: ${deferredCount}.` : ''),
         content: <section aria-label="Задачи к привязке" tabIndex={0}
           className="max-h-52 overflow-y-auto rounded border px-2 text-sm text-slate-700">
@@ -1685,6 +1698,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
             {batch.map(task => {
               const name = normalizeWorkName(task.title);
               const positions = invoiceWorkPositions.get(name);
+              const differentContract = hasDifferentInvoiceContract(task, invoice);
               const ambiguous = positions && (positions.length > 1 || (selectedNameCounts.get(name) ?? 0) > 1
                 || (taskWorkIds.get(name)?.size ?? 0) > 1 || currentLinkedNames?.has(name));
               return <li key={task.id} className="break-words py-1">
@@ -1694,12 +1708,14 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
                   {task.clientCaseTitle || `Дело №${task.clientCaseId}`}
                   {task.billingContractId != null && ` · Договор №${task.billingContractNumber || task.billingContractId}`}
                 </span>
+                {differentContract && <p className="mt-1 text-xs text-amber-800">{differentInvoiceContract}</p>}
                 {positions ? (
                   <div className="mt-1 text-xs text-indigo-800">
                     <p>
-                      {positions.length === 1 ? 'Совпадение по названию с позицией' : 'Совпадения по названию с позициями'}{' '}
+                      {differentContract ? 'Позиции с тем же названием для ручной сверки'
+                        : positions.length === 1 ? 'Совпадение по названию с позицией' : 'Совпадения по названию с позициями'}{' '}
                       {positions.map(({ position }) => `№${position}`).join(', ')}
-                      {ambiguous && ' · название повторяется, проверьте работу вручную'}
+                      {ambiguous && !differentContract && ' · название повторяется, проверьте работу вручную'}
                     </p>
                     <dl className="border-l border-indigo-200 pl-2">
                       {positions.map(({ item, position }) => <div key={position} className="py-0.5">
@@ -1952,6 +1968,9 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
                             onChange={event => event.target.checked ? selectTasks([task]) : unselectTasks([task.id])} />
                           <span><span className="block font-medium">{task.title}</span>
                             <span className="block text-xs text-slate-600">№{task.id} от {dateFormatter.format(new Date(task.createdAt))}{task.billingContractNumber ? ` · Договор №${task.billingContractNumber}` : ''}</span>
+                            {invoiceReady && hasDifferentInvoiceContract(task, invoice) && (
+                              <span className="block text-xs text-amber-800">{differentInvoiceContract}</span>
+                            )}
                             {positions && <span className="block text-xs font-medium text-indigo-700">
                               {namesAlreadyLinked?.has(normalizeWorkName(task.title)) ? 'Задача с таким названием уже привязана к счёту'
                                 : repeatedNameTaskIds.has(task.id) ? 'Название повторяется в счёте или среди задач для сверки'
