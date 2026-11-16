@@ -35,6 +35,17 @@ internal static class InvoiceNumberYear
         return invoices.Where(invoice => invoice.Date >= start && invoice.Date < end);
     }
 
+    public static IQueryable<string> ReservedNumbers(PaymentContext db, int year, int? excludedPaymentId = null)
+    {
+        var invoices = ReservedInvoices(db, year);
+        if (excludedPaymentId is int paymentId)
+            invoices = invoices.Where(invoice => !invoice.Payments.Any(payment => payment.Id == paymentId));
+
+        var numbers = invoices.Select(invoice => invoice.Number);
+        // Publishing turns a pending claim into an invoice. Read both in the same statement.
+        return IncludesWorkOrders(year) ? numbers.Concat(PendingWorkOrderNumbers(db, year).Select(claim => claim.Number)) : numbers;
+    }
+
     public static IQueryable<GeneratedFinancialNumberClaim> PendingWorkOrderNumbers(PaymentContext db, int year)
     {
         var prefix = year.ToString("0000", CultureInfo.InvariantCulture) + "-";

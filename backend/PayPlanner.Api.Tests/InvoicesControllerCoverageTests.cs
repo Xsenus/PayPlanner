@@ -2017,10 +2017,11 @@ public class InvoicesControllerCoverageTests
     }
 
     [Theory]
-    [InlineData(2026, "first-free", "10", "11", "12")]
-    [InlineData(2027, "max-plus-one", "2147483648", "2147483649", "2147483650")]
+    [InlineData(2026, "first-free", "10", "11", "12", null)]
+    [InlineData(2027, "max-plus-one", "2147483648", "2147483649", "2147483650", null)]
+    [InlineData(2027, "first-free", "10", "11", "13", "12")]
     public async Task MigrateLegacyInvoiceLinks_UsesUserNumberingSettings_ForNumericConflicts(
-        int year, string strategy, string occupiedNumber, string adjacentNumber, string expectedNumber)
+        int year, string strategy, string occupiedNumber, string adjacentNumber, string expectedNumber, string? claimNumber)
     {
         await using var db = await CreateContextAsync();
         var userId = await CreateUserAsync(db, "Migration Numbering User", roleName: "admin");
@@ -2051,6 +2052,20 @@ public class InvoicesControllerCoverageTests
             Number = adjacentNumber,
             Date = new DateTime(year, 4, 2),
         });
+        if (claimNumber is not null)
+        {
+            db.GeneratedFinancialNumberClaims.Add(new GeneratedFinancialNumberClaim
+            {
+                Kind = "invoice", DateKey = "2027-04-02", Number = claimNumber,
+                Attempt = new GeneratedFinancialDocumentAttempt
+                {
+                    UploadKey = Guid.NewGuid(), ClientCaseId = clientCaseId, WorkOrderId = 1,
+                    ActorId = userId, ActorName = "Бухгалтер", Kind = "invoice", EntityId = 900, InvoiceEntityId = 901,
+                    RequestSha256 = new string('a', 64), FrozenDomainJson = "{}", FrozenDomainSha256 = new string('b', 64),
+                    ContentSha256 = new string('c', 64), ContentSizeBytes = 1,
+                },
+            });
+        }
         db.Payments.Add(new Payment
         {
             Account = occupiedNumber,
@@ -2079,6 +2094,12 @@ public class InvoicesControllerCoverageTests
             .OrderByDescending(item => item.Id)
             .FirstAsync();
         Assert.Equal(expectedNumber, migratedInvoice.Number);
+        if (claimNumber is not null)
+        {
+            var claim = await db.GeneratedFinancialNumberClaims.AsNoTracking().SingleAsync();
+            Assert.Equal(claimNumber, claim.Number);
+            Assert.False(await db.Invoices.AsNoTracking().AnyAsync(invoice => invoice.Number == claimNumber));
+        }
     }
 
     [Fact]

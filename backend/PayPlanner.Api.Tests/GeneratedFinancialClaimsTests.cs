@@ -11,6 +11,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Invoices;
 using PayPlanner.Api.Services.Storage;
 using Xunit;
 
@@ -190,6 +191,11 @@ public sealed partial class ManagedGeneratedCaseDocumentTests
         await using var f = await CreateFixtureAsync(postgres, 2);
         var december = new DateTime(2026, 12, 31);
         var january = new DateTime(2027, 1, 1);
+        var annualNumberQuery = InvoiceNumberYear.ReservedNumbers(f.Db, january.Year).ToQueryString();
+        Assert.Contains("UNION ALL", annualNumberQuery, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("GeneratedFinancialNumberClaims", annualNumberQuery, StringComparison.Ordinal);
+        Assert.DoesNotContain("GeneratedFinancialNumberClaims", InvoiceNumberYear.ReservedNumbers(f.Db, december.Year).ToQueryString(),
+            StringComparison.Ordinal);
         f.Db.Invoices.AddRange(new Invoice { Number = "CLAIM", Date = december },
             new Invoice { Number = "  claim-2  ", Date = january });
         await f.Db.SaveChangesAsync();

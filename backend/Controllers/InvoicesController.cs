@@ -7069,34 +7069,38 @@ public class InvoicesController : ControllerBase
             && BigInteger.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out sequence);
     }
 
-    private async Task<BigInteger> GetNextInvoiceNumberAsync(DateTime targetDate, int startNumber, string allocationStrategy, CancellationToken ct)
+    private async Task<BigInteger> GetNextInvoiceNumberAsync(DateTime targetDate, int startNumber, string allocationStrategy, CancellationToken ct,
+        ISet<string>? reservedMigrationNumbers = null)
     {
-        var numbers = await InvoiceNumberYear.ReservedInvoices(_db, targetDate.Year)
-            .Select(x => x.Number).ToListAsync(ct);
-        if (InvoiceNumberYear.IncludesWorkOrders(targetDate.Year))
-            numbers.AddRange(await InvoiceNumberYear.PendingWorkOrderNumbers(_db, targetDate.Year)
-                .Select(claim => claim.Number).ToListAsync(ct));
+        var year = targetDate.Year;
+        var limit = GetInvoiceNumberLimit(year);
+        var used = allocationStrategy == "first-free" ? new HashSet<BigInteger>() : null;
+        var max = new BigInteger(startNumber - 1);
 
-        var usedNumbers = numbers.Select(value =>
-                TryReadInvoiceSequence(value, targetDate.Year, out var sequence) ? sequence : BigInteger.Zero)
-            .Where(value => value >= startNumber);
-        var limit = GetInvoiceNumberLimit(targetDate.Year);
-
-        if (allocationStrategy == "first-free")
+        void Remember(string number)
         {
-            var candidate = new BigInteger(startNumber);
-            var usedSet = usedNumbers.ToHashSet();
-            while (usedSet.Contains(candidate))
-            {
-                if (candidate == limit) return BigInteger.Zero;
-                candidate++;
-            }
-
-            return candidate;
+            if (!TryReadInvoiceSequence(number, year, out var sequence) || sequence < startNumber) return;
+            if (used is not null) used.Add(sequence);
+            else max = BigInteger.Max(max, sequence);
         }
 
-        var max = usedNumbers.DefaultIfEmpty(new BigInteger(startNumber - 1)).Max();
-        return max == limit ? BigInteger.Zero : max + 1;
+        await foreach (var number in InvoiceNumberYear.ReservedNumbers(_db, year).AsAsyncEnumerable().WithCancellation(ct))
+            Remember(number);
+        if (reservedMigrationNumbers is not null)
+        {
+            var prefix = BuildReservedInvoiceNumberKey(string.Empty, targetDate);
+            foreach (var key in reservedMigrationNumbers)
+                if (key.StartsWith(prefix, StringComparison.Ordinal)) Remember(key[prefix.Length..]);
+        }
+        if (used is null) return max == limit ? BigInteger.Zero : max + 1;
+
+        var candidate = new BigInteger(startNumber);
+        while (used.Contains(candidate))
+        {
+            if (candidate == limit) return BigInteger.Zero;
+            candidate++;
+        }
+        return candidate;
     }
 
     private async Task<(string Number, ActionResult? Error)> ResolveInvoiceNumberForSaveAsync(
@@ -7136,13 +7140,7 @@ public class InvoicesController : ControllerBase
 
     private async Task<HashSet<string>> LoadReservedInvoiceNumberLookupAsync(DateTime accountDate, int? excludeId, CancellationToken ct)
     {
-        var numbers = await InvoiceNumberYear.ReservedInvoices(_db, accountDate.Year)
-            .Where(x => excludeId == null || !x.Payments.Any(p => p.Id == excludeId.Value))
-            .Select(x => x.Number)
-            .ToListAsync(ct);
-        if (InvoiceNumberYear.IncludesWorkOrders(accountDate.Year))
-            numbers.AddRange(await InvoiceNumberYear.PendingWorkOrderNumbers(_db, accountDate.Year)
-                .Select(claim => claim.Number).ToListAsync(ct));
+        var numbers = await InvoiceNumberYear.ReservedNumbers(_db, accountDate.Year, excludeId).ToListAsync(ct);
 
         return numbers
             .Select(BuildInvoiceNumberLookupKey)
@@ -7160,12 +7158,8 @@ public class InvoicesController : ControllerBase
         var trimmed = number.Trim();
         var normalized = trimmed.ToLowerInvariant();
 
-        var duplicateExists = await InvoiceNumberYear.ReservedInvoices(_db, accountDate.Year)
-            .Where(x => excludeId == null || !x.Payments.Any(p => p.Id == excludeId.Value))
-            .AnyAsync(x => x.Number.Trim() == trimmed || x.Number.Trim().ToLower() == normalized, ct);
-        if (!duplicateExists && InvoiceNumberYear.IncludesWorkOrders(accountDate.Year))
-            duplicateExists = await InvoiceNumberYear.PendingWorkOrderNumbers(_db, accountDate.Year)
-                .AnyAsync(claim => claim.Number.Trim() == trimmed || claim.Number.Trim().ToLower() == normalized, ct);
+        var duplicateExists = await InvoiceNumberYear.ReservedNumbers(_db, accountDate.Year, excludeId)
+            .AnyAsync(value => value.Trim() == trimmed || value.Trim().ToLower() == normalized, ct);
 
         if (!duplicateExists)
         {
@@ -7276,9 +7270,11 @@ public class InvoicesController : ControllerBase
         ISet<string> reservedInvoiceNumbers,
         CancellationToken ct)
     {
-        var next = await GetNextInvoiceNumberAsync(invoiceDate, startNumber, allocationStrategy, ct);
+        var annual = InvoiceNumberYear.IncludesWorkOrders(invoiceDate.Year);
+        var next = await GetNextInvoiceNumberAsync(invoiceDate, startNumber, allocationStrategy, ct, annual ? reservedInvoiceNumbers : null);
         if (next == 0)
             throw new InvalidOperationException("Нет свободного номера счёта для переноса.");
+        if (annual) return next.ToString(CultureInfo.InvariantCulture);
         var limit = GetInvoiceNumberLimit(invoiceDate.Year);
         while (reservedInvoiceNumbers.Contains(BuildReservedInvoiceNumberKey(next.ToString(CultureInfo.InvariantCulture), invoiceDate)))
         {
