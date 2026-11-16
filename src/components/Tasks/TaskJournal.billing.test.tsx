@@ -2349,7 +2349,7 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
   });
 
-  it.each(['switch', 'unavailable', 'missing from list', 'detail denied', 'list denied', 'temporary detail failure', 'concurrent refresh', 'shrunk invoice page'] as const)(
+  it.each(['switch', 'unavailable', 'changed invoice cases', 'missing from list', 'detail denied', 'list denied', 'temporary detail failure', 'concurrent refresh', 'shrunk invoice page'] as const)(
     'rechecks quick selections when the invoice is replaced or refreshed (%s)', async scenario => {
     const automatic = createTask({ id: 700, title: 'Подготовка заявления', billingStatus: 'unbilled' });
     const manual = createTask({ ...automatic, id: 701, title: 'Отправка документов' });
@@ -2368,6 +2368,8 @@ describe('TaskJournal', () => {
     apiMock.getInvoice.mockResolvedValueOnce(invoice);
     if (scenario === 'unavailable') {
       apiMock.getInvoice.mockRejectedValueOnce(new ApiHttpFailure(404, 'Счёт недоступен.'));
+    } else if (scenario === 'changed invoice cases') {
+      apiMock.getInvoice.mockResolvedValueOnce({ ...invoice, clientCaseIds: [901] });
     }
     apiMock.getInvoice.mockResolvedValue(other);
     const onCreateInvoiceDraft = vi.fn();
@@ -2392,11 +2394,14 @@ describe('TaskJournal', () => {
     if (scenario === 'switch') {
       fireEvent.click(picker);
       fireEvent.click(await screen.findByRole('option', { name: /СВ-988/ }));
-    } else if (scenario === 'unavailable') {
+    } else if (scenario === 'unavailable' || scenario === 'changed invoice cases') {
       fireEvent.click(dialog.getByRole('button', { name: 'Привязать к счёту' }));
       await dialog.findByRole('button', { name: 'Обновить задачи и счёт' });
       expect(dialog.getByRole('button', { name: 'Привязать к счёту' })).toHaveProperty('disabled', true);
       expect(dialog.getByText('Счёт изменился или недоступен. Выберите счёт заново.')).toBeTruthy();
+      if (scenario === 'changed invoice cases') {
+        expect(dialog.getByText('Список дел в счёте изменился. Обновите задачи и счёт перед привязкой.')).toBeTruthy();
+      }
     } else if (scenario === 'shrunk invoice page') {
       let finishInvoiceRefresh!: () => void;
       apiMock.getInvoices.mockImplementationOnce(() => new Promise(resolve => {

@@ -470,6 +470,11 @@ const isActiveIncomeInvoice = (invoice: Invoice) =>
   invoice.type === 'Income' && invoice.status !== 'Cancelled'
   && invoice.workflowStatus !== 'Cancelled' && !invoice.auditIsDeleted;
 
+function getInvoiceCaseIds(invoice: Invoice | null) {
+  const ids = [invoice?.clientCaseId, ...(invoice?.clientCaseIds ?? []), ...(invoice?.clientCases ?? []).map(item => item.id)];
+  return new Set(ids.filter((id): id is number => typeof id === 'number' && id > 0));
+}
+
 const initialLinkedTaskPosition = { page: 1, searchInput: '', search: '' };
 type LinkedTaskPosition = typeof initialLinkedTaskPosition;
 const invoicePaymentStatuses = ['Pending', 'Processing', 'Completed', 'Overdue'] as const;
@@ -765,8 +770,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
   const exceedsInvoiceLinkLimit = selected.length > invoiceLinkTaskLimit;
   const allEditable = selected.length > 0 && selected.every(canEditTask);
   const hasCases = selected.length > 0 && selected.every(task => Boolean(task.clientCaseId));
-  const invoiceCases = new Set([invoice?.clientCaseId, ...(invoice?.clientCaseIds ?? []), ...(invoice?.clientCases ?? []).map(item => item.id)]
-    .filter((id): id is number => typeof id === 'number' && id > 0));
+  const invoiceCases = getInvoiceCaseIds(invoice);
   const readCandidateWork = async (names: ReadonlySet<string>, signal: AbortSignal) => {
     // Search, contract and page filters in the dialog can hide another work with the same name.
     const items = await readWorkMatchPages({
@@ -1229,9 +1233,7 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       if (item.id !== invoiceId || !isActiveIncomeInvoice(item) || (item.clientId ?? null) !== (clientId ?? null)
           || (item.legalEntityId ?? null) !== (legalEntityId ?? null)
           || (invoiceFilters.status && item.status !== invoiceFilters.status)
-          || (invoiceCaseFilter && item.clientCaseId !== invoiceCaseFilter.id
-            && !item.clientCaseIds?.includes(invoiceCaseFilter.id)
-            && !item.clientCases?.some(link => link.id === invoiceCaseFilter.id))) {
+          || (invoiceCaseFilter && !getInvoiceCaseIds(item).has(invoiceCaseFilter.id))) {
         markInvoiceUnavailable();
         return;
       }
@@ -1544,6 +1546,12 @@ export function TaskBillingReconciliation({ owner, initialCase, initialContract,
       if (freshInvoice.id !== invoice.id || !hasOwner(freshInvoice) || !isActiveIncomeInvoice(freshInvoice)) {
         markInvoiceUnavailable();
         setWriteError('Счёт изменился или недоступен. Обновите задачи и счёт.');
+        return;
+      }
+      const freshInvoiceCases = getInvoiceCaseIds(freshInvoice);
+      if (freshInvoiceCases.size !== invoiceCases.size || [...invoiceCases].some(id => !freshInvoiceCases.has(id))) {
+        markInvoiceUnavailable();
+        setWriteError('Список дел в счёте изменился. Обновите задачи и счёт перед привязкой.');
         return;
       }
       if (freshInvoice.billingReconciliationUpdatedAt !== invoice.billingReconciliationUpdatedAt) {
