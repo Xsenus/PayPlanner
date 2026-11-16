@@ -1113,7 +1113,7 @@ public sealed class MaxOutboxProcessor(
         if (notificationType == UserNotificationTypes.TaskReminder)
         {
             return await TaskReminderDeliveryGuard.ReadCurrentMaxReminderAsync(db, tasks, taskId, recipientId,
-                eventKey, metadata, timeProvider.GetUtcNow().UtcDateTime, ct);
+                eventKey, metadata, timeProvider, ct);
         }
 
         var title = notificationType switch

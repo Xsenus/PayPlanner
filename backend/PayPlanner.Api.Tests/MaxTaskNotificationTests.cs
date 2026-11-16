@@ -691,6 +691,65 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
+    [InlineData("closed", "task-reminder-task-closed")]
+    [InlineData("unassigned", "task-reminder-recipient-not-assigned")]
+    [InlineData("channel-disabled", "task-reminder-settings-changed")]
+    [InlineData("deadline-changed", "task-reminder-outside-current-schedule")]
+    [InlineData("next-local-day", "task-reminder-outside-current-schedule")]
+    [InlineData("renamed", null)]
+    public async Task DailyTaskReminder_UsesCurrentTaskAndDayAfterReadingTheTimeZone(string changeKind, string? expectedCode)
+    {
+        var change = new ChangeTaskAfterDeliveryLease(changeKind, waitForTimeZoneRead: true);
+        await using var fixture = await Fixture.CreateAsync(interceptor: change);
+        var beforeMidnight = new DateTimeOffset(2026, 8, 1, 16, 59, 59, TimeSpan.Zero);
+        fixture.MoveTimeTo(beforeMidnight);
+        var task = await AddMaxTaskAsync(fixture);
+        task.DueAt = fixture.Now.AddDays(-2);
+        task.ChannelsJson = """["inApp"]""";
+        task.RemindersJson = """["dailyOverdue"]""";
+        task.AuthorUserId = fixture.UserId;
+        var eventKey = FormattableString.Invariant($"task:{task.Id}:reminder:dailyOverdue:20260801");
+        fixture.Db.UserNotifications.Add(new UserNotification
+        {
+            RecipientUserId = fixture.UserId,
+            EventKey = eventKey,
+            Type = UserNotificationTypes.TaskReminder,
+            ObjectType = "task",
+            ObjectId = task.Id,
+            TaskJournalItemId = task.Id,
+            MetadataJson = JsonSerializer.Serialize(new { dueAt = task.DueAt }),
+        });
+        fixture.Db.UserSettings.Add(new UserSetting
+        {
+            UserId = fixture.UserId,
+            Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey,
+            Value = "Asia/Novosibirsk",
+        });
+        await fixture.Db.SaveChangesAsync();
+        var message = await fixture.Outbox.QueueAsync(
+            TaskRequest(fixture, task, UserNotificationTypes.TaskReminder) with { EventKey = eventKey, TaskId = task.Id }, default);
+        change.TaskId = task.Id;
+        if (changeKind == "next-local-day") change.AdvanceClock = () => fixture.MoveTimeTo(beforeMidnight.AddSeconds(2));
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+
+        Assert.True(change.Triggered);
+        Assert.Equal(expectedCode, message.LastErrorCode);
+        if (expectedCode is null)
+        {
+            Assert.Equal(MaxOutboxStatuses.Sent, message.Status);
+            Assert.Contains("Задача: Актуальное название\n", Assert.Single(api.Messages).Text, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Empty(api.Messages);
+            Assert.Equal(MaxOutboxStatuses.Cancelled, message.Status);
+            Assert.Null(message.SentAt);
+        }
+    }
+
+    [Theory]
     [InlineData(UserNotificationTypes.TaskAssigned, "closed", "task-assignment-no-longer-current")]
     [InlineData(UserNotificationTypes.TaskAssigned, "unassigned", "task-assignment-no-longer-current")]
     [InlineData(UserNotificationTypes.TaskAssigned, "renamed", null)]
@@ -738,44 +797,73 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Equal(MaxOutboxStatuses.Sent, message.Status);
     }
 
-    private sealed class ChangeTaskAfterDeliveryLease(string changeKind) : DbCommandInterceptor
+    private sealed class ChangeTaskAfterDeliveryLease(string changeKind, bool waitForTimeZoneRead = false) : DbCommandInterceptor
     {
+        private bool _leaseWritten;
         public int TaskId { get; set; }
         public int UserId { get; set; }
         public int ConflictingLinkId { get; set; }
+        public Action? AdvanceClock { get; set; }
         public bool Triggered { get; private set; }
 
         public override async ValueTask<int> NonQueryExecutedAsync(DbCommand command, CommandExecutedEventData eventData,
             int result, CancellationToken cancellationToken = default)
         {
-            if (!Triggered && TaskId > 0 && result == 1
+            if (!_leaseWritten && TaskId > 0 && result == 1
                 && command.CommandText.StartsWith("UPDATE \"MaxOutboxMessages\"", StringComparison.Ordinal)
                 && (command.CommandText.Contains($"'{UnknownDeliveryError}'", StringComparison.Ordinal)
                     || command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, UnknownDeliveryError))))
             {
-                Triggered = true;
-                using var update = command.Connection!.CreateCommand();
-                update.Transaction = command.Transaction;
-                var (sql, targetId) = changeKind switch
-                {
-                    "closed" => ("""UPDATE "TaskJournalItems" SET "Status" = 'done' WHERE "Id" = @id""", TaskId),
-                    "reopened" => ("""UPDATE "TaskJournalItems" SET "Status" = 'new' WHERE "Id" = @id""", TaskId),
-                    "renamed" => ("""UPDATE "TaskJournalItems" SET "Title" = 'Актуальное название' WHERE "Id" = @id""", TaskId),
-                    "unassigned" => ("""UPDATE "TaskJournalItems" SET "AssigneeUserId" = NULL WHERE "Id" = @id""", TaskId),
-                    "channel-disabled" => ("""UPDATE "TaskJournalItems" SET "ChannelsJson" = '["email"]' WHERE "Id" = @id""", TaskId),
-                    "access-revoked" => ("""UPDATE "RolePermissions" SET "CanView" = 0 WHERE "RoleId" = (SELECT "RoleId" FROM "Users" WHERE "Id" = @id) AND "Section" = 'tasks'""", UserId),
-                    "max-unlinked" => ("""UPDATE "MaxRecipientLinks" SET "Status" = 'opted-out' WHERE "UserId" = @id""", UserId),
-                    "max-link-conflict" => ("""UPDATE "MaxRecipientLinks" SET "Status" = 'verified' WHERE "Id" = @id""", ConflictingLinkId),
-                    _ => throw new ArgumentOutOfRangeException(nameof(changeKind)),
-                };
-                update.CommandText = sql;
-                var parameter = update.CreateParameter();
-                parameter.ParameterName = "@id";
-                parameter.Value = targetId;
-                update.Parameters.Add(parameter);
-                Assert.Equal(1, await update.ExecuteNonQueryAsync(cancellationToken));
+                _leaseWritten = true;
+                if (!waitForTimeZoneRead) await ApplyChangeAsync(command, cancellationToken);
             }
             return result;
+        }
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            const string timeZoneKey = CalendarTimeZoneHelper.UserTimeZoneSettingKey;
+            if (waitForTimeZoneRead && _leaseWritten && !Triggered
+                && command.CommandText.Contains("FROM \"UserSettings\"", StringComparison.Ordinal)
+                && (command.CommandText.Contains($"'{timeZoneKey}'", StringComparison.Ordinal)
+                    || command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, timeZoneKey))))
+            {
+                await ApplyChangeAsync(command, cancellationToken);
+            }
+            return result;
+        }
+
+        private async Task ApplyChangeAsync(DbCommand command, CancellationToken cancellationToken)
+        {
+            Triggered = true;
+            if (AdvanceClock is { } advanceClock)
+            {
+                advanceClock();
+                return;
+            }
+
+            using var update = command.Connection!.CreateCommand();
+            update.Transaction = command.Transaction;
+            var (sql, targetId) = changeKind switch
+            {
+                "closed" => ("""UPDATE "TaskJournalItems" SET "Status" = 'done' WHERE "Id" = @id""", TaskId),
+                "reopened" => ("""UPDATE "TaskJournalItems" SET "Status" = 'new' WHERE "Id" = @id""", TaskId),
+                "renamed" => ("""UPDATE "TaskJournalItems" SET "Title" = 'Актуальное название' WHERE "Id" = @id""", TaskId),
+                "unassigned" => ("""UPDATE "TaskJournalItems" SET "AssigneeUserId" = NULL WHERE "Id" = @id""", TaskId),
+                "channel-disabled" => ("""UPDATE "TaskJournalItems" SET "ChannelsJson" = '["email"]' WHERE "Id" = @id""", TaskId),
+                "deadline-changed" => ("""UPDATE "TaskJournalItems" SET "DueAt" = '2026-07-30 18:00:00' WHERE "Id" = @id""", TaskId),
+                "access-revoked" => ("""UPDATE "RolePermissions" SET "CanView" = 0 WHERE "RoleId" = (SELECT "RoleId" FROM "Users" WHERE "Id" = @id) AND "Section" = 'tasks'""", UserId),
+                "max-unlinked" => ("""UPDATE "MaxRecipientLinks" SET "Status" = 'opted-out' WHERE "UserId" = @id""", UserId),
+                "max-link-conflict" => ("""UPDATE "MaxRecipientLinks" SET "Status" = 'verified' WHERE "Id" = @id""", ConflictingLinkId),
+                _ => throw new ArgumentOutOfRangeException(nameof(changeKind)),
+            };
+            update.CommandText = sql;
+            var parameter = update.CreateParameter();
+            parameter.ParameterName = "@id";
+            parameter.Value = targetId;
+            update.Parameters.Add(parameter);
+            Assert.Equal(1, await update.ExecuteNonQueryAsync(cancellationToken));
         }
     }
 

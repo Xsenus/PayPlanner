@@ -13,7 +13,7 @@ internal static class TaskReminderDeliveryGuard
 {
     internal static async Task<(string? Title, string? Reminder, string? CancellationCode)> ReadCurrentMaxReminderAsync(PaymentContext context,
         IQueryable<TaskJournalItem> visibleTasks, int taskId, int recipientUserId, string eventKey,
-        string? metadataJson, DateTime nowUtc, CancellationToken ct)
+        string? metadataJson, TimeProvider timeProvider, CancellationToken ct)
     {
         var parts = eventKey.Split(':', 6);
         if (parts.Length != 5 || parts[0] != "task" || parts[2] != "reminder"
@@ -21,6 +21,9 @@ internal static class TaskReminderDeliveryGuard
             || sourceTaskId != taskId)
             return (null, null, "task-reminder-schedule-unconfirmed");
 
+        var reminder = parts[3];
+        // Read the time zone first so a slow settings query cannot make the final task check stale.
+        var zone = await ResolveScheduleTimeZoneAsync(context, recipientUserId, reminder, ct);
         var task = await visibleTasks.Where(item => item.Id == taskId)
             .Select(item => new
             {
@@ -43,27 +46,34 @@ internal static class TaskReminderDeliveryGuard
 
         // MAX is queued from the CRM notification created by the task's in-app channel.
         if (!HasInAppChannel(task.ChannelsJson)
-            || !ContainsSetting(task.RemindersJson, parts[3]))
+            || !ContainsSetting(task.RemindersJson, reminder))
             return (null, null, "task-reminder-settings-changed");
 
         var originalDueAtMatches = CompareOriginalDueAt(metadataJson, task.DueAt);
         // The daily key identifies the local dispatch day, not the deadline that was already overdue.
-        if (parts[3] == "dailyOverdue" && originalDueAtMatches is null)
+        if (reminder == "dailyOverdue" && originalDueAtMatches is null)
             return (null, null, "task-reminder-schedule-unconfirmed");
 
         return originalDueAtMatches != false
-            && await MatchesCurrentScheduleAsync(context, recipientUserId, task.DueAt, parts[3], parts[4], nowUtc, ct)
-            ? (task.Title, parts[3], null)
+            && MatchesCurrentSchedule(task.DueAt, reminder, parts[4], timeProvider.GetUtcNow().UtcDateTime, zone)
+            ? (task.Title, reminder, null)
             : (null, null, "task-reminder-outside-current-schedule");
     }
 
     internal static async Task<bool> MatchesCurrentScheduleAsync(PaymentContext context, int recipientUserId,
         DateTime taskDueAt, string reminder, string dateKey, DateTime nowUtc, CancellationToken ct)
+        => MatchesCurrentSchedule(taskDueAt, reminder, dateKey, nowUtc,
+            await ResolveScheduleTimeZoneAsync(context, recipientUserId, reminder, ct));
+
+    private static Task<TimeZoneInfo> ResolveScheduleTimeZoneAsync(PaymentContext context, int recipientUserId,
+        string reminder, CancellationToken ct)
+        => reminder == "dailyOverdue"
+            ? CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(context, recipientUserId, ct)
+            : Task.FromResult(TimeZoneInfo.Utc);
+
+    private static bool MatchesCurrentSchedule(DateTime taskDueAt, string reminder, string dateKey, DateTime nowUtc, TimeZoneInfo zone)
     {
         var dueAt = DateTime.SpecifyKind(taskDueAt, DateTimeKind.Utc);
-        var zone = reminder == "dailyOverdue"
-            ? await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(context, recipientUserId, ct)
-            : TimeZoneInfo.Utc;
         var expectedKey = reminder == "dailyOverdue"
             ? CalendarTimeZoneHelper.ToUserLocal(nowUtc, zone).ToString("yyyyMMdd", CultureInfo.InvariantCulture)
             : dueAt.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
