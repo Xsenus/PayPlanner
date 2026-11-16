@@ -3982,6 +3982,30 @@ describe('ContractDetailPage integration', () => {
     });
   });
 
+  it('retries a review with a fractional cent and preserves financial conditions', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    const invoice = { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1000, outstanding: 0, ownershipConfirmed: true };
+    const check = { hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0, invoiceCount: 1,
+      hasStandalonePayments: false, settlementVersion: 'checked' };
+    vi.mocked(apiService.getContractTerminationCheck)
+      .mockResolvedValueOnce({ ...check, invoices: [{ ...invoice, paid: 999.999 }] })
+      .mockResolvedValueOnce({ ...check, invoices: [{ ...invoice, paid: 1000 }] });
+
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const dialog = within(await screen.findByRole('dialog', { name: /Расторжение договора/ }));
+    fireEvent.change(dialog.getByLabelText('Условия расторжения'), { target: { value: 'По соглашению сторон' } });
+    const submit = dialog.getByRole('button', { name: 'Оформить расторжение' });
+    const retry = await dialog.findByRole('button', { name: 'Проверить счета ещё раз' });
+    expect(submit).toHaveProperty('disabled', true);
+    fireEvent.click(retry);
+    const agreed = await dialog.findByLabelText('Согласованная итоговая сумма по договору');
+    fireEvent.change(agreed, { target: { value: '999,99' } });
+    expect(dialog.getByLabelText('Условия расторжения')).toHaveProperty('value', 'По соглашению сторон');
+    expect(dialog.getByText(/Переплата составляет одну копейку/)).toBeTruthy();
+    expect(submit).toHaveProperty('disabled', false);
+  });
+
   it.each(['refresh', 'conflict', 'failed refresh', 'invoice replaced', 'return from invoice', 'closed debt changed'])('requires review before saving a recalculated overpayment after %s', async (mode) => {
     rolePermissionsResult.contracts.canEdit = true;
     const invoice = { id: 41, number: 'Д-41', direction: 'Income' as const, amount: 1200, outstanding: 0, ownershipConfirmed: true };

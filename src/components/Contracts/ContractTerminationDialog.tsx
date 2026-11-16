@@ -73,6 +73,31 @@ function nonnegativeCents(amount: number | undefined) {
   return Number.isSafeInteger(result) && result >= 0 ? result : NaN;
 }
 
+function inputCents(value: string) {
+  const parts = /^(\d+)(?:[.,](\d{1,2}))?$/.exec(value.trim());
+  if (!parts) return NaN;
+  const cents = BigInt(parts[1] + (parts[2] ?? '').padEnd(2, '0'));
+  const amount = Number(cents);
+  // The API expects a number. Reject an amount if JSON would send a different cent value.
+  return Number.isSafeInteger(amount) && exactMoneyCents(amount / 100) === cents ? amount : NaN;
+}
+
+function centsInputValue(amount: number) {
+  const digits = String(amount).padStart(3, '0');
+  const fraction = digits.slice(-2).replace(/0+$/, '');
+  return fraction ? `${digits.slice(0, -2)}.${fraction}` : digits.slice(0, -2);
+}
+
+const wholeRubles = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB', maximumFractionDigits: 0 });
+const rublesWithCents = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB', minimumFractionDigits: 2 });
+function moneyFromCents(amount: number) {
+  if (!Number.isSafeInteger(amount)) return '—';
+  const fraction = Math.abs(amount % 100);
+  if (!fraction) return wholeRubles.format(amount / 100);
+  return rublesWithCents.formatToParts(Math.trunc(amount / 100))
+    .map(part => part.type === 'fraction' ? String(fraction).padStart(2, '0') : part.value).join('');
+}
+
 function confirmsInstallmentClosure(installments: Installment[] | undefined, expected: DebtClosureInstallmentEvidence[] | undefined) {
   if (expected === undefined) return true;
   if (!Array.isArray(expected) || expected.length === 0 || !installments || installments.length < expected.length) return false;
@@ -207,7 +232,7 @@ const closableInvoiceAmount = (invoice: TerminationInvoice | undefined) =>
   invoice?.closableDirectOutstanding || invoice?.closableInstallmentOutstanding || invoice?.cancellableInstallmentAmount || 0;
 
 function invoiceClosureLimitCents(invoice: TerminationInvoice, agreementLimit: number | null): number {
-  const available = Math.round(Math.min(invoice.outstanding, closableInvoiceAmount(invoice)) * 100);
+  const available = nonnegativeCents(Math.min(invoice.outstanding, closableInvoiceAmount(invoice)));
   if (!invoice.installmentCancellationVersion || !Number.isSafeInteger(available) || available <= 0) return 0;
   return agreementLimit === null ? available : Math.min(available, agreementLimit);
 }
@@ -475,24 +500,23 @@ export function ContractTerminationDialog({
     return () => window.removeEventListener('focus', updateOnReturn);
   });
   const markReviewDocumentOpened = () => { openedReviewDocument.current = true; };
-  const canCalculate = Boolean(check?.settlementVersion) && invoices.length > 0 && invoices.length === check?.invoiceCount && check.hasStandalonePayments === false
+  const hasSettlementData = Boolean(check?.settlementVersion) && invoices.length > 0 && invoices.length === check?.invoiceCount && check.hasStandalonePayments === false
     && !check.hasStandaloneOutstanding && !check.requiresSettlementReconciliation
-    && invoices.every(invoice => invoice.direction === 'Income' && invoice.ownershipConfirmed && Number.isFinite(invoice.paid));
+    && invoices.every(invoice => invoice.direction === 'Income' && invoice.ownershipConfirmed);
   const money = (value: number) => formatCurrencySmart(value).full;
-  const paidCents = invoices.reduce((sum, invoice) => sum + Math.round(invoice.paid * 100), 0);
-  const outstandingCents = invoices.reduce((sum, invoice) => sum + Math.round(invoice.outstanding * 100), 0);
-  const cancelledCents = invoices.reduce((sum, invoice) => sum + Math.round((invoice.cancelledOutstanding ?? 0) * 100), 0);
-  const amountValue = agreedAmount.trim().replace(',', '.');
-  const amountCents = /^\d+(?:\.\d{1,2})?$/.test(amountValue) ? Math.round(Number(amountValue) * 100) : NaN;
-  const difference = canCalculate && Number.isSafeInteger(paidCents) && Number.isSafeInteger(outstandingCents)
-    && Number.isSafeInteger(amountCents) && amountCents <= 999_999_999_999_900
+  const paidCents = invoices.reduce((sum, invoice) => sum + nonnegativeCents(invoice.paid), 0);
+  const outstandingCents = invoices.reduce((sum, invoice) => sum + nonnegativeCents(invoice.outstanding), 0);
+  const cancelledCents = invoices.reduce((sum, invoice) => sum + nonnegativeCents(invoice.cancelledOutstanding ?? 0), 0);
+  const reviewTotalsSafe = [paidCents, outstandingCents, cancelledCents].every(Number.isSafeInteger);
+  const canCalculate = hasSettlementData && reviewTotalsSafe;
+  const amountCents = inputCents(agreedAmount);
+  const difference = canCalculate && Number.isSafeInteger(amountCents) && amountCents <= 999_999_999_999_900
     ? amountCents - paidCents : null;
   const overpaymentCents = Math.max(0, -(difference ?? 0));
-  const offsetValue = offsetAmount.trim().replace(',', '.');
-  const splitOffsetCents = /^\d+(?:\.\d{1,2})?$/.test(offsetValue) ? Math.round(Number(offsetValue) * 100) : NaN;
-  const offsetCents = overpaymentMode === 'offset' ? overpaymentCents : overpaymentMode === 'split' ? splitOffsetCents : 0;
-  const invalidOffset = overpaymentCents > 0 && overpaymentMode === 'split'
-    && (!Number.isSafeInteger(offsetCents) || offsetCents <= 0 || offsetCents >= overpaymentCents);
+  const offsetCents = overpaymentMode === 'offset' ? overpaymentCents : overpaymentMode === 'split' ? inputCents(offsetAmount) : 0;
+  const invalidOffset = overpaymentCents > 0 && (
+    (overpaymentMode === 'offset' && nonnegativeCents(offsetCents / 100) !== offsetCents)
+    || (overpaymentMode === 'split' && (!Number.isSafeInteger(offsetCents) || offsetCents <= 0 || offsetCents >= overpaymentCents)));
   const remainingDebt = Math.max(0, difference ?? 0);
   const debtToCancel = Math.max(0, outstandingCents - remainingDebt);
   const debtKeptOnInvoices = Math.min(outstandingCents, remainingDebt);
@@ -513,10 +537,9 @@ export function ContractTerminationDialog({
   const availableClosureCents = canCancelInstallments && hasPendingDebtClosure
     ? invoices.reduce((sum, invoice) => Math.min(debtToCancel, sum + invoiceClosureLimitCents(invoice, agreementLimit)), 0)
     : 0;
-  const cancellationCents = cancellation ? Math.round(cancellation.amount * 100) : 0;
+  const cancellationCents = cancellation ? nonnegativeCents(cancellation.amount) : 0;
   const cancellationLimit = selectedInvoice ? invoiceClosureLimitCents(selectedInvoice, agreementLimit) : 0;
-  const cancellationValue = cancellationAmount.trim().replace(',', '.');
-  const amountToClose = /^\d+(?:\.\d{1,2})?$/.test(cancellationValue) ? Math.round(Number(cancellationValue) * 100) : NaN;
+  const amountToClose = inputCents(cancellationAmount);
   const validCancellationAmount = Number.isSafeInteger(amountToClose) && amountToClose > 0 && amountToClose <= cancellationLimit;
   const partialClose = validCancellationAmount && amountToClose < cancellationCents;
   const cancellationConflict = cancellationLimit === 0;
@@ -606,7 +629,8 @@ export function ContractTerminationDialog({
       };
     });
   }
-  const requiresFinancialTerms = Boolean(previousAgreedAmount || check?.requiresSettlementReconciliation || check?.hasStandaloneOutstanding
+  const requiresFinancialTerms = Boolean(previousAgreedAmount || (hasSettlementData && !reviewTotalsSafe)
+    || check?.requiresSettlementReconciliation || check?.hasStandaloneOutstanding
     || (check?.hasUnpaidInvoices && difference === null));
   return createPortal(
     <div className="fixed inset-0 z-[70] grid place-items-center bg-slate-950/50 p-4">
@@ -671,10 +695,15 @@ export function ContractTerminationDialog({
                 <button type="button" className="underline" onClick={() => setCancellationInvoiceId(null)}>Назад к расчёту</button>
               </div>
             )}
+            {hasSettlementData && !reviewTotalsSafe && (
+              <p role="status" className="text-sm text-amber-950">
+                Итог по счетам превышает предел точного расчёта. Сверьте суммы и укажите финансовые условия вручную.
+              </p>
+            )}
             {canCalculate && (
               <div className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm">
-                <p>По счетам уже оплачено <strong>{money(paidCents / 100)}</strong>.</p>
-                <p>Текущий долг по счетам <strong>{money(outstandingCents / 100)}</strong>.</p>
+                <p>По счетам уже оплачено <strong>{moneyFromCents(paidCents)}</strong>.</p>
+                <p>Текущий долг по счетам <strong>{moneyFromCents(outstandingCents)}</strong>.</p>
                 <label className="grid gap-1">Согласованная итоговая сумма по договору
                   <input inputMode="decimal" maxLength={18} value={agreedAmount} disabled={cancellationInvoiceId !== null}
                     onChange={event => {
@@ -685,24 +714,24 @@ export function ContractTerminationDialog({
                 {invalidAgreedAmount && <p className="text-red-700">Введите сумму с точностью до копеек.</p>}
                 {difference !== null && (
                   <div role="status" className="space-y-1">
-                    <p>{difference > 0 ? `К доплате ${money(difference / 100)}`
-                      : difference < 0 ? `Переплата ${money(overpaymentCents / 100)}` : 'Доплаты и возврата по этому расчёту нет.'}</p>
+                    <p>{difference > 0 ? `К доплате ${moneyFromCents(difference)}`
+                      : difference < 0 ? `Переплата ${moneyFromCents(overpaymentCents)}` : 'Доплаты и возврата по этому расчёту нет.'}</p>
                     {overpaymentCents > 0 && !invalidOffset && <>
-                      {offsetCents < overpaymentCents && <p>К возврату {money((overpaymentCents - offsetCents) / 100)}</p>}
-                      {offsetCents > 0 && <p>К зачёту {money(offsetCents / 100)}</p>}
+                      {offsetCents < overpaymentCents && <p>К возврату {moneyFromCents(overpaymentCents - offsetCents)}</p>}
+                      {offsetCents > 0 && <p>К зачёту {moneyFromCents(offsetCents)}</p>}
                     </>}
-                    {cancelledCents > 0 && <p>По счетам уже закрыто {money(cancelledCents / 100)} неоплаченного долга.</p>}
+                    {cancelledCents > 0 && <p>По счетам уже закрыто {moneyFromCents(cancelledCents)} неоплаченного долга.</p>}
                     {hasPendingDebtClosure && <>
-                      <p>По соглашению подлежит отмене {money(debtToCancel / 100)} текущего долга.</p>
-                      <p>После закрытия этой суммы к оплате по счетам останется {money(debtKeptOnInvoices / 100)}.</p>
+                      <p>По соглашению подлежит отмене {moneyFromCents(debtToCancel)} текущего долга.</p>
+                      <p>После закрытия этой суммы к оплате по счетам останется {moneyFromCents(debtKeptOnInvoices)}.</p>
                       {availableClosureCents < debtToCancel && (
                         <p className="text-amber-900">
-                          В этом окне можно закрыть {money(availableClosureCents / 100)}. Отдельно нужно сверить {money((debtToCancel - availableClosureCents) / 100)}.
+                          В этом окне можно закрыть {moneyFromCents(availableClosureCents)}. Отдельно нужно сверить {moneyFromCents(debtToCancel - availableClosureCents)}.
                         </p>
                       )}
                     </>}
                     {additionalDebt > 0 && (
-                      <p>Доплата сверх текущего долга по счетам {money(additionalDebt / 100)}. Эта сумма попадёт в соглашение.
+                      <p>Доплата сверх текущего долга по счетам {moneyFromCents(additionalDebt)}. Эта сумма попадёт в соглашение.
                         Если нужен счёт по этому договору, выставьте его до расторжения и перепроверьте расчёт.</p>
                     )}
                   </div>
@@ -725,8 +754,11 @@ export function ContractTerminationDialog({
                     <p id={offsetHintId} className={invalidOffset ? 'text-red-700' : 'text-slate-600'}>
                       {overpaymentCents < 2
                         ? 'Переплата составляет одну копейку. Выберите возврат или зачёт всей суммы.'
-                        : `Можно зачесть от ${money(0.01)} до ${money((overpaymentCents - 1) / 100)} с точностью до копеек.`}
+                        : `Можно зачесть от ${money(0.01)} до ${moneyFromCents(overpaymentCents - 1)} с точностью до копеек.`}
                     </p>
+                  )}
+                  {overpaymentMode === 'offset' && invalidOffset && (
+                    <p className="text-red-700">Полную сумму зачёта нельзя передать с точностью до копейки. Измените условия расчёта.</p>
                   )}
                 </>}
                 {calculatedSettlementChanged && settlementBeforeRefresh && (
@@ -734,16 +766,16 @@ export function ContractTerminationDialog({
                     <p role="status">Данные счетов обновились. Проверьте новый расчёт, прежде чем сохранять соглашение.</p>
                     {compareSettlementTotals && (settlementBeforeRefresh.paidCents !== paidCents || settlementBeforeRefresh.outstandingCents !== outstandingCents) && (
                       <dl className="grid grid-cols-2 gap-x-3 tabular-nums">
-                        <dt>Оплачено до обновления</dt><dd>{money(settlementBeforeRefresh.paidCents / 100)}</dd>
-                        <dt>Оплачено сейчас</dt><dd>{money(paidCents / 100)}</dd>
-                        <dt>Долг до обновления</dt><dd>{money(settlementBeforeRefresh.outstandingCents / 100)}</dd>
-                        <dt>Долг сейчас</dt><dd>{money(outstandingCents / 100)}</dd>
+                        <dt>Оплачено до обновления</dt><dd>{moneyFromCents(settlementBeforeRefresh.paidCents)}</dd>
+                        <dt>Оплачено сейчас</dt><dd>{moneyFromCents(paidCents)}</dd>
+                        <dt>Долг до обновления</dt><dd>{moneyFromCents(settlementBeforeRefresh.outstandingCents)}</dd>
+                        <dt>Долг сейчас</dt><dd>{moneyFromCents(outstandingCents)}</dd>
                       </dl>
                     )}
                     {compareSettlementTotals && settlementBeforeRefresh.cancelledCents !== cancelledCents && (
                       <dl className="grid grid-cols-2 gap-x-3 tabular-nums">
-                        <dt>Закрыто долга до обновления</dt><dd>{money(settlementBeforeRefresh.cancelledCents / 100)}</dd>
-                        <dt>Закрыто долга сейчас</dt><dd>{money(cancelledCents / 100)}</dd>
+                        <dt>Закрыто долга до обновления</dt><dd>{moneyFromCents(settlementBeforeRefresh.cancelledCents)}</dd>
+                        <dt>Закрыто долга сейчас</dt><dd>{moneyFromCents(cancelledCents)}</dd>
                       </dl>
                     )}
                     {changedSettlementAmounts.length > 0 && (
@@ -757,8 +789,8 @@ export function ContractTerminationDialog({
                         <tbody>{changedSettlementAmounts.map(([label, previous, current]) => (
                           <tr key={label} className="border-t border-amber-200">
                             <th scope="row" className="p-1 font-medium">{label}</th>
-                            <td className="p-1">{money(previous / 100)}</td>
-                            <td className="p-1">{money(current / 100)}</td>
+                            <td className="p-1">{moneyFromCents(previous)}</td>
+                            <td className="p-1">{moneyFromCents(current)}</td>
                           </tr>
                         ))}</tbody>
                       </table>
@@ -846,14 +878,14 @@ export function ContractTerminationDialog({
                                 setCancellationInvoiceId(invoice.id);
                                 setReviewedCancellation({ version, paid: invoice.paid, outstanding: invoice.outstanding,
                                   cancelledOutstanding: invoice.cancelledOutstanding, installments: invoice.installments });
-                                setCancellationAmount(String(limitCents / 100));
+                                setCancellationAmount(centsInputValue(limitCents));
                                 setCancellationReason(reason);
                                 setSubmitError('');
                                 setNotice('');
                               }}>{invoice.closableDirectOutstanding ? 'Закрыть остаток счёта'
                                 : invoice.closableInstallmentOutstanding ? 'Закрыть остатки взносов' : 'Отменить взносы'}</button>
                             {hasPendingDebtClosure && <p className="mt-1 text-xs text-slate-600">
-                              По соглашению можно закрыть до {money(limitCents / 100)}
+                              По соглашению можно закрыть до {moneyFromCents(limitCents)}
                             </p>}
                           </>)}
                         </td>}
@@ -867,11 +899,12 @@ export function ContractTerminationDialog({
               const installments = invoice.installments;
               if (!installments?.length) return null;
               const totals = installments.reduce((sum, installment) => ({
-                amount: sum.amount + Math.round(installment.amount * 100),
-                paid: sum.paid + Math.round(installment.paid * 100),
-                outstanding: sum.outstanding + Math.round(installment.outstanding * 100),
-                cancelled: sum.cancelled + Math.round(installment.cancelledAmount * 100),
+                amount: sum.amount + Number(exactMoneyCents(installment.amount)!),
+                paid: sum.paid + nonnegativeCents(installment.paid),
+                outstanding: sum.outstanding + nonnegativeCents(installment.outstanding),
+                cancelled: sum.cancelled + nonnegativeCents(installment.cancelledAmount),
               }), { amount: 0, paid: 0, outstanding: 0, cancelled: 0 });
+
               return (
                 <details key={invoice.id} className="rounded-lg border border-slate-200 p-3 text-sm">
                     <summary className="cursor-pointer font-medium">График взносов по счёту {invoice.number || `№ ${invoice.id}`}</summary>
@@ -896,10 +929,10 @@ export function ContractTerminationDialog({
                         <tfoot className="border-t border-slate-200 font-semibold">
                           <tr>
                             <th scope="row" className="p-2 text-left">Итого по графику</th>
-                            <td className="p-2">{money(totals.amount / 100)}</td>
-                            <td className="p-2">{money(totals.paid / 100)}</td>
-                            <td className="p-2">{money(totals.outstanding / 100)}</td>
-                            <td className="p-2">{money(totals.cancelled / 100)}</td>
+                            <td className="p-2">{moneyFromCents(totals.amount)}</td>
+                            <td className="p-2">{moneyFromCents(totals.paid)}</td>
+                            <td className="p-2">{moneyFromCents(totals.outstanding)}</td>
+                            <td className="p-2">{moneyFromCents(totals.cancelled)}</td>
                           </tr>
                         </tfoot>
                       </table>
@@ -910,16 +943,16 @@ export function ContractTerminationDialog({
             {cancellation && (
               <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
                 {cancellationConflict ? (
-                  <p role="alert">По соглашению можно отменить не больше {money(debtToCancel / 100)} текущего долга. По счёту {cancellation.number} эта операция закрывает {money(cancellation.amount)}. Вернитесь к списку счетов и проверьте, какой остаток можно закрыть целиком.</p>
+                  <p role="alert">По соглашению можно отменить не больше {moneyFromCents(debtToCancel)} текущего долга. По счёту {cancellation.number} эта операция закрывает {money(cancellation.amount)}. Вернитесь к списку счетов и проверьте, какой остаток можно закрыть целиком.</p>
                 ) : !validCancellationAmount ? (
                   <>
-                    <p role="alert">Введите сумму больше нуля и не больше {money(cancellationLimit / 100)} с точностью до копеек.</p>
-                    <button type="button" className="font-medium underline" onClick={() => setCancellationAmount(String(cancellationLimit / 100))}>
+                    <p role="alert">Введите сумму больше нуля и не больше {moneyFromCents(cancellationLimit)} с точностью до копеек.</p>
+                    <button type="button" className="font-medium underline" onClick={() => setCancellationAmount(centsInputValue(cancellationLimit))}>
                       Подставить текущий предел
                     </button>
                   </>
                 ) : partialClose ? (
-                  <p>По счёту {cancellation.number} будет закрыто {money(amountToClose / 100)} из {money(cancellation.amount)} задолженности.
+                  <p>По счёту {cancellation.number} будет закрыто {moneyFromCents(amountToClose)} из {money(cancellation.amount)} задолженности.
                     {cancellation.scope === 'DirectInvoiceRemainder' ? '' : ' Сумма уменьшится начиная с последних взносов.'} Внесённые оплаты сохранятся. Отмена применяется сразу.</p>
                 ) : <p>По счёту {cancellation.number} {cancellation.scope === 'DirectInvoiceRemainder' ? 'будет закрыт неоплаченный остаток'
                   : cancellation.scope === 'InstallmentRemainders' ? 'будут закрыты неоплаченные остатки взносов'
@@ -929,7 +962,7 @@ export function ContractTerminationDialog({
                     <dt>Оплата останется на счёте</dt>
                     <dd>{money(selectedInvoice.paid)}</dd>
                     <dt>Остаток по счёту после закрытия</dt>
-                    <dd>{money(Math.max(0, Math.round(cancellation.outstanding * 100) - amountToClose) / 100)}</dd>
+                    <dd>{moneyFromCents(Math.max(0, nonnegativeCents(cancellation.outstanding) - amountToClose))}</dd>
                   </dl>
                 )}
                 {installmentPreview.length > 0 && (
@@ -946,8 +979,8 @@ export function ContractTerminationDialog({
                         <tr key={item.id} className="border-t border-amber-200">
                           <th scope="row" className="p-1 text-left font-normal">{toRuDate(item.dueDate)}</th>
                           <td className="p-1">{money(item.paid)}</td>
-                          <td className="p-1">{money(item.closed / 100)}</td>
-                          <td className="p-1">{money(item.after / 100)}</td>
+                          <td className="p-1">{moneyFromCents(item.closed)}</td>
+                          <td className="p-1">{moneyFromCents(item.after)}</td>
                         </tr>
                       ))}</tbody>
                     </table>
@@ -1169,8 +1202,8 @@ export function ContractTerminationDialog({
           {(hasPendingDebtClosure || compensationNotice) && (
             <div id={settlementNoticeId} className="space-y-1 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
               {hasPendingDebtClosure && <p>
-                При оформлении расторжения {money(debtToCancel / 100)} будут указаны в соглашении как долг к отмене.
-                Пока остаток не закрыт отдельной операцией, по счетам числится {money(outstandingCents / 100)}.
+                При оформлении расторжения {moneyFromCents(debtToCancel)} будут указаны в соглашении как долг к отмене.
+                Пока остаток не закрыт отдельной операцией, по счетам числится {moneyFromCents(outstandingCents)}.
               </p>}
               {compensationNotice && <p>Суммы попадут в соглашение. {compensationNotice}</p>}
             </div>

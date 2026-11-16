@@ -19,6 +19,14 @@ describe('validateContractTerminationCheck', () => {
     expect(validateContractTerminationCheck(legacy, 77)).toBe(legacy);
   });
 
+  it('checks the sum of invoice balances in exact cents', () => {
+    const fractional = { ...check, unpaidInvoiceCount: 2, unpaidInvoiceAmount: 0.3,
+      invoices: [{ ...invoice, outstanding: 0.1 }, { ...invoice, id: 9, outstanding: 0.2 }] };
+    expect(validateContractTerminationCheck(fractional, 77)).toBe(fractional);
+    expect(() => validateContractTerminationCheck({ ...fractional, unpaidInvoiceAmount: 0.31 }, 77))
+      .toThrow('Не удалось подтвердить сведения');
+  });
+
   it.each<ContractTerminationCheck>([
     { ...check, contractId: 78 },
     { ...check, financialReviewVersion: null },
@@ -26,6 +34,16 @@ describe('validateContractTerminationCheck', () => {
     { ...check, unpaidInvoiceCount: 0 },
     { ...check, invoices: [invoice, invoice] },
     { ...check, invoices: [{ ...invoice, paid: NaN }] },
+    { ...check, unpaidInvoiceAmount: 320.004 },
+    { ...check, invoices: [{ ...invoice, outstanding: 320.001 }] },
+    { ...check, invoices: [{ ...invoice, paid: 799.999 }] },
+    { ...check, invoices: [{ ...invoice, cancelledOutstanding: 0.009 }] },
+    { ...check, invoices: [{ ...invoice, installments: [
+      { id: 9, dueDate: '2026-11-16', amount: 320, paid: 0, outstanding: 319.995, cancelledAmount: 0 },
+    ] }] },
+    { ...check, standalonePayments: [
+      { id: 1, direction: 'Income', dueDate: '2026-11-16', paid: 0.001, outstanding: 0 },
+    ] },
     { ...check, invoices: [{ ...invoice, closableDirectOutstanding: -1 }] },
     { ...check, invoices: undefined },
     { ...check, standalonePayments: undefined },

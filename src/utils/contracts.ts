@@ -1,8 +1,12 @@
 import type { Contract, ContractBillingMode, ContractCounterpartyRole, ContractStatus, ContractTerminationCheck } from '../types';
+import { exactMoneyCents } from './lineItemMoney';
 
 const validReviewCount = (value: number) => Number.isSafeInteger(value) && value >= 0;
 const validReviewId = (value: number) => Number.isSafeInteger(value) && value > 0;
-const validReviewMoney = (value: number) => typeof value === 'number' && Number.isSafeInteger(Math.round(value * 100));
+const validReviewMoney = (value: number) => {
+  const cents = typeof value === 'number' ? exactMoneyCents(value) : null;
+  return cents !== null && Number.isSafeInteger(Number(cents));
+};
 const validReviewAmount = (value: number) => validReviewMoney(value) && value >= 0;
 const validReviewDirection = (value: string) => value === 'Income' || value === 'Expense';
 const validReviewVersion = (value: string | null | undefined) => value == null
@@ -49,8 +53,8 @@ export function validateContractTerminationCheck(check: ContractTerminationCheck
     && (invoices.length < check.invoiceCount || check.hasUnpaidInvoices === (check.unpaidInvoiceCount > 0))
     && Array.isArray(check.standalonePayments)
     && invoices.filter(invoice => invoice.outstanding > 0).length === check.unpaidInvoiceCount
-    && Math.round(invoices.reduce((total, invoice) => total + invoice.outstanding, 0) * 100)
-      === Math.round(check.unpaidInvoiceAmount * 100)));
+    && invoices.reduce((total, invoice) => total + exactMoneyCents(invoice.outstanding)!, 0n)
+      === exactMoneyCents(check.unpaidInvoiceAmount)));
   if (!fullReview) throw new Error('Не удалось подтвердить сведения о счетах и платежах договора. Повторите проверку.');
   return check;
 }
