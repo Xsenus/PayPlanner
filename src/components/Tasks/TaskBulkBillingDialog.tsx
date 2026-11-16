@@ -50,14 +50,28 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const hasBlockedAfterRead = unresolved.some(task => isRefreshed(task.id) && !retryableIds.has(task.id));
   const invoiceView = retryView === 'invoices' && tasksWithInvoices.length > 0;
   const defaultResultView = !candidateView && !readErrorView && !invoiceView;
+  const previewContractMode = policyReady && allowContracts ? contractMode : 'retainContractTasks';
+  const freshReasons = new Map<number, TaskBillingBulkReason | null>();
+  const reviewReasons = new Map<number, TaskBillingBulkReason>();
   const reasonCounts = new Map<TaskBillingBulkReason, number>();
   for (const task of unresolved) {
-    const reason = byId.get(task.id)?.reason;
-    if (reason) reasonCounts.set(reason, (reasonCounts.get(reason) ?? 0) + 1);
+    let reason = byId.get(task.id)?.reason;
+    if (isRefreshed(task.id) && policyReady) {
+      const freshReason = getBillingPreviewReason(task, target, includeCompleted, previewContractMode);
+      freshReasons.set(task.id, freshReason);
+      // Reading the task does not confirm the right to edit it or all payout facts.
+      const protectedPayout = reason === 'paid' || reason === 'contractorPaymentProtected';
+      if (reason !== 'forbidden' && (!protectedPayout || freshReason === 'invoiced')) {
+        reason = freshReason ?? (reason === 'versionConflict' || reason === 'invoiced' ? null : reason);
+      }
+    }
+    if (reason) {
+      reviewReasons.set(task.id, reason);
+      reasonCounts.set(reason, (reasonCounts.get(reason) ?? 0) + 1);
+    }
   }
-  const activeResultFilter = scopeCurrent && resultFilter && reasonCounts.has(resultFilter) ? resultFilter : '';
+  const activeResultFilter = scopeCurrent ? resultFilter : '';
   const isFiltered = outcomes.length > 0 && unresolved.length < tasks.length && showOnlyUnresolved;
-  const previewContractMode = policyReady && allowContracts ? contractMode : 'retainContractTasks';
   const title = internalOnly ? 'Отметить задачи как внутренние' : 'Массовая смена учёта задач';
   const hasCompletedTasks = Boolean(snapshot?.tasks.some(task => task.status === 'done'));
   const hasContractTasks = Boolean(snapshot?.tasks.some(task => task.billingContractId != null || task.billingMode));
@@ -80,7 +94,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
     : 0;
   const selectedPreviewGroup = showPreview && defaultResultView && previewFilter?.snapshot === snapshot ? previewFilter.group : null;
   const tasksForReview = selectedPreviewGroup ? previewGroups[selectedPreviewGroup]
-    : activeResultFilter ? unresolved.filter(task => byId.get(task.id)?.reason === activeResultFilter)
+    : activeResultFilter ? unresolved.filter(task => reviewReasons.get(task.id) === activeResultFilter)
     : isFiltered ? unresolved : tasks;
   const contractGroups = new Map<string, { label: string; count: number }>();
   const getContractGroup = (task: typeof tasks[number]) => {
@@ -207,12 +221,16 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
             Только задачи, требующие проверки ({unresolved.length})
           </label>
         ) : null}
-        {defaultResultView && scopeCurrent && (reasonCounts.size > 1 || activeResultFilter) ? (
+        {defaultResultView && scopeCurrent && (activeResultFilter || reasonCounts.size > 1
+          || (reasonCounts.size === 1 && reviewReasons.size < tasks.length)) ? (
           <label className="block text-sm">
             Причина пропуска или конфликта
             <SystemSelect aria-label="Причина пропуска или конфликта" value={activeResultFilter}
               onChange={(event) => setResultFilter(event.target.value as TaskBillingBulkReason | '')}>
               <option value="">Все причины</option>
+              {activeResultFilter && !reasonCounts.has(activeResultFilter) && (
+                <option value={activeResultFilter}>{`${BILLING_REASONS[activeResultFilter]} (0)`}</option>
+              )}
               {Array.from(reasonCounts, ([reason, count]) => (
                 <option key={reason} value={reason}>{`${BILLING_REASONS[reason]} (${count})`}</option>
               ))}
@@ -309,7 +327,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
               && item.updatedAt != null && item.updatedAt === task.updatedAt));
             const showInvoiceLink = scopeCurrent && !readErrors[task.id]
               && (refreshed ? hasInvoiceId : item?.reason === 'invoiced');
-            const freshReason = refreshed && policyReady ? getBillingPreviewReason(task, target, includeCompleted, previewContractMode) : null;
+            const freshReason = freshReasons.get(task.id) ?? null;
             const canReconcileContract = attempted && scopeCurrent && !readErrors[task.id]
               && item?.outcome !== 'updated' && item?.outcome !== 'unchanged'
               && canReconcileBulkBillingTask(task, item, refreshed, freshReason);
@@ -353,7 +371,10 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         {!query && defaultResultView && activeContract && !visibleTasks.length ? (
           <p className="text-sm text-slate-600">В выбранной группе нет задач с текущими фильтрами.</p>
         ) : null}
-        {!query && defaultResultView && !activeContract && isFiltered && !visibleTasks.length ? <p className="text-sm text-slate-600">Все задачи обработаны.</p> : null}
+        {!query && defaultResultView && !activeContract && activeResultFilter && !visibleTasks.length ? (
+          <p className="text-sm text-slate-600">По выбранной причине задач нет.</p>
+        ) : null}
+        {!query && defaultResultView && !activeContract && !activeResultFilter && isFiltered && !visibleTasks.length ? <p className="text-sm text-slate-600">Все задачи обработаны.</p> : null}
         {!query && !activeContract && selectedPreviewGroup && !visibleTasks.length ? <p className="text-sm text-slate-600">В этой группе нет задач.</p> : null}
       </> : null}
       {error ? <p role="alert" className="text-sm text-rose-700">{error}</p> : null}

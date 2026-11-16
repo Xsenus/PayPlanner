@@ -342,6 +342,40 @@ describe('shared safe bulk billing dialog', () => {
     await waitFor(() => expect(mocks.bulk).toHaveBeenCalledTimes(2));
     expect(mocks.bulk.mock.calls[1][0].ids).toEqual([2, 3]);
   });
+  it('updates review reason groups after reading an invoice while keeping the selected filter and prior result', async () => {
+    const tasks = [...rows, { ...rows[0], id: 3, title: 'Выбранная 3' }];
+    const conflict = result([1, 2], 'conflict');
+    const skipped = result([3], 'skipped');
+    mocks.bulk.mockResolvedValueOnce({
+      ...conflict, requested: 3, skipped: 1,
+      items: [...conflict.items, { ...skipped.items[0], reason: 'paid' }],
+    });
+    mocks.get.mockImplementation(async (id: number) => ({
+      ...tasks[id - 1], billingInvoiceId: id === 1 ? 87 : null, updatedAt: '2026-10-25T12:00:00Z',
+    }));
+    render(<Harness tasks={tasks} />);
+    await open();
+    submit();
+    const filter = await screen.findByRole('combobox', { name: 'Причина пропуска или конфликта' });
+    const review = within(screen.getByRole('list', { name: 'Построчный итог смены учёта' }));
+    fireEvent.click(filter);
+    fireEvent.click(screen.getByRole('option', { name: /Задача изменилась.*\(2\)/ }));
+    expect(review.getAllByRole('listitem')).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+    expect(await screen.findByText('По выбранной причине задач нет.')).toBeTruthy();
+    expect(review.queryAllByRole('listitem')).toHaveLength(0);
+    fireEvent.click(filter);
+    expect(screen.getByRole('option', { name: /Задача изменилась.*\(0\)/ })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'Есть фактическая выплата. Учёт защищён. (1)' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('option', { name: /^Есть связанный счёт.*\(1\)/ }));
+    expect(review.getAllByRole('listitem')).toHaveLength(1);
+    expect(review.getByText('#1 · Выбранная 1')).toBeTruthy();
+    expect(review.getByText(/^Предыдущая попытка\. Задача изменилась/)).toBeTruthy();
+    expect(review.getByRole('link', { name: 'Открыть связанный счёт в новой вкладке' }).getAttribute('href')).toBe('/invoices/87');
+    expect(mocks.bulk).toHaveBeenCalledOnce();
+  });
+
   it('finds the exact task number or title in a mixed result without narrowing the operation', async () => {
     const tasks = [
       { ...rows[0], id: 12, title: 'Ознакомиться с делом' },
