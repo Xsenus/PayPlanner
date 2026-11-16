@@ -21,6 +21,7 @@ import { DEFAULT_ACT_WORKFLOW_STATUS_LABELS, DEFAULT_INVOICE_WORKFLOW_STATUS_LAB
 type Period = { from: string; to: string };
 type InvoiceDebtFilter = 'outstanding' | 'overdue';
 type InvoiceListFilter = InvoiceDebtFilter | 'paid';
+type InvoiceReturn = Period & { id: number; type: Invoice['type']; listFilter?: InvoiceListFilter };
 export type AccountingActPeriod = Period & { status?: ActStatus; workflowStatus?: ActWorkflowStatus };
 export type AccountingInvoicePeriod = Period & { workflowStatus?: InvoiceWorkflowStatus };
 export type AccountingMoneyTab = 'moneyTotal' | 'moneyBank' | 'moneyCash' | 'moneyCards' | 'moneyEMoney';
@@ -53,6 +54,7 @@ export type AccountingOverviewView = {
   paidInvoicePages?: Period & { pages: Partial<Record<Invoice['type'], number>> };
   outstandingInvoicePages?: Period & { pages: Partial<Record<Invoice['type'], number>> };
   overdueInvoicePages?: Period & { pages: Partial<Record<Invoice['type'], number>> };
+  returnToInvoice?: InvoiceReturn;
   operationPage?: Period & { page: number };
   returnToOperation?: OperationSelection;
   expandedDebtDocuments?: Partial<Record<Invoice['type'], string[]>>;
@@ -815,11 +817,14 @@ function InvoiceWorkflowCounts({ type, period, labels, onOpen, expanded, onToggl
       </div>)} />;
 }
 
-function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, onExpandedChange, page, onPageChange, listFilter, expectedSummary }: {
+function RecentInvoices({ type, period, refreshCount, onOpenInvoice, returnToInvoice, onInvoiceReturnHandled,
+  expanded, onExpandedChange, page, onPageChange, listFilter, expectedSummary }: {
   type: Invoice['type'];
   period: Period & { debtAsOf?: string };
   refreshCount: number;
-  onOpenInvoice: OverviewProps['onOpenInvoice'];
+  onOpenInvoice: (id: number, type: Invoice['type'], listFilter?: InvoiceListFilter) => void;
+  returnToInvoice?: InvoiceReturn;
+  onInvoiceReturnHandled: () => void;
   expanded: boolean;
   onExpandedChange: (expanded: boolean) => void;
   page: number;
@@ -829,6 +834,10 @@ function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, o
 }) {
   const { from, to, debtAsOf } = period;
   const [retry, setRetry] = useState(0);
+  const summaryRef = useRef<HTMLElement>(null);
+  const invoiceButtonRef = useRef<HTMLButtonElement>(null);
+  const returnInvoiceId = returnToInvoice?.type === type && returnToInvoice.from === from
+    && returnToInvoice.to === to && returnToInvoice.listFilter === listFilter ? returnToInvoice.id : undefined;
   const key = useMemo(() => ({ from, to, type, page, refreshCount, retry, listFilter, debtAsOf }),
     [from, to, type, page, refreshCount, retry, listFilter, debtAsOf]);
   const result = useOverviewData(expanded, key, loadRecentInvoices);
@@ -843,11 +852,21 @@ function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, o
   useEffect(() => {
     if (!summaryMismatch && displayedPage >= 1 && displayedPage < page) onPageChange(displayedPage);
   }, [summaryMismatch, displayedPage, onPageChange, page]);
+  useEffect(() => {
+    if (returnInvoiceId === undefined || !data || summaryMismatch || displayedPage !== page) return;
+    if (document.activeElement === document.body) {
+      (invoiceButtonRef.current ?? summaryRef.current)?.focus();
+    }
+    onInvoiceReturnHandled();
+  }, [data, displayedPage, onInvoiceReturnHandled, page, returnInvoiceId, summaryMismatch]);
   return (
     <details className="mt-3 text-sm" open={expanded} onToggle={event => {
-      if (event.currentTarget.open !== expanded) onExpandedChange(event.currentTarget.open);
+      const open = event.currentTarget.open;
+      if (open === expanded) return;
+      if (!open && returnInvoiceId !== undefined) onInvoiceReturnHandled();
+      onExpandedChange(open);
     }}>
-      <summary className="cursor-pointer font-medium text-slate-700">
+      <summary ref={summaryRef} tabIndex={0} className="cursor-pointer font-medium text-slate-700">
         {paidOnly ? 'Посмотреть полностью оплаченные счета'
           : debtFilter === 'overdue' ? 'Посмотреть просроченные счета' : debtFilter === 'outstanding' ? 'Посмотреть счета с остатком'
           : type === 'Income' ? 'Последние доходные счета' : 'Последние расходные счета'}
@@ -882,8 +901,9 @@ function RecentInvoices({ type, period, refreshCount, onOpenInvoice, expanded, o
                       return (
                         <li key={invoice.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
                           <div className="min-w-0">
-                            <button type="button" className="break-words text-left font-medium text-indigo-700 hover:underline"
-                              onClick={() => onOpenInvoice(invoice.id, type)}>
+                            <button type="button" ref={invoice.id === returnInvoiceId ? invoiceButtonRef : undefined}
+                              className="break-words text-left font-medium text-indigo-700 hover:underline"
+                              onClick={() => onOpenInvoice(invoice.id, type, listFilter)}>
                               {invoice.number?.trim() ? `Счёт № ${invoice.number.trim()}` : 'Счёт без номера'}
                             </button>
                             <p className="break-words text-xs text-slate-600">
@@ -1850,6 +1870,7 @@ export default function AccountingOverview({
   }, [currentView]);
   const [debtorToLocate] = useState(view?.returnToDebtorGroup);
   const [supplierToLocate] = useState(view?.returnToSupplierGroup);
+  const [invoiceToRestore] = useState(view?.returnToInvoice);
   const [upcomingPaymentToLocate] = useState(view?.returnToUpcomingPaymentId);
   const upcomingReturn = useRef(view?.returnToUpcomingPaymentId === undefined ? undefined : {
     id: view.returnToUpcomingPaymentId, document: view.returnToUpcomingDocument ?? 'payment',
@@ -1933,7 +1954,16 @@ export default function AccountingOverview({
   const operationPage = savedOperationPage?.from === from && savedOperationPage.to === to ? savedOperationPage.page : 1;
   const selectPeriod = (selection: NonNullable<AccountingOverviewView['selection']>) =>
     setView({ selection, invoicePages: undefined, paidInvoicePages: undefined, outstandingInvoicePages: undefined,
-      overdueInvoicePages: undefined, operationPage: undefined });
+      overdueInvoicePages: undefined, operationPage: undefined, returnToInvoice: undefined });
+  const clearInvoiceReturn = useCallback(() => setView({ returnToInvoice: undefined }), [setView]);
+  const invoiceListNavigation = {
+    onOpenInvoice: (id: number, type: Invoice['type'], listFilter?: InvoiceListFilter) => {
+      if (onViewChange) setView({ returnToInvoice: { id, type, from, to, listFilter } });
+      onOpenInvoice(id, type);
+    },
+    returnToInvoice: currentView.returnToInvoice === invoiceToRestore ? invoiceToRestore : undefined,
+    onInvoiceReturnHandled: clearInvoiceReturn,
+  };
   const period = useMemo(() => ({ from, to, refreshCount }), [from, to, refreshCount]);
   const moneySnapshot = useMemo(() => ({ ...period, moneyRetry }), [period, moneyRetry]);
   const operationsSnapshot = useMemo(() => ({ ...period, page: operationPage, operationsRetry }),
@@ -2130,6 +2160,7 @@ export default function AccountingOverview({
   const showInvoiceDebt = (type: Invoice['type'], filter: InvoiceDebtFilter) => setView(previous => ({
     invoiceDebtFilters: { ...previous.invoiceDebtFilters, [type]: filter },
     expandedOutstandingInvoices: { ...previous.expandedOutstandingInvoices, [type]: true },
+    ...(previous.returnToInvoice?.type === type && previous.returnToInvoice.listFilter !== filter ? { returnToInvoice: undefined } : {}),
   }));
   const invoiceDebtMetric = (type: Invoice['type'], filter: InvoiceDebtFilter, label: string, value: number | undefined) => {
     const content = filter === 'outstanding' ? value ?? 'Нет данных' : money(value ?? null, 'RUB');
@@ -2149,7 +2180,7 @@ export default function AccountingOverview({
   ) : count;
   const renderPaidInvoices = (type: Invoice['type'], count: number) =>
     (count > 0 || currentView.expandedPaidInvoices?.[type] === true) && (
-      <RecentInvoices type={type} period={period} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice} listFilter="paid"
+      <RecentInvoices type={type} period={period} refreshCount={refreshCount} {...invoiceListNavigation} listFilter="paid"
         expectedSummary={{ count, onRefresh: () => setRefreshCount(value => value + 1) }}
         expanded={currentView.expandedPaidInvoices?.[type] === true}
         onExpandedChange={expanded => setPaidInvoicesExpanded(type, expanded)}
@@ -2158,7 +2189,7 @@ export default function AccountingOverview({
   const renderInvoiceDebt = (type: Invoice['type'], summary: InvoiceSummary) => {
     const filter = currentView.invoiceDebtFilters?.[type] ?? 'outstanding';
     const pages = filter === 'overdue' ? overduePages : outstandingPages;
-    return <RecentInvoices type={type} period={invoiceDebtPeriod} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice} listFilter={filter}
+    return <RecentInvoices type={type} period={invoiceDebtPeriod} refreshCount={refreshCount} {...invoiceListNavigation} listFilter={filter}
       expectedSummary={{ count: filter === 'outstanding' ? summary.outstandingInvoiceCount : undefined,
         amount: filter === 'overdue' ? summary.overdueOutstanding : summary.pending.amount + summary.overdue.amount,
         onRefresh: () => setRefreshCount(count => count + 1) }}
@@ -2503,7 +2534,7 @@ export default function AccountingOverview({
         {canViewAccounts && validPeriod && (
           <>
             <Panel title="Доходные счета за период" result={incomeInvoices} footer={(
-              <RecentInvoices type="Income" period={period} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice}
+              <RecentInvoices type="Income" period={period} refreshCount={refreshCount} {...invoiceListNavigation}
                 page={invoicePages?.Income ?? 1} onPageChange={page => setInvoicePage('invoicePages', 'Income', page)}
                 expanded={expandedInvoices.Income === true} onExpandedChange={expanded => setView({ expandedInvoices: { ...expandedInvoices, Income: expanded } })} />
             )}>{summary => (
@@ -2521,7 +2552,7 @@ export default function AccountingOverview({
               </>
             )}</Panel>
             <Panel title="Расходные счета за период" result={expenseInvoices} footer={(
-              <RecentInvoices type="Expense" period={period} refreshCount={refreshCount} onOpenInvoice={onOpenInvoice}
+              <RecentInvoices type="Expense" period={period} refreshCount={refreshCount} {...invoiceListNavigation}
                 page={invoicePages?.Expense ?? 1} onPageChange={page => setInvoicePage('invoicePages', 'Expense', page)}
                 expanded={expandedInvoices.Expense === true} onExpandedChange={expanded => setView({ expandedInvoices: { ...expandedInvoices, Expense: expanded } })} />
             )}>{summary => (

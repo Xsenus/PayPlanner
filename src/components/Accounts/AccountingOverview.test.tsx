@@ -1554,7 +1554,14 @@ describe('AccountingOverview', () => {
       .mockResolvedValueOnce(invoicePage(6, 1, paid))
       .mockImplementation(async query => invoicePage(7, query?.page ?? 1, query?.page === 2
         ? { ...paid, id: 42, number: 'О-42', paidAmount: 100 } : paid));
-    render(<AccountingOverview {...props} canViewAccounts />);
+    function PaidInvoiceRoute() {
+      const [view, setView] = useState<AccountingOverviewView>();
+      const [opened, setOpened] = useState(false);
+      return opened ? <button type="button" onClick={() => setOpened(false)}>Вернуться в обзор</button>
+        : <AccountingOverview {...props} canViewAccounts view={view} onViewChange={setView}
+            onOpenInvoice={(id, direction) => { props.onOpenInvoice(id, direction); setOpened(true); }} />;
+    }
+    render(<PaidInvoiceRoute />);
     const panelName = type === 'Income' ? 'Доходные счета за период' : 'Расходные счета за период';
     const panel = within(screen.getByRole('heading', { name: panelName }).closest('section')!);
     const metric = await panel.findByRole('button', { name: /Показать полностью оплаченные .* счета · 7/ });
@@ -1570,9 +1577,13 @@ describe('AccountingOverview', () => {
     expect(within(invoice.closest('li')!).getByText(/^Оплачено 96,25 ₽$/)).toBeTruthy();
     fireEvent.click(invoice);
     expect(props.onOpenInvoice).toHaveBeenCalledExactlyOnceWith(41, type);
-    const pagination = within(panel.getByRole('navigation', { name: 'Страницы полностью оплаченных счетов' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуться в обзор' }));
+    const returnedPanel = within(screen.getByRole('heading', { name: panelName }).closest('section')!);
+    const returnedInvoice = await returnedPanel.findByRole('button', { name: 'Счёт № О-41' });
+    expect(document.activeElement).toBe(returnedInvoice);
+    const pagination = within(returnedPanel.getByRole('navigation', { name: 'Страницы полностью оплаченных счетов' }));
     fireEvent.click(pagination.getByRole('button', { name: 'Следующая страница' }));
-    expect(await panel.findByRole('button', { name: 'Счёт № О-42' })).toBeTruthy();
+    expect(await returnedPanel.findByRole('button', { name: 'Счёт № О-42' })).toBeTruthy();
     expect(invoices).toHaveBeenLastCalledWith({
       from: '2026-11-01', to: '2026-11-13', type, status: 'Completed', activeOnly: true,
       page: 2, pageSize: 5, sortBy: 'date', sortDir: 'desc',
@@ -2667,7 +2678,8 @@ describe('AccountingOverview', () => {
     expect(props.onOpenInvoice).toHaveBeenCalledWith(17, 'Income');
   });
 
-  it('restores the invoice page after returning, retries locally and resets the page for a new period', async () => {
+  it.each(['invoice', 'user selection'] as const)(
+    'restores the invoice page and preserves the correct focus after returning (%s)', async focus => {
     vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
     const empty = { amount: 0, count: 0 };
     vi.mocked(apiService.getInvoicesSummary).mockResolvedValue({ total: empty, pending: empty, paid: empty, overdue: empty });
@@ -2703,9 +2715,12 @@ describe('AccountingOverview', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Повторить загрузку счетов' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Счёт № Д-23' }));
     fireEvent.click(screen.getByRole('button', { name: 'Вернуться в обзор' }));
-    expect(screen.getByLabelText('Начало периода')).toHaveProperty('value', '2026-10-01');
+    const periodStart = screen.getByLabelText('Начало периода');
+    if (focus === 'user selection') periodStart.focus();
+    expect(periodStart).toHaveProperty('value', '2026-10-01');
     expect(screen.getByLabelText('Конец периода')).toHaveProperty('value', '2026-10-31');
-    expect(await screen.findByRole('button', { name: 'Счёт № Д-23' })).toBeTruthy();
+    const restoredInvoice = await screen.findByRole('button', { name: 'Счёт № Д-23' });
+    expect(document.activeElement).toBe(focus === 'invoice' ? restoredInvoice : periodStart);
     fireEvent.change(screen.getByLabelText('Конец периода'), { target: { value: '2026-10-30' } });
     expect(await screen.findByRole('button', { name: 'Счёт № Д-17' })).toBeTruthy();
     expect(vi.mocked(apiService.getInvoices).mock.calls.map(([query]) => [query?.type, query?.page, query?.to])).toEqual([
@@ -2748,7 +2763,9 @@ describe('AccountingOverview', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Вернуться в обзор' }));
     await waitFor(() => expect(vi.mocked(apiService.getInvoices).mock.calls.slice(callsBeforeReturn)
       .map(([query]) => query?.page)).toEqual([2, 1]));
-    fireEvent.click(await screen.findByRole('button', { name: 'Счёт № Д-17' }));
+    const previousInvoice = await screen.findByRole('button', { name: 'Счёт № Д-17' });
+    expect(document.activeElement).toBe(screen.getByText('Последние доходные счета'));
+    fireEvent.click(previousInvoice);
     const readCount = vi.mocked(apiService.getInvoices).mock.calls.length;
 
     total = 6;
