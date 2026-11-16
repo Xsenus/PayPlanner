@@ -2829,19 +2829,19 @@ public class ContractsController : ControllerBase
     private IQueryable<Contract> ContractsForNumbering(int? excludeId)
         => _db.Contracts.AsNoTracking().Where(contract => !excludeId.HasValue || contract.Id != excludeId.Value);
 
-    private async Task<bool> ContractNumberExistsAsync(string number, int? excludeId, CancellationToken ct)
-        => await ContractsForNumbering(excludeId).AnyAsync(contract => contract.Number == number, ct)
-            || await new GeneratedFinancialClaims(_db).PendingContractNumbers().AnyAsync(reserved => reserved == number, ct);
+    private IQueryable<string> ContractNumbers(int? excludeId)
+        => ContractsForNumbering(excludeId).Select(contract => contract.Number)
+            .Concat(new GeneratedFinancialClaims(_db).PendingContractNumbers());
+
+    private Task<bool> ContractNumberExistsAsync(string number, int? excludeId, CancellationToken ct)
+        => ContractNumbers(excludeId).AnyAsync(existing => existing == number, ct);
 
     private async Task<string?> GenerateNextContractNumberAsync(DateTime date, int? excludeId, CancellationToken ct, ContractNumberingSettingsDto? settings = null)
     {
         settings ??= await GetContractNumberingSettingsAsync(ct);
         if (date.Year >= 2027) return await GenerateAnnualContractNumberAsync(date, excludeId, settings, ct);
 
-        var existingNumbers = await ContractsForNumbering(excludeId)
-            .Select(c => c.Number)
-            .Concat(new GeneratedFinancialClaims(_db).PendingContractNumbers())
-            .ToListAsync(ct);
+        var existingNumbers = await ContractNumbers(excludeId).ToListAsync(ct);
 
         var existingSequences = existingNumbers
             .Select(number => ContractSequence(number, date, settings.Template));
@@ -2860,17 +2860,24 @@ public class ContractsController : ControllerBase
             var nextYear = yearStart.AddYears(1);
             contracts = contracts.Where(contract => contract.Date < nextYear);
         }
-        var issued = await contracts.Select(contract => new { contract.Number, contract.Date }).ToListAsync(ct);
-        var claims = new GeneratedFinancialClaims(_db);
         var yearPrefix = date.ToString("yyyy-", CultureInfo.InvariantCulture);
-        var reserved = await claims.PendingContractNumberClaims()
-            .Where(claim => claim.DateKey.StartsWith(yearPrefix))
-            .Select(claim => new { claim.Number, claim.DateKey })
-            .ToListAsync(ct);
-        var sequences = issued.Select(contract => ContractSequence(contract.Number, contract.Date, settings.Template))
-            .Concat(reserved.Select(claim => DateTime.TryParseExact(claim.DateKey, "yyyy-MM-dd", CultureInfo.InvariantCulture,
-                DateTimeStyles.None, out var claimDate) ? ContractSequence(claim.Number, claimDate, settings.Template) : 0))
-            .ToHashSet();
+        // Publication moves a number from the reservation to the ledger. Read both in one statement.
+        var sources = contracts.Select(contract => new { contract.Number, Date = (DateTime?)contract.Date, DateKey = (string?)null })
+            .Concat(new GeneratedFinancialClaims(_db).PendingContractNumberClaims()
+                .Where(claim => claim.DateKey.StartsWith(yearPrefix))
+                .Select(claim => new { claim.Number, Date = (DateTime?)null, DateKey = (string?)claim.DateKey }));
+        var sequences = new HashSet<BigInteger>();
+        await foreach (var source in sources.AsAsyncEnumerable().WithCancellation(ct))
+        {
+            var sourceDate = source.Date;
+            if (sourceDate is null)
+            {
+                if (!DateTime.TryParseExact(source.DateKey, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var claimDate))
+                    continue;
+                sourceDate = claimDate;
+            }
+            sequences.Add(ContractSequence(source.Number, sourceDate.Value, settings.Template));
+        }
 
         var nextSequence = ResolveNextSequence(sequences, settings.StartNumber, settings.AllocationStrategy);
         var number = FormatGeneratedContractNumber(nextSequence, date, settings.Template);
@@ -2878,8 +2885,7 @@ public class ContractsController : ControllerBase
 
         // A custom template may print the same number for different years.
         var (prefix, suffix) = ContractNumberAffixes(date, settings.Template);
-        var occupiedNumbers = (await ContractsForNumbering(excludeId).Select(contract => contract.Number)
-                .Concat(claims.PendingContractNumbers())
+        var occupiedNumbers = (await ContractNumbers(excludeId)
                 .Where(existing => existing.StartsWith(prefix) && existing.EndsWith(suffix))
                 .ToListAsync(ct))
             .ToHashSet(StringComparer.Ordinal);

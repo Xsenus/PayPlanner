@@ -181,7 +181,8 @@ public class ContractsControllerTests
     [Fact]
     public async Task ContractNumbers_ShareSavedNumbersAndPendingWorkOrderReservations()
     {
-        await using var db = await CreateContextAsync();
+        var commands = new RecordingCommandInterceptor();
+        await using var db = await CreateContextAsync(commands);
         var client = await CreateClientAsync(db);
         var january = new DateTime(2027, 1, 1);
         var clientCase = new ClientCase { ClientId = client.Id, Title = "Дело с заказ-нарядом" };
@@ -217,8 +218,18 @@ public class ContractsControllerTests
             return request;
         }
 
+        commands.ReaderCommands.Clear();
         var preview = await controller.GetNextNumber(january, null, default);
         Assert.Equal("2-01/01-27", Assert.IsType<NextContractNumberDto>(Assert.IsType<OkObjectResult>(preview.Result).Value).Number);
+        var numberingReads = commands.ReaderCommands.Where(sql => sql.Contains("\"Contracts\"", StringComparison.Ordinal)
+            || sql.Contains("\"GeneratedFinancialNumberClaims\"", StringComparison.Ordinal)).ToList();
+        Assert.Equal(2, numberingReads.Count);
+        Assert.All(numberingReads, sql =>
+        {
+            Assert.Contains("UNION ALL", sql, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("\"Contracts\"", sql, StringComparison.Ordinal);
+            Assert.Contains("\"GeneratedFinancialNumberClaims\"", sql, StringComparison.Ordinal);
+        });
         var collision = await controller.Create(Request("1-02/01-27", january), default);
         var problem = Assert.IsType<ValidationProblemDetails>(Assert.IsType<ObjectResult>(collision.Result).Value);
         Assert.Contains(nameof(UpsertContractRequest.Number), problem.Errors.Keys);
