@@ -8971,6 +8971,16 @@ public partial class CasesV2Controller : ControllerBase
         }
         catch (SudrfCourtSyncException ex) { syncError = ex.Message; }
         ct.ThrowIfCancellationRequested();
+        if (courtData is not null && provider.Key == "sudrf" && normalizedInstance is ("first" or "appeal")
+            && NormalizeCourtInstance(courtData.Instance) != normalizedInstance)
+        {
+            return Conflict(new { message = "Ссылка ведёт на карточку другой судебной инстанции. Выберите соответствующую инстанцию перед привязкой." });
+        }
+        if (courtData is not null && judicialUid is not null && !string.IsNullOrWhiteSpace(courtData.JudicialUid)
+            && !SameNormalizedCourtSyncText(judicialUid, courtData.JudicialUid))
+        {
+            return Conflict(new { message = "УИД найденной судебной карточки отличается от УИД дела. Проверьте ссылку перед привязкой." });
+        }
         var externalIdSuffix = judicialUid is null ? string.Empty : $" Внешний идентификатор: {Truncate(judicialUid, 120)}.";
         var bindingMessage = $"Привязана судебная карточка «{ResolveCourtInstanceLabel(normalizedInstance)}» через {provider.Label}. Суд: {FormatCaseTextValue(courtName)}; № в суде: {FormatCaseTextValue(courtCaseNumber)}.{externalIdSuffix}";
         var accepted = await WithCurrentCourtCheckAsync(id, expected.Source, async currentCase =>
@@ -9385,7 +9395,7 @@ public partial class CasesV2Controller : ControllerBase
             && nextHearingAt.Value != previousNextHearingAt.Value
             && !previousHearingStillScheduled;
         if (clientCase.NextHearingAt != nextHearingAt
-            && (nextHearingAt.HasValue || courtData.MovementEvents.Count > 0))
+            && (nextHearingAt.HasValue || courtData.MovementEvents.Any(static movement => movement.ScheduledAt.HasValue)))
         {
             if (nextHearingAt.HasValue)
             {
@@ -10065,6 +10075,13 @@ public partial class CasesV2Controller : ControllerBase
                 .FirstOrDefault(item => item.ClientCaseId == clientCase.Id && item.Instance == instance)
                 ?? await _db.ClientCaseCourtInstances
                     .FirstOrDefaultAsync(item => item.ClientCaseId == clientCase.Id && item.Instance == instance, ct);
+            if (instance == "first" && sourceInstance == "appeal" && reference is not null
+                && !string.IsNullOrWhiteSpace(reference.CourtUrl)
+                && SameNormalizedCourtSyncText(reference.CourtUrl, courtData.SourceUrl))
+            {
+                conflictItems.Add("У первой инстанции указана ссылка на апелляцию. Для загрузки её хронологии нужна отдельная ссылка на карточку первой инстанции.");
+            }
+
             var created = reference is null;
             if (created)
             {
