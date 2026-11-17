@@ -301,7 +301,7 @@ public class SudrfCourtSyncServiceTests
             <table class="cont1"><tr><th>Номер дела</th><td>33-10176/2026</td></tr>
             <tr><th>Уникальный идентификатор дела</th><td>63RS0018-01-2025-000001-01</td></tr></table>
             """;
-        using var client = new HttpClient(new FixedResponseHandler(_ => Encoding.UTF8.GetBytes(html)));
+        using var client = new HttpClient(new FixedResponseHandler(_ => Encoding.GetEncoding(1251).GetBytes(html)));
         var provider = new SudrfCourtSyncProvider(new SudrfCourtSyncService(client, NullLogger<SudrfCourtSyncService>.Instance));
         var error = await Assert.ThrowsAsync<SudrfCourtSyncException>(() => provider.SearchCasesAsync(
             new CourtSyncCaseSearchRequest("https://test--sam.sudrf.ru/modules.php?name=sud_delo&name_op=case&_deloId=1540005",
