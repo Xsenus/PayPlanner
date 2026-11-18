@@ -1027,6 +1027,71 @@ public class InvoicesControllerCrudTests
     }
 
     [Fact]
+    public async Task Create_WithManualInstallments_PreservesExactAmountsDatesAndInvoiceTotal()
+    {
+        await using var db = await CreateContextAsync();
+        var actorUserId = await CreateUserAsync(db, "Manual Plan Admin", roleName: "admin");
+        var clientId = await CreateClientAsync(db, "Manual Plan Client");
+        var controller = CreateController(db, isAdmin: true, userId: actorUserId);
+        var request = CreateRequest("INV-MANUAL-1", clientId, new DateTime(2026, 11, 18), 50_000m);
+        request.InstallmentPlan = CreateManualInstallmentPlanRequest();
+
+        var action = await controller.Create(request, CancellationToken.None);
+
+        var dto = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(action.Result).Value);
+        db.ChangeTracker.Clear();
+        var parent = await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == dto.Id);
+        Assert.Equal(50_000m, parent.Amount);
+        Assert.Equal(new DateTime(2026, 12, 3), parent.PlannedDate);
+        var installments = await LoadInstallmentPaymentsAsync(db, parent.InvoiceId!.Value, parent.Id);
+        Assert.Equal(new[] { 40_000m, 10_000m }, installments.Select(payment => payment.Amount));
+        Assert.Equal(new[] { new DateTime(2026, 11, 20), new DateTime(2026, 12, 3) },
+            installments.Select(payment => payment.PlannedDate));
+        foreach (var installment in installments)
+        {
+            Assert.Equal(0m, installment.PaidAmount);
+            Assert.Contains("\"IsManual\":true", installment.SystemNotes);
+        }
+    }
+
+    [Theory]
+    [InlineData("amount")]
+    [InlineData("date")]
+    [InlineData("precision")]
+    public async Task Create_RejectsInvalidManualPlanWithoutSavingPayments(string invalidField)
+    {
+        await using var db = await CreateContextAsync();
+        var actorUserId = await CreateUserAsync(db, "Invalid Plan Admin", roleName: "admin");
+        var clientId = await CreateClientAsync(db, "Invalid Plan Client");
+        var controller = CreateController(db, isAdmin: true, userId: actorUserId);
+        var request = CreateRequest("INV-MANUAL-INVALID", clientId, new DateTime(2026, 11, 18), 50_000m);
+        var plan = CreateManualInstallmentPlanRequest();
+        request.InstallmentPlan = plan;
+        switch (invalidField)
+        {
+            case "amount":
+                plan.Items[1].Payment = plan.Items[1].Principal = 9_999.99m;
+                plan.Items[1].Balance = 0.01m;
+                break;
+            case "date":
+                plan.Items[1].Date = default;
+                break;
+            case "precision":
+                plan.Items[0].Payment = plan.Items[0].Principal = 40_000.001m;
+                plan.Items[0].Balance = 9_999.999m;
+                plan.Items[1].Payment = plan.Items[1].Principal = 9_999.999m;
+                break;
+        }
+
+        var action = await controller.Create(request, CancellationToken.None);
+
+        var error = Assert.IsType<BadRequestObjectResult>(action.Result);
+        Assert.Contains("ручного графика", Assert.IsType<string>(error.Value));
+        db.ChangeTracker.Clear();
+        Assert.False(await db.Payments.AsNoTracking().AnyAsync(payment => payment.Account == request.Number));
+    }
+
+    [Fact]
     public async Task Cancel_StoresReasonAndCancelsGeneratedInstallments()
     {
         await using var db = await CreateContextAsync();
@@ -3336,6 +3401,19 @@ public class InvoicesControllerCrudTests
         request.ClientId = null;
         request.LegalEntityId = legalEntityId;
         return request;
+    }
+
+    private static InvoiceInstallmentPlanRequest CreateManualInstallmentPlanRequest()
+    {
+        var startDate = new DateTime(2026, 11, 20);
+        var plan = CreateInstallmentPlanRequest(50_000m, startDate, startDate, new DateTime(2026, 12, 3));
+        plan.IsManual = true;
+        plan.BaseMonthlyPayment = null;
+        plan.RoundedMonthlyPayment = null;
+        plan.Items[0].Payment = plan.Items[0].Principal = 40_000m;
+        plan.Items[0].Balance = 10_000m;
+        plan.Items[1].Payment = plan.Items[1].Principal = 10_000m;
+        return plan;
     }
 
     private static InvoiceInstallmentPlanRequest CreateInstallmentPlanRequest(decimal total, DateTime startDate, params DateTime[] dates)

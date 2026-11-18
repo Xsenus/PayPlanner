@@ -108,6 +108,7 @@ function readInstallmentPlan(value: unknown): InstallmentPlanInput | null {
   if (!Array.isArray(value.items)) return null;
 
   return {
+    ...(value.isManual === true ? { isManual: true } : {}),
     total: typeof value.total === 'number' && Number.isFinite(value.total) ? value.total : 0,
     downPayment: typeof value.downPayment === 'number' && Number.isFinite(value.downPayment) ? value.downPayment : 0,
     annualRate: typeof value.annualRate === 'number' && Number.isFinite(value.annualRate) ? value.annualRate : 0,

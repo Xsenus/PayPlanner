@@ -1,7 +1,7 @@
 import { SystemDateInput } from '../ui/SystemDateInput';
 import { SystemSelect } from '../ui/SystemSelect';
-import { CalendarDays, CreditCard, Loader2, ReceiptText, UserRoundSearch, Wallet } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { CalendarDays, CreditCard, Loader2, ReceiptText, Trash2, UserRoundSearch, Wallet } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
 import { useClientCases } from '../../hooks/useClientCases';
 import { useDialog } from '../../hooks/useDialog';
 import { useToast } from '../../hooks/useToast';
@@ -15,7 +15,7 @@ import type {
 } from '../../types';
 import { formatLocalYMD, toDateInputValue } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
-import { cloneInstallmentPlan, createInstallmentPlanInput } from '../../utils/installmentPlan';
+import { buildManualInstallmentPlan, cloneInstallmentPlan, createInstallmentPlanInput, MAX_INSTALLMENT_PAYMENTS } from '../../utils/installmentPlan';
 import { CounterpartyPickerModal, type CounterpartyKind, type CounterpartySelection } from '../ui/CounterpartyPickerModal';
 
 type BasePlannerProps = {
@@ -185,7 +185,16 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
   const canSelectCase = props.mode === 'calculator' ? (props.canSelectCase ?? true) : false;
   const canSavePayments = props.mode === 'calculator' ? (props.canSavePayments ?? true) : true;
   const [requestForm, setRequestForm] = useState<RequestFormState>(() => createFormState(props));
-  const [planDraft, setPlanDraft] = useState<InstallmentPlanInput | null>(() => cloneInstallmentPlan(props.initialPlan) ?? null);
+  const [manual, setManual] = useState(isInvoiceMode && props.initialPlan?.isManual === true);
+  const [manualRows, setManualRows] = useState(() => props.initialPlan?.isManual
+    ? props.initialPlan.items.map((item, index) => ({ id: index + 1, date: item.date, amount: formatFixedAmount(item.payment) }))
+    : [
+        { id: 1, date: requestForm.startDate, amount: '' },
+        { id: 2, date: '', amount: '' },
+      ]);
+  const nextManualRowId = useRef(manualRows.length + 1);
+  const [planDraft, setPlanDraft] = useState<InstallmentPlanInput | null>(() =>
+    props.initialPlan?.isManual ? null : cloneInstallmentPlan(props.initialPlan));
   const [calculationDirty, setCalculationDirty] = useState(false);
   const [calculating, setCalculating] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -200,6 +209,10 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
   const [selectedCaseId, setSelectedCaseId] = useState<number | undefined>(
     props.mode === 'calculator' ? props.initialCaseId : undefined,
   );
+
+  const changeManualRow = (id: number, field: 'date' | 'amount', value: string) => {
+    setManualRows((rows) => rows.map((row) => row.id === id ? { ...row, [field]: value } : row));
+  };
 
   const { cases, loading: casesLoading } = useClientCases(
     props.mode === 'calculator' && canSelectCase ? selectedClientId : undefined,
@@ -243,6 +256,9 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
   }, [canSelectCase, cases, props.initialCaseName, props.mode, selectedCaseId]);
 
   const currentTotal = parseMoneyInput(requestForm.total);
+  const manualTotal = formatFixedAmount(props.initialTotal ?? currentTotal);
+  const manualCalculation = manual ? buildManualInstallmentPlan(manualTotal, manualRows) : null;
+  const activePlan = manual ? manualCalculation?.plan : planDraft;
   const currentDownPayment = parseMoneyInput(requestForm.downPayment);
   const currentLoanAmount = Math.max(currentTotal - currentDownPayment, 0);
   const currentMonthlyPayment =
@@ -252,10 +268,10 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
     ?? 0;
 
   const saveDisabled =
-    !planDraft
+    !activePlan
     || calculating
     || submitting
-    || calculationDirty
+    || (!manual && calculationDirty)
     || (!isInvoiceMode && !canSavePayments)
     || (!isInvoiceMode && !canSelectCounterparty)
     || (!isInvoiceMode && !selectedClientId && !selectedLegalEntityId);
@@ -561,12 +577,14 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
   };
 
   const handleSave = async () => {
-    if (!planDraft) {
-      showInstallmentError('Сначала рассчитайте график рассрочки.');
+    if (!activePlan) {
+      showInstallmentError(manual
+        ? 'Проверьте суммы и даты платежей. Сумма платежей должна совпадать с суммой счёта.'
+        : 'Сначала рассчитайте график рассрочки.');
       return;
     }
 
-    if (calculationDirty) {
+    if (!manual && calculationDirty) {
       showInstallmentError('Параметры изменились. Пересчитайте график перед сохранением.');
       return;
     }
@@ -592,7 +610,7 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
           }
         : {
             title: 'Сохранить график рассрочки',
-            description: `Будет создано платежей: ${planDraft.items.length}. Продолжить?`,
+            description: `Будет создано платежей: ${activePlan.items.length}. Продолжить?`,
             confirmLabel: 'Сохранить',
             cancelLabel: 'Отмена',
           },
@@ -606,12 +624,12 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
 
     try {
       if (isInvoiceMode) {
-        await props.onApplyPlan(cloneInstallmentPlan(planDraft));
+        await props.onApplyPlan(cloneInstallmentPlan(activePlan));
         return;
       }
 
       await props.onSavePayments({
-        plan: cloneInstallmentPlan(planDraft)!,
+        plan: cloneInstallmentPlan(activePlan)!,
         clientId: selectedClientId,
         legalEntityId: selectedLegalEntityId,
         clientCaseId: canSelectCase ? selectedCaseId : undefined,
@@ -667,6 +685,82 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
         </div>
       </div>
 
+      {isInvoiceMode && (
+        <label className="flex max-w-xs flex-col">
+          <span className={fieldLabelClass}>Способ расчёта</span>
+          <SystemSelect
+            aria-label="Способ расчёта"
+            value={manual ? 'manual' : 'automatic'}
+            onChange={(event) => setManual(event.target.value === 'manual')}
+            disabled={calculating || submitting}
+            className={fieldSelectClass}
+          >
+            <option value="automatic">Автоматически</option>
+            <option value="manual">Вручную</option>
+          </SystemSelect>
+        </label>
+      )}
+      {manual && manualCalculation ? (
+        <section className="rounded-2xl border border-slate-200 bg-white p-4">
+          <h3 className="font-semibold text-slate-900">График платежей</h3>
+          <p className="mt-1 text-sm text-slate-600">
+            Сумма счёта {manualTotal}. В графике {formatFixedAmount(manualCalculation.enteredAmount)}.
+          </p>
+          <div className="mt-3 space-y-2">
+            {manualRows.map((row, index) => (
+              <div key={row.id} className="grid grid-cols-[1fr_1fr_auto] items-end gap-2">
+                <label className="flex min-w-0 flex-col">
+                  <span className={fieldLabelClass}>Дата платежа {index + 1}</span>
+                  <SystemDateInput
+                    type="date"
+                    aria-label={`Дата платежа ${index + 1}`}
+                    value={row.date}
+                    onChange={(event) => changeManualRow(row.id, 'date', event.target.value)}
+                    className={fieldDateClass}
+                    disabled={submitting}
+                  />
+                </label>
+                <label className="flex min-w-0 flex-col">
+                  <span className={fieldLabelClass}>Сумма платежа {index + 1}</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={row.amount}
+                    onChange={(event) => changeManualRow(row.id, 'amount', event.target.value)}
+                    className={fieldMoneyInputClass}
+                    disabled={submitting}
+                  />
+                </label>
+                <button
+                  type="button"
+                  aria-label={`Удалить платёж ${index + 1}`}
+                  disabled={submitting || manualRows.length <= 1}
+                  onClick={() => setManualRows((rows) => rows.filter((item) => item.id !== row.id))}
+                  className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-300 text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            ))}
+          </div>
+          <button
+            type="button"
+            disabled={submitting || manualRows.length >= MAX_INSTALLMENT_PAYMENTS}
+            onClick={() => {
+              const id = nextManualRowId.current++;
+              setManualRows((rows) => [...rows, { id, date: '', amount: '' }]);
+            }}
+            className="mt-3 rounded-xl border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            Добавить платёж
+          </button>
+          {!manualCalculation.plan && (
+            <p className="mt-2 text-sm text-slate-600">
+              Укажите дату и сумму больше нуля для каждого платежа. Итог должен совпадать с суммой счёта до копейки.
+            </p>
+          )}
+        </section>
+      ) : (
       <div className="grid gap-5 xl:grid-cols-[240px_minmax(0,1fr)]">
         <section className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
@@ -922,6 +1016,7 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
           </div>
         </section>
       </div>
+      )}
 
       <div className="flex flex-wrap items-center justify-end gap-3">
         {isInvoiceMode || canSavePayments ? (

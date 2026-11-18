@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { Payment } from '../types';
 import {
   INSTALLMENT_PAYMENT_MARKER,
+  buildManualInstallmentPlan,
   deriveInstallmentPlanFromPayments,
 } from './installmentPlan';
 
@@ -25,6 +26,39 @@ function createPayment(overrides: Partial<Payment> = {}): Payment {
 }
 
 describe('installmentPlan', () => {
+  it('restores a saved manual plan from the invoice payment metadata', () => {
+    const { plan } = buildManualInstallmentPlan('50 000,00', [
+      { date: '2026-11-20', amount: '40 000' },
+      { date: '2026-12-03', amount: '10 000' },
+    ]);
+    if (!plan) throw new Error('Expected a valid manual schedule');
+
+    const payments = plan.items.map((item) => createPayment({
+      id: item.sequence,
+      amount: item.payment,
+      date: item.date,
+      plannedDate: item.date,
+      systemNotes: `${INSTALLMENT_PAYMENT_MARKER} ${JSON.stringify({
+        IsManual: true,
+        Total: plan.total,
+        ToPay: plan.toPay,
+        Months: plan.months,
+        StartDate: plan.startDate,
+        Sequence: item.sequence,
+        Item: item,
+      })}`,
+    }));
+
+    expect(deriveInstallmentPlanFromPayments(payments)).toMatchObject({
+      isManual: true,
+      total: 50000,
+      items: [
+        { date: '2026-11-20', payment: 40000 },
+        { date: '2026-12-03', payment: 10000 },
+      ],
+    });
+  });
+
   it('returns null when payments do not contain installment metadata', () => {
     const result = deriveInstallmentPlanFromPayments([
       createPayment({

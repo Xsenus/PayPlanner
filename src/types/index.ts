@@ -4481,6 +4481,7 @@ export interface InstallmentPlanItemInput {
 }
 
 export interface InstallmentPlanInput {
+  isManual?: boolean;
   total: number;
   downPayment: number;
   annualRate: number;
