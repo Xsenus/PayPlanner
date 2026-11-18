@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import type { Client } from '../../types';
+import type { Client, InstallmentPlanInput } from '../../types';
 import { InstallmentPlanner } from './InstallmentPlanner';
 
 const {
@@ -132,6 +132,45 @@ describe('InstallmentPlanner integration', () => {
     await screen.findByText('Платежей в графике: 2');
     expect(calculateInstallmentMock).toHaveBeenCalledTimes(1);
     expect(onSavePayments).not.toHaveBeenCalled();
+  });
+
+  it('recalculates the existing schedule from the current invoice amount', async () => {
+    const user = userEvent.setup();
+    const onApplyPlan = vi.fn();
+    confirmMock.mockResolvedValue(true);
+    const oldPlan: InstallmentPlanInput = {
+      total: 78000, downPayment: 0, annualRate: 0, months: 2, startDate: '2026-11-20', toPay: 78000, overpay: 0,
+      items: [
+        { sequence: 1, date: '2026-11-20', principal: 39000, payment: 39000, interest: 0, balance: 39000 },
+        { sequence: 2, date: '2026-12-20', principal: 39000, payment: 39000, interest: 0, balance: 0 },
+      ],
+    };
+    calculateInstallmentMock.mockResolvedValue({
+      toPay: 80500, overpay: 0, loanAmount: 80500,
+      items: [
+        { date: '2026-11-20', principal: 40250, payment: 40250, interest: 0, balance: 40250 },
+        { date: '2026-12-20', principal: 40250, payment: 40250, interest: 0, balance: 0 },
+      ],
+    });
+    render(<InstallmentPlanner mode="invoice" initialTotal={80500} initialPlan={oldPlan}
+      onApplyPlan={onApplyPlan} onCancel={vi.fn()} />);
+
+    expect(screen.getByLabelText('Сумма счета')).toHaveProperty('value', '80 500,00');
+    const save = screen.getByRole('button', { name: 'Сохранить' });
+    expect(save).toHaveProperty('disabled', true);
+    expect(onApplyPlan).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Пересчитать график' }));
+    expect(calculateInstallmentMock).toHaveBeenCalledWith(expect.objectContaining({
+      total: 80500, months: 2, startDate: '2026-11-20',
+    }));
+    await waitFor(() => expect(save).toHaveProperty('disabled', false));
+    await user.click(save);
+    await waitFor(() => expect(onApplyPlan).toHaveBeenCalledOnce());
+    expect(onApplyPlan).toHaveBeenCalledWith(expect.objectContaining({
+      total: 80500,
+      items: [expect.objectContaining({ payment: 40250 }), expect.objectContaining({ payment: 40250 })],
+    }));
   });
 
   it('saves exact manual amounts and dates with the invoice, without an automatic calculation', async () => {

@@ -255,10 +255,11 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
     return props.initialCaseName ?? null;
   }, [canSelectCase, cases, props.initialCaseName, props.mode, selectedCaseId]);
 
-  const currentTotal = parseMoneyInput(requestForm.total);
-  const manualTotal = formatFixedAmount(props.initialTotal ?? currentTotal);
-  const manualCalculation = manual ? buildManualInstallmentPlan(manualTotal, manualRows) : null;
+  const currentTotal = (isInvoiceMode ? props.initialTotal : undefined) ?? parseMoneyInput(requestForm.total);
+  const invoiceTotal = isInvoiceMode ? formatFixedAmount(currentTotal) : requestForm.total;
+  const manualCalculation = manual ? buildManualInstallmentPlan(invoiceTotal, manualRows) : null;
   const activePlan = manual ? manualCalculation?.plan : planDraft;
+  const needsRecalculation = calculationDirty || (isInvoiceMode && planDraft !== null && planDraft.total !== currentTotal);
   const currentDownPayment = parseMoneyInput(requestForm.downPayment);
   const currentLoanAmount = Math.max(currentTotal - currentDownPayment, 0);
   const currentMonthlyPayment =
@@ -271,7 +272,7 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
     !activePlan
     || calculating
     || submitting
-    || (!manual && calculationDirty)
+    || (!manual && needsRecalculation)
     || (!isInvoiceMode && !canSavePayments)
     || (!isInvoiceMode && !canSelectCounterparty)
     || (!isInvoiceMode && !selectedClientId && !selectedLegalEntityId);
@@ -496,7 +497,7 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
   };
 
   const buildInstallmentRequest = (): InstallmentRequest | null => {
-    const total = parseMoneyInput(requestForm.total);
+    const total = currentTotal;
     const downPayment = parseMoneyInput(requestForm.downPayment);
     const annualRate = Number.parseFloat(normalizeRateInput(requestForm.annualRate)) || 0;
     const months = Number.parseInt(normalizeIntegerInput(requestForm.months), 10) || 0;
@@ -584,7 +585,7 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
       return;
     }
 
-    if (!manual && calculationDirty) {
+    if (!manual && needsRecalculation) {
       showInstallmentError('Параметры изменились. Пересчитайте график перед сохранением.');
       return;
     }
@@ -704,7 +705,7 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
         <section className="rounded-2xl border border-slate-200 bg-white p-4">
           <h3 className="font-semibold text-slate-900">График платежей</h3>
           <p className="mt-1 text-sm text-slate-600">
-            Сумма счёта {manualTotal}. В графике {formatFixedAmount(manualCalculation.enteredAmount)}.
+            Сумма счёта {invoiceTotal}. В графике {formatFixedAmount(manualCalculation.enteredAmount)}.
           </p>
           <div className="mt-3 space-y-2">
             {manualRows.map((row, index) => (
@@ -821,7 +822,7 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
                 <input
                   type="text"
                   inputMode="decimal"
-                  value={requestForm.total}
+                  value={invoiceTotal}
                   onChange={handleMoneyFieldChange('total')}
                   onFocus={handleMoneyFieldFocus('total')}
                   onBlur={handleMoneyFieldBlur('total')}
@@ -957,7 +958,7 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
                 </p>
               </div>
 
-              {calculationDirty && planDraft ? (
+              {needsRecalculation && planDraft ? (
                 <div className="max-w-sm rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-right text-xs font-medium text-amber-700">
                   Параметры изменились. Пересчитайте график.
                 </div>
