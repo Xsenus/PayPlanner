@@ -52,9 +52,22 @@ public partial class CasesV2Controller
         string? recordedFailureMessage = null;
         var result = await WithCurrentCourtCheckAsync(id, expectedSource, async clientCase =>
         {
-            var hasCourtBinding = !string.IsNullOrWhiteSpace(clientCase.CourtCaseNumber)
+            var hasCaseBinding = !string.IsNullOrWhiteSpace(clientCase.CourtCaseNumber)
                 || !string.IsNullOrWhiteSpace(clientCase.JudicialUid)
                 || !string.IsNullOrWhiteSpace(clientCase.CourtUrl);
+            List<string> instanceSourceUrls = [];
+            if (!hasCaseBinding && failureReason is null)
+            {
+                instanceSourceUrls = await _db.ClientCaseCourtInstances.AsNoTracking()
+                    .Where(instance => instance.ClientCaseId == id
+                        && (!string.IsNullOrWhiteSpace(instance.CourtCaseNumber)
+                            || !string.IsNullOrWhiteSpace(instance.JudicialUid)
+                            || !string.IsNullOrWhiteSpace(instance.CourtUrl)))
+                    .Select(instance => instance.CourtUrl)
+                    .Take(2)
+                    .ToListAsync(ct);
+            }
+            var hasCourtBinding = hasCaseBinding || instanceSourceUrls.Count > 0;
             string status;
             string message;
             if (failureReason is not null)
@@ -68,6 +81,16 @@ public partial class CasesV2Controller
             {
                 status = "binding-required";
                 message = "Ручная проверка судебного источника не выполнена: в деле не указан номер дела в суде или ссылка на первоисточник.";
+            }
+            else if (!hasCaseBinding && instanceSourceUrls.Count > 0 && !manualOnly)
+            {
+                status = "manual-check-recorded";
+                var sourceUrl = instanceSourceUrls.Count == 1 ? instanceSourceUrls[0] : null;
+                var isUnavailableKadArbitr = ResolveCourtSyncJournalProvider(sourceUrl).Key == "kadArbitr"
+                    && ResolveCourtSyncProvider(sourceUrl) is not ICourtSyncCaseReader;
+                message = isUnavailableKadArbitr
+                    ? "Попытка проверки судебного источника зафиксирована: в судебной инстанции сохранена ссылка на КАД Арбитр. Автоматическая загрузка из КАД Арбитр пока недоступна."
+                    : "Попытка проверки судебного источника зафиксирована: судебные реквизиты сохранены в инстанции. Откройте её, чтобы проверить источник вручную.";
             }
             else
             {

@@ -12771,6 +12771,39 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
     }
 
     [Fact]
+    public async Task RunCourtSync_RecognizesKadArbitrLinkSavedOnlyInCourtInstance()
+    {
+        await using var db = await CreateContextAsync();
+        var owner = await CreateUserAsync(db, "court-owner@example.com", "Владелец");
+        var client = new Client { Name = "Тестовый клиент", IsActive = true, ResponsibleUserId = owner.Id };
+        var clientCase = new ClientCase { Client = client, Title = "Арбитражное дело", Status = ClientCaseStatus.Open };
+        const string instanceUrl = "https://kad.arbitr.ru/Card/11111111-1111-1111-1111-111111111111";
+        db.ClientCaseCourtInstances.Add(new ClientCaseCourtInstance
+        {
+            ClientCase = clientCase,
+            Instance = "first",
+            CourtUrl = instanceUrl,
+        });
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, owner);
+
+        var result = await controller.RunCourtSync(clientCase.Id, null, CancellationToken.None);
+
+        var ok = Assert.IsType<OkObjectResult>(result.Result);
+        var dto = Assert.IsType<CasesV2Controller.ClientCaseCourtSyncRunDto>(ok.Value);
+        Assert.True(dto.HasCourtBinding);
+        Assert.Equal("manual-check-recorded", dto.Status);
+        Assert.Contains("сохранена ссылка на КАД Арбитр", dto.Message, StringComparison.Ordinal);
+        Assert.Contains("Автоматическая загрузка из КАД Арбитр пока недоступна", dto.Message, StringComparison.Ordinal);
+        var storedCase = await db.ClientCases.AsNoTracking().SingleAsync(item => item.Id == clientCase.Id);
+        Assert.Contains(dto.Message, storedCase.EventHistory, StringComparison.Ordinal);
+        Assert.Empty(storedCase.CourtUrl);
+        Assert.Null(storedCase.CourtSyncLastAttemptAt);
+        Assert.Equal(instanceUrl, await db.ClientCaseCourtInstances
+            .Where(instance => instance.ClientCaseId == clientCase.Id).Select(instance => instance.CourtUrl).SingleAsync());
+    }
+
+    [Fact]
     public async Task RelatedParties_ForbidListWithoutCaseViewPermission()
     {
         await using var db = await CreateContextAsync();
