@@ -251,6 +251,9 @@ function getCleanDocumentNumber(row: ReconciliationRow) {
 }
 
 function getOperationName(row: ReconciliationRow, side: "executor" | "client") {
+  if (row.accountedInInvoice) {
+    return "Акт к счёту";
+  }
   if (row.sourceKind === "payment") {
     return row.documentType === "Аванс" ? "Аванс" : "Оплата";
   }

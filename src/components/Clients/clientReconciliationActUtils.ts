@@ -16,6 +16,7 @@ export type ReconciliationRow = {
   note: string;
   sourceKind: ReconciliationSourceKind;
   sourceId: number;
+  accountedInInvoice?: boolean;
 };
 
 export type BuildReconciliationRowsOptions = {
@@ -185,7 +186,11 @@ function createInvoiceRow(invoice: Invoice, timeZoneId?: string | null): Omit<Re
   };
 }
 
-function createActRow(act: Act, timeZoneId?: string | null): Omit<ReconciliationRow, "index" | "balance"> {
+function createActRow(
+  act: Act,
+  accountedInInvoice: boolean,
+  timeZoneId?: string | null,
+): Omit<ReconciliationRow, "index" | "balance"> {
   const amount = Number(act.amount ?? 0);
   const isExpense = act.type === "Expense";
   const date = normalizeDate(act.date || act.createdAt, timeZoneId);
@@ -200,11 +205,15 @@ function createActRow(act: Act, timeZoneId?: string | null): Omit<Reconciliation
       act.title,
       act.comment,
     ]),
-    debit: isExpense ? 0 : amount,
-    credit: isExpense ? amount : 0,
-    note: act.workflowStatus ? `Статус документа: ${act.workflowStatus}` : "",
+    debit: accountedInInvoice || isExpense ? 0 : amount,
+    credit: accountedInInvoice || !isExpense ? 0 : amount,
+    note: compactText([
+      accountedInInvoice ? "Сумма учтена по связанному счёту" : null,
+      act.workflowStatus ? `Статус документа: ${act.workflowStatus}` : null,
+    ]),
     sourceKind: "act",
     sourceId: act.id,
+    accountedInInvoice,
   };
 }
 
@@ -284,6 +293,7 @@ export function buildReconciliationRows({
   const selectedCaseId = selectedNumber(caseId);
   const selectedContractId = selectedNumber(contractId);
   const invoiceById = new Map(invoices.map((invoice) => [invoice.id, invoice]));
+  const accountingInvoices = new Map<number, Invoice>();
   const paymentById = new Map(payments.map((payment) => [payment.id, payment]));
   const includedPaymentIds = new Set<number>();
   const rows: Array<Omit<ReconciliationRow, "index" | "balance">> = [];
@@ -294,9 +304,12 @@ export function buildReconciliationRows({
         return;
       }
       const date = normalizeDate(invoice.date || invoice.createdAt, timeZoneId);
-      if (!isWithinPeriod(date, periodFrom, periodTo)) return;
+      if (!date) return;
       if (!invoiceMatchesCase(invoice, selectedCaseId)) return;
       if (!matchesContract(invoice.contractId, selectedContractId)) return;
+      // The invoice remains the basis for accounting when the act falls in another period.
+      accountingInvoices.set(invoice.id, invoice);
+      if (!isWithinPeriod(date, periodFrom, periodTo)) return;
       rows.push(createInvoiceRow(invoice, timeZoneId));
     });
   }
@@ -310,7 +323,9 @@ export function buildReconciliationRows({
       if (!isWithinPeriod(date, periodFrom, periodTo)) return;
       if (!actMatchesCase(act, selectedCaseId, invoiceById)) return;
       if (!matchesContract(act.contractId, selectedContractId)) return;
-      rows.push(createActRow(act, timeZoneId));
+      const invoice = act.invoiceId ? accountingInvoices.get(act.invoiceId) : undefined;
+      const accountedInInvoice = invoice !== undefined && (!act.type || act.type === invoice.type);
+      rows.push(createActRow(act, accountedInInvoice, timeZoneId));
     });
   }
 
