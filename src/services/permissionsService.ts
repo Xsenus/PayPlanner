@@ -103,7 +103,12 @@ function notify(roleId?: number) {
   }
 }
 
-async function fetchRolePermissions(roleId: number): Promise<RolePermissions> {
+function permissionsFingerprint(permissions: RolePermissions): string {
+  const visibleUserIds = [...new Set(permissions.calendar.visibleUserIds)].sort((left, right) => left - right);
+  return JSON.stringify({ ...permissions, calendar: { ...permissions.calendar, visibleUserIds } });
+}
+
+async function fetchRolePermissions(roleId: number, notifyUnchanged = false): Promise<RolePermissions> {
   if (loading.has(roleId)) {
     return loading.get(roleId)!;
   }
@@ -120,8 +125,11 @@ async function fetchRolePermissions(roleId: number): Promise<RolePermissions> {
       if ((generations.get(roleId) ?? 0) !== generation) {
         return clonePermissions(cache.get(roleId) ?? defaultRestrictedRolePermissions);
       }
+      const previous = cache.get(roleId);
       cache.set(roleId, normalized);
-      notify(roleId);
+      if (notifyUnchanged || !previous || permissionsFingerprint(previous) !== permissionsFingerprint(normalized)) {
+        notify(roleId);
+      }
       return normalized;
     })
     .finally(() => {
@@ -154,7 +162,7 @@ export async function refreshRolePermissions(roleId: number) {
   await fetchRolePermissions(roleId);
 }
 
-export function refreshRolePermissionsAfterSignal(roleId: number, signal: Event) {
+export function refreshRolePermissionsAfterSignal(roleId: number, signal: Event, notifyUnchanged: boolean) {
   let requests = signalRefreshes.get(signal);
   if (!requests) {
     requests = new Map();
@@ -164,7 +172,7 @@ export function refreshRolePermissionsAfterSignal(roleId: number, signal: Event)
   if (existing) return existing;
   generations.set(roleId, (generations.get(roleId) ?? 0) + 1);
   loading.delete(roleId);
-  const request = fetchRolePermissions(roleId);
+  const request = fetchRolePermissions(roleId, notifyUnchanged);
   requests.set(roleId, request);
   return request;
 }
