@@ -26,9 +26,9 @@
     "sendRealNotificationsForSmoke": false,
     "sourceOrArtifactRebuild": false
   },
-  "previousRevision": "ad121fcdf0e5eeb09e4cd5a5b2f8e6d2ae6923ca",
-  "expectedPreviousApiSha256": "208d4cc2d4a86b3b8c89e383690c6b4809c456f15ea8f9f134960d1a2f9d1cd8",
-  "expectedPreviousMigrationsSha256": "9b9bddc7ed4e309ef940750ab87f8095830645422252e11a007f101c3221543a",
+  "previousRevision": "9b694842ee333ae248abe54346715dc573663514",
+  "expectedPreviousApiSha256": "cd90ec44b15f886987411037cd607d8f6b1dba87d97debbb18d7daa5fa8bbde9",
+  "expectedPreviousMigrationsSha256": "d2419d884dc5ca75c82b2f2c920ccce81a9a21e23b2bb88df3ddfdf0ab7a72d5",
   "expectedMigration": null,
   "expectedAddedProtectedTables": [],
   "expectedBaselineMigrations": [
@@ -1177,25 +1177,5 @@
   ],
   "expectedBaselineMigrationIdsSha256": "bf2b5530e4ad9c54a2b91d110c65a52df453d22a971daabae9495184d1b9e55a",
   "expectedReleaseCatalogSha256": "e5559c4519782173825b894c8e3739dd49df70d741a680ef8ea47a253cac9c13",
-  "expectedReleaseSeeds": [
-    {
-      "releaseId": "2026-11-27-client-portal-preview-and-invitations",
-      "version": "1.14.947",
-      "releasedAt": "2026-11-27T00:20:00Z",
-      "title": "Предпросмотр клиентского кабинета и одноразовый вход",
-      "summary": "В карточке дела администратор может проверить, что увидит клиент, и подготовить приглашение для входа.",
-      "isActive": true,
-      "source": "agent",
-      "items": [
-        {
-          "type": "new",
-          "text": "В блоке «Клиентский кабинет» кнопка «Посмотреть как клиент» показывает карточку дела с выбранными правами доступа."
-        },
-        {
-          "type": "new",
-          "text": "Если клиентский кабинет включён, ссылку и одноразовый код можно отправить на почту из CRM или скопировать и передать клиенту вручную. Приглашение действует два часа и подходит для одного входа."
-        }
-      ]
-    }
-  ]
+  "expectedReleaseSeeds": []
 }

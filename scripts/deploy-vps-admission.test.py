@@ -85,7 +85,7 @@ class DeliveryAdmissionTests(unittest.TestCase):
 
     def test_admits_the_reviewed_current_baseline_with_exact_release_catalog(self):
         for filename, versions in [('deployment-baseline-act-annual.json', range(943, 914, -1)),
-                                   ('deployment-baseline-current.json', [947])]:
+                                   ('deployment-baseline-current.json', [])]:
             with self.subTest(filename=filename):
                 self.use_payment_reconciliation_baseline(filename)
                 self.assertEqual([seed['version'] for seed in self.plan['expectedReleaseSeeds']], [f'1.14.{version}' for version in versions])
@@ -100,7 +100,8 @@ class DeliveryAdmissionTests(unittest.TestCase):
             original = copy.deepcopy(self.plan)
             for key, value in [('previousRevision', 'b'*40), ('expectedPreviousApiSha256', 'c'*64),
                                ('expectedPreviousMigrationsSha256', 'd'*64), ('expectedMigration', 'unreviewed'),
-                               ('expectedBaselineMigrationRows', []), ('expectedReleaseSeeds', [])]:
+                               ('expectedBaselineMigrationRows', []),
+                               ('expectedReleaseSeeds', [] if original['expectedReleaseSeeds'] else [{'version': '1.14.947'}])]:
                 with self.subTest(filename=filename, key=key):
                     self.plan = copy.deepcopy(original)
                     self.plan[key] = value
