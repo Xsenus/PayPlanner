@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { executionReport } from './report-backend-execution.mjs';
 
 function fixture(t) {
@@ -12,6 +14,18 @@ function fixture(t) {
   const write = (name, value) => writeFileSync(join(shard, name), JSON.stringify(value));
   return { root, shard, write };
 }
+
+test('CLI reports a two-digit shard and rejects indices outside the supported range', t => {
+  const f = fixture(t);
+  const shard = join(f.root, 'test-results', 'shard-15');
+  mkdirSync(shard, { recursive: true });
+  const script = fileURLToPath(new URL('./report-backend-execution.mjs', import.meta.url));
+  const run = index => execFileSync(process.execPath, [script, index], { cwd: f.root, encoding: 'utf8', stdio: 'pipe' });
+  const report = JSON.parse(run('15'));
+  assert.equal(report.shard, 15);
+  assert.equal(report.available, true);
+  assert.throws(() => run('16'), error => error.status === 1);
+});
 
 test('reports memory floor and native batch failure without leaking free text', t => {
   const f = fixture(t);

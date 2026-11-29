@@ -211,7 +211,7 @@ export function executionReport(resultsRoot, shard) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
-    assert.match(process.argv[2] ?? '', /^[0-3]$/);
+    assert.match(process.argv[2] ?? '', /^(0|[1-9][0-9]*)$/);
     assert.equal(process.argv.length, 3);
     console.log(JSON.stringify(executionReport(resolve('test-results'), Number(process.argv[2]))));
   } catch {
