@@ -49,19 +49,34 @@ public static partial class ShardPlan
             var methods = cases.Select(row => row.FullyQualifiedName).ToHashSet(StringComparer.Ordinal);
             timings = timings.Where(row => methods.Contains(row.FullyQualifiedName)).OrderBy(row => row.FullyQualifiedName, StringComparer.Ordinal).ToArray();
         }
-        var estimates = timings?.ToDictionary(row => row.FullyQualifiedName, row => row.AverageTicks, StringComparer.Ordinal);
+        var estimates = timings?.ToDictionary(row => row.FullyQualifiedName, row => row.AverageTicks, StringComparer.Ordinal)
+            ?? new(StringComparer.Ordinal);
         var fallback = timings is { Length: > 0 } ? timings.Select(row => row.AverageTicks).Order().ElementAt(timings.Length / 2) : 1L;
-        decimal Weight(IGrouping<string, DiscoveredCase> group) => (decimal)(estimates?.GetValueOrDefault(group.Key, fallback) ?? 1L) * group.Count();
+        decimal Weight(IGrouping<string, DiscoveredCase> group) => (decimal)estimates.GetValueOrDefault(group.Key, fallback) * group.Count();
         var groups = cases.GroupBy(row => row.FullyQualifiedName, StringComparer.Ordinal)
             .OrderByDescending(Weight).ThenBy(group => group.Key, StringComparer.Ordinal).ToArray();
         Require(groups.Length >= shardCount, "Too few methods for four nonempty shards.");
+        var selectLane = execution is { SchemaVersion: ExecutionProfile.LaneBalancedVersion }
+            ? ExecutionScheduling.CreateLaneSelector(execution, estimates) : null;
+        var laneLoads = new Dictionary<string, decimal[]>(StringComparer.Ordinal)
+        {
+            ["fast"] = new decimal[shardCount],
+            ["heavy"] = new decimal[shardCount],
+            ["exclusive"] = new decimal[shardCount],
+        };
         var loads = new decimal[shardCount];
         var planned = new List<PlannedCase>(cases.Length);
         foreach (var group in groups)
         {
-            var shard = Enumerable.Range(0, shardCount).OrderBy(index => loads[index]).ThenBy(index => index).First();
+            // Lanes run one after another. Balance each phase and use total load
+            // to spread new lanes across runners, even with a small catalogue.
+            var lane = selectLane is null ? loads : laneLoads[selectLane(group.Key)];
+            var shard = Enumerable.Range(0, shardCount)
+                .OrderBy(index => lane[index]).ThenBy(index => loads[index]).First();
             foreach (var row in group) planned.Add(new(row.Id, row.FullyQualifiedName, row.DisplayName, shard));
-            loads[shard] += Weight(group);
+            var duration = Weight(group);
+            if (selectLane is not null) lane[shard] += duration;
+            loads[shard] += duration;
         }
         return new(SchemaVersion, revision, shardCount, assemblyPath, artifacts.OrderBy(pin => pin.Path, StringComparer.Ordinal).ToArray(),
             planned.OrderBy(row => row.FullyQualifiedName, StringComparer.Ordinal).ThenBy(row => row.Id).ToArray(), timings, execution);

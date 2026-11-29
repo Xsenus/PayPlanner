@@ -31,6 +31,54 @@ public sealed class TestShardCoverageTests
         Assert.Equal(cases.Length + 1, expanded.Cases.Length);
     }
 
+    [Fact]
+    public void LaneBalancedPlanSpreadsSerialWorkWithTheSameCasesAndExecutionLanes()
+    {
+        using var f = new Fixture();
+        var cases = Enumerable.Range(0, 12).Select(index => new DiscoveredCase(Guid.NewGuid(),
+            $"Tests.Duration.Method{index / 2:00}", $"row {index}")).ToArray();
+        var timings = cases.GroupBy(row => row.FullyQualifiedName).Select((group, index) =>
+            new MethodTiming(group.Key, TimeSpan.FromSeconds(index switch { 0 or 1 => 20, _ => 8 }).Ticks, group.Count())).ToArray();
+        var profile = new ExecutionProfile(1, TimeSpan.TicksPerSecond, 4, [], [],
+            timings.Take(2).Select(row => row.FullyQualifiedName).ToArray());
+        var legacy = ShardPlan.Create(f.Plan.Revision, "tests.dll", f.Plan.Artifacts, cases, 4, timings, profile);
+        var updatedProfile = profile with { SchemaVersion = ExecutionProfile.LaneBalancedVersion };
+        var updated = ShardPlan.Create(f.Plan.Revision, "tests.dll", f.Plan.Artifacts, cases, 4, timings, updatedProfile);
+
+        Assert.Equal(2, legacy.Cases.Where(row => ExecutionScheduling.Lane(legacy, row.FullyQualifiedName) == "exclusive")
+            .Select(row => row.Shard).Distinct().Count());
+        Assert.Equal(4, updated.Cases.Where(row => ExecutionScheduling.Lane(updated, row.FullyQualifiedName) == "exclusive")
+            .Select(row => row.Shard).Distinct().Count());
+        Assert.Equal(legacy.Cases.Select(row => row.Id), updated.Cases.Select(row => row.Id));
+        Assert.All(updated.Cases.GroupBy(row => row.FullyQualifiedName), group =>
+        {
+            Assert.Single(group.Select(row => row.Shard).Distinct());
+            Assert.Equal(ExecutionScheduling.Lane(legacy, group.Key), ExecutionScheduling.Lane(updated, group.Key));
+        });
+        var reversed = ShardPlan.Create(f.Plan.Revision, "tests.dll", f.Plan.Artifacts, cases.Reverse(), 4,
+            timings.Reverse().ToArray(), updatedProfile);
+        Assert.Equal(JsonSerializer.Serialize(updated), JsonSerializer.Serialize(reversed));
+        ShardPlan.Validate(legacy);
+        ShardPlan.Validate(updated);
+    }
+
+    [Fact]
+    public void LaneBalancedPlanDoesNotLeaveRunnersEmptyWhenLanesContainFewMethods()
+    {
+        using var f = new Fixture();
+        var cases = Enumerable.Range(0, 4).Select(index => new DiscoveredCase(Guid.NewGuid(),
+            $"Tests.Duration.Method{index}", $"row {index}")).ToArray();
+        var timings = cases.Select((row, index) => new MethodTiming(row.FullyQualifiedName,
+            TimeSpan.FromMilliseconds(index == 0 ? 500 : 2000).Ticks, 1)).ToArray();
+        var profile = new ExecutionProfile(ExecutionProfile.LaneBalancedVersion, TimeSpan.TicksPerSecond,
+            4, [], [], [cases[0].FullyQualifiedName, cases[1].FullyQualifiedName]);
+
+        var plan = ShardPlan.Create(f.Plan.Revision, "tests.dll", f.Plan.Artifacts, cases, 4, timings, profile);
+
+        Assert.Equal([0, 1, 2, 3], plan.Cases.Select(row => row.Shard).Distinct().Order().ToArray());
+        ShardPlan.Validate(plan);
+    }
+
     [Theory]
     [InlineData("negative")]
     [InlineData("zero")]
