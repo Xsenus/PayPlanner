@@ -135,8 +135,9 @@ export function validateHostedRelease({ entry, checks, shard, legacy }) {
   assert.equal(checks.defaults.run.shell, 'bash');
   requireDependency(hosted, {
     ...Object.fromEntries(prerequisites.map(name => [name, []])),
-    ...Object.fromEntries(shardJobs.map(name => [name, [...prerequisites, 'package']])),
-    'backend-union': ['backend-build', ...shardJobs], 'backend-browser': ['backend-build', ...shardJobs],
+    ...Object.fromEntries(shardJobs.slice(0, -1).map(name => [name, [...prerequisites, 'package']])),
+    [shardJobs.at(-1)]: [...prerequisites, 'package', 'backend-browser'],
+    'backend-union': ['backend-build', ...shardJobs], 'backend-browser': ['backend-build'],
     'linux-filesystem': ['frontend-integration'],
     package: ['frontend', 'backend-build', 'linux-filesystem'],
   });

@@ -387,7 +387,8 @@ jobs:
       sdk-version: ${{ needs.backend-build.outputs.sdk-version }}
 
   backend-test-3:
-    needs: [frontend, frontend-integration, backend-format, backend-build, package]
+    # The restored browser check uses the fourth Windows slot until it finishes.
+    needs: [frontend, frontend-integration, backend-format, backend-build, package, backend-browser]
     uses: ./.github/workflows/release-shard.yml
     with:
       shard: 3
@@ -470,7 +471,7 @@ jobs:
           retention-days: 14
 
   backend-browser:
-    needs: [backend-build, backend-test-0, backend-test-1, backend-test-2, backend-test-3]
+    needs: [backend-build]
     runs-on: windows-2025
     timeout-minutes: 20
     env:
