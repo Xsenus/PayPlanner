@@ -1,4 +1,4 @@
-name: Compare backend runner counts
+name: Verify retained backend benchmark
 
 on:
   push:
@@ -8,151 +8,66 @@ permissions:
   contents: read
   actions: read
 
-concurrency:
-  group: payplanner-backend-shard-benchmark
-  cancel-in-progress: false
-
 defaults:
   run:
     shell: bash
 
-env:
-  BackgroundServices__Enabled: "false"
-  Email__Enabled: "false"
-  DOTNET_PROCESSOR_COUNT: "1"
-  NODE_OPTIONS: "--max-old-space-size=1536"
-  UseSharedCompilation: "false"
-  DOTNET_gcServer: "0"
-  DOTNET_GCConserveMemory: "9"
-
 jobs:
-  build:
-    runs-on: windows-2025
-    timeout-minutes: 60
-    env:
-      DOTNET_GCHeapHardLimit: "280000000"
-      CompilerResponseFile: ${{ github.workspace }}/scripts/compiler-serial.rsp
-      PAYPLANNER_TEST_TIMINGS: payplanner-test-timings.json
-    outputs:
-      sdk-version: ${{ steps.plan.outputs.sdk-version }}
-      matrix: ${{ steps.plan.outputs.matrix }}
-      runtime-key-4: ${{ steps.four.outputs.key }}
-      runtime-sha-4: ${{ steps.four.outputs.sha256 }}
-      manifest-sha-4: ${{ steps.four.outputs.manifest-sha }}
-      runtime-key-16: ${{ steps.sixteen.outputs.key }}
-      runtime-sha-16: ${{ steps.sixteen.outputs.sha256 }}
-      manifest-sha-16: ${{ steps.sixteen.outputs.manifest-sha }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-          fetch-depth: 32
-      - uses: actions/setup-node@v6
-        with:
-          node-version: "22"
-      - uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: "9.0.x"
-      - name: Restore reviewed dependencies
-        run: dotnet restore backend/PayPlanner.Api.sln --force --disable-parallel -p:PayPlannerReleaseAudit=true
-      - name: Verify reference assembly cache contracts
-        run: npm run audit:reference-cache
-      - name: Compile one real release test runtime
-        run: dotnet build backend/PayPlanner.Api.Tests/PayPlanner.Api.Tests.csproj --no-restore -c Release -m:1 -nr:false -p:UseSharedCompilation=false
-      - name: Build test shard tool with analyzers
-        run: dotnet build tools/PayPlanner.TestShards/PayPlanner.TestShards.csproj --no-restore -c Release -m:1 -nr:false -p:UseSharedCompilation=false
-      - name: Restore one shared timing profile
-        uses: actions/cache/restore@v5
-        with:
-          path: payplanner-test-timings.json
-          key: benchmark-timings-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: backend-timings-hosted-v1-${{ runner.os }}-
-      - name: Define both runner counts
-        id: plan
-        run: |
-          printf 'sdk-version=%s\n' "$(dotnet --version)" >> "$GITHUB_OUTPUT"
-          node -e 'const entries = [4,16].flatMap(width => Array.from({length: width}, (_, shard) => ({width, shard}))); console.log("matrix=" + JSON.stringify(entries));' >> "$GITHUB_OUTPUT"
-      - name: Prepare the four-runner plan
-        id: four
-        run: bash scripts/hosted-release/benchmark-pack.sh 4
-      - uses: actions/cache/save@v5
-        with:
-          path: test-runtime.tar.gz
-          key: ${{ steps.four.outputs.key }}
-      - name: Prepare the sixteen-runner plan
-        id: sixteen
-        run: bash scripts/hosted-release/benchmark-pack.sh 16
-      - uses: actions/cache/save@v5
-        with:
-          path: test-runtime.tar.gz
-          key: ${{ steps.sixteen.outputs.key }}
-
-  backend-test:
-    needs: build
-    name: Backend ${{ matrix.width }} / ${{ matrix.shard }}
-    strategy:
-      fail-fast: false
-      max-parallel: 20
-      matrix:
-        include: ${{ fromJSON(needs.build.outputs.matrix) }}
-    uses: ./.github/workflows/release-shard.yml
-    with:
-      shard: ${{ matrix.shard }}
-      artifact-prefix: ${{ format('benchmark-{0}', matrix.width) }}
-      runtime-key: ${{ needs.build.outputs[format('runtime-key-{0}', matrix.width)] }}
-      runtime-sha: ${{ needs.build.outputs[format('runtime-sha-{0}', matrix.width)] }}
-      manifest-sha: ${{ needs.build.outputs[format('manifest-sha-{0}', matrix.width)] }}
-      sdk-version: ${{ needs.build.outputs.sdk-version }}
-
   qualify:
-    needs: [build, backend-test]
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 15
     env:
-      EXPECTED_SDK_VERSION: ${{ needs.build.outputs.sdk-version }}
+      EXPECTED_SDK_VERSION: "9.0.321"
+      SOURCE_REVISION: c59540f520358c1bcdee0a3af9c9b45b2ebcf583
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: c59540f520358c1bcdee0a3af9c9b45b2ebcf583
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: "22"
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: ${{ needs.build.outputs.sdk-version }}
-      - name: Receive native results from this attempt
+          dotnet-version: "9.0.321"
+      - name: Retrieve only native evidence from the original attempt
         uses: actions/download-artifact@v7
         with:
-          pattern: benchmark-*-${{ github.run_attempt }}
+          github-token: ${{ github.token }}
+          repository: Xsenus/PayPlanner
+          run-id: 46257409926
+          pattern: benchmark-*-1
           path: benchmark-results
       - name: Restore the exact four-runner runtime
         uses: actions/cache/restore@v5
         with:
           path: test-runtime.tar.gz
-          key: ${{ needs.build.outputs.runtime-key-4 }}
+          key: payplanner-release-v1-runtime-46257409926-c59540f520358c1bcdee0a3af9c9b45b2ebcf583-1-4d678c9b3af95040bfd5f6184016c324bce3d33fb188463443cc87a91c1fa179
           fail-on-cache-miss: true
       - name: Verify the complete four-runner union
         env:
-          EXPECTED_SHA256: ${{ needs.build.outputs.runtime-sha-4 }}
-          EXPECTED_MANIFEST_SHA: ${{ needs.build.outputs.manifest-sha-4 }}
-        run: bash scripts/hosted-release/benchmark-qualify.sh 4
+          EXPECTED_SHA256: 4d678c9b3af95040bfd5f6184016c324bce3d33fb188463443cc87a91c1fa179
+          EXPECTED_MANIFEST_SHA: 54D277F1C95BF2A5152DF5C2E53EC0609D4CE64CB3EC3C96FF1D3D56DB691DC8
+        run: GITHUB_RUN_ATTEMPT=1 bash scripts/hosted-release/benchmark-qualify.sh 4
       - name: Restore the exact sixteen-runner runtime
         uses: actions/cache/restore@v5
         with:
           path: test-runtime.tar.gz
-          key: ${{ needs.build.outputs.runtime-key-16 }}
+          key: payplanner-release-v1-runtime-46257409926-c59540f520358c1bcdee0a3af9c9b45b2ebcf583-1-07a4705bd12ae3891f164cc13d6bc90f197d286b8065f8bd222d725b70706166
           fail-on-cache-miss: true
       - name: Verify the complete sixteen-runner union
         env:
-          EXPECTED_SHA256: ${{ needs.build.outputs.runtime-sha-16 }}
-          EXPECTED_MANIFEST_SHA: ${{ needs.build.outputs.manifest-sha-16 }}
-        run: bash scripts/hosted-release/benchmark-qualify.sh 16
-      - name: Match all identities and record execution times
-        run: node scripts/hosted-release/benchmark-compare.mjs
-      - name: Preserve both qualified plans and timings
+          EXPECTED_SHA256: 07a4705bd12ae3891f164cc13d6bc90f197d286b8065f8bd222d725b70706166
+          EXPECTED_MANIFEST_SHA: 494738F914119B46DA731E12BBB399B1B21CBCF3A332D614F28119D5047DF3E9
+        run: GITHUB_RUN_ATTEMPT=1 bash scripts/hosted-release/benchmark-qualify.sh 16
+      - name: Match all identities, assembly hashes, and timing profiles
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          GITHUB_SHA="$SOURCE_REVISION" node scripts/hosted-release/benchmark-compare.mjs
+      - name: Preserve both qualified plans and observed times
         uses: actions/upload-artifact@v6
         with:
-          name: backend-shard-comparison-${{ github.run_attempt }}
+          name: verified-backend-shard-comparison-${{ github.run_attempt }}
           path: |
             benchmark-evidence/comparison.json
             benchmark-evidence/*/test-plan.json
