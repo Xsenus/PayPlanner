@@ -37,6 +37,9 @@ const weakenings = [
   ['allow deployment before hosted checks finish', data => { data.entry.jobs.deploy.needs.splice(1, 1); }],
   ['cancel the delivery before its guarded abort has a time budget', data => { data.entry.jobs.deploy['timeout-minutes'] = '30'; }],
   ['skip a mandatory compile or formatting command', data => { data.checks.jobs['backend-format'].steps.pop(); }],
+  ['change the reviewed backend compiler profile', data => {
+    data.checks.jobs['backend-build'].steps.find(step => step.name === 'Build backend with analyzers').env.DOTNET_PROCESSOR_COUNT = '4';
+  }],
   ['package a partial backend test union', data => { data.checks.jobs['backend-union'].needs.pop(); }],
   ['schedule backend tests before the shared runtime is built', data => { data.checks.jobs['backend-test'].needs.pop(); }],
   ['omit a worker from the required matrix', data => { data.checks.jobs['backend-test'].strategy.matrix.shard.pop(); }],

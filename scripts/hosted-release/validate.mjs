@@ -197,9 +197,13 @@ export function validateHostedRelease({ entry, checks, shard, legacy }) {
         ? hosted['frontend-integration'] : hosted[name];
       const discoversPlan = former.name === 'Discover complete backend test plan';
       requireCommand(job, former.name, discoversPlan ? former.run.replace('--shards 4 ', `--shards ${shardCount} `) : former.run);
-      const environment = discoversPlan
-        ? { ...former.env, PAYPLANNER_TEST_TIMINGS: 'payplanner-test-timings.json' } : former.env;
-      assert.deepEqual({ ...step(job, former.name).env }, { ...environment }, `Test inputs differ for ${former.name}`);
+      const environment = { ...former.env };
+      if (discoversPlan) environment.PAYPLANNER_TEST_TIMINGS = 'payplanner-test-timings.json';
+      if (former.name === 'Build backend with analyzers') {
+        environment.DOTNET_PROCESSOR_COUNT = '2';
+        environment.CompilerResponseFile = expression('github.workspace') + '/scripts/compiler-hosted.rsp';
+      }
+      assert.deepEqual({ ...step(job, former.name).env }, environment, `Test inputs differ for ${former.name}`);
     }
   }
   assert.deepEqual(Object.keys(checks.on.workflow_call.outputs).sort(), Object.keys(outputs).sort());

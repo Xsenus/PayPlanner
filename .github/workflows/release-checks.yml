@@ -291,6 +291,9 @@ jobs:
         run: npm run audit:reference-cache
 
       - name: Build backend with analyzers
+        env:
+          DOTNET_PROCESSOR_COUNT: "2"
+          CompilerResponseFile: ${{ github.workspace }}/scripts/compiler-hosted.rsp
         run: dotnet build backend/PayPlanner.Api.Tests/PayPlanner.Api.Tests.csproj --no-restore -c Release -m:1 -nr:false -p:UseSharedCompilation=false
 
       - name: Build test shard tool with analyzers
