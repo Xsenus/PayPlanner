@@ -212,8 +212,7 @@ internal static class Program
         var root = Path.GetFullPath(options["results-root"]);
         if (suite != "all")
         {
-            ShardPlan.Require(Directory.GetDirectories(root).Select(Path.GetFileName).Order(StringComparer.Ordinal)
-                .SequenceEqual(Enumerable.Range(0, plan.ShardCount).Select(index => $"shard-{index}")), "The subset aggregate must contain exactly four shard directories.");
+            TrxVerifier.VerifyShardDirectories(plan, root);
             var subsets = Enumerable.Range(0, plan.ShardCount)
                 .Select(shard => BatchResults.VerifySubset(plan, options["manifest-sha"], shard, Path.Combine(root, $"shard-{shard}"), suite)).ToArray();
             ShardPlan.Require(subsets.Sum(row => row.Cases) > 0, "The requested subset is empty; review its qualified timing baseline.");

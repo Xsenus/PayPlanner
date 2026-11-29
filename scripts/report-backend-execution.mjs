@@ -175,7 +175,7 @@ function trxSummary(path) {
 // Report only typed scheduler metadata. Never print test stdout/stderr, exception
 // messages, configuration, environment variables, or arbitrary JSON properties.
 export function executionReport(resultsRoot, shard) {
-  assert.ok(Number.isInteger(shard) && shard >= 0 && shard <= 3, 'Invalid shard');
+  assert.ok(Number.isInteger(shard) && shard >= 0 && shard <= 15, 'Invalid shard');
   directory(resultsRoot);
   const root = join(resultsRoot, `shard-${shard}`);
   try { directory(root); } catch (error) {

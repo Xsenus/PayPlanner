@@ -23,7 +23,7 @@ public static partial class ShardPlan
     {
         Require(Hex40().IsMatch(revision), "Revision must be an exact Git SHA.");
         if (execution is not null) ExecutionScheduling.Validate(execution);
-        Require(shardCount == 4, "The release gate requires four shards.");
+        Require(shardCount is 4 or 8 or 12 or 16, "The release gate supports 4, 8, 12, or 16 shards.");
         ValidateRelativePath(assemblyPath);
         Require(artifacts.Length > 0, "Artifact pins are missing.");
         Require(artifacts.Select(pin => pin.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() == artifacts.Length, "Duplicate artifact path.");
@@ -54,7 +54,7 @@ public static partial class ShardPlan
         decimal Weight(IGrouping<string, DiscoveredCase> group) => (decimal)(estimates?.GetValueOrDefault(group.Key, fallback) ?? 1L) * group.Count();
         var groups = cases.GroupBy(row => row.FullyQualifiedName, StringComparer.Ordinal)
             .OrderByDescending(Weight).ThenBy(group => group.Key, StringComparer.Ordinal).ToArray();
-        Require(groups.Length >= shardCount, "Too few methods for four nonempty shards.");
+        Require(groups.Length >= shardCount, "Too few methods for the requested nonempty shards.");
         var loads = new decimal[shardCount];
         var planned = new List<PlannedCase>(cases.Length);
         foreach (var group in groups)

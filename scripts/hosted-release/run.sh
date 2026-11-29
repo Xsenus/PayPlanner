@@ -23,7 +23,7 @@ case "${1:?Expected a CI phase}" in
   shard)
     setup_console
     shard="${2:?Expected a shard index}"
-    [[ "$shard" =~ ^[0-3]$ ]]
+    [[ "$shard" =~ ^([0-9]|1[0-5])$ ]]
     mkdir -p test-results
     dotnet "$tool" run --manifest test-plan.json --manifest-sha "$EXPECTED_MANIFEST_SHA" \
       --shard "$shard" --results "test-results/shard-$shard" --workers auto --suite all 2>&1 |

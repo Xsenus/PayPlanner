@@ -136,12 +136,18 @@ public static class TrxVerifier
     public static ShardQualification[] VerifyAll(TestPlan plan, string manifestHash, string root)
     {
         ShardPlan.Validate(plan);
-        var directories = Directory.GetDirectories(root).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToArray();
-        ShardPlan.Require(directories.SequenceEqual(Enumerable.Range(0, plan.ShardCount).Select(index => $"shard-{index}")), "The aggregate must contain exactly four shard directories.");
+        VerifyShardDirectories(plan, root);
         var qualifications = Enumerable.Range(0, plan.ShardCount)
             .Select(shard => Verify(plan, manifestHash, shard, Path.Combine(root, $"shard-{shard}"))).ToArray();
         ShardPlan.Require(qualifications.Sum(row => row.Cases) == plan.Cases.Length, "Aggregate coverage mismatch.");
         return qualifications;
+    }
+
+    internal static void VerifyShardDirectories(TestPlan plan, string root)
+    {
+        var expected = Enumerable.Range(0, plan.ShardCount).Select(index => $"shard-{index}").Order(StringComparer.Ordinal);
+        var actual = Directory.GetDirectories(root).Select(Path.GetFileName).Order(StringComparer.Ordinal);
+        ShardPlan.Require(actual.SequenceEqual(expected, StringComparer.Ordinal), "The aggregate shard directories must match the exact plan.");
     }
 
     private static Guid Id(XmlReader reader, string name)

@@ -18,6 +18,9 @@ on:
       sdk-version:
         type: string
         required: true
+      artifact-prefix:
+        type: string
+        default: backend-shard
     outputs:
       artifact-id:
         value: ${{ jobs.shard.outputs.artifact-id }}
@@ -115,7 +118,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v6
         with:
-          name: backend-shard-${{ inputs.shard }}-${{ github.run_attempt }}
+          name: ${{ inputs.artifact-prefix }}-${{ inputs.shard }}-${{ github.run_attempt }}
           path: test-results/shard-${{ inputs.shard }}/
           if-no-files-found: error
           retention-days: 14

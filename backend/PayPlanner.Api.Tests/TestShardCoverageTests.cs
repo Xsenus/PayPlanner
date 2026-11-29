@@ -105,6 +105,24 @@ public sealed class TestShardCoverageTests
         Assert.Equal([0, 1, 2, 3], f.Plan.Cases.Select(row => row.Shard).Distinct().Order().ToArray());
     }
 
+    [Theory]
+    [InlineData(8)]
+    [InlineData(12)]
+    [InlineData(16)]
+    public void FullUnionRequiresEveryShardAtTheRequestedWidth(int shardCount)
+    {
+        using var f = new Fixture(weighted: true, shardCount: shardCount);
+        f.WriteAll();
+
+        var qualified = TrxVerifier.VerifyAll(f.Plan, f.ManifestHash, f.Root);
+
+        Assert.Equal(shardCount, qualified.Length);
+        Assert.Equal(f.Cases.Length, qualified.Sum(shard => shard.Cases));
+        Assert.All(f.Plan.Cases.GroupBy(row => row.FullyQualifiedName), group => Assert.Single(group.Select(row => row.Shard).Distinct()));
+        Directory.Move(Path.Combine(f.Root, $"shard-{shardCount - 1}"), Path.Combine(f.Root, $"shard-{shardCount}"));
+        Assert.Throws<InvalidDataException>(() => TrxVerifier.VerifyAll(f.Plan, f.ManifestHash, f.Root));
+    }
+
     [Fact]
     public void ReversedDiscoveryProducesExactlyTheSameDeterministicManifest()
     {
@@ -331,25 +349,25 @@ public sealed class TestShardCoverageTests
         public TestPlan Plan { get; }
         public string ManifestHash { get; }
 
-        public Fixture(bool weighted = false)
+        public Fixture(bool weighted = false, int shardCount = 4)
         {
             Directory.CreateDirectory(Root);
             var assembly = Path.Combine(Root, "tests.dll");
             File.WriteAllText(assembly, "owned synthetic artifact");
-            Cases = Enumerable.Range(0, 8).Select(index =>
+            Cases = Enumerable.Range(0, shardCount * 2).Select(index =>
             {
                 var method = "Tests.Class.Method" + (index / 2);
                 return new DiscoveredCase(Guid.NewGuid(), method, method + "(value: " + index + ")");
             }).ToArray();
             var timings = weighted ? Cases.GroupBy(row => row.FullyQualifiedName).Select((group, index) => new MethodTiming(group.Key, (index + 1) * 100, group.Count())).ToArray() : null;
-            Plan = ShardPlan.Create(new string('a', 40), "tests.dll", [new("tests.dll", ShardPlan.HashFile(assembly))], Cases, 4, timings);
+            Plan = ShardPlan.Create(new string('a', 40), "tests.dll", [new("tests.dll", ShardPlan.HashFile(assembly))], Cases, shardCount, timings);
             File.WriteAllText(Manifest, JsonSerializer.Serialize(Plan));
             ManifestHash = ShardPlan.HashFile(Manifest);
         }
 
         public void WriteAll()
         {
-            for (var shard = 0; shard < 4; shard++)
+            for (var shard = 0; shard < Plan.ShardCount; shard++)
             {
                 var directory = Path.Combine(Root, $"shard-{shard}");
                 Directory.CreateDirectory(directory);
