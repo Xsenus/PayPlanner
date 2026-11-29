@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
+import { closeSync, createReadStream, createWriteStream, existsSync, fsyncSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
+import { createGunzip } from 'node:zlib';
 import { createPlan, fileHash, qualifiedContext } from './prepare-deployment-plan.mjs';
 import { contextFromEnvironment, validateInspection, windowsAdapter } from './xsenus-artifact-store.mjs';
 
@@ -270,7 +272,7 @@ export async function deploy(config, options = {}) {
       assert.match(preflight, new RegExp(`^/tmp/payplanner-preflight-${config.sha}-[A-Za-z0-9]{8}$`));
       execute('scp', [...scpArgs, ...linuxFiles.map(name => join(config.root, 'scripts', name)), `${destination}:${preflight}/`]);
       const checksums = linuxFiles.map(name => `${hash(content.get(join(config.root, 'scripts', name)))}  ${name}`).join('\n') + '\n';
-      const checks = `set -euo pipefail\ntest "$(uname -s)" = Linux\ncd ${shellQuote(preflight)}\nmkdir -m 700 fixtures\nexport TMPDIR="$PWD/fixtures"\nprintf %s ${shellQuote(checksums)} | sha256sum -c -\nbash prune-deploy-backups.test.sh\nbash preserve-data-protection-keys.test.sh\npython3 -B deploy-history-archive.test.py\npython3 -B deploy-db-proof.test.py\npython3 -B deploy-stopped-archive.test.py\nbash -n deploy-vps.sh\npython3 -B deploy-vps-admission.test.py\n`;
+      const checks = `set -euo pipefail\ntest "$(uname -s)" = Linux\ncommand -v gzip >/dev/null\ncd ${shellQuote(preflight)}\nmkdir -m 700 fixtures\nexport TMPDIR="$PWD/fixtures"\nprintf %s ${shellQuote(checksums)} | sha256sum -c -\nbash prune-deploy-backups.test.sh\nbash preserve-data-protection-keys.test.sh\npython3 -B deploy-history-archive.test.py\npython3 -B deploy-db-proof.test.py\npython3 -B deploy-stopped-archive.test.py\nbash -n deploy-vps.sh\npython3 -B deploy-vps-admission.test.py\n`;
       execute('ssh', [...sshArgs, destination, 'bash -s'], { input: checks, timeout: 300000 });
       execute('ssh', [...sshArgs, destination, `rm -rf -- ${shellQuote(preflight)}`]);
       preflight = undefined;
@@ -304,22 +306,26 @@ export async function deploy(config, options = {}) {
       };
       inventory('before');
       const backupEntries = JSON.parse(readFileSync(join(evidence, 'stopped-before.json'), 'utf8')).entries;
-      const requiredBytes = backupEntries.reduce((total, row) => total + BigInt(row.size ?? 0), 0n)
-        + BigInt(backupEntries.find(row => row.path === 'database.dump')?.size ?? 0)
-        + BigInt(backupEntries.length) * 4096n + 3n * 1024n ** 3n;
+      const archiveBytes = backupEntries.reduce((total, row) => total + BigInt(row.size ?? 0), 0n)
+        + BigInt(backupEntries.length) * 4096n;
+      const requiredBytes = 2n * archiveBytes + BigInt(backupEntries.find(row => row.path === 'database.dump')?.size ?? 0)
+        + 3n * 1024n ** 3n;
       const disk = statfsSync(evidence, { bigint: true });
       assert.ok(disk.bavail * disk.bsize > requiredBytes, 'Insufficient offsite disk reserve; abort before copying');
+      const archive = join(evidence, 'stopped.tar');
+      const compressed = join(evidence, 'stopped.tar.gz');
+      const tar = `tar --format=pax --acls --xattrs --xattrs-include='*' --numeric-owner --hard-dereference -cpf - -C /opt/payplanner/deploy-backups ${shellQuote(basename(backup))}`;
       try {
-        // OpenSSH decompresses stdout before writing the original tar bytes.
-        await stream(tools.ssh, ['-C', ...sshArgs, destination,
-          `tar --format=pax --acls --xattrs --xattrs-include='*' --numeric-owner --hard-dereference -cpf - -C /opt/payplanner/deploy-backups ${shellQuote(basename(backup))}`],
-        join(evidence, 'stopped.tar'), { env: config.childEnv, timeout: 1200000 });
+        await stream(tools.ssh, [...sshArgs, destination, `bash -c ${shellQuote(`set -o pipefail; ${tar} | gzip -1`)}`],
+          compressed, { env: config.childEnv, timeout: 1200000 });
+        await pipeline(createReadStream(compressed), createGunzip(), createWriteStream(archive, { flags: 'wx', flush: true }));
+        rmSync(compressed);
       } catch (error) {
         throw new Error(redact(`Offsite stream failed (native exit ${error.status ?? 'unavailable'}): ${error.stderr ?? error.message}`, config.secrets));
       }
       inventory('after');
       const verification = run('python', ['-B', join(config.root, 'scripts/deploy-stopped-archive.py'),
-        join(evidence, 'stopped-before.json'), join(evidence, 'stopped-after.json'), join(evidence, 'stopped.tar'),
+        join(evidence, 'stopped-before.json'), join(evidence, 'stopped-after.json'), archive,
         join(evidence, 'database.dump'), 'C:/Program Files/PostgreSQL/17/bin/pg_restore.exe', join(evidence, 'stopped-verified.json')],
       { env: config.childEnv, timeout: 1200000 });
       if (verification?.trim()) log(redact(verification, config.secrets));
@@ -330,7 +336,7 @@ export async function deploy(config, options = {}) {
       assert.ok(['allListedFilesCopied', 'allCopiedHashesMatched', 'allEntryMetadataMatched', 'sourceBeforeAfterExact'].every(name => verified[name] === true));
       assert.equal(verified.offsitePgRestoreListExitCode, 0);
       assert.equal(verified.offsitePgRestoreListSha256, fileHash(join(evidence, 'database.list')));
-      assert.equal(verified.archive.bytes, lstatSync(join(evidence, 'stopped.tar')).size);
+      assert.equal(verified.archive.bytes, lstatSync(archive).size);
       const receipt = { ...verified, rootAccepted: true, verifiedOutsideVps: true,
         releaseSha: config.sha, historyVerifiedOutsideVps: true, historyReceiptSchemaVersion: 2,
         historyManifestSha256: prepared.plan.historyManifest.sha256,

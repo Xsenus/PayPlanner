@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { gzipSync } from 'node:zlib';
 import { configuration, connectionArguments, createPrivateDirectory, deploy, haltCommand, haltDeployment, linuxFiles, nativeRun, nativeStream, redact, shellQuote, trustedHostLine, validatePrivateRecovery } from './windows-vps-deploy.mjs';
 
 const sha = 'a'.repeat(40);
@@ -53,7 +54,7 @@ function harness(config, fail) {
       stream: async (executable, args, destination, options) => {
         const call = { tool: 'stream', args, options }; calls.push(call);
         if (fail?.(call)) throw Object.assign(new Error('synthetic stream failure'), { status: 24 });
-        writeFileSync(destination, 'synthetic stopped backup');
+        writeFileSync(destination, gzipSync('synthetic stopped backup'));
       },
       workspace: () => { directory = mkdtempSync(join(config.temporaryRoot, 'payplanner-deploy-')); return directory; },
       run: (executable, args, options) => {
@@ -140,11 +141,14 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
   const copy = state.calls.findIndex(call => call.tool === 'stream');
   const verified = state.calls.findIndex(call => call.tool === 'python');
   assert.ok(upload < backup && backup < copy && copy < verified && verified < installation);
-  assert.equal(state.calls[copy].args[0], '-C');
+  assert.match(script, /command -v gzip/);
+  assert.match(state.calls[copy].args.at(-1), /set -o pipefail/);
+  assert.match(state.calls[copy].args.at(-1), /gzip -1/);
   assert.equal(state.calls[copy].options.timeout, 1_200_000);
   assert.match(state.calls[verified].args.join(' '), /pg_restore\.exe/);
   const evidence = state.logs.find(line => line.startsWith('Private recovery evidence: ')).slice('Private recovery evidence: '.length);
-  assert.ok(existsSync(join(evidence, 'stopped.tar')));
+  assert.equal(readFileSync(join(evidence, 'stopped.tar'), 'utf8'), 'synthetic stopped backup');
+  assert.ok(!existsSync(join(evidence, 'stopped.tar.gz')));
   assert.ok(existsSync(join(evidence, 'offsite-verified.json')));
   assert.ok(state.calls.some(call => call.args.at(-1).startsWith('rm -rf -- ') && state.calls.indexOf(call) < upload));
   assert.ok(!existsSync(state.directory()));
@@ -197,6 +201,17 @@ test('a failed stopped-backup stream aborts before installation and retains the 
   assert.ok(!existsSync(state.directory()));
   const evidence = state.logs.find(line => line.startsWith('Private recovery evidence: ')).slice('Private recovery evidence: '.length);
   assert.ok(existsSync(join(evidence, 'stopped-before.json')));
+});
+
+test('an incomplete gzip stream aborts before the backup can qualify', async t => {
+  const { config } = fixture(t);
+  const state = harness(config);
+  state.options.stream = async (_executable, _args, destination) => {
+    writeFileSync(destination, gzipSync('synthetic stopped backup').subarray(0, -4));
+  };
+  await assert.rejects(deploy(config, state.options), /unexpected end of file/i);
+  assert.ok(state.calls.some(call => call.args.at(-1).includes('--execute abort ')));
+  assert.ok(!state.calls.some(call => call.tool === 'python' || call.args.at(-1).includes('--execute install ')));
 });
 
 test('native dump-list or local archive verification failure cannot authorise installation', async t => {
