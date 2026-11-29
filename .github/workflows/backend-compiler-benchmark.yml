@@ -1,0 +1,99 @@
+name: Backend compiler benchmark
+
+on:
+  push:
+    branches: [feature/release-compiler-benchmark]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  compiler:
+    name: Compiler / ${{ matrix.profile.name }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        profile:
+          - { name: baseline-a, processors: 1, parallel: '-' }
+          - { name: baseline-b, processors: 1, parallel: '-' }
+          - { name: parallel-two, processors: 2, parallel: '+' }
+          - { name: parallel-four, processors: 4, parallel: '+' }
+    env:
+      BENCHMARK_SOURCE: 53ecc1ff76dd256414a83b0c40e2999b566a6096
+      BENCHMARK_PROFILE: ${{ matrix.profile.name }}
+      BENCHMARK_PARALLEL: ${{ matrix.profile.parallel }}
+      DOTNET_PROCESSOR_COUNT: ${{ matrix.profile.processors }}
+      DOTNET_GCHeapHardLimit: '280000000'
+      DOTNET_gcServer: '0'
+      DOTNET_GCConserveMemory: '9'
+      UseSharedCompilation: 'false'
+      BackgroundServices__Enabled: 'false'
+      Email__Enabled: 'false'
+    steps:
+      - name: Check out the same release sources
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.BENCHMARK_SOURCE }}
+          fetch-depth: 32
+          persist-credentials: false
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Restore the existing Windows NuGet cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-v1-${{ hashFiles('**/*.csproj', '**/*.props', '**/*.targets', '**/NuGet.Config', '**/nuget.config', 'global.json') }}
+          restore-keys: ${{ runner.os }}-nuget-v1-
+
+      - name: Restore backend exactly as release CI does
+        run: dotnet restore backend/PayPlanner.Api.sln --force --disable-parallel -p:PayPlannerReleaseAudit=true
+
+      - name: Measure a clean Release build with all analyzers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $revision = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $revision -ne $env:BENCHMARK_SOURCE) { throw 'Unqualified benchmark source' }
+          $sdk = dotnet --version
+          $env:CompilerResponseFile = Join-Path $env:GITHUB_WORKSPACE 'compiler-benchmark.rsp'
+          Set-Content -LiteralPath $env:CompilerResponseFile -Value ('-parallel' + $env:BENCHMARK_PARALLEL) -Encoding ascii
+          $clock = [System.Diagnostics.Stopwatch]::StartNew()
+          dotnet build backend/PayPlanner.Api.Tests/PayPlanner.Api.Tests.csproj --no-restore -c Release -m:1 -nr:false -p:UseSharedCompilation=false
+          $code = $LASTEXITCODE
+          $clock.Stop()
+          $assemblies = [ordered]@{}
+          if ($code -eq 0) {
+            foreach ($name in @('PayPlanner.Api.dll','PayPlanner.Api.Migrations.dll','PayPlanner.Api.Tests.dll')) {
+              $path = Join-Path 'backend/PayPlanner.Api.Tests/bin/Release/net9.0' $name
+              $assemblies[$name] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+          }
+          [ordered]@{
+            revision = $revision
+            profile = $env:BENCHMARK_PROFILE
+            sdk = $sdk
+            processors = [int]$env:DOTNET_PROCESSOR_COUNT
+            parallel = ($env:BENCHMARK_PARALLEL -eq '+')
+            runnerOs = $env:RUNNER_OS
+            imageVersion = $env:ImageVersion
+            seconds = [Math]::Round($clock.Elapsed.TotalSeconds, 3)
+            exitCode = $code
+            assemblies = $assemblies
+          } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath compiler-measurement.json -Encoding utf8
+          exit $code
+
+      - name: Retain timing, status and assembly digests
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: compiler-${{ matrix.profile.name }}
+          path: compiler-measurement.json
+          if-no-files-found: error
+          retention-days: 14
