@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { parseWorkflow } from '../validate-deploy-workflow.mjs';
 import { transferKey, verifyFile, verifyTransferKey } from './transfer.mjs';
+import { selectShardArtifacts, stageShardArtifacts } from './shard-artifacts.mjs';
 import { validateHostedRelease } from './validate.mjs';
 
 function workflows() {
@@ -24,7 +25,7 @@ test('the release entry, hosted checks and hosted shard preserve the deployment 
     '${{ needs.backend.outputs.backend-artifact-id }}',
     '${{ needs.frontend.outputs.frontend-artifact-id }}',
   ]);
-  assert.equal(result.windowsWorkers, 4);
+  assert.equal(result.windowsWorkers, 16);
 });
 
 const weakenings = [
@@ -36,7 +37,11 @@ const weakenings = [
   ['allow deployment before hosted checks finish', data => { data.entry.jobs.deploy.needs.splice(1, 1); }],
   ['skip a mandatory compile or formatting command', data => { data.checks.jobs['backend-format'].steps.pop(); }],
   ['package a partial backend test union', data => { data.checks.jobs['backend-union'].needs.pop(); }],
-  ['schedule backend tests before the installer and package checks', data => { data.checks.jobs['backend-test-0'].needs.pop(); }],
+  ['schedule backend tests before the shared runtime is built', data => { data.checks.jobs['backend-test'].needs.pop(); }],
+  ['omit a worker from the required matrix', data => { data.checks.jobs['backend-test'].strategy.matrix.shard.pop(); }],
+  ['download shard results without the exact artifact IDs', data => {
+    delete data.checks.jobs['backend-union'].steps.find(step => step.name === 'Download the exact shard results').with['artifact-ids'];
+  }],
   ['skip package qualification for the exact delivered files', data => { data.entry.jobs.deploy.steps = data.entry.jobs.deploy.steps.filter(step => !step.name.startsWith('Match the package manifest')); }],
   ['allow an error to turn into a passing job', data => { data.shard.jobs.shard.steps[0]['continue-on-error'] = true; }],
 ];
@@ -70,4 +75,44 @@ test('transport rejects changed bytes before unpacking or retaining them', t => 
   assert.doesNotThrow(() => verifyFile(path, digest));
   writeFileSync(path, 'abd');
   assert.throws(() => verifyFile(path, digest), /differs/);
+});
+
+const artifactContext = { width: 16, runId: 245, attempt: 2, revision: 'c'.repeat(40) };
+function artifact(shard, attempt = 1) {
+  return {
+    id: 100 + shard + attempt * 16,
+    name: `backend-shard-${shard}-${attempt}`, expired: false, digest: 'sha256:' + 'd'.repeat(64),
+    workflow_run: { id: artifactContext.runId, head_sha: artifactContext.revision },
+  };
+}
+
+test('one exact artifact per shard survives a partial retry with double-digit shards', t => {
+  const artifacts = Array.from({ length: artifactContext.width }, (_, shard) => artifact(shard));
+  artifacts.push(artifact(10, 2), { ...artifact(5, 2), expired: true }, { name: 'frontend-2' });
+  const selected = selectShardArtifacts(artifacts.reverse(), artifactContext);
+  assert.equal(selected.length, artifactContext.width);
+  assert.equal(selected[10].id, artifact(10, 2).id);
+  assert.equal(selected[5].id, artifact(5, 1).id);
+  const root = mkdtempSync(join(tmpdir(), 'payplanner-shard-artifacts-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const { name } of selected) {
+    mkdirSync(join(root, name));
+    writeFileSync(join(root, name, 'run.json'), name);
+  }
+  assert.throws(() => stageShardArtifacts(root, selected.slice(0, -1)), /Unexpected downloaded shard artifacts/);
+  stageShardArtifacts(root, selected);
+  assert.equal(readdirSync(root).length, artifactContext.width);
+  assert.equal(readFileSync(join(root, 'shard-10', 'run.json'), 'utf8'), 'backend-shard-10-2');
+});
+
+test('unknown, duplicate, cross-run, or missing shard evidence cannot qualify', () => {
+  const artifacts = Array.from({ length: artifactContext.width }, (_, shard) => artifact(shard));
+  for (const extra of [
+    artifact(15),
+    artifact(16),
+    artifact(0, 3),
+    { ...artifact(0, 2), workflow_run: { id: 246, head_sha: artifactContext.revision } },
+    { ...artifact(0, 2), workflow_run: { id: 245, head_sha: 'a'.repeat(40) } },
+  ]) assert.throws(() => selectShardArtifacts([...artifacts, extra], artifactContext));
+  assert.throws(() => selectShardArtifacts(artifacts.slice(0, -1), artifactContext), /Missing artifact for shard 15/);
 });

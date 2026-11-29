@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 const expression = value => '${{ ' + value + ' }}';
 const releaseCondition = expression("success() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.release_to_vps == true))");
 const xsenus = ['self-hosted', 'Windows', 'X64', 'payplanner-xsenus'];
-const shardJobs = [0, 1, 2, 3].map(index => `backend-test-${index}`);
+const shardCount = 16;
 const prerequisites = ['frontend', 'frontend-integration', 'backend-format', 'backend-build'];
 const outputs = Object.freeze({
   'frontend-artifact-id': 'frontend',
@@ -135,16 +135,26 @@ export function validateHostedRelease({ entry, checks, shard, legacy }) {
   assert.equal(checks.defaults.run.shell, 'bash');
   requireDependency(hosted, {
     ...Object.fromEntries(prerequisites.map(name => [name, []])),
-    ...Object.fromEntries(shardJobs.map(name => [name, [...prerequisites, 'package']])),
-    'backend-union': ['backend-build', ...shardJobs], 'backend-browser': ['backend-build', ...shardJobs],
+    'backend-test': ['backend-build'],
+    'backend-union': ['backend-build', 'backend-test'], 'backend-browser': ['backend-build'],
     'linux-filesystem': ['frontend-integration'],
     package: ['frontend', 'backend-build', 'linux-filesystem'],
   });
   for (const [name, job] of Object.entries(hosted)) {
-    if (shardJobs.includes(name)) {
-      assert.deepEqual(Object.keys(job).sort(), ['needs', 'uses', 'with']);
+    if (name === 'backend-test') {
+      assert.deepEqual(Object.keys(job).sort(), ['name', 'needs', 'strategy', 'uses', 'with']);
+      assert.equal(job.name, 'Backend shard ' + expression('matrix.shard'));
+      assert.deepEqual({ ...job.strategy }, {
+        'fail-fast': false,
+        'max-parallel': String(shardCount),
+        matrix: job.strategy.matrix,
+      });
+      assert.deepEqual({ ...job.strategy.matrix }, {
+        shard: Array.from({ length: shardCount }, (_, index) => String(index)),
+      });
       assert.equal(job.uses, './.github/workflows/release-shard.yml');
-      assert.equal(job.with.shard, String(shardJobs.indexOf(name)));
+      assert.deepEqual(Object.keys(job.with).sort(), ['manifest-sha', 'runtime-key', 'runtime-sha', 'sdk-version', 'shard']);
+      assert.equal(job.with.shard, expression('matrix.shard'));
       for (const field of ['runtime-key', 'runtime-sha', 'manifest-sha', 'sdk-version']) {
         assert.equal(job.with[field], expression(`needs.backend-build.outputs.${field}`));
       }
@@ -160,11 +170,23 @@ export function validateHostedRelease({ entry, checks, shard, legacy }) {
   checkCachedTransfer(shard.jobs.shard, 'Restore exact compiled test runtime', 'test-runtime.tar.gz', expression('inputs.runtime-key'));
   requireCommand(hosted['backend-browser'], 'Verify restored CRM through HTTP and browser', 'bash scripts/hosted-release/run.sh restored');
   requireCommand(hosted['linux-filesystem'], 'Run the exact Linux installer tests on isolated fixtures', 'bash scripts/hosted-release/run.sh linux');
-  const shardIds = shardJobs.map(name => `needs.${name}.outputs.artifact-id`).join(', ');
-  assert.equal(step(hosted['backend-union'], 'Download the four exact shard results').with['artifact-ids'],
-    expression(`format('{0},{1},{2},{3}', ${shardIds})`));
-  assert.match(step(hosted['backend-union'], 'Verify complete backend case union').run,
-    /PayPlanner\.TestShards\.dll verify --manifest test-plan\.json --manifest-sha "\$EXPECTED_MANIFEST_SHA" --results-root test-results$/);
+  assert.equal(shard.on.workflow_call.inputs['artifact-prefix'].default, 'backend-shard');
+  assert.equal(step(shard.jobs.shard, 'Preserve exact shard results').with.name,
+    expression('inputs.artifact-prefix') + '-' + expression('inputs.shard') + '-' + expression('github.run_attempt'));
+  const union = hosted['backend-union'];
+  const select = step(union, 'Select exact shard artifacts from this release run');
+  assert.equal(select.id, 'shard-artifacts');
+  assert.deepEqual({ ...select.env }, { GH_TOKEN: expression('github.token') });
+  requireCommand(union, select.name, 'node scripts/hosted-release/shard-artifacts.mjs select');
+  const download = step(union, 'Download the exact shard results');
+  assert.equal(download.uses, 'actions/download-artifact@v7');
+  assert.deepEqual({ ...download.with }, {
+    'artifact-ids': expression('steps.shard-artifacts.outputs.artifact-ids'), path: 'test-results',
+  });
+  requireCommand(union, 'Verify complete backend case union', [
+    'node scripts/hosted-release/shard-artifacts.mjs stage',
+    'dotnet tools/PayPlanner.TestShards/bin/Release/net9.0/PayPlanner.TestShards.dll verify --manifest test-plan.json --manifest-sha "$EXPECTED_MANIFEST_SHA" --results-root test-results',
+  ].join('\n'));
 
   const replaced = /^(Use the canonical|Verify trusted|Verify local artifact|Check private|Prepare Windows|Reuse qualified|Test current tooling|Verify deployment SSH|Upload|Verify portable backend package)/;
   for (const name of ['frontend', 'backend-format', 'backend-build']) {
@@ -172,8 +194,9 @@ export function validateHostedRelease({ entry, checks, shard, legacy }) {
       if (!former.run || replaced.test(former.name)) continue;
       const job = ['Install Chromium for frontend integration', 'Test FE integration'].includes(former.name)
         ? hosted['frontend-integration'] : hosted[name];
-      requireCommand(job, former.name, former.run);
-      const environment = former.name === 'Discover complete backend test plan'
+      const discoversPlan = former.name === 'Discover complete backend test plan';
+      requireCommand(job, former.name, discoversPlan ? former.run.replace('--shards 4 ', `--shards ${shardCount} `) : former.run);
+      const environment = discoversPlan
         ? { ...former.env, PAYPLANNER_TEST_TIMINGS: 'payplanner-test-timings.json' } : former.env;
       assert.deepEqual({ ...step(job, former.name).env }, { ...environment }, `Test inputs differ for ${former.name}`);
     }
@@ -190,5 +213,5 @@ export function validateHostedRelease({ entry, checks, shard, legacy }) {
   const artifacts = ['Download backend artifact', 'Download frontend artifact']
     .map(name => step(delivery, name).env.EXPECTED_ARTIFACT_ID);
   return { valid: true, gates: ['frontend', 'backend-format', 'backend'],
-    deployNeeds: delivery.needs, artifacts, windowsWorkers: shardJobs.length };
+    deployNeeds: delivery.needs, artifacts, windowsWorkers: shardCount };
 }

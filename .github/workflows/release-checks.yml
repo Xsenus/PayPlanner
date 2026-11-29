@@ -317,7 +317,7 @@ jobs:
           PAYPLANNER_TEST_TIMINGS: payplanner-test-timings.json
         run: |
           set -euo pipefail
-          dotnet tools/PayPlanner.TestShards/bin/Release/net9.0/PayPlanner.TestShards.dll discover --assembly backend/PayPlanner.Api.Tests/bin/Release/net9.0/PayPlanner.Api.Tests.dll --manifest test-plan.json --revision "${{ github.sha }}" --shards 4 --execution-profile bounded
+          dotnet tools/PayPlanner.TestShards/bin/Release/net9.0/PayPlanner.TestShards.dll discover --assembly backend/PayPlanner.Api.Tests/bin/Release/net9.0/PayPlanner.Api.Tests.dll --manifest test-plan.json --revision "${{ github.sha }}" --shards 16 --execution-profile bounded
           printf 'manifest-sha=%s\n' "$(node -p "require('./test-plan.summary.json').ManifestSha256")" >> "$GITHUB_OUTPUT"
           printf 'sdk-version=%s\n' "$(dotnet --version)" >> "$GITHUB_OUTPUT"
 
@@ -356,48 +356,24 @@ jobs:
           path: backend.tar.gz
           key: ${{ steps.backend.outputs.key }}
 
-  backend-test-0:
-    needs: [frontend, frontend-integration, backend-format, backend-build, package]
+  backend-test:
+    name: Backend shard ${{ matrix.shard }}
+    needs: [backend-build]
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     uses: ./.github/workflows/release-shard.yml
     with:
-      shard: 0
-      runtime-key: ${{ needs.backend-build.outputs.runtime-key }}
-      runtime-sha: ${{ needs.backend-build.outputs.runtime-sha }}
-      manifest-sha: ${{ needs.backend-build.outputs.manifest-sha }}
-      sdk-version: ${{ needs.backend-build.outputs.sdk-version }}
-
-  backend-test-1:
-    needs: [frontend, frontend-integration, backend-format, backend-build, package]
-    uses: ./.github/workflows/release-shard.yml
-    with:
-      shard: 1
-      runtime-key: ${{ needs.backend-build.outputs.runtime-key }}
-      runtime-sha: ${{ needs.backend-build.outputs.runtime-sha }}
-      manifest-sha: ${{ needs.backend-build.outputs.manifest-sha }}
-      sdk-version: ${{ needs.backend-build.outputs.sdk-version }}
-
-  backend-test-2:
-    needs: [frontend, frontend-integration, backend-format, backend-build, package]
-    uses: ./.github/workflows/release-shard.yml
-    with:
-      shard: 2
-      runtime-key: ${{ needs.backend-build.outputs.runtime-key }}
-      runtime-sha: ${{ needs.backend-build.outputs.runtime-sha }}
-      manifest-sha: ${{ needs.backend-build.outputs.manifest-sha }}
-      sdk-version: ${{ needs.backend-build.outputs.sdk-version }}
-
-  backend-test-3:
-    needs: [frontend, frontend-integration, backend-format, backend-build, package]
-    uses: ./.github/workflows/release-shard.yml
-    with:
-      shard: 3
+      shard: ${{ matrix.shard }}
       runtime-key: ${{ needs.backend-build.outputs.runtime-key }}
       runtime-sha: ${{ needs.backend-build.outputs.runtime-sha }}
       manifest-sha: ${{ needs.backend-build.outputs.manifest-sha }}
       sdk-version: ${{ needs.backend-build.outputs.sdk-version }}
 
   backend-union:
-    needs: [backend-build, backend-test-0, backend-test-1, backend-test-2, backend-test-3]
+    needs: [backend-build, backend-test]
     runs-on: windows-2025
     timeout-minutes: 15
     env:
@@ -436,19 +412,19 @@ jobs:
         run: |
           test "$CACHE_HIT" = true
           bash scripts/hosted-release/run.sh unpack-runtime
-      - name: Download the four exact shard results
+      - name: Select exact shard artifacts from this release run
+        id: shard-artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/hosted-release/shard-artifacts.mjs select
+      - name: Download the exact shard results
         uses: actions/download-artifact@v7
         with:
-          artifact-ids: ${{ format('{0},{1},{2},{3}', needs.backend-test-0.outputs.artifact-id, needs.backend-test-1.outputs.artifact-id, needs.backend-test-2.outputs.artifact-id, needs.backend-test-3.outputs.artifact-id) }}
+          artifact-ids: ${{ steps.shard-artifacts.outputs.artifact-ids }}
           path: test-results
       - name: Verify complete backend case union
         run: |
-          for shard in 0 1 2 3; do
-            matches=(test-results/backend-shard-"$shard"-*)
-            test "${#matches[@]}" -eq 1
-            test -d "${matches[0]}"
-            mv "${matches[0]}" "test-results/shard-$shard"
-          done
+          node scripts/hosted-release/shard-artifacts.mjs stage
           dotnet tools/PayPlanner.TestShards/bin/Release/net9.0/PayPlanner.TestShards.dll verify --manifest test-plan.json --manifest-sha "$EXPECTED_MANIFEST_SHA" --results-root test-results
       - name: Produce timing estimates from the qualified full run
         run: dotnet tools/PayPlanner.TestShards/bin/Release/net9.0/PayPlanner.TestShards.dll timings --manifest test-plan.json --manifest-sha "$EXPECTED_MANIFEST_SHA" --results-root test-results --output payplanner-test-timings.json
@@ -465,12 +441,13 @@ jobs:
             test-plan.json
             test-plan.summary.json
             test-results/aggregate-qualification.json
+            backend-shard-artifacts.json
             payplanner-test-timings.json
           if-no-files-found: error
           retention-days: 14
 
   backend-browser:
-    needs: [backend-build, backend-test-0, backend-test-1, backend-test-2, backend-test-3]
+    needs: [backend-build]
     runs-on: windows-2025
     timeout-minutes: 20
     env:
