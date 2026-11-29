@@ -206,7 +206,8 @@ jobs:
     if: ${{ success() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.release_to_vps == true)) }}
     needs: [frontend, backend-format, backend]
     runs-on: [self-hosted, Windows, X64, payplanner-xsenus]
-    timeout-minutes: 30
+    # Leave room for the installer's bounded operations and guarded abort.
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash

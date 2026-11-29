@@ -108,6 +108,7 @@ export function validateHostedRelease({ entry, checks, shard, legacy }) {
   assert.deepEqual(step(guarded['deploy-access'], 'Verify deployment SSH access before long gates'),
     step(legacy.jobs.frontend, 'Verify deployment SSH access before long gates'));
   const delivery = guarded.deploy;
+  assert.equal(delivery['timeout-minutes'], '90', 'Leave time for the guarded abort after bounded delivery operations');
   const packageCheck = step(delivery, 'Match the package manifest verified by hosted CI');
   assert.deepEqual(delivery.steps.filter(candidate => candidate !== packageCheck), legacy.jobs.deploy.steps,
     'Preserve the trusted delivery, Linux checks and production readiness');

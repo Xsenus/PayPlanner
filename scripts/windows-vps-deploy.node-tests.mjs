@@ -140,6 +140,8 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
   const copy = state.calls.findIndex(call => call.tool === 'stream');
   const verified = state.calls.findIndex(call => call.tool === 'python');
   assert.ok(upload < backup && backup < copy && copy < verified && verified < installation);
+  assert.equal(state.calls[copy].args[0], '-C');
+  assert.equal(state.calls[copy].options.timeout, 1_200_000);
   assert.match(state.calls[verified].args.join(' '), /pg_restore\.exe/);
   const evidence = state.logs.find(line => line.startsWith('Private recovery evidence: ')).slice('Private recovery evidence: '.length);
   assert.ok(existsSync(join(evidence, 'stopped.tar')));
@@ -316,6 +318,9 @@ test('native backup streaming writes exact bytes with bounded memory and propaga
     error => error.status === 7 && error.stderr === 'private failure');
   assert.equal(readFileSync(partial, 'utf8'), 'partial');
   await assert.rejects(nativeStream(process.execPath, ['-e', 'process.exit(0)'], partial), { code: 'EEXIST' });
+  const timedOut = join(root, 'timed-out.bin');
+  await assert.rejects(nativeStream(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], timedOut, { timeout: 100 }),
+    /Native backup stream timed out/);
 });
 
 test('changed history proof or its tests after Linux preflight cannot reach archive upload', async t => {

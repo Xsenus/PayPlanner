@@ -310,7 +310,8 @@ export async function deploy(config, options = {}) {
       const disk = statfsSync(evidence, { bigint: true });
       assert.ok(disk.bavail * disk.bsize > requiredBytes, 'Insufficient offsite disk reserve; abort before copying');
       try {
-        await stream(tools.ssh, [...sshArgs, destination,
+        // OpenSSH decompresses stdout before writing the original tar bytes.
+        await stream(tools.ssh, ['-C', ...sshArgs, destination,
           `tar --format=pax --acls --xattrs --xattrs-include='*' --numeric-owner --hard-dereference -cpf - -C /opt/payplanner/deploy-backups ${shellQuote(basename(backup))}`],
         join(evidence, 'stopped.tar'), { env: config.childEnv, timeout: 1200000 });
       } catch (error) {

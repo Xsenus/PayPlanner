@@ -35,6 +35,7 @@ const weakenings = [
   ['export secrets to a reusable workflow', data => { data.entry.jobs['backend-format'].secrets = 'inherit'; }],
   ['allow a partial or unchecked test runtime', data => { delete data.shard.jobs.shard.steps.find(step => step.id === 'runtime').with['fail-on-cache-miss']; }],
   ['allow deployment before hosted checks finish', data => { data.entry.jobs.deploy.needs.splice(1, 1); }],
+  ['cancel the delivery before its guarded abort has a time budget', data => { data.entry.jobs.deploy['timeout-minutes'] = '30'; }],
   ['skip a mandatory compile or formatting command', data => { data.checks.jobs['backend-format'].steps.pop(); }],
   ['package a partial backend test union', data => { data.checks.jobs['backend-union'].needs.pop(); }],
   ['schedule backend tests before the shared runtime is built', data => { data.checks.jobs['backend-test'].needs.pop(); }],
