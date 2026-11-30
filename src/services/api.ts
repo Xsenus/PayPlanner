@@ -3916,11 +3916,18 @@ export class ApiService {
     });
   }
 
+  async getContractTerminationCases(id: number, search: string, page: number, signal: AbortSignal) {
+    const query = buildQuery({ search, page });
+    return this.request<{ items: ContractTerminationCase[]; hasMore: boolean }>(`/contracts/${id}/termination-cases${query}`,
+      { signal, cache: 'no-store' });
+  }
+
   async saveContractTerminationDraft(
     id: number,
     input: {
       terminationDate: string | null; terms: string; reason: string; financialTerms: string;
       reviewedVersion: string; draftId?: string; draftVersion?: string;
+      confirmationDocumentId?: number; clearConfirmation?: boolean;
     },
     signal: AbortSignal,
   ) {
@@ -3938,11 +3945,14 @@ export class ApiService {
     reason: string | null,
     financialTerms: string | null,
     expectedVersion: string,
-    draft?: Pick<SavedContractTerminationDraft, 'id' | 'version'>,
+    draft: Pick<SavedContractTerminationDraft, 'id' | 'version'> | undefined,
+    confirmationDocumentId: number,
   ) {
     return this.request<Contract>(`/contracts/${id}/terminate`, {
       method: 'POST',
-      body: JSON.stringify({ terminationDate, terms, reason, financialTerms, expectedVersion, draftId: draft?.id, draftVersion: draft?.version }),
+      body: JSON.stringify({
+        terminationDate, terms, reason, financialTerms, expectedVersion, draftId: draft?.id, draftVersion: draft?.version, confirmationDocumentId,
+      }),
     });
   }
 
@@ -10042,6 +10052,7 @@ import type {
   ContractInput,
   ContractStatus,
   ContractTerminationCheck,
+  ContractTerminationCase,
   SavedContractTerminationDraft,
   ClientRole,
   Payment,

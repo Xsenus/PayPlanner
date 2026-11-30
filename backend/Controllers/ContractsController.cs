@@ -21,6 +21,7 @@ using PayPlanner.Api.Services.Contracts;
 using PayPlanner.Api.Services.Documents;
 using PayPlanner.Api.Services.Invoices;
 using PayPlanner.Api.Services.Notifications;
+using PayPlanner.Api.Services.Storage;
 
 namespace PayPlanner.Api.Controllers;
 
@@ -28,7 +29,7 @@ namespace PayPlanner.Api.Controllers;
 [Route("api/[controller]")]
 [Authorize]
 [DocumentSellerExceptionFilter]
-public class ContractsController : ControllerBase
+public partial class ContractsController : ControllerBase
 {
     private const string ContractNumberStartSettingKey = "contracts.numbering.startNumber";
     private const string ContractNumberStrategySettingKey = "contracts.numbering.strategy";
@@ -54,6 +55,8 @@ public class ContractsController : ControllerBase
     private readonly IEmailService? _emailService;
     private readonly INotificationService? _notificationService;
     private readonly IYandexDiskService? _yandexDiskService;
+    private readonly ICaseDocumentStorage? _caseDocumentStorage;
+    private readonly IProductStorageReader? _productStorageReader;
 
     public ContractsController(
         PaymentContext db,
@@ -63,7 +66,9 @@ public class ContractsController : ControllerBase
         INotificationService? notificationService = null,
         IYandexDiskService? yandexDiskService = null,
         IDocumentSellerService? documentSellerService = null,
-        IDataProtectionProvider? dataProtectionProvider = null)
+        IDataProtectionProvider? dataProtectionProvider = null,
+        ICaseDocumentStorage? caseDocumentStorage = null,
+        IProductStorageReader? productStorageReader = null)
     {
         _db = db;
         _terminationVersions = (dataProtectionProvider ?? FallbackDataProtection).CreateProtector("contract-termination-review.v2");
@@ -73,6 +78,8 @@ public class ContractsController : ControllerBase
         _emailService = emailService;
         _notificationService = notificationService;
         _yandexDiskService = yandexDiskService;
+        _caseDocumentStorage = caseDocumentStorage;
+        _productStorageReader = productStorageReader;
     }
 
     private Task<DataVisibilityAccess?> ResolveContractsVisibilityAsync(CancellationToken ct)
@@ -868,6 +875,30 @@ public class ContractsController : ControllerBase
         return Ok(dto);
     }
 
+    [HttpGet("{id:int}/termination-cases")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<ContractTerminationCasesDto>> GetTerminationCases(
+        int id, [FromQuery] string? search, [FromQuery] int page = 1, CancellationToken ct = default)
+    {
+        if (await CheckTerminationWriteAccessAsync(id, ct) is { } denied) return denied;
+        var access = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Cases, ct);
+        if (access?.Permission?.CanView != true) return Forbid();
+
+        const int pageSize = 30;
+        var cases = EligibleTerminationCases(id, access.Visibility);
+        var query = Normalize(search);
+        if (query?.Length > 200) return BadRequest("Уточните поиск по делу.");
+        if (query is not null)
+            cases = cases.Where(item => item.Title.Contains(query) || (item.CaseNumber != null && item.CaseNumber.Contains(query)));
+        var canUpload = access.Permission.CanEdit;
+        var rows = await cases.OrderByDescending(item => item.ClientCaseContracts.Any(link => link.ContractId == id))
+            .ThenByDescending(item => item.Id)
+            .Skip((Math.Clamp(page, 1, 100_000) - 1) * pageSize).Take(pageSize + 1)
+            .Select(item => new ContractTerminationCaseDto(item.Id, item.Title, item.CaseNumber, canUpload))
+            .ToListAsync(ct);
+        return Ok(new ContractTerminationCasesDto(rows.Take(pageSize).ToArray(), rows.Count > pageSize));
+    }
+
     [HttpGet("{id:int}/termination-check")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<ActionResult<ContractTerminationCheckDto>> GetTerminationCheck(int id, CancellationToken ct)
@@ -892,7 +923,7 @@ public class ContractsController : ControllerBase
             UnpaidInvoiceCount = showAmounts ? debts.Length : null,
             UnpaidInvoiceAmount = showAmounts ? debts.Sum(item => item.Amount) : null,
             Version = TerminationActorProtector().Protect(source.Fingerprint),
-            Draft = draft is null ? null : MapTerminationDraft(draft, source.Fingerprint),
+            Draft = draft is null ? null : await ReadTerminationDraftAsync(draft, source.Fingerprint, ct),
         });
     }
 
@@ -904,6 +935,11 @@ public class ContractsController : ControllerBase
         if (await CheckTerminationWriteAccessAsync(id, ct) is { } denied) return denied;
         if (request.TerminationDate == default(DateTime))
             return ValidationError(nameof(request.TerminationDate), "Укажите корректную дату расторжения.");
+        if (request.ConfirmationDocumentId is <= 0 || (request.ClearConfirmation && request.ConfirmationDocumentId.HasValue))
+            return ValidationError(nameof(request.ConfirmationDocumentId), "Укажите один документ для подтверждения.");
+        var evidence = await ReadAvailableTerminationEvidenceAsync(id, request.ConfirmationDocumentId, ct);
+        if (request.ConfirmationDocumentId.HasValue && evidence is null)
+            return BadRequest(InvalidTerminationConfirmation);
 
         var reviewed = ReadTerminationFingerprint(request.ReviewedVersion);
         // An expired preview cannot be treated as reviewed, but users can still save their draft.
@@ -921,14 +957,18 @@ public class ContractsController : ControllerBase
             if (!MatchesTerminationDraft(draft, request.DraftId, request.DraftVersion))
                 return Conflict(new { message = TerminationDraftChanged });
 
+            if (evidence is not null && !await PinTerminationEvidenceAsync(lease, id, evidence, ct))
+                return Conflict(new { message = InvalidTerminationConfirmation });
             var now = DateTime.UtcNow;
             draft ??= StartTerminationProcess(id, now);
             var source = BuildTerminationSnapshot(contract, GetTerminationDebts(contract));
             WriteTerminationProcess(draft, request.TerminationDate, request.Terms, request.Reason, request.FinancialTerms,
                 source, reviewed, now);
+            if (request.ClearConfirmation || evidence is not null) WriteTerminationEvidence(draft, evidence);
+            var dto = await ReadTerminationDraftAsync(draft, source.Fingerprint, ct);
             await _db.SaveChangesAsync(ct);
             await lease.CommitAsync(ct);
-            return Ok(MapTerminationDraft(draft, source.Fingerprint));
+            return Ok(dto);
         }, ct);
     }
 
@@ -1116,6 +1156,7 @@ public class ContractsController : ControllerBase
         var expectedFingerprint = ReadTerminationFingerprint(request.ExpectedVersion);
         if (expectedFingerprint is null)
             return Conflict(new { message = "Повторно проверьте счета договора перед расторжением." });
+        var evidence = await ReadAvailableTerminationEvidenceAsync(id, request.ConfirmationDocumentId, ct);
 
         return await FinancialSourceLease.RunAsync<ContractDto>(_db, async lease =>
         {
@@ -1139,6 +1180,13 @@ public class ContractsController : ControllerBase
             if (debts.Length != 0 && financialTerms is null)
                 return BadRequest("По договору есть неоплаченные счета. Заполните финансовые условия расторжения.");
 
+            if (request.ConfirmationDocumentId is null)
+                return BadRequest("Приложите письменное подтверждение клиента: письмо или подписанное соглашение.");
+            if (evidence is null)
+                return BadRequest(InvalidTerminationConfirmation);
+            if (!await PinTerminationEvidenceAsync(lease, id, evidence, ct))
+                return Conflict(new { message = InvalidTerminationConfirmation });
+
             var originalStatus = contract.Status;
             var originalValidUntil = contract.ValidUntil;
             var originalAmount = contract.Amount;
@@ -1151,6 +1199,7 @@ public class ContractsController : ControllerBase
             contract.UpdatedAt = now;
             draft ??= StartTerminationProcess(id, now);
             WriteTerminationProcess(draft, request.TerminationDate, terms, terminationReason, financialTerms, source, expectedFingerprint, now);
+            WriteTerminationEvidence(draft, evidence);
             draft.CompletedAtUtc = now;
             ApplyAuditReason(terminationReason);
 
@@ -1988,8 +2037,11 @@ public class ContractsController : ControllerBase
         process.UpdatedAtUtc = now;
     }
 
-    private static ContractTerminationDraftDto MapTerminationDraft(ContractTerminationProcess process, string sourceFingerprint)
-        => new()
+    private async Task<ContractTerminationDraftDto> ReadTerminationDraftAsync(
+        ContractTerminationProcess process, string sourceFingerprint, CancellationToken ct)
+    {
+        var confirmation = await ReadTerminationEvidenceAsync(process.ContractId, process.ConfirmationDocumentId, ct);
+        return new()
         {
             Id = process.Id,
             Version = process.Version,
@@ -2000,7 +2052,10 @@ public class ContractsController : ControllerBase
             FinancialTerms = process.FinancialTerms,
             UpdatedAtUtc = ContractDomainService.NormalizeUtcInstant(process.UpdatedAtUtc),
             NeedsReview = !string.Equals(process.ReviewedSourceFingerprint, sourceFingerprint, StringComparison.Ordinal),
+            HasConfirmation = process.ConfirmationDocumentId.HasValue,
+            Confirmation = confirmation?.ToDto(),
         };
+    }
 
     private static decimal GetContractInvoiceOutstandingAmount(Payment invoice)
     {

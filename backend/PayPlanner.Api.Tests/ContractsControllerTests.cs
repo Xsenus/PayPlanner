@@ -682,7 +682,7 @@ public class ContractsControllerTests
     {
         await using var db = await CreateContextAsync();
         var client = await CreateClientAsync(db);
-        var controller = new ContractsController(db, new NoopFormRequirementsService());
+        var controller = CreateAdminController(db);
 
         var createResult = await controller.Create(
             new UpsertContractRequest
@@ -702,6 +702,7 @@ public class ContractsControllerTests
             createdDto.Id,
             new TerminateContractRequest
             {
+                ConfirmationDocumentId = await AddConfirmationAsync(db, createdDto.Id),
                 ExpectedVersion = await ReadTerminationVersionAsync(controller, createdDto.Id),
                 TerminationDate = new DateTime(2026, 5, 2, 21, 30, 0, DateTimeKind.Utc),
                 Reason = "Соглашение сторон",
@@ -1404,6 +1405,7 @@ public class ContractsControllerTests
             createdDto.Id,
             new TerminateContractRequest
             {
+                ConfirmationDocumentId = await AddConfirmationAsync(db, createdDto.Id),
                 ExpectedVersion = await ReadTerminationVersionAsync(controller, createdDto.Id),
                 TerminationDate = new DateTime(2026, 5, 22),
                 Terms = "Стороны прекращают обязательства по соглашению.",
@@ -1463,6 +1465,59 @@ public class ContractsControllerTests
 
         var badRequest = Assert.IsType<BadRequestObjectResult>(terminateResult.Result);
         Assert.Contains("неоплаченные счета", Assert.IsType<string>(badRequest.Value));
+    }
+
+    [Fact]
+    public async Task Termination_WrittenEvidenceMustBeReadableFromAnEligibleCaseAndPersistsItsVersion()
+    {
+        await using var db = await CreateContextAsync();
+        var contract = new Contract { Number = "SYN-EVIDENCE", Date = new DateTime(2026, 6, 1), Status = ContractStatus.Concluded };
+        var other = new Contract { Number = "SYN-OTHER", Date = new DateTime(2026, 6, 1), Status = ContractStatus.Concluded };
+        db.AddRange(contract, other);
+        await db.SaveChangesAsync();
+        await TerminationEvidenceTestData.EnableCaseAccessAsync(db, 1);
+        var valid = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+        var unrelated = await TerminationEvidenceTestData.AddDocumentAsync(db, other.Id);
+        var missing = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id, available: false);
+        var controller = CreateAdminController(db);
+        var options = Assert.IsType<ContractTerminationCasesDto>(Assert.IsType<OkObjectResult>(
+            (await controller.GetTerminationCases(contract.Id, search: null)).Result).Value);
+        Assert.Contains(options.Items, row => row.Id == valid.ClientCaseId && row.CanUpload);
+        Assert.DoesNotContain(options.Items, row => row.Id == unrelated.ClientCaseId);
+        var preview = await ReadTerminationCheckAsync(controller, contract.Id);
+        var draftAction = await controller.SaveTerminationDraft(contract.Id, new SaveContractTerminationDraftRequest
+        {
+            Terms = "Условия с подтверждением",
+            ConfirmationDocumentId = valid.Id,
+        }, default);
+        var saved = Assert.IsType<ContractTerminationDraftDto>(Assert.IsType<OkObjectResult>(draftAction.Result).Value);
+        Assert.Equal(valid.Id, saved.Confirmation?.Id);
+        Assert.Equal(2, saved.Confirmation?.Version);
+
+        var request = new TerminateContractRequest
+        {
+            ExpectedVersion = preview.Version,
+            DraftId = saved.Id,
+            DraftVersion = saved.Version,
+            TerminationDate = new DateTime(2026, 6, 2),
+            Terms = "Условия с подтверждением",
+        };
+        foreach (int? invalid in new int?[] { null, unrelated.Id, missing.Id })
+        {
+            request.ConfirmationDocumentId = invalid;
+            Assert.IsType<BadRequestObjectResult>((await controller.Terminate(contract.Id, request, default)).Result);
+        }
+        Assert.Equal(ContractStatus.Concluded, (await db.Contracts.AsNoTracking().SingleAsync(item => item.Id == contract.Id)).Status);
+        Assert.Null((await db.ContractTerminationProcesses.AsNoTracking().SingleAsync()).CompletedAtUtc);
+        var fresh = await ReadTerminationCheckAsync(CreateAdminController(db), contract.Id);
+        Assert.Equal(valid.ClientCaseId, fresh.Draft?.Confirmation?.CaseId);
+        request.ConfirmationDocumentId = valid.Id;
+        Assert.IsType<OkObjectResult>((await controller.Terminate(contract.Id, request, default)).Result);
+        var completed = await db.ContractTerminationProcesses.AsNoTracking().SingleAsync();
+        Assert.Equal(valid.Id, completed.ConfirmationDocumentId);
+        Assert.Equal(valid.ClientCaseId, completed.ConfirmationCaseId);
+        Assert.Equal(valid.Version, completed.ConfirmationDocumentVersion);
+        Assert.NotNull(completed.CompletedAtUtc);
     }
 
     [Fact]
@@ -1548,6 +1603,7 @@ public class ContractsControllerTests
         Assert.IsType<ConflictObjectResult>((await freshController.Terminate(contract.Id, finish, default)).Result);
         Assert.Equal(ContractStatus.Concluded, (await db.Contracts.AsNoTracking().SingleAsync()).Status);
         finish.DraftVersion = updated.Version;
+        finish.ConfirmationDocumentId = await AddConfirmationAsync(db, contract.Id, colleague.Id);
         Assert.IsType<OkObjectResult>((await freshController.Terminate(contract.Id, finish, default)).Result);
         Assert.Equal(ContractStatus.Terminated, (await db.Contracts.AsNoTracking().SingleAsync()).Status);
         var process = await db.ContractTerminationProcesses.AsNoTracking().SingleAsync();
@@ -1638,6 +1694,7 @@ public class ContractsControllerTests
         Assert.Null(unchanged.TerminationDate);
 
         request.ExpectedVersion = current.Version;
+        request.ConfirmationDocumentId = await AddConfirmationAsync(db, contract.Id);
         Assert.IsType<OkObjectResult>((await controller.Terminate(contract.Id, request, default)).Result);
         request.Terms = "Повтор не должен переписать условия";
         Assert.IsType<ConflictObjectResult>((await controller.Terminate(contract.Id, request, default)).Result);
@@ -1770,6 +1827,7 @@ public class ContractsControllerTests
         var termination = await controller.Terminate(contract.Id, new TerminateContractRequest
         {
             ExpectedVersion = check.Version,
+            ConfirmationDocumentId = expectedDebt == 0 ? await AddConfirmationAsync(db, contract.Id, user.Id) : null,
             TerminationDate = new DateTime(2026, 7, 1),
             Terms = "Стороны прекращают обязательства",
             Reason = "Соглашение сторон",
@@ -1953,6 +2011,7 @@ public class ContractsControllerTests
             createdDto.Id,
             new TerminateContractRequest
             {
+                ConfirmationDocumentId = await AddConfirmationAsync(db, createdDto.Id),
                 ExpectedVersion = await ReadTerminationVersionAsync(controller, createdDto.Id),
                 TerminationDate = new DateTime(2026, 5, 22),
                 Terms = "Стороны прекращают обязательства.",
@@ -1994,6 +2053,7 @@ public class ContractsControllerTests
             createdDto.Id,
             new TerminateContractRequest
             {
+                ConfirmationDocumentId = await AddConfirmationAsync(db, createdDto.Id),
                 ExpectedVersion = await ReadTerminationVersionAsync(controller, createdDto.Id),
                 TerminationDate = new DateTime(2026, 5, 22),
                 Terms = "Стороны прекращают обязательства.",
@@ -2862,6 +2922,12 @@ public class ContractsControllerTests
         => Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(
             (await controller.GetTerminationCheck(contractId, default)).Result).Value);
 
+    private static async Task<int> AddConfirmationAsync(PaymentContext db, int contractId, int actorId = 1)
+    {
+        await TerminationEvidenceTestData.EnableCaseAccessAsync(db, actorId);
+        return (await TerminationEvidenceTestData.AddDocumentAsync(db, contractId)).Id;
+    }
+
     private static async Task<string> ReadTerminationVersionAsync(ContractsController controller, int contractId)
         => (await ReadTerminationCheckAsync(controller, contractId)).Version;
 
@@ -2871,7 +2937,8 @@ public class ContractsControllerTests
         IEmailService? emailService = null,
         IYandexDiskService? yandexDiskService = null,
         bool includeAdminRoleClaim = false)
-        => new(db, new NoopFormRequirementsService(), emailService: emailService, yandexDiskService: yandexDiskService)
+        => new(db, new NoopFormRequirementsService(), emailService: emailService, yandexDiskService: yandexDiskService,
+            caseDocumentStorage: TerminationEvidenceTestData.Storage)
         {
             ControllerContext = new ControllerContext
             {
@@ -2941,7 +3008,8 @@ public class ContractsControllerTests
             new NoopFormRequirementsService(),
             emailService: emailService,
             notificationService: notificationService,
-            yandexDiskService: yandexDiskService)
+            yandexDiskService: yandexDiskService,
+            caseDocumentStorage: TerminationEvidenceTestData.Storage)
         {
             ControllerContext = new ControllerContext
             {

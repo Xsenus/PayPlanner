@@ -4705,6 +4705,15 @@ namespace PayPlanner.Api.Migrations
                     b.Property<DateTime?>("CompletedAtUtc")
                         .HasColumnType("TEXT");
 
+                    b.Property<int?>("ConfirmationCaseId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("ConfirmationDocumentId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("ConfirmationDocumentVersion")
+                        .HasColumnType("INTEGER");
+
                     b.Property<int>("ContractId")
                         .HasColumnType("INTEGER");
 
@@ -4753,6 +4762,10 @@ namespace PayPlanner.Api.Migrations
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ConfirmationCaseId");
+
+                    b.HasIndex("ConfirmationDocumentId");
 
                     b.HasIndex("ContractId")
                         .IsUnique()
@@ -14839,6 +14852,11 @@ namespace PayPlanner.Api.Migrations
 
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationProcess", b =>
                 {
+                    b.HasOne("PayPlanner.Api.Models.ClientCaseDocument", null)
+                        .WithMany()
+                        .HasForeignKey("ConfirmationDocumentId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("PayPlanner.Api.Models.Contract", null)
                         .WithMany()
                         .HasForeignKey("ContractId")

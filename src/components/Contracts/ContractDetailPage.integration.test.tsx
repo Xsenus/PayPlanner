@@ -124,6 +124,9 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getPaymentsV2: vi.fn(),
     getClientsV2: vi.fn(),
     getContractTerminationCheck: vi.fn(),
+    getContractTerminationCases: vi.fn(),
+    getCaseDocuments: vi.fn(),
+    uploadCaseDocument: vi.fn(),
     saveContractTerminationDraft: vi.fn(),
     terminateContract: vi.fn(),
     updateContract: vi.fn(),
@@ -1080,6 +1083,26 @@ describe('ContractDetailPage integration', () => {
     });
   });
 
+  const evidenceDocument = {
+    id: 171, clientCaseId: 55, documentKey: 'manual:termination', version: 3,
+    documentType: 'Письменное подтверждение расторжения', status: 'Получен', originalFileName: 'agreement.pdf',
+    contentType: 'application/pdf', sizeBytes: 127, uploadedByName: 'CRM',
+    uploadedAt: '2026-05-21T12:00:00Z', isLatestVersion: true,
+  };
+  const evidence = { id: 171, caseId: 55, caseTitle: 'Подтверждение сторон', fileName: 'agreement.pdf', version: 3 };
+
+  async function chooseTerminationEvidence(form: ReturnType<typeof within>) {
+    vi.mocked(apiService.getContractTerminationCases).mockResolvedValue({
+      items: [{ id: 55, title: evidence.caseTitle, canUpload: true }], hasMore: false,
+    });
+    vi.mocked(apiService.getCaseDocuments).mockResolvedValue([evidenceDocument]);
+    fireEvent.click(form.getByRole('button', { name: 'Выбрать или загрузить документ' }));
+    fireEvent.change(await form.findByLabelText('Дело'), { target: { value: '55' } });
+    fireEvent.change(await form.findByLabelText('Документ дела'), { target: { value: '171' } });
+    fireEvent.click(form.getByRole('button', { name: 'Приложить выбранный документ' }));
+    await form.findByText(/agreement.pdf, версия 3/);
+  }
+
   it('checks unpaid invoices before terminating a contract', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
@@ -1113,6 +1136,8 @@ describe('ContractDetailPage integration', () => {
     expect(submit.disabled).toBe(true);
     expect(apiService.terminateContract).not.toHaveBeenCalled();
     fireEvent.change(form.getByLabelText('Финансовые условия'), { target: { value: 'Оплатить остаток до конца месяца' } });
+    expect(submit.disabled).toBe(true);
+    await chooseTerminationEvidence(form);
     fireEvent.click(submit);
 
     await waitFor(() => {
@@ -1131,10 +1156,40 @@ describe('ContractDetailPage integration', () => {
         'Оплатить остаток до конца месяца',
         'review-version',
         undefined,
+        171,
       );
     });
     expect(dialogPromptMock).not.toHaveBeenCalled();
     expect(await screen.findByRole('button', { name: 'Соглашение PDF' })).toBeTruthy();
+  });
+
+  it('uploads a written confirmation through the case workflow and saves its exact document in the draft', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    vi.mocked(apiService.getContractTerminationCases).mockResolvedValue({
+      items: [{ id: 55, title: evidence.caseTitle, canUpload: true }], hasMore: false,
+    });
+    vi.mocked(apiService.getCaseDocuments).mockResolvedValue([]);
+    vi.mocked(apiService.uploadCaseDocument).mockResolvedValue({ ...evidenceDocument, originalFileName: 'signed.pdf', version: 1 });
+    vi.mocked(apiService.saveContractTerminationDraft).mockResolvedValue({
+      id: 'uploaded-draft', version: 'draft-v1', step: 'Conditions', needsReview: false,
+      updatedAtUtc: '2026-05-21T12:00:00Z', confirmation: { ...evidence, fileName: 'signed.pdf', version: 1 },
+    });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    await form.findByText(/нет счетов с неоплаченным остатком/);
+    fireEvent.click(form.getByRole('button', { name: 'Выбрать или загрузить документ' }));
+    fireEvent.change(await form.findByLabelText('Дело'), { target: { value: '55' } });
+    const file = new File(['synthetic signed letter'], 'signed.pdf', { type: 'application/pdf' });
+    fireEvent.change(await form.findByLabelText('Загрузить письмо или соглашение'), { target: { files: [file] } });
+    await form.findByText(/signed.pdf, версия 1/);
+    expect(apiService.uploadCaseDocument).toHaveBeenCalledWith(55, file, {
+      documentType: 'Письменное подтверждение расторжения', status: 'Получен',
+    });
+    fireEvent.click(form.getByRole('button', { name: 'Сохранить черновик' }));
+    await waitFor(() => expect(apiService.saveContractTerminationDraft).toHaveBeenCalledWith(77,
+      expect.objectContaining({ confirmationDocumentId: 171, clearConfirmation: false }), expect.any(AbortSignal)));
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
 
   it('preserves the draft and requires a new decision after the server rejects a stale review', async () => {
@@ -1151,6 +1206,7 @@ describe('ContractDetailPage integration', () => {
     await form.findByText(/Счетов с неоплаченным остатком: 2/);
     fireEvent.change(form.getByLabelText('Условия расторжения'), { target: { value: 'Согласованные условия' } });
     fireEvent.change(form.getByLabelText('Финансовые условия'), { target: { value: 'Погасить остаток отдельно' } });
+    await chooseTerminationEvidence(form);
     fireEvent.click(form.getByRole('button', { name: 'Оформить расторжение' }));
     expect(await form.findByText(/Сверьте обновлённые сведения/)).toBeTruthy();
     expect(apiService.terminateContract).toHaveBeenCalledTimes(1);
@@ -1160,9 +1216,9 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(button);
     await waitFor(() => expect(apiService.terminateContract).toHaveBeenCalledTimes(2));
     expect(apiService.terminateContract).toHaveBeenNthCalledWith(1, 77, expect.any(String),
-      'Согласованные условия', null, 'Погасить остаток отдельно', 'old-version', undefined);
+      'Согласованные условия', null, 'Погасить остаток отдельно', 'old-version', undefined, 171);
     expect(apiService.terminateContract).toHaveBeenNthCalledWith(2, 77, expect.any(String),
-      'Согласованные условия', null, 'Погасить остаток отдельно', 'updated-version', undefined);
+      'Согласованные условия', null, 'Погасить остаток отдельно', 'updated-version', undefined, 171);
     expect(dialogConfirmMock).toHaveBeenCalledTimes(2);
   });
 
@@ -1190,6 +1246,7 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.saveContractTerminationDraft).toHaveBeenCalledWith(77, {
       terminationDate: '2026-05-22', terms: 'Сохранённые условия', reason: '', financialTerms: '',
       reviewedVersion: 'first-review', draftId: undefined, draftVersion: undefined,
+      confirmationDocumentId: undefined, clearConfirmation: false,
     }, expect.any(AbortSignal));
     first.unmount();
 
@@ -1208,6 +1265,7 @@ describe('ContractDetailPage integration', () => {
     const oldDraft = {
       id: 'draft-id', version: 'draft-v1', step: 'Conditions' as const, terminationDate: '2026-05-22',
       terms: 'Ранее сохранено', needsReview: false, updatedAtUtc: '2026-05-21T12:00:00Z',
+      confirmation: evidence, hasConfirmation: true,
     };
     const currentDraft = { ...oldDraft, version: 'draft-v2', terms: 'Новые условия коллеги' };
     vi.mocked(apiService.getContractTerminationCheck)
@@ -1232,7 +1290,7 @@ describe('ContractDetailPage integration', () => {
     expect(terms.value).toBe('Новые условия коллеги');
     fireEvent.click(form.getByRole('button', { name: 'Оформить расторжение' }));
     await waitFor(() => expect(apiService.terminateContract).toHaveBeenCalledWith(
-      77, '2026-05-22', 'Новые условия коллеги', null, null, 'review-2', currentDraft,
+      77, '2026-05-22', 'Новые условия коллеги', null, null, 'review-2', currentDraft, 171,
     ));
   });
 
@@ -1246,6 +1304,7 @@ describe('ContractDetailPage integration', () => {
     const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
     await form.findByText(/нет счетов с неоплаченным остатком/);
     fireEvent.change(form.getByLabelText('Условия расторжения'), { target: { value: 'Условия' } });
+    await chooseTerminationEvidence(form);
     fireEvent.click(form.getByRole('button', { name: 'Оформить расторжение' }));
     rolePermissionsResult.contracts.canEdit = false;
     rerender(<ContractDetailPage contractId={77} onBack={onBack} />);
@@ -1265,6 +1324,7 @@ describe('ContractDetailPage integration', () => {
     const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
     await form.findByText(/нет счетов с неоплаченным остатком/);
     fireEvent.change(form.getByLabelText('Условия расторжения'), { target: { value: 'Условия' } });
+    await chooseTerminationEvidence(form);
     fireEvent.click(form.getByRole('button', { name: 'Оформить расторжение' }));
     await form.findByText(/Ответ не получен/);
     fireEvent.click(form.getByRole('button', { name: 'Оформить расторжение' }));

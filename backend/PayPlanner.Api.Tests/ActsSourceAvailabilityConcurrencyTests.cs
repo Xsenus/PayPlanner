@@ -144,14 +144,18 @@ public sealed class ActsSourceAvailabilityConcurrencyTests(PostgreSqlMigratedTem
     [InlineData("Contracts")]
     [InlineData("Invoices")]
     [InlineData("Payments")]
+    [InlineData("ClientCases")]
+    [InlineData("ClientCaseDocuments")]
     public async Task Termination_ConflictsWithLockedSourcesAndCanBeConfirmedAfterRelease(string table)
     {
         await using var f = await CreateAsync();
         if (f is null) return;
         f.Source.Invoice.ContractId = f.Source.Contract.Id;
         await f.Source.Db.SaveChangesAsync();
+        await TerminationEvidenceTestData.EnableCaseAccessAsync(f.Source.Db, f.Source.Actor.Id);
+        var evidence = await TerminationEvidenceTestData.AddDocumentAsync(f.Source.Db, f.Source.Contract.Id);
         await using var writer = f.Open();
-        var controller = new ContractsController(writer, new NoopRequirements())
+        var controller = new ContractsController(writer, new NoopRequirements(), caseDocumentStorage: TerminationEvidenceTestData.Storage)
         {
             ControllerContext = f.Source.Controller.ControllerContext,
         };
@@ -165,6 +169,7 @@ public sealed class ActsSourceAvailabilityConcurrencyTests(PostgreSqlMigratedTem
             Terms = "Synthetic terms",
             FinancialTerms = "Synthetic debt terms",
             ExpectedVersion = preview.Version,
+            ConfirmationDocumentId = evidence.Id,
         };
 
         var rowId = table switch
@@ -172,6 +177,8 @@ public sealed class ActsSourceAvailabilityConcurrencyTests(PostgreSqlMigratedTem
             "Contracts" => contractId,
             "Invoices" => f.Source.Invoice.InvoiceId!.Value,
             "Payments" => f.Source.Invoice.Id,
+            "ClientCases" => evidence.ClientCaseId,
+            "ClientCaseDocuments" => evidence.Id,
             _ => throw new ArgumentOutOfRangeException(nameof(table)),
         };
         await using var blocker = f.Open();

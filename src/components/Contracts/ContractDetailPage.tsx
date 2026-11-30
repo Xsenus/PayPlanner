@@ -223,7 +223,7 @@ export function ContractDetailPage({
   const [editMode, setEditMode] = useState(false);
   const canTerminate = canView && (isAdmin || rolePermissions.contracts.canEdit);
   const terminationOwner = useDocumentDeliveryOwner(JSON.stringify([
-    detailScope, user?.companyIds, user?.departmentId, rolePermissions.contracts, canTerminate, canViewInvoices,
+    detailScope, user?.companyIds, user?.departmentId, rolePermissions.contracts, rolePermissions.cases, canTerminate, canViewInvoices,
     requiresFinancialActionReason, contract?.status, editMode,
   ]));
   const [terminationDraft, setTerminationDraft] = useState<{
@@ -848,7 +848,7 @@ export function ContractDetailPage({
   };
 
   const submitTermination = async (input: ContractTerminationDraft, expectedVersion: string,
-    draft: SavedContractTerminationDraft | undefined, owner: DocumentDeliveryRead) => {
+    draft: SavedContractTerminationDraft | undefined, confirmationDocumentId: number, owner: DocumentDeliveryRead) => {
     if (!canTerminate || !owner.isCurrent() || contract?.id !== contractId || workflowSaving || editMode) return;
     const operation = terminationOwner.begin('terminate');
     if (!operation) return;
@@ -865,7 +865,7 @@ export function ContractDetailPage({
         return;
       }
       const updated = await apiService.terminateContract(
-        contractId, input.date, input.terms, input.reason || null, input.financialTerms || null, expectedVersion, draft,
+        contractId, input.date, input.terms, input.reason || null, input.financialTerms || null, expectedVersion, draft, confirmationDocumentId,
       );
       if (!operation.isCurrent()) return;
       if (updated?.id !== contractId || updated.status !== 'Terminated') {
@@ -2372,7 +2372,7 @@ export function ContractDetailPage({
               setTerminationDraft(previous => previous?.owner === terminationDraft.owner
                 ? { ...previous, open: false, resumable } : previous);
             }}
-            onSubmit={(input, version, draft) => submitTermination(input, version, draft, terminationDraft.owner)} />
+            onSubmit={(input, version, draft, confirmationDocumentId) => submitTermination(input, version, draft, confirmationDocumentId, terminationDraft.owner)} />
         ) : null}
       {imagePrintRequest && canView && canExport && contract.id === contractId && imagePrintRequest.scope === printScope && imagePrintRequest.documentId === contract.id ? (
         <DocumentImagePrintDialog key={`${contract.id}:${imagePrintRequest.generation}`} owner={imagePrintRequest.owner}

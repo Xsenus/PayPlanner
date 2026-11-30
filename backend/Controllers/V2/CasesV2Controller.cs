@@ -6051,6 +6051,8 @@ public partial class CasesV2Controller : ControllerBase
         await _db.Entry(document).ReloadAsync(ct);
         if (_db.Entry(document).State == EntityState.Detached) return NotFound();
         storagePath = document.StoragePath;
+        if (await _db.ContractTerminationProcesses.AsNoTracking().AnyAsync(process => process.ConfirmationDocumentId == documentId, ct))
+            return Conflict(new { message = "Документ приложен к расторжению договора. Его нужно сохранить." });
         var deletion = _productStorageDeletion is null ? "legacy" : await _productStorageDeletion.DeleteAsync(
             LegacyStorageSources.CaseDocuments, document.Id, document.OriginalFileName, document.ContentType,
             _caseDocumentStorage.ResolvePath(storagePath), User.GetUserId(), ct);
@@ -10860,6 +10862,8 @@ public partial class CasesV2Controller : ControllerBase
     {
         var result = await CaseEditTransaction.RunDeleteAsync(_db, User, id, async (e, _) =>
         {
+            if (await _db.ContractTerminationProcesses.AsNoTracking().AnyAsync(process => process.ConfirmationCaseId == id, ct))
+                return Conflict(new { message = "В деле есть документ, приложенный к расторжению договора. Его нужно сохранить." });
             // Soft-deleted cases can be restored from the audit; their document
             // objects must stay intact. A hard delete follows attachment retention.
             if (!_db.UseObjectAuditModel && _productStorageDeletion is not null)

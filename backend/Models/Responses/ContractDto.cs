@@ -89,4 +89,12 @@ public sealed class ContractTerminationDraftDto
     public string? FinancialTerms { get; set; }
     public DateTime UpdatedAtUtc { get; set; }
     public bool NeedsReview { get; set; }
+    public bool HasConfirmation { get; set; }
+    public ContractTerminationConfirmationDto? Confirmation { get; set; }
 }
+
+public sealed record ContractTerminationConfirmationDto(int Id, int CaseId, string CaseTitle, string FileName, int Version);
+
+public sealed record ContractTerminationCaseDto(int Id, string Title, string? CaseNumber, bool CanUpload);
+
+public sealed record ContractTerminationCasesDto(IReadOnlyList<ContractTerminationCaseDto> Items, bool HasMore);

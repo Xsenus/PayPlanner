@@ -4802,6 +4802,15 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Property<DateTime?>("CompletedAtUtc")
                         .HasColumnType("timestamp without time zone");
 
+                    b.Property<int?>("ConfirmationCaseId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("ConfirmationDocumentId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("ConfirmationDocumentVersion")
+                        .HasColumnType("integer");
+
                     b.Property<int>("ContractId")
                         .HasColumnType("integer");
 
@@ -4850,6 +4859,10 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ConfirmationCaseId");
+
+                    b.HasIndex("ConfirmationDocumentId");
 
                     b.HasIndex("ContractId")
                         .IsUnique()
@@ -15151,6 +15164,11 @@ namespace PayPlanner.Api.Migrations.PostgreSql
 
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationProcess", b =>
                 {
+                    b.HasOne("PayPlanner.Api.Models.ClientCaseDocument", null)
+                        .WithMany()
+                        .HasForeignKey("ConfirmationDocumentId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("PayPlanner.Api.Models.Contract", null)
                         .WithMany()
                         .HasForeignKey("ContractId")

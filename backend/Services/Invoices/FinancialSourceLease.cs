@@ -146,6 +146,13 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
         RefreshCleanTracker();
     }
 
+    public async Task AcquireTerminationEvidenceAsync(int caseId, int documentId, CancellationToken ct)
+    {
+        // The ordinary case-document delete path first acquires the same case row.
+        await LockAsync(Root.ClientCases, Ids([caseId]), ct);
+        await LockAsync(Root.ClientCaseDocuments, Ids([documentId]), ct);
+    }
+
     private static void RequireCleanTracker(PaymentContext db)
     {
         db.ChangeTracker.DetectChanges();
@@ -261,6 +268,8 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
         // Every new root lease is nonblocking, including cross-contract admission.
         var query = root switch
         {
+            Root.ClientCases => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"ClientCases\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
+            Root.ClientCaseDocuments => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"ClientCaseDocuments\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
             Root.Invoices => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Invoices\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
             Root.Payments => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Payments\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
             Root.Acts => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Acts\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
@@ -312,7 +321,7 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
         }
     }
 
-    private enum Root { Invoices, Payments, Acts, Contracts, Clients, LegalEntities }
+    private enum Root { Invoices, Payments, Acts, Contracts, Clients, LegalEntities, ClientCases, ClientCaseDocuments }
     private sealed class SourceChangedException : Exception { }
     private sealed class SourceGraphTooLargeException : Exception { }
     private sealed record ActRoot(int Id, int? InvoiceId, int? ClientId, int? LegalEntityId);

@@ -467,6 +467,9 @@ public class PaymentContext : DbContext
             entity.Property(process => process.FinancialTerms).HasMaxLength(2000);
             entity.Property(process => process.ReviewedSourceFingerprint).HasMaxLength(64);
             entity.HasOne<Contract>().WithMany().HasForeignKey(process => process.ContractId);
+            entity.HasOne<ClientCaseDocument>().WithMany().HasForeignKey(process => process.ConfirmationDocumentId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(process => process.ConfirmationCaseId);
             entity.HasIndex(process => process.ContractId)
                 .IsUnique()
                 .HasFilter("\"CompletedAtUtc\" IS NULL")

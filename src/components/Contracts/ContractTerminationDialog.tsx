@@ -4,7 +4,8 @@ import { useDialog } from '../../hooks/useDialog';
 import type { DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { ApiHttpFailure, apiService } from '../../services/api';
-import type { ContractTerminationCheck, SavedContractTerminationDraft } from '../../types';
+import type { ContractTerminationCheck, ContractTerminationConfirmation, SavedContractTerminationDraft } from '../../types';
+import { ContractTerminationEvidencePicker } from './ContractTerminationEvidencePicker';
 import { todayYMD, toDateInputValue, toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
@@ -23,7 +24,8 @@ type Props = {
   canViewInvoices: boolean;
   owner: DocumentDeliveryRead;
   onClose: (hasDraft: boolean, saved?: boolean) => void;
-  onSubmit: (draft: ContractTerminationDraft, expectedVersion: string, savedDraft?: SavedContractTerminationDraft) => Promise<void>;
+  onSubmit: (draft: ContractTerminationDraft, expectedVersion: string, savedDraft: SavedContractTerminationDraft | undefined,
+    confirmationDocumentId: number) => Promise<void>;
 };
 
 const initialFields = (draft?: SavedContractTerminationDraft | null): ContractTerminationDraft => ({
@@ -66,6 +68,9 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
   const [draft, setDraft] = useState<ContractTerminationDraft>(() => initialFields());
   const [baseDraft, setBaseDraft] = useState<SavedContractTerminationDraft>();
   const [summary, setSummary] = useState<ContractTerminationCheck | null>(null);
+  const [confirmation, setConfirmation] = useState<ContractTerminationConfirmation | null>(null);
+  const [clearConfirmation, setClearConfirmation] = useState(false);
+  const [choosingConfirmation, setChoosingConfirmation] = useState(false);
   const [checkError, setCheckError] = useState('');
   const [submitError, setSubmitError] = useState('');
   const [reviewChanged, setReviewChanged] = useState(false);
@@ -83,6 +88,7 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
         initialRead.current = true;
         setDraft(initialFields(result.draft));
         setBaseDraft(result.draft ?? undefined);
+        setConfirmation(result.draft?.confirmation ?? null);
         setLoaded(true);
       }
       setSummary(result);
@@ -99,7 +105,8 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
   const draftChanged = Boolean(summary && (summary.draft?.id !== baseDraft?.id || summary.draft?.version !== baseDraft?.version));
 
   const submit = async (action: 'save' | 'finish') => {
-    if (submission.current || !owner.isCurrent() || !summary || draftChanged || (action === 'finish' && !validDraft)) return;
+    if (submission.current || !owner.isCurrent() || !summary || draftChanged || choosingConfirmation) return;
+    if (action === 'finish' && (!validDraft || !confirmation)) return;
     const controller = new AbortController();
     submission.current = controller;
     const isCurrent = () => !controller.signal.aborted && owner.isCurrent();
@@ -118,6 +125,8 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
           reviewedVersion: summary.version,
           draftId: baseDraft?.id,
           draftVersion: baseDraft?.version,
+          confirmationDocumentId: confirmation?.id,
+          clearConfirmation,
         }, controller.signal);
         if (!isCurrent()) return;
         if (!isSavedDraft(saved) || (baseDraft && (saved.id !== baseDraft.id || saved.version === baseDraft.version))) {
@@ -135,7 +144,7 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
         variant: 'danger',
       }) || !isCurrent()) return;
 
-      await onSubmit(input, summary.version, baseDraft);
+      if (confirmation) await onSubmit(input, summary.version, baseDraft, confirmation.id);
     } catch (error) {
       if (!isCurrent()) return;
       if (error instanceof ApiHttpFailure && error.status === 409) {
@@ -192,6 +201,27 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
               <textarea required={summary?.hasUnpaidInvoices} maxLength={2000} rows={2} value={draft.financialTerms}
                 onChange={event => setDraft({ ...draft, financialTerms: event.target.value })} className={inputClass} />
             </label>
+            <div className="space-y-2 rounded-lg border border-slate-200 p-3 text-sm">
+              <p className="font-medium">Письменное подтверждение клиента</p>
+              {confirmation ? (
+                <p>{confirmation.fileName}, версия {confirmation.version}. Дело «{confirmation.caseTitle}».</p>
+              ) : <p className="text-slate-600">Для оформления приложите письмо клиента или подписанное соглашение.</p>}
+              {baseDraft?.hasConfirmation && !confirmation && !clearConfirmation
+                ? <p className="text-amber-800">К сохранённому документу сейчас нет доступа. Для оформления выберите доступный документ.</p> : null}
+              {choosingConfirmation ? (
+                <ContractTerminationEvidencePicker contractId={contractId} owner={owner}
+                  onSelect={file => { setConfirmation(file); setClearConfirmation(false); setChoosingConfirmation(false); }}
+                  onClose={() => setChoosingConfirmation(false)} />
+              ) : (
+                <div className="flex flex-wrap gap-3">
+                  <button type="button" className="font-medium text-blue-700 underline" onClick={() => setChoosingConfirmation(true)}>
+                    {confirmation ? 'Выбрать другой документ' : 'Выбрать или загрузить документ'}
+                  </button>
+                  {confirmation ? <button type="button" className="font-medium text-slate-700 underline"
+                    onClick={() => { setConfirmation(null); setClearConfirmation(true); }}>Открепить документ</button> : null}
+                </div>
+              )}
+            </div>
             <p className="text-sm text-slate-600">Финансовые условия сохраняются в договоре. Оплаты и остатки по счетам оформляются отдельно.</p>
           </fieldset>
           {checkError ? (
@@ -209,6 +239,9 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
               <button type="button" className="font-medium underline" onClick={() => {
                 setBaseDraft(summary?.draft ?? undefined);
                 setDraft(initialFields(summary?.draft));
+                setConfirmation(summary?.draft?.confirmation ?? null);
+                setClearConfirmation(false);
+                setChoosingConfirmation(false);
               }}>{summary?.draft ? 'Загрузить сохранённый черновик' : 'Загрузить актуальные условия'}</button>
             </div>
           ) : null}
@@ -216,11 +249,11 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
           <div className="flex flex-wrap justify-end gap-2">
             <button type="button" disabled={busy !== null} onClick={close}
               className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">Закрыть</button>
-            <button type="button" disabled={busy !== null || !summary || draftChanged} onClick={() => void submit('save')}
+            <button type="button" disabled={busy !== null || !summary || draftChanged || choosingConfirmation} onClick={() => void submit('save')}
               className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">
               {busy === 'save' ? 'Сохраняем черновик…' : 'Сохранить черновик'}
             </button>
-            <button type="submit" disabled={busy !== null || !summary || draftChanged || !validDraft} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+            <button type="submit" disabled={busy !== null || !summary || draftChanged || choosingConfirmation || !validDraft || !confirmation} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
               {busy === 'finish' ? 'Проверяем расторжение…' : 'Оформить расторжение'}
             </button>
           </div>

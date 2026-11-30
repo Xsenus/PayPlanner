@@ -3928,6 +3928,23 @@ export interface SavedContractTerminationDraft {
   financialTerms?: string | null;
   updatedAtUtc: string;
   needsReview: boolean;
+  hasConfirmation?: boolean;
+  confirmation?: ContractTerminationConfirmation | null;
+}
+
+export interface ContractTerminationConfirmation {
+  id: number;
+  caseId: number;
+  caseTitle: string;
+  fileName: string;
+  version: number;
+}
+
+export interface ContractTerminationCase {
+  id: number;
+  title: string;
+  caseNumber?: string | null;
+  canUpload: boolean;
 }
 
 

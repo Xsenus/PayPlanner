@@ -74,6 +74,59 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         Assert.Equal("Новый черновик после завершения", Assert.Single(rows, row => row.CompletedAtUtc == null).Terms);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WrittenConfirmationUpgradeRetainsExistingDraftAndProtectsItsDocument(bool postgres)
+    {
+        await using var database = postgres ? await template.CreateDatabaseAsync("pp_term_evidence_migration_") : null;
+        await using var sqlite = postgres ? null : new SqliteConnection("Data Source=:memory:");
+        if (sqlite is not null) await sqlite.OpenAsync();
+        await using PaymentContext db = postgres
+            ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database!.ConnectionString).Options)
+            : new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(sqlite!).UsePayPlannerSqliteMigrations().Options);
+        var previous = postgres ? "20261130180407_AddContractTerminationProcessesPostgreSql" : "20261130180400_AddContractTerminationProcesses";
+        // Seed a real previous-schema draft without referencing the new columns.
+        await db.Database.MigrateAsync(previous);
+        var contract = new Contract { Number = "SYN-EVIDENCE-MIGRATION", Date = new DateTime(2026, 5, 1) };
+        db.Add(contract);
+        await db.SaveChangesAsync();
+        var draftId = Guid.NewGuid();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "ContractTerminationProcesses"
+                ("Id", "ContractId", "Version", "Step", "Terms", "SourceSnapshotJson", "CreatedAtUtc", "UpdatedAtUtc")
+            VALUES ({draftId}, {contract.Id}, {Guid.NewGuid()}, {"Conditions"}, {"Прежние условия"}, {"{}"}, '1970-01-01 00:00:00', '1970-01-01 00:00:00')
+            """);
+        await db.Database.MigrateAsync();
+        var draft = await db.ContractTerminationProcesses.SingleAsync(item => item.Id == draftId);
+        Assert.Equal("Прежние условия", draft.Terms);
+        Assert.Null(draft.ConfirmationDocumentId);
+        var evidence = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+        draft.ConfirmationDocumentId = evidence.Id;
+        draft.ConfirmationCaseId = evidence.ClientCaseId;
+        draft.ConfirmationDocumentVersion = evidence.Version;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        if (postgres)
+        {
+            var deletion = await Assert.ThrowsAsync<PostgresException>(() =>
+                db.ClientCaseDocuments.Where(item => item.Id == evidence.Id).ExecuteDeleteAsync());
+            Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, deletion.SqlState);
+            var revert = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(previous));
+            Assert.Equal(PostgresErrorCodes.CheckViolation, revert.SqlState);
+        }
+        else
+        {
+            var deletion = await Assert.ThrowsAsync<SqliteException>(() =>
+                db.ClientCaseDocuments.Where(item => item.Id == evidence.Id).ExecuteDeleteAsync());
+            Assert.Equal(19, deletion.SqliteErrorCode);
+            var revert = await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(previous));
+            Assert.Equal(19, revert.SqliteErrorCode);
+        }
+        Assert.False(db.Database.HasPendingModelChanges());
+        Assert.Equal(evidence.Id, (await db.ContractTerminationProcesses.AsNoTracking().SingleAsync()).ConfirmationDocumentId);
+    }
+
     private static ContractTerminationProcess Draft(int contractId, string terms)
         => new()
         {
