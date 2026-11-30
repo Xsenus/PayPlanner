@@ -293,6 +293,10 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
             ) : !checkError ? <p role="status" className="text-sm text-slate-600">Загружаем условия и проверяем счета договора…</p> : null}
             {canViewInvoices && summary?.invoices?.length ? (
               <ContractTerminationInvoiceReview invoices={summary.invoices} decisions={installmentDecisions}
+                settlementReview={{ contractId, reviewedVersion: summary.version, owner, onRefresh: () => {
+                  setReviewChanged(true);
+                  setCheckAttempt(value => value + 1);
+                } }}
                 onDecisionChange={summary.canEditInstallmentDecisions && !draftChanged ? editInstallmentDecision : undefined}
                 onSuspend={summary.canEditInstallmentDecisions && baseDraft && !draftChanged && !installmentDecisionsEdited
                   ? paymentId => void changeInstallmentSuspension(paymentId) : undefined}

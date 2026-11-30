@@ -3987,6 +3987,12 @@ export class ApiService {
     });
   }
 
+  async getContractTerminationSettlementPreview(id: number, paymentId: number, reviewedVersion: string, signal: AbortSignal) {
+    return this.request<ContractTerminationSettlementPreview>(`/contracts/${id}/termination-invoices/${paymentId}/settlement-preview`, {
+      method: 'POST', body: JSON.stringify({ reviewedVersion }), signal,
+    });
+  }
+
   async cancelContract(id: number, reason: string) {
     return this.request<Contract>(`/contracts/${id}/cancel`, {
       method: 'POST',
@@ -10086,6 +10092,7 @@ import type {
   ContractTerminationCase,
   ContractTerminationInstallmentDecision,
   ContractTerminationScheduleState,
+  ContractTerminationSettlementPreview,
   ContractTerminationConfirmationPreview,
   ContractTerminationConfirmationRequest,
   SavedContractTerminationDraft,

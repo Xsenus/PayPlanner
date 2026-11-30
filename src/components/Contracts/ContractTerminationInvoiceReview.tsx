@@ -1,7 +1,10 @@
+import { useState } from 'react';
+import type { DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import type { ContractTerminationInstallmentDecision, ContractTerminationInvoice, PaymentStatus } from '../../types';
 import { hasOpenTerminationInstallments } from '../../utils/contracts';
 import { toRuDate } from '../../utils/dateUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
+import { ContractTerminationSettlementPreview } from './ContractTerminationSettlementPreview';
 
 const statusLabels: Record<PaymentStatus, string> = {
   Pending: 'Ожидает оплаты',
@@ -25,9 +28,11 @@ type Props = {
   onDecisionChange?: (paymentId: number, action: ContractTerminationInstallmentDecision['action'] | '') => void;
   onSuspend?: (paymentId: number) => void;
   onResume?: (paymentId: number, suspensionId: string) => void;
+  settlementReview: { contractId: number; reviewedVersion: string; owner: DocumentDeliveryRead; onRefresh: () => void };
 };
 
-export function ContractTerminationInvoiceReview({ invoices, decisions, onDecisionChange, onSuspend, onResume }: Props) {
+export function ContractTerminationInvoiceReview({ invoices, decisions, onDecisionChange, onSuspend, onResume, settlementReview }: Props) {
+  const [reviewedPaymentId, setReviewedPaymentId] = useState<number>();
   const actions = new Map(decisions.map(item => [item.paymentId, item.action]));
   return (
     <details className="rounded-lg border border-slate-200 p-3 text-sm">
@@ -100,6 +105,13 @@ export function ContractTerminationInvoiceReview({ invoices, decisions, onDecisi
               <button type="button" className="rounded border border-slate-300 px-2 py-1 font-medium"
                 onClick={() => onSuspend(invoice.paymentId)}>Приостановить график</button>
             ) : null}
+            {reviewedPaymentId === invoice.paymentId ? (
+              <ContractTerminationSettlementPreview {...settlementReview} paymentId={invoice.paymentId}
+                onClose={() => setReviewedPaymentId(undefined)} />
+            ) : (
+              <button type="button" className="rounded border border-slate-300 px-2 py-1 font-medium"
+                onClick={() => setReviewedPaymentId(invoice.paymentId)}>Проверить документы и расчёт сторно</button>
+            )}
           </section>
         ))}
       </div>

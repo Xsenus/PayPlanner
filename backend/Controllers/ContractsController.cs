@@ -1164,6 +1164,12 @@ public partial class ContractsController : ControllerBase
         int id, int paymentId, [FromBody] ChangeTerminationInstallmentSuspensionRequest request, CancellationToken ct)
         => ChangeInstallmentSuspensionAsync(id, paymentId, request, ct);
 
+    [HttpPost("{id:int}/termination-invoices/{paymentId:int}/settlement-preview")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public Task<ActionResult<ContractTerminationSettlementPreviewDto>> GetTerminationSettlementPreview(
+        int id, int paymentId, [FromBody] PreviewTerminationSettlementRequest request, CancellationToken ct)
+        => PreviewTerminationSettlementAsync(id, paymentId, request.ReviewedVersion, ct);
+
     [HttpPost("{id:int}/mark-concluded")]
     public async Task<ActionResult<ContractDto>> MarkConcluded(int id, CancellationToken ct)
     {

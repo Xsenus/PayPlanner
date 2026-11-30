@@ -3945,6 +3945,42 @@ export interface ContractTerminationScheduleState {
   draftVersion?: string | null;
 }
 
+export interface ContractTerminationSettlementPreview {
+  paymentId: number;
+  invoiceNumber?: string | null;
+  acts?: ContractTerminationClosingAct[] | null;
+  actsNeedReview: boolean;
+  calculation?: ContractTerminationReversalPreview | null;
+  calculationIssue?: string | null;
+}
+
+export interface ContractTerminationClosingAct {
+  id: number;
+  number: string;
+  date: string;
+  amount: number;
+  workflowStatus: ActWorkflowStatus;
+  isCorrection: boolean;
+  linkedToInvoice: boolean;
+  requiresDocumentReview: boolean;
+}
+
+export interface ContractTerminationReversalPreview {
+  invoiceAmount: number;
+  currentAccrual: number;
+  adjustment: number;
+  adjustedAccrual: number;
+  recordedPayments: number;
+  balance: number;
+  items: Array<{
+    paymentId: number;
+    dueDate: string;
+    scheduledAmount: number;
+    recordedPayments: number;
+    adjustment: number;
+  }>;
+}
+
 export interface ContractTerminationInstallment {
   paymentId: number;
   dueDate: string;

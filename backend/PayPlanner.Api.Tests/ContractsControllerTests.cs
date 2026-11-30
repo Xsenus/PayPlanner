@@ -2246,6 +2246,148 @@ public class ContractsControllerTests
         Assert.Null(Assert.Single(finishedReview.Invoices!).InstallmentSuspension);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task TerminationSettlementPreview_SeparatesRecordedPaymentsAndReviewsScopedActs(bool hideActs, bool mixedPayments)
+    {
+        await using var db = await CreateContextAsync();
+        await TerminationEvidenceTestData.EnableCaseAccessAsync(db, 1);
+        var date = new DateTime(2026, 6, 1);
+        var client = await CreateClientAsync(db);
+        var invoice = await CreateInvoicePaymentAsync(db, "SYN-PREVIEW", date, 100_000m);
+        invoice.ClientId = client.Id;
+        var contract = new Contract
+        {
+            Number = "SYN-SETTLEMENT-PREVIEW",
+            Date = date,
+            Status = ContractStatus.Concluded,
+            ContractInvoices = [new ContractInvoice { InvoiceId = invoice.Id }],
+            ClientContracts = [new ClientContract { ClientId = client.Id }],
+        };
+        db.Add(contract);
+        var first = Installment(40_000m, 40_000m, PaymentStatus.Completed, 0);
+        var partial = Installment(30_000m, 10_000m, PaymentStatus.Processing, 1);
+        var pending = Installment(20_000m, 0m, PaymentStatus.Pending, 2);
+        var cancelled = Installment(10_000m, 0m, PaymentStatus.Cancelled, 3);
+        db.AddRange(first, partial, pending, cancelled);
+        if (mixedPayments)
+        {
+            var otherPayment = Installment(100m, 0m, PaymentStatus.Pending, 4);
+            otherPayment.SystemNotes = string.Empty;
+            db.Add(otherPayment);
+        }
+        await db.SaveChangesAsync();
+        var signed = new Act
+        {
+            Number = "SYN-SIGNED",
+            Date = date,
+            Amount = 50_000m,
+            ClientId = client.Id,
+            InvoiceId = partial.Id,
+            Status = ActStatus.Signed,
+            SignedAt = date.AddDays(2),
+        };
+        var unlinked = new Act
+        {
+            Number = "SYN-UNLINKED",
+            Date = date,
+            Amount = 1_000m,
+            ClientId = client.Id,
+            ContractActs = [new ContractAct { ContractId = contract.Id }],
+        };
+        var unrelatedClient = await CreateClientAsync(db);
+        var mislinked = new Act
+        {
+            Number = "SYN-OTHER-OWNER",
+            Date = date,
+            Amount = 90_000m,
+            ClientId = unrelatedClient.Id,
+            InvoiceId = invoice.Id,
+        };
+        db.AddRange(signed, unlinked, mislinked);
+        await db.SaveChangesAsync();
+        var correction = new Act
+        {
+            Number = "SYN-CORRECTION",
+            Date = date.AddDays(3),
+            Amount = 2_000m,
+            ClientId = client.Id,
+            OriginalActId = signed.Id,
+        };
+        db.Add(correction);
+        await db.SaveChangesAsync();
+
+        var controller = CreateAdminController(db);
+        if (hideActs)
+        {
+            var staff = await CreateContractUserAsync(db, "preview-accounts-only", true, true, true);
+            db.RolePermissions.Add(new RolePermission { RoleId = staff.RoleId, Section = RolePermissionCatalog.Accounts, CanView = true, ViewScope = DataVisibilityScope.All });
+            await db.SaveChangesAsync();
+            controller = CreateControllerForUser(db, staff.Id);
+        }
+        var reviewed = await ReadTerminationCheckAsync(controller, contract.Id);
+        var request = new PreviewTerminationSettlementRequest { ReviewedVersion = reviewed.Version };
+        Assert.IsType<NotFoundResult>((await controller.GetTerminationSettlementPreview(contract.Id, first.Id, request, default)).Result);
+        var result = await controller.GetTerminationSettlementPreview(contract.Id, invoice.Id, request, default);
+        var preview = Assert.IsType<ContractTerminationSettlementPreviewDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.True(preview.ActsNeedReview);
+        if (hideActs)
+            Assert.Null(preview.Acts);
+        else
+        {
+            var acts = Assert.IsAssignableFrom<IReadOnlyList<ContractTerminationClosingActDto>>(preview.Acts);
+            Assert.Equal(3, acts.Count);
+            var signedRow = Assert.Single(acts, act => act.Id == signed.Id);
+            Assert.True(signedRow.LinkedToInvoice);
+            Assert.True(signedRow.RequiresDocumentReview);
+            Assert.Equal(ActWorkflowStatus.Signed, signedRow.WorkflowStatus);
+            Assert.True(Assert.Single(acts, act => act.Id == correction.Id).LinkedToInvoice);
+            Assert.True(Assert.Single(acts, act => act.Id == correction.Id).IsCorrection);
+            Assert.False(Assert.Single(acts, act => act.Id == unlinked.Id).LinkedToInvoice);
+            Assert.DoesNotContain(acts, act => act.Id == mislinked.Id);
+        }
+        if (mixedPayments)
+        {
+            Assert.Null(preview.Calculation);
+            Assert.Contains("отдельной сверки", preview.CalculationIssue);
+        }
+        else
+        {
+            var calculation = Assert.IsType<ContractTerminationReversalPreviewDto>(preview.Calculation);
+            Assert.Equal(100_000m, calculation.InvoiceAmount);
+            Assert.Equal(90_000m, calculation.CurrentAccrual);
+            Assert.Equal(-40_000m, calculation.Adjustment);
+            Assert.Equal(50_000m, calculation.AdjustedAccrual);
+            Assert.Equal(50_000m, calculation.RecordedPayments);
+            Assert.Equal(0m, calculation.Balance);
+            Assert.Equal([partial.Id, pending.Id], calculation.Items.Select(item => item.PaymentId));
+            Assert.Equal(10_000m, calculation.Items[0].RecordedPayments);
+            Assert.All(calculation.Items, item => Assert.Equal(-20_000m, item.Adjustment));
+        }
+
+        Assert.Equal(10_000m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == partial.Id)).PaidAmount);
+        Assert.Equal(ActStatus.Signed, (await db.Acts.AsNoTracking().SingleAsync(item => item.Id == signed.Id)).Status);
+        Assert.Empty(await db.ContractTerminationProcesses.AsNoTracking().ToArrayAsync());
+        (await db.Payments.SingleAsync(item => item.Id == pending.Id)).PlannedDate = date.AddMonths(5);
+        await db.SaveChangesAsync();
+        Assert.IsType<ConflictObjectResult>((await controller.GetTerminationSettlementPreview(contract.Id, invoice.Id, request, default)).Result);
+
+        Payment Installment(decimal amount, decimal paid, PaymentStatus status, int month) => new()
+        {
+            InvoiceId = invoice.InvoiceId,
+            ClientId = client.Id,
+            DocumentKind = DocumentKind.Payment,
+            Type = PaymentType.Income,
+            Amount = amount,
+            PaidAmount = paid,
+            Status = status,
+            Date = date.AddMonths(month),
+            SystemNotes = InvoiceManagedPaymentRules.InstallmentPaymentMarker,
+        };
+    }
+
     [Fact]
     public async Task GetTerminationCheck_WithConflictingInvoiceOwner_DoesNotUseForeignPaymentAmounts()
     {
