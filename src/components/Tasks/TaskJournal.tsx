@@ -2703,6 +2703,9 @@ export function TaskJournal({
   const [typeFilter, setTypeFilter] = useState<TaskJournalType | 'all'>(initialPreferences.typeFilter);
   const [priorityFilter, setPriorityFilter] = useState<TaskJournalPriority | 'all'>(initialPreferences.priorityFilter);
   const [billingFilter, setBillingFilter] = useState<TaskJournalListParams['billingStatus']>();
+  const selectedBillingCategory = viewMode === 'list' ? billingFilter : undefined;
+  const billingCategoryStatus = selectedBillingCategory && (selectedBillingCategory === 'unbilled' ? 'all' : 'active');
+  const effectiveStatusFilter = billingCategoryStatus ?? statusFilter;
   const [sortBy, setSortBy] = useState<TaskJournalSortKey>(initialPreferences.sortBy);
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>(initialPreferences.sortDir);
   const [savedViews, setSavedViews] = useState<TaskJournalSavedView[]>(() => readTaskJournalSavedViews(currentUserId, preferenceMode, initialPreferences.viewMode));
@@ -2926,6 +2929,7 @@ export function TaskJournal({
     setDateFromFilter(nextPreferences.dateFrom);
     setDateToFilter(nextPreferences.dateTo);
     setStatusFilter(nextPreferences.statusFilter);
+    if (nextOwnerKey !== filterOwnerKey) setBillingFilter(undefined);
     setCounterpartyFilter(nextPreferences.counterpartyFilter);
     setCaseFilter(nextPreferences.caseFilter);
     setAssigneeFilter(nextPreferences.assigneeFilter);
@@ -3013,6 +3017,7 @@ export function TaskJournal({
     setDateFromFilter(filters.dateFrom);
     setDateToFilter(filters.dateTo);
     setStatusFilter(filters.statusFilter);
+    setBillingFilter(undefined);
     setCounterpartyFilter(filters.counterpartyFilter);
     setCaseFilter(filters.caseFilter);
     setAssigneeFilter(filters.assigneeFilter);
@@ -3331,7 +3336,7 @@ export function TaskJournal({
       search: debouncedSearch.trim() || undefined,
       // В календаре и на временной шкале закрытые задачи остаются, пока в настройках выбрано «оставить с отметкой»:
       // фильтр «Активные» по умолчанию иначе скрывал бы их независимо от этой настройки.
-      status: keepsCompletedInCalendar && statusFilter === 'active' ? 'all' : statusFilter,
+      status: keepsCompletedInCalendar && effectiveStatusFilter === 'active' ? 'all' : effectiveStatusFilter,
       type: typeFilter === 'all' ? undefined : typeFilter,
       priority: priorityFilter === 'all' ? undefined : priorityFilter,
       underControl: underControlOnly || activeQuickFilter === 'underControl' || undefined,
@@ -3340,7 +3345,7 @@ export function TaskJournal({
       participantRole: activeQuickFilter === 'observer' || activeQuickFilter === 'approver' ? activeQuickFilter : undefined,
       approvalScope: isApprovalsMode || undefined,
       metric: metricFilter === 'none' ? undefined : metricFilter,
-      billingStatus: billingFilter,
+      billingStatus: selectedBillingCategory,
       untriaged: activeQuickFilter === 'untriaged' || undefined,
       clientCaseId: selectedCaseId,
       clientId,
@@ -3357,13 +3362,13 @@ export function TaskJournal({
     };
   }, [
     assigneeFilter,
-    billingFilter,
     caseFilter,
     contextFilter,
     currentUserId,
     dateFromFilter,
     dateToFilter,
     debouncedSearch,
+    effectiveStatusFilter,
     isApprovalsMode,
     keepsCompletedInCalendar,
     metricFilter,
@@ -3372,10 +3377,10 @@ export function TaskJournal({
     activeQuickFilter,
     selectedFilterClientId,
     selectedFilterLegalEntityId,
+    selectedBillingCategory,
     shouldUseCalendarVisibility,
     sortBy,
     sortDir,
-    statusFilter,
     taskTableLayoutSettings.pageSize,
     typeFilter,
     underControlOnly,
@@ -3495,6 +3500,8 @@ export function TaskJournal({
       if (viewMode === 'list') {
         const pageParams = { ...listFilterParams, page: taskPage };
         const summaryParams = { ...listFilterParams };
+        if (billingAnalysisMode) summaryParams.status = 'all';
+        delete summaryParams.billingStatus;
         delete summaryParams.metric;
         delete summaryParams.pageSize;
         delete summaryParams.sortBy;
@@ -3598,6 +3605,7 @@ export function TaskJournal({
       finishListProcessing?.();
     }
   }, [
+    billingAnalysisMode,
     canViewTaskCalendar,
     contextFilter,
     currentUserId,
@@ -4183,7 +4191,7 @@ export function TaskJournal({
     activeQuickFilter !== 'all' ? QUICK_FILTER_OPTIONS.find((option) => option.value === activeQuickFilter)?.label : null,
     metricFilter !== 'none' ? ({ active: 'Активные задачи', overdue: 'Просроченные задачи', today: 'Задачи на сегодня', highPriority: 'Высокий приоритет' }[metricFilter]) : null,
     search.trim() ? `Поиск: ${search.trim()}` : null,
-    statusFilter !== 'all' ? `Статус: ${statusFilter === 'active' ? 'Активные без закрытых' : statusFilter === 'overdue' ? 'Просроченные' : STATUS_OPTIONS.find((option) => option.value === statusFilter)?.label ?? statusFilter}` : null,
+    !billingCategoryStatus && statusFilter !== 'all' ? `Статус: ${statusFilter === 'active' ? 'Активные без закрытых' : statusFilter === 'overdue' ? 'Просроченные' : STATUS_OPTIONS.find((option) => option.value === statusFilter)?.label ?? statusFilter}` : null,
     counterpartyFilter !== 'all' ? `Контрагент: ${selectedFilterCounterparty?.label ?? 'выбран'}` : null,
     caseFilter !== 'all' ? `Дело: ${caseFilterOptions.find((option) => String(option.id) === caseFilter)?.label ?? 'выбрано'}` : null,
     assigneeFilter !== 'all' ? `Исполнитель: ${assigneeOptions.find((option) => String(option.id) === assigneeFilter)?.name ?? 'выбран'}` : null,
@@ -4193,7 +4201,7 @@ export function TaskJournal({
     dateToFilter ? `Дата по: ${dateToFilter}` : null,
     !dateFromFilter && !dateToFilter && metricFilter === 'none' && periodMode !== 'all' && (viewMode === 'list' || viewMode === 'board')
       ? `Период: ${{ day: 'День', week: 'Неделя', month: 'Месяц' }[periodMode]}` : null,
-    billingFilter ? `Оплата: ${{ unbilled: 'Без счёта', fixed: 'Фиксированный договор', internal: 'Неоплачиваемые', invoiced: 'Включены в счёт', legacy: 'Классификация не указана' }[billingFilter]}` : null,
+    selectedBillingCategory ? `Оплата: ${{ unbilled: 'Без счёта', fixed: 'Фиксированный договор', internal: 'Неоплачиваемые', invoiced: 'Включены в счёт', legacy: 'Классификация не указана' }[selectedBillingCategory]}` : null,
   ].filter(isKeyword);
 
   const counterpartySearchOptions = useMemo(() => {
@@ -4724,9 +4732,9 @@ export function TaskJournal({
     const nextTasks = scopeFilteredTasks
       .filter((task) => {
         const due = parseInstant(task.dueAt);
-        const statusOk = keepsCompletedInCalendar && statusFilter === 'active'
+        const statusOk = keepsCompletedInCalendar && effectiveStatusFilter === 'active'
           ? true
-          : matchesStatusFilter(task, statusFilter);
+          : matchesStatusFilter(task, effectiveStatusFilter);
         const periodOk = !shouldApplyPeriodFilter
           ? true
           : viewMode === 'list'
@@ -4741,7 +4749,7 @@ export function TaskJournal({
     return viewMode === 'list'
       ? nextTasks
       : nextTasks.sort((a, b) => new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime());
-  }, [dateFromFilter, dateToFilter, keepsCompletedInCalendar, metricFilter, periodMode, scopeFilteredTasks, statusFilter, viewMode]);
+  }, [dateFromFilter, dateToFilter, effectiveStatusFilter, keepsCompletedInCalendar, metricFilter, periodMode, scopeFilteredTasks, viewMode]);
 
   const filteredTasks = useMemo(() => {
     const nowDate = dateKeyToCalendarDate(calendarTodayKey);
@@ -4967,7 +4975,7 @@ export function TaskJournal({
     [currentUserId, filteredTasks, isAdminUser, permissions.tasks, taskSettings],
   );
   const selectableTasks = useMemo(() => {
-    if (billingFilter !== 'unbilled' || !onCreateInvoiceDraft) {
+    if (selectedBillingCategory !== 'unbilled' || !onCreateInvoiceDraft) {
       return editableTasks;
     }
 
@@ -4976,7 +4984,7 @@ export function TaskJournal({
       .filter((task) => task.billingStatus === 'unbilled')
       .forEach((task) => selectableById.set(task.id, task));
     return Array.from(selectableById.values());
-  }, [billingFilter, editableTasks, filteredTasks, onCreateInvoiceDraft]);
+  }, [editableTasks, filteredTasks, onCreateInvoiceDraft, selectedBillingCategory]);
   const canEditModalTask = useMemo(
     () => Boolean(
       modal?.task &&
@@ -5252,6 +5260,10 @@ export function TaskJournal({
   const handleMetricFilterClick = (nextFilter: MetricFilter) => {
     const resolvedFilter = metricFilter === nextFilter ? 'none' : nextFilter;
     setMetricFilter(resolvedFilter);
+    if (selectedBillingCategory) {
+      setBillingFilter(undefined);
+      clearBulkSelection();
+    }
 
     if (resolvedFilter !== 'none') {
       setStatusFilter('active');
@@ -5259,19 +5271,23 @@ export function TaskJournal({
   };
 
   const handleBillingFilterClick = (nextFilter: NonNullable<TaskJournalListParams['billingStatus']>) => {
-    const resolvedFilter = billingFilter === nextFilter ? undefined : nextFilter;
+    const resolvedFilter = selectedBillingCategory === nextFilter ? undefined : nextFilter;
     setBillingFilter(resolvedFilter);
     setViewMode('list');
     clearBulkSelection();
     if (resolvedFilter) {
-      setStatusFilter(resolvedFilter === 'unbilled' ? 'all' : 'active');
       setMetricFilter('none');
-      setPeriodMode('all');
-      setDateFromFilter('');
-      setDateToFilter('');
       setSortBy('counterparty');
       setSortDir('asc');
     }
+  };
+
+  const showAllBillingTasks = () => {
+    setBillingFilter(undefined);
+    setViewMode('list');
+    setStatusFilter('all');
+    setMetricFilter('none');
+    clearBulkSelection();
   };
 
   const toggleTaskSelection = (taskId: number, checked: boolean) => {
@@ -7000,8 +7016,9 @@ export function TaskJournal({
             </div>
 
             <SystemSelect
-              value={statusFilter}
+              value={effectiveStatusFilter}
               onChange={(event) => setStatusFilter(event.target.value as TaskStatusFilter)}
+              disabled={Boolean(billingCategoryStatus)}
               className="h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
               aria-label="Статус"
             >
@@ -7238,16 +7255,18 @@ export function TaskJournal({
           />
         ) : null}
 
-        {billingAnalysisMode && !isApprovalsMode && categorizedBillingTaskCount > 0 ? (
+        {billingAnalysisMode && !isApprovalsMode && (categorizedBillingTaskCount > 0 || (selectedBillingCategory && taskListSummary)) ? (
           <TaskBillingAnalysisPanel
             billingAnalysis={billingAnalysis}
-            billingFilter={billingFilter}
+            billingFilter={selectedBillingCategory}
+            showingAllTasks={viewMode === 'list' && !selectedBillingCategory && statusFilter === 'all' && metricFilter === 'none'}
             responsibleName={taskSettings.financialDocumentsResponsibleUserName}
             selectedCount={selectedTasksForInvoice.length}
             canCreateInvoice={Boolean(onCreateInvoiceDraft)}
             canReconcile={canReconcile}
             showReconciliation={canReadReconciliation}
             onBillingFilterClick={handleBillingFilterClick}
+            onShowAllTasks={showAllBillingTasks}
             onCreateInvoice={() => createInvoiceFromTasks(selectedTasks)}
             onReconcile={() => {
               if (canReconcile && reconciliationAnchor) setBillingReconciliation({
@@ -7271,9 +7290,12 @@ export function TaskJournal({
           />
         ) : null}
         {billingAnalysisMode && !isApprovalsMode && !loading && !taskListLoadError && categorizedBillingTaskCount === 0 ? (
-          <p role="status" className="mb-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-600">
-            Нет задач для анализа оплаты по текущим фильтрам.
-          </p>
+          <div className="mb-3 flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-600">
+            <p role="status">Нет задач для анализа оплаты по текущим фильтрам.</p>
+            {!selectedBillingCategory && statusFilter !== 'all' ? (
+              <button type="button" onClick={showAllBillingTasks} className="font-semibold text-blue-700 underline">Все задачи</button>
+            ) : null}
+          </div>
         ) : null}
 
         {viewMode === 'list' && !isApprovalsMode && selectedTasksForBulk.length > 0 && !hasInvoiceOnlySelection ? (

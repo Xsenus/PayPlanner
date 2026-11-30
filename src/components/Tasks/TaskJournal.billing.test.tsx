@@ -359,7 +359,52 @@ describe('TaskJournal', () => {
       expect.objectContaining({ billingStatus: 'unbilled', sortBy: 'counterparty', sortDir: 'asc' }),
       expect.anything(),
     ));
-    expect(within(analysis).getByText(/Категория открыта в таблице ниже/i)).toBeTruthy();
+    expect(within(analysis).getByText(/Выполненные работы остаются здесь до включения в счёт/i)).toBeTruthy();
+  });
+
+  it('counts fixed-contract work for the selected period independently of the history status', async () => {
+    const fixed = createTask({ id: 308, title: 'Открытая работа по договору', billingStatus: 'fixed' });
+    const completed = createTask({ id: 309, title: 'Готовая работа по договору', billingStatus: 'fixed', status: 'done' });
+    const outsidePeriod = createTask({
+      id: 310, title: 'Работа за пределами периода', billingStatus: 'fixed', dueAt: '2099-01-01T09:00:00',
+    });
+    await renderJournal([fixed, completed, outsidePeriod], { billingAnalysisMode: true });
+    fireEvent.change(screen.getByLabelText('Дата исполнения по'), { target: { value: '2098-12-31' } });
+    fireEvent.change(screen.getByLabelText('Статус', { selector: 'select' }), { target: { value: 'done' } });
+    expect(await screen.findByText(completed.title)).toBeTruthy();
+    const historyEnd = apiMock.getTaskJournalItems.mock.lastCall?.[0]?.to;
+    expect(historyEnd).toBeTruthy();
+    const analysis = within(screen.getByTestId('task-unbilled-reminder'));
+    fireEvent.click(await analysis.findByRole('button', { name: 'По фиксированному договору: 1' }));
+
+    expect(await screen.findByText(fixed.title)).toBeTruthy();
+    expect(screen.queryByText(completed.title)).toBeNull();
+    expect(screen.queryByText(outsidePeriod.title)).toBeNull();
+    expect(apiMock.getTaskJournalItems).toHaveBeenLastCalledWith(
+      expect.objectContaining({ billingStatus: 'fixed', status: 'active', to: historyEnd }),
+      expect.anything(),
+    );
+  });
+
+  it('keeps navigation to the task history when the last fixed-contract task is completed', async () => {
+    const fixed = createTask({ id: 311, title: 'Последняя работа по договору', billingStatus: 'fixed' });
+    const tasks = [fixed];
+    await renderJournal(tasks, { billingAnalysisMode: true });
+    const analysis = within(screen.getByTestId('task-unbilled-reminder'));
+    fireEvent.click(analysis.getByRole('button', { name: 'По фиксированному договору: 1' }));
+    await waitFor(() => expect(apiMock.getTaskJournalItems).toHaveBeenLastCalledWith(
+      expect.objectContaining({ billingStatus: 'fixed' }), expect.anything(),
+    ));
+    tasks[0] = { ...fixed, status: 'done' };
+    act(() => window.dispatchEvent(new CustomEvent('pp.task_journal.changed')));
+
+    expect(await analysis.findByRole('button', { name: 'По фиксированному договору: 0' })).toBeTruthy();
+    expect(screen.queryByText(fixed.title)).toBeNull();
+    fireEvent.click(analysis.getByRole('button', { name: 'Все задачи' }));
+    expect(await screen.findByText(fixed.title)).toBeTruthy();
+    expect(apiMock.getTaskJournalItems).toHaveBeenLastCalledWith(
+      expect.objectContaining({ billingStatus: undefined, status: 'all' }), expect.anything(),
+    );
   });
 
   it('reviews existing invoice lines and links a confirmed group from the selected client', async () => {

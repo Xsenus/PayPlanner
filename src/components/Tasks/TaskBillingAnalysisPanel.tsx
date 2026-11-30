@@ -6,16 +6,26 @@ type BillingAnalysis = { unbilled: number; invoicesToPrepare: number; fixed: num
 const russianPlural = new Intl.PluralRules('ru');
 const taskNouns: Partial<Record<Intl.LDMLPluralRule, string>> = { one: 'задача', few: 'задачи' };
 const formatTaskCount = (count: number) => `${count} ${taskNouns[russianPlural.select(count)] ?? 'задач'}`;
+const activeTasksHelp = 'В этой категории показаны только незавершённые задачи. Выполненные есть в разделе «Все задачи».';
+const billingCategoryHelp: Record<NonNullable<BillingFilter>, string> = {
+  fixed: 'Работы уже входят в стоимость договора. После отметки «Готово» задача уйдёт из этой категории и будет доступна в разделе «Все задачи».',
+  unbilled: 'Выполненные работы остаются здесь до включения в счёт. Выберите задачи одного клиента для сверки или подготовки счёта.',
+  internal: activeTasksHelp,
+  invoiced: activeTasksHelp,
+  legacy: activeTasksHelp,
+};
 
-export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, responsibleName, selectedCount, canCreateInvoice, canReconcile, showReconciliation, onBillingFilterClick, onCreateInvoice, onReconcile }: {
+export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, showingAllTasks, responsibleName, selectedCount, canCreateInvoice, canReconcile, showReconciliation, onBillingFilterClick, onShowAllTasks, onCreateInvoice, onReconcile }: {
   billingAnalysis: BillingAnalysis;
   billingFilter: BillingFilter;
+  showingAllTasks: boolean;
   responsibleName?: string | null;
   selectedCount: number;
   canCreateInvoice: boolean;
   canReconcile: boolean;
   showReconciliation: boolean;
   onBillingFilterClick: (filter: NonNullable<BillingFilter>) => void;
+  onShowAllTasks: () => void;
   onCreateInvoice: () => void;
   onReconcile: () => void;
 }) {
@@ -32,19 +42,15 @@ export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, respo
                   <button type="button" aria-pressed={billingFilter === 'fixed'} onClick={() => onBillingFilterClick('fixed')} className={`rounded-lg border px-3 py-1.5 shadow-sm transition hover:-translate-y-0.5 ${billingFilter === 'fixed' ? 'border-violet-700 bg-violet-700 text-white ring-2 ring-violet-200' : 'border-violet-300 bg-violet-100 text-violet-900 hover:bg-violet-200'}`}>По фиксированному договору: {billingAnalysis.fixed}</button>
                   <button type="button" aria-pressed={billingFilter === 'internal'} onClick={() => onBillingFilterClick('internal')} className={`rounded-lg border px-3 py-1.5 shadow-sm transition hover:-translate-y-0.5 ${billingFilter === 'internal' ? 'border-slate-700 bg-slate-700 text-white ring-2 ring-slate-200' : 'border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200'}`}>Неоплачиваемые: {billingAnalysis.nonBillable}</button>
                   <button type="button" aria-pressed={billingFilter === 'invoiced'} onClick={() => onBillingFilterClick('invoiced')} className={`rounded-lg border px-3 py-1.5 shadow-sm transition hover:-translate-y-0.5 ${billingFilter === 'invoiced' ? 'border-emerald-700 bg-emerald-700 text-white ring-2 ring-emerald-200' : 'border-emerald-300 bg-emerald-100 text-emerald-900 hover:bg-emerald-200'}`}>Уже включены в счёт: {billingAnalysis.invoiced}</button>
-                  {billingAnalysis.unclassified > 0 ? (
+                  {billingAnalysis.unclassified > 0 || billingFilter === 'legacy' ? (
                     <button type="button" aria-pressed={billingFilter === 'legacy'} onClick={() => onBillingFilterClick('legacy')} className={`rounded-lg border px-3 py-1.5 shadow-sm transition hover:-translate-y-0.5 ${billingFilter === 'legacy' ? 'border-amber-700 bg-amber-700 text-white ring-2 ring-amber-200' : 'border-amber-300 bg-amber-100 text-amber-900 hover:bg-amber-200'}`}>Нужно распределить: {billingAnalysis.unclassified}</button>
                   ) : null}
+                  <button type="button" aria-pressed={showingAllTasks} onClick={onShowAllTasks} className={`rounded-lg border px-3 py-1.5 shadow-sm transition ${showingAllTasks ? 'border-slate-700 bg-slate-700 text-white ring-2 ring-slate-200' : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100'}`}>Все задачи</button>
                 </div>
                 <div className="mt-1.5 text-xs leading-5 text-rose-800" data-testid="task-billing-counter-help">
-                  В счётчике показаны платные задачи, которые ещё не вошли в счета.
-                </div>
-                <div className="mt-1 text-sm text-rose-700">
                   {billingFilter
-                    ? 'Категория открыта в таблице ниже. Повторное нажатие вернёт полный журнал.'
-                    : unbilledClientTaskCount > 0
-                    ? 'В очереди остаются и выполненные задачи. Отметьте задачу клиента, чтобы сверить его работы со счетами.'
-                    : 'Все активные задачи распределены, новых счетов по ним готовить не требуется.'}
+                    ? billingCategoryHelp[billingFilter]
+                    : 'Выберите категорию оплаты. Через «Все задачи» можно открыть и выполненные работы с учётом выбранного периода и других фильтров.'}
                 </div>
                 <div className={`mt-1 text-xs font-semibold ${responsibleName ? 'text-slate-700' : 'text-amber-800'}`}>
                   {responsibleName
