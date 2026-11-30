@@ -380,7 +380,7 @@ function AppContent() {
         { tab: 'tasksControl' as Tab, allowed: permissions.tasks.canView },
         { tab: 'tasksUntriaged' as Tab, allowed: permissions.tasks.canView },
         { tab: 'tasksApprovals' as Tab, allowed: permissions.tasks.canView },
-        { tab: 'tasksCalendar' as Tab, allowed: permissions.tasks.canView },
+        { tab: 'tasksCalendar' as Tab, allowed: permissions.tasks.canView && permissions.calendar.canView },
         { tab: 'notes' as Tab, allowed: permissions.notes.canView },
         { tab: 'notifications' as Tab, allowed: true },
         { tab: 'reports' as Tab, allowed: permissions.reports.canView },
@@ -1112,6 +1112,11 @@ function AppContent() {
       return;
     }
 
+    if (activeTab === 'tasksCalendar' && canViewTab('tasks')) {
+      setActiveTab('tasks');
+      return;
+    }
+
     if (activeTab === 'clientDetail') {
       setSelectedClientId(null);
     }
@@ -1363,7 +1368,7 @@ function AppContent() {
           : renderNoAccess('Согласования задач недоступны для вашей роли.');
 
       case 'tasksCalendar':
-        return permissions.tasks.canView
+        return canViewTab('tasksCalendar')
           ? (
               <TaskJournal
                 key="tasks-calendar"
@@ -1375,7 +1380,7 @@ function AppContent() {
                 onCreateInvoiceDraft={permissions.accounts.canCreate ? openTaskBillingInvoiceDraft : undefined}
               />
             )
-          : renderNoAccess('Журнал задач недоступен для вашей роли.');
+          : renderNoAccess('Календарь задач недоступен для вашей роли.');
 
       case 'notes':
         return permissions.notes.canView
@@ -2158,8 +2163,8 @@ function AppContent() {
             setCaseReturnTab(activeTab);
             setActiveTab('caseDetail');
           }}
-          onOpenCalendar={() => handleTabChange(permissions.tasks.canView ? 'tasksCalendar' : 'courtCases')}
-          calendarAvailable={permissions.tasks.canView}
+          onOpenCalendar={() => handleTabChange(canViewTab('tasksCalendar') ? 'tasksCalendar' : 'courtCases')}
+          calendarAvailable={canViewTab('tasksCalendar')}
         />
         <AppealDeadlineDialog
           userId={user.id}

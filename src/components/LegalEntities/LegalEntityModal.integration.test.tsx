@@ -1293,13 +1293,15 @@ describe('LegalEntityModal integration', () => {
 
   it.each([false, true])('related permissions: payment viewing preserves independent edit permission=%s', async canEdit => {
     const initial = createInitialLegalEntity();
-    const payment = { id: 901, description: 'Visible related payment', date: '2026-10-23', type: 'Expense', status: 'Pending', amount: 100, paidAmount: 0 } as Payment;
+    const description = 'Оплата услуг по договору за ноябрь с учётом обслуживания, контроля оборудования и выезда специалиста';
+    const payment = { id: 901, description, date: '2026-10-23', type: 'Expense', status: 'Pending', amount: 100, paidAmount: 0 } as Payment;
     vi.mocked(apiService.getPaymentsV2).mockResolvedValue({ items: [payment], total: 1, page: 1, pageSize: 5,
       summary: { income: 0, expense: 100, balance: -100, incomeCount: 0, expenseCount: 1, total: 1 } });
     vi.mocked(apiService.getPayment).mockResolvedValue(payment);
     render(<LegalEntityModal isOpen initial={initial} onClose={vi.fn()} onSubmit={vi.fn()} suggest={vi.fn()} findById={vi.fn()}
       allowEdit allowDelete={false} relatedRecordPermissions={{ payments: relatedPermissions({ canEdit }) }} />);
-    const button = await screen.findByRole('button', { name: payment.description! });
+    const button = await screen.findByRole('button', { name: description });
+    expect(button.getAttribute('title')).toBe(description);
     expect(button).toHaveProperty('disabled', !canEdit);
     await userEvent.click(button);
     if (canEdit) {

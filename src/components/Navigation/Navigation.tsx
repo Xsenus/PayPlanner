@@ -315,11 +315,11 @@ export default function Navigation({ activeTab, onTabChange }: NavigationProps) 
             label: 'Согласования',
             icon: FileCheck2,
           },
-          {
+          ...(permissions.calendar.canView ? [{
             id: 'tasksCalendar' as Tab,
             label: 'Календарь',
             icon: CalendarDays,
-          },
+          }] : []),
           ...(permissions.cases.canView
             ? [{ id: 'courtCases' as Tab, label: 'Суд', icon: Scale }]
             : []),

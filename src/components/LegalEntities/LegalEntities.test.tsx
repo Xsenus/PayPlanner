@@ -8,7 +8,7 @@ import { StaleUiOperationError } from '../../utils/StaleUiOperationError';
 import { documentCopyTestSession } from '../../test/documentCopySession';
 import { apiService } from '../../services/api';
 
-type OwnerModalProps = { isOpen: boolean; initial?: LegalEntityDetail | null; onBack: () => void; onClose: () => void; onDelete?: () => Promise<void>; onSubmit: (payload: LegalEntityInput) => Promise<LegalEntityDetail> };
+type OwnerModalProps = { isOpen: boolean; initial?: LegalEntityDetail | null; allowEdit: boolean; onEdit?: () => void; onBack: () => void; onClose: () => void; onDelete?: () => Promise<void>; onSubmit: (payload: LegalEntityInput) => Promise<LegalEntityDetail> };
 const modalSpy = vi.hoisted(() => vi.fn());
 const authUser = vi.hoisted(() => ({ id: 1, role: { id: 10, name: 'limited-lawyer' } }));
 
@@ -94,9 +94,19 @@ vi.mock('../ui/TableColumnSettings', () => ({
 vi.mock('./LegalEntityModal', () => ({
   LegalEntityModal: (props: OwnerModalProps) => {
     modalSpy(props);
-    return props.isOpen ? <button type="button" onClick={props.onBack}>Назад из карточки</button> : null;
+    return props.isOpen ? (
+      <>
+        <button type="button" onClick={props.onBack}>Назад из карточки</button>
+        {props.onEdit && <button type="button" onClick={props.onEdit}>Редактировать</button>}
+      </>
+    ) : null;
   },
 }));
+
+async function enterDetailEditMode() {
+  await userEvent.click(await screen.findByRole('button', { name: 'Редактировать' }));
+  return modalSpy.mock.lastCall![0] as OwnerModalProps;
+}
 
 const legalEntity = {
   id: 7,
@@ -221,8 +231,9 @@ describe('LegalEntities permissions', () => {
       const current = permissions(); permissionMocks.useRolePermissions.mockReturnValue({ ...current, legalEntities: { ...current.legalEntities, ...values } });
     };
     const opened = async () => {
-      await waitFor(() => expect((modalSpy.mock.lastCall?.[0] as OwnerModalProps)?.onDelete).toBeTypeOf('function'));
-      return modalSpy.mock.lastCall![0] as OwnerModalProps;
+      const props = await enterDetailEditMode();
+      expect(props.onDelete).toBeTypeOf('function');
+      return props;
     };
 
     it('deletion generation: a changed role name invalidates its callback without changing the role ID', async () => {
@@ -409,9 +420,21 @@ describe('LegalEntities permissions', () => {
     await waitFor(() => expect(apiMocks.getLegalEntity).toHaveBeenCalledWith(legalEntity.id));
     expect(apiMocks.getLegalEntitiesPaged).not.toHaveBeenCalled();
     expect(screen.queryByRole('heading', { name: 'Юридические лица' })).toBeNull();
+    expect(modalSpy.mock.lastCall?.[0]).toMatchObject({ allowEdit: false });
 
     await userEvent.click(await screen.findByRole('button', { name: 'Назад из карточки' }));
     expect(onDetailClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens the named card for viewing and enables editing only after an explicit action', async () => {
+    render(<LegalEntities />);
+    await userEvent.click(await screen.findByRole('button', { name: legalEntity.shortName }));
+
+    await screen.findByRole('button', { name: 'Назад из карточки' });
+    expect(modalSpy.mock.lastCall?.[0]).toMatchObject({ allowEdit: false });
+    const props = await enterDetailEditMode();
+    expect(props.allowEdit).toBe(true);
+    expect(apiMocks.getLegalEntity).toHaveBeenCalledExactlyOnceWith(legalEntity.id);
   });
 
   it('deletion ownership: a retained detail callback cannot send after a role change', async () => {
@@ -419,8 +442,8 @@ describe('LegalEntities permissions', () => {
     try {
       const props = { initialLegalEntityId: 7, detailOnly: true };
       const view = render(<LegalEntities {...props} />);
-      await waitFor(() => expect((modalSpy.mock.lastCall?.[0] as OwnerModalProps)?.onDelete).toBeTypeOf('function'));
-      const original = modalSpy.mock.lastCall![0] as OwnerModalProps;
+      const original = await enterDetailEditMode();
+      expect(original.onDelete).toBeTypeOf('function');
       authUser.role.id++;
       view.rerender(<LegalEntities {...props} />);
       await act(async () => { await original.onDelete!().catch(() => undefined); });
@@ -451,8 +474,7 @@ describe('LegalEntities permissions', () => {
     apiMocks.updateLegalEntity.mockReturnValue(new Promise<LegalEntityDetail>(resolve => { finish = resolve; }));
     const props = { initialLegalEntityId: 7, detailOnly: true };
     const view = render(<LegalEntities {...props} />);
-    await waitFor(() => expect(modalSpy).toHaveBeenCalled());
-    const original = modalSpy.mock.calls.at(-1)![0] as OwnerModalProps;
+    const original = await enterDetailEditMode();
     let pending!: Promise<LegalEntityDetail | Error>;
     act(() => { pending = original.onSubmit({ shortName: 'Late old result', clientIds: [] }).catch(error => error); });
     await waitFor(() => expect(apiMocks.updateLegalEntity).toHaveBeenCalledTimes(1));
@@ -487,8 +509,7 @@ describe('LegalEntities permissions', () => {
   it('parent ownership: accepts a normal update but rejects a held callback after close', async () => {
     apiMocks.updateLegalEntity.mockResolvedValue({ ...legalEntity, shortName: 'Current saved name' });
     render(<LegalEntities initialLegalEntityId={7} detailOnly />);
-    await waitFor(() => expect(modalSpy).toHaveBeenCalled());
-    const props = modalSpy.mock.calls.at(-1)![0] as OwnerModalProps;
+    const props = await enterDetailEditMode();
     await act(async () => { await props.onSubmit({ shortName: 'Current saved name', clientIds: [] }); });
     expect((modalSpy.mock.calls.at(-1)![0] as OwnerModalProps).initial?.shortName).toBe('Current saved name');
     expect(toastMocks.success).toHaveBeenCalledTimes(1);
@@ -518,8 +539,7 @@ describe('LegalEntities permissions', () => {
     let finish!: (value: unknown) => void;
     apiMocks.getLegalEntitiesPaged.mockReturnValue(new Promise(resolve => { finish = resolve; }));
     const view = render(<LegalEntities initialLegalEntityId={7} detailOnly />);
-    await waitFor(() => expect(modalSpy).toHaveBeenCalled());
-    const original = modalSpy.mock.calls.at(-1)![0] as OwnerModalProps;
+    const original = await enterDetailEditMode();
     let pending!: Promise<unknown>;
     act(() => { pending = original.onSubmit({ shortName: 'Acknowledged previous role write', clientIds: [] }).catch(error => error); });
     await waitFor(() => expect(apiMocks.getLegalEntitiesPaged).toHaveBeenCalledTimes(1));
@@ -537,8 +557,7 @@ describe('LegalEntities permissions', () => {
       await waitFor(() => expect(toastMocks.error).toHaveBeenCalled());
       expect(modalSpy).not.toHaveBeenCalled();
     } else {
-      await waitFor(() => expect(modalSpy).toHaveBeenCalled());
-      const original = modalSpy.mock.calls.at(-1)![0] as OwnerModalProps;
+      const original = await enterDetailEditMode();
       await expect(original.onSubmit({ shortName: 'Wrong response', clientIds: [] })).rejects.toThrow('другую карточку');
       expect((modalSpy.mock.calls.at(-1)![0] as OwnerModalProps).initial?.id).toBe(7);
       expect(toastMocks.success).not.toHaveBeenCalled();

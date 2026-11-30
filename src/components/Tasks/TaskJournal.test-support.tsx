@@ -121,6 +121,7 @@ const permissionsState = vi.hoisted(() => ({
   legalEntityCanView: true,
   yandexDiskCanCreate: true,
   taskViewScope: 'all' as 'own' | 'department' | 'all',
+  calendarCanView: true,
   calendarViewScope: 'all' as 'own' | 'department' | 'all' | 'specific',
   calendarVisibleUserIds: [] as number[],
 }));
@@ -193,6 +194,7 @@ vi.mock('../../hooks/useRolePermissions', () => ({
     return {
       calendar: {
         ...section,
+        canView: permissionsState.calendarCanView,
         canViewAnalytics: true,
         viewScope: permissionsState.calendarViewScope,
         visibleUserIds: permissionsState.calendarVisibleUserIds,
@@ -574,6 +576,7 @@ export function setupTaskJournalTests() {
     permissionsState.legalEntityCanView = true;
     permissionsState.yandexDiskCanCreate = true;
     permissionsState.taskViewScope = 'all';
+    permissionsState.calendarCanView = true;
     permissionsState.calendarViewScope = 'all';
     permissionsState.calendarVisibleUserIds = [];
     clientsState.clients = [

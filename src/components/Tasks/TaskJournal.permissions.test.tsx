@@ -1,11 +1,57 @@
-import { setupTaskJournalTests, apiMock, authState, permissionsState, todayAt, toDatetimeLocalInputValue, createTask, renderJournal } from './TaskJournal.test-support';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { setupTaskJournalTests, apiMock, authState, offlineCalendarMock, permissionsState, todayAt, toDatetimeLocalInputValue, createTask, renderJournal } from './TaskJournal.test-support';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { useLegalEntities } from '../../hooks/useLegalEntities';
 import { useClients } from '../../hooks/useClients';
 
 describe('TaskJournal', () => {
   setupTaskJournalTests();
+
+  it.each(['calendar', 'timeline'] as const)('opens the list with saved %s when the role can view tasks only', async viewMode => {
+    authState.isAdmin = false;
+    permissionsState.calendarCanView = false;
+    window.localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({ viewMode, periodMode: 'all' }));
+
+    await renderJournal([createTask({ title: 'Задача из списка' })]);
+
+    expect(screen.getByText('Задача из списка')).toBeTruthy();
+    expect(screen.getByTestId('task-view-list').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.queryByTestId('task-view-calendar')).toBeNull();
+    expect(screen.queryByTestId('task-view-timeline')).toBeNull();
+    expect(apiMock.getTaskJournalItems.mock.calls.every(([params]) => !params?.calendarView)).toBe(true);
+    expect(offlineCalendarMock.restoreOfflineCalendarAccess).not.toHaveBeenCalled();
+
+    fireEvent(window, new StorageEvent('storage', { key: 'payplanner-offline-calendar-denied:7', newValue: '1' }));
+    expect(screen.getByText('Задача из списка')).toBeTruthy();
+  });
+
+  it('discards a pending calendar read after calendar access is removed', async () => {
+    authState.isAdmin = false;
+    const calendarTask = createTask({ title: 'Задача из календаря' });
+    const listTask = createTask({ id: 523, title: 'Задача из журнала' });
+    await renderJournal([calendarTask], { initialView: 'calendar', withRoute: true, withRoleRerender: true });
+
+    const calendarResponse = { items: [calendarTask], page: 1, pageSize: 200, total: 1 };
+    let finishCalendarRead!: (response: typeof calendarResponse) => void;
+    const pendingCalendarRead = new Promise<typeof calendarResponse>(resolve => {
+      finishCalendarRead = resolve;
+    });
+    apiMock.getTaskJournalItems.mockClear();
+    apiMock.getTaskJournalItems.mockImplementation(params => params?.calendarView
+      ? pendingCalendarRead
+      : Promise.resolve({ items: [listTask], page: 1, pageSize: 50, total: 1 }));
+    fireEvent.click(screen.getByTestId('task-view-timeline'));
+    await waitFor(() => expect(apiMock.getTaskJournalItems).toHaveBeenLastCalledWith(
+      expect.objectContaining({ calendarView: true }), expect.anything(),
+    ));
+
+    permissionsState.calendarCanView = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить роль для теста' }));
+    expect(await screen.findByText(listTask.title)).toBeTruthy();
+    await act(async () => finishCalendarRead(calendarResponse));
+    expect(screen.queryByText(calendarTask.title)).toBeNull();
+    expect(screen.getByText(listTask.title)).toBeTruthy();
+  });
   it.each(['legacy', 'modern'] as const)('client caller: %s task card client lookup follows the current role', async taskCardWindowMode => {
     await renderJournal([createTask()], { withRoute: true, withRoleRerender: true, settings: { taskCardWindowMode } });
     fireEvent.click(screen.getByTitle('Просмотр')); await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);

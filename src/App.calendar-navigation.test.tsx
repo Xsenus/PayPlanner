@@ -22,6 +22,7 @@ const permissionsState = vi.hoisted(() => ({
   yandexViewScope: 'all' as 'all' | 'own',
   yandexCanCreate: true,
   tasksCanView: true,
+  calendarCanView: true,
   accountsCanCreate: true,
   accountsCanView: true,
   legalEntitiesCanView: true,
@@ -78,7 +79,7 @@ vi.mock('./hooks/useRolePermissions', () => {
       };
       const currentSection = permissionsState.loaded ? section : blocked;
       return {
-        calendar: { ...currentSection, canViewAnalytics: permissionsState.loaded },
+        calendar: { ...currentSection, canView: permissionsState.loaded && permissionsState.calendarCanView, canViewAnalytics: permissionsState.loaded },
         tasks: { ...currentSection, canView: permissionsState.loaded && permissionsState.tasksCanView },
         notes: currentSection,
         reports: currentSection,
@@ -330,12 +331,23 @@ describe('App calendar client navigation', () => {
     permissionsState.yandexViewScope = 'all';
     permissionsState.yandexCanCreate = true;
     permissionsState.tasksCanView = true;
+    permissionsState.calendarCanView = true;
     permissionsState.accountsCanCreate = true;
     permissionsState.accountsCanView = true;
     permissionsState.legalEntitiesCanView = true;
     permissionsState.loaded = true;
     authState.loading = false;
     authState.userId = 1;
+  });
+
+  it('opens the task journal when a saved link to the task calendar is inaccessible', async () => {
+    permissionsState.calendarCanView = false;
+    window.history.replaceState({}, '', '/tasks/calendar');
+
+    render(<App />);
+
+    expect(await screen.findByTestId('task-journal')).toBeTruthy();
+    await waitFor(() => expect(window.location.pathname).toBe('/tasks'));
   });
 
   it('opens billing analysis in income accounts and keeps the queue when preparing an invoice', async () => {

@@ -129,6 +129,7 @@ interface LegalEntityModalProps {
     kpp?: string;
   }) => Promise<LegalEntityDadataDetails>;
   allowEdit: boolean;
+  onEdit?: () => void;
   allowDelete: boolean;
   mode?: "modal" | "page";
   onBack?: () => void;
@@ -779,6 +780,7 @@ export function LegalEntityModal({
   suggest,
   findById,
   allowEdit,
+  onEdit,
   allowDelete,
   mode = "modal",
   onBack,
@@ -3729,7 +3731,7 @@ export function LegalEntityModal({
             ) : null}
 
             {canViewLegalEntityDocuments ? (
-            <div className="grid gap-5 xl:grid-cols-3">
+            <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
               {canViewPayments ? (
                 <div className="rounded-xl border border-slate-200">
                   <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-4 py-3">
@@ -3755,12 +3757,13 @@ export function LegalEntityModal({
                       legalEntityPaymentsResult.payments.map((payment) => (
                         <div key={payment.id} className="px-4 py-3">
                           <div className="flex items-start justify-between gap-3">
-                            <div className="min-w-0">
+                            <div className="min-w-0 flex-1">
                               <button
                                 type="button"
                                 onClick={() => openEditPayment(payment)}
                                 disabled={!canMutateRelated('payments', 'canEdit')}
-                                className="truncate text-left font-medium text-slate-900 transition hover:text-blue-700 disabled:hover:text-slate-900"
+                                title={payment.description || undefined}
+                                className="w-full truncate text-left font-medium text-slate-900 transition hover:text-blue-700 disabled:hover:text-slate-900"
                               >
                                 {payment.description || `Платёж #${payment.id}`}
                               </button>
@@ -3812,12 +3815,13 @@ export function LegalEntityModal({
                     legalEntityInvoicesResult.invoices.map((invoice) => (
                       <div key={invoice.id} className="px-4 py-3">
                         <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0">
+                          <div className="min-w-0 flex-1">
                             <button
                               type="button"
                               onClick={() => openEditInvoice(invoice)}
                               disabled={!canMutateRelated('accounts', 'canEdit')}
-                              className="truncate text-left font-medium text-slate-900 transition hover:text-blue-700 disabled:hover:text-slate-900"
+                              title={invoice.number || undefined}
+                              className="w-full truncate text-left font-medium text-slate-900 transition hover:text-blue-700 disabled:hover:text-slate-900"
                             >
                               № {invoice.number || invoice.id}
                             </button>
@@ -3863,12 +3867,13 @@ export function LegalEntityModal({
                     legalEntityActsResult.acts.map((act) => (
                       <div key={act.id} className="px-4 py-3">
                         <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0">
+                          <div className="min-w-0 flex-1">
                             <button
                               type="button"
                               onClick={() => openEditAct(act)}
                               disabled={!canMutateRelated('acts', 'canEdit')}
-                              className="truncate text-left font-medium text-slate-900 transition hover:text-blue-700 disabled:hover:text-slate-900"
+                              title={act.number || undefined}
+                              className="w-full truncate text-left font-medium text-slate-900 transition hover:text-blue-700 disabled:hover:text-slate-900"
                             >
                               № {act.number || act.id}
                             </button>
@@ -3990,8 +3995,8 @@ export function LegalEntityModal({
           : "w-full max-w-5xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white shadow-2xl"
       }
     >
-      <div className="flex items-start justify-between border-b border-gray-200 px-6 py-4">
-        <div>
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-gray-200 px-6 py-4">
+        <div className="min-w-0 flex-1">
           {isPageMode && onBack && !shouldHidePageNavigation && (
             <button
               type="button"
@@ -4002,7 +4007,7 @@ export function LegalEntityModal({
               {t("previous") || "Назад"}
             </button>
           )}
-          <h2 className="text-xl font-semibold text-gray-900">
+          <h2 className="break-words text-xl font-semibold text-gray-900">
             {resolvedTitle}
           </h2>
           {initial && !hideMetaInfo && (
@@ -4020,16 +4025,28 @@ export function LegalEntityModal({
           )}
         </div>
         {!shouldHidePageNavigation ? (
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-2 text-gray-500 hover:bg-gray-100 hover:text-gray-700"
-            aria-label={
-              isPageMode ? t("previous") || "Назад" : t("cancel") || "Закрыть"
-            }
-          >
-            <X size={20} />
-          </button>
+          <div className="flex shrink-0 flex-wrap justify-end gap-2">
+            {isPageMode && readOnly && onEdit ? (
+              <button
+                type="button"
+                onClick={onEdit}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <Pencil size={16} />
+                Редактировать
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-2 text-gray-500 hover:bg-gray-100 hover:text-gray-700"
+              aria-label={
+                isPageMode ? t("previous") || "Назад" : t("cancel") || "Закрыть"
+              }
+            >
+              <X size={20} />
+            </button>
+          </div>
         ) : null}
       </div>
 

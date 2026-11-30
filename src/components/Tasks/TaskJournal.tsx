@@ -2507,6 +2507,7 @@ export function TaskJournal({
   const [currentTimeZoneId, setCurrentTimeZoneId] = useState(() => normalizeUserTimeZoneId());
   const isAdminUser = isAdmin();
   const permissions = useRolePermissions(user?.role?.id);
+  const canViewTaskCalendar = isAdminUser || permissions.calendar.canView;
   const canViewClients = isAdminUser || permissions.clients.canView;
   const canViewLegalEntities = isAdminUser || permissions.legalEntities.canView;
   const canViewCases = isAdminUser || permissions.cases.canView;
@@ -2651,10 +2652,14 @@ export function TaskJournal({
   const debouncedSearch = useDebouncedValue(search, 300);
   const [dateFromFilter, setDateFromFilter] = useState(initialPreferences.dateFrom);
   const [dateToFilter, setDateToFilter] = useState(initialPreferences.dateTo);
-  const [viewMode, setViewMode] = useState<ViewMode>(initialPreferences.viewMode);
+  const [requestedViewMode, setViewMode] = useState<ViewMode>(initialPreferences.viewMode);
   const [boardGroupMode, setBoardGroupMode] = useState<'due' | 'status'>('due');
+  const requestedCalendarView = requestedViewMode === 'calendar' || requestedViewMode === 'timeline';
+  const calendarViewUnavailable = !canViewTaskCalendar && requestedCalendarView;
+  const viewMode = calendarViewUnavailable ? 'list' : requestedViewMode;
   const isTaskCalendarView = viewMode === 'calendar' || viewMode === 'timeline';
-  const shouldUseCalendarVisibility = isTaskCalendarView || initialView === 'calendar' || initialView === 'timeline';
+  const shouldUseCalendarVisibility = canViewTaskCalendar &&
+    (isTaskCalendarView || initialView === 'calendar' || initialView === 'timeline');
   const keepsCompletedInCalendar = completedTaskCalendarAction === 'color'
     && (viewMode === 'calendar' || viewMode === 'timeline');
   const shouldUseOfflineCalendar = shouldUseCalendarVisibility;
@@ -2776,6 +2781,28 @@ export function TaskJournal({
   const taskListReadCompletionRef = useRef<Promise<void> | null>(null);
   const taskMetadataRequestRef = useRef(0);
   const taskListLoadedRef = useRef(false);
+  const taskReadCalendarScopeRef = useRef(shouldUseCalendarVisibility);
+  useLayoutEffect(() => {
+    if (taskReadCalendarScopeRef.current === shouldUseCalendarVisibility) return;
+    taskReadCalendarScopeRef.current = shouldUseCalendarVisibility;
+    if (isRouteTaskPage) return;
+    // The list and calendar can have different visibility scopes. Retire rows before rendering the new scope.
+    taskListRequestRef.current?.abort();
+    taskListLoadedRef.current = false;
+    setTasks([]);
+    setTaskListTotal(0);
+    setTaskListSummary(null);
+    setSelectedTaskIds(new Set());
+    offlineSnapshotSourceRef.current = null;
+    setOfflineSnapshotSource(null);
+    setOfflineCalendarSnapshot(null);
+    setModal((current) => current?.task ? null : current);
+    setHighlightedTaskId(null);
+    setCompletionPromptTask(null);
+    setQuickApprovalPromptTask(null);
+    setDeadlineChangeDecisionPrompt(null);
+    setApprovalDecisionPrompt(null);
+  }, [isRouteTaskPage, shouldUseCalendarVisibility]);
   const lastOpenedRouteTaskIdRef = useRef<number | null>(null);
   const routeOwnerRef = useRef(currentUserId);
   useLayoutEffect(() => {
@@ -2802,6 +2829,12 @@ export function TaskJournal({
       const denied = event.key === `${OFFLINE_CALENDAR_DENIED_KEY_PREFIX}${currentUserId}` && event.newValue !== null;
       const ownerChanged = event.key === OFFLINE_CALENDAR_OWNER_KEY && event.newValue !== String(currentUserId);
       if (!denied && !ownerChanged) return;
+      if (denied && !shouldUseCalendarVisibility) {
+        offlineSnapshotSourceRef.current = null;
+        setOfflineSnapshotSource(null);
+        setOfflineCalendarSnapshot(null);
+        return;
+      }
       taskListRequestRef.current?.abort();
       taskListRequestRef.current = null;
       routeTaskRequestRef.current += 1;
@@ -2828,7 +2861,7 @@ export function TaskJournal({
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [currentUserId, isRouteTaskPage, onRouteTaskChange, toast, viewMode]);
+  }, [currentUserId, isRouteTaskPage, onRouteTaskChange, shouldUseCalendarVisibility, toast, viewMode]);
   const processedDeadlineChangeRequestIdsRef = useRef<Set<number>>(new Set());
   const previousCalendarTimeZoneRef = useRef(currentTimeZoneId);
   const skipNextFilterSaveRef = useRef(false);
@@ -2928,7 +2961,7 @@ export function TaskJournal({
     }
 
     writeTaskJournalFilterPreferences(currentUserId, {
-      viewMode,
+      viewMode: requestedViewMode,
       calendarColorMode,
       calendarConflictPolicy,
       calendarLoadWarningMode,
@@ -2949,7 +2982,7 @@ export function TaskJournal({
       sortBy,
       sortDir,
     }, preferenceMode);
-  }, [assigneeFilter, calendarSelection, calendarColorMode, calendarConflictPolicy, calendarLoadWarningMode, caseFilter, counterpartyFilter, currentUserId, dateFromFilter, dateToFilter, icsReminderPreset, metricFilter, preferenceMode, periodMode, priorityFilter, quickFilter, search, sortBy, sortDir, statusFilter, typeFilter, viewMode]);
+  }, [assigneeFilter, calendarSelection, calendarColorMode, calendarConflictPolicy, calendarLoadWarningMode, caseFilter, counterpartyFilter, currentUserId, dateFromFilter, dateToFilter, icsReminderPreset, metricFilter, preferenceMode, periodMode, priorityFilter, quickFilter, requestedViewMode, search, sortBy, sortDir, statusFilter, typeFilter]);
 
   const captureSavedViewFilters = (): TaskJournalFilterPreferences => ({
     viewMode,
@@ -3456,7 +3489,7 @@ export function TaskJournal({
         await revokeOfflineCalendarSnapshot(currentUserId);
         if (!isCurrent() || permissionSnapshotRef.current.revision !== version) return false;
       }
-      await restoreOfflineCalendarAccess(currentUserId, isCurrent);
+      if (canViewTaskCalendar) await restoreOfflineCalendarAccess(currentUserId, isCurrent);
       if (!isCurrent() || permissionSnapshotRef.current.revision !== version) return false;
       permissionSnapshotRef.current.applied = version;
       return true;
@@ -3571,6 +3604,7 @@ export function TaskJournal({
       finishListProcessing?.();
     }
   }, [
+    canViewTaskCalendar,
     contextFilter,
     currentUserId,
     debouncedSearch,
@@ -6662,6 +6696,12 @@ export function TaskJournal({
           </div>
         </section>
 
+        {calendarViewUnavailable ? (
+          <p role="status" className="mb-3 text-sm text-slate-600">
+            Календарь задач недоступен для вашей роли. Открыт список задач.
+          </p>
+        ) : null}
+
         {viewMode !== 'list' && calendarLoadError ? (
           <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
             Не удалось полностью обновить задачи. Показанные данные могут быть неполными или устаревшими.
@@ -7161,26 +7201,30 @@ export function TaskJournal({
                 <LayoutGrid className="h-4 w-4" />
                 Доска
               </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('calendar')}
-                aria-pressed={viewMode === 'calendar'}
-                data-testid="task-view-calendar"
-                className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition ${viewMode === 'calendar' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
-              >
-                <CalendarDays className="h-4 w-4" />
-                Календарь
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('timeline')}
-                aria-pressed={viewMode === 'timeline'}
-                data-testid="task-view-timeline"
-                className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition ${viewMode === 'timeline' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
-              >
-                <CalendarClock className="h-4 w-4" />
-                Нагрузка
-              </button>
+              {canViewTaskCalendar && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('calendar')}
+                    aria-pressed={viewMode === 'calendar'}
+                    data-testid="task-view-calendar"
+                    className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition ${viewMode === 'calendar' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
+                  >
+                    <CalendarDays className="h-4 w-4" />
+                    Календарь
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('timeline')}
+                    aria-pressed={viewMode === 'timeline'}
+                    data-testid="task-view-timeline"
+                    className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition ${viewMode === 'timeline' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
+                  >
+                    <CalendarClock className="h-4 w-4" />
+                    Нагрузка
+                  </button>
+                </>
+              )}
             </div>
             </div>
           </div>

@@ -350,8 +350,8 @@ export function LegalEntities({
     }
 
     onInitialLegalEntityHandled?.();
-    void openDetailPage(initialLegalEntityId, canEdit);
-  }, [canEdit, initialLegalEntityId, onInitialLegalEntityHandled, openDetailPage, detailSecurityScope, legalPermissions.canView]);
+    void openDetailPage(initialLegalEntityId, false);
+  }, [initialLegalEntityId, onInitialLegalEntityHandled, openDetailPage, detailSecurityScope, legalPermissions.canView]);
 
   const handleCreate = () => {
     if (!canCreate) return;
@@ -769,6 +769,11 @@ export function LegalEntities({
           suggest={(payload) => apiService.suggestLegalEntities(payload)}
           findById={(payload) => apiService.findLegalEntityById(payload)}
           allowEdit={editing ? allowDetailEdit : canCreate}
+          onEdit={editing && readOnlyMode && canEdit ? () => {
+            if (isCurrentDetailOwner(detailOwnerAtRender) && currentDetailTarget.current === editing.id) {
+              setReadOnlyMode(false);
+            }
+          } : undefined}
           allowDelete={allowDetailDelete}
           canManageCompanyBranches={user?.role?.name?.toLowerCase() === 'admin'}
           canManageOwnCompanySettings={user?.role?.name?.toLowerCase() === 'admin'}
@@ -805,7 +810,7 @@ export function LegalEntities({
                   <div>
                     <button
                       type="button"
-                      onClick={() => void openDetailPage(entity.id, canEdit)}
+                      onClick={() => void openDetailPage(entity.id, false)}
                       className="text-left text-lg font-semibold text-gray-900 transition hover:text-blue-600"
                     >
                       {highlight(entity.shortName, debouncedSearch)}
@@ -856,7 +861,7 @@ export function LegalEntities({
                     </div>
                     <button
                       type="button"
-                      onClick={() => void openDetailPage(entity.id, canEdit)}
+                      onClick={() => void openDetailPage(entity.id, false)}
                       className="rounded-md p-1 text-blue-600 hover:bg-blue-50 hover:text-blue-700"
                     >
                       <Eye size={14} />
