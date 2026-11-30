@@ -1466,6 +1466,136 @@ public class ContractsControllerTests
     }
 
     [Fact]
+    public async Task TerminationDraft_ResumesPersistedConditionsAndCommitsOnlyItsCurrentVersion()
+    {
+        await using var db = await CreateContextAsync();
+        var initiator = await CreateContractUserAsync(db, "termination-initiator", true, true, true);
+        var colleague = await CreateContractUserAsync(db, "termination-colleague", true, true, true);
+        var reader = await CreateContractUserAsync(db, "termination-reader", false, false, false);
+        var contract = new Contract
+        {
+            Number = "CT-PERSIST-DRAFT",
+            Date = new DateTime(2026, 5, 1),
+            Status = ContractStatus.Concluded,
+        };
+        db.Contracts.Add(contract);
+        await db.SaveChangesAsync();
+
+        var initiatingController = CreateControllerForUser(db, initiator.Id);
+        var preview = await ReadTerminationCheckAsync(initiatingController, contract.Id);
+        Assert.Null(preview.Draft);
+        var savedAction = await initiatingController.SaveTerminationDraft(contract.Id, new SaveContractTerminationDraftRequest
+        {
+            ReviewedVersion = preview.Version,
+            Terms = "Частично заполненные условия",
+            TerminationDate = new DateTime(2026, 6, 2),
+        }, default);
+        var saved = Assert.IsType<ContractTerminationDraftDto>(Assert.IsType<OkObjectResult>(savedAction.Result).Value);
+        Assert.False(saved.NeedsReview);
+        Assert.Equal("Conditions", saved.Step);
+        Assert.Equal(ContractStatus.Concluded, (await db.Contracts.AsNoTracking().SingleAsync()).Status);
+
+        db.ChangeTracker.Clear();
+        var freshController = CreateControllerForUser(db, colleague.Id);
+        var resumed = await ReadTerminationCheckAsync(freshController, contract.Id);
+        Assert.NotNull(resumed.Draft);
+        Assert.Equal(saved.Id, resumed.Draft.Id);
+        Assert.Equal(saved.Version, resumed.Draft.Version);
+        Assert.Equal("Частично заполненные условия", resumed.Draft.Terms);
+        AssertLocalDate(resumed.Draft.TerminationDate, 2026, 6, 2);
+        Assert.False(resumed.Draft.NeedsReview);
+        var readonlyController = CreateControllerForUser(db, reader.Id);
+        Assert.IsType<ForbidResult>((await readonlyController.GetTerminationCheck(contract.Id, default)).Result);
+        Assert.IsType<ForbidResult>((await readonlyController.SaveTerminationDraft(contract.Id, new SaveContractTerminationDraftRequest
+        {
+            Terms = "Изменение без прав",
+        }, default)).Result);
+
+        var wrongActor = await freshController.Terminate(contract.Id, new TerminateContractRequest
+        {
+            ExpectedVersion = preview.Version,
+            DraftId = saved.Id,
+            DraftVersion = saved.Version,
+            TerminationDate = new DateTime(2026, 6, 2),
+            Terms = "Проверка чужой версии",
+        }, default);
+        Assert.IsType<ConflictObjectResult>(wrongActor.Result);
+
+        var editRequest = new SaveContractTerminationDraftRequest
+        {
+            ReviewedVersion = resumed.Version,
+            DraftId = saved.Id,
+            DraftVersion = saved.Version,
+            Terms = "Согласованные условия коллеги",
+            TerminationDate = new DateTime(2026, 6, 2),
+        };
+        var updated = Assert.IsType<ContractTerminationDraftDto>(Assert.IsType<OkObjectResult>(
+            (await freshController.SaveTerminationDraft(contract.Id, editRequest, default)).Result).Value);
+        Assert.Equal(saved.Id, updated.Id);
+        Assert.NotEqual(saved.Version, updated.Version);
+        editRequest.Terms = "Устаревшая правка другой вкладки";
+        Assert.IsType<ConflictObjectResult>((await freshController.SaveTerminationDraft(contract.Id, editRequest, default)).Result);
+
+        var current = await ReadTerminationCheckAsync(freshController, contract.Id);
+        var finish = new TerminateContractRequest
+        {
+            DraftId = saved.Id,
+            DraftVersion = saved.Version,
+            ExpectedVersion = current.Version,
+            TerminationDate = new DateTime(2026, 6, 2),
+            Terms = "Согласованные условия коллеги",
+        };
+        Assert.IsType<ConflictObjectResult>((await freshController.Terminate(contract.Id, finish, default)).Result);
+        Assert.Equal(ContractStatus.Concluded, (await db.Contracts.AsNoTracking().SingleAsync()).Status);
+        finish.DraftVersion = updated.Version;
+        Assert.IsType<OkObjectResult>((await freshController.Terminate(contract.Id, finish, default)).Result);
+        Assert.Equal(ContractStatus.Terminated, (await db.Contracts.AsNoTracking().SingleAsync()).Status);
+        var process = await db.ContractTerminationProcesses.AsNoTracking().SingleAsync();
+        Assert.Equal(saved.Id, process.Id);
+        Assert.NotNull(process.CompletedAtUtc);
+        Assert.Equal(initiator.Id, process.InitiatedByUserId);
+        Assert.Equal(colleague.Id, process.UpdatedByUserId);
+        Assert.Equal("Согласованные условия коллеги", process.Terms);
+        Assert.Null((await ReadTerminationCheckAsync(freshController, contract.Id)).Draft);
+    }
+
+    [Fact]
+    public async Task TerminationDraft_ReopeningAfterAccountChangesRequiresNewReview()
+    {
+        await using var db = await CreateContextAsync();
+        var contract = new Contract { Number = "CT-DRAFT-FINANCE", Date = new DateTime(2026, 5, 1), Status = ContractStatus.Concluded };
+        var invoice = await CreateInvoicePaymentAsync(db, "INV-DRAFT-FINANCE", new DateTime(2026, 5, 10), 12_500m);
+        db.Contracts.Add(contract);
+        await db.SaveChangesAsync();
+        db.ContractInvoices.Add(new ContractInvoice { ContractId = contract.Id, InvoiceId = invoice.Id });
+        await db.SaveChangesAsync();
+        var controller = CreateAdminController(db);
+
+        var preview = await ReadTerminationCheckAsync(controller, contract.Id);
+        var draftAction = await controller.SaveTerminationDraft(contract.Id, new SaveContractTerminationDraftRequest
+        {
+            ReviewedVersion = preview.Version,
+            FinancialTerms = "Оплатить остаток отдельно",
+        }, default);
+        var saved = Assert.IsType<ContractTerminationDraftDto>(Assert.IsType<OkObjectResult>(draftAction.Result).Value);
+        Assert.False(saved.NeedsReview);
+        var invoiceToUpdate = await db.Payments.SingleAsync(item => item.Id == invoice.Id);
+        invoiceToUpdate.Amount = 14000m;
+        await db.SaveChangesAsync();
+        var reopened = await ReadTerminationCheckAsync(CreateAdminController(db), contract.Id);
+        Assert.NotNull(reopened.Draft);
+        Assert.True(reopened.Draft.NeedsReview);
+        Assert.Equal(14000m, reopened.UnpaidInvoiceAmount);
+        Assert.Equal("Оплатить остаток отдельно", reopened.Draft.FinancialTerms);
+
+        var stored = await db.ContractTerminationProcesses.AsNoTracking().SingleAsync();
+        using var snapshot = JsonDocument.Parse(stored.SourceSnapshotJson);
+        var debt = Assert.Single(snapshot.RootElement.GetProperty("Debts").EnumerateArray());
+        Assert.Equal(invoice.Id, debt.GetProperty("PaymentId").GetInt32());
+        Assert.Equal("12500", debt.GetProperty("Amount").GetString());
+    }
+
+    [Fact]
     public async Task Terminate_RejectsRedistributedDebtEvenWhenCountAndTotalStayTheSame()
     {
         await using var db = await CreateContextAsync();

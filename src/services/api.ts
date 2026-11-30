@@ -3916,6 +3916,21 @@ export class ApiService {
     });
   }
 
+  async saveContractTerminationDraft(
+    id: number,
+    input: {
+      terminationDate: string | null; terms: string; reason: string; financialTerms: string;
+      reviewedVersion: string; draftId?: string; draftVersion?: string;
+    },
+    signal: AbortSignal,
+  ) {
+    return this.request<SavedContractTerminationDraft>(`/contracts/${id}/termination-draft`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+      signal,
+    });
+  }
+
   async terminateContract(
     id: number,
     terminationDate: string,
@@ -3923,10 +3938,11 @@ export class ApiService {
     reason: string | null,
     financialTerms: string | null,
     expectedVersion: string,
+    draft?: Pick<SavedContractTerminationDraft, 'id' | 'version'>,
   ) {
     return this.request<Contract>(`/contracts/${id}/terminate`, {
       method: 'POST',
-      body: JSON.stringify({ terminationDate, terms, reason, financialTerms, expectedVersion }),
+      body: JSON.stringify({ terminationDate, terms, reason, financialTerms, expectedVersion, draftId: draft?.id, draftVersion: draft?.version }),
     });
   }
 
@@ -10026,6 +10042,7 @@ import type {
   ContractInput,
   ContractStatus,
   ContractTerminationCheck,
+  SavedContractTerminationDraft,
   ClientRole,
   Payment,
   PaymentKind,

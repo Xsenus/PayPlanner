@@ -3915,6 +3915,19 @@ export interface ContractTerminationCheck {
   unpaidInvoiceCount?: number | null;
   unpaidInvoiceAmount?: number | null;
   version: string;
+  draft?: SavedContractTerminationDraft | null;
+}
+
+export interface SavedContractTerminationDraft {
+  id: string;
+  version: string;
+  step: 'Conditions';
+  terminationDate?: string | null;
+  terms?: string | null;
+  reason?: string | null;
+  financialTerms?: string | null;
+  updatedAtUtc: string;
+  needsReview: boolean;
 }
 
 

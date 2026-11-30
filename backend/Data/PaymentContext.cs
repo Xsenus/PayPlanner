@@ -455,6 +455,25 @@ public class PaymentContext : DbContext
             entity.HasIndex(e => new { e.ActId, e.SourceKey }).HasDatabaseName("IX_ActLineItems_ActId_SourceKey");
         });
 
+        modelBuilder.Entity<ContractTerminationProcess>(entity =>
+        {
+            entity.HasKey(process => process.Id);
+            entity.Property(process => process.Id).ValueGeneratedNever();
+            entity.Property(process => process.Version).IsConcurrencyToken();
+            entity.Property(process => process.Step).HasMaxLength(32);
+            entity.Property(process => process.TerminationDate).HasColumnType("date");
+            entity.Property(process => process.Terms).HasMaxLength(2000);
+            entity.Property(process => process.Reason).HasMaxLength(1000);
+            entity.Property(process => process.FinancialTerms).HasMaxLength(2000);
+            entity.Property(process => process.ReviewedSourceFingerprint).HasMaxLength(64);
+            entity.HasOne<Contract>().WithMany().HasForeignKey(process => process.ContractId);
+            entity.HasIndex(process => process.ContractId)
+                .IsUnique()
+                .HasFilter("\"CompletedAtUtc\" IS NULL")
+                .HasDatabaseName("IX_ContractTerminationProcesses_ActiveContract");
+            entity.HasIndex(process => new { process.ContractId, process.CompletedAtUtc });
+        });
+
         // ------------------ Contract ------------------
         modelBuilder.Entity<Contract>(entity =>
         {
@@ -5431,6 +5450,8 @@ public class PaymentContext : DbContext
     /// Договоры с клиентами.
     /// </summary>
     public DbSet<Contract> Contracts { get; set; }
+
+    public DbSet<ContractTerminationProcess> ContractTerminationProcesses => Set<ContractTerminationProcess>();
 
     /// <summary>
     /// Связи клиентов и договоров.

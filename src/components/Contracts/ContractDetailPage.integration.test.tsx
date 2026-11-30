@@ -124,6 +124,7 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getPaymentsV2: vi.fn(),
     getClientsV2: vi.fn(),
     getContractTerminationCheck: vi.fn(),
+    saveContractTerminationDraft: vi.fn(),
     terminateContract: vi.fn(),
     updateContract: vi.fn(),
     downloadContractDocument: vi.fn(),
@@ -189,6 +190,7 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getPaymentsV2).mockReset();
     vi.mocked(apiService.getClientsV2).mockReset();
     vi.mocked(apiService.getContractTerminationCheck).mockReset();
+    vi.mocked(apiService.saveContractTerminationDraft).mockReset();
     vi.mocked(apiService.terminateContract).mockReset();
     vi.mocked(apiService.updateContract).mockReset();
     vi.mocked(apiService.downloadContractDocument).mockReset();
@@ -1103,10 +1105,10 @@ describe('ContractDetailPage integration', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
     const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    expect(await form.findByText(/Счетов с неоплаченным остатком: 2/)).toBeTruthy();
     fireEvent.change(form.getByLabelText('Дата расторжения'), { target: { value: '2026-05-22' } });
     fireEvent.change(form.getByLabelText('Условия расторжения'), { target: { value: 'Расторжение по соглашению' } });
     fireEvent.change(form.getByLabelText('Причина расторжения (необязательно)'), { target: { value: 'Соглашение сторон' } });
-    expect(await form.findByText(/Счетов с неоплаченным остатком: 2/)).toBeTruthy();
     const submit = form.getByRole('button', { name: 'Оформить расторжение' }) as HTMLButtonElement;
     expect(submit.disabled).toBe(true);
     expect(apiService.terminateContract).not.toHaveBeenCalled();
@@ -1128,6 +1130,7 @@ describe('ContractDetailPage integration', () => {
         'Соглашение сторон',
         'Оплатить остаток до конца месяца',
         'review-version',
+        undefined,
       );
     });
     expect(dialogPromptMock).not.toHaveBeenCalled();
@@ -1157,28 +1160,80 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(button);
     await waitFor(() => expect(apiService.terminateContract).toHaveBeenCalledTimes(2));
     expect(apiService.terminateContract).toHaveBeenNthCalledWith(1, 77, expect.any(String),
-      'Согласованные условия', null, 'Погасить остаток отдельно', 'old-version');
+      'Согласованные условия', null, 'Погасить остаток отдельно', 'old-version', undefined);
     expect(apiService.terminateContract).toHaveBeenNthCalledWith(2, 77, expect.any(String),
-      'Согласованные условия', null, 'Погасить остаток отдельно', 'updated-version');
+      'Согласованные условия', null, 'Погасить остаток отдельно', 'updated-version', undefined);
     expect(dialogConfirmMock).toHaveBeenCalledTimes(2);
   });
 
-  it('resumes the same draft on the contract page without exposing amounts to a role without invoice access', async () => {
+  it('saves incomplete conditions and restores them after reopening the contract without revealing invoice amounts', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.accounts.canView = false;
+    const savedDraft = {
+      id: 'draft-id', version: 'draft-v1', step: 'Conditions' as const,
+      terminationDate: '2026-05-22T00:00:00', terms: 'Сохранённые условия',
+      needsReview: true, updatedAtUtc: '2026-05-21T12:00:00Z',
+    };
     vi.mocked(apiService.getContractTerminationCheck)
-      .mockResolvedValue({ hasUnpaidInvoices: true, version: 'review-with-hidden-amounts' });
-    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+      .mockResolvedValueOnce({ hasUnpaidInvoices: true, version: 'first-review' })
+      .mockResolvedValue({ hasUnpaidInvoices: true, version: 'fresh-review', draft: savedDraft });
+    vi.mocked(apiService.saveContractTerminationDraft).mockResolvedValue(savedDraft);
+    const first = render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
     const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
     await form.findByText(/По договору есть неоплаченные счета/);
     expect(form.queryByText(/Остаток:/)).toBeNull();
-    fireEvent.change(form.getByLabelText('Условия расторжения'), { target: { value: 'Черновик в карточке' } });
-    fireEvent.click(form.getByRole('button', { name: 'Отложить' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Продолжить расторжение' }));
+    fireEvent.change(form.getByLabelText('Дата расторжения'), { target: { value: '2026-05-22' } });
+    fireEvent.change(form.getByLabelText('Условия расторжения'), { target: { value: 'Сохранённые условия' } });
+    fireEvent.click(form.getByRole('button', { name: 'Сохранить черновик' }));
+    expect(await screen.findByRole('button', { name: 'Продолжить расторжение' })).toBeTruthy();
+    expect(apiService.saveContractTerminationDraft).toHaveBeenCalledWith(77, {
+      terminationDate: '2026-05-22', terms: 'Сохранённые условия', reason: '', financialTerms: '',
+      reviewedVersion: 'first-review', draftId: undefined, draftVersion: undefined,
+    }, expect.any(AbortSignal));
+    first.unmount();
+
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
     const resumed = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
-    expect((resumed.getByLabelText('Условия расторжения') as HTMLTextAreaElement).value).toBe('Черновик в карточке');
+    await resumed.findByText(/Продолжение сохранённого черновика/);
+    expect((resumed.getByLabelText('Дата расторжения') as HTMLInputElement).value).toBe('2026-05-22');
+    expect((resumed.getByLabelText('Условия расторжения') as HTMLTextAreaElement).value).toBe('Сохранённые условия');
+    expect(resumed.getByRole('alert').textContent).toContain('Сверьте обновлённые сведения');
     expect(apiService.terminateContract).not.toHaveBeenCalled();
+  });
+
+  it('keeps local edits but requires an explicit reload when the saved draft is newer', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    const oldDraft = {
+      id: 'draft-id', version: 'draft-v1', step: 'Conditions' as const, terminationDate: '2026-05-22',
+      terms: 'Ранее сохранено', needsReview: false, updatedAtUtc: '2026-05-21T12:00:00Z',
+    };
+    const currentDraft = { ...oldDraft, version: 'draft-v2', terms: 'Новые условия коллеги' };
+    vi.mocked(apiService.getContractTerminationCheck)
+      .mockResolvedValueOnce({ hasUnpaidInvoices: false, version: 'review-1', draft: oldDraft })
+      .mockResolvedValue({ hasUnpaidInvoices: false, version: 'review-2', draft: currentDraft });
+    vi.mocked(apiService.saveContractTerminationDraft).mockRejectedValueOnce(new ApiHttpFailure(409, 'Черновик изменился'));
+    vi.mocked(apiService.terminateContract).mockResolvedValue({ ...contractFixture, status: 'Terminated' } as Contract);
+
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    await form.findByText(/Продолжение сохранённого черновика/);
+    const terms = form.getByLabelText<HTMLTextAreaElement>('Условия расторжения');
+    fireEvent.change(terms, { target: { value: 'Мои несохранённые правки' } });
+    fireEvent.click(form.getByRole('button', { name: 'Сохранить черновик' }));
+
+    const reload = await form.findByRole('button', { name: 'Загрузить сохранённый черновик' });
+    expect(terms.value).toBe('Мои несохранённые правки');
+    expect(form.getByRole<HTMLButtonElement>('button', { name: 'Сохранить черновик' }).disabled).toBe(true);
+    expect(form.getByRole<HTMLButtonElement>('button', { name: 'Оформить расторжение' }).disabled).toBe(true);
+    fireEvent.click(reload);
+    expect(terms.value).toBe('Новые условия коллеги');
+    fireEvent.click(form.getByRole('button', { name: 'Оформить расторжение' }));
+    await waitFor(() => expect(apiService.terminateContract).toHaveBeenCalledWith(
+      77, '2026-05-22', 'Новые условия коллеги', null, null, 'review-2', currentDraft,
+    ));
   });
 
   it('closes a termination draft if edit permission is revoked before confirmation resolves', async () => {

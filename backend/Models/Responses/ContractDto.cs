@@ -75,4 +75,18 @@ public sealed class ContractTerminationCheckDto
     public int? UnpaidInvoiceCount { get; set; }
     public decimal? UnpaidInvoiceAmount { get; set; }
     public string Version { get; set; } = string.Empty;
+    public ContractTerminationDraftDto? Draft { get; set; }
+}
+
+public sealed class ContractTerminationDraftDto
+{
+    public Guid Id { get; set; }
+    public Guid Version { get; set; }
+    public string Step { get; set; } = string.Empty;
+    public DateTime? TerminationDate { get; set; }
+    public string? Terms { get; set; }
+    public string? Reason { get; set; }
+    public string? FinancialTerms { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+    public bool NeedsReview { get; set; }
 }

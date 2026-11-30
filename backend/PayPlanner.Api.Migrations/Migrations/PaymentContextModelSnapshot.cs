@@ -17,135 +17,6 @@ namespace PayPlanner.Api.Migrations
 #pragma warning disable 612, 618
             modelBuilder.HasAnnotation("ProductVersion", "9.0.9");
 
-            modelBuilder.Entity("PayPlanner.Api.Models.ActAnnualNumberCounter", b =>
-                {
-                    b.Property<int>("Year")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<long>("LastNumber")
-                        .HasColumnType("INTEGER");
-
-                    b.HasKey("Year");
-
-                    b.ToTable("ActAnnualNumberCounters", t =>
-                        {
-                            t.HasCheckConstraint("CK_ActAnnualNumberCounters_Value", "\"Year\" BETWEEN 1 AND 9999 AND \"LastNumber\" >= 0");
-                        });
-                });
-
-            modelBuilder.Entity("PayPlanner.Api.Models.ActCreateReceipt", b =>
-                {
-                    b.Property<int>("ActorUserId")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<Guid>("UploadKey")
-                        .HasColumnType("TEXT");
-
-                    b.Property<int>("ActId")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<int?>("CaseId")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<string>("CommandSha256")
-                        .IsRequired()
-                        .HasMaxLength(64)
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("Operation")
-                        .IsRequired()
-                        .HasMaxLength(16)
-                        .HasColumnType("TEXT");
-
-                    b.Property<int?>("PublishedDocumentId")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<int?>("WorkOrderId")
-                        .HasColumnType("INTEGER");
-
-                    b.HasKey("ActorUserId", "UploadKey");
-
-                    b.ToTable("ActCreateReceipts", t =>
-                        {
-                            t.HasCheckConstraint("CK_ActCreateReceipts_Identity", "\"ActorUserId\" > 0 AND \"ActId\" > 0 AND length(\"CommandSha256\") = 64 AND (\"PublishedDocumentId\" IS NULL OR \"PublishedDocumentId\" > 0) AND ((\"Operation\" = 'ordinary' AND \"CaseId\" IS NULL AND \"WorkOrderId\" IS NULL) OR (\"Operation\" = 'work-order' AND \"CaseId\" IS NOT NULL AND \"WorkOrderId\" IS NOT NULL AND \"CaseId\" > 0 AND \"WorkOrderId\" > 0))");
-                        });
-                });
-
-            modelBuilder.Entity("PayPlanner.Api.Models.CaseCourtNotificationOutbox", b =>
-                {
-                    b.Property<long>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("INTEGER");
-
-                    b.Property<int>("Attempts")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<DateTime?>("BlockedAt")
-                        .HasColumnType("TEXT");
-
-                    b.Property<int>("ClientCaseId")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<DateTime?>("CompletedAt")
-                        .HasColumnType("TEXT");
-
-                    b.Property<DateTime>("CreatedAt")
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("EventKey")
-                        .IsRequired()
-                        .HasMaxLength(160)
-                        .HasColumnType("TEXT");
-
-                    b.Property<bool>("JournalChanged")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<DateTime?>("JournalCompletedAt")
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("Kind")
-                        .IsRequired()
-                        .HasMaxLength(16)
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("LastError")
-                        .HasMaxLength(500)
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("LeaseToken")
-                        .HasMaxLength(64)
-                        .HasColumnType("TEXT");
-
-                    b.Property<DateTime?>("LeaseUntil")
-                        .HasColumnType("TEXT");
-
-                    b.Property<DateTime>("NextAttemptAt")
-                        .HasColumnType("TEXT");
-
-                    b.Property<DateTime?>("NotificationCompletedAt")
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("PayloadJson")
-                        .IsRequired()
-                        .HasColumnType("text");
-
-                    b.Property<int>("SourceId")
-                        .HasColumnType("INTEGER");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("ClientCaseId", "Kind", "SourceId", "Id")
-                        .HasDatabaseName("IX_CaseCourtNotifications_Source");
-
-                    b.HasIndex("EventKey")
-                        .IsUnique();
-
-                    b.HasIndex("CompletedAt", "BlockedAt", "NextAttemptAt", "LeaseUntil", "Id")
-                        .HasDatabaseName("IX_CaseCourtNotifications_Due");
-
-                    b.ToTable("CaseCourtNotificationOutboxes");
-                });
-
             modelBuilder.Entity("PayPlanner.Api.Models.Act", b =>
                 {
                     b.Property<int>("Id")
@@ -325,6 +196,60 @@ namespace PayPlanner.Api.Migrations
                         .HasDatabaseName("IX_Acts_IsDeleted_Date_Id");
 
                     b.ToTable("Acts");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ActAnnualNumberCounter", b =>
+                {
+                    b.Property<int>("Year")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("LastNumber")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Year");
+
+                    b.ToTable("ActAnnualNumberCounters", t =>
+                        {
+                            t.HasCheckConstraint("CK_ActAnnualNumberCounters_Value", "\"Year\" BETWEEN 1 AND 9999 AND \"LastNumber\" >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ActCreateReceipt", b =>
+                {
+                    b.Property<int>("ActorUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("UploadKey")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("ActId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("CaseId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("CommandSha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Operation")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("PublishedDocumentId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("WorkOrderId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("ActorUserId", "UploadKey");
+
+                    b.ToTable("ActCreateReceipts", t =>
+                        {
+                            t.HasCheckConstraint("CK_ActCreateReceipts_Identity", "\"ActorUserId\" > 0 AND \"ActId\" > 0 AND length(\"CommandSha256\") = 64 AND (\"PublishedDocumentId\" IS NULL OR \"PublishedDocumentId\" > 0) AND ((\"Operation\" = 'ordinary' AND \"CaseId\" IS NULL AND \"WorkOrderId\" IS NULL) OR (\"Operation\" = 'work-order' AND \"CaseId\" IS NOT NULL AND \"WorkOrderId\" IS NOT NULL AND \"CaseId\" > 0 AND \"WorkOrderId\" > 0))");
+                        });
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.ActLineItem", b =>
@@ -1302,6 +1227,81 @@ namespace PayPlanner.Api.Migrations
                         .HasDatabaseName("IX_BaseCurrencyDictionaryItems_IsActive_Name");
 
                     b.ToTable("BaseCurrencies");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.CaseCourtNotificationOutbox", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime?>("BlockedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("ClientCaseId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime?>("CompletedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("EventKey")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("JournalChanged")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime?>("JournalCompletedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("LeaseToken")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("LeaseUntil")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("NextAttemptAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("NotificationCompletedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PayloadJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("SourceId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EventKey")
+                        .IsUnique();
+
+                    b.HasIndex("ClientCaseId", "Kind", "SourceId", "Id")
+                        .HasDatabaseName("IX_CaseCourtNotifications_Source");
+
+                    b.HasIndex("CompletedAt", "BlockedAt", "NextAttemptAt", "LeaseUntil", "Id")
+                        .HasDatabaseName("IX_CaseCourtNotifications_Due");
+
+                    b.ToTable("CaseCourtNotificationOutboxes");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.CaseDocumentNotificationDispatch", b =>
@@ -4695,6 +4695,73 @@ namespace PayPlanner.Api.Migrations
                         .HasDatabaseName("IX_ContractPayments_PaymentId");
 
                     b.ToTable("ContractPayments", (string)null);
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationProcess", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("CompletedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("ContractId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("FinancialTerms")
+                        .HasMaxLength(2000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("InitiatedByUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ReviewedSourceFingerprint")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SourceSnapshotJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Step")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("TerminationDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Terms")
+                        .HasMaxLength(2000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("UpdatedByUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ContractId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_ContractTerminationProcesses_ActiveContract")
+                        .HasFilter("\"CompletedAtUtc\" IS NULL");
+
+                    b.HasIndex("ContractId", "CompletedAtUtc");
+
+                    b.ToTable("ContractTerminationProcesses");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.CountryDictionaryItem", b =>
@@ -14080,6 +14147,15 @@ namespace PayPlanner.Api.Migrations
                     b.Navigation("BankConnectionAccount");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.CaseCourtNotificationOutbox", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ClientCase", null)
+                        .WithMany()
+                        .HasForeignKey("ClientCaseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.CaseDocumentNotificationDispatch", b =>
                 {
                     b.HasOne("PayPlanner.Api.Models.UserNotification", "UserNotification")
@@ -14759,6 +14835,15 @@ namespace PayPlanner.Api.Migrations
                     b.Navigation("Contract");
 
                     b.Navigation("Payment");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationProcess", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.Contract", null)
+                        .WithMany()
+                        .HasForeignKey("ContractId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.CourtDocumentSource", b =>
@@ -16705,15 +16790,6 @@ namespace PayPlanner.Api.Migrations
                 {
                     b.Navigation("TaskLinks");
                 });
-            modelBuilder.Entity("PayPlanner.Api.Models.CaseCourtNotificationOutbox", b =>
-                {
-                    b.HasOne("PayPlanner.Api.Models.ClientCase", null)
-                        .WithMany()
-                        .HasForeignKey("ClientCaseId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-                });
-
 #pragma warning restore 612, 618
         }
     }

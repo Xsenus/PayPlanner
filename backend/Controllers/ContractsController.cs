@@ -45,6 +45,7 @@ public class ContractsController : ControllerBase
 
     private static readonly IDataProtectionProvider FallbackDataProtection = new EphemeralDataProtectionProvider();
     private const string UseTerminationAction = "Откройте карточку договора и выберите «Расторгнуть», чтобы указать дату и условия.";
+    private const string TerminationDraftChanged = "Черновик расторжения изменился. Откройте сохранённый черновик и проверьте условия.";
     private readonly IDataProtector _terminationVersions;
     private readonly PaymentContext _db;
     private readonly IDocumentSellerService _documentSeller;
@@ -65,7 +66,7 @@ public class ContractsController : ControllerBase
         IDataProtectionProvider? dataProtectionProvider = null)
     {
         _db = db;
-        _terminationVersions = (dataProtectionProvider ?? FallbackDataProtection).CreateProtector("contract-termination-review.v1");
+        _terminationVersions = (dataProtectionProvider ?? FallbackDataProtection).CreateProtector("contract-termination-review.v2");
         _documentSeller = documentSellerService ?? new DocumentSellerService(db);
         _formRequirements = formRequirements;
         _invoiceDocumentPdfService = invoiceDocumentPdfService;
@@ -868,6 +869,7 @@ public class ContractsController : ControllerBase
     }
 
     [HttpGet("{id:int}/termination-check")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<ActionResult<ContractTerminationCheckDto>> GetTerminationCheck(int id, CancellationToken ct)
     {
         var visibility = await ResolveContractsVisibilityAsync(ct);
@@ -881,13 +883,53 @@ public class ContractsController : ControllerBase
 
         var debts = GetTerminationDebts(contract);
         var showAmounts = await CanReadTerminationDebtsAsync(debts, ct);
+        var source = BuildTerminationSnapshot(contract, debts);
+        var draft = IsTerminationClosed(contract) ? null
+            : await ActiveTerminationDrafts(id).AsNoTracking().SingleOrDefaultAsync(ct);
         return Ok(new ContractTerminationCheckDto
         {
             HasUnpaidInvoices = debts.Length != 0,
             UnpaidInvoiceCount = showAmounts ? debts.Length : null,
             UnpaidInvoiceAmount = showAmounts ? debts.Sum(item => item.Amount) : null,
-            Version = _terminationVersions.Protect(TerminationFingerprint(contract, debts)),
+            Version = TerminationActorProtector().Protect(source.Fingerprint),
+            Draft = draft is null ? null : MapTerminationDraft(draft, source.Fingerprint),
         });
+    }
+
+    [HttpPut("{id:int}/termination-draft")]
+    public async Task<ActionResult<ContractTerminationDraftDto>> SaveTerminationDraft(
+        int id, [FromBody] SaveContractTerminationDraftRequest request, CancellationToken ct)
+    {
+        if (!ModelState.IsValid) return ValidationProblem(ModelState);
+        if (await CheckTerminationWriteAccessAsync(id, ct) is { } denied) return denied;
+        if (request.TerminationDate == default(DateTime))
+            return ValidationError(nameof(request.TerminationDate), "Укажите корректную дату расторжения.");
+
+        var reviewed = ReadTerminationFingerprint(request.ReviewedVersion);
+        // An expired preview cannot be treated as reviewed, but users can still save their draft.
+        return await FinancialSourceLease.RunAsync<ContractTerminationDraftDto>(_db, async lease =>
+        {
+            await lease.AcquireContractTerminationAsync(id, ct);
+            var contract = await LoadEditableContractDetailAsync(id, ct);
+            if (contract is null) return NotFound();
+            if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct) is { } forbidden)
+                return forbidden;
+            if (IsTerminationClosed(contract))
+                return Conflict(new { message = "Статус договора изменился. Обновите карточку." });
+
+            var draft = await ActiveTerminationDrafts(id).SingleOrDefaultAsync(ct);
+            if (!MatchesTerminationDraft(draft, request.DraftId, request.DraftVersion))
+                return Conflict(new { message = TerminationDraftChanged });
+
+            var now = DateTime.UtcNow;
+            draft ??= StartTerminationProcess(id, now);
+            var source = BuildTerminationSnapshot(contract, GetTerminationDebts(contract));
+            WriteTerminationProcess(draft, request.TerminationDate, request.Terms, request.Reason, request.FinancialTerms,
+                source, reviewed, now);
+            await _db.SaveChangesAsync(ct);
+            await lease.CommitAsync(ct);
+            return Ok(MapTerminationDraft(draft, source.Fingerprint));
+        }, ct);
     }
 
     [HttpPost("{id:int}/mark-concluded")]
@@ -1068,24 +1110,12 @@ public class ContractsController : ControllerBase
             return reasonError;
         }
 
-        var initialVisibility = await ResolveContractsVisibilityAsync(ct);
-        if (initialVisibility is null) return MissingContractsVisibilityResult();
-        if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct) is { } initialForbidden)
-            return initialForbidden;
-        if (!await _db.Contracts.AsNoTracking().ApplyContractVisibility(initialVisibility).AnyAsync(item => item.Id == id, ct))
-            return NotFound();
-
-        string? expectedFingerprint = null;
-        if (!string.IsNullOrWhiteSpace(request.ExpectedVersion) && request.ExpectedVersion.Length <= 1024)
-        {
-            try { expectedFingerprint = _terminationVersions.Unprotect(request.ExpectedVersion); }
-            catch (CryptographicException)
-            {
-                return Conflict(new { message = "Повторно проверьте счета договора перед расторжением." });
-            }
-        }
-        if (expectedFingerprint is null)
+        if (await CheckTerminationWriteAccessAsync(id, ct) is { } denied) return denied;
+        if (string.IsNullOrWhiteSpace(request.ExpectedVersion))
             return BadRequest("Сначала проверьте счета договора и подтвердите условия расторжения.");
+        var expectedFingerprint = ReadTerminationFingerprint(request.ExpectedVersion);
+        if (expectedFingerprint is null)
+            return Conflict(new { message = "Повторно проверьте счета договора перед расторжением." });
 
         return await FinancialSourceLease.RunAsync<ContractDto>(_db, async lease =>
         {
@@ -1094,12 +1124,15 @@ public class ContractsController : ControllerBase
             if (contract is null) return NotFound();
             if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct) is { } forbidden)
                 return forbidden;
-            if (string.Equals(contract.Status, ContractStatus.Cancelled, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(contract.Status, ContractStatus.Terminated, StringComparison.OrdinalIgnoreCase))
+            if (IsTerminationClosed(contract))
                 return Conflict(new { message = "Статус договора изменился. Обновите карточку." });
 
+            var draft = await ActiveTerminationDrafts(id).SingleOrDefaultAsync(ct);
+            if (!MatchesTerminationDraft(draft, request.DraftId, request.DraftVersion))
+                return Conflict(new { message = TerminationDraftChanged });
             var debts = GetTerminationDebts(contract);
-            if (!string.Equals(expectedFingerprint, TerminationFingerprint(contract, debts), StringComparison.Ordinal))
+            var source = BuildTerminationSnapshot(contract, debts);
+            if (!string.Equals(expectedFingerprint, source.Fingerprint, StringComparison.Ordinal))
                 return Conflict(new { message = "Сведения о договоре или неоплаченных счетах изменились. Проверьте условия и подтвердите расторжение ещё раз." });
 
             var financialTerms = Normalize(request.FinancialTerms);
@@ -1114,7 +1147,11 @@ public class ContractsController : ControllerBase
             contract.TerminationReason = terminationReason;
             contract.TerminationTerms = terms;
             contract.TerminationFinancialTerms = financialTerms;
-            contract.UpdatedAt = DateTime.UtcNow;
+            var now = DateTime.UtcNow;
+            contract.UpdatedAt = now;
+            draft ??= StartTerminationProcess(id, now);
+            WriteTerminationProcess(draft, request.TerminationDate, terms, terminationReason, financialTerms, source, expectedFingerprint, now);
+            draft.CompletedAtUtc = now;
             ApplyAuditReason(terminationReason);
 
             await _db.SaveChangesAsync(ct);
@@ -1875,11 +1912,12 @@ public class ContractsController : ControllerBase
         return visibleCount == paymentIds.Length;
     }
 
-    private string TerminationFingerprint(Contract contract, TerminationDebt[] debts)
+    private sealed record TerminationSource(string Json, string Fingerprint);
+
+    private static TerminationSource BuildTerminationSnapshot(Contract contract, TerminationDebt[] debts)
     {
         var snapshot = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            Actor = User?.GetUserId(),
             contract.Id,
             contract.Status,
             Changed = contract.UpdatedAt?.Ticks,
@@ -1890,8 +1928,79 @@ public class ContractsController : ControllerBase
                 Amount = debt.Amount.ToString("G29", CultureInfo.InvariantCulture),
             }),
         });
-        return Convert.ToHexString(SHA256.HashData(snapshot));
+        return new TerminationSource(Encoding.UTF8.GetString(snapshot), Convert.ToHexString(SHA256.HashData(snapshot)));
     }
+
+    private async Task<ActionResult?> CheckTerminationWriteAccessAsync(int id, CancellationToken ct)
+    {
+        var visibility = await ResolveContractsVisibilityAsync(ct);
+        if (visibility is null) return MissingContractsVisibilityResult();
+        if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct) is { } forbidden)
+            return forbidden;
+        return await _db.Contracts.AsNoTracking().ApplyContractVisibility(visibility).AnyAsync(item => item.Id == id, ct)
+            ? null : NotFound();
+    }
+
+    private IDataProtector TerminationActorProtector()
+        => _terminationVersions.CreateProtector((User?.GetUserId() ?? 0).ToString(CultureInfo.InvariantCulture));
+
+    private string? ReadTerminationFingerprint(string? version)
+    {
+        if (string.IsNullOrWhiteSpace(version) || version.Length > 1024) return null;
+        try { return TerminationActorProtector().Unprotect(version); }
+        catch (CryptographicException) { return null; }
+    }
+
+    private static bool IsTerminationClosed(Contract contract)
+        => string.Equals(contract.Status, ContractStatus.Cancelled, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(contract.Status, ContractStatus.Terminated, StringComparison.OrdinalIgnoreCase);
+
+    private IQueryable<ContractTerminationProcess> ActiveTerminationDrafts(int id)
+        => _db.ContractTerminationProcesses.Where(process => process.ContractId == id && process.CompletedAtUtc == null);
+
+    private static bool MatchesTerminationDraft(ContractTerminationProcess? draft, Guid? id, Guid? version)
+        => draft is null ? id is null && version is null : draft.Id == id && draft.Version == version;
+
+    private ContractTerminationProcess StartTerminationProcess(int contractId, DateTime now)
+    {
+        var process = new ContractTerminationProcess
+        {
+            Id = Guid.NewGuid(),
+            ContractId = contractId,
+            InitiatedByUserId = User?.GetUserId(),
+            CreatedAtUtc = now,
+        };
+        _db.ContractTerminationProcesses.Add(process);
+        return process;
+    }
+
+    private void WriteTerminationProcess(ContractTerminationProcess process, DateTime? date, string? terms, string? reason,
+        string? financialTerms, TerminationSource source, string? reviewed, DateTime now)
+    {
+        process.Version = Guid.NewGuid();
+        process.TerminationDate = ContractDomainService.NormalizeLocalDate(date);
+        process.Terms = Normalize(terms);
+        process.Reason = Normalize(reason);
+        process.FinancialTerms = Normalize(financialTerms);
+        process.SourceSnapshotJson = source.Json;
+        process.ReviewedSourceFingerprint = reviewed;
+        process.UpdatedByUserId = User?.GetUserId();
+        process.UpdatedAtUtc = now;
+    }
+
+    private static ContractTerminationDraftDto MapTerminationDraft(ContractTerminationProcess process, string sourceFingerprint)
+        => new()
+        {
+            Id = process.Id,
+            Version = process.Version,
+            Step = process.Step,
+            TerminationDate = ContractDomainService.NormalizeLocalDate(process.TerminationDate),
+            Terms = process.Terms,
+            Reason = process.Reason,
+            FinancialTerms = process.FinancialTerms,
+            UpdatedAtUtc = ContractDomainService.NormalizeUtcInstant(process.UpdatedAtUtc),
+            NeedsReview = !string.Equals(process.ReviewedSourceFingerprint, sourceFingerprint, StringComparison.Ordinal),
+        };
 
     private static decimal GetContractInvoiceOutstandingAmount(Payment invoice)
     {

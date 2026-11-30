@@ -10,14 +10,14 @@ import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings
 import { DocumentSellerPicker } from '../Documents/DocumentSellerPicker';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { apiService, type ContractRulesSettingsDto } from '../../services/api';
-import type { Act, Contract, ContractInput, ContractLegalEntity, Invoice, Payment } from '../../types';
+import type { Act, Contract, ContractInput, ContractLegalEntity, Invoice, Payment, SavedContractTerminationDraft } from '../../types';
 import {
   getContractBillingModeLabel,
   getContractEffectiveAmount,
   getContractExecutionMetrics,
   getContractReconciliationWarnings,
 } from '../../utils/contracts';
-import { fromInputToApiDate, todayYMD, toDateInputValue, toRuDate } from '../../utils/dateUtils';
+import { fromInputToApiDate, toDateInputValue, toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { useToast } from '../../hooks/useToast';
 import { TableColumnSettings } from '../ui/TableColumnSettings';
@@ -227,7 +227,7 @@ export function ContractDetailPage({
     requiresFinancialActionReason, contract?.status, editMode,
   ]));
   const [terminationDraft, setTerminationDraft] = useState<{
-    scope: string; owner: DocumentDeliveryRead; open: boolean; fields: ContractTerminationDraft;
+    scope: string; owner: DocumentDeliveryRead; open: boolean; resumable: boolean;
   } | null>(null);
   useEffect(() => {
     setTerminationDraft(draft => draft?.scope === terminationOwner.scope ? draft : null);
@@ -843,12 +843,12 @@ export function ContractDetailPage({
       scope: terminationOwner.scope,
       owner,
       open: true,
-      fields: previous?.scope === terminationOwner.scope && previous.owner.isCurrent()
-        ? previous.fields : { date: todayYMD(), terms: '', reason: '', financialTerms: '' },
+      resumable: previous?.scope === terminationOwner.scope && previous.owner.isCurrent() && previous.resumable,
     }));
   };
 
-  const submitTermination = async (input: ContractTerminationDraft, expectedVersion: string, owner: DocumentDeliveryRead) => {
+  const submitTermination = async (input: ContractTerminationDraft, expectedVersion: string,
+    draft: SavedContractTerminationDraft | undefined, owner: DocumentDeliveryRead) => {
     if (!canTerminate || !owner.isCurrent() || contract?.id !== contractId || workflowSaving || editMode) return;
     const operation = terminationOwner.begin('terminate');
     if (!operation) return;
@@ -865,7 +865,7 @@ export function ContractDetailPage({
         return;
       }
       const updated = await apiService.terminateContract(
-        contractId, input.date, input.terms, input.reason || null, input.financialTerms || null, expectedVersion,
+        contractId, input.date, input.terms, input.reason || null, input.financialTerms || null, expectedVersion, draft,
       );
       if (!operation.isCurrent()) return;
       if (updated?.id !== contractId || updated.status !== 'Terminated') {
@@ -1231,7 +1231,7 @@ export function ContractDetailPage({
             className="inline-flex items-center gap-2 rounded border border-orange-200 px-3 py-2 text-sm text-orange-700 disabled:opacity-60"
           >
             {workflowSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileX className="h-4 w-4" />}
-            {terminationDraft?.scope === terminationOwner.scope && !terminationDraft.open ? 'Продолжить расторжение' : 'Расторгнуть'}
+            {terminationDraft?.scope === terminationOwner.scope && terminationDraft.resumable ? 'Продолжить расторжение' : 'Расторгнуть'}
           </button>
           <button
             type="button"
@@ -2366,11 +2366,13 @@ export function ContractDetailPage({
       {terminationDraft?.open && terminationDraft.scope === terminationOwner.scope && terminationDraft.owner.isCurrent()
         && canTerminate && !isTerminated && !isCancelled && !editMode ? (
           <ContractTerminationDialog contractId={contract.id} number={contract.number || String(contract.id)}
-            draft={terminationDraft.fields} requiresReason={requiresFinancialActionReason} canViewInvoices={canViewInvoices}
-            owner={terminationDraft.owner}
-            onChange={fields => setTerminationDraft(previous => previous?.owner === terminationDraft.owner ? { ...previous, fields } : previous)}
-            onClose={() => setTerminationDraft(previous => previous?.owner === terminationDraft.owner ? { ...previous, open: false } : previous)}
-            onSubmit={(input, version) => submitTermination(input, version, terminationDraft.owner)} />
+            requiresReason={requiresFinancialActionReason} canViewInvoices={canViewInvoices} owner={terminationDraft.owner}
+            onClose={(resumable, saved) => {
+              if (saved) toast.success('Черновик расторжения сохранён.', 'Договоры');
+              setTerminationDraft(previous => previous?.owner === terminationDraft.owner
+                ? { ...previous, open: false, resumable } : previous);
+            }}
+            onSubmit={(input, version, draft) => submitTermination(input, version, draft, terminationDraft.owner)} />
         ) : null}
       {imagePrintRequest && canView && canExport && contract.id === contractId && imagePrintRequest.scope === printScope && imagePrintRequest.documentId === contract.id ? (
         <DocumentImagePrintDialog key={`${contract.id}:${imagePrintRequest.generation}`} owner={imagePrintRequest.owner}

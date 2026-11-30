@@ -22,137 +22,6 @@ namespace PayPlanner.Api.Migrations.PostgreSql
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
-            modelBuilder.Entity("PayPlanner.Api.Models.ActAnnualNumberCounter", b =>
-                {
-                    b.Property<int>("Year")
-                        .HasColumnType("integer");
-
-                    b.Property<long>("LastNumber")
-                        .HasColumnType("bigint");
-
-                    b.HasKey("Year");
-
-                    b.ToTable("ActAnnualNumberCounters", t =>
-                        {
-                            t.HasCheckConstraint("CK_ActAnnualNumberCounters_Value", "\"Year\" BETWEEN 1 AND 9999 AND \"LastNumber\" >= 0");
-                        });
-                });
-
-            modelBuilder.Entity("PayPlanner.Api.Models.ActCreateReceipt", b =>
-                {
-                    b.Property<int>("ActorUserId")
-                        .HasColumnType("integer");
-
-                    b.Property<Guid>("UploadKey")
-                        .HasColumnType("uuid");
-
-                    b.Property<int>("ActId")
-                        .HasColumnType("integer");
-
-                    b.Property<int?>("CaseId")
-                        .HasColumnType("integer");
-
-                    b.Property<string>("CommandSha256")
-                        .IsRequired()
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
-
-                    b.Property<string>("Operation")
-                        .IsRequired()
-                        .HasMaxLength(16)
-                        .HasColumnType("character varying(16)");
-
-                    b.Property<int?>("PublishedDocumentId")
-                        .HasColumnType("integer");
-
-                    b.Property<int?>("WorkOrderId")
-                        .HasColumnType("integer");
-
-                    b.HasKey("ActorUserId", "UploadKey");
-
-                    b.ToTable("ActCreateReceipts", t =>
-                        {
-                            t.HasCheckConstraint("CK_ActCreateReceipts_Identity", "\"ActorUserId\" > 0 AND \"ActId\" > 0 AND length(\"CommandSha256\") = 64 AND (\"PublishedDocumentId\" IS NULL OR \"PublishedDocumentId\" > 0) AND ((\"Operation\" = 'ordinary' AND \"CaseId\" IS NULL AND \"WorkOrderId\" IS NULL) OR (\"Operation\" = 'work-order' AND \"CaseId\" IS NOT NULL AND \"WorkOrderId\" IS NOT NULL AND \"CaseId\" > 0 AND \"WorkOrderId\" > 0))");
-                        });
-                });
-
-            modelBuilder.Entity("PayPlanner.Api.Models.CaseCourtNotificationOutbox", b =>
-                {
-                    b.Property<long>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("bigint");
-
-                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
-
-                    b.Property<int>("Attempts")
-                        .HasColumnType("integer");
-
-                    b.Property<DateTime?>("BlockedAt")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.Property<int>("ClientCaseId")
-                        .HasColumnType("integer");
-
-                    b.Property<DateTime?>("CompletedAt")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.Property<DateTime>("CreatedAt")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.Property<string>("EventKey")
-                        .IsRequired()
-                        .HasMaxLength(160)
-                        .HasColumnType("character varying(160)");
-
-                    b.Property<bool>("JournalChanged")
-                        .HasColumnType("boolean");
-
-                    b.Property<DateTime?>("JournalCompletedAt")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.Property<string>("Kind")
-                        .IsRequired()
-                        .HasMaxLength(16)
-                        .HasColumnType("character varying(16)");
-
-                    b.Property<string>("LastError")
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)");
-
-                    b.Property<string>("LeaseToken")
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
-
-                    b.Property<DateTime?>("LeaseUntil")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.Property<DateTime>("NextAttemptAt")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.Property<DateTime?>("NotificationCompletedAt")
-                        .HasColumnType("timestamp without time zone");
-
-                    b.Property<string>("PayloadJson")
-                        .IsRequired()
-                        .HasColumnType("text");
-
-                    b.Property<int>("SourceId")
-                        .HasColumnType("integer");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("ClientCaseId", "Kind", "SourceId", "Id")
-                        .HasDatabaseName("IX_CaseCourtNotifications_Source");
-
-                    b.HasIndex("EventKey")
-                        .IsUnique();
-
-                    b.HasIndex("CompletedAt", "BlockedAt", "NextAttemptAt", "LeaseUntil", "Id")
-                        .HasDatabaseName("IX_CaseCourtNotifications_Due");
-
-                    b.ToTable("CaseCourtNotificationOutboxes");
-                });
-
             modelBuilder.Entity("PayPlanner.Api.Models.Act", b =>
                 {
                     b.Property<int>("Id")
@@ -334,6 +203,60 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .HasDatabaseName("IX_Acts_IsDeleted_Date_Id");
 
                     b.ToTable("Acts");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ActAnnualNumberCounter", b =>
+                {
+                    b.Property<int>("Year")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("LastNumber")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Year");
+
+                    b.ToTable("ActAnnualNumberCounters", t =>
+                        {
+                            t.HasCheckConstraint("CK_ActAnnualNumberCounters_Value", "\"Year\" BETWEEN 1 AND 9999 AND \"LastNumber\" >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ActCreateReceipt", b =>
+                {
+                    b.Property<int>("ActorUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("UploadKey")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("ActId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("CaseId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("CommandSha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Operation")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<int?>("PublishedDocumentId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("WorkOrderId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("ActorUserId", "UploadKey");
+
+                    b.ToTable("ActCreateReceipts", t =>
+                        {
+                            t.HasCheckConstraint("CK_ActCreateReceipts_Identity", "\"ActorUserId\" > 0 AND \"ActId\" > 0 AND length(\"CommandSha256\") = 64 AND (\"PublishedDocumentId\" IS NULL OR \"PublishedDocumentId\" > 0) AND ((\"Operation\" = 'ordinary' AND \"CaseId\" IS NULL AND \"WorkOrderId\" IS NULL) OR (\"Operation\" = 'work-order' AND \"CaseId\" IS NOT NULL AND \"WorkOrderId\" IS NOT NULL AND \"CaseId\" > 0 AND \"WorkOrderId\" > 0))");
+                        });
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.ActLineItem", b =>
@@ -1337,6 +1260,83 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .HasDatabaseName("IX_BaseCurrencyDictionaryItems_IsActive_Name");
 
                     b.ToTable("BaseCurrencies");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.CaseCourtNotificationOutbox", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("BlockedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<int>("ClientCaseId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("CompletedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("EventKey")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)");
+
+                    b.Property<bool>("JournalChanged")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime?>("JournalCompletedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("LeaseToken")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTime?>("LeaseUntil")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime>("NextAttemptAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime?>("NotificationCompletedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("PayloadJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("SourceId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EventKey")
+                        .IsUnique();
+
+                    b.HasIndex("ClientCaseId", "Kind", "SourceId", "Id")
+                        .HasDatabaseName("IX_CaseCourtNotifications_Source");
+
+                    b.HasIndex("CompletedAt", "BlockedAt", "NextAttemptAt", "LeaseUntil", "Id")
+                        .HasDatabaseName("IX_CaseCourtNotifications_Due");
+
+                    b.ToTable("CaseCourtNotificationOutboxes");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.CaseDocumentNotificationDispatch", b =>
@@ -4792,6 +4792,73 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .HasDatabaseName("IX_ContractPayments_PaymentId");
 
                     b.ToTable("ContractPayments", (string)null);
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationProcess", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("CompletedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<int>("ContractId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("FinancialTerms")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<int?>("InitiatedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<string>("ReviewedSourceFingerprint")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("SourceSnapshotJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Step")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime?>("TerminationDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Terms")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<int?>("UpdatedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ContractId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_ContractTerminationProcesses_ActiveContract")
+                        .HasFilter("\"CompletedAtUtc\" IS NULL");
+
+                    b.HasIndex("ContractId", "CompletedAtUtc");
+
+                    b.ToTable("ContractTerminationProcesses");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.CountryDictionaryItem", b =>
@@ -14392,6 +14459,15 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Navigation("BankConnectionAccount");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.CaseCourtNotificationOutbox", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ClientCase", null)
+                        .WithMany()
+                        .HasForeignKey("ClientCaseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.CaseDocumentNotificationDispatch", b =>
                 {
                     b.HasOne("PayPlanner.Api.Models.UserNotification", "UserNotification")
@@ -15071,6 +15147,15 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Navigation("Contract");
 
                     b.Navigation("Payment");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationProcess", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.Contract", null)
+                        .WithMany()
+                        .HasForeignKey("ContractId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.CourtDocumentSource", b =>
@@ -17017,15 +17102,6 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                 {
                     b.Navigation("TaskLinks");
                 });
-            modelBuilder.Entity("PayPlanner.Api.Models.CaseCourtNotificationOutbox", b =>
-                {
-                    b.HasOne("PayPlanner.Api.Models.ClientCase", null)
-                        .WithMany()
-                        .HasForeignKey("ClientCaseId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-                });
-
 #pragma warning restore 612, 618
         }
     }

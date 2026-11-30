@@ -9,6 +9,9 @@ public class TerminateContractRequest
     [StringLength(1024)]
     public string ExpectedVersion { get; set; } = string.Empty;
 
+    public Guid? DraftId { get; set; }
+    public Guid? DraftVersion { get; set; }
+
     [Required]
     public DateTime TerminationDate { get; set; }
 
