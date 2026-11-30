@@ -1826,6 +1826,7 @@ public class ContractsControllerTests
         Assert.True(preview.HasUnpaidInvoices);
         Assert.Null(preview.UnpaidInvoiceCount);
         Assert.Null(preview.UnpaidInvoiceAmount);
+        Assert.Null(preview.Invoices);
         Assert.False(string.IsNullOrWhiteSpace(preview.Version));
         var result = await controller.Terminate(contract.Id, new TerminateContractRequest
         {
@@ -1989,11 +1990,44 @@ public class ContractsControllerTests
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
 
-        var action = await CreateAdminController(db).GetTerminationCheck(contract.Id, CancellationToken.None);
-        var check = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(action.Result).Value);
+        var controller = CreateAdminController(db);
+        var check = await ReadTerminationCheckAsync(controller, contract.Id);
         Assert.True(check.HasUnpaidInvoices);
         Assert.Equal(1, check.UnpaidInvoiceCount);
         Assert.Equal(800m, check.UnpaidInvoiceAmount);
+        var summary = Assert.Single(check.Invoices!);
+        Assert.Equal("INV-TERMINATION-ACTIVE", summary.Number);
+        Assert.Equal(1_000m, summary.Amount);
+        Assert.Equal(200m, summary.PaidAmount);
+        Assert.Equal(800m, summary.OutstandingAmount);
+        Assert.False(summary.NeedsVerification);
+        Assert.Collection(summary.Installments,
+            item =>
+            {
+                Assert.Equal(600m, item.Amount);
+                Assert.Equal(200m, item.PaidAmount);
+                Assert.Equal(400m, item.OutstandingAmount);
+            }, item =>
+            {
+                Assert.Equal(invoice.Date.AddMonths(1), item.DueDate);
+                Assert.Equal(400m, item.Amount);
+                Assert.Equal(0m, item.PaidAmount);
+            });
+
+        var saved = await controller.SaveTerminationDraft(contract.Id, new SaveContractTerminationDraftRequest
+        {
+            TerminationDate = invoice.Date.AddMonths(2),
+            Terms = "Черновик сверки",
+            ReviewedVersion = check.Version,
+        }, default);
+        Assert.False(Assert.IsType<ContractTerminationDraftDto>(Assert.IsType<OkObjectResult>(saved.Result).Value).NeedsReview);
+        var next = await db.Payments.SingleAsync(payment => payment.Id == summary.Installments[1].PaymentId);
+        next.PlannedDate = invoice.Date.AddMonths(1).AddDays(3);
+        await db.SaveChangesAsync();
+        var reread = await ReadTerminationCheckAsync(controller, contract.Id);
+        Assert.Equal(check.UnpaidInvoiceAmount, reread.UnpaidInvoiceAmount);
+        Assert.Equal(next.PlannedDate.Date, Assert.Single(reread.Invoices!).Installments[1].DueDate);
+        Assert.True(reread.Draft!.NeedsReview);
     }
 
     [Fact]
@@ -2041,6 +2075,11 @@ public class ContractsControllerTests
         Assert.True(check.HasUnpaidInvoices);
         Assert.Equal(1, check.UnpaidInvoiceCount);
         Assert.Equal(400m, check.UnpaidInvoiceAmount);
+        var invoiceReview = Assert.Single(check.Invoices!);
+        Assert.True(invoiceReview.NeedsVerification);
+        Assert.Null(invoiceReview.PaidAmount);
+        Assert.Null(invoiceReview.OutstandingAmount);
+        Assert.Empty(invoiceReview.Installments);
     }
 
     [Fact]

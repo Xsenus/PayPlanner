@@ -1208,6 +1208,32 @@ describe('ContractDetailPage integration', () => {
     expect(form.queryByRole('button', { name: 'Запросить подтверждение' })).toBeNull();
   });
 
+  it('shows the recorded amounts and individual installments in the termination review', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.accounts.canView = true;
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
+      hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 10000, version: 'installment-review',
+      invoices: [{
+        paymentId: 72, number: 'TEST-72', date: '2026-06-01', amount: 50000,
+        paidAmount: 40000, outstandingAmount: 10000, status: 'Processing', needsVerification: false,
+        installments: [
+          { paymentId: 73, dueDate: '2026-06-01', paidDate: '2026-06-01', amount: 40000, paidAmount: 40000, outstandingAmount: 0, status: 'Completed' },
+          { paymentId: 74, dueDate: '2026-07-01', amount: 10000, paidAmount: 0, outstandingAmount: 10000, status: 'Pending' },
+          { paymentId: 75, dueDate: '2026-08-01', amount: 2500, paidAmount: 0, outstandingAmount: 0, status: 'Cancelled' },
+        ],
+      }],
+    });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    fireEvent.click(await form.findByText('Счета и графики оплаты'));
+    expect(form.getByRole('heading', { name: /Счёт № TEST-72/ })).toBeTruthy();
+    const schedule = within(form.getByRole('table', { name: 'Взносы по счёту TEST-72' }));
+    expect(schedule.getByRole('row', { name: /01\.06\.2026.*Оплачено/ })).toBeTruthy();
+    expect(schedule.getByRole('row', { name: /01\.07\.2026.*Ожидает оплаты/ })).toBeTruthy();
+    expect(schedule.getByRole('row', { name: /01\.08\.2026.*Отменено/ })).toBeTruthy();
+  });
+
   it('uploads a written confirmation through the case workflow and saves its exact document in the draft', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     vi.mocked(apiService.getContractTerminationCases).mockResolvedValue({

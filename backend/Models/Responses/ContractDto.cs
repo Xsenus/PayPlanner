@@ -75,9 +75,17 @@ public sealed class ContractTerminationCheckDto
     public bool HasUnpaidInvoices { get; set; }
     public int? UnpaidInvoiceCount { get; set; }
     public decimal? UnpaidInvoiceAmount { get; set; }
+    public IReadOnlyList<ContractTerminationInvoiceDto>? Invoices { get; set; }
     public string Version { get; set; } = string.Empty;
     public ContractTerminationDraftDto? Draft { get; set; }
 }
+
+public sealed record ContractTerminationInvoiceDto(int PaymentId, string? Number, DateTime Date, decimal Amount,
+    decimal? PaidAmount, decimal? OutstandingAmount, string Status, bool NeedsVerification,
+    IReadOnlyList<ContractTerminationInstallmentDto> Installments);
+
+public sealed record ContractTerminationInstallmentDto(int PaymentId, DateTime DueDate, DateTime? PaidDate,
+    decimal Amount, decimal PaidAmount, decimal OutstandingAmount, string Status);
 
 public sealed class ContractTerminationDraftDto
 {

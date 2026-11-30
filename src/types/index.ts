@@ -3915,8 +3915,31 @@ export interface ContractTerminationCheck {
   hasUnpaidInvoices: boolean;
   unpaidInvoiceCount?: number | null;
   unpaidInvoiceAmount?: number | null;
+  invoices?: ContractTerminationInvoice[] | null;
   version: string;
   draft?: SavedContractTerminationDraft | null;
+}
+
+export interface ContractTerminationInvoice {
+  paymentId: number;
+  number?: string | null;
+  date: string;
+  amount: number;
+  paidAmount?: number | null;
+  outstandingAmount?: number | null;
+  status: PaymentStatus;
+  needsVerification: boolean;
+  installments: ContractTerminationInstallment[];
+}
+
+export interface ContractTerminationInstallment {
+  paymentId: number;
+  dueDate: string;
+  paidDate?: string | null;
+  amount: number;
+  paidAmount: number;
+  outstandingAmount: number;
+  status: PaymentStatus;
 }
 
 export interface SavedContractTerminationDraft {

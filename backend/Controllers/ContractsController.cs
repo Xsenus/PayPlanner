@@ -923,7 +923,10 @@ public partial class ContractsController : ControllerBase
         if (contract is null) return NotFound();
 
         var debts = GetTerminationDebts(contract);
-        var showAmounts = await CanReadTerminationDebtsAsync(debts, ct);
+        var accounts = await RequireSectionPermissionAsync(RolePermissionCatalog.Accounts, permission => permission.CanView, ct) is null
+            ? await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct)
+            : null;
+        var showAmounts = await CanReadTerminationPaymentsAsync(accounts, debts.Select(debt => debt.PaymentId).ToArray(), ct);
         var source = BuildTerminationSnapshot(contract, debts);
         var draft = IsTerminationClosed(contract) ? null
             : await ActiveTerminationDrafts(id).AsNoTracking().SingleOrDefaultAsync(ct);
@@ -932,6 +935,7 @@ public partial class ContractsController : ControllerBase
             HasUnpaidInvoices = debts.Length != 0,
             UnpaidInvoiceCount = showAmounts ? debts.Length : null,
             UnpaidInvoiceAmount = showAmounts ? debts.Sum(item => item.Amount) : null,
+            Invoices = await BuildTerminationInvoiceReviewAsync(contract, accounts, ct),
             Version = TerminationActorProtector().Protect(source.Fingerprint),
             Draft = draft is null ? null : await ReadTerminationDraftAsync(draft, source.Fingerprint, ct),
         });
@@ -2104,20 +2108,16 @@ public partial class ContractsController : ControllerBase
 
     private static TerminationDebt[] GetTerminationDebts(Contract contract)
         => GetContractInvoicePayments(contract)
-            .Select(payment => new TerminationDebt(payment.Id, payment.InvoiceId, GetContractInvoiceOutstandingAmount(payment)))
+            .Select(payment => new TerminationDebt(payment.Id, payment.InvoiceId, ResolveTerminationInvoiceAmounts(payment).Outstanding))
             .Where(debt => debt.Amount > 0m)
             .OrderBy(debt => debt.PaymentId)
             .ToArray();
 
-    private async Task<bool> CanReadTerminationDebtsAsync(TerminationDebt[] debts, CancellationToken ct)
+    private async Task<bool> CanReadTerminationPaymentsAsync(DataVisibilityAccess? access, int[] paymentIds, CancellationToken ct)
     {
-        if (await RequireSectionPermissionAsync(RolePermissionCatalog.Accounts, permission => permission.CanView, ct) is not null)
-            return false;
-        var access = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
         if (access is null) return false;
-        if (access.SeesAll || debts.Length == 0) return true;
+        if (access.SeesAll || paymentIds.Length == 0) return true;
 
-        var paymentIds = debts.Select(debt => debt.PaymentId).ToArray();
         var visibleCount = await _db.Payments.AsNoTracking().ApplyPaymentVisibility(access)
             .CountAsync(payment => paymentIds.Contains(payment.Id), ct);
         return visibleCount == paymentIds.Length;
@@ -2132,6 +2132,7 @@ public partial class ContractsController : ControllerBase
             contract.Id,
             contract.Status,
             Changed = contract.UpdatedAt?.Ticks,
+            Invoices = BuildTerminationInvoiceSnapshot(contract),
             Debts = debts.Select(debt => new
             {
                 debt.PaymentId,
@@ -2218,41 +2219,6 @@ public partial class ContractsController : ControllerBase
             Confirmation = confirmation?.ToDto(),
             ConfirmationRequest = await ReadConfirmationRequestAsync(process, ct),
         };
-    }
-
-    private static decimal GetContractInvoiceOutstandingAmount(Payment invoice)
-    {
-        if (invoice.InvoiceWorkflowStatus == InvoiceWorkflowStatus.Cancelled)
-        {
-            return 0m;
-        }
-
-        var relatedPayments = invoice.Invoice?.Payments;
-        if (relatedPayments is null || relatedPayments.Count == 0
-            || relatedPayments.Any(payment =>
-                (payment.ClientId.HasValue && payment.ClientId != invoice.ClientId)
-                || (payment.LegalEntityId.HasValue && payment.LegalEntityId != invoice.LegalEntityId)
-                || (payment.SellerCompanyId.HasValue && payment.SellerCompanyId != invoice.SellerCompanyId)
-                || (payment.SellerBranchId.HasValue && payment.SellerBranchId != invoice.SellerBranchId)
-                || (payment.DocumentKind == DocumentKind.Invoice
-                    && (payment.ClientId != invoice.ClientId || payment.LegalEntityId != invoice.LegalEntityId
-                        || payment.Type != invoice.Type || payment.SellerCompanyId != invoice.SellerCompanyId
-                        || payment.SellerBranchId != invoice.SellerBranchId))))
-        {
-            // Historical conflicting owners must not contribute another customer's amounts.
-            return InvoicePaymentStateService.ResolveOutstandingAmount(invoice);
-        }
-
-        var sources = InvoicePaymentStateService.SelectStatusSourcePayments(relatedPayments.ToList(), invoice.Id, invoice.Amount);
-        var paidAmount = sources.Sum(InvoicePaymentStateService.ResolvePaidAmount);
-        var sourceOutstandingAmount = sources.Sum(InvoicePaymentStateService.ResolveOutstandingAmount);
-        var status = InvoicePaymentStateService.DeriveInvoiceStatus(sources, invoice.Amount, invoice.Status, invoice.Date, DateTime.UtcNow);
-        return InvoicePaymentStateService.ResolveEffectiveOutstandingAmount(
-            invoice.Amount,
-            paidAmount,
-            status,
-            sourceOutstandingAmount,
-            relatedPayments.Any(payment => payment.Status == PaymentStatus.Cancelled));
     }
 
     private static List<Payment> GetContractInvoicePayments(Contract contract)

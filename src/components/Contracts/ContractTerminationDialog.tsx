@@ -8,6 +8,7 @@ import type {
   ContractTerminationCheck, ContractTerminationConfirmation, ContractTerminationConfirmationPreview, SavedContractTerminationDraft,
 } from '../../types';
 import { ContractTerminationEvidencePicker } from './ContractTerminationEvidencePicker';
+import { ContractTerminationInvoiceReview } from './ContractTerminationInvoiceReview';
 import { ContractTerminationRequestPanel } from './ContractTerminationRequestPanel';
 import { todayYMD, toDateInputValue, toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -236,6 +237,7 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
                     : 'По договору есть неоплаченные счета. Заполните финансовые условия.'}
               </p>
             ) : !checkError ? <p role="status" className="text-sm text-slate-600">Загружаем условия и проверяем счета договора…</p> : null}
+            {canViewInvoices && summary?.invoices?.length ? <ContractTerminationInvoiceReview invoices={summary.invoices} /> : null}
             {!draftChanged && (reviewChanged || baseDraft?.needsReview)
               ? <p role="alert" className="text-sm text-amber-800">Сверьте обновлённые сведения по договору и подтвердите расторжение.</p> : null}
             <label className="grid gap-1 text-sm">{summary?.hasUnpaidInvoices ? 'Финансовые условия' : 'Финансовые условия (необязательно)'}
