@@ -7,6 +7,7 @@ using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Invoices;
 
 namespace PayPlanner.Api.Controllers;
 
@@ -276,6 +277,9 @@ public class AccountsController : ControllerBase
                 group => group.Select(entry => entry.Item).ToList(),
                 StringComparer.OrdinalIgnoreCase);
 
+        var reversals = await PostedInvoiceAccrualReversal.ReadAsync(_db,
+            groups.Where(group => group.InvoiceEntityId.HasValue).SelectMany(group => group.InvoicePaymentIds), ct);
+        var now = DateTime.UtcNow;
         foreach (var group in groups)
         {
             var groupPayments = group.CandidatePayments.ToList();
@@ -337,12 +341,33 @@ public class AccountsController : ControllerBase
                 group.Representative.PaidAmount);
             group.IsOverdue = statusSourcePayments.Any(item => item.Status == PaymentStatus.Overdue)
                 || (statusSourcePayments.Count == 0 && group.Representative.Status == PaymentStatus.Overdue);
+            var reversal = group.InvoicePaymentIds.Select(id => reversals.GetValueOrDefault(id))
+                .FirstOrDefault(item => item is not null && item.InvoiceId == group.InvoiceEntityId);
+            if (reversal is not null)
+            {
+                var sources = statusSourcePayments.Select(payment => new Payment
+                {
+                    Amount = payment.Amount,
+                    PaidAmount = payment.PaidAmount,
+                    Status = payment.Status,
+                }).ToArray();
+                var statusBeforeReversal = InvoicePaymentStateService.DeriveInvoiceStatus(sources, group.Representative.Amount,
+                    group.Representative.Status, group.DueDate, now);
+                var outstandingBeforeReversal = InvoicePaymentStateService.ResolveEffectiveOutstandingAmount(group.Representative.Amount,
+                    group.PaidAmount, statusBeforeReversal, group.OutstandingAmount,
+                    groupPayments.Any(payment => payment.Status == PaymentStatus.Cancelled));
+                group.AccrualReversal = reversal.Describe(group.Representative.Amount, group.PaidAmount, outstandingBeforeReversal);
+                group.OutstandingAmount = PostedInvoiceAccrualReversal.ResolveOutstanding(group.AccrualReversal, group.PaidAmount);
+                group.IsOverdue &= group.OutstandingAmount > 0m;
+            }
         }
 
         var normalizedStatus = NormalizeAccountStatus(status);
         var filteredGroups = groups
-            .Where(group => normalizedStatus is null || string.Equals(group.Status, normalizedStatus, StringComparison.OrdinalIgnoreCase))
-            .Where(group => !payablesOnly || (group.Type == PaymentType.Expense && group.Status is not "paid" and not "cancelled"))
+            .Where(group => normalizedStatus is null || (!group.IsClosedByReversal
+                && string.Equals(group.Status, normalizedStatus, StringComparison.OrdinalIgnoreCase)))
+            .Where(group => !payablesOnly || (group.Type == PaymentType.Expense && !group.IsClosedByReversal
+                && group.Status is not "paid" and not "cancelled"))
             .ToList();
 
         var summary = BuildSummary(filteredGroups);
@@ -1029,8 +1054,9 @@ public class AccountsController : ControllerBase
 
         foreach (var group in groups)
         {
-            summary.Total.Amount += group.TotalAmount;
+            summary.Total.Amount += group.AccrualReversal?.AdjustedAccrual ?? group.TotalAmount;
             summary.Total.Count += 1;
+            if (group.IsClosedByReversal) continue;
 
             switch (group.Status)
             {
@@ -1100,7 +1126,8 @@ public class AccountsController : ControllerBase
         IReadOnlyList<ActDto> acts)
     {
         var representative = group.Representative;
-        var effectiveInvoiceStatus = MapAccountStatusToInvoiceStatus(group.Status, representative.Status);
+        var effectiveInvoiceStatus = group.AccrualReversal is null
+            ? MapAccountStatusToInvoiceStatus(group.Status, representative.Status) : representative.Status;
         var invoice = new InvoiceDto
         {
             Id = group.EditorPaymentId,
@@ -1111,6 +1138,7 @@ public class AccountsController : ControllerBase
             Amount = group.TotalAmount,
             PaidAmount = group.PaidAmount,
             OutstandingAmount = group.OutstandingAmount,
+            AccrualReversal = group.AccrualReversal,
             Type = representative.Type,
             Status = effectiveInvoiceStatus,
             WorkflowStatus = representative.WorkflowStatus,
@@ -1668,7 +1696,7 @@ public class AccountsController : ControllerBase
     }
 
     private static decimal ResolveOutstandingAccountSummaryAmount(WorkingAccountGroup group)
-        => group.OutstandingAmount > 0m
+        => group.AccrualReversal is not null || group.OutstandingAmount > 0m
             ? group.OutstandingAmount
             : ResolveOutstandingAmount(group.TotalAmount, group.PaidAmount, MapAccountStatusToPaymentStatus(group.Status));
 
@@ -1864,6 +1892,8 @@ public class AccountsController : ControllerBase
         public decimal TotalAmount { get; set; }
         public decimal PaidAmount { get; set; }
         public decimal OutstandingAmount { get; set; }
+        public InvoiceAccrualReversalDto? AccrualReversal { get; set; }
+        public bool IsClosedByReversal => AccrualReversal is not null && OutstandingAmount == 0m;
         public DateTime? DueDate { get; set; }
         public DateTime? PaidDate { get; set; }
         public string Status { get; set; } = "created";

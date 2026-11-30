@@ -309,7 +309,7 @@ public class InvoicesController : ControllerBase
                 installmentsOnly);
 
             statusItems = statusItems
-                .Where(item => item.Status == status.Value)
+                .Where(item => MatchesInvoicePaymentStatus(item, status.Value))
                 .ToList();
 
             var orderedStatusItems = ApplyInvoiceSort(statusItems, sortBy, sortDir).ToList();
@@ -432,7 +432,7 @@ public class InvoicesController : ControllerBase
         if (status.HasValue)
         {
             items = items
-                .Where(item => item.Status == status.Value)
+                .Where(item => MatchesInvoicePaymentStatus(item, status.Value))
                 .ToList();
         }
 
@@ -442,7 +442,7 @@ public class InvoicesController : ControllerBase
         decimal overdue61To90 = 0m;
         decimal overdue91Plus = 0m;
 
-        foreach (var row in items.Where(item => item.Status == PaymentStatus.Overdue && item.DueDate.HasValue))
+        foreach (var row in items.Where(item => MatchesInvoicePaymentStatus(item, PaymentStatus.Overdue) && item.DueDate.HasValue))
         {
             var daysOverdue = Math.Max(0, (today - row.DueDate!.Value.Date).Days);
             var outstandingAmount = ResolveOutstandingInvoiceSummaryAmount(row);
@@ -475,14 +475,14 @@ public class InvoicesController : ControllerBase
 
         var includeCancelledInTotal = status == PaymentStatus.Cancelled;
         var totalItems = items.Where(item => includeCancelledInTotal || item.Status != PaymentStatus.Cancelled).ToList();
-        decimal totalAmount = totalItems.Sum(item => item.Amount);
+        decimal totalAmount = totalItems.Sum(item => item.AccrualReversal?.AdjustedAccrual ?? item.Amount);
         int totalCount = totalItems.Count;
 
         var pendingItems = items
-            .Where(item => item.Status is PaymentStatus.Pending or PaymentStatus.Processing)
+            .Where(item => MatchesInvoicePaymentStatus(item, PaymentStatus.Pending) || MatchesInvoicePaymentStatus(item, PaymentStatus.Processing))
             .ToList();
         var paidItems = items.Where(item => item.Status == PaymentStatus.Completed).ToList();
-        var overdueItems = items.Where(item => item.Status == PaymentStatus.Overdue).ToList();
+        var overdueItems = items.Where(item => MatchesInvoicePaymentStatus(item, PaymentStatus.Overdue)).ToList();
 
         var summary = new InvoiceSummaryDto
         {
@@ -4207,9 +4207,13 @@ public class InvoicesController : ControllerBase
     }
 
     private static decimal ResolveOutstandingInvoiceSummaryAmount(InvoiceDto invoice)
-        => invoice.OutstandingAmount > 0m
+        => invoice.AccrualReversal is not null || invoice.OutstandingAmount > 0m
             ? invoice.OutstandingAmount
             : ResolveOutstandingAmount(invoice.Amount, invoice.PaidAmount, invoice.Status);
+
+    private static bool MatchesInvoicePaymentStatus(InvoiceDto invoice, PaymentStatus status)
+        => invoice.Status == status && (invoice.AccrualReversal is null || invoice.OutstandingAmount > 0m
+            || status is not (PaymentStatus.Pending or PaymentStatus.Processing or PaymentStatus.Overdue));
 
     private static decimal ResolvePaidInvoiceSummaryAmount(InvoiceDto invoice)
         => invoice.PaidAmount > 0m
@@ -4764,7 +4768,8 @@ public class InvoicesController : ControllerBase
         dto.IsPaid = payment.IsPaid;
         dto.PaidDate = PaymentDomainService.NormalizeLocalDate(payment.PaidDate);
         dto.PaidAmount = ResolvePaidAmount(payment);
-        dto.OutstandingAmount = ResolveOutstandingAmount(payment);
+        dto.OutstandingAmount = dto.AccrualReversal is { } reversal
+            ? PostedInvoiceAccrualReversal.ResolveOutstanding(reversal, dto.PaidAmount) : ResolveOutstandingAmount(payment);
     }
 
     private async Task<InvoiceDto> SaveAndReloadInvoiceAsync(Payment payment, CancellationToken ct)
@@ -4973,6 +4978,9 @@ public class InvoicesController : ControllerBase
             .Distinct()
             .ToList();
 
+        var reversals = await PostedInvoiceAccrualReversal.ReadAsync(_db,
+            items.Where(item => item.InvoiceEntityId.HasValue).Select(item => item.Id), ct);
+
         var legacyGroupKeys = items
             .Select(item => BuildLegacyGroupKey(item.Number, item.Date, item.ClientId, item.ClientCaseId, item.Type))
             .Where(value => !string.IsNullOrWhiteSpace(value))
@@ -5043,6 +5051,7 @@ public class InvoicesController : ControllerBase
 
             if (relatedPayments.Count == 0)
             {
+                ApplyPostedReversal(item);
                 continue;
             }
 
@@ -5087,6 +5096,16 @@ public class InvoicesController : ControllerBase
                     sourceOutstandingAmount,
                     relatedPayments.Any(payment => payment.Status == PaymentStatus.Cancelled));
             }
+
+            ApplyPostedReversal(item);
+        }
+
+        void ApplyPostedReversal(InvoiceDto item)
+        {
+            if (!reversals.TryGetValue(item.Id, out var reversal) || reversal.InvoiceId != item.InvoiceEntityId)
+                return;
+            item.AccrualReversal = reversal.Describe(item.Amount, item.PaidAmount, item.OutstandingAmount);
+            item.OutstandingAmount = PostedInvoiceAccrualReversal.ResolveOutstanding(item.AccrualReversal, item.PaidAmount);
         }
     }
 

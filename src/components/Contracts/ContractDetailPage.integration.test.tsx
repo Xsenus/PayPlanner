@@ -1238,6 +1238,30 @@ describe('ContractDetailPage integration', () => {
     expect(schedule.getByRole('row', { name: /01\.08\.2026.*Отменено/ })).toBeTruthy();
   });
 
+  it('shows posted reversal amounts without offering a new installment decision', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.accounts.canView = true;
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
+      hasUnpaidInvoices: false, unpaidInvoiceCount: 0, unpaidInvoiceAmount: 0, canEditInstallmentDecisions: true, version: 'posted',
+      invoices: [{
+        paymentId: 72, number: 'TEST-72', date: '2026-06-01', amount: 100000, paidAmount: 40000, outstandingAmount: 0,
+        status: 'Processing', needsVerification: false,
+        accrualReversal: { id: 'posting', effectiveDate: '2026-08-05', adjustment: -60000, accruedBefore: 100000, adjustedAccrual: 40000 },
+        installments: [{
+          paymentId: 74, dueDate: '2026-07-01', amount: 100000, paidAmount: 40000, outstandingAmount: 0,
+          status: 'Processing', accrualAdjustment: -60000,
+        }],
+      }],
+    });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    fireEvent.click(await form.findByText('Счета и графики оплаты'));
+    expect(form.getByText('Закрыт сторно')).toBeTruthy();
+    expect(form.getByRole('row', { name: /01\.07\.2026.*Сторно -60\s000/ })).toBeTruthy();
+    expect(form.queryByRole('combobox', { name: 'Решение по взносам, счёт TEST-72' })).toBeNull();
+  });
+
   it.each([true, false])('reloads the selected invoice documents after an explicit refresh with an installment breakdown of %s', async (hasInstallments) => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.accounts.canView = true;

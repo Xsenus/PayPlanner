@@ -49,8 +49,15 @@ export function ContractTerminationInvoiceReview({ invoices, decisions, onDecisi
                   <div><dt className="inline text-slate-600">Остаток </dt><dd className="inline">{money(invoice.outstandingAmount)}</dd></div>
                 </>
               ) : null}
-              <div><dt className="sr-only">Статус оплаты</dt><dd className="inline">{statusLabels[invoice.status]}</dd></div>
+              <div><dt className="sr-only">Статус оплаты</dt><dd className="inline">{invoice.accrualReversal && invoice.outstandingAmount === 0
+                ? 'Закрыт сторно' : statusLabels[invoice.status]}</dd></div>
             </dl>
+            {invoice.accrualReversal ? (
+              <p className="text-slate-700">
+                Сторно {money(invoice.accrualReversal.adjustment)} от {toRuDate(invoice.accrualReversal.effectiveDate)}.
+                Начисления после сторно {money(invoice.accrualReversal.adjustedAccrual)}.
+              </p>
+            ) : null}
             {invoice.needsVerification ? (
               <p className="text-amber-800">График и оплаты требуют сверки в разделе «Счета».</p>
             ) : null}
@@ -71,7 +78,8 @@ export function ContractTerminationInvoiceReview({ invoices, decisions, onDecisi
                           {installment.paidDate ? <small className="block text-slate-600">{toRuDate(installment.paidDate)}</small> : null}
                         </td>
                         <td className="whitespace-nowrap pr-2">{money(installment.outstandingAmount)}</td>
-                        <td>{statusLabels[installment.status]}</td>
+                        <td>{installment.accrualAdjustment != null
+                          ? `Сторно ${money(installment.accrualAdjustment)}` : statusLabels[installment.status]}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -87,7 +95,7 @@ export function ContractTerminationInvoiceReview({ invoices, decisions, onDecisi
                 ) : null}
               </div>
             ) : null}
-            {!invoice.installmentSuspension && hasOpenTerminationInstallments(invoice) && onDecisionChange ? (
+            {!invoice.accrualReversal && !invoice.installmentSuspension && hasOpenTerminationInstallments(invoice) && onDecisionChange ? (
               <label className="grid gap-1 font-medium">
                 Решение по оставшимся взносам
                 <select aria-label={`Решение по взносам, счёт ${invoice.number || invoice.paymentId}`}
@@ -101,7 +109,7 @@ export function ContractTerminationInvoiceReview({ invoices, decisions, onDecisi
             ) : null}
             {!onDecisionChange && actions.has(invoice.paymentId)
               ? <p>Решение в черновике: {actionLabels[actions.get(invoice.paymentId)!]}</p> : null}
-            {!invoice.installmentSuspension && hasOpenTerminationInstallments(invoice) && actions.get(invoice.paymentId) === 'Suspend' && onSuspend ? (
+            {!invoice.accrualReversal && !invoice.installmentSuspension && hasOpenTerminationInstallments(invoice) && actions.get(invoice.paymentId) === 'Suspend' && onSuspend ? (
               <button type="button" className="rounded border border-slate-300 px-2 py-1 font-medium"
                 onClick={() => onSuspend(invoice.paymentId)}>Приостановить график</button>
             ) : null}

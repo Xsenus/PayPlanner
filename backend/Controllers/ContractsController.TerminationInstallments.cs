@@ -15,15 +15,21 @@ public partial class ContractsController
 {
     private sealed record TerminationInstallmentPlan(string Source, ContractTerminationInstallmentDecision[] Decisions);
 
-    private static bool HasOutstandingTerminationInstallments(Contract contract)
+    private static bool HasOutstandingTerminationInstallments(Contract contract,
+        IReadOnlyDictionary<int, PostedInvoiceAccrualReversal> reversals)
         => GetContractInvoicePayments(contract).Any(invoice =>
-            invoice.InvoiceWorkflowStatus != InvoiceWorkflowStatus.Cancelled && invoice.Status != PaymentStatus.Cancelled
-            && invoice.Invoice?.Payments.Any(payment => payment.Id != invoice.Id
+        {
+            if (invoice.InvoiceWorkflowStatus == InvoiceWorkflowStatus.Cancelled || invoice.Status == PaymentStatus.Cancelled)
+                return false;
+            var reversal = MatchTerminationReversal(invoice, reversals);
+            return invoice.Invoice?.Payments.Any(payment => payment.Id != invoice.Id
                 && InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(payment)
-                && InvoicePaymentStateService.ResolveOutstandingAmount(payment) > 0m) == true);
+                && InvoicePaymentStateService.ResolveOutstandingAmount(payment) + (reversal?.Adjustments.GetValueOrDefault(payment.Id) ?? 0m) > 0m) == true;
+        });
 
     private async Task<ActionResult?> ValidateTerminationInstallmentDecisionsAsync(Contract contract,
-        ContractTerminationInstallmentDecision[] decisions, string? reviewed, string source, CancellationToken ct)
+        ContractTerminationInstallmentDecision[] decisions, string? reviewed, string source,
+        IReadOnlyDictionary<int, PostedInvoiceAccrualReversal> reversals, CancellationToken ct)
     {
         var access = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Accounts, ct, requireApprovedUser: true);
         if (access?.Permission is not { CanView: true, CanEdit: true }) return Forbid();
@@ -34,7 +40,7 @@ public partial class ContractsController
         if (!string.Equals(reviewed, source, StringComparison.Ordinal))
             return Conflict(new { message = "Счета или взносы изменились. Заново проверьте график и выберите действие." });
 
-        var invoices = await BuildTerminationInvoiceReviewAsync(contract, access.Visibility, ct);
+        var invoices = await BuildTerminationInvoiceReviewAsync(contract, access.Visibility, reversals, ct);
         if (invoices is null) return Forbid();
         var eligible = invoices.Where(CanPlanTerminationInstallments)
             .Select(invoice => invoice.PaymentId).ToHashSet();
@@ -44,7 +50,7 @@ public partial class ContractsController
     }
 
     private static bool CanPlanTerminationInstallments(ContractTerminationInvoiceDto invoice)
-        => !invoice.NeedsVerification && invoice.Status != nameof(PaymentStatus.Cancelled)
+        => !invoice.NeedsVerification && invoice.AccrualReversal is null && invoice.Status != nameof(PaymentStatus.Cancelled)
             && invoice.Installments.Any(installment => installment.OutstandingAmount > 0m);
 
     private static TerminationInstallmentPlan? ReadTerminationInstallmentPlan(string? json)
@@ -85,7 +91,8 @@ public partial class ContractsController
                 return forbidden;
             var access = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Accounts, ct, requireApprovedUser: true);
             if (access?.Permission is not { CanView: true, CanEdit: true }) return Forbid();
-            var invoices = await BuildTerminationInvoiceReviewAsync(contract, access.Visibility, ct);
+            var reversals = await ReadTerminationReversalsAsync(contract, ct);
+            var invoices = await BuildTerminationInvoiceReviewAsync(contract, access.Visibility, reversals, ct);
             if (invoices is null) return Forbid();
             var review = invoices.SingleOrDefault(invoice => invoice.PaymentId == paymentId);
             var representative = GetContractInvoicePayments(contract).SingleOrDefault(invoice => invoice.Id == paymentId);
@@ -104,7 +111,7 @@ public partial class ContractsController
             }
             if (draft is null || !MatchesTerminationDraft(draft, request.DraftId, request.DraftVersion))
                 return Conflict(new { message = TerminationDraftChanged });
-            var source = BuildTerminationSnapshot(contract, GetTerminationDebts(contract));
+            var source = BuildTerminationSnapshot(contract, GetTerminationDebts(contract, reversals), reversals);
             var plan = ReadTerminationInstallmentPlan(draft.InstallmentDecisionPlanJson);
             if (!string.Equals(expected, source.Fingerprint, StringComparison.Ordinal) || plan?.Source != source.Fingerprint
                 || plan?.Decisions?.Any(item => item.PaymentId == paymentId && item.Action == ContractTerminationInstallmentDecision.Suspend) != true)

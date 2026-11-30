@@ -922,12 +922,13 @@ public partial class ContractsController : ControllerBase
             .FirstOrDefaultAsync(item => item.Id == id, ct);
         if (contract is null) return NotFound();
 
-        var debts = GetTerminationDebts(contract);
+        var reversals = await ReadTerminationReversalsAsync(contract, ct);
+        var debts = GetTerminationDebts(contract, reversals);
         var accountsVisibility = await RequireSectionPermissionAsync(RolePermissionCatalog.Accounts, permission => permission.CanView, ct) is null
             ? await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct)
             : null;
         var showAmounts = await CanReadTerminationPaymentsAsync(accountsVisibility, debts.Select(debt => debt.PaymentId).ToArray(), ct);
-        var invoices = await BuildTerminationInvoiceReviewAsync(contract, accountsVisibility, ct);
+        var invoices = await BuildTerminationInvoiceReviewAsync(contract, accountsVisibility, reversals, ct);
         var suspensions = invoices?.Count > 0 ? await ReadActiveInstallmentSuspensionsAsync(contract, ct) : null;
         var canEditInstallmentDecisions = (invoices?.Any(CanPlanTerminationInstallments) == true || suspensions?.Count > 0)
             && (await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Accounts, ct, requireApprovedUser: true))?.Permission
@@ -941,7 +942,7 @@ public partial class ContractsController : ControllerBase
                     ? invoice with { InstallmentSuspension = MapInstallmentSuspension(suspension, canEditInstallmentDecisions && suspension.ContractId == id) }
                     : invoice).ToArray();
         }
-        var source = BuildTerminationSnapshot(contract, debts);
+        var source = BuildTerminationSnapshot(contract, debts, reversals);
         var draft = IsTerminationClosed(contract) ? null
             : await ActiveTerminationDrafts(id).AsNoTracking().SingleOrDefaultAsync(ct);
         return Ok(new ContractTerminationCheckDto
@@ -1015,8 +1016,9 @@ public partial class ContractsController : ControllerBase
                 return Conflict(new { message = "Данные письма изменились. Откройте новый предпросмотр." });
             var now = DateTime.UtcNow;
             draft ??= StartTerminationProcess(id, now);
+            var reversals = await ReadTerminationReversalsAsync(contract, ct);
             WriteTerminationProcess(draft, date, terms, request.Reason, request.FinancialTerms,
-                BuildTerminationSnapshot(contract, GetTerminationDebts(contract)), reviewed, now);
+                BuildTerminationSnapshot(contract, GetTerminationDebts(contract, reversals), reversals), reviewed, now);
             var dueAt = await CalculateConfirmationDueAsync(now, actorId, ct);
             var delivery = new ContractTerminationConfirmationRequest
             {
@@ -1133,9 +1135,10 @@ public partial class ContractsController : ControllerBase
             if (!MatchesTerminationDraft(draft, request.DraftId, request.DraftVersion))
                 return Conflict(new { message = TerminationDraftChanged });
 
-            var source = BuildTerminationSnapshot(contract, GetTerminationDebts(contract));
+            var reversals = await ReadTerminationReversalsAsync(contract, ct);
+            var source = BuildTerminationSnapshot(contract, GetTerminationDebts(contract, reversals), reversals);
             if (request.InstallmentDecisions is { } decisions
-                && await ValidateTerminationInstallmentDecisionsAsync(contract, decisions, reviewed, source.Fingerprint, ct) is { } decisionError)
+                && await ValidateTerminationInstallmentDecisionsAsync(contract, decisions, reviewed, source.Fingerprint, reversals, ct) is { } decisionError)
                 return decisionError;
 
             if (evidence is not null && !await PinTerminationEvidenceAsync(lease, id, evidence, ct))
@@ -1385,8 +1388,9 @@ public partial class ContractsController : ControllerBase
             var draft = await ActiveTerminationDrafts(id).SingleOrDefaultAsync(ct);
             if (!MatchesTerminationDraft(draft, request.DraftId, request.DraftVersion))
                 return Conflict(new { message = TerminationDraftChanged });
-            var debts = GetTerminationDebts(contract);
-            var source = BuildTerminationSnapshot(contract, debts);
+            var reversals = await ReadTerminationReversalsAsync(contract, ct);
+            var debts = GetTerminationDebts(contract, reversals);
+            var source = BuildTerminationSnapshot(contract, debts, reversals);
             if (!string.Equals(expectedFingerprint, source.Fingerprint, StringComparison.Ordinal))
                 return Conflict(new { message = "Сведения о договоре или неоплаченных счетах изменились. Проверьте условия и подтвердите расторжение ещё раз." });
 
@@ -1400,7 +1404,7 @@ public partial class ContractsController : ControllerBase
                 return BadRequest(InvalidTerminationConfirmation);
             if (await InvoiceInstallmentSuspensions.HasActiveForContractAsync(_db, id, ct))
                 return Conflict(new { message = InvoiceInstallmentSuspensions.ResumeBeforeClosing });
-            if (HasOutstandingTerminationInstallments(contract))
+            if (HasOutstandingTerminationInstallments(contract, reversals))
                 return BadRequest("Сначала завершите сверку по оставшимся взносам в разделе «Счета». До этого расторжение можно сохранить как черновик.");
             if (!await PinTerminationEvidenceAsync(lease, id, evidence, ct))
                 return Conflict(new { message = InvalidTerminationConfirmation });
@@ -2176,9 +2180,16 @@ public partial class ContractsController : ControllerBase
 
     private sealed record TerminationDebt(int PaymentId, int? InvoiceId, decimal Amount);
 
-    private static TerminationDebt[] GetTerminationDebts(Contract contract)
+    private static TerminationDebt[] GetTerminationDebts(Contract contract,
+        IReadOnlyDictionary<int, PostedInvoiceAccrualReversal> reversals)
         => GetContractInvoicePayments(contract)
-            .Select(payment => new TerminationDebt(payment.Id, payment.InvoiceId, ResolveTerminationInvoiceAmounts(payment).Outstanding))
+            .Select(payment =>
+            {
+                var (paid, outstanding, _) = ResolveTerminationInvoiceAmounts(payment);
+                if (MatchTerminationReversal(payment, reversals) is { } reversal)
+                    outstanding = PostedInvoiceAccrualReversal.ResolveOutstanding(reversal.Describe(payment.Amount, paid, outstanding), paid);
+                return new TerminationDebt(payment.Id, payment.InvoiceId, outstanding);
+            })
             .Where(debt => debt.Amount > 0m)
             .OrderBy(debt => debt.PaymentId)
             .ToArray();
@@ -2195,7 +2206,8 @@ public partial class ContractsController : ControllerBase
 
     private sealed record TerminationSource(string Json, string Fingerprint);
 
-    private static TerminationSource BuildTerminationSnapshot(Contract contract, TerminationDebt[] debts)
+    private static TerminationSource BuildTerminationSnapshot(Contract contract, TerminationDebt[] debts,
+        IReadOnlyDictionary<int, PostedInvoiceAccrualReversal> reversals)
     {
         var snapshot = JsonSerializer.SerializeToUtf8Bytes(new
         {
@@ -2203,6 +2215,7 @@ public partial class ContractsController : ControllerBase
             contract.Status,
             Changed = contract.UpdatedAt?.Ticks,
             Invoices = BuildTerminationInvoiceSnapshot(contract),
+            Reversals = reversals.OrderBy(item => item.Key).Select(item => item.Value.Id),
             Debts = debts.Select(debt => new
             {
                 debt.PaymentId,

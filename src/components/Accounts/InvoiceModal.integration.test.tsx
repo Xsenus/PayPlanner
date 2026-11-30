@@ -1589,6 +1589,40 @@ describe('InvoiceModal integration', () => {
     expect(screen.getAllByText(/₽/).length).toBeGreaterThan(1);
   });
 
+  it('keeps the posted reversal balance when the original installment rows are still present', async () => {
+    const invoice: Invoice = {
+      id: 531, invoiceEntityId: 31, number: '31', date: '2026-04-02', amount: 100000, type: 'Income',
+      status: 'Processing', isPaid: false, paidAmount: 40000, outstandingAmount: 0,
+      createdAt: '2026-04-02T00:00:00Z',
+      accrualReversal: {
+        id: 'synthetic-posting', effectiveDate: '2026-05-06', adjustment: -60000, accruedBefore: 100000, adjustedAccrual: 40000,
+      },
+    };
+    const relatedPayments = [{
+      id: 532, invoiceId: 31, documentKind: 'Payment', amount: 100000, paidAmount: 40000, outstandingAmount: 60000,
+      date: '2026-04-02', status: 'Processing', type: 'Income',
+    }] as Payment[];
+    render(
+      <InvoiceModal
+        open
+        mode="edit"
+        presentation="page"
+        invoice={invoice}
+        onClose={vi.fn()}
+        onSubmit={vi.fn()}
+        submitting={false}
+        clients={[]}
+        responsibles={[]}
+        lookupsLoading={false}
+        relatedPayments={relatedPayments}
+      />,
+    );
+
+    expect((await screen.findByTestId('invoice-page-debt-amount')).textContent).toMatch(/^0\s*₽$/);
+    expect(screen.getByTestId('invoice-page-paid-amount').textContent).toMatch(/40\s000\s*₽/);
+    expect(screen.getByTestId('invoice-page-status-badge').textContent).toContain('Закрыт сторно');
+  });
+
   it('asks how to reconcile payments before saving an invoice amount mismatch', async () => {
     const invoice = {
       id: 531,

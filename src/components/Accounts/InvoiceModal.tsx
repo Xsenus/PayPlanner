@@ -855,6 +855,7 @@ function buildInvoiceStatusSnapshot(
   fallbackPaidAmount?: string | number | null,
   fallbackOutstandingAmount?: string | number | null,
   todayKey?: string,
+  accrualReversal?: Invoice['accrualReversal'],
 ): InvoiceStatusSnapshot {
   const sourcePayments = getStatusSourcePaymentsForInvoice(payments);
   const status = deriveInvoiceStatusFromPayments(payments, fallbackStatus, fallbackDueDate, fallbackAmount, fallbackPaidAmount, todayKey);
@@ -867,10 +868,10 @@ function buildInvoiceStatusSnapshot(
     return sum + resolvedAmount;
   }, 0);
 
-  const totalAmount = sourcePayments.length > 0
+  const totalAmount = accrualReversal?.adjustedAccrual ?? (sourcePayments.length > 0
     ? Math.max(fallbackAmountValue, aggregatedTotalFromPayments)
-    : (fallbackAmountValue > 0 ? fallbackAmountValue : aggregatedTotalFromPayments);
-  const paidAmount = sourcePayments.length > 0
+    : (fallbackAmountValue > 0 ? fallbackAmountValue : aggregatedTotalFromPayments));
+  const paidAmount = accrualReversal ? parseMoneyInput(fallbackPaidAmount) : sourcePayments.length > 0
     ? sourcePayments.reduce((sum, payment) => sum + resolvePaidAmount(payment), 0)
     : status === 'Completed'
       ? totalAmount
@@ -878,7 +879,7 @@ function buildInvoiceStatusSnapshot(
   const sourceOutstandingAmount = sourcePayments.reduce((sum, payment) => sum + resolveOutstandingAmount(payment), 0);
   const hasCancelledRelatedPayments = payments.some((payment) => payment.status === 'Cancelled');
   const amountBasedOutstandingAmount = Math.max(totalAmount - paidAmount, 0);
-  const outstandingAmount = status === 'Completed' || status === 'Cancelled'
+  const outstandingAmount = accrualReversal ? fallbackOutstandingAmountValue : status === 'Completed' || status === 'Cancelled'
     ? 0
     : hasCancelledRelatedPayments && sourceOutstandingAmount <= 0
       ? 0
@@ -891,7 +892,9 @@ function buildInvoiceStatusSnapshot(
           : amountBasedOutstandingAmount;
 
   let reason = 'Связанные платежи по счету еще не созданы.';
-  if (status === 'Completed') {
+  if (accrualReversal) {
+    reason = `По счёту проведено сторно на ${formatCurrencySmart(Math.abs(accrualReversal.adjustment)).full}. Начисления после сторно ${formatCurrencySmart(totalAmount).full}.`;
+  } else if (status === 'Completed') {
     reason = 'Все связанные платежи проведены, остатка к оплате нет.';
   } else if (status === 'Cancelled') {
     reason = 'Все связанные платежи по счету отменены.';
@@ -920,7 +923,7 @@ function buildInvoiceStatusSnapshot(
 
   const currentEntry: StatusTimelineEntry = {
     key: `current-${status}-${paidAmount}-${outstandingAmount}`,
-    title: `Текущий статус: ${invoiceStatusLabel(status)}`,
+    title: accrualReversal && outstandingAmount === 0 ? 'Счёт закрыт сторно' : `Текущий статус: ${invoiceStatusLabel(status)}`,
     description: reason,
     sourceLabel: sourcePayments.length > 0
       ? `Связанных платежей: ${sourcePayments.length}`
@@ -2835,8 +2838,9 @@ export function InvoiceModal({
       invoice?.paidAmount,
       invoice?.outstandingAmount,
       defaultDate,
+      invoice?.accrualReversal,
     ),
-    [defaultDate, form.amount, form.dueDate, form.status, invoice?.outstandingAmount, invoice?.paidAmount, relatedPayments],
+    [defaultDate, form.amount, form.dueDate, form.status, invoice?.accrualReversal, invoice?.outstandingAmount, invoice?.paidAmount, relatedPayments],
   );
   const hasGeneratedRelatedPayments = useMemo(
     () => relatedPayments.some((payment) => isGeneratedInstallmentPayment(payment)),
@@ -3738,7 +3742,9 @@ export function InvoiceModal({
     Cancelled: t('cancelledStatus') ?? 'Отменён',
     Overdue: t('overdue') ?? 'Просрочен',
   };
-  const currentStatusMeta = invoiceStatusMeta[effectiveInvoiceStatus] ?? invoiceStatusMeta.Pending;
+  const currentStatusMeta = invoice?.accrualReversal && statusSnapshot.outstandingAmount === 0
+    ? { ...invoiceStatusMeta.Completed, label: 'Закрыт сторно' }
+    : invoiceStatusMeta[effectiveInvoiceStatus] ?? invoiceStatusMeta.Pending;
   const currentWorkflowStatus = form.workflowStatus;
   const currentWorkflowStatusMeta = {
     label: invoiceWorkflowStatusLabels[currentWorkflowStatus] ?? DEFAULT_INVOICE_WORKFLOW_STATUS_LABELS[currentWorkflowStatus],
@@ -4318,6 +4324,12 @@ export function InvoiceModal({
                     </div>
                   </div>
                 </div>
+                {invoice?.accrualReversal ? (
+                  <p className="mt-2 text-sm text-slate-700">
+                    Сторно {formatCurrencySmart(invoice.accrualReversal.adjustment).full}.
+                    Начисления после сторно {formatCurrencySmart(invoice.accrualReversal.adjustedAccrual).full}.
+                  </p>
+                ) : null}
               </div>
 
               <div className="rounded-lg border border-slate-300 bg-white p-3 text-sm">

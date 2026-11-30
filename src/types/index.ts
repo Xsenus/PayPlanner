@@ -3932,6 +3932,7 @@ export interface ContractTerminationInvoice {
   needsVerification: boolean;
   installments: ContractTerminationInstallment[];
   installmentSuspension?: ContractTerminationInstallmentSuspension | null;
+  accrualReversal?: InvoiceAccrualReversal | null;
 }
 
 export interface ContractTerminationInstallmentSuspension {
@@ -3988,6 +3989,7 @@ export interface ContractTerminationInstallment {
   amount: number;
   paidAmount: number;
   outstandingAmount: number;
+  accrualAdjustment?: number | null;
   status: PaymentStatus;
 }
 
@@ -4282,6 +4284,7 @@ export interface Invoice {
   amount: number;
   paidAmount?: number | null;
   outstandingAmount?: number | null;
+  accrualReversal?: InvoiceAccrualReversal | null;
   type: 'Income' | 'Expense';
   status: PaymentStatus;
   workflowStatus?: InvoiceWorkflowStatus;
@@ -4354,6 +4357,14 @@ export interface Invoice {
   auditDeletedAt?: string | null;
   auditDeletedByUserId?: number | null;
   auditDeletedByUserName?: string | null;
+}
+
+export interface InvoiceAccrualReversal {
+  id: string;
+  effectiveDate: string;
+  adjustment: number;
+  accruedBefore: number;
+  adjustedAccrual: number;
 }
 
 export interface InvoiceLineItem {

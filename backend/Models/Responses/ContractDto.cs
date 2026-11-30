@@ -86,6 +86,7 @@ public sealed record ContractTerminationInvoiceDto(int PaymentId, string? Number
     IReadOnlyList<ContractTerminationInstallmentDto> Installments)
 {
     public ContractTerminationInstallmentSuspensionDto? InstallmentSuspension { get; init; }
+    public InvoiceAccrualReversalDto? AccrualReversal { get; init; }
 }
 
 public sealed record ContractTerminationInstallmentSuspensionDto(Guid Id, DateTime SuspendedAtUtc, bool CanResume);
@@ -93,7 +94,10 @@ public sealed record ContractTerminationInstallmentSuspensionDto(Guid Id, DateTi
 public sealed record ContractTerminationScheduleStateDto(ContractTerminationInstallmentSuspensionDto? Suspension, Guid? DraftVersion = null);
 
 public sealed record ContractTerminationInstallmentDto(int PaymentId, DateTime DueDate, DateTime? PaidDate,
-    decimal Amount, decimal PaidAmount, decimal OutstandingAmount, string Status);
+    decimal Amount, decimal PaidAmount, decimal OutstandingAmount, string Status)
+{
+    public decimal? AccrualAdjustment { get; init; }
+}
 
 public sealed class ContractTerminationDraftDto
 {

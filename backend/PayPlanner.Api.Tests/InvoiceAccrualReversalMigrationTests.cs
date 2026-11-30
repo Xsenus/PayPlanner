@@ -1,8 +1,14 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using PayPlanner.Api.Controllers;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Models.Requests;
+using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using Xunit;
 
@@ -53,12 +59,27 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         var second = Source(installmentInvoice, DocumentKind.Payment, 60_000m, 30_000m);
         var ordinary = Source(ordinaryInvoice, DocumentKind.Invoice, 1_250.25m, 375.13m);
         db.AddRange(representative, first, second, ordinary);
+        if (upgrade)
+        {
+            var receipt = Source(ordinaryInvoice, DocumentKind.Payment, 375.13m, 375.13m);
+            receipt.Status = PaymentStatus.Completed;
+            receipt.SystemNotes = string.Empty;
+            db.Add(receipt);
+        }
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
         if (upgrade) await db.Database.MigrateAsync();
         Assert.False(db.Database.HasPendingModelChanges());
         Assert.Empty(await db.InvoiceAccrualReversals.ToArrayAsync());
-        Assert.Equal(4, await db.Payments.CountAsync(item => item.ContractId == contract.Id));
+        Assert.Equal(upgrade ? 5 : 4, await db.Payments.CountAsync(item => item.ContractId == contract.Id));
+        await TerminationEvidenceTestData.EnableCaseAccessAsync(db, 1);
+        var formRequirements = new FormRequirementsService(db);
+        var contracts = new ContractsController(db, formRequirements) { ControllerContext = AdminContext() };
+        var invoices = new InvoicesController(db, null!, formRequirements) { ControllerContext = AdminContext() };
+        var accounts = new AccountsController(db) { ControllerContext = AdminContext() };
+        var before = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(
+            (await contracts.GetTerminationCheck(contract.Id, default)).Result).Value);
+        Assert.Equal(60_875.12m, before.UnpaidInvoiceAmount);
 
         var obsolete = Header(representative);
         obsolete.BasisDocumentVersion++;
@@ -98,6 +119,49 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         Assert.Equal(-87_512L, storedOrdinary.AdjustmentMinor);
         Assert.Equal(375.13m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == ordinary.Id)).PaidAmount);
         Assert.Equal(10_000m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == first.Id)).PaidAmount);
+
+        var checkedContract = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(
+            (await contracts.GetTerminationCheck(contract.Id, default)).Result).Value);
+        Assert.NotEqual(before.Version, checkedContract.Version);
+        Assert.False(checkedContract.HasUnpaidInvoices);
+        Assert.Equal(0m, checkedContract.UnpaidInvoiceAmount);
+        var scheduleReview = Assert.Single(checkedContract.Invoices!, item => item.PaymentId == representative.Id);
+        Assert.Equal(40_000m, scheduleReview.PaidAmount);
+        Assert.Equal(40_000m, scheduleReview.AccrualReversal!.AdjustedAccrual);
+        Assert.Equal(-60_000m, scheduleReview.AccrualReversal.Adjustment);
+        Assert.All(scheduleReview.Installments, item =>
+        {
+            Assert.Equal(0m, item.OutstandingAmount);
+            Assert.Equal(-30_000m, item.AccrualAdjustment);
+        });
+        var preview = await contracts.GetTerminationSettlementPreview(contract.Id, representative.Id,
+            new PreviewTerminationSettlementRequest { ReviewedVersion = checkedContract.Version }, default);
+        var postedPreview = Assert.IsType<ContractTerminationSettlementPreviewDto>(Assert.IsType<OkObjectResult>(preview.Result).Value);
+        Assert.Null(postedPreview.Calculation);
+        Assert.Contains("уже проведено", postedPreview.CalculationIssue);
+
+        var ordinaryDetail = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>(
+            (await invoices.GetById(ordinary.Id, default)).Result).Value);
+        Assert.Equal(1_250.25m, ordinaryDetail.Amount);
+        Assert.Equal(375.13m, ordinaryDetail.PaidAmount);
+        Assert.Equal(0m, ordinaryDetail.OutstandingAmount);
+        Assert.False(ordinaryDetail.IsPaid);
+        Assert.Equal(-875.12m, ordinaryDetail.AccrualReversal!.Adjustment);
+        var invoiceSummary = Assert.IsType<InvoiceSummaryDto>(Assert.IsType<OkObjectResult>(
+            (await invoices.GetSummary(null, null, null, null, contractId: contract.Id)).Result).Value);
+        Assert.Equal(40_375.13m, invoiceSummary.Total.Amount);
+        Assert.Equal(0, invoiceSummary.Pending.Count);
+        Assert.Equal(0, invoiceSummary.Overdue.Count);
+        var registry = Assert.IsType<AccountsPageResponse>(Assert.IsType<OkObjectResult>(
+            (await accounts.GetRegistry(null, null, null, null, PaymentType.Income, null, null, contractId: contract.Id)).Result).Value);
+        Assert.Equal(2, registry.Items.Count);
+        Assert.All(registry.Items, row =>
+        {
+            Assert.Equal(0m, row.Invoice!.OutstandingAmount);
+            Assert.False(row.Invoice.IsPaid);
+        });
+        Assert.Equal(40_375.13m, registry.Summary.Total.Amount);
+        Assert.Equal(0, registry.Summary.Pending.Count);
 
         await AssertDatabaseConstraintAsync(() => db.InvoiceAccrualReversals.Where(item => item.Id == schedule.Id)
             .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Reason, "Подмена основания")),
@@ -143,6 +207,15 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
             OriginalAccrualMinor = original,
             RecordedPaymentsMinor = paid,
             AdjustmentMinor = paid - original,
+        };
+
+        static ControllerContext AdminContext() => new()
+        {
+            HttpContext = new DefaultHttpContext
+            {
+                User = new ClaimsPrincipal(new ClaimsIdentity(
+                    [new Claim(ClaimTypes.NameIdentifier, "1"), new Claim(ClaimTypes.Role, "admin")], "Test")),
+            },
         };
 
         async Task RejectAsync(InvoiceAccrualReversal reversal, string expectedMessage)

@@ -2,6 +2,7 @@ using System.Globalization;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Invoices;
 
 namespace PayPlanner.Api.Controllers;
 
@@ -19,7 +20,7 @@ public partial class ContractsController
                     || payment.SellerBranchId != invoice.SellerBranchId)));
 
     private async Task<IReadOnlyList<ContractTerminationInvoiceDto>?> BuildTerminationInvoiceReviewAsync(
-        Contract contract, DataVisibilityAccess? access, CancellationToken ct)
+        Contract contract, DataVisibilityAccess? access, IReadOnlyDictionary<int, PostedInvoiceAccrualReversal> reversals, CancellationToken ct)
     {
         if (access is null) return null;
         var invoices = GetContractInvoicePayments(contract);
@@ -40,21 +41,43 @@ public partial class ContractsController
                 var (paid, outstanding, status) = ambiguous
                     ? ResolveTerminationInvoiceFallback(invoice)
                     : ResolveTerminationInvoiceAmounts(invoice);
+                var reversal = MatchTerminationReversal(invoice, reversals);
+                var accrual = ambiguous ? null : reversal?.Describe(invoice.Amount, paid, outstanding);
+                if (accrual is not null)
+                    outstanding = PostedInvoiceAccrualReversal.ResolveOutstanding(accrual, paid);
                 var installments = ambiguous || payments is null ? Array.Empty<ContractTerminationInstallmentDto>() : payments
                     .Where(payment => payment.Id != invoice.Id && InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(payment))
                     .OrderBy(InvoicePaymentStateService.EffectivePlannedDate).ThenBy(payment => payment.Id)
-                    .Select(payment => new ContractTerminationInstallmentDto(payment.Id,
-                        InvoicePaymentStateService.EffectivePlannedDate(payment), (payment.LastPaymentDate ?? payment.PaidDate)?.Date,
-                        payment.Amount, InvoicePaymentStateService.ResolvePaidAmount(payment),
-                        InvoicePaymentStateService.ResolveOutstandingAmount(payment), payment.Status.ToString()))
+                    .Select(payment =>
+                    {
+                        var adjustment = reversal?.Adjustments.GetValueOrDefault(payment.Id) ?? 0m;
+                        return new ContractTerminationInstallmentDto(payment.Id,
+                            InvoicePaymentStateService.EffectivePlannedDate(payment), (payment.LastPaymentDate ?? payment.PaidDate)?.Date,
+                            payment.Amount, InvoicePaymentStateService.ResolvePaidAmount(payment),
+                            Math.Max(0m, InvoicePaymentStateService.ResolveOutstandingAmount(payment) + adjustment), payment.Status.ToString())
+                        {
+                            AccrualAdjustment = adjustment == 0m ? null : adjustment,
+                        };
+                    })
                     .ToArray();
                 return new ContractTerminationInvoiceDto(invoice.Id,
                     Normalize(invoice.Invoice?.Number) ?? Normalize(invoice.Account) ?? Normalize(invoice.LegacyAccountNumber),
                     (invoice.Invoice?.Date ?? invoice.AccountDate ?? invoice.LegacyAccountDate ?? invoice.Date).Date,
-                    invoice.Amount, ambiguous ? null : paid, ambiguous ? null : outstanding, status.ToString(), ambiguous, installments);
+                    invoice.Amount, ambiguous ? null : paid, ambiguous ? null : outstanding, status.ToString(), ambiguous, installments)
+                {
+                    AccrualReversal = accrual,
+                };
             })
             .OrderBy(invoice => invoice.Date).ThenBy(invoice => invoice.PaymentId).ToArray();
     }
+
+    private Task<IReadOnlyDictionary<int, PostedInvoiceAccrualReversal>> ReadTerminationReversalsAsync(Contract contract, CancellationToken ct)
+        => PostedInvoiceAccrualReversal.ReadAsync(_db,
+            GetContractInvoicePayments(contract).Where(invoice => invoice.InvoiceId.HasValue).Select(invoice => invoice.Id), ct);
+
+    private static PostedInvoiceAccrualReversal? MatchTerminationReversal(Payment invoice,
+        IReadOnlyDictionary<int, PostedInvoiceAccrualReversal> reversals)
+        => reversals.TryGetValue(invoice.Id, out var reversal) && reversal.InvoiceId == invoice.InvoiceId ? reversal : null;
 
     private static object BuildTerminationInvoiceSnapshot(Contract contract)
         => GetContractInvoicePayments(contract).OrderBy(invoice => invoice.Id).Select(invoice => new

@@ -27,13 +27,14 @@ public partial class ContractsController
             if (IsTerminationClosed(contract)) return Conflict(new { message = "Договор уже закрыт." });
             var financeAccess = await RequireSectionPermissionAsync(RolePermissionCatalog.Accounts, permission => permission.CanView, ct) is null
                 ? await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct) : null;
-            var reviews = await BuildTerminationInvoiceReviewAsync(contract, financeAccess, ct);
+            var reversals = await ReadTerminationReversalsAsync(contract, ct);
+            var reviews = await BuildTerminationInvoiceReviewAsync(contract, financeAccess, reversals, ct);
             if (reviews is null) return Forbid();
             var review = reviews.SingleOrDefault(item => item.PaymentId == paymentId);
             var invoice = GetContractInvoicePayments(contract).SingleOrDefault(item => item.Id == paymentId);
             if (review is null || invoice is null) return NotFound();
 
-            var source = BuildTerminationSnapshot(contract, GetTerminationDebts(contract));
+            var source = BuildTerminationSnapshot(contract, GetTerminationDebts(contract, reversals), reversals);
             if (!string.Equals(source.Fingerprint, expected, StringComparison.Ordinal))
                 return Conflict(new { message = "Счета или взносы изменились. Заново проверьте график перед расчётом сторно." });
 
@@ -105,6 +106,8 @@ public partial class ContractsController
     {
         if (review.NeedsVerification || review.PaidAmount is not decimal paid || review.OutstandingAmount is not decimal outstanding)
             return (null, "Проверьте связи счёта и платежей в разделе «Счета».");
+        if (review.AccrualReversal is not null)
+            return (null, "Сторно по этому счёту уже проведено.");
         if (review.Status == nameof(PaymentStatus.Cancelled) || outstanding <= 0m)
             return (null, "По счёту нет неоплаченного остатка.");
 
