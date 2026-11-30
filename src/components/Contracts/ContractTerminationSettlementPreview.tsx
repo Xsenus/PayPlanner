@@ -28,11 +28,13 @@ type Props = {
   owner: DocumentDeliveryRead;
   onRefresh: () => void;
   onClose: () => void;
+  onPost?: (paymentId: number, version: string) => void;
 };
 
-export function ContractTerminationSettlementPreview({ contractId, paymentId, reviewedVersion, owner, onRefresh, onClose }: Props) {
+export function ContractTerminationSettlementPreview({ contractId, paymentId, reviewedVersion, owner, onRefresh, onClose, onPost }: Props) {
   const [result, setResult] = useState<{ version: string; preview?: SettlementPreview; error?: string; stale?: boolean }>();
   const [attempt, setAttempt] = useState(0);
+  const [confirmedVersion, setConfirmedVersion] = useState<string>();
   useEffect(() => {
     const controller = new AbortController();
     const isCurrent = () => !controller.signal.aborted && owner.isCurrent();
@@ -116,6 +118,19 @@ export function ContractTerminationSettlementPreview({ contractId, paymentId, re
               </div> : <p className="text-slate-600">Расчёт по счёту без рассрочки.</p>}
             </>
           ) : <p className="text-slate-600">{preview.calculationIssue}</p>}
+          {preview.postingIssue ? <p className="text-amber-800">{preview.postingIssue}</p> : null}
+          {preview.postingVersion && onPost ? (
+            <div className="space-y-2">
+              <label className="flex items-start gap-2">
+                <input type="checkbox" className="mt-1" checked={confirmedVersion === preview.postingVersion}
+                  onChange={event => setConfirmedVersion(event.target.checked ? preview.postingVersion! : undefined)} />
+                <span>Проверил, что по счёту нет актов, УПД и счетов-фактур вне CRM.</span>
+              </label>
+              <button type="button" className="rounded border border-slate-300 px-2 py-1 font-medium disabled:opacity-50"
+                disabled={confirmedVersion !== preview.postingVersion}
+                onClick={() => onPost(paymentId, preview.postingVersion!)}>Провести сторно</button>
+            </div>
+          ) : null}
         </>
       ) : null}
     </section>

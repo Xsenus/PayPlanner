@@ -28,10 +28,11 @@ type Props = {
   onDecisionChange?: (paymentId: number, action: ContractTerminationInstallmentDecision['action'] | '') => void;
   onSuspend?: (paymentId: number) => void;
   onResume?: (paymentId: number, suspensionId: string) => void;
+  onPostReversal?: (paymentId: number, version: string) => void;
   settlementReview: { contractId: number; reviewedVersion: string; owner: DocumentDeliveryRead; onRefresh: () => void };
 };
 
-export function ContractTerminationInvoiceReview({ invoices, decisions, onDecisionChange, onSuspend, onResume, settlementReview }: Props) {
+export function ContractTerminationInvoiceReview({ invoices, decisions, onDecisionChange, onSuspend, onResume, onPostReversal, settlementReview }: Props) {
   const [reviewedPaymentId, setReviewedPaymentId] = useState<number>();
   const actions = new Map(decisions.map(item => [item.paymentId, item.action]));
   return (
@@ -115,6 +116,7 @@ export function ContractTerminationInvoiceReview({ invoices, decisions, onDecisi
             ) : null}
             {reviewedPaymentId === invoice.paymentId ? (
               <ContractTerminationSettlementPreview {...settlementReview} paymentId={invoice.paymentId}
+                onPost={onPostReversal}
                 onClose={() => setReviewedPaymentId(undefined)} />
             ) : (
               <button type="button" className="rounded border border-slate-300 px-2 py-1 font-medium"

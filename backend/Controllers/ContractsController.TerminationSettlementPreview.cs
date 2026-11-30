@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Extensions;
@@ -38,29 +39,52 @@ public partial class ContractsController
             if (!string.Equals(source.Fingerprint, expected, StringComparison.Ordinal))
                 return Conflict(new { message = "Счета или взносы изменились. Заново проверьте график перед расчётом сторно." });
 
-            var (acts, actsNeedReview) = await ReadSettlementActsAsync(contract, invoice, review.NeedsVerification, ct);
+            var (acts, actsNeedReview) = await ReadSettlementActsAsync(contract, invoice, review, ct);
             var (calculation, issue) = CalculateTerminationReversal(invoice, review);
+            var (canPost, canApprove) = await ReadTerminationReversalAccessAsync(ct);
+            string? postingVersion = null;
+            string? postingIssue = null;
+            if (canPost && calculation is not null)
+            {
+                var draft = await ActiveTerminationDrafts(contractId).AsNoTracking().SingleOrDefaultAsync(ct);
+                postingIssue = await CheckReversalPostingAsync(draft, invoice, review, calculation, acts, actsNeedReview, ct);
+                if (postingIssue is null && draft is not null)
+                {
+                    var evidence = await ReadTerminationEvidenceAsync(contractId, draft.ConfirmationDocumentId, ct);
+                    if (evidence is null || draft.ConfirmationDocumentVersion != evidence.Version || draft.ConfirmationCaseId != evidence.CaseId)
+                        postingIssue = InvalidTerminationConfirmation;
+                    else
+                        postingVersion = TerminationReversalProtector().Protect(ReversalFingerprint(draft, invoice, source.Fingerprint));
+                }
+            }
             await lease.CommitAsync(ct);
-            return Ok(new ContractTerminationSettlementPreviewDto(paymentId, review.Number, acts, actsNeedReview, calculation, issue));
+            return Ok(new ContractTerminationSettlementPreviewDto(paymentId, review.Number, acts, actsNeedReview, calculation, issue,
+                canPost, canApprove, postingVersion, postingIssue));
         }, ct);
     }
 
     private async Task<(IReadOnlyList<ContractTerminationClosingActDto>? Acts, bool NeedsReview)> ReadSettlementActsAsync(
-        Contract contract, Payment invoice, bool invoiceLinksNeedReview, CancellationToken ct)
+        Contract contract, Payment invoice, ContractTerminationInvoiceDto review, CancellationToken ct)
     {
         const int rowLimit = 200;
         var actAccess = await RequireSectionPermissionAsync(RolePermissionCatalog.Acts, permission => permission.CanView, ct) is null
             ? await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Acts, ct) : null;
         if (actAccess is null) return (null, true);
 
-        var paymentIds = invoiceLinksNeedReview ? [invoice.Id]
+        var paymentIds = review.NeedsVerification ? [invoice.Id]
             : (invoice.Invoice?.Payments ?? []).Select(item => item.Id).Append(invoice.Id).Distinct().ToArray();
         var directActs = contract.ContractActs.Select(link => link.ActId).Distinct().ToArray();
+        var invoiceNumber = review.Number;
+        var uppercaseNumber = invoiceNumber?.ToUpperInvariant();
         // A correction made from an issued act normally inherits its invoice. Include
         // historical unlinked corrections through their explicit original-act link.
         var candidates = _db.Acts.AsNoTracking().Where(act =>
             (act.InvoiceId.HasValue && paymentIds.Contains(act.InvoiceId.Value))
             || (!act.InvoiceId.HasValue && (directActs.Contains(act.Id)
+                || (invoiceNumber != null && act.InvoiceNumber != null
+                    && (act.InvoiceNumber.Trim() == invoiceNumber || act.InvoiceNumber.Trim().ToUpper() == uppercaseNumber)
+                    && (!act.ClientId.HasValue || act.ClientId == invoice.ClientId)
+                    && (!act.LegalEntityId.HasValue || act.LegalEntityId == invoice.LegalEntityId))
                 || (act.OriginalAct != null && act.OriginalAct.InvoiceId.HasValue && paymentIds.Contains(act.OriginalAct.InvoiceId.Value)))));
         var visible = candidates.ApplyActVisibility(actAccess).Where(act =>
             (!act.ClientId.HasValue || act.ClientId == invoice.ClientId)
@@ -98,7 +122,7 @@ public partial class ContractsController
             return new ContractTerminationClosingActDto(item.Id, item.Number, item.Date.Date, item.Amount,
                 workflow, item.OriginalActId.HasValue, item.LinkedToInvoice, requiresReview);
         }).ToArray();
-        return (acts, invoiceLinksNeedReview || incomplete || acts.Any(item => item.RequiresDocumentReview));
+        return (acts, review.NeedsVerification || incomplete || acts.Any(item => item.RequiresDocumentReview));
     }
 
     private static (ContractTerminationReversalPreviewDto? Calculation, string? Issue) CalculateTerminationReversal(

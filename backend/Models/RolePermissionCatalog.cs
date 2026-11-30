@@ -19,6 +19,7 @@ public static class RolePermissionCatalog
     public const string Acts = "acts";
     public const string Payments = "payments";
     public const string Contracts = "contracts";
+    public const string AccrualReversals = "accrualReversals";
     public const string Dictionaries = "dictionaries";
     public const string Notifications = "notifications";
     public const string Roles = "roles";
@@ -43,6 +44,7 @@ public static class RolePermissionCatalog
         Acts,
         Payments,
         Contracts,
+        AccrualReversals,
         Dictionaries,
         Notifications,
         Roles,
@@ -147,6 +149,7 @@ public static class RolePermissionCatalog
             [Acts] = new(true, true, true, true, true, false, GetDefaultViewScope(Acts, allowRoleManagement)),
             [Payments] = new(true, true, true, true, true, false, GetDefaultViewScope(Payments, allowRoleManagement)),
             [Contracts] = new(true, true, true, true, true, false, GetDefaultViewScope(Contracts, allowRoleManagement)),
+            [AccrualReversals] = new(allowRoleManagement, allowRoleManagement, allowRoleManagement, false, false, false, DataVisibilityScope.All),
             [Dictionaries] = new(true, true, true, true, true, false, GetDefaultViewScope(Dictionaries, allowRoleManagement)),
             [Notifications] = new(
                 allowRoleManagement,
@@ -226,6 +229,7 @@ public static class RolePermissionCatalog
             Acts = ToSection(defaults[Acts]),
             Payments = ToSection(defaults[Payments]),
             Contracts = ToSection(defaults[Contracts]),
+            AccrualReversals = ToSection(defaults[AccrualReversals]),
             Dictionaries = ToSection(defaults[Dictionaries]),
             Notifications = ToSection(defaults[Notifications]),
             Roles = ToSection(defaults[Roles]),

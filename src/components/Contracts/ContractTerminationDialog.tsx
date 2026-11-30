@@ -88,7 +88,8 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
   const [submitError, setSubmitError] = useState('');
   const [reviewChanged, setReviewChanged] = useState(false);
   const [checkAttempt, setCheckAttempt] = useState(0);
-  const [busy, setBusy] = useState<'save' | 'finish' | 'request' | 'suspension' | null>(null);
+  const [busy, setBusy] = useState<'save' | 'finish' | 'request' | 'suspension' | 'reversal' | null>(null);
+  const [postedReversal, setPostedReversal] = useState('');
   const close = () => { if (!submission.current && owner.isCurrent()) onClose(Boolean(summary?.draft ?? baseDraft)); };
   const trapFocus = useModalFocusTrap(container, true, close);
 
@@ -121,6 +122,9 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
   const delivery = summary?.draft?.confirmationRequest;
   const hasOpenInstallments = summary?.invoices?.some(hasOpenTerminationInstallments) ?? false;
   const hasSuspendedInstallments = summary?.invoices?.some(invoice => invoice.installmentSuspension?.canResume) ?? false;
+  const reversalBasisSaved = Boolean(baseDraft && confirmation && !draftChanged && !choosingConfirmation && !askingConfirmation
+    && draft.date === toDateInputValue(baseDraft.terminationDate)
+    && confirmation.id === baseDraft.confirmation?.id && confirmation.version === baseDraft.confirmation?.version);
   const editInstallmentDecision = (paymentId: number, action: ContractTerminationInstallmentDecision['action'] | '') => {
     setInstallmentDecisions(previous => {
       const others = previous.filter(item => item.paymentId !== paymentId);
@@ -223,6 +227,41 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
     }
   };
 
+  const postReversal = async (paymentId: number, version: string) => {
+    if (submission.current || !owner.isCurrent() || !reversalBasisSaved) return;
+    const controller = new AbortController();
+    submission.current = controller;
+    const isCurrent = () => !controller.signal.aborted && owner.isCurrent();
+    let submitted = false;
+    setBusy('reversal');
+    setSubmitError('');
+    setPostedReversal('');
+    try {
+      if (!await confirm({
+        title: 'Провести сторно по счёту?',
+        description: 'CRM спишет неоплаченный остаток и сохранит все поступившие оплаты. Операция попадёт в историю счёта.',
+        confirmLabel: 'Провести сторно',
+        cancelLabel: 'Вернуться к расчёту',
+        variant: 'danger',
+      }) || !isCurrent()) return;
+      submitted = true;
+      const posted = await apiService.postContractTerminationReversal(contractId, paymentId, version, controller.signal);
+      if (isCurrent()) setPostedReversal(`Сторно проведено на ${formatCurrencySmart(Math.abs(posted.adjustment)).full}.`);
+    } catch (error) {
+      if (isCurrent()) setSubmitError(extractDisplayErrorMessage(error, 'Проведение сторно не подтверждено. CRM заново проверит состояние счёта.'));
+    } finally {
+      if (submission.current === controller) submission.current = null;
+      if (isCurrent()) {
+        if (submitted) {
+          setSummary(null);
+          setReviewChanged(true);
+          setCheckAttempt(value => value + 1);
+        }
+        setBusy(null);
+      }
+    }
+  };
+
   const sendConfirmationRequest = async (preview: ContractTerminationConfirmationPreview) => {
     if (submission.current || !owner.isCurrent() || !summary || draftChanged || confirmation || installmentDecisionsEdited
       || !draft.date || !draft.terms.trim() || delivery?.waiting) return;
@@ -300,6 +339,7 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
                 onDecisionChange={summary.canEditInstallmentDecisions && !draftChanged ? editInstallmentDecision : undefined}
                 onSuspend={summary.canEditInstallmentDecisions && baseDraft && !draftChanged && !installmentDecisionsEdited
                   ? paymentId => void changeInstallmentSuspension(paymentId) : undefined}
+                onPostReversal={reversalBasisSaved ? (paymentId, version) => void postReversal(paymentId, version) : undefined}
                 onResume={(paymentId, suspensionId) => void changeInstallmentSuspension(paymentId, suspensionId)} />
             ) : null}
             {summary?.draft?.installmentDecisionsNeedReview ? (
@@ -360,6 +400,7 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
             </div>
             <p className="text-sm text-slate-600">Финансовые условия сохраняются в договоре. Оплаты и остатки по счетам оформляются отдельно.</p>
           </fieldset>
+          {postedReversal ? <p role="status" className="text-sm text-emerald-800">{postedReversal}</p> : null}
           {checkError ? (
             <div className="space-y-1 text-sm">
               <p role="alert" className="text-red-700">{checkError}</p>

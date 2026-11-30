@@ -2334,7 +2334,12 @@ public class ContractsControllerTests
         var preview = Assert.IsType<ContractTerminationSettlementPreviewDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
         Assert.True(preview.ActsNeedReview);
         if (hideActs)
+        {
             Assert.Null(preview.Acts);
+            Assert.False(preview.CanPostReversal);
+            Assert.IsType<ForbidResult>((await controller.PostTerminationReversal(contract.Id, invoice.Id,
+                new PostTerminationReversalRequest { PostingVersion = "direct-request", NoExternalClosingDocuments = true }, default)).Result);
+        }
         else
         {
             var acts = Assert.IsAssignableFrom<IReadOnlyList<ContractTerminationClosingActDto>>(preview.Acts);

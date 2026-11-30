@@ -44,6 +44,7 @@ public class RolePermissionsDto
     public MenuSectionPermissionsDto Acts { get; set; } = new();
     public MenuSectionPermissionsDto Payments { get; set; } = new();
     public MenuSectionPermissionsDto Contracts { get; set; } = new();
+    public MenuSectionPermissionsDto? AccrualReversals { get; set; }
     public MenuSectionPermissionsDto Dictionaries { get; set; } = new();
     public MenuSectionPermissionsDto Notifications { get; set; } = new();
     public MenuSectionPermissionsDto Roles { get; set; } = new();

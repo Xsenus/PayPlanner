@@ -144,6 +144,12 @@ const SECTION_CONFIG: Record<MenuSectionKey, SectionConfig> = {
     description: 'Работа со счетами, реестром и связанными операциями.',
     icon: WalletCards,
   },
+  accrualReversals: {
+    key: 'accrualReversals',
+    title: 'Сторно при расторжении',
+    description: 'Отдельные права для бухгалтеров и руководителей с доступом к договорам и счетам.',
+    icon: FileSignature,
+  },
   acts: {
     key: 'acts',
     title: 'Акты',
@@ -223,7 +229,7 @@ const GROUPS: GroupConfig[] = [
     key: 'finance',
     title: 'Финансовый контур',
     description: 'Счета, акты и платёжные операции.',
-    sections: ['accounts', 'acts', 'payments'],
+    sections: ['accounts', 'acts', 'payments', 'accrualReversals'],
   },
   {
     key: 'administration',
@@ -392,6 +398,24 @@ const ROLES_PERMISSION_META: PermissionMeta[] = [
   },
 ];
 
+const ACCRUAL_REVERSAL_PERMISSION_META: PermissionMeta[] = [
+  {
+    key: 'canView',
+    label: 'Доступ к операциям сторно',
+    description: 'Разрешить использовать назначенные операции сторно по доступным договорам.',
+  },
+  {
+    key: 'canCreate',
+    label: 'Проведение сторно',
+    description: 'Проводить сторно неоплаченных начислений.',
+  },
+  {
+    key: 'canEdit',
+    label: 'Согласование сторно',
+    description: 'Согласовывать сторно, затрагивающее подписанные документы.',
+  },
+];
+
 const AUDIT_PERMISSION_META: PermissionMeta[] = [
   {
     key: 'canView',
@@ -476,6 +500,9 @@ function getOpenedSectionsCount(permissions: RolePermissions, sections: MenuSect
 
 function getEnabledPermissionCount(sectionKey: MenuSectionKey, permissions: RolePermissions) {
   const section = permissions[sectionKey];
+  if (sectionKey === 'accrualReversals') {
+    return ACCRUAL_REVERSAL_PERMISSION_META.filter(({ key }) => section[key]).length;
+  }
 
   if (sectionKey === 'audit' || sectionKey === 'notifications' || sectionKey === 'integrations' || sectionKey === 'companyProfile') {
     let count = 0;
@@ -502,6 +529,9 @@ function getEnabledPermissionCount(sectionKey: MenuSectionKey, permissions: Role
 }
 
 function getTotalPermissionCount(sectionKey: MenuSectionKey) {
+  if (sectionKey === 'accrualReversals') {
+    return ACCRUAL_REVERSAL_PERMISSION_META.length;
+  }
   if (sectionKey === 'calendar' || sectionKey === 'requests') {
     return MENU_PERMISSION_KEYS.length + 1;
   }
@@ -1096,7 +1126,9 @@ export function RolePermissionsModal({
                   const sectionConfig = SECTION_CONFIG[sectionKey];
                   const section = permissions[sectionKey];
                   const permissionMeta =
-                    sectionKey === 'companyProfile'
+                    sectionKey === 'accrualReversals'
+                      ? ACCRUAL_REVERSAL_PERMISSION_META
+                      : sectionKey === 'companyProfile'
                       ? DEFAULT_PERMISSION_META.filter((permission) => permission.key === 'canView' || permission.key === 'canEdit')
                       : sectionKey === 'roles'
                       ? ROLES_PERMISSION_META

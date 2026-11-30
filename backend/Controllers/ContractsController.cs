@@ -1135,6 +1135,10 @@ public partial class ContractsController : ControllerBase
             if (!MatchesTerminationDraft(draft, request.DraftId, request.DraftVersion))
                 return Conflict(new { message = TerminationDraftChanged });
 
+            if (await ConflictsWithPostedReversalBasisAsync(draft, ContractDomainService.NormalizeLocalDate(request.TerminationDate),
+                request.ClearConfirmation ? null : evidence?.Id ?? draft?.ConfirmationDocumentId,
+                request.ClearConfirmation ? null : evidence?.Version ?? draft?.ConfirmationDocumentVersion, ct))
+                return Conflict(new { message = PostedReversalBasisChanged });
             var reversals = await ReadTerminationReversalsAsync(contract, ct);
             var source = BuildTerminationSnapshot(contract, GetTerminationDebts(contract, reversals), reversals);
             if (request.InstallmentDecisions is { } decisions
@@ -1402,6 +1406,9 @@ public partial class ContractsController : ControllerBase
                 return BadRequest("Приложите письменное подтверждение клиента: письмо или подписанное соглашение.");
             if (evidence is null)
                 return BadRequest(InvalidTerminationConfirmation);
+            if (await ConflictsWithPostedReversalBasisAsync(draft, ContractDomainService.NormalizeLocalDate(request.TerminationDate),
+                evidence.Id, evidence.Version, ct))
+                return Conflict(new { message = PostedReversalBasisChanged });
             if (await InvoiceInstallmentSuspensions.HasActiveForContractAsync(_db, id, ct))
                 return Conflict(new { message = InvoiceInstallmentSuspensions.ResumeBeforeClosing });
             if (HasOutstandingTerminationInstallments(contract, reversals))

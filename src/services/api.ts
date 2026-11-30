@@ -3993,6 +3993,12 @@ export class ApiService {
     });
   }
 
+  async postContractTerminationReversal(id: number, paymentId: number, postingVersion: string, signal: AbortSignal) {
+    return this.request<InvoiceAccrualReversal>(`/contracts/${id}/termination-invoices/${paymentId}/reversal`, {
+      method: 'POST', body: JSON.stringify({ postingVersion, noExternalClosingDocuments: true }), signal,
+    });
+  }
+
   async cancelContract(id: number, reason: string) {
     return this.request<Contract>(`/contracts/${id}/cancel`, {
       method: 'POST',
@@ -10093,6 +10099,7 @@ import type {
   ContractTerminationInstallmentDecision,
   ContractTerminationScheduleState,
   ContractTerminationSettlementPreview,
+  InvoiceAccrualReversal,
   ContractTerminationConfirmationPreview,
   ContractTerminationConfirmationRequest,
   SavedContractTerminationDraft,

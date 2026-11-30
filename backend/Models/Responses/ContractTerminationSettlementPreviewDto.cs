@@ -6,7 +6,11 @@ public sealed record ContractTerminationSettlementPreviewDto(
     IReadOnlyList<ContractTerminationClosingActDto>? Acts,
     bool ActsNeedReview,
     ContractTerminationReversalPreviewDto? Calculation,
-    string? CalculationIssue);
+    string? CalculationIssue,
+    bool CanPostReversal,
+    bool CanApproveReversal,
+    string? PostingVersion,
+    string? PostingIssue);
 
 public sealed record ContractTerminationClosingActDto(int Id, string Number, DateTime Date, decimal Amount,
     string WorkflowStatus, bool IsCorrection, bool LinkedToInvoice, bool RequiresDocumentReview);

@@ -3953,6 +3953,8 @@ export interface ContractTerminationSettlementPreview {
   actsNeedReview: boolean;
   calculation?: ContractTerminationReversalPreview | null;
   calculationIssue?: string | null;
+  postingVersion?: string | null;
+  postingIssue?: string | null;
 }
 
 export interface ContractTerminationClosingAct {

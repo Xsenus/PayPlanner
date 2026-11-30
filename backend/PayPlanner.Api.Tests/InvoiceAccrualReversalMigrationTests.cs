@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PayPlanner.Api.Controllers;
 using PayPlanner.Api.Data;
@@ -74,12 +75,17 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         Assert.Equal(upgrade ? 5 : 4, await db.Payments.CountAsync(item => item.ContractId == contract.Id));
         await TerminationEvidenceTestData.EnableCaseAccessAsync(db, 1);
         var formRequirements = new FormRequirementsService(db);
-        var contracts = new ContractsController(db, formRequirements) { ControllerContext = AdminContext() };
+        var contracts = new ContractsController(db, formRequirements, caseDocumentStorage: TerminationEvidenceTestData.Storage)
+        {
+            ControllerContext = AdminContext(),
+        };
         var invoices = new InvoicesController(db, null!, formRequirements) { ControllerContext = AdminContext() };
         var accounts = new AccountsController(db) { ControllerContext = AdminContext() };
+        var reports = new ReportsController(db, NullLogger<ReportsController>.Instance) { ControllerContext = AdminContext() };
         var before = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(
             (await contracts.GetTerminationCheck(contract.Id, default)).Result).Value);
         Assert.Equal(60_875.12m, before.UnpaidInvoiceAmount);
+        Assert.Equal(60_875.12m, (await ReadForecastAsync()).ExpectedIncome);
 
         var obsolete = Header(representative);
         obsolete.BasisDocumentVersion++;
@@ -97,11 +103,56 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         await RejectAsync(Header(representative, mismatchedAdjustment), "CK_InvoiceAccrualReversalLines_Amounts");
         Assert.Empty(await db.InvoiceAccrualReversalLines.ToArrayAsync());
 
-        var schedule = Header(representative, Line(first, 4_000_000, 1_000_000), Line(second, 6_000_000, 3_000_000));
-        var ordinaryPosting = Header(ordinary, Line(ordinary, 125_025, 37_513));
-        db.AddRange(schedule, ordinaryPosting);
+        var schedulePreview = await PreviewAsync(representative);
+        Assert.True(schedulePreview.CanPostReversal);
+        Assert.True(schedulePreview.CanApproveReversal);
+        Assert.Null(schedulePreview.PostingIssue);
+        var scheduleRequest = new PostTerminationReversalRequest { PostingVersion = schedulePreview.PostingVersion! };
+        Assert.IsType<BadRequestObjectResult>((await contracts.PostTerminationReversal(contract.Id, representative.Id, scheduleRequest, default)).Result);
+        scheduleRequest.NoExternalClosingDocuments = true;
+        Assert.IsType<ConflictObjectResult>((await contracts.PostTerminationReversal(contract.Id, ordinary.Id, scheduleRequest, default)).Result);
+
+        var issued = new Act { Number = "SYN-ISSUED", InvoiceId = representative.Id, Date = date, Amount = 40_000m, Status = ActStatus.Signed };
+        db.Add(issued);
         await db.SaveChangesAsync();
-        db.ChangeTracker.Clear();
+        Assert.Null((await PreviewAsync(representative)).PostingVersion);
+        Assert.IsType<ConflictObjectResult>((await contracts.PostTerminationReversal(contract.Id, representative.Id, scheduleRequest, default)).Result);
+        await db.Acts.Where(item => item.Id == issued.Id).ExecuteDeleteAsync();
+
+        await db.Payments.Where(item => item.Id == first.Id).ExecuteUpdateAsync(setters => setters.SetProperty(item => item.PaidAmount, 10_001m));
+        Assert.IsType<ConflictObjectResult>((await contracts.PostTerminationReversal(contract.Id, representative.Id, scheduleRequest, default)).Result);
+        Assert.Empty(await db.InvoiceAccrualReversals.AsNoTracking().ToArrayAsync());
+        Assert.False(await db.ObjectAuditEvents.AnyAsync(item => item.Action == "STORNO_POST"));
+        await db.Payments.Where(item => item.Id == first.Id).ExecuteUpdateAsync(setters => setters.SetProperty(item => item.PaidAmount, 10_000m));
+
+        var schedule = await PostAsync(representative, scheduleRequest);
+        Assert.IsType<ConflictObjectResult>((await contracts.PostTerminationReversal(contract.Id, representative.Id, scheduleRequest, default)).Result);
+        var ordinaryPreview = await PreviewAsync(ordinary);
+        var ordinaryPosting = await PostAsync(ordinary, new PostTerminationReversalRequest
+        {
+            PostingVersion = ordinaryPreview.PostingVersion!,
+            NoExternalClosingDocuments = true,
+        });
+        Assert.Equal(2, await db.ObjectAuditEvents.CountAsync(item => item.Action == "STORNO_POST" && item.ActorUserId == 1));
+        Assert.IsType<ConflictObjectResult>((await contracts.SaveTerminationDraft(contract.Id, new SaveContractTerminationDraftRequest
+        {
+            DraftId = draft.Id,
+            DraftVersion = draft.Version,
+            TerminationDate = date,
+            ClearConfirmation = true,
+        }, default)).Result);
+        var afterPosting = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(
+            (await contracts.GetTerminationCheck(contract.Id, default)).Result).Value);
+        Assert.IsType<ConflictObjectResult>((await contracts.Terminate(contract.Id, new TerminateContractRequest
+        {
+            DraftId = draft.Id,
+            DraftVersion = draft.Version,
+            TerminationDate = date.AddDays(1),
+            Terms = "Synthetic termination",
+            Reason = "Synthetic reason",
+            ConfirmationDocumentId = document.Id,
+            ExpectedVersion = afterPosting.Version,
+        }, default)).Result);
 
         db.Add(Header(representative));
         await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
@@ -147,6 +198,9 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         Assert.NotEqual(before.Version, checkedContract.Version);
         Assert.False(checkedContract.HasUnpaidInvoices);
         Assert.Equal(0m, checkedContract.UnpaidInvoiceAmount);
+        var forecast = await ReadForecastAsync();
+        Assert.Equal(0m, forecast.ExpectedIncome);
+        Assert.Equal(0, forecast.IncomeCount);
         var scheduleReview = Assert.Single(checkedContract.Invoices!, item => item.PaymentId == representative.Id);
         Assert.Equal(40_000m, scheduleReview.PaidAmount);
         Assert.Equal(40_000m, scheduleReview.AccrualReversal!.AdjustedAccrual);
@@ -194,6 +248,26 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
             postgres ? "Posted accrual reversal history requires its schema" : "CHECK constraint failed");
         Assert.Equal(2, await db.InvoiceAccrualReversals.CountAsync());
         Assert.Equal(3, await db.InvoiceAccrualReversalLines.CountAsync());
+
+        async Task<CashFlowForecastReportDto> ReadForecastAsync()
+            => Assert.IsType<CashFlowForecastReportDto>(Assert.IsType<OkObjectResult>((await reports.CashFlowForecast(
+                date, date.AddDays(1), null, null, null, null, contract.Id, null, default)).Result).Value);
+
+        async Task<ContractTerminationSettlementPreviewDto> PreviewAsync(Payment payment)
+        {
+            var check = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(
+                (await contracts.GetTerminationCheck(contract.Id, default)).Result).Value);
+            return Assert.IsType<ContractTerminationSettlementPreviewDto>(Assert.IsType<OkObjectResult>(
+                (await contracts.GetTerminationSettlementPreview(contract.Id, payment.Id,
+                    new PreviewTerminationSettlementRequest { ReviewedVersion = check.Version }, default)).Result).Value);
+        }
+
+        async Task<InvoiceAccrualReversalDto> PostAsync(Payment payment, PostTerminationReversalRequest request)
+        {
+            Assert.False(string.IsNullOrWhiteSpace(request.PostingVersion));
+            return Assert.IsType<InvoiceAccrualReversalDto>(Assert.IsType<OkObjectResult>(
+                (await contracts.PostTerminationReversal(contract.Id, payment.Id, request, default)).Result).Value);
+        }
 
         Payment Source(Invoice invoice, DocumentKind kind, decimal amount, decimal paid) => new()
         {

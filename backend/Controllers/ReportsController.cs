@@ -6277,10 +6277,12 @@ public class ReportsController : ControllerBase
 
         var openingBalance = openingRows.Sum(item => item.Income - item.Expense);
 
+        var postedReversalInvoiceIds = PostedInvoiceAccrualReversal.InvoiceIds(_db);
         var forecastQuery = _db.Payments
             .AsNoTracking()
             .ApplyPaymentVisibility(paymentsVisibility)
             .ExcludeInstallmentParentInvoices(_db)
+            .Where(item => !item.InvoiceId.HasValue || !postedReversalInvoiceIds.Contains(item.InvoiceId.Value))
             .Where(item => item.Status != PaymentStatus.Completed && item.Status != PaymentStatus.Cancelled)
             .Where(item => item.Amount > item.PaidAmount);
 
