@@ -89,6 +89,14 @@ public static class ExecutionScheduling
         return timing is not null && timing.AverageTicks < profile.FastThresholdTicks ? "fast" : "heavy";
     }
 
+    internal static Func<string, bool> CreateExclusiveClassifier(ExecutionProfile profile)
+    {
+        var classes = profile.ExclusiveClasses.ToHashSet(StringComparer.Ordinal);
+        var methods = profile.ExclusiveMethods.ToHashSet(StringComparer.Ordinal);
+        var reviewed = profile.ReviewedMethods.ToHashSet(StringComparer.Ordinal);
+        return method => !reviewed.Contains(method) || classes.Contains(method[..method.LastIndexOf('.')]) || methods.Contains(method);
+    }
+
     public static ExecutionBatch[] Batches(TestPlan plan, int shard, string suite = "all", int? batchCount = null)
     {
         ShardPlan.Require(shard >= 0 && shard < plan.ShardCount, "Invalid shard index.");
@@ -100,10 +108,8 @@ public static class ExecutionScheduling
         var estimates = plan.Timings?.ToDictionary(row => row.FullyQualifiedName, row => row.AverageTicks, StringComparer.Ordinal)
             ?? new Dictionary<string, long>(StringComparer.Ordinal);
         var fallback = estimates.Count == 0 ? TimeSpan.TicksPerSecond : estimates.Values.Order().ElementAt(estimates.Count / 2);
-        var classes = profile.ExclusiveClasses.ToHashSet(StringComparer.Ordinal);
-        var methods = profile.ExclusiveMethods.ToHashSet(StringComparer.Ordinal);
-        var reviewed = profile.ReviewedMethods.ToHashSet(StringComparer.Ordinal);
-        string GroupLane(string method) => !reviewed.Contains(method) || classes.Contains(method[..method.LastIndexOf('.')]) || methods.Contains(method) ? "exclusive"
+        var isExclusive = CreateExclusiveClassifier(profile);
+        string GroupLane(string method) => isExclusive(method) ? "exclusive"
             : estimates.TryGetValue(method, out var duration) && duration < profile.FastThresholdTicks ? "fast" : "heavy";
         var groups = plan.Cases.Where(row => row.Shard == shard).GroupBy(row => row.FullyQualifiedName, StringComparer.Ordinal)
             .SelectMany(group => group.Key == SplitBankScopeTheory && GroupLane(group.Key) != "exclusive"

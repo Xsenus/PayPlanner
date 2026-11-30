@@ -32,6 +32,14 @@ const weakenings = [
   ['add an untrusted PR trigger', data => { data.entry.on.pull_request = {}; }],
   ['enable access checks on a feature branch', data => { data.entry.jobs['deploy-access'].if = 'success()'; }],
   ['run the hosted worker on XSENUS', data => { data.shard.jobs.shard['runs-on'] = ['self-hosted']; }],
+  ['omit the measured WAL profile on a backend group', data => {
+    const step = data.shard.jobs.shard.steps.find(row => row.name === 'Verify the disposable PostgreSQL 17 instance');
+    step.run = step.run.replace(' -ShardWalProfile', '');
+  }],
+  ['change the PostgreSQL profile of the independent restored browser gate', data => {
+    const step = data.checks.jobs['backend-browser'].steps.find(row => row.name === 'Verify disposable PostgreSQL 17');
+    step.run += ' -ShardWalProfile';
+  }],
   ['export secrets to a reusable workflow', data => { data.entry.jobs['backend-format'].secrets = 'inherit'; }],
   ['allow a partial or unchecked test runtime', data => { delete data.shard.jobs.shard.steps.find(step => step.id === 'runtime').with['fail-on-cache-miss']; }],
   ['allow deployment before hosted checks finish', data => { data.entry.jobs.deploy.needs.splice(1, 1); }],
@@ -42,6 +50,10 @@ const weakenings = [
   }],
   ['package a partial backend test union', data => { data.checks.jobs['backend-union'].needs.pop(); }],
   ['schedule backend tests before the shared runtime is built', data => { data.checks.jobs['backend-test'].needs.pop(); }],
+  ['omit the measured exclusive-load planning profile', data => {
+    const step = data.checks.jobs['backend-build'].steps.find(row => row.name === 'Discover complete backend test plan');
+    step.run = step.run.replace(' --planning exclusive-load', '');
+  }],
   ['omit a worker from the required matrix', data => { data.checks.jobs['backend-test'].strategy.matrix.shard.pop(); }],
   ['download shard results without the exact artifact IDs', data => {
     delete data.checks.jobs['backend-union'].steps.find(step => step.name === 'Download the exact shard results').with['artifact-ids'];

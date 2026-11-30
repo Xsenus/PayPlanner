@@ -1,4 +1,7 @@
-param([Parameter(Mandatory)][string]$Verifier)
+param(
+    [Parameter(Mandatory)][string]$Verifier,
+    [switch]$ShardWalProfile
+)
 
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:PGDATA -or !$env:PGBIN) {
@@ -9,7 +12,11 @@ $psql = Join-Path $env:PGBIN 'psql.exe'
 $configuration = Join-Path $env:PGDATA 'postgresql.conf'
 $authentication = Join-Path $env:PGDATA 'pg_hba.conf'
 if ((Get-Service -Name $service).Status -ne 'Stopped') { throw 'Expected a stopped, fresh PostgreSQL service.' }
-Add-Content -LiteralPath $configuration -Value @('', "listen_addresses = '127.0.0.1'", 'port = 5433')
+$settings = @('', "listen_addresses = '127.0.0.1'", 'port = 5433')
+if ($ShardWalProfile) {
+    $settings += 'wal_compression = lz4', 'max_wal_size = 4GB'
+}
+Add-Content -LiteralPath $configuration -Value $settings
 $existing = Get-Content -Raw -LiteralPath $authentication
 [IO.File]::WriteAllText($authentication, "host payplanner payplanner_ci 127.0.0.1/32 reject`n" + $existing)
 Set-Service -Name $service -StartupType Manual
@@ -28,6 +35,12 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not configure the disposable test role.' }
     & $psql @psqlArgs -c 'SHOW server_version'
     if ($LASTEXITCODE -ne 0) { throw 'Could not read the PostgreSQL version.' }
+    if ($ShardWalProfile) {
+        $profile = & $psql @psqlArgs -c "SELECT current_setting('wal_compression'), current_setting('max_wal_size'), current_setting('wal_level'), current_setting('fsync'), current_setting('full_page_writes'), current_setting('synchronous_commit')"
+        if ($LASTEXITCODE -ne 0 -or $profile -cne 'lz4|4GB|replica|on|on|on') {
+            throw 'The hosted shard did not start with the verified WAL profile and durability settings.'
+        }
+    }
 } finally {
     Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
 }

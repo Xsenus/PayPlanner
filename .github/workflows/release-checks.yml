@@ -320,7 +320,7 @@ jobs:
           PAYPLANNER_TEST_TIMINGS: payplanner-test-timings.json
         run: |
           set -euo pipefail
-          dotnet tools/PayPlanner.TestShards/bin/Release/net9.0/PayPlanner.TestShards.dll discover --assembly backend/PayPlanner.Api.Tests/bin/Release/net9.0/PayPlanner.Api.Tests.dll --manifest test-plan.json --revision "${{ github.sha }}" --shards 16 --execution-profile bounded
+          dotnet tools/PayPlanner.TestShards/bin/Release/net9.0/PayPlanner.TestShards.dll discover --assembly backend/PayPlanner.Api.Tests/bin/Release/net9.0/PayPlanner.Api.Tests.dll --manifest test-plan.json --revision "${{ github.sha }}" --shards 16 --execution-profile bounded --planning exclusive-load
           printf 'manifest-sha=%s\n' "$(node -p "require('./test-plan.summary.json').ManifestSha256")" >> "$GITHUB_OUTPUT"
           printf 'sdk-version=%s\n' "$(dotnet --version)" >> "$GITHUB_OUTPUT"
 

@@ -31,6 +31,35 @@ public sealed class TestShardCoverageTests
         Assert.Equal(cases.Length + 1, expanded.Cases.Length);
     }
 
+    [Fact]
+    public void ExclusiveLoadWeightBalancesSerialWorkWithoutChangingTheCatalogueOrTimings()
+    {
+        using var f = new Fixture();
+        int[] costs = [3, 14, 7, 26, 4, 29, 14, 20, 3, 3, 5, 23];
+        var exclusive = new HashSet<int> { 0, 3, 5, 8, 9, 10 };
+        var cases = costs.Select((_, index) => new DiscoveredCase(Guid.NewGuid(), $"Tests.Duration.Method{index:00}", $"row {index}")).ToArray();
+        var timings = cases.Select((row, index) => new MethodTiming(row.FullyQualifiedName, costs[index], 1)).ToArray();
+        var profile = new ExecutionProfile(1, TimeSpan.TicksPerSecond, 4, [], [],
+            cases.Where((_, index) => !exclusive.Contains(index)).Select(row => row.FullyQualifiedName).ToArray());
+        var standard = ShardPlan.Create(f.Plan.Revision, "tests.dll", f.Plan.Artifacts, cases, 4, timings, profile);
+        var balanced = ShardPlan.Create(f.Plan.Revision, "tests.dll", f.Plan.Artifacts, cases.Reverse(), 4,
+            timings.Reverse().ToArray(), profile, weightExclusiveLoad: true);
+        var predicted = timings.Select((row, index) => (row.FullyQualifiedName, Cost: row.AverageTicks * (exclusive.Contains(index) ? 2 : 1)))
+            .ToDictionary(row => row.FullyQualifiedName, row => row.Cost, StringComparer.Ordinal);
+        long Longest(TestPlan plan) => plan.Cases.GroupBy(row => row.Shard)
+            .Max(shard => shard.Sum(row => predicted[row.FullyQualifiedName]));
+
+        Assert.Equal(80, Longest(standard));
+        Assert.Equal(58, Longest(balanced));
+        Assert.Equal(standard.Timings, balanced.Timings);
+        Assert.Equal(standard.Cases.Select(row => row with { Shard = 0 }), balanced.Cases.Select(row => row with { Shard = 0 }));
+        Assert.Throws<InvalidDataException>(() => ShardPlan.Validate(balanced with { WeightExclusiveLoad = false }));
+        var historical = JsonSerializer.Serialize(standard, ShardPlan.Json);
+        Assert.DoesNotContain(nameof(TestPlan.WeightExclusiveLoad), historical, StringComparison.Ordinal);
+        ShardPlan.Validate(JsonSerializer.Deserialize<TestPlan>(historical, ShardPlan.Json)!);
+        ShardPlan.Validate(JsonSerializer.Deserialize<TestPlan>(JsonSerializer.Serialize(balanced, ShardPlan.Json), ShardPlan.Json)!);
+    }
+
     [Theory]
     [InlineData("negative")]
     [InlineData("zero")]

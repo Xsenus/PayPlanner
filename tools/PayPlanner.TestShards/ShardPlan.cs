@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Xml;
 
@@ -9,7 +10,8 @@ public sealed record DiscoveredCase(Guid Id, string FullyQualifiedName, string D
 public sealed record PlannedCase(Guid Id, string FullyQualifiedName, string DisplayName, int Shard);
 public sealed record ArtifactPin(string Path, string Sha256);
 public sealed record TestPlan(int SchemaVersion, string Revision, int ShardCount, string AssemblyPath,
-    ArtifactPin[] Artifacts, PlannedCase[] Cases, MethodTiming[]? Timings = null, ExecutionProfile? Execution = null);
+    ArtifactPin[] Artifacts, PlannedCase[] Cases, MethodTiming[]? Timings = null, ExecutionProfile? Execution = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool WeightExclusiveLoad = false);
 public sealed record ShardRun(int SchemaVersion, string Revision, string ManifestSha256, int Shard,
     string AssemblySha256, DateTime StartedUtc, DateTime FinishedUtc, int ExitCode, string? ErrorKind, string Suite = "all", int? BatchCount = null);
 
@@ -19,9 +21,11 @@ public static partial class ShardPlan
     public static readonly JsonSerializerOptions Json = new() { WriteIndented = true, PropertyNameCaseInsensitive = false };
 
     public static TestPlan Create(string revision, string assemblyPath, ArtifactPin[] artifacts,
-        IEnumerable<DiscoveredCase> discovered, int shardCount, MethodTiming[]? timings = null, ExecutionProfile? execution = null)
+        IEnumerable<DiscoveredCase> discovered, int shardCount, MethodTiming[]? timings = null, ExecutionProfile? execution = null,
+        bool weightExclusiveLoad = false)
     {
         Require(Hex40().IsMatch(revision), "Revision must be an exact Git SHA.");
+        Require(!weightExclusiveLoad || execution is not null, "Exclusive-load weighting requires bounded execution.");
         if (execution is not null) ExecutionScheduling.Validate(execution);
         Require(shardCount is 4 or 8 or 12 or 16, "The release gate supports 4, 8, 12, or 16 shards.");
         ValidateRelativePath(assemblyPath);
@@ -51,7 +55,11 @@ public static partial class ShardPlan
         }
         var estimates = timings?.ToDictionary(row => row.FullyQualifiedName, row => row.AverageTicks, StringComparer.Ordinal);
         var fallback = timings is { Length: > 0 } ? timings.Select(row => row.AverageTicks).Order().ElementAt(timings.Length / 2) : 1L;
-        decimal Weight(IGrouping<string, DiscoveredCase> group) => (decimal)(estimates?.GetValueOrDefault(group.Key, fallback) ?? 1L) * group.Count();
+        var isExclusive = weightExclusiveLoad ? ExecutionScheduling.CreateExclusiveClassifier(execution!) : null;
+        // Hosted workers run two ordinary batches but only one exclusive batch at a time.
+        decimal Weight(IGrouping<string, DiscoveredCase> group) =>
+            (decimal)(estimates?.GetValueOrDefault(group.Key, fallback) ?? 1L) * group.Count()
+            * (isExclusive?.Invoke(group.Key) == true ? 2 : 1);
         var groups = cases.GroupBy(row => row.FullyQualifiedName, StringComparer.Ordinal)
             .OrderByDescending(Weight).ThenBy(group => group.Key, StringComparer.Ordinal).ToArray();
         Require(groups.Length >= shardCount, "Too few methods for the requested nonempty shards.");
@@ -64,14 +72,16 @@ public static partial class ShardPlan
             loads[shard] += Weight(group);
         }
         return new(SchemaVersion, revision, shardCount, assemblyPath, artifacts.OrderBy(pin => pin.Path, StringComparer.Ordinal).ToArray(),
-            planned.OrderBy(row => row.FullyQualifiedName, StringComparer.Ordinal).ThenBy(row => row.Id).ToArray(), timings, execution);
+            planned.OrderBy(row => row.FullyQualifiedName, StringComparer.Ordinal).ThenBy(row => row.Id).ToArray(),
+            timings, execution, weightExclusiveLoad);
     }
 
     public static void Validate(TestPlan plan)
     {
         Require(plan.SchemaVersion == SchemaVersion, "Unsupported plan schema.");
         var expected = Create(plan.Revision, plan.AssemblyPath, plan.Artifacts,
-            plan.Cases.Select(row => new DiscoveredCase(row.Id, row.FullyQualifiedName, row.DisplayName)), plan.ShardCount, plan.Timings, plan.Execution);
+            plan.Cases.Select(row => new DiscoveredCase(row.Id, row.FullyQualifiedName, row.DisplayName)), plan.ShardCount,
+            plan.Timings, plan.Execution, plan.WeightExclusiveLoad);
         Require(expected.Cases.SequenceEqual(plan.Cases), "Plan ordering or method assignment is invalid.");
         Require(expected.Timings is null ? plan.Timings is null : expected.Timings.SequenceEqual(plan.Timings!), "Plan timing estimates are not canonical.");
     }

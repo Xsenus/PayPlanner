@@ -133,6 +133,10 @@ export function validateHostedRelease({ entry, checks, shard, legacy }) {
 
   verifyHostedCall(checks, legacy);
   verifyHostedCall(shard, legacy);
+  requireCommand(shard.jobs.shard, 'Verify the disposable PostgreSQL 17 instance',
+    './scripts/hosted-release/start-postgres.ps1 ./scripts/verify-xsenus-runner.mjs -ShardWalProfile');
+  requireCommand(hosted['backend-browser'], 'Verify disposable PostgreSQL 17',
+    './scripts/hosted-release/start-postgres.ps1 ./scripts/verify-xsenus-runner.mjs');
   assert.equal(checks.defaults.run.shell, 'bash');
   requireDependency(hosted, {
     ...Object.fromEntries(prerequisites.map(name => [name, []])),
@@ -196,7 +200,11 @@ export function validateHostedRelease({ entry, checks, shard, legacy }) {
       const job = ['Install Chromium for frontend integration', 'Test FE integration'].includes(former.name)
         ? hosted['frontend-integration'] : hosted[name];
       const discoversPlan = former.name === 'Discover complete backend test plan';
-      requireCommand(job, former.name, discoversPlan ? former.run.replace('--shards 4 ', `--shards ${shardCount} `) : former.run);
+      const command = discoversPlan
+        ? former.run.replace('--shards 4 ', `--shards ${shardCount} `)
+          .replace('--execution-profile bounded', '--execution-profile bounded --planning exclusive-load')
+        : former.run;
+      requireCommand(job, former.name, command);
       const environment = { ...former.env };
       if (discoversPlan) environment.PAYPLANNER_TEST_TIMINGS = 'payplanner-test-timings.json';
       if (former.name === 'Build backend with analyzers') {

@@ -69,7 +69,7 @@ jobs:
           dotnet-version: ${{ inputs.sdk-version }}
       - name: Verify the disposable PostgreSQL 17 instance
         shell: pwsh
-        run: ./scripts/hosted-release/start-postgres.ps1 ./scripts/verify-xsenus-runner.mjs
+        run: ./scripts/hosted-release/start-postgres.ps1 ./scripts/verify-xsenus-runner.mjs -ShardWalProfile
       - name: Set UTF-8 for new Windows consoles
         shell: pwsh
         run: ./scripts/hosted-release/set-hosted-console.ps1

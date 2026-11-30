@@ -90,6 +90,8 @@ internal static class Program
     {
         var execution = options.Remove("execution-profile", out var executionName) ? executionName == "bounded"
             ? ExecutionProfile.Bounded() : throw new InvalidDataException("Unsupported execution profile.") : null;
+        var weightExclusiveLoad = options.Remove("planning", out var planning);
+        ShardPlan.Require(!weightExclusiveLoad || planning == "exclusive-load", "Unsupported shard planning mode.");
         var cachedTimings = Environment.GetEnvironmentVariable("PAYPLANNER_TEST_TIMINGS");
         var timings = options.Remove("timings", out var timingPath) ? TestTimings.Read(timingPath).Methods
             : !string.IsNullOrWhiteSpace(cachedTimings) && File.Exists(cachedTimings) ? TestTimings.Read(cachedTimings).Methods
@@ -119,7 +121,7 @@ internal static class Program
         };
         var cases = await ReadCasesAsync(sdk, assembly);
         AssemblyCatalog.RequireEnumeratedTheories(cases, theories);
-        var plan = ShardPlan.Create(options["revision"], relative, pins, cases, ParseInt(options["shards"]), timings, execution);
+        var plan = ShardPlan.Create(options["revision"], relative, pins, cases, ParseInt(options["shards"]), timings, execution, weightExclusiveLoad);
         ShardPlan.VerifyArtifacts(plan, manifest);
         Directory.CreateDirectory(root);
         await File.WriteAllTextAsync(manifest, JsonSerializer.Serialize(plan, ShardPlan.Json));
