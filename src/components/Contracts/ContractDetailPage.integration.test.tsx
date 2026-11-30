@@ -1234,6 +1234,54 @@ describe('ContractDetailPage integration', () => {
     expect(schedule.getByRole('row', { name: /01\.08\.2026.*Отменено/ })).toBeTruthy();
   });
 
+  it('saves the installment decision in the draft and asks for a new choice after a schedule change', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.accounts.canView = true;
+    const check = {
+      hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 10000, version: 'schedule-v1',
+      canEditInstallmentDecisions: true,
+      invoices: [{
+        paymentId: 72, number: 'TEST-72', date: '2026-06-01', amount: 10000,
+        paidAmount: 0, outstandingAmount: 10000, status: 'Pending' as const, needsVerification: false,
+        installments: [{ paymentId: 73, dueDate: '2026-07-01', amount: 10000, paidAmount: 0, outstandingAmount: 10000, status: 'Pending' as const }],
+      }],
+    };
+    const saved = {
+      id: 'draft-with-installments', version: 'draft-v1', step: 'Conditions' as const, needsReview: false,
+      updatedAtUtc: '2026-05-21T12:00:00Z',
+      installmentDecisions: [{ paymentId: 72, action: 'Suspend' as const }],
+    };
+    vi.mocked(apiService.getContractTerminationCheck)
+      .mockResolvedValueOnce(check)
+      .mockResolvedValueOnce({ ...check, draft: saved })
+      .mockResolvedValue({ ...check, version: 'schedule-v2', draft: { ...saved, installmentDecisionsNeedReview: true } });
+    vi.mocked(apiService.saveContractTerminationDraft).mockResolvedValue(saved);
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    fireEvent.click(await form.findByText('Счета и графики оплаты'));
+    const decisionLabel = 'Решение по взносам, счёт TEST-72';
+    fireEvent.change(form.getByRole('combobox', { name: decisionLabel }), { target: { value: 'Suspend' } });
+    fireEvent.click(form.getByRole('button', { name: 'Сохранить черновик' }));
+    expect(await screen.findByRole('button', { name: 'Продолжить расторжение' })).toBeTruthy();
+    expect(apiService.saveContractTerminationDraft).toHaveBeenCalledWith(77, expect.objectContaining({
+      reviewedVersion: 'schedule-v1', installmentDecisions: saved.installmentDecisions,
+    }), expect.any(AbortSignal));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Продолжить расторжение' }));
+    const reopened = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    fireEvent.click(await reopened.findByText('Счета и графики оплаты'));
+    expect((reopened.getByRole('combobox', { name: decisionLabel }) as HTMLSelectElement).value).toBe('Suspend');
+    fireEvent.click(reopened.getByRole('button', { name: 'Закрыть' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Продолжить расторжение' }));
+    const refreshed = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    expect(await refreshed.findByText(/Выберите действия по взносам заново/)).toBeTruthy();
+    fireEvent.click(refreshed.getByText('Счета и графики оплаты'));
+    expect((refreshed.getByRole('combobox', { name: decisionLabel }) as HTMLSelectElement).value).toBe('');
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
+  });
+
   it('uploads a written confirmation through the case workflow and saves its exact document in the draft', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     vi.mocked(apiService.getContractTerminationCases).mockResolvedValue({

@@ -101,10 +101,13 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         var draft = await db.ContractTerminationProcesses.SingleAsync(item => item.Id == draftId);
         Assert.Equal("Прежние условия", draft.Terms);
         Assert.Null(draft.ConfirmationDocumentId);
+        Assert.Null(draft.InstallmentDecisionPlanJson);
         var evidence = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
         draft.ConfirmationDocumentId = evidence.Id;
         draft.ConfirmationCaseId = evidence.ClientCaseId;
         draft.ConfirmationDocumentVersion = evidence.Version;
+        const string plan = """{"Source":"synthetic","Decisions":[{"PaymentId":42,"Action":"Suspend"}]}""";
+        draft.InstallmentDecisionPlanJson = plan;
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
         if (postgres)
@@ -124,7 +127,9 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
             Assert.Equal(19, revert.SqliteErrorCode);
         }
         Assert.False(db.Database.HasPendingModelChanges());
-        Assert.Equal(evidence.Id, (await db.ContractTerminationProcesses.AsNoTracking().SingleAsync()).ConfirmationDocumentId);
+        var retained = await db.ContractTerminationProcesses.AsNoTracking().SingleAsync();
+        Assert.Equal(evidence.Id, retained.ConfirmationDocumentId);
+        Assert.Equal(plan, retained.InstallmentDecisionPlanJson);
     }
 
     private static ContractTerminationProcess Draft(int contractId, string terms)

@@ -1827,7 +1827,13 @@ public class ContractsControllerTests
         Assert.Null(preview.UnpaidInvoiceCount);
         Assert.Null(preview.UnpaidInvoiceAmount);
         Assert.Null(preview.Invoices);
+        Assert.False(preview.CanEditInstallmentDecisions);
         Assert.False(string.IsNullOrWhiteSpace(preview.Version));
+        Assert.IsType<ForbidResult>((await controller.SaveTerminationDraft(contract.Id, new SaveContractTerminationDraftRequest
+        {
+            ReviewedVersion = preview.Version,
+            InstallmentDecisions = [],
+        }, default)).Result);
         var result = await controller.Terminate(contract.Id, new TerminateContractRequest
         {
             ExpectedVersion = preview.Version,
@@ -2028,6 +2034,100 @@ public class ContractsControllerTests
         Assert.Equal(check.UnpaidInvoiceAmount, reread.UnpaidInvoiceAmount);
         Assert.Equal(next.PlannedDate.Date, Assert.Single(reread.Invoices!).Installments[1].DueDate);
         Assert.True(reread.Draft!.NeedsReview);
+    }
+
+    [Fact]
+    public async Task SaveTerminationDraft_RecordsSeparateInstallmentChoicesAndRequiresFreshReviewBeforeClosing()
+    {
+        await using var db = await CreateContextAsync();
+        await TerminationEvidenceTestData.EnableCaseAccessAsync(db, 1);
+        var date = new DateTime(2026, 6, 1);
+        var first = await CreateInvoicePaymentAsync(db, "SYN-PLAN-1", date, 400m);
+        var second = await CreateInvoicePaymentAsync(db, "SYN-PLAN-2", date, 300m);
+        var other = await CreateInvoicePaymentAsync(db, "SYN-PLAN-OTHER", date, 200m);
+        var contract = new Contract
+        {
+            Number = "SYN-PLAN",
+            Date = date,
+            Status = ContractStatus.Concluded,
+            ContractInvoices = [new ContractInvoice { InvoiceId = first.Id }, new ContractInvoice { InvoiceId = second.Id }],
+        };
+        db.Add(contract);
+        db.Payments.AddRange(new[] { first, second, other }.Select(invoice => new Payment
+        {
+            InvoiceId = invoice.InvoiceId,
+            DocumentKind = DocumentKind.Payment,
+            Type = PaymentType.Income,
+            Amount = invoice.Amount,
+            Status = PaymentStatus.Pending,
+            Date = date.AddDays(5),
+            SystemNotes = InvoiceManagedPaymentRules.InstallmentPaymentMarker,
+        }));
+        await db.SaveChangesAsync();
+        var evidence = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+        var controller = CreateAdminController(db);
+        var check = await ReadTerminationCheckAsync(controller, contract.Id);
+        Assert.True(check.CanEditInstallmentDecisions);
+        ContractTerminationInstallmentDecision cancel = new(first.Id, ContractTerminationInstallmentDecision.CancelRemaining);
+        ContractTerminationInstallmentDecision suspend = new(second.Id, ContractTerminationInstallmentDecision.Suspend);
+        var save = new SaveContractTerminationDraftRequest
+        {
+            ReviewedVersion = check.Version,
+            Terms = "Закрытие после сверки",
+            TerminationDate = date.AddMonths(1),
+            FinancialTerms = "Остаток на сверке",
+            InstallmentDecisions = [cancel, suspend with { PaymentId = other.Id }],
+        };
+        Assert.IsType<BadRequestObjectResult>((await controller.SaveTerminationDraft(contract.Id, save, default)).Result);
+        save.InstallmentDecisions = [cancel, cancel];
+        Assert.IsType<BadRequestObjectResult>((await controller.SaveTerminationDraft(contract.Id, save, default)).Result);
+        Assert.Empty(await db.ContractTerminationProcesses.AsNoTracking().ToArrayAsync());
+
+        save.InstallmentDecisions = [suspend, cancel];
+        var saved = Assert.IsType<ContractTerminationDraftDto>(Assert.IsType<OkObjectResult>(
+            (await controller.SaveTerminationDraft(contract.Id, save, default)).Result).Value);
+        Assert.Equal(new[] { cancel, suspend }, saved.InstallmentDecisions);
+        Assert.False(saved.InstallmentDecisionsNeedReview);
+        var reopened = await ReadTerminationCheckAsync(controller, contract.Id);
+        Assert.Equal(saved.InstallmentDecisions, reopened.Draft!.InstallmentDecisions);
+        Assert.Equal(700m, reopened.UnpaidInvoiceAmount);
+        Assert.All(await db.Payments.AsNoTracking().ToArrayAsync(), payment => Assert.Equal(PaymentStatus.Pending, payment.Status));
+
+        var finish = await controller.Terminate(contract.Id, new TerminateContractRequest
+        {
+            ExpectedVersion = reopened.Version,
+            DraftId = saved.Id,
+            DraftVersion = saved.Version,
+            Terms = save.Terms,
+            TerminationDate = save.TerminationDate!.Value,
+            FinancialTerms = save.FinancialTerms,
+            ConfirmationDocumentId = evidence.Id,
+        }, default);
+        Assert.Contains("оставшимся взносам", Assert.IsType<string>(Assert.IsType<BadRequestObjectResult>(finish.Result).Value));
+        Assert.Equal(ContractStatus.Concluded, (await db.Contracts.AsNoTracking().SingleAsync()).Status);
+
+        var installmentId = Assert.Single(Assert.Single(reopened.Invoices!, invoice => invoice.PaymentId == first.Id).Installments).PaymentId;
+        var installment = await db.Payments.SingleAsync(item => item.Id == installmentId);
+        installment.PlannedDate = date.AddDays(9);
+        await db.SaveChangesAsync();
+        save.DraftId = saved.Id;
+        save.DraftVersion = saved.Version;
+        Assert.IsType<ConflictObjectResult>((await controller.SaveTerminationDraft(contract.Id, save, default)).Result);
+        var refreshed = await ReadTerminationCheckAsync(controller, contract.Id);
+        Assert.True(refreshed.Draft!.InstallmentDecisionsNeedReview);
+        Assert.Null(refreshed.Draft.InstallmentDecisions);
+
+        save.ReviewedVersion = refreshed.Version;
+        save.InstallmentDecisions = null;
+        var termsOnly = Assert.IsType<ContractTerminationDraftDto>(Assert.IsType<OkObjectResult>(
+            (await controller.SaveTerminationDraft(contract.Id, save, default)).Result).Value);
+        Assert.True((await ReadTerminationCheckAsync(controller, contract.Id)).Draft!.InstallmentDecisionsNeedReview);
+        save.DraftVersion = termsOnly.Version;
+        save.InstallmentDecisions = [suspend, cancel with { Action = ContractTerminationInstallmentDecision.KeepActive }];
+        var revised = Assert.IsType<ContractTerminationDraftDto>(Assert.IsType<OkObjectResult>(
+            (await controller.SaveTerminationDraft(contract.Id, save, default)).Result).Value);
+        Assert.False(revised.InstallmentDecisionsNeedReview);
+        Assert.Equal(ContractTerminationInstallmentDecision.KeepActive, revised.InstallmentDecisions![0].Action);
     }
 
     [Fact]

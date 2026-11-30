@@ -1,4 +1,5 @@
-import type { ContractTerminationInvoice, PaymentStatus } from '../../types';
+import type { ContractTerminationInstallmentDecision, ContractTerminationInvoice, PaymentStatus } from '../../types';
+import { hasOpenTerminationInstallments } from '../../utils/contracts';
 import { toRuDate } from '../../utils/dateUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
 
@@ -12,7 +13,20 @@ const statusLabels: Record<PaymentStatus, string> = {
 
 const money = (value: number) => formatCurrencySmart(value).full;
 
-export function ContractTerminationInvoiceReview({ invoices }: { invoices: ContractTerminationInvoice[] }) {
+const actionLabels: Record<ContractTerminationInstallmentDecision['action'], string> = {
+  CancelRemaining: 'Аннулировать оставшиеся взносы',
+  Suspend: 'Приостановить график',
+  KeepActive: 'Оставить график активным',
+};
+
+type Props = {
+  invoices: ContractTerminationInvoice[];
+  decisions: ContractTerminationInstallmentDecision[];
+  onDecisionChange?: (paymentId: number, action: ContractTerminationInstallmentDecision['action'] | '') => void;
+};
+
+export function ContractTerminationInvoiceReview({ invoices, decisions, onDecisionChange }: Props) {
+  const actions = new Map(decisions.map(item => [item.paymentId, item.action]));
   return (
     <details className="rounded-lg border border-slate-200 p-3 text-sm">
       <summary className="cursor-pointer font-medium">Счета и графики оплаты</summary>
@@ -57,6 +71,20 @@ export function ContractTerminationInvoiceReview({ invoices }: { invoices: Contr
                 </table>
               </div>
             ) : null}
+            {hasOpenTerminationInstallments(invoice) && onDecisionChange ? (
+              <label className="grid gap-1 font-medium">
+                Решение по оставшимся взносам
+                <select aria-label={`Решение по взносам, счёт ${invoice.number || invoice.paymentId}`}
+                  className="w-full rounded border border-slate-300 p-2 font-normal"
+                  value={actions.get(invoice.paymentId) ?? ''}
+                  onChange={event => onDecisionChange(invoice.paymentId, event.target.value as ContractTerminationInstallmentDecision['action'] | '')}>
+                  <option value="">Выберите действие</option>
+                  {Object.entries(actionLabels).map(([action, label]) => <option key={action} value={action}>{label}</option>)}
+                </select>
+              </label>
+            ) : null}
+            {!onDecisionChange && actions.has(invoice.paymentId)
+              ? <p>Решение в черновике: {actionLabels[actions.get(invoice.paymentId)!]}</p> : null}
           </section>
         ))}
       </div>

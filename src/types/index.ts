@@ -3916,6 +3916,7 @@ export interface ContractTerminationCheck {
   unpaidInvoiceCount?: number | null;
   unpaidInvoiceAmount?: number | null;
   invoices?: ContractTerminationInvoice[] | null;
+  canEditInstallmentDecisions?: boolean;
   version: string;
   draft?: SavedContractTerminationDraft | null;
 }
@@ -3942,6 +3943,11 @@ export interface ContractTerminationInstallment {
   status: PaymentStatus;
 }
 
+export interface ContractTerminationInstallmentDecision {
+  paymentId: number;
+  action: 'CancelRemaining' | 'Suspend' | 'KeepActive';
+}
+
 export interface SavedContractTerminationDraft {
   id: string;
   version: string;
@@ -3955,6 +3961,8 @@ export interface SavedContractTerminationDraft {
   hasConfirmation?: boolean;
   confirmation?: ContractTerminationConfirmation | null;
   confirmationRequest?: ContractTerminationConfirmationRequest | null;
+  installmentDecisions?: ContractTerminationInstallmentDecision[] | null;
+  installmentDecisionsNeedReview?: boolean;
 }
 
 export interface ContractTerminationConfirmationRequest {

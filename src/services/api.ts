@@ -3947,6 +3947,7 @@ export class ApiService {
       terminationDate: string | null; terms: string; reason: string; financialTerms: string;
       reviewedVersion: string; draftId?: string; draftVersion?: string;
       confirmationDocumentId?: number; clearConfirmation?: boolean;
+      installmentDecisions?: ContractTerminationInstallmentDecision[];
     },
     signal: AbortSignal,
   ) {
@@ -10072,6 +10073,7 @@ import type {
   ContractStatus,
   ContractTerminationCheck,
   ContractTerminationCase,
+  ContractTerminationInstallmentDecision,
   ContractTerminationConfirmationPreview,
   ContractTerminationConfirmationRequest,
   SavedContractTerminationDraft,

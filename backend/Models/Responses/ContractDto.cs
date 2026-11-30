@@ -76,6 +76,7 @@ public sealed class ContractTerminationCheckDto
     public int? UnpaidInvoiceCount { get; set; }
     public decimal? UnpaidInvoiceAmount { get; set; }
     public IReadOnlyList<ContractTerminationInvoiceDto>? Invoices { get; set; }
+    public bool CanEditInstallmentDecisions { get; set; }
     public string Version { get; set; } = string.Empty;
     public ContractTerminationDraftDto? Draft { get; set; }
 }
@@ -101,6 +102,8 @@ public sealed class ContractTerminationDraftDto
     public bool HasConfirmation { get; set; }
     public ContractTerminationConfirmationDto? Confirmation { get; set; }
     public ContractTerminationConfirmationRequestDto? ConfirmationRequest { get; set; }
+    public IReadOnlyList<ContractTerminationInstallmentDecision>? InstallmentDecisions { get; set; }
+    public bool InstallmentDecisionsNeedReview { get; set; }
 }
 
 public sealed record ContractTerminationConfirmationDto(int Id, int CaseId, string CaseTitle, string FileName, int Version);

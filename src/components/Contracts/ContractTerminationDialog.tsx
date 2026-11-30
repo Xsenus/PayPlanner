@@ -6,11 +6,13 @@ import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { ApiHttpFailure, apiService } from '../../services/api';
 import type {
   ContractTerminationCheck, ContractTerminationConfirmation, ContractTerminationConfirmationPreview, SavedContractTerminationDraft,
+  ContractTerminationInstallmentDecision,
 } from '../../types';
 import { ContractTerminationEvidencePicker } from './ContractTerminationEvidencePicker';
 import { ContractTerminationInvoiceReview } from './ContractTerminationInvoiceReview';
 import { ContractTerminationRequestPanel } from './ContractTerminationRequestPanel';
 import { todayYMD, toDateInputValue, toRuDate } from '../../utils/dateUtils';
+import { hasOpenTerminationInstallments } from '../../utils/contracts';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
 
@@ -39,6 +41,9 @@ const initialFields = (draft?: SavedContractTerminationDraft | null): ContractTe
   reason: draft?.reason ?? '',
   financialTerms: draft?.financialTerms ?? '',
 });
+
+const initialInstallmentDecisions = (draft?: SavedContractTerminationDraft | null) =>
+  draft?.installmentDecisionsNeedReview ? [] : draft?.installmentDecisions ?? [];
 
 const isSavedDraft = (draft: SavedContractTerminationDraft): boolean =>
   Boolean(draft && typeof draft.id === 'string' && draft.id && typeof draft.version === 'string' && draft.version
@@ -74,6 +79,8 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
   const [baseDraft, setBaseDraft] = useState<SavedContractTerminationDraft>();
   const [summary, setSummary] = useState<ContractTerminationCheck | null>(null);
   const [confirmation, setConfirmation] = useState<ContractTerminationConfirmation | null>(null);
+  const [installmentDecisions, setInstallmentDecisions] = useState<ContractTerminationInstallmentDecision[]>([]);
+  const [installmentDecisionsEdited, setInstallmentDecisionsEdited] = useState(false);
   const [clearConfirmation, setClearConfirmation] = useState(false);
   const [choosingConfirmation, setChoosingConfirmation] = useState(false);
   const [askingConfirmation, setAskingConfirmation] = useState(false);
@@ -95,6 +102,8 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
         setDraft(initialFields(result.draft));
         setBaseDraft(result.draft ?? undefined);
         setConfirmation(result.draft?.confirmation ?? null);
+        setInstallmentDecisions(initialInstallmentDecisions(result.draft));
+        setInstallmentDecisionsEdited(false);
         setLoaded(true);
       }
       setSummary(result);
@@ -110,10 +119,18 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
     && (!summary?.hasUnpaidInvoices || draft.financialTerms.trim());
   const draftChanged = Boolean(summary && (summary.draft?.id !== baseDraft?.id || summary.draft?.version !== baseDraft?.version));
   const delivery = summary?.draft?.confirmationRequest;
+  const hasOpenInstallments = summary?.invoices?.some(hasOpenTerminationInstallments) ?? false;
+  const editInstallmentDecision = (paymentId: number, action: ContractTerminationInstallmentDecision['action'] | '') => {
+    setInstallmentDecisions(previous => {
+      const others = previous.filter(item => item.paymentId !== paymentId);
+      return action ? [...others, { paymentId, action }] : others;
+    });
+    setInstallmentDecisionsEdited(true);
+  };
 
   const submit = async (action: 'save' | 'finish') => {
     if (submission.current || !owner.isCurrent() || !summary || draftChanged || choosingConfirmation || askingConfirmation) return;
-    if (action === 'finish' && (!validDraft || !confirmation)) return;
+    if (action === 'finish' && (!validDraft || !confirmation || hasOpenInstallments)) return;
     const controller = new AbortController();
     submission.current = controller;
     const isCurrent = () => !controller.signal.aborted && owner.isCurrent();
@@ -134,6 +151,7 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
           draftVersion: baseDraft?.version,
           confirmationDocumentId: confirmation?.id,
           clearConfirmation,
+          ...(installmentDecisionsEdited ? { installmentDecisions } : {}),
         }, controller.signal);
         if (!isCurrent()) return;
         if (!isSavedDraft(saved) || (baseDraft && (saved.id !== baseDraft.id || saved.version === baseDraft.version))) {
@@ -156,6 +174,8 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
     } catch (error) {
       if (!isCurrent()) return;
       if (error instanceof ApiHttpFailure && error.status === 409) {
+        setInstallmentDecisions([]);
+        setInstallmentDecisionsEdited(false);
         setSummary(null);
         setReviewChanged(true);
         setCheckAttempt(value => value + 1);
@@ -170,7 +190,7 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
   };
 
   const sendConfirmationRequest = async (preview: ContractTerminationConfirmationPreview) => {
-    if (submission.current || !owner.isCurrent() || !summary || draftChanged || confirmation
+    if (submission.current || !owner.isCurrent() || !summary || draftChanged || confirmation || installmentDecisionsEdited
       || !draft.date || !draft.terms.trim() || delivery?.waiting) return;
     const controller = new AbortController();
     submission.current = controller;
@@ -237,7 +257,16 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
                     : 'По договору есть неоплаченные счета. Заполните финансовые условия.'}
               </p>
             ) : !checkError ? <p role="status" className="text-sm text-slate-600">Загружаем условия и проверяем счета договора…</p> : null}
-            {canViewInvoices && summary?.invoices?.length ? <ContractTerminationInvoiceReview invoices={summary.invoices} /> : null}
+            {canViewInvoices && summary?.invoices?.length ? (
+              <ContractTerminationInvoiceReview invoices={summary.invoices} decisions={installmentDecisions}
+                onDecisionChange={summary.canEditInstallmentDecisions && !draftChanged ? editInstallmentDecision : undefined} />
+            ) : null}
+            {summary?.draft?.installmentDecisionsNeedReview ? (
+              <p role="status" className="text-sm text-amber-800">График изменился. Выберите действия по взносам заново.</p>
+            ) : null}
+            {hasOpenInstallments ? (
+              <p className="text-sm text-slate-600">Выбор сохранится в черновике. Для оформления расторжения завершите сверку оставшихся взносов в разделе «Счета».</p>
+            ) : null}
             {!draftChanged && (reviewChanged || baseDraft?.needsReview)
               ? <p role="alert" className="text-sm text-amber-800">Сверьте обновлённые сведения по договору и подтвердите расторжение.</p> : null}
             <label className="grid gap-1 text-sm">{summary?.hasUnpaidInvoices ? 'Финансовые условия' : 'Финансовые условия (необязательно)'}
@@ -276,7 +305,7 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
                     {confirmation ? 'Выбрать другой документ' : 'Выбрать или загрузить документ'}
                   </button>
                   {!confirmation && !delivery?.waiting ? (
-                    <button type="button" disabled={!draft.date || !draft.terms.trim() || draftChanged || !summary}
+                    <button type="button" disabled={!draft.date || !draft.terms.trim() || draftChanged || !summary || installmentDecisionsEdited}
                       className="font-medium text-blue-700 underline disabled:opacity-50"
                       onClick={() => setAskingConfirmation(true)}>Запросить подтверждение</button>
                   ) : null}
@@ -284,6 +313,9 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
                     onClick={() => { setConfirmation(null); setClearConfirmation(true); }}>Открепить документ</button> : null}
                 </div>
               )}
+              {installmentDecisionsEdited && !confirmation && !delivery?.waiting ? (
+                <p className="text-slate-600">Сохраните выбор по взносам, чтобы отправить запрос клиенту.</p>
+              ) : null}
             </div>
             <p className="text-sm text-slate-600">Финансовые условия сохраняются в договоре. Оплаты и остатки по счетам оформляются отдельно.</p>
           </fieldset>
@@ -303,6 +335,8 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
                 setBaseDraft(summary?.draft ?? undefined);
                 setDraft(initialFields(summary?.draft));
                 setConfirmation(summary?.draft?.confirmation ?? null);
+                setInstallmentDecisions(initialInstallmentDecisions(summary?.draft));
+                setInstallmentDecisionsEdited(false);
                 setClearConfirmation(false);
                 setChoosingConfirmation(false);
                 setAskingConfirmation(false);
@@ -317,7 +351,7 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
               className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">
               {busy === 'save' ? 'Сохраняем черновик…' : 'Сохранить черновик'}
             </button>
-            <button type="submit" disabled={busy !== null || !summary || draftChanged || choosingConfirmation || askingConfirmation || !validDraft || !confirmation} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+            <button type="submit" disabled={busy !== null || !summary || draftChanged || choosingConfirmation || askingConfirmation || !validDraft || !confirmation || hasOpenInstallments} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
               {busy === 'finish' ? 'Проверяем расторжение…' : 'Оформить расторжение'}
             </button>
           </div>

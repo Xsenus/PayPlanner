@@ -923,10 +923,14 @@ public partial class ContractsController : ControllerBase
         if (contract is null) return NotFound();
 
         var debts = GetTerminationDebts(contract);
-        var accounts = await RequireSectionPermissionAsync(RolePermissionCatalog.Accounts, permission => permission.CanView, ct) is null
+        var accountsVisibility = await RequireSectionPermissionAsync(RolePermissionCatalog.Accounts, permission => permission.CanView, ct) is null
             ? await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct)
             : null;
-        var showAmounts = await CanReadTerminationPaymentsAsync(accounts, debts.Select(debt => debt.PaymentId).ToArray(), ct);
+        var showAmounts = await CanReadTerminationPaymentsAsync(accountsVisibility, debts.Select(debt => debt.PaymentId).ToArray(), ct);
+        var invoices = await BuildTerminationInvoiceReviewAsync(contract, accountsVisibility, ct);
+        var canEditInstallmentDecisions = invoices?.Any(CanPlanTerminationInstallments) == true
+            && (await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Accounts, ct, requireApprovedUser: true))?.Permission
+                is { CanView: true, CanEdit: true };
         var source = BuildTerminationSnapshot(contract, debts);
         var draft = IsTerminationClosed(contract) ? null
             : await ActiveTerminationDrafts(id).AsNoTracking().SingleOrDefaultAsync(ct);
@@ -935,9 +939,10 @@ public partial class ContractsController : ControllerBase
             HasUnpaidInvoices = debts.Length != 0,
             UnpaidInvoiceCount = showAmounts ? debts.Length : null,
             UnpaidInvoiceAmount = showAmounts ? debts.Sum(item => item.Amount) : null,
-            Invoices = await BuildTerminationInvoiceReviewAsync(contract, accounts, ct),
+            Invoices = invoices,
+            CanEditInstallmentDecisions = canEditInstallmentDecisions,
             Version = TerminationActorProtector().Protect(source.Fingerprint),
-            Draft = draft is null ? null : await ReadTerminationDraftAsync(draft, source.Fingerprint, ct),
+            Draft = draft is null ? null : await ReadTerminationDraftAsync(draft, source.Fingerprint, ct, invoices is not null),
         });
     }
 
@@ -1118,19 +1123,26 @@ public partial class ContractsController : ControllerBase
             if (!MatchesTerminationDraft(draft, request.DraftId, request.DraftVersion))
                 return Conflict(new { message = TerminationDraftChanged });
 
+            var source = BuildTerminationSnapshot(contract, GetTerminationDebts(contract));
+            if (request.InstallmentDecisions is { } decisions
+                && await ValidateTerminationInstallmentDecisionsAsync(contract, decisions, reviewed, source.Fingerprint, ct) is { } decisionError)
+                return decisionError;
+
             if (evidence is not null && !await PinTerminationEvidenceAsync(lease, id, evidence, ct))
                 return Conflict(new { message = InvalidTerminationConfirmation });
             var now = DateTime.UtcNow;
             draft ??= StartTerminationProcess(id, now);
-            var source = BuildTerminationSnapshot(contract, GetTerminationDebts(contract));
             WriteTerminationProcess(draft, request.TerminationDate, request.Terms, request.Reason, request.FinancialTerms,
                 source, reviewed, now);
+            if (request.InstallmentDecisions is { } installmentDecisions)
+                draft.InstallmentDecisionPlanJson = installmentDecisions.Length == 0 ? null : JsonSerializer.Serialize(
+                    new TerminationInstallmentPlan(source.Fingerprint, installmentDecisions.OrderBy(item => item.PaymentId).ToArray()));
             if (request.ClearConfirmation || evidence is not null)
             {
                 WriteTerminationEvidence(draft, evidence);
                 await SyncTerminationConfirmationTaskAsync(draft, now, ct);
             }
-            var dto = await ReadTerminationDraftAsync(draft, source.Fingerprint, ct);
+            var dto = await ReadTerminationDraftAsync(draft, source.Fingerprint, ct, request.InstallmentDecisions is not null);
             await _db.SaveChangesAsync(ct);
             await lease.CommitAsync(ct);
             return Ok(dto);
@@ -1349,6 +1361,8 @@ public partial class ContractsController : ControllerBase
                 return BadRequest("Приложите письменное подтверждение клиента: письмо или подписанное соглашение.");
             if (evidence is null)
                 return BadRequest(InvalidTerminationConfirmation);
+            if (HasOutstandingTerminationInstallments(contract))
+                return BadRequest("Сначала завершите сверку по оставшимся взносам в разделе «Счета». До этого расторжение можно сохранить как черновик.");
             if (!await PinTerminationEvidenceAsync(lease, id, evidence, ct))
                 return Conflict(new { message = InvalidTerminationConfirmation });
 
@@ -2201,9 +2215,11 @@ public partial class ContractsController : ControllerBase
     }
 
     private async Task<ContractTerminationDraftDto> ReadTerminationDraftAsync(
-        ContractTerminationProcess process, string sourceFingerprint, CancellationToken ct)
+        ContractTerminationProcess process, string sourceFingerprint, CancellationToken ct, bool canReadDecisions = false)
     {
         var confirmation = await ReadTerminationEvidenceAsync(process.ContractId, process.ConfirmationDocumentId, ct);
+        var plan = canReadDecisions ? ReadTerminationInstallmentPlan(process.InstallmentDecisionPlanJson) : null;
+        var planIsCurrent = string.Equals(plan?.Source, sourceFingerprint, StringComparison.Ordinal);
         return new()
         {
             Id = process.Id,
@@ -2218,6 +2234,8 @@ public partial class ContractsController : ControllerBase
             HasConfirmation = process.ConfirmationDocumentId.HasValue,
             Confirmation = confirmation?.ToDto(),
             ConfirmationRequest = await ReadConfirmationRequestAsync(process, ct),
+            InstallmentDecisions = planIsCurrent ? plan?.Decisions : null,
+            InstallmentDecisionsNeedReview = canReadDecisions && process.InstallmentDecisionPlanJson is not null && !planIsCurrent,
         };
     }
 

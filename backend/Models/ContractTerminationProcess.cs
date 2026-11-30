@@ -14,6 +14,7 @@ public sealed class ContractTerminationProcess
     public string? FinancialTerms { get; set; }
     public string SourceSnapshotJson { get; set; } = string.Empty;
     public string? ReviewedSourceFingerprint { get; set; }
+    public string? InstallmentDecisionPlanJson { get; set; }
     public int? ConfirmationCaseId { get; set; }
     public int? ConfirmationDocumentId { get; set; }
     public int? ConfirmationDocumentVersion { get; set; }

@@ -10,6 +10,9 @@ public sealed class SaveContractTerminationDraftRequest
     public int? ConfirmationDocumentId { get; set; }
     public bool ClearConfirmation { get; set; }
 
+    [MaxLength(100)]
+    public ContractTerminationInstallmentDecision[]? InstallmentDecisions { get; set; }
+
     [StringLength(1024)]
     public string? ReviewedVersion { get; set; }
 
