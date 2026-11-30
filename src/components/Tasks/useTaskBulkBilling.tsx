@@ -161,8 +161,8 @@ export function useTaskBulkBilling(params: Params) {
       }
     } finally { saving.current = false; if (mounted.current) setBusy(false); }
   };
-  const refresh = async () => {
-    if (saving.current || !remaining.length || !currentScope()) return;
+  const refresh = async (includeContractsInRetry = false) => {
+    if (saving.current || !remaining.length || !currentScope() || (includeContractsInRetry && !canIncludeContractsInRetry)) return;
     saving.current = true; setBusy(true); setError('');
     const owner = snapshot!; const revision = authorityRef.current.revision;
     const ids = remaining.map((task) => task.id);
@@ -173,7 +173,7 @@ export function useTaskBulkBilling(params: Params) {
     try {
       const freshPolicy = await loadPolicy(owner);
       if (!freshPolicy || !currentScope() || revision !== authorityRef.current.revision) return;
-      if (allowContracts && freshPolicy.mode !== 'allowFutureClassification') {
+      if ((allowContracts || includeContractsInRetry) && freshPolicy.mode !== 'allowFutureClassification') {
         setError('Включение договорных задач отключено в настройках. Повтор не отправлен; параметры сохранены.'); return;
       }
       // Existing API has no exact-ID batch read. Bound fresh reads to four in flight and the frozen remainder.
@@ -197,6 +197,7 @@ export function useTaskBulkBilling(params: Params) {
       if (!currentScope() || revision !== authorityRef.current.revision) return;
       ids.forEach((id) => { if (!fetched.has(id) && !failures[id]) failures[id] = 'Свежие сведения не получены; в повтор не включена.'; });
       setSnapshot((previous) => previous ? { ...previous, tasks: previous.tasks.map((task) => fetched.get(task.id) ? { ...fetched.get(task.id)!, updatedAt: fetched.get(task.id)!.updatedAt ?? null } : task) } : previous);
+      if (includeContractsInRetry) setAllowContracts(true);
       setFreshRetryIds([...fetched.keys()]); setReadErrors(failures); setRefreshRequired(fetched.size === 0);
       if (Object.keys(failures).length) setError(`Обновлены сведения ${fetched.size} из ${ids.length} оставшихся задач. В повтор войдут только успешно прочитанные строки; остальные сохранены в списке.`);
     } catch (reason) {
@@ -206,6 +207,8 @@ export function useTaskBulkBilling(params: Params) {
 
   const policyReady = policy?.status === 'ready' && policy.operationId === snapshot?.operationId
     && policy.authorityRevision === authorityRef.current.revision;
+  const canIncludeContractsInRetry = policyReady && policy.mode === 'allowFutureClassification'
+    && !allowContracts && outcomes.some((item) => item.reason === 'contractual');
   const visibleIdentity = !snapshot || (snapshot.identityKey === params.identityKey && params.canEdit);
   return {
     begin, busy, hasDraft: Boolean(snapshot),
@@ -219,6 +222,7 @@ export function useTaskBulkBilling(params: Params) {
       scopeCurrent={currentScope()} refreshRequired={refreshRequired} remaining={remaining.length} readyCount={candidates.length} readErrors={readErrors}
       canReplace={params.canEdit && !params.loading && params.tasks.length > 0}
       onTarget={setTarget} onIncludeCompleted={setIncludeCompleted} onApply={() => void apply()} onRefresh={() => void refresh()}
+      onIncludeContractsInRetry={canIncludeContractsInRetry ? () => void refresh(true) : undefined}
       onReplace={() => void replace()} onClose={() => {
         if (saving.current) return;
         policyRequest.current += 1; setPolicy(null); setOpen(false);

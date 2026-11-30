@@ -5,13 +5,14 @@ import type { TaskBillingBulkItemResult } from '../../utils/taskJournalStore';
 import { SystemSelect } from '../ui/SystemSelect';
 import { BILLING_REASONS, billingPreview, billingSummary, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
 
-export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, readErrors, canReplace, onTarget, onIncludeCompleted, onApply, onRefresh, onReplace, onClose }: {
+export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, readErrors, canReplace, onTarget, onIncludeCompleted, onApply, onRefresh, onIncludeContractsInRetry, onReplace, onClose }: {
   snapshot: BillingSnapshot | null; outcomes: TaskBillingBulkItemResult[]; target: BillingTarget; includeCompleted: boolean;
   policyReady: boolean; policyLoading: boolean; policyError: string; contractMode: ContractTaskBillingMode; allowContracts: boolean;
   onAllowContracts: (value: boolean) => void; onPolicyRetry: () => void;
   busy: boolean; attempted: boolean; error: string; scopeCurrent: boolean; refreshRequired: boolean; remaining: number; readyCount: number; readErrors: Record<number, string>; canReplace: boolean;
   onTarget: (value: BillingTarget) => void; onIncludeCompleted: (value: boolean) => void;
   onApply: () => void; onRefresh: () => void; onReplace: () => void; onClose: () => void;
+  onIncludeContractsInRetry?: () => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const onKeyDown = useModalFocusTrap(container, true, onClose);
@@ -38,8 +39,10 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         <ul aria-label="Построчный итог смены учёта" className="max-h-64 space-y-2 overflow-y-auto text-sm">
           {snapshot.tasks.map((task) => {
             const item = byId.get(task.id);
+            const preview = billingPreview(task, target, includeCompleted, policyReady && allowContracts ? contractMode : 'retainContractTasks');
+            const showUpdatedPreview = item?.reason === 'contractual' && allowContracts && policyReady && !refreshRequired && !readErrors[task.id];
             return <li key={task.id} className="rounded border border-slate-200 p-2"><span className="font-semibold">#{task.id} · {task.title}</span>
-              <div>{item ? item.outcome === 'updated' ? 'Учёт изменён.' : item.outcome === 'unchanged' ? 'Уже установлен нужный учёт.' : item.reason ? BILLING_REASONS[item.reason] : 'Не изменена; причина не указана.' : billingPreview(task, target, includeCompleted, policyReady && allowContracts ? contractMode : 'retainContractTasks')}</div>
+              <div>{!item || showUpdatedPreview ? preview : item.outcome === 'updated' ? 'Учёт изменён.' : item.outcome === 'unchanged' ? 'Уже установлен нужный учёт.' : item.reason ? BILLING_REASONS[item.reason] : 'Не изменена; причина не указана.'}</div>
               {readErrors[task.id] ? <div className="text-xs text-amber-800">Обновление перед повтором: {readErrors[task.id]}</div> : null}
             </li>;
           })}
@@ -50,6 +53,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         <button type="button" disabled={busy} onClick={onClose} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Закрыть</button>
         <button type="button" disabled={busy || !canReplace} onClick={onReplace} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Новый выбор с текущей страницы</button>
         {snapshot && !policyLoading && !policyReady ? <button type="button" disabled={busy || !scopeCurrent} onClick={onPolicyRetry} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Повторить проверку настройки</button> : null}
+        {snapshot && onIncludeContractsInRetry ? <button type="button" disabled={busy || !scopeCurrent} onClick={onIncludeContractsInRetry} className="rounded border border-blue-300 px-3 py-1.5 text-sm font-semibold text-blue-700 disabled:opacity-50">Включить договорные задачи и обновить</button> : null}
         {refreshRequired || Object.keys(readErrors).length ? <button type="button" disabled={busy || !scopeCurrent || !remaining} onClick={onRefresh} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Обновить оставшиеся задачи</button> : null}
         <button type="button" disabled={busy || !scopeCurrent || refreshRequired || !readyCount || !policyReady || (allowContracts && contractMode !== 'allowFutureClassification')} onClick={onApply} className="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50">{busy ? 'Ожидание операции…' : attempted ? 'Подтвердить повтор оставшихся' : 'Изменить учёт'}</button>
       </div>

@@ -94,6 +94,37 @@ describe('shared safe bulk billing dialog', () => {
       expectedUpdatedAtById: { '2': '2026-10-24T03:04:05.1111111Z' } });
     expect(mocks.confirm).toHaveBeenCalledTimes(2);
   });
+  it('includes skipped contractual tasks only after a fresh read and a separately confirmed retry', async () => {
+    const contractual = { ...rows[1], billingContractId: 301, billingMode: 'Fixed' as const };
+    mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' });
+    mocks.bulk.mockResolvedValueOnce({ requested: 2, updated: 1, unchanged: 0, skipped: 1, conflicted: 0,
+      items: [result([1]).items[0], result([2], 'skipped').items[0]] });
+    mocks.get.mockResolvedValueOnce({ ...contractual, updatedAt: '2026-10-24T03:04:05.1111111Z' });
+    render(<Harness tasks={[rows[0], contractual]} />); await open(); submit();
+    await screen.findByText(/Изменено: 1.*Пропущено: 1/);
+    fireEvent.click(screen.getByRole('button', { name: 'Включить договорные задачи и обновить' }));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' }) as HTMLButtonElement).disabled).toBe(false));
+    expect(mocks.get).toHaveBeenCalledExactlyOnceWith(2);
+    expect(mocks.bulk).toHaveBeenCalledTimes(1);
+    submit();
+    await screen.findByText(/Изменено: 2.*Пропущено: 0/);
+    expect(mocks.bulk.mock.calls[1][0]).toEqual({ ids: [2], billingClassification: 'internal', includeCompleted: false,
+      allowContractClassification: true, expectedUpdatedAtById: { '2': '2026-10-24T03:04:05.1111111Z' } });
+    expect(mocks.confirm).toHaveBeenCalledTimes(2);
+  });
+  it('checks for policy revocation before refreshing a contractual retry', async () => {
+    mocks.settings.mockResolvedValueOnce({ contractTaskBillingMode: 'allowFutureClassification' })
+      .mockResolvedValueOnce({ contractTaskBillingMode: 'allowFutureClassification' });
+    mocks.bulk.mockResolvedValueOnce(result([2], 'skipped'));
+    const contractual = { ...rows[1], billingContractId: 301, billingMode: 'Fixed' as const };
+    render(<Harness tasks={[contractual]} />); await open(); submit();
+    await screen.findByText(/Пропущено: 1/);
+    fireEvent.click(screen.getByRole('button', { name: 'Включить договорные задачи и обновить' }));
+    expect(await screen.findByText(/Включение договорных задач отключено в настройках. Повтор не отправлен/)).toBeTruthy();
+    expect(mocks.get).not.toHaveBeenCalled();
+    expect(mocks.bulk).toHaveBeenCalledTimes(1);
+    expect((screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' }) as HTMLButtonElement).disabled).toBe(true);
+  });
   it.each([403, 409, 500])('preserves the operation on HTTP %i and never reports partial success', async (code) => {
     mocks.bulk.mockRejectedValueOnce(new Error(`HTTP ${code} - {"message":"Отказ операции"}`));
     render(<Harness />); await open(); submit(); await screen.findByText(/Выбор и параметры сохранены|Весь запрос отменён/);
