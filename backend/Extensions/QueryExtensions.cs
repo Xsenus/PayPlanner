@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Invoices;
 
 namespace PayPlanner.Api.Extensions
 {
@@ -221,16 +222,19 @@ namespace PayPlanner.Api.Extensions
         public static IQueryable<Payment> ExcludeInstallmentParentInvoices(
             this IQueryable<Payment> q,
             PaymentContext db,
-            bool excludeInstallmentParents = true)
+            bool excludeInstallmentParents = true,
+            bool keepPostedReversals = false)
         {
             if (!excludeInstallmentParents)
             {
                 return q;
             }
 
+            var reversedInvoiceIds = PostedInvoiceAccrualReversal.InvoiceIds(db);
             return q.Where(payment =>
                 payment.DocumentKind != DocumentKind.Invoice
                 || payment.InvoiceId == null
+                || (keepPostedReversals && reversedInvoiceIds.Contains(payment.InvoiceId.Value))
                 || !db.Payments.Any(child =>
                     child.InvoiceId == payment.InvoiceId
                     && child.Id != payment.Id

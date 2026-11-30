@@ -44,6 +44,7 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         var document = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
         var clientCase = await db.ClientCases.SingleAsync(item => item.Id == document.ClientCaseId);
         clientCase.FeeAmount = 101_250.25m;
+        clientCase.CreatedAt = DateTime.SpecifyKind(date, DateTimeKind.Utc);
         if (upgrade)
         {
             var company = new LegalEntity { ShortName = "Synthetic client company", FullName = "Synthetic client company" };
@@ -287,6 +288,23 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         Assert.Equal(40_375.13m, clientFinance.IncomePaid);
         Assert.Equal(0m, clientFinance.IncomeOutstanding);
 
+        var financeReport = await ReadManagementFinanceAsync(reports);
+        Assert.Equal(101_250.25m, financeReport.FeeTotal);
+        Assert.Equal(40_375.13m, financeReport.PaidTotal);
+        Assert.Equal(0m, financeReport.OutstandingTotal);
+        Assert.Equal(0, financeReport.FullyPaidCaseCount);
+        var managedCase = Assert.Single(financeReport.Items);
+        Assert.Equal("closedByReversal", managedCase.FinanceState);
+        Assert.Equal("Закрыто сторно", managedCase.FinanceStateLabel);
+        Assert.Equal(0m, Assert.Single(financeReport.ByResponsible).OutstandingTotal);
+        Assert.Equal(0m, Assert.Single(financeReport.ByStatus).OutstandingTotal);
+        var legalReport = await ReadLegalWorkAsync(reports);
+        Assert.Equal(40_375.13m, legalReport.PaidTotal);
+        Assert.Equal(0m, legalReport.OutstandingTotal);
+        Assert.Equal(0m, Assert.Single(legalReport.Cases).OutstandingTotal);
+        Assert.Equal(0m, Assert.Single(legalReport.FinanceByStatus).OutstandingTotal);
+        Assert.Equal(0m, Assert.Single(legalReport.Responsibles).OutstandingTotal);
+
         var statusReport = await ReadInvoiceStatusesAsync(reports);
         Assert.Equal(2, statusReport.InvoiceCount);
         Assert.Equal(0, statusReport.PaidCount);
@@ -307,6 +325,8 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
             [
                 new RolePermission { Section = RolePermissionCatalog.Reports, CanView = true, ViewScope = DataVisibilityScope.All },
                 new RolePermission { Section = RolePermissionCatalog.Accounts, CanView = true, ViewScope = DataVisibilityScope.Own },
+                new RolePermission { Section = RolePermissionCatalog.Cases, CanView = true, ViewScope = DataVisibilityScope.All },
+                new RolePermission { Section = RolePermissionCatalog.Payments, CanView = true, ViewScope = DataVisibilityScope.All },
             ],
         };
         var reader = new User
@@ -333,6 +353,11 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         Assert.Equal(375.13m, scopedReport.PaidAmount);
         Assert.Equal(0m, scopedReport.OutstandingAmount);
         Assert.Equal("ClosedByTermination", Assert.Single(scopedReport.Statuses).Status);
+        var scopedFinance = await ReadManagementFinanceAsync(scopedReports);
+        Assert.False(scopedFinance.HasCompletePaymentVisibility);
+        Assert.Equal(375.13m, scopedFinance.PaidTotal);
+        Assert.Equal(100_000m, scopedFinance.OutstandingTotal);
+        Assert.Equal("partial", Assert.Single(scopedFinance.Items).FinanceState);
 
         var export = Assert.IsType<FileContentResult>(await reports.ExportManagementReportCsv("invoice-statuses",
             date, date.AddDays(1), null, null, null, null, null, contract.Id, null, null, null,
@@ -357,12 +382,25 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         Assert.Equal(1_800m, Assert.Single(combinedReport.Statuses, status => status.Status == InvoiceWorkflowStatus.Overdue).OutstandingAmount);
         Assert.Equal(1_800m, (await ReadCaseFinanceAsync(cases)).Totals.OutstandingBalance);
         Assert.Equal(1_800m, (await ReadClientFinanceAsync()).IncomeOutstanding);
+        Assert.Equal(1_800m, (await ReadManagementFinanceAsync(reports)).OutstandingTotal);
+        Assert.Equal(1_800m, Assert.Single((await ReadLegalWorkAsync(reports)).Responsibles).OutstandingTotal);
 
         await db.ClientCases.Where(item => item.Id == clientCase.Id)
             .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.FeeAmount, 106_250.25m));
         var financeWithUnbilledFee = await ReadCaseFinanceAsync(cases);
         Assert.Equal(1_800m, financeWithUnbilledFee.Totals.IncomeOutstanding);
         Assert.Equal(4_800m, financeWithUnbilledFee.Totals.OutstandingBalance);
+        Assert.Equal(4_800m, (await ReadManagementFinanceAsync(reports)).OutstandingTotal);
+        Assert.Equal(4_800m, (await ReadLegalWorkAsync(reports)).OutstandingTotal);
+        var caseExport = Assert.IsType<FileContentResult>(await reports.ExportManagementReportCsv("case-finance",
+            date, date.AddDays(1), null, null, null, null, null, null, null, null, null,
+            null, null, null, null, null, null, null, null, null, default));
+        var financeCsv = Encoding.UTF8.GetString(caseExport.FileContents);
+        Assert.Contains("Остаток;4800.00", financeCsv);
+        Assert.Contains("Оплачено;40575.13", financeCsv);
+        var legalPrint = Assert.IsType<ContentResult>(await reports.PrintLegalWork(date, date.AddDays(1),
+            null, null, null, default));
+        Assert.Contains("4800.00", legalPrint.Content);
 
         var linkedCase = new ClientCase
         {
@@ -381,6 +419,32 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         Assert.Equal(0m, linkedFinance.Totals.OutstandingBalance);
         Assert.Equal("ClosedByTermination", Assert.Single(linkedFinance.Payments).Status);
 
+        var overpaidCase = new ClientCase
+        {
+            Title = "Synthetic case with an independent overpayment",
+            FeeAmount = 1_000m,
+            CreatedAt = clientCase.CreatedAt,
+            ClientId = clientCase.ClientId,
+            LegalEntityId = clientCase.LegalEntityId,
+        };
+        db.Add(new Payment
+        {
+            ClientCase = overpaidCase,
+            ClientId = clientCase.ClientId,
+            LegalEntityId = clientCase.LegalEntityId,
+            DocumentKind = DocumentKind.Payment,
+            Type = PaymentType.Income,
+            Status = PaymentStatus.Completed,
+            Date = date,
+            Amount = 2_000m,
+            PaidAmount = 2_000m,
+        });
+        await db.SaveChangesAsync();
+        var reportWithOverpayment = await ReadLegalWorkAsync(reports);
+        Assert.Equal(2, reportWithOverpayment.TotalCases);
+        Assert.Equal(4_800m, reportWithOverpayment.OutstandingTotal);
+        Assert.Equal(4_800m, Assert.Single(reportWithOverpayment.Responsibles).OutstandingTotal);
+
         await AssertDatabaseConstraintAsync(() => db.InvoiceAccrualReversals.Where(item => item.Id == schedule.Id)
             .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Reason, "Подмена основания")),
             "Posted accrual reversal history is immutable");
@@ -398,6 +462,14 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         async Task<InvoiceStatusReportDto> ReadInvoiceStatusesAsync(ReportsController controller)
             => Assert.IsType<InvoiceStatusReportDto>(Assert.IsType<OkObjectResult>((await controller.InvoiceStatuses(
                 date, date.AddDays(1), default, contractId: contract.Id)).Result).Value);
+
+        async Task<CaseFinanceReportDto> ReadManagementFinanceAsync(ReportsController controller)
+            => Assert.IsType<CaseFinanceReportDto>(Assert.IsType<OkObjectResult>((await controller.CaseFinance(
+                date, date.AddDays(1), null, null, null, 25, default)).Result).Value);
+
+        async Task<LegalWorkReportDto> ReadLegalWorkAsync(ReportsController controller)
+            => Assert.IsType<LegalWorkReportDto>(Assert.IsType<OkObjectResult>((await controller.LegalWork(
+                date, date.AddDays(1), null, null, null, default)).Result).Value);
 
         async Task<CasesV2Controller.ClientCaseFinanceDetailDto> ReadCaseFinanceAsync(CasesV2Controller controller)
             => Assert.IsType<CasesV2Controller.ClientCaseFinanceDetailDto>(Assert.IsType<OkObjectResult>(

@@ -25,7 +25,7 @@ internal sealed class CaseFinanceAccruals(
     }
 
     public static async Task<CaseFinanceAccruals> ReadAsync(PaymentContext db, IReadOnlyCollection<Payment> payments,
-        DataVisibilityAccess visibility, CancellationToken ct)
+        DataVisibilityAccess visibility, CancellationToken ct, DataVisibilityAccess? additionalVisibility = null)
     {
         var reversals = await PostedInvoiceAccrualReversal.ReadByInvoiceAsync(db,
             payments.Where(payment => payment.InvoiceId.HasValue).Select(payment => payment.InvoiceId!.Value), ct);
@@ -33,7 +33,10 @@ internal sealed class CaseFinanceAccruals(
             return new CaseFinanceAccruals(reversals, Array.Empty<Payment>().ToLookup(payment => payment.Id));
 
         var invoiceIds = reversals.Keys.ToArray();
-        var authorizedPayments = await db.Payments.AsNoTracking().ApplyPaymentVisibility(visibility).ApplyUnambiguousInvoiceLinks()
+        var paymentQuery = db.Payments.AsNoTracking().ApplyPaymentVisibility(visibility).ApplyUnambiguousInvoiceLinks();
+        if (additionalVisibility is not null)
+            paymentQuery = paymentQuery.ApplyPaymentVisibility(additionalVisibility);
+        var authorizedPayments = await paymentQuery
             .Where(payment => payment.InvoiceId.HasValue && invoiceIds.Contains(payment.InvoiceId.Value))
             .Select(payment => new Payment
             {
