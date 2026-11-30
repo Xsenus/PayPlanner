@@ -26,9 +26,9 @@
     "sendRealNotificationsForSmoke": false,
     "sourceOrArtifactRebuild": false
   },
-  "previousRevision": "44f4fcb57aec41e03d64c272b03cbe0ed61c9729",
-  "expectedPreviousApiSha256": "d5a7a509ff20f8e7226530c83caa5f15b0fdf34501b4ac863260274120cd772f",
-  "expectedPreviousMigrationsSha256": "938f8a602427c69e6c356a4506239ffab9c26ed02889904db107eb0b330cb6bb",
+  "previousRevision": "44e2f153634a2d38d8c2a46b78ab278e86c1a7f7",
+  "expectedPreviousApiSha256": "e95242a75940a318ff688bcffa905eb10d397e3e9416cac6e15d675f638c990f",
+  "expectedPreviousMigrationsSha256": "1552e5c40cfed32783af0a4df96304e1f856855ce215a884d6fbe863fc1ffda9",
   "expectedMigration": null,
   "expectedAddedProtectedTables": [],
   "expectedBaselineMigrations": [
