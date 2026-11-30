@@ -2006,14 +2006,21 @@ public partial class TasksControllerTests : IDisposable
         await db.SaveChangesAsync();
 
         var fixedTask = await CreateTaskAsync(db, admin.Id, fixedClient.Id, admin.Id);
+        fixedTask.Type = "control";
         var actualTask = await CreateTaskAsync(db, admin.Id, actualClient.Id, admin.Id);
         await CreateTaskAsync(db, admin.Id, actualClient.Id, admin.Id);
         await CreateTaskAsync(db, admin.Id, otherActualClient.Id, admin.Id);
         var internalTask = await CreateTaskAsync(db, admin.Id, null, admin.Id);
+        var deadlineCase = await CreateCaseAsync(db, fixedClient.Id, "Дело с напоминанием о сроке");
+        var deadlineTask = await CreateTaskAsync(db, admin.Id, fixedClient.Id, admin.Id);
+        deadlineTask.Type = "control";
+        deadlineTask.ClientCaseId = deadlineCase.Id;
+        deadlineTask.TagsJson = "[\"case-deadline\",\"case-deadline:appeal\"]";
+        await db.SaveChangesAsync();
 
         var changed = await TaskBillingClassificationBackfillService.EnsureLegacyTasksClassifiedAsync(db);
 
-        Assert.Equal(5, changed);
+        Assert.Equal(6, changed);
         Assert.Equal(TaskClientBillingClassification.Billable, fixedTask.ClientBillingClassification);
         Assert.Equal(contract.Id, fixedTask.BillingContractId);
         Assert.Equal(ContractBillingMode.Fixed, fixedTask.BillingModeSnapshot);
@@ -2021,6 +2028,9 @@ public partial class TasksControllerTests : IDisposable
         Assert.Null(actualTask.BillingContractId);
         Assert.Null(actualTask.BillingModeSnapshot);
         Assert.Equal(TaskClientBillingClassification.Internal, internalTask.ClientBillingClassification);
+        Assert.Equal(TaskClientBillingClassification.Internal, deadlineTask.ClientBillingClassification);
+        Assert.Null(deadlineTask.BillingContractId);
+        Assert.Null(deadlineTask.BillingModeSnapshot);
         Assert.NotNull(fixedTask.BillingDecisionAt);
         Assert.Equal(0, await TaskBillingClassificationBackfillService.EnsureLegacyTasksClassifiedAsync(db));
     }

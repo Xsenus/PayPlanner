@@ -64,7 +64,8 @@ public static class TaskBillingClassificationBackfillService
         var classifiedAt = DateTime.UtcNow;
         foreach (var task in legacyTasks)
         {
-            if (!task.ClientId.HasValue && !task.LegalEntityId.HasValue)
+            if ((!task.ClientId.HasValue && !task.LegalEntityId.HasValue)
+                || ClientCaseDeadlineTaskSyncService.IsUnclassifiedControlReminder(task))
             {
                 task.ClientBillingClassification = TaskClientBillingClassification.Internal;
                 task.BillingContractId = null;

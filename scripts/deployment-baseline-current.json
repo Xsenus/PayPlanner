@@ -1176,7 +1176,7 @@
     }
   ],
   "expectedBaselineMigrationIdsSha256": "bf2b5530e4ad9c54a2b91d110c65a52df453d22a971daabae9495184d1b9e55a",
-  "expectedReleaseCatalogSha256": "55d1e3c7920b1bfea3e8cc202b5f8f8cdb2a0bec8755ed846064c6349f7dbe0c",
+  "expectedReleaseCatalogSha256": "ce4d2d612249ef51f279e65c1f5340051c010b7726774368614188ba3b2ac37c",
   "expectedReleaseSeeds": [
     {
       "releaseId": "2026-11-30-task-journal-and-supplier-card",
@@ -1194,6 +1194,10 @@
         {
           "type": "fixed",
           "text": "Карточка поставщика открывается для просмотра. Изменения доступны через кнопку «Редактировать». Длинное назначение платежа сокращается в строке, а полный текст виден при наведении."
+        },
+        {
+          "type": "fixed",
+          "text": "Автоматические контрольные напоминания о сроках по делам получают внутренний учёт и не попадают в клиентские счета."
         }
       ]
     }

@@ -61,7 +61,7 @@ if current_baseline:
         '9b694842ee333ae248abe54346715dc573663514':'7c246a762e07837f46915c9fbb47ce35b4d68fbcb234c4696bdaa1492101f3e3',
         '44f4fcb57aec41e03d64c272b03cbe0ed61c9729':'3dbbec17018cc97890521ac6af47585fe5c2e6a525d8256baf724f34d35b8a09',
         '44e2f153634a2d38d8c2a46b78ab278e86c1a7f7':'7f5abb3ce7051e8af8d44a2ae7a3bcbaa6ffe14ac5a15715eebefc672a442966',
-        '7b2a1da78b976c3e0b6f8b1e8613d9576e0e0359':'c8e4fa546836c2f51884a6543f7304d9d11fc8b6a53456ed0d69ebfb2101ace6'}
+        '7b2a1da78b976c3e0b6f8b1e8613d9576e0e0359':'c2c25d37f45baa3952648274eaceeb5b49419e93e313eaa320ce4cb0b0407150'}
     need(old in accepted_baselines and hashlib.sha256(baseline_bytes).hexdigest()==accepted_baselines[old],
         'Reassess changed production baseline')
 need(re.fullmatch('[0-9]{8}T[0-9]{6}Z',c['backupUtc'] or ''),'Explicit backup identity required')

@@ -288,11 +288,16 @@ public static class ClientCaseDeadlineTaskSyncService
         DateTime now)
     {
         var tag = BuildDeadlineTag(deadline.Key);
+        var isControlReminder = deadline.TaskType == "control";
         var task = new TaskJournalItem
         {
             ClientId = owner.ClientId,
             LegalEntityId = owner.LegalEntityId,
             ClientCaseId = clientCase.Id,
+            ClientBillingClassification = isControlReminder
+                ? TaskClientBillingClassification.Internal
+                : TaskClientBillingClassification.Legacy,
+            BillingDecisionAt = isControlReminder ? now : null,
             ObjectName = BuildObjectName(owner.Name, clientCase.Title),
             Title = deadline.Title,
             Description = BuildDescription(clientCase, deadline),
@@ -737,6 +742,15 @@ public static class ClientCaseDeadlineTaskSyncService
 
     private static bool HasTag(TaskJournalItem task, string tag)
         => DeserializeList(task.TagsJson).Contains(tag, StringComparer.OrdinalIgnoreCase);
+
+    internal static bool IsUnclassifiedControlReminder(TaskJournalItem task)
+        => task.Type == "control"
+            && task.ClientCaseId.HasValue
+            && task.BillingInvoiceId is null
+            && task.BillingContractId is null
+            && task.BillingModeSnapshot is null
+            && task.BillingDecisionAt is null
+            && HasTag(task, DeadlineTag);
 
     private static string BuildDeadlineTag(string key) => $"{DeadlineTag}:{key}";
 

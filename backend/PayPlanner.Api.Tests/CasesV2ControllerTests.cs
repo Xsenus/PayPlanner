@@ -4872,6 +4872,8 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         await ClientCaseDeadlineTaskSyncService.SyncAsync(db, clientCase.Id, lawyer.Id, lawyer.FullName, CancellationToken.None);
         var task = await db.TaskJournalItems.SingleAsync(item => item.ClientCaseId == clientCase.Id);
         Assert.Equal("Срок кассации", task.Title);
+        Assert.Equal(TaskClientBillingClassification.Internal, task.ClientBillingClassification);
+        Assert.Null(task.BillingContractId);
 
         var appealDecision = new ClientCaseCourtEvent
         {
