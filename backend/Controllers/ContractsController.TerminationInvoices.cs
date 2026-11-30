@@ -74,6 +74,8 @@ public partial class ContractsController
             payment.Id,
             payment.Status,
             payment.Type,
+            payment.DocumentKind,
+            payment.IsPaid,
             Installment = InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(payment),
             Amount = payment.Amount.ToString("G29", CultureInfo.InvariantCulture),
             Paid = payment.PaidAmount.ToString("G29", CultureInfo.InvariantCulture),

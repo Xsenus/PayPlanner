@@ -58,7 +58,7 @@ export function ContractTerminationSettlementPreview({ contractId, paymentId, re
         <h4 className="font-semibold">Документы и расчёт сторно</h4>
         <button type="button" className="rounded border border-slate-300 px-2 py-1" onClick={onClose}>Свернуть расчёт</button>
       </div>
-      {!current ? <p role="status" className="text-slate-600">Проверяем документы и взносы…</p> : null}
+      {!current ? <p role="status" className="text-slate-600">Проверяем документы и оплаты…</p> : null}
       {current?.error ? (
         <div className="space-y-1">
           <p role="alert" className="text-red-800">{current.error}</p>
@@ -98,7 +98,7 @@ export function ContractTerminationSettlementPreview({ contractId, paymentId, re
                 <div><dt>Учтено оплат</dt><dd className="font-medium">{money(calculation.recordedPayments)}</dd></div>
                 <div><dt>Остаток после сторно</dt><dd className="font-medium">{money(calculation.balance)}</dd></div>
               </dl>
-              <div className="overflow-x-auto">
+              {calculation.items.length ? <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <caption className="sr-only">Неоплаченные остатки взносов</caption>
                   <thead><tr><th scope="col">Дата взноса</th><th scope="col">Сумма взноса</th><th scope="col">Учтено оплат</th><th scope="col">Сторно</th></tr></thead>
@@ -113,7 +113,7 @@ export function ContractTerminationSettlementPreview({ contractId, paymentId, re
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </div> : <p className="text-slate-600">Расчёт по счёту без рассрочки.</p>}
             </>
           ) : <p className="text-slate-600">{preview.calculationIssue}</p>}
         </>

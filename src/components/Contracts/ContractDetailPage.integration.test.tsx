@@ -1238,15 +1238,16 @@ describe('ContractDetailPage integration', () => {
     expect(schedule.getByRole('row', { name: /01\.08\.2026.*Отменено/ })).toBeTruthy();
   });
 
-  it('loads the selected invoice documents and recalculates the draft preview after an explicit refresh', async () => {
+  it.each([true, false])('reloads the selected invoice documents after an explicit refresh with an installment breakdown of %s', async (hasInstallments) => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.accounts.canView = true;
     const check = {
-      hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 40000, version: 'invoice-review-v1',
+      hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: hasInstallments ? 40000 : 50000, version: 'invoice-review-v1',
       invoices: [{
         paymentId: 72, number: 'TEST-72', date: '2026-06-01', amount: 100000,
-        paidAmount: 50000, outstandingAmount: 40000, status: 'Processing' as const, needsVerification: false,
-        installments: [{ paymentId: 74, dueDate: '2026-07-01', amount: 30000, paidAmount: 10000, outstandingAmount: 20000, status: 'Processing' as const }],
+        paidAmount: 50000, outstandingAmount: hasInstallments ? 40000 : 50000, status: 'Processing' as const, needsVerification: false,
+        installments: hasInstallments ? [{ paymentId: 74, dueDate: '2026-07-01', amount: 50000, paidAmount: 10000,
+          outstandingAmount: 40000, status: 'Processing' as const }] : [],
       }],
     };
     vi.mocked(apiService.getContractTerminationCheck)
@@ -1258,9 +1259,10 @@ describe('ContractDetailPage integration', () => {
         paymentId: 72, invoiceNumber: 'TEST-72', actsNeedReview: true,
         acts: [{ id: 400, number: 'ACT-400', date: '2026-06-01', amount: 50000, workflowStatus: 'Signed',
           isCorrection: false, linkedToInvoice: true, requiresDocumentReview: true }],
-        calculation: { invoiceAmount: 100000, currentAccrual: 90000, adjustment: -40000, adjustedAccrual: 50000,
-          recordedPayments: 50000, balance: 0, items: [{ paymentId: 74, dueDate: '2026-07-01', scheduledAmount: 30000,
-            recordedPayments: 10000, adjustment: -20000 }] },
+        calculation: { invoiceAmount: 100000, currentAccrual: hasInstallments ? 90000 : 100000,
+          adjustment: hasInstallments ? -40000 : -50000, adjustedAccrual: 50000, recordedPayments: 50000, balance: 0,
+          items: hasInstallments ? [{ paymentId: 74, dueDate: '2026-07-01', scheduledAmount: 50000,
+            recordedPayments: 10000, adjustment: -40000 }] : [] },
       });
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
@@ -1276,7 +1278,13 @@ describe('ContractDetailPage integration', () => {
     expect(preview.getByText('Подписан клиентом')).toBeTruthy();
     expect(preview.getByText(/требуется сверка закрывающих документов/)).toBeTruthy();
     expect(preview.getByText('Остаток после сторно').nextElementSibling?.textContent).toContain('0');
-    expect(preview.getByRole('row', { name: /01\.07\.2026.*20\s000/ })).toBeTruthy();
+    if (hasInstallments) {
+      expect(preview.getByRole('row', { name: /01\.07\.2026.*40\s000/ })).toBeTruthy();
+    } else {
+      expect(preview.getByText('Расчёт по счёту без рассрочки.')).toBeTruthy();
+      expect(preview.queryByRole('table')).toBeNull();
+      expect(preview.getByText('Возможное сторно').nextElementSibling?.textContent).toMatch(/-50\s000/);
+    }
     expect(apiService.getContractTerminationSettlementPreview).toHaveBeenNthCalledWith(2, 77, 72, 'invoice-review-v2', expect.any(AbortSignal));
     expect(apiService.terminateContract).not.toHaveBeenCalled();
     expect(apiService.saveContractTerminationDraft).not.toHaveBeenCalled();

@@ -105,10 +105,23 @@ public partial class ContractsController
     {
         if (review.NeedsVerification || review.PaidAmount is not decimal paid || review.OutstandingAmount is not decimal outstanding)
             return (null, "Проверьте связи счёта и платежей в разделе «Счета».");
-        if (review.Status == nameof(PaymentStatus.Cancelled) || review.Installments.Count == 0 || outstanding <= 0m)
-            return (null, "По счёту нет действующих взносов с неоплаченным остатком.");
+        if (review.Status == nameof(PaymentStatus.Cancelled) || outstanding <= 0m)
+            return (null, "По счёту нет неоплаченного остатка.");
 
         var sources = invoice.Invoice?.Payments.Where(item => item.Id != invoice.Id).ToArray() ?? [];
+        if (review.Installments.Count == 0)
+        {
+            if (invoice.Invoice is null || invoice.PaidAmount < 0m || invoice.PaidAmount > paid
+                || (invoice.IsPaid && paid < review.Amount) || paid + outstanding != review.Amount
+                || sources.Any(item => item.DocumentKind != DocumentKind.Payment || item.Status == PaymentStatus.Cancelled
+                    || item.Amount <= 0m || item.PaidAmount < 0m || item.PaidAmount > item.Amount
+                    || (item.IsPaid && InvoicePaymentStateService.ResolvePaidAmount(item) != item.Amount)
+                    || (item.Status == PaymentStatus.Completed && item.PaidAmount > 0m && item.PaidAmount < item.Amount)))
+                return (null, "Связи и суммы счёта требуют отдельной сверки перед расчётом сторно.");
+
+            return (new ContractTerminationReversalPreviewDto(review.Amount, review.Amount, -outstanding, paid, paid, 0m, []), null);
+        }
+
         var hasMixedPayments = sources.Any(item => !InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(item)
                 && (item.Status != PaymentStatus.Cancelled || item.PaidAmount > 0m))
             || sources.Any(item => item.Status == PaymentStatus.Cancelled && (item.PaidAmount > 0m || item.IsPaid));

@@ -2388,6 +2388,83 @@ public class ContractsControllerTests
         };
     }
 
+    [Theory]
+    [InlineData("unpaid", 0, -10_000)]
+    [InlineData("direct", 3_500, -6_500)]
+    [InlineData("linked", 3_500, -6_500)]
+    [InlineData("conflicting", null, null)]
+    [InlineData("paid", null, null)]
+    [InlineData("legacy", null, null)]
+    public async Task TerminationSettlementPreview_UsesOnlySupportedOrdinaryInvoiceRemainder(
+        string scenario, int? expectedRecordedPayments, int? expectedAdjustment)
+    {
+        await using var db = await CreateContextAsync();
+        var date = new DateTime(2026, 6, 1);
+        var invoice = await CreateInvoicePaymentAsync(db, "SYN-ORDINARY", date, 10_000m);
+        var contract = new Contract
+        {
+            Number = "SYN-ORDINARY-TERMINATION",
+            Date = date,
+            Status = ContractStatus.Concluded,
+            ContractInvoices = [new ContractInvoice { InvoiceId = invoice.Id }],
+        };
+        db.Add(contract);
+        if (scenario == "legacy") invoice.Invoice = null;
+        if (scenario is "direct" or "paid")
+        {
+            invoice.PaidAmount = scenario == "paid" ? 10_000m : 3_500m;
+            invoice.Status = scenario == "paid" ? PaymentStatus.Completed : PaymentStatus.Processing;
+        }
+        Payment? linked = null;
+        if (scenario is "linked" or "conflicting")
+        {
+            linked = new Payment
+            {
+                InvoiceId = invoice.InvoiceId,
+                DocumentKind = DocumentKind.Payment,
+                Type = PaymentType.Income,
+                Amount = scenario == "linked" ? 3_500m : 9_000m,
+                PaidAmount = 3_500m,
+                Status = scenario == "linked" ? PaymentStatus.Completed : PaymentStatus.Processing,
+                Date = date,
+            };
+            db.Add(linked);
+        }
+        await db.SaveChangesAsync();
+        var controller = CreateAdminController(db);
+        var reviewed = await ReadTerminationCheckAsync(controller, contract.Id);
+        var request = new PreviewTerminationSettlementRequest { ReviewedVersion = reviewed.Version };
+        var response = await controller.GetTerminationSettlementPreview(contract.Id, invoice.Id, request, default);
+        var preview = Assert.IsType<ContractTerminationSettlementPreviewDto>(Assert.IsType<OkObjectResult>(response.Result).Value);
+
+        if (expectedAdjustment is int adjustment)
+        {
+            var calculation = Assert.IsType<ContractTerminationReversalPreviewDto>(preview.Calculation);
+            Assert.Equal(10_000m, calculation.InvoiceAmount);
+            Assert.Equal(10_000m, calculation.CurrentAccrual);
+            Assert.Equal(adjustment, calculation.Adjustment);
+            Assert.Equal((decimal?)expectedRecordedPayments, calculation.RecordedPayments);
+            Assert.Equal(calculation.RecordedPayments, calculation.AdjustedAccrual);
+            Assert.Equal(0m, calculation.Balance);
+            Assert.Empty(calculation.Items);
+            Assert.Null(preview.CalculationIssue);
+        }
+        else
+        {
+            Assert.Null(preview.Calculation);
+            Assert.Contains(scenario == "paid" ? "нет неоплаченного остатка" : "отдельной сверки", preview.CalculationIssue);
+        }
+
+        Assert.Equal(invoice.PaidAmount, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == invoice.Id)).PaidAmount);
+        Assert.Empty(await db.ContractTerminationProcesses.AsNoTracking().ToArrayAsync());
+        if (linked is not null)
+        {
+            (await db.Payments.SingleAsync(item => item.Id == linked.Id)).DocumentKind = DocumentKind.Accrual;
+            await db.SaveChangesAsync();
+            Assert.IsType<ConflictObjectResult>((await controller.GetTerminationSettlementPreview(contract.Id, invoice.Id, request, default)).Result);
+        }
+    }
+
     [Fact]
     public async Task GetTerminationCheck_WithConflictingInvoiceOwner_DoesNotUseForeignPaymentAmounts()
     {
