@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useDialog } from '../../hooks/useDialog';
 import type { DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
-import { apiService } from '../../services/api';
+import { ApiHttpFailure, apiService } from '../../services/api';
 import type { ContractTerminationCheck } from '../../types';
 import { toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -25,15 +25,20 @@ type Props = {
   owner: DocumentDeliveryRead;
   onChange: (draft: ContractTerminationDraft) => void;
   onClose: () => void;
-  onSubmit: (draft: ContractTerminationDraft) => Promise<void>;
+  onSubmit: (draft: ContractTerminationDraft, expectedVersion: string) => Promise<void>;
 };
 
 const checkInvoices = async (id: number, signal: AbortSignal) => {
   const data = await apiService.getContractTerminationCheck(id, signal);
-  if (!data || typeof data.hasUnpaidInvoices !== 'boolean' || !Number.isSafeInteger(data.unpaidInvoiceCount)
-    || data.unpaidInvoiceCount < 0 || !Number.isFinite(data.unpaidInvoiceAmount) || data.unpaidInvoiceAmount < 0
-    || data.hasUnpaidInvoices !== (data.unpaidInvoiceCount > 0)
-    || data.hasUnpaidInvoices !== (data.unpaidInvoiceAmount > 0)) {
+  if (!data || typeof data.hasUnpaidInvoices !== 'boolean' || typeof data.version !== 'string'
+    || !data.version.trim() || data.version.length > 1024) {
+    throw new Error('CRM вернула неполные сведения о счетах договора.');
+  }
+  const { unpaidInvoiceCount: count, unpaidInvoiceAmount: amount } = data;
+  if (count == null && amount == null) return data;
+  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0
+    || typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0
+    || data.hasUnpaidInvoices !== (count > 0) || data.hasUnpaidInvoices !== (amount > 0)) {
     throw new Error('CRM вернула неполные сведения о счетах договора.');
   }
   return data;
@@ -89,25 +94,25 @@ export function ContractTerminationDialog({ contractId, number, draft, requiresR
         variant: 'danger',
       }) || !isCurrent()) return;
 
-      const currentSummary = await checkInvoices(contractId, controller.signal);
-      if (!isCurrent()) return;
-      if (currentSummary.unpaidInvoiceCount !== summary.unpaidInvoiceCount
-        || currentSummary.unpaidInvoiceAmount !== summary.unpaidInvoiceAmount) {
-        setSummary(currentSummary);
-        setReviewChanged(true);
-        return;
-      }
-      await onSubmit(input);
+      await onSubmit(input, summary.version);
     } catch (error) {
-      if (isCurrent()) setSubmitError(canViewInvoices
-        ? extractDisplayErrorMessage(error, 'Не удалось оформить расторжение.')
-        : 'Не удалось оформить расторжение. Проверьте условия и попробуйте ещё раз.');
+      if (!isCurrent()) return;
+      if (error instanceof ApiHttpFailure && error.status === 409) {
+        setSummary(null);
+        setReviewChanged(true);
+        setCheckAttempt(value => value + 1);
+      } else {
+        setSubmitError(canViewInvoices
+          ? extractDisplayErrorMessage(error, 'Не удалось оформить расторжение.')
+          : 'Не удалось оформить расторжение. Проверьте условия и попробуйте ещё раз.');
+      }
     } finally {
       if (submission.current === controller) submission.current = null;
       if (isCurrent()) setBusy(false);
     }
   };
 
+  const shownAmount = canViewInvoices ? summary?.unpaidInvoiceAmount : null;
   const inputClass = 'rounded-lg border border-slate-300 px-3 py-2 text-slate-900';
   return createPortal(
     <div className="fixed inset-0 z-[2300] grid place-items-center bg-slate-950/50 p-3">
@@ -131,7 +136,7 @@ export function ContractTerminationDialog({ contractId, number, draft, requiresR
             {summary ? (
               <p className={`rounded-lg p-3 text-sm ${summary.hasUnpaidInvoices ? 'bg-amber-50 text-amber-900' : 'bg-slate-50 text-slate-700'}`}>
                 {!summary.hasUnpaidInvoices ? 'По договору нет счетов с неоплаченным остатком.'
-                  : canViewInvoices ? `Счетов с неоплаченным остатком: ${summary.unpaidInvoiceCount}. Остаток: ${formatCurrencySmart(summary.unpaidInvoiceAmount).full}.`
+                  : shownAmount != null ? `Счетов с неоплаченным остатком: ${summary.unpaidInvoiceCount}. Остаток: ${formatCurrencySmart(shownAmount).full}.`
                     : 'По договору есть неоплаченные счета. Заполните финансовые условия.'}
               </p>
             ) : checkError ? (
@@ -143,7 +148,7 @@ export function ContractTerminationDialog({ contractId, number, draft, requiresR
                 }}>Проверить счета ещё раз</button>
               </div>
             ) : <p role="status" className="text-sm text-slate-600">Проверяем счета договора…</p>}
-            {reviewChanged ? <p role="alert" className="text-sm text-amber-800">Сведения о неоплаченных счетах изменились. Сверьте финансовые условия и подтвердите расторжение ещё раз.</p> : null}
+            {reviewChanged ? <p role="alert" className="text-sm text-amber-800">Сверьте обновлённые сведения по договору и подтвердите расторжение ещё раз.</p> : null}
             <label className="grid gap-1 text-sm">{summary?.hasUnpaidInvoices ? 'Финансовые условия' : 'Финансовые условия (необязательно)'}
               <textarea required={summary?.hasUnpaidInvoices} maxLength={2000} rows={2} value={draft.financialTerms}
                 onChange={event => onChange({ ...draft, financialTerms: event.target.value })} className={inputClass} />

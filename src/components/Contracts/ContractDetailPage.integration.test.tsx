@@ -102,7 +102,8 @@ vi.mock('../ui/ObjectAuditModal', () => ({
   ObjectAuditLauncher: () => null,
 }));
 
-vi.mock('../../services/api', () => ({
+vi.mock('../../services/api', async (importOriginal) => ({
+  ApiHttpFailure: (await importOriginal<typeof import('../../services/api')>()).ApiHttpFailure,
   apiService: {
     getOwnCompanyOptions: vi.fn().mockResolvedValue([]),
     getMessengerRecipients: vi.fn(),
@@ -132,7 +133,7 @@ vi.mock('../../services/api', () => ({
   },
 }));
 
-import { apiService } from '../../services/api';
+import { ApiHttpFailure, apiService } from '../../services/api';
 
 const contractFixture = {
   id: 77,
@@ -242,6 +243,7 @@ describe('ContractDetailPage integration', () => {
       hasUnpaidInvoices: false,
       unpaidInvoiceCount: 0,
       unpaidInvoiceAmount: 0,
+      version: 'no-debt-version',
     });
     vi.mocked(apiService.downloadContractDocument).mockResolvedValue(new Blob(['contract'], { type: 'application/msword' }));
     vi.mocked(apiService.downloadContractTerminationAgreement).mockResolvedValue(new Blob(['agreement'], { type: 'application/pdf' }));
@@ -1082,6 +1084,7 @@ describe('ContractDetailPage integration', () => {
       hasUnpaidInvoices: true,
       unpaidInvoiceCount: 2,
       unpaidInvoiceAmount: 23_000,
+      version: 'review-version',
     });
     vi.mocked(apiService.terminateContract).mockResolvedValue({
       ...contractFixture,
@@ -1111,7 +1114,7 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(submit);
 
     await waitFor(() => {
-      expect(apiService.getContractTerminationCheck).toHaveBeenCalledTimes(2);
+      expect(apiService.getContractTerminationCheck).toHaveBeenCalledTimes(1);
       expect(apiService.getContractTerminationCheck).toHaveBeenCalledWith(77, expect.any(AbortSignal));
       expect(dialogConfirmMock).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1124,18 +1127,21 @@ describe('ContractDetailPage integration', () => {
         'Расторжение по соглашению',
         'Соглашение сторон',
         'Оплатить остаток до конца месяца',
+        'review-version',
       );
     });
     expect(dialogPromptMock).not.toHaveBeenCalled();
     expect(await screen.findByRole('button', { name: 'Соглашение PDF' })).toBeTruthy();
   });
 
-  it('preserves the draft and requires a new decision when the unpaid total changes', async () => {
+  it('preserves the draft and requires a new decision after the server rejects a stale review', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     vi.mocked(apiService.getContractTerminationCheck)
-      .mockResolvedValueOnce({ hasUnpaidInvoices: true, unpaidInvoiceCount: 2, unpaidInvoiceAmount: 23_000 })
-      .mockResolvedValue({ hasUnpaidInvoices: true, unpaidInvoiceCount: 2, unpaidInvoiceAmount: 18_000 });
-    vi.mocked(apiService.terminateContract).mockResolvedValue({ ...contractFixture, status: 'Terminated' } as Contract);
+      .mockResolvedValueOnce({ hasUnpaidInvoices: true, unpaidInvoiceCount: 2, unpaidInvoiceAmount: 23_000, version: 'old-version' })
+      .mockResolvedValue({ hasUnpaidInvoices: true, unpaidInvoiceCount: 2, unpaidInvoiceAmount: 23_000, version: 'updated-version' });
+    vi.mocked(apiService.terminateContract)
+      .mockRejectedValueOnce(new ApiHttpFailure(409, 'Состав счетов изменился'))
+      .mockResolvedValue({ ...contractFixture, status: 'Terminated' } as Contract);
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
     const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
@@ -1143,11 +1149,17 @@ describe('ContractDetailPage integration', () => {
     fireEvent.change(form.getByLabelText('Условия расторжения'), { target: { value: 'Согласованные условия' } });
     fireEvent.change(form.getByLabelText('Финансовые условия'), { target: { value: 'Погасить остаток отдельно' } });
     fireEvent.click(form.getByRole('button', { name: 'Оформить расторжение' }));
-    expect(await form.findByText(/Сведения о неоплаченных счетах изменились/)).toBeTruthy();
-    expect(apiService.terminateContract).not.toHaveBeenCalled();
+    expect(await form.findByText(/Сверьте обновлённые сведения/)).toBeTruthy();
+    expect(apiService.terminateContract).toHaveBeenCalledTimes(1);
+    const button = form.getByRole<HTMLButtonElement>('button', { name: 'Оформить расторжение' });
+    await waitFor(() => expect(button.disabled).toBe(false));
     expect((form.getByLabelText('Финансовые условия') as HTMLTextAreaElement).value).toBe('Погасить остаток отдельно');
-    fireEvent.click(form.getByRole('button', { name: 'Оформить расторжение' }));
-    await waitFor(() => expect(apiService.terminateContract).toHaveBeenCalledTimes(1));
+    fireEvent.click(button);
+    await waitFor(() => expect(apiService.terminateContract).toHaveBeenCalledTimes(2));
+    expect(apiService.terminateContract).toHaveBeenNthCalledWith(1, 77, expect.any(String),
+      'Согласованные условия', null, 'Погасить остаток отдельно', 'old-version');
+    expect(apiService.terminateContract).toHaveBeenNthCalledWith(2, 77, expect.any(String),
+      'Согласованные условия', null, 'Погасить остаток отдельно', 'updated-version');
     expect(dialogConfirmMock).toHaveBeenCalledTimes(2);
   });
 
@@ -1155,7 +1167,7 @@ describe('ContractDetailPage integration', () => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.accounts.canView = false;
     vi.mocked(apiService.getContractTerminationCheck)
-      .mockResolvedValue({ hasUnpaidInvoices: true, unpaidInvoiceCount: 2, unpaidInvoiceAmount: 23_000 });
+      .mockResolvedValue({ hasUnpaidInvoices: true, version: 'review-with-hidden-amounts' });
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
     const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));

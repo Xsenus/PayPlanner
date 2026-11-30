@@ -2,9 +2,11 @@ using System;
 using System.Globalization;
 using System.Linq;
 using System.Linq.Expressions;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
@@ -41,6 +43,9 @@ public class ContractsController : ControllerBase
     private const string DefaultContractNumberTemplate = "{N}-{DD}/{MM}-{YY}";
     private const string ContractTerminationClientEmailsEnabledKey = "notifications.email.contractTerminationClientEnabled";
 
+    private static readonly IDataProtectionProvider FallbackDataProtection = new EphemeralDataProtectionProvider();
+    private const string UseTerminationAction = "Откройте карточку договора и выберите «Расторгнуть», чтобы указать дату и условия.";
+    private readonly IDataProtector _terminationVersions;
     private readonly PaymentContext _db;
     private readonly IDocumentSellerService _documentSeller;
     private readonly IFormRequirementsService _formRequirements;
@@ -56,9 +61,11 @@ public class ContractsController : ControllerBase
         IEmailService? emailService = null,
         INotificationService? notificationService = null,
         IYandexDiskService? yandexDiskService = null,
-        IDocumentSellerService? documentSellerService = null)
+        IDocumentSellerService? documentSellerService = null,
+        IDataProtectionProvider? dataProtectionProvider = null)
     {
         _db = db;
+        _terminationVersions = (dataProtectionProvider ?? FallbackDataProtection).CreateProtector("contract-termination-review.v1");
         _documentSeller = documentSellerService ?? new DocumentSellerService(db);
         _formRequirements = formRequirements;
         _invoiceDocumentPdfService = invoiceDocumentPdfService;
@@ -863,10 +870,24 @@ public class ContractsController : ControllerBase
     [HttpGet("{id:int}/termination-check")]
     public async Task<ActionResult<ContractTerminationCheckDto>> GetTerminationCheck(int id, CancellationToken ct)
     {
-        var contract = await LoadContractForDocumentAsync(id, ct);
+        var visibility = await ResolveContractsVisibilityAsync(ct);
+        if (visibility is null) return MissingContractsVisibilityResult();
+        if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct) is { } forbidden)
+            return forbidden;
+
+        var contract = await BuildContractDetailQuery(visibility).AsNoTrackingWithIdentityResolution()
+            .FirstOrDefaultAsync(item => item.Id == id, ct);
         if (contract is null) return NotFound();
 
-        return Ok(BuildTerminationCheck(contract));
+        var debts = GetTerminationDebts(contract);
+        var showAmounts = await CanReadTerminationDebtsAsync(debts, ct);
+        return Ok(new ContractTerminationCheckDto
+        {
+            HasUnpaidInvoices = debts.Length != 0,
+            UnpaidInvoiceCount = showAmounts ? debts.Length : null,
+            UnpaidInvoiceAmount = showAmounts ? debts.Sum(item => item.Amount) : null,
+            Version = _terminationVersions.Protect(TerminationFingerprint(contract, debts)),
+        });
     }
 
     [HttpPost("{id:int}/mark-concluded")]
@@ -947,13 +968,9 @@ public class ContractsController : ControllerBase
         var originalStatus = contract.Status;
         var originalValidUntil = contract.ValidUntil;
         var originalAmount = contract.Amount;
-        if (string.Equals(status, ContractStatus.Terminated, StringComparison.OrdinalIgnoreCase))
+        if (status == ContractStatus.Terminated)
         {
-            var terminationCheck = BuildTerminationCheck(contract);
-            if (terminationCheck.HasUnpaidInvoices)
-            {
-                return BadRequest($"По договору есть неоплаченные счета: {terminationCheck.UnpaidInvoiceCount} шт. на сумму {terminationCheck.UnpaidInvoiceAmount:N2}. Используйте действие «Расторгнуть» и заполните финансовые условия.");
-            }
+            return originalStatus == ContractStatus.Terminated ? Ok(MapToDto(contract)) : BadRequest(UseTerminationAction);
         }
 
         var reason = Normalize(request.Reason);
@@ -1011,12 +1028,6 @@ public class ContractsController : ControllerBase
                 contract.CancelledAt = null;
                 contract.CancelledReason = null;
                 break;
-            case ContractStatus.Terminated:
-                contract.TerminationDate ??= ContractDomainService.NormalizeLocalDate(now);
-                contract.TerminationTerms ??= "Быстрая смена статуса";
-                contract.CancelledAt = null;
-                contract.CancelledReason = null;
-                break;
             case ContractStatus.Cancelled:
                 contract.CancelledAt ??= ContractDomainService.NormalizeLocalDate(now);
                 contract.CancelledReason ??= reason ?? "Быстрая смена статуса";
@@ -1057,44 +1068,66 @@ public class ContractsController : ControllerBase
             return reasonError;
         }
 
-        var contract = await LoadEditableContractDetailAsync(id, ct);
-        if (contract is null) return NotFound();
-        if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct) is { } forbidden)
+        var initialVisibility = await ResolveContractsVisibilityAsync(ct);
+        if (initialVisibility is null) return MissingContractsVisibilityResult();
+        if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct) is { } initialForbidden)
+            return initialForbidden;
+        if (!await _db.Contracts.AsNoTracking().ApplyContractVisibility(initialVisibility).AnyAsync(item => item.Id == id, ct))
+            return NotFound();
+
+        string? expectedFingerprint = null;
+        if (!string.IsNullOrWhiteSpace(request.ExpectedVersion) && request.ExpectedVersion.Length <= 1024)
         {
-            return forbidden;
+            try { expectedFingerprint = _terminationVersions.Unprotect(request.ExpectedVersion); }
+            catch (CryptographicException)
+            {
+                return Conflict(new { message = "Повторно проверьте счета договора перед расторжением." });
+            }
         }
-        if (string.Equals(contract.Status, ContractStatus.Cancelled, StringComparison.OrdinalIgnoreCase))
+        if (expectedFingerprint is null)
+            return BadRequest("Сначала проверьте счета договора и подтвердите условия расторжения.");
+
+        return await FinancialSourceLease.RunAsync<ContractDto>(_db, async lease =>
         {
-            return BadRequest("Аннулированный договор нельзя расторгнуть.");
-        }
+            await lease.AcquireContractTerminationAsync(id, ct);
+            var contract = await LoadEditableContractDetailAsync(id, ct);
+            if (contract is null) return NotFound();
+            if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct) is { } forbidden)
+                return forbidden;
+            if (string.Equals(contract.Status, ContractStatus.Cancelled, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(contract.Status, ContractStatus.Terminated, StringComparison.OrdinalIgnoreCase))
+                return Conflict(new { message = "Статус договора изменился. Обновите карточку." });
 
-        var terminationCheck = BuildTerminationCheck(contract);
-        if (terminationCheck.HasUnpaidInvoices && string.IsNullOrWhiteSpace(request.FinancialTerms))
-        {
-            return BadRequest($"По договору есть неоплаченные счета: {terminationCheck.UnpaidInvoiceCount} шт. на сумму {terminationCheck.UnpaidInvoiceAmount:N2}. Заполните финансовые условия расторжения.");
-        }
+            var debts = GetTerminationDebts(contract);
+            if (!string.Equals(expectedFingerprint, TerminationFingerprint(contract, debts), StringComparison.Ordinal))
+                return Conflict(new { message = "Сведения о договоре или неоплаченных счетах изменились. Проверьте условия и подтвердите расторжение ещё раз." });
 
-        var originalStatus = contract.Status;
-        var originalValidUntil = contract.ValidUntil;
-        var originalAmount = contract.Amount;
-        contract.Status = ContractStatus.Terminated;
-        contract.TerminationDate = ContractDomainService.NormalizeLocalDate(request.TerminationDate);
-        contract.TerminationReason = terminationReason;
-        contract.TerminationTerms = terms;
-        contract.TerminationFinancialTerms = Normalize(request.FinancialTerms);
-        contract.UpdatedAt = DateTime.UtcNow;
-        ApplyAuditReason(terminationReason);
+            var financialTerms = Normalize(request.FinancialTerms);
+            if (debts.Length != 0 && financialTerms is null)
+                return BadRequest("По договору есть неоплаченные счета. Заполните финансовые условия расторжения.");
 
-        await _db.SaveChangesAsync(ct);
-        await SendContractTerminationNotificationAsync(contract, ct);
+            var originalStatus = contract.Status;
+            var originalValidUntil = contract.ValidUntil;
+            var originalAmount = contract.Amount;
+            contract.Status = ContractStatus.Terminated;
+            contract.TerminationDate = ContractDomainService.NormalizeLocalDate(request.TerminationDate);
+            contract.TerminationReason = terminationReason;
+            contract.TerminationTerms = terms;
+            contract.TerminationFinancialTerms = financialTerms;
+            contract.UpdatedAt = DateTime.UtcNow;
+            ApplyAuditReason(terminationReason);
 
-        var updatedContract = await BuildContractDetailQuery().FirstAsync(c => c.Id == contract.Id, ct);
-        await NotifyContractChangedAsync(
-            updatedContract,
-            BuildContractChangeLabels(originalStatus, updatedContract.Status, originalValidUntil, updatedContract.ValidUntil, originalAmount, updatedContract.Amount),
-            ct);
-        var dto = MapToDto(updatedContract);
-        return Ok(dto);
+            await _db.SaveChangesAsync(ct);
+            await lease.CommitAsync(ct);
+            await SendContractTerminationNotificationAsync(contract, ct);
+
+            var updatedContract = await BuildContractDetailQuery().FirstAsync(c => c.Id == contract.Id, ct);
+            await NotifyContractChangedAsync(
+                updatedContract,
+                BuildContractChangeLabels(originalStatus, updatedContract.Status, originalValidUntil, updatedContract.ValidUntil, originalAmount, updatedContract.Amount),
+                ct);
+            return Ok(MapToDto(updatedContract));
+        }, ct);
     }
 
     [HttpPost("{id:int}/cancel")]
@@ -1315,6 +1348,8 @@ public class ContractsController : ControllerBase
             var normalized = await ValidateAndNormalizePayload(request, id, ct);
             if (normalized.Error is not null) return normalized.Error;
             var status = NormalizeContractStatusOrNull(request.Status) ?? contract.Status;
+            if (status == ContractStatus.Terminated && contract.Status != ContractStatus.Terminated)
+                return BadRequest(UseTerminationAction);
             if (!string.IsNullOrWhiteSpace(request.Status) && !ContractStatus.IsValid(request.Status))
             {
                 return ValidationError(nameof(request.Status), "Unknown contract status.");
@@ -1817,19 +1852,45 @@ public class ContractsController : ControllerBase
                .Select(link => link.LegalEntity?.Email)
                .FirstOrDefault(email => !string.IsNullOrWhiteSpace(email))?.Trim();
 
-    private static ContractTerminationCheckDto BuildTerminationCheck(Contract contract)
-    {
-        var unpaidInvoices = GetContractInvoicePayments(contract)
-            .Select(GetContractInvoiceOutstandingAmount)
-            .Where(amount => amount > 0m)
-            .ToList();
+    private sealed record TerminationDebt(int PaymentId, int? InvoiceId, decimal Amount);
 
-        return new ContractTerminationCheckDto
+    private static TerminationDebt[] GetTerminationDebts(Contract contract)
+        => GetContractInvoicePayments(contract)
+            .Select(payment => new TerminationDebt(payment.Id, payment.InvoiceId, GetContractInvoiceOutstandingAmount(payment)))
+            .Where(debt => debt.Amount > 0m)
+            .OrderBy(debt => debt.PaymentId)
+            .ToArray();
+
+    private async Task<bool> CanReadTerminationDebtsAsync(TerminationDebt[] debts, CancellationToken ct)
+    {
+        if (await RequireSectionPermissionAsync(RolePermissionCatalog.Accounts, permission => permission.CanView, ct) is not null)
+            return false;
+        var access = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
+        if (access is null) return false;
+        if (access.SeesAll || debts.Length == 0) return true;
+
+        var paymentIds = debts.Select(debt => debt.PaymentId).ToArray();
+        var visibleCount = await _db.Payments.AsNoTracking().ApplyPaymentVisibility(access)
+            .CountAsync(payment => paymentIds.Contains(payment.Id), ct);
+        return visibleCount == paymentIds.Length;
+    }
+
+    private string TerminationFingerprint(Contract contract, TerminationDebt[] debts)
+    {
+        var snapshot = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            HasUnpaidInvoices = unpaidInvoices.Count > 0,
-            UnpaidInvoiceCount = unpaidInvoices.Count,
-            UnpaidInvoiceAmount = unpaidInvoices.Sum(),
-        };
+            Actor = User?.GetUserId(),
+            contract.Id,
+            contract.Status,
+            Changed = contract.UpdatedAt?.Ticks,
+            Debts = debts.Select(debt => new
+            {
+                debt.PaymentId,
+                debt.InvoiceId,
+                Amount = debt.Amount.ToString("G29", CultureInfo.InvariantCulture),
+            }),
+        });
+        return Convert.ToHexString(SHA256.HashData(snapshot));
     }
 
     private static decimal GetContractInvoiceOutstandingAmount(Payment invoice)

@@ -72,6 +72,7 @@ public class ContractLegalEntityDto
 public sealed class ContractTerminationCheckDto
 {
     public bool HasUnpaidInvoices { get; set; }
-    public int UnpaidInvoiceCount { get; set; }
-    public decimal UnpaidInvoiceAmount { get; set; }
+    public int? UnpaidInvoiceCount { get; set; }
+    public decimal? UnpaidInvoiceAmount { get; set; }
+    public string Version { get; set; } = string.Empty;
 }

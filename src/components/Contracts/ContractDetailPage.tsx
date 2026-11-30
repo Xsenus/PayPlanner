@@ -848,7 +848,7 @@ export function ContractDetailPage({
     }));
   };
 
-  const submitTermination = async (input: ContractTerminationDraft, owner: DocumentDeliveryRead) => {
+  const submitTermination = async (input: ContractTerminationDraft, expectedVersion: string, owner: DocumentDeliveryRead) => {
     if (!canTerminate || !owner.isCurrent() || contract?.id !== contractId || workflowSaving || editMode) return;
     const operation = terminationOwner.begin('terminate');
     if (!operation) return;
@@ -865,7 +865,7 @@ export function ContractDetailPage({
         return;
       }
       const updated = await apiService.terminateContract(
-        contractId, input.date, input.terms, input.reason || null, input.financialTerms || null,
+        contractId, input.date, input.terms, input.reason || null, input.financialTerms || null, expectedVersion,
       );
       if (!operation.isCurrent()) return;
       if (updated?.id !== contractId || updated.status !== 'Terminated') {
@@ -2370,7 +2370,7 @@ export function ContractDetailPage({
             owner={terminationDraft.owner}
             onChange={fields => setTerminationDraft(previous => previous?.owner === terminationDraft.owner ? { ...previous, fields } : previous)}
             onClose={() => setTerminationDraft(previous => previous?.owner === terminationDraft.owner ? { ...previous, open: false } : previous)}
-            onSubmit={input => submitTermination(input, terminationDraft.owner)} />
+            onSubmit={(input, version) => submitTermination(input, version, terminationDraft.owner)} />
         ) : null}
       {imagePrintRequest && canView && canExport && contract.id === contractId && imagePrintRequest.scope === printScope && imagePrintRequest.documentId === contract.id ? (
         <DocumentImagePrintDialog key={`${contract.id}:${imagePrintRequest.generation}`} owner={imagePrintRequest.owner}

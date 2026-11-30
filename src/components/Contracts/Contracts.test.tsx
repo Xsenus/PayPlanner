@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultRolePermissions } from '../../types/permissions';
 import type { Contract } from '../../types';
@@ -124,10 +124,6 @@ vi.mock('../ui/TablePagination', () => ({
   TablePagination: () => <div data-testid="table-pagination" />,
 }));
 
-vi.mock('../ui/StatusChangeModal', () => ({
-  StatusChangeModal: () => null,
-}));
-
 vi.mock('../../services/api', () => ({
   apiService: {
     getContracts: vi.fn(),
@@ -193,6 +189,23 @@ describe('Contracts', () => {
         expect.objectContaining({ signal: expect.any(AbortSignal) }),
       );
     });
+  });
+
+  it('opens the contract card instead of changing the status to terminated from the list', async () => {
+    useRolePermissionsMock.mockReturnValue({
+      ...defaultRolePermissions,
+      contracts: { ...defaultRolePermissions.contracts, canEdit: true },
+    });
+    const onOpenContract = vi.fn();
+    render(<Contracts onOpenContract={onOpenContract} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Подписан клиентом' }));
+    const modal = within(screen.getByRole('dialog', { name: 'Смена статуса договора' }));
+    fireEvent.click(modal.getByRole('button', { name: /Расторгнут/ }));
+    fireEvent.click(modal.getByRole('button', { name: 'Открыть договор' }));
+
+    expect(onOpenContract).toHaveBeenCalledWith(concludedContract.id);
+    expect(apiService.updateContractStatus).not.toHaveBeenCalled();
   });
 
   it('keeps client links and client filter closed when clients section is hidden', async () => {

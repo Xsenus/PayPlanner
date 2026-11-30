@@ -3920,12 +3920,13 @@ export class ApiService {
     id: number,
     terminationDate: string,
     terms: string,
-    reason?: string | null,
-    financialTerms?: string | null,
+    reason: string | null,
+    financialTerms: string | null,
+    expectedVersion: string,
   ) {
     return this.request<Contract>(`/contracts/${id}/terminate`, {
       method: 'POST',
-      body: JSON.stringify({ terminationDate, terms, reason, financialTerms }),
+      body: JSON.stringify({ terminationDate, terms, reason, financialTerms, expectedVersion }),
     });
   }
 

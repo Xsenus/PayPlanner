@@ -622,7 +622,7 @@ public class ContractsControllerTests
     }
 
     [Fact]
-    public async Task UpdateStatus_NormalizesLifecycleDatesAsLocalDatesWithoutUtcMarker()
+    public async Task UpdateStatus_UsesTerminationActionAndNormalizesCancellationDate()
     {
         await using var db = await CreateContextAsync();
         var client = await CreateClientAsync(db);
@@ -647,11 +647,10 @@ public class ContractsControllerTests
             new UpdateNamedStatusRequest { Status = ContractStatus.Terminated },
             CancellationToken.None);
 
-        var terminateOk = Assert.IsType<OkObjectResult>(terminateAction.Result);
-        var terminatedDto = Assert.IsType<ContractDto>(terminateOk.Value);
-        Assert.Equal(ContractStatus.Terminated, terminatedDto.Status);
-        AssertLocalDateKind(terminatedDto.TerminationDate);
-        Assert.DoesNotContain("Z", JsonSerializer.Serialize(new { terminatedDto.TerminationDate }));
+        var invalidStatus = Assert.IsType<BadRequestObjectResult>(terminateAction.Result);
+        Assert.Contains("Расторгнуть", Assert.IsType<string>(invalidStatus.Value));
+        Assert.Equal(ContractStatus.Concluded, (await db.Contracts.AsNoTracking()
+            .SingleAsync(item => item.Id == terminateCreatedDto.Id)).Status);
 
         var cancelCreateResult = await controller.Create(
             new UpsertContractRequest
@@ -703,6 +702,7 @@ public class ContractsControllerTests
             createdDto.Id,
             new TerminateContractRequest
             {
+                ExpectedVersion = await ReadTerminationVersionAsync(controller, createdDto.Id),
                 TerminationDate = new DateTime(2026, 5, 2, 21, 30, 0, DateTimeKind.Utc),
                 Reason = "Соглашение сторон",
                 Terms = "Услуги прекращаются с даты расторжения",
@@ -1404,6 +1404,7 @@ public class ContractsControllerTests
             createdDto.Id,
             new TerminateContractRequest
             {
+                ExpectedVersion = await ReadTerminationVersionAsync(controller, createdDto.Id),
                 TerminationDate = new DateTime(2026, 5, 22),
                 Terms = "Стороны прекращают обязательства по соглашению.",
                 Reason = "Соглашение сторон",
@@ -1453,6 +1454,7 @@ public class ContractsControllerTests
             createdDto.Id,
             new TerminateContractRequest
             {
+                ExpectedVersion = check.Version,
                 TerminationDate = new DateTime(2026, 5, 22),
                 Terms = "Расторжение по соглашению сторон.",
                 Reason = "Соглашение сторон",
@@ -1461,6 +1463,91 @@ public class ContractsControllerTests
 
         var badRequest = Assert.IsType<BadRequestObjectResult>(terminateResult.Result);
         Assert.Contains("неоплаченные счета", Assert.IsType<string>(badRequest.Value));
+    }
+
+    [Fact]
+    public async Task Terminate_RejectsRedistributedDebtEvenWhenCountAndTotalStayTheSame()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var first = await CreateInvoicePaymentAsync(db, "INV-REVIEW-1", new DateTime(2026, 5, 10), 10_000m);
+        var second = await CreateInvoicePaymentAsync(db, "INV-REVIEW-2", new DateTime(2026, 5, 11), 20_000m);
+        var controller = CreateAdminController(db);
+        var create = await controller.Create(new UpsertContractRequest
+        {
+            Number = "CT-REVIEW-DEBT",
+            Date = new DateTime(2026, 5, 1),
+            BillingMode = ContractBillingMode.Fixed,
+            Status = ContractStatus.Concluded,
+            Amount = 30_000m,
+            Clients = [new UpsertContractClientRequest { ClientId = client.Id }],
+            InvoiceIds = [first.Id, second.Id],
+        }, default);
+        var contract = Assert.IsType<ContractDto>(Assert.IsType<CreatedResult>(create.Result).Value);
+        var reviewed = await ReadTerminationCheckAsync(controller, contract.Id);
+        Assert.Equal(2, reviewed.UnpaidInvoiceCount);
+        Assert.Equal(30_000m, reviewed.UnpaidInvoiceAmount);
+
+        var liveInvoices = await db.Payments.Where(item => item.Id == first.Id || item.Id == second.Id).ToArrayAsync();
+        foreach (var invoice in liveInvoices) invoice.Amount += invoice.Id == first.Id ? 1000m : -1000m;
+        await db.SaveChangesAsync();
+
+        var current = await ReadTerminationCheckAsync(controller, contract.Id);
+        Assert.Equal(reviewed.UnpaidInvoiceCount, current.UnpaidInvoiceCount);
+        Assert.Equal(reviewed.UnpaidInvoiceAmount, current.UnpaidInvoiceAmount);
+        var request = new TerminateContractRequest
+        {
+            ExpectedVersion = reviewed.Version,
+            TerminationDate = new DateTime(2026, 6, 1),
+            Terms = "Расторжение по соглашению",
+            FinancialTerms = "Остаток оплачивается отдельно",
+        };
+        Assert.IsType<ConflictObjectResult>((await controller.Terminate(contract.Id, request, default)).Result);
+        var unchanged = await db.Contracts.AsNoTracking().SingleAsync(item => item.Id == contract.Id);
+        Assert.Equal(ContractStatus.Concluded, unchanged.Status);
+        Assert.Null(unchanged.TerminationDate);
+
+        request.ExpectedVersion = current.Version;
+        Assert.IsType<OkObjectResult>((await controller.Terminate(contract.Id, request, default)).Result);
+        request.Terms = "Повтор не должен переписать условия";
+        Assert.IsType<ConflictObjectResult>((await controller.Terminate(contract.Id, request, default)).Result);
+        Assert.Equal("Расторжение по соглашению",
+            (await db.Contracts.AsNoTracking().SingleAsync(item => item.Id == contract.Id)).TerminationTerms);
+    }
+
+    [Fact]
+    public async Task GetTerminationCheck_WithoutAccountsPermissionMasksAmountsButStillRequiresFinancialTerms()
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateContractUserAsync(db, "termination-no-accounts", true, true, true);
+        var client = await CreateClientAsync(db);
+        client.ResponsibleUserId = user.Id;
+        var invoice = await CreateInvoicePaymentAsync(db, "INV-REVIEW-HIDDEN", new DateTime(2026, 5, 10), 10_000m);
+        var admin = CreateAdminController(db);
+        var create = await admin.Create(new UpsertContractRequest
+        {
+            Number = "CT-REVIEW-HIDDEN",
+            Date = new DateTime(2026, 5, 1),
+            BillingMode = ContractBillingMode.Fixed,
+            Amount = 10_000m,
+            Clients = [new UpsertContractClientRequest { ClientId = client.Id }],
+            InvoiceIds = [invoice.Id],
+        }, default);
+        var contract = Assert.IsType<ContractDto>(Assert.IsType<CreatedResult>(create.Result).Value);
+        var controller = CreateControllerForUser(db, user.Id);
+        var preview = await ReadTerminationCheckAsync(controller, contract.Id);
+        Assert.True(preview.HasUnpaidInvoices);
+        Assert.Null(preview.UnpaidInvoiceCount);
+        Assert.Null(preview.UnpaidInvoiceAmount);
+        Assert.False(string.IsNullOrWhiteSpace(preview.Version));
+        var result = await controller.Terminate(contract.Id, new TerminateContractRequest
+        {
+            ExpectedVersion = preview.Version,
+            TerminationDate = new DateTime(2026, 6, 1),
+            Terms = "Соглашение",
+        }, default);
+        Assert.Contains("Заполните финансовые условия",
+            Assert.IsType<string>(Assert.IsType<BadRequestObjectResult>(result.Result).Value));
     }
 
     [Theory]
@@ -1552,6 +1639,7 @@ public class ContractsControllerTests
 
         var termination = await controller.Terminate(contract.Id, new TerminateContractRequest
         {
+            ExpectedVersion = check.Version,
             TerminationDate = new DateTime(2026, 7, 1),
             Terms = "Стороны прекращают обязательства",
             Reason = "Соглашение сторон",
@@ -1668,7 +1756,7 @@ public class ContractsControllerTests
     }
 
     [Fact]
-    public async Task UpdateStatus_Terminated_RejectsUnpaidInvoicesAndKeepsContractActive()
+    public async Task UpdateStatus_Terminated_RequiresTerminationActionAndKeepsContractActive()
     {
         await using var db = await CreateContextAsync();
         var client = await CreateClientAsync(db);
@@ -1701,7 +1789,6 @@ public class ContractsControllerTests
 
         var badRequest = Assert.IsType<BadRequestObjectResult>(terminateAction.Result);
         var message = Assert.IsType<string>(badRequest.Value);
-        Assert.Contains("неоплаченные счета", message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Расторгнуть", message, StringComparison.OrdinalIgnoreCase);
 
         var stored = await db.Contracts.AsNoTracking().SingleAsync(contract => contract.Id == createdDto.Id);
@@ -1736,6 +1823,7 @@ public class ContractsControllerTests
             createdDto.Id,
             new TerminateContractRequest
             {
+                ExpectedVersion = await ReadTerminationVersionAsync(controller, createdDto.Id),
                 TerminationDate = new DateTime(2026, 5, 22),
                 Terms = "Стороны прекращают обязательства.",
                 Reason = "Соглашение сторон",
@@ -1776,6 +1864,7 @@ public class ContractsControllerTests
             createdDto.Id,
             new TerminateContractRequest
             {
+                ExpectedVersion = await ReadTerminationVersionAsync(controller, createdDto.Id),
                 TerminationDate = new DateTime(2026, 5, 22),
                 Terms = "Стороны прекращают обязательства.",
                 Reason = "Соглашение сторон",
@@ -2638,6 +2727,13 @@ public class ContractsControllerTests
 
         return (contract.Id, current);
     }
+
+    private static async Task<ContractTerminationCheckDto> ReadTerminationCheckAsync(ContractsController controller, int contractId)
+        => Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(
+            (await controller.GetTerminationCheck(contractId, default)).Result).Value);
+
+    private static async Task<string> ReadTerminationVersionAsync(ContractsController controller, int contractId)
+        => (await ReadTerminationCheckAsync(controller, contractId)).Version;
 
     private static ContractsController CreateControllerForUser(
         PaymentContext db,

@@ -141,6 +141,59 @@ public sealed class ActsSourceAvailabilityConcurrencyTests(PostgreSqlMigratedTem
     }
 
     [Theory]
+    [InlineData("Contracts")]
+    [InlineData("Invoices")]
+    [InlineData("Payments")]
+    public async Task Termination_ConflictsWithLockedSourcesAndCanBeConfirmedAfterRelease(string table)
+    {
+        await using var f = await CreateAsync();
+        if (f is null) return;
+        f.Source.Invoice.ContractId = f.Source.Contract.Id;
+        await f.Source.Db.SaveChangesAsync();
+        await using var writer = f.Open();
+        var controller = new ContractsController(writer, new NoopRequirements())
+        {
+            ControllerContext = f.Source.Controller.ControllerContext,
+        };
+        var contractId = f.Source.Contract.Id;
+        var preview = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(
+            (await controller.GetTerminationCheck(contractId, default)).Result).Value);
+        Assert.True(preview.HasUnpaidInvoices);
+        var request = new TerminateContractRequest
+        {
+            TerminationDate = new DateTime(2026, 11, 1),
+            Terms = "Synthetic terms",
+            FinancialTerms = "Synthetic debt terms",
+            ExpectedVersion = preview.Version,
+        };
+
+        var rowId = table switch
+        {
+            "Contracts" => contractId,
+            "Invoices" => f.Source.Invoice.InvoiceId!.Value,
+            "Payments" => f.Source.Invoice.Id,
+            _ => throw new ArgumentOutOfRangeException(nameof(table)),
+        };
+        await using var blocker = f.Open();
+        await using var transaction = await blocker.Database.BeginTransactionAsync();
+        await using var command = blocker.Database.GetDbConnection().CreateCommand();
+        command.Transaction = transaction.GetDbTransaction();
+        command.CommandText = $"SELECT \"Id\" FROM \"{table}\" WHERE \"Id\" = @id FOR UPDATE";
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = "id";
+        parameter.Value = rowId;
+        command.Parameters.Add(parameter);
+        Assert.NotNull(await command.ExecuteScalarAsync());
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        Assert.IsType<ConflictObjectResult>((await controller.Terminate(contractId, request, deadline.Token)).Result);
+        Assert.NotEqual(ContractStatus.Terminated, await writer.Contracts.AsNoTracking()
+            .Where(item => item.Id == contractId).Select(item => item.Status).SingleAsync());
+        await transaction.RollbackAsync();
+        Assert.IsType<OkObjectResult>((await controller.Terminate(contractId, request, deadline.Token)).Result);
+    }
+
+    [Theory]
     [InlineData("update", false)]
     [InlineData("cancel", false)]
     [InlineData("update", true)]

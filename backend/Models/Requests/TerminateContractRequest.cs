@@ -6,6 +6,10 @@ namespace PayPlanner.Api.Models.Requests;
 public class TerminateContractRequest
 {
     [Required]
+    [StringLength(1024)]
+    public string ExpectedVersion { get; set; } = string.Empty;
+
+    [Required]
     public DateTime TerminationDate { get; set; }
 
     [StringLength(1000)]
