@@ -291,8 +291,9 @@ public sealed partial class BankStatementImportService(PaymentContext db)
                     MatchStatus = MoneyOperationMatchStatus.ClarificationRequired,
                 };
                 var referencesPostedReversal = false;
+                int? reversedInvoiceId = null;
                 var match = string.Equals(operation.Currency, "RUB", StringComparison.OrdinalIgnoreCase)
-                    ? TryResolveBankStatementInvoiceMatch(item, candidates, reserved, out referencesPostedReversal) : null;
+                    ? TryResolveBankStatementInvoiceMatch(item, candidates, reserved, out referencesPostedReversal, out reversedInvoiceId) : null;
                 if (match is not null)
                 {
                     reserved[match.InvoiceId] = reserved.GetValueOrDefault(match.InvoiceId) + item.Amount;
@@ -309,6 +310,8 @@ public sealed partial class BankStatementImportService(PaymentContext db)
                 {
                     operation.MatchComment = "Есть совпадение со счётом, по которому проведено сторно. Операция требует ручной сверки.";
                     row.Message = operation.MatchComment;
+                    if (operation.Direction == MoneyOperationDirection.Income)
+                        operation.LateInvoiceReceipt = new BankLateInvoiceReceipt { InvoiceId = reversedInvoiceId };
                 }
                 ApplyAdvanceReviewHint(operation);
                 db.MoneyOperations.Add(operation);
@@ -343,6 +346,8 @@ public sealed partial class BankStatementImportService(PaymentContext db)
                     operation.MatchStatus = MoneyOperationMatchStatus.ClarificationRequired;
                     operation.MatchComment = error.Message;
                     row.Message = error.Message;
+                    if (operation.Direction == MoneyOperationDirection.Income)
+                        operation.LateInvoiceReceipt = new BankLateInvoiceReceipt();
                     ApplyAdvanceReviewHint(operation);
                     continue;
                 }

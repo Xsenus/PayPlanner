@@ -20,6 +20,47 @@ namespace PayPlanner.Api.Tests;
 public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTemplate template) : IClassFixture<PostgreSqlMigratedTemplate>
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BankLateReceiptMigrationProtectsReviewHistoryOnDowngrade(bool postgres)
+    {
+        await using var database = postgres ? await template.CreateDatabaseAsync("pp_late_receipt_") : null;
+        await using var sqlite = postgres ? null : new SqliteConnection("Data Source=:memory:");
+        if (sqlite is not null) await sqlite.OpenAsync();
+        await using PaymentContext db = postgres
+            ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database!.ConnectionString).Options)
+            : new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(sqlite!).UsePayPlannerSqliteMigrations().Options);
+        var previous = postgres ? "20261130203813_AddInvoiceAccrualReversalsPostgreSql" : "20261130203806_AddInvoiceAccrualReversals";
+        await db.Database.MigrateAsync(previous);
+        await db.Database.MigrateAsync();
+        Assert.False(db.Database.HasPendingModelChanges());
+        Assert.Empty(await db.BankLateInvoiceReceipts.ToArrayAsync());
+
+        await db.Database.MigrateAsync(previous);
+        await db.Database.MigrateAsync();
+        var operation = new MoneyOperation
+        {
+            Source = MoneyOperationSource.Bank,
+            Direction = MoneyOperationDirection.Income,
+            Currency = "RUB",
+            Amount = 8_000m,
+            Date = DateTime.UtcNow,
+            LateInvoiceReceipt = new BankLateInvoiceReceipt(),
+        };
+        db.MoneyOperations.Add(operation);
+        await db.SaveChangesAsync();
+
+        if (postgres)
+            await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(previous));
+        else
+            await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(previous));
+
+        db.ChangeTracker.Clear();
+        Assert.Equal(operation.Id, (await db.BankLateInvoiceReceipts.SingleAsync()).MoneyOperationId);
+        Assert.Equal(8_000m, (await db.MoneyOperations.SingleAsync()).Amount);
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]

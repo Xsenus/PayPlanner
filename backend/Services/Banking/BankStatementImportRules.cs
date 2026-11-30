@@ -678,9 +678,10 @@ public static class BankStatementImportRules
         BankStatementImportItem item,
         IReadOnlyCollection<BankStatementInvoiceCandidate> candidates,
         IReadOnlyDictionary<int, decimal> reservedByInvoice,
-        out bool referencesPostedReversal)
+        out bool referencesPostedReversal, out int? reversedInvoiceId)
     {
         referencesPostedReversal = false;
+        reversedInvoiceId = null;
         if (item.Direction is not (MoneyOperationDirection.Income or MoneyOperationDirection.Expense))
         {
             return null;
@@ -694,9 +695,15 @@ public static class BankStatementImportRules
         {
             // An explicit reference to a closed invoice must not fall through
             // to matching another invoice by counterparty or amount.
-            referencesPostedReversal = candidates.Any(candidate => candidate.HasPostedReversal
-                && candidate.PaymentType == targetPaymentType && candidate.InvoiceNumberTokens.Any(tokens.Contains));
-            if (referencesPostedReversal) return null;
+            var numbered = candidates.Where(candidate => candidate.PaymentType == targetPaymentType
+                && candidate.InvoiceNumberTokens.Any(tokens.Contains)).DistinctBy(candidate => candidate.InvoiceId).ToArray();
+            referencesPostedReversal = numbered.Any(candidate => candidate.HasPostedReversal);
+            if (referencesPostedReversal)
+            {
+                if (numbered.Length == 1 && HasExplicitInvoiceNumber(item.Purpose, numbered[0].InvoiceNumber))
+                    reversedInvoiceId = numbered[0].InvoiceId;
+                return null;
+            }
 
             var matchingCandidates = candidates
                 .Where(candidate =>
@@ -899,6 +906,16 @@ public static class BankStatementImportRules
     public static string BuildBankStatementMatchHaystack(BankStatementImportItem item)
         => NormalizeNameForMatch(string.Join(' ', new[] { item.Purpose, item.CounterpartyName }
             .Where(value => !string.IsNullOrWhiteSpace(value))));
+
+    // General allocation accepts legacy aliases and contract numbers. A refund request needs a literal invoice reference.
+    internal static bool HasExplicitInvoiceNumber(string? purpose, string number)
+    {
+        if (string.IsNullOrWhiteSpace(purpose) || string.IsNullOrWhiteSpace(number)) return false;
+        var references = Regex.Matches(purpose,
+            @"(?<!\w)(?:сч[её]т(?:а|у|е|ом)?|invoice|inv)(?:\s*[№#]\s*|\s+)([A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9/\-_]*)(?=\s|[.,;)]|$)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+        return references.Count == 1 && string.Equals(references[0].Groups[1].Value, number, StringComparison.Ordinal);
+    }
 
     public static IEnumerable<string> ExtractInvoiceNumberTokens(string? text)
     {

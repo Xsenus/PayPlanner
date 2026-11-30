@@ -6,9 +6,9 @@
 ## Сводка
 
 - Разделов frontend: 55.
-- Backend-контроллеров: 117.
-- HTTP endpoints: 985; с прямой тестовой связью: 700.
-- HTTP endpoints с точной ссылкой из документации: 282; критичных без такой ссылки: 536.
+- Backend-контроллеров: 118.
+- HTTP endpoints: 986; с прямой тестовой связью: 701.
+- HTTP endpoints с точной ссылкой из документации: 282; критичных без такой ссылки: 537.
 - Критичных endpoints без прямой тестовой связи: 238.
 - Реальных HTML-форм: 23; с найденной тестовой связью: 19.
 - Фоновых сервисов: 36; с найденной тестовой связью: 29.
@@ -90,7 +90,7 @@
 | ContractTerminationDialog | src/components/Contracts/ContractTerminationDialog.tsx | 311 | нет | нет |
 | DocumentImagePrintDialog | src/components/Documents/DocumentImagePrintDialog.tsx | 93 | да | docs/payplanner-company-roadmap-2026-10-14.md |
 | LegalEntityModal | src/components/LegalEntities/LegalEntityModal.tsx | 4078 | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/company-autofill-ownership-checkpoint-2026-11-01.md, docs/company-automatic-read-ownership-checkpoint-2026-10-31.md, docs/company-branch-version-checkpoint-2026-10-31.md, docs/company-branches-ui-checkpoint-2026-10-30.md, docs/company-deletion-atomicity-checkpoint-2026-10-30.md, docs/company-finance-ownership-checkpoint-2026-10-31.md, docs/company-images-remaining-audit-2026-10-30.md, docs/company-payment-write-ownership-checkpoint-2026-10-31.md, docs/company-profile-concurrency-checkpoint-2026-10-30.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/company-related-read-ownership-checkpoint-2026-10-31.md, docs/company-related-write-ownership-checkpoint-2026-10-31.md, docs/development-profile-max-planning-final-gate-2026-10-23.md, docs/full-project-audit-2026-06-10.md, docs/invoice-case-ownership-checkpoint-2026-10-31.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-access-security-roadmap-2026-10-14.md, docs/payplanner-company-roadmap-2026-10-14.md, docs/payplanner-source-review-2026-11-11.md, docs/payplanner-work-order-2026-10-21.md |
-| MoneyOperations | src/components/Money/MoneyOperations.tsx | 6435 | да | docs/bank-integrations-api-verification-2026-10-09.md, docs/batch-operations-audit-coverage-2026-06-10.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/date-time-inventory.md, docs/deployment-manual-2026-10-22.md, docs/development-bank-import-verification-2026-10-16.md, docs/development-client-detail-visual-2026-10-24.md, docs/development-performance-audit-2026-10-23.md, docs/development-performance-implementation-2026-10-23.md, docs/development-roadmap-release-integration-2026-10-28.md, docs/development-test-speed-drafts-2026-10-24.md, docs/financial-cash-access-acceptance-report-2026-06-16.md, docs/full-project-audit-2026-06-10.md, docs/hosted-service-lifecycle-coverage-2026-06-10.md, docs/max-finance-provenance-review-2026-10-15.md, docs/max-latest-reply-drafts-2026-10-15.md, docs/max-review-and-replies-2026-10-16.md, docs/max-today-reply-drafts-2026-10-14.md, docs/payplanner-bank-import-guide-2026-10-24.md, docs/payplanner-bank-roadmap-2026-10-14.md |
+| MoneyOperations | src/components/Money/MoneyOperations.tsx | 6509 | да | docs/bank-integrations-api-verification-2026-10-09.md, docs/batch-operations-audit-coverage-2026-06-10.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/date-time-inventory.md, docs/deployment-manual-2026-10-22.md, docs/development-bank-import-verification-2026-10-16.md, docs/development-client-detail-visual-2026-10-24.md, docs/development-performance-audit-2026-10-23.md, docs/development-performance-implementation-2026-10-23.md, docs/development-roadmap-release-integration-2026-10-28.md, docs/development-test-speed-drafts-2026-10-24.md, docs/financial-cash-access-acceptance-report-2026-06-16.md, docs/full-project-audit-2026-06-10.md, docs/hosted-service-lifecycle-coverage-2026-06-10.md, docs/max-finance-provenance-review-2026-10-15.md, docs/max-latest-reply-drafts-2026-10-15.md, docs/max-review-and-replies-2026-10-16.md, docs/max-today-reply-drafts-2026-10-14.md, docs/payplanner-bank-import-guide-2026-10-24.md, docs/payplanner-bank-roadmap-2026-10-14.md |
 | ClientPortalPage | src/components/Public/ClientPortalPage.tsx | 221 | да | нет |
 | RoleModal | src/components/Roles/RoleModal.tsx | 121 | нет | docs/full-project-audit-2026-06-10.md |
 | S3Storage | src/components/S3Storage/S3Storage.tsx | 773 | да | docs/date-time-inventory.md, docs/development-pause-plan-2026-09-30.md, docs/file-upload-limits-2026-06-10.md, docs/full-project-audit-2026-06-10.md, docs/http-integration-error-coverage-2026-06-10.md, docs/s3-storage-acceptance-checklist.md, docs/storage-s3-backup-audit-2026-09-22.md, docs/unpushed-changes-map-2026-10-03.md |
@@ -227,11 +227,12 @@
 | PublicMessengerDocumentDeliveriesController | backend/Controllers/MessengerDocumentDeliveriesController.cs | 3 | публичный ([AllowAnonymous]) | да |
 | MoneyAccountsController | backend/Controllers/MoneyAccountsController.cs | 5 | [Authorize] | да |
 | MoneyOperationsController | backend/Controllers/MoneyOperationsController.CompanyAccess.cs | 0 | не задано | да |
-| MoneyOperationsController | backend/Controllers/MoneyOperationsController.cs | 27 | [Authorize] | да |
+| MoneyOperationsController | backend/Controllers/MoneyOperationsController.cs | 28 | [Authorize] | да |
 | MoneyOperationsController | backend/Controllers/MoneyOperationsController.DocumentAccess.cs | 0 | не задано | да |
 | MoneyOperationsController | backend/Controllers/MoneyOperationsController.InvoiceAccess.cs | 0 | не задано | да |
 | MoneyOperationsController | backend/Controllers/MoneyOperationsController.InvoiceCandidateCursor.cs | 0 | не задано | да |
 | MoneyOperationsController | backend/Controllers/MoneyOperationsController.InvoiceMutation.cs | 0 | не задано | да |
+| MoneyOperationsController | backend/Controllers/MoneyOperationsController.LateInvoiceReceipts.cs | 0 | не задано | да |
 | NavigationSettingsController | backend/Controllers/NavigationSettingsController.cs | 2 | [Authorize] | да |
 | NotificationInboxController | backend/Controllers/NotificationInboxController.cs | 13 | [Authorize] | да |
 | NotificationsController | backend/Controllers/NotificationsController.ContractExpiration.cs | 3 | не задано | да |
@@ -1019,21 +1020,22 @@
 | GET | api/money-operations/balance-reconciliation | MoneyOperationsController | GetBalanceReconciliationResults | backend/Controllers/MoneyOperationsController.cs:680 | [Authorize] | да | нет |
 | POST | api/money-operations/balance-reconciliation/run | MoneyOperationsController | RunBalanceReconciliation | backend/Controllers/MoneyOperationsController.cs:747 | [Authorize] | да | нет |
 | GET | api/money-operations/{id:int} | MoneyOperationsController | GetById | backend/Controllers/MoneyOperationsController.cs:832 | [Authorize] | да | docs/payplanner-bank-roadmap-2026-10-14.md, docs/payplanner-release-roadmap-2026-10-14.md |
-| GET | api/money-operations/{id:int}/invoice-candidates | MoneyOperationsController | GetInvoiceCandidates | backend/Controllers/MoneyOperationsController.cs:938 | [Authorize] | да | docs/payplanner-bank-roadmap-2026-10-14.md, docs/payplanner-release-roadmap-2026-10-14.md |
-| GET | api/money-operations/{id:int}/invoice-candidates/pages | MoneyOperationsController | GetInvoiceCandidatePage | backend/Controllers/MoneyOperationsController.cs:949 | [Authorize] | да | docs/payplanner-bank-roadmap-2026-10-14.md, docs/payplanner-release-roadmap-2026-10-14.md |
-| GET | api/money-operations/{id:int}/invoice-candidates/search | MoneyOperationsController | SearchInvoiceCandidates | backend/Controllers/MoneyOperationsController.cs:1167 | [Authorize] | да | docs/payplanner-bank-roadmap-2026-10-14.md |
-| POST | api/money-operations/{id:int}/ignore | MoneyOperationsController | Ignore | backend/Controllers/MoneyOperationsController.cs:1172 | [Authorize] | да | нет |
-| POST | api/money-operations/{id:int}/link-invoice | MoneyOperationsController | LinkInvoice | backend/Controllers/MoneyOperationsController.cs:1215 | [Authorize] | да | нет |
-| POST | api/money-operations | MoneyOperationsController | Create | backend/Controllers/MoneyOperationsController.cs:1282 | [Authorize] | да | docs/deployment-manual-2026-10-21.md, docs/full-project-audit-2026-06-10.md, docs/payplanner-bank-roadmap-2026-10-14.md, docs/payplanner-release-roadmap-2026-10-14.md |
-| POST | api/money-operations/transfer | MoneyOperationsController | CreateTransfer | backend/Controllers/MoneyOperationsController.cs:1382 | [Authorize] | да | нет |
-| POST | api/money-operations/bank-statement/import | MoneyOperationsController | ImportBankStatement | backend/Controllers/MoneyOperationsController.cs:1525 | [Authorize] | да | нет |
-| POST | api/money-operations/bank-statement/auto-import/run | MoneyOperationsController | RunBankStatementAutoImport | backend/Controllers/MoneyOperationsController.cs:1625 | [Authorize] | да | нет |
-| GET | api/money-operations/bank-statement/imports | MoneyOperationsController | GetBankStatementImports | backend/Controllers/MoneyOperationsController.cs:1730 | [Authorize] | да | нет |
-| GET | api/money-operations/bank-statement/imports/{batchId:int} | MoneyOperationsController | GetBankStatementImport | backend/Controllers/MoneyOperationsController.cs:1783 | [Authorize] | да | нет |
-| POST | api/money-operations/bank-statement/imports/{batchId:int}/rollback | MoneyOperationsController | RollbackBankStatementImport | backend/Controllers/MoneyOperationsController.cs:1915 | [Authorize] | да | нет |
-| POST | api/money-operations/bank-statement/imports/{batchId:int}/reprocess | MoneyOperationsController | ReprocessBankStatementImport | backend/Controllers/MoneyOperationsController.cs:2018 | [Authorize] | да | нет |
-| PUT | api/money-operations/{id:int} | MoneyOperationsController | Update | backend/Controllers/MoneyOperationsController.cs:2080 | [Authorize] | да | docs/payplanner-bank-roadmap-2026-10-14.md, docs/payplanner-release-roadmap-2026-10-14.md |
-| DELETE | api/money-operations/{id:int} | MoneyOperationsController | Delete | backend/Controllers/MoneyOperationsController.cs:2263 | [Authorize] | да | docs/payplanner-bank-roadmap-2026-10-14.md, docs/payplanner-release-roadmap-2026-10-14.md |
+| GET | api/money-operations/{id:int}/invoice-candidates | MoneyOperationsController | GetInvoiceCandidates | backend/Controllers/MoneyOperationsController.cs:939 | [Authorize] | да | docs/payplanner-bank-roadmap-2026-10-14.md, docs/payplanner-release-roadmap-2026-10-14.md |
+| GET | api/money-operations/{id:int}/invoice-candidates/pages | MoneyOperationsController | GetInvoiceCandidatePage | backend/Controllers/MoneyOperationsController.cs:950 | [Authorize] | да | docs/payplanner-bank-roadmap-2026-10-14.md, docs/payplanner-release-roadmap-2026-10-14.md |
+| GET | api/money-operations/{id:int}/invoice-candidates/search | MoneyOperationsController | SearchInvoiceCandidates | backend/Controllers/MoneyOperationsController.cs:1168 | [Authorize] | да | docs/payplanner-bank-roadmap-2026-10-14.md |
+| POST | api/money-operations/{id:int}/late-receipt/refund-request | MoneyOperationsController | RequestRefundForLateReceipt | backend/Controllers/MoneyOperationsController.cs:1173 | [Authorize] | да | нет |
+| POST | api/money-operations/{id:int}/ignore | MoneyOperationsController | Ignore | backend/Controllers/MoneyOperationsController.cs:1178 | [Authorize] | да | нет |
+| POST | api/money-operations/{id:int}/link-invoice | MoneyOperationsController | LinkInvoice | backend/Controllers/MoneyOperationsController.cs:1222 | [Authorize] | да | нет |
+| POST | api/money-operations | MoneyOperationsController | Create | backend/Controllers/MoneyOperationsController.cs:1290 | [Authorize] | да | docs/deployment-manual-2026-10-21.md, docs/full-project-audit-2026-06-10.md, docs/payplanner-bank-roadmap-2026-10-14.md, docs/payplanner-release-roadmap-2026-10-14.md |
+| POST | api/money-operations/transfer | MoneyOperationsController | CreateTransfer | backend/Controllers/MoneyOperationsController.cs:1390 | [Authorize] | да | нет |
+| POST | api/money-operations/bank-statement/import | MoneyOperationsController | ImportBankStatement | backend/Controllers/MoneyOperationsController.cs:1533 | [Authorize] | да | нет |
+| POST | api/money-operations/bank-statement/auto-import/run | MoneyOperationsController | RunBankStatementAutoImport | backend/Controllers/MoneyOperationsController.cs:1633 | [Authorize] | да | нет |
+| GET | api/money-operations/bank-statement/imports | MoneyOperationsController | GetBankStatementImports | backend/Controllers/MoneyOperationsController.cs:1738 | [Authorize] | да | нет |
+| GET | api/money-operations/bank-statement/imports/{batchId:int} | MoneyOperationsController | GetBankStatementImport | backend/Controllers/MoneyOperationsController.cs:1791 | [Authorize] | да | нет |
+| POST | api/money-operations/bank-statement/imports/{batchId:int}/rollback | MoneyOperationsController | RollbackBankStatementImport | backend/Controllers/MoneyOperationsController.cs:1923 | [Authorize] | да | нет |
+| POST | api/money-operations/bank-statement/imports/{batchId:int}/reprocess | MoneyOperationsController | ReprocessBankStatementImport | backend/Controllers/MoneyOperationsController.cs:2049 | [Authorize] | да | нет |
+| PUT | api/money-operations/{id:int} | MoneyOperationsController | Update | backend/Controllers/MoneyOperationsController.cs:2111 | [Authorize] | да | docs/payplanner-bank-roadmap-2026-10-14.md, docs/payplanner-release-roadmap-2026-10-14.md |
+| DELETE | api/money-operations/{id:int} | MoneyOperationsController | Delete | backend/Controllers/MoneyOperationsController.cs:2295 | [Authorize] | да | docs/payplanner-bank-roadmap-2026-10-14.md, docs/payplanner-release-roadmap-2026-10-14.md |
 | GET | api/navigation-settings | NavigationSettingsController | Get | backend/Controllers/NavigationSettingsController.cs:35 | [Authorize] | да | нет |
 | PUT | api/navigation-settings | NavigationSettingsController | Update | backend/Controllers/NavigationSettingsController.cs:52 | [Authorize] | да | нет |
 | GET | api/notifications/inbox/types | NotificationInboxController | GetTypes | backend/Controllers/NotificationInboxController.cs:36 | [Authorize] | да | нет |

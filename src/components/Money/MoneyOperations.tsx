@@ -43,6 +43,7 @@ import { apiService } from '../../services/api';
 import { useTabNavigation } from '../../contexts/TabContext';
 import { fromInputToApiDate, toDateInputValue, todayYMD } from '../../utils/dateUtils';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { TextPromptModal } from '../ui/TextPromptModal';
 import { ObjectAuditModal } from '../ui/ObjectAuditModal';
 import { TableColumnSettings } from '../ui/TableColumnSettings';
 import { TablePagination } from '../ui/TablePagination';
@@ -366,6 +367,15 @@ function renderMatchStatusBadge(
         title={item.matchComment ?? undefined}>
         <CheckCircle2 className="h-3.5 w-3.5" />
         {item.linkedInvoiceNumber ? `Счёт ${item.linkedInvoiceNumber}` : 'Сверено'}
+      </span>
+    );
+  }
+
+  if (item.isLateInvoiceReceipt) {
+    return (
+      <span className="inline-flex rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-700">
+        {item.lateReceiptRefundRequested ? 'Задача на возврат создана'
+          : item.hasLateReceiptInvoice ? 'Поступление после сторно' : 'После сторно: уточнить счёт'}
       </span>
     );
   }
@@ -2513,6 +2523,9 @@ export function MoneyOperations({
   const canCreateMoneyOperations = permissions.payments.canCreate;
   const canEditMoneyOperations = permissions.payments.canEdit;
   const canDeleteMoneyOperations = permissions.payments.canDelete;
+  const canRequestLateReceiptRefund = canEditMoneyOperations && permissions.accounts?.canView && permissions.accounts.canEdit
+    && permissions.accrualReversals?.canView && permissions.accrualReversals.canCreate
+    && permissions.tasks?.canView && permissions.tasks.canCreate;
   const canViewFullMoneyBalance = permissions.payments.canView && permissions.payments.viewScope === 'all';
   const canOpenLinkedAccounts = permissions.accounts?.canView === true;
   const canOpenLinkedClients = permissions.clients?.canView === true;
@@ -2543,6 +2556,11 @@ export function MoneyOperations({
   const [reconciliationReloadVersion, setReconciliationReloadVersion] = useState(0);
   const [balanceReconciliationRunning, setBalanceReconciliationRunning] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
+  const [refundReceipt, setRefundReceipt] = useState<MoneyOperation | null>(null);
+  const [refundReason, setRefundReason] = useState('');
+  const [refundError, setRefundError] = useState('');
+  const [refundSaving, setRefundSaving] = useState(false);
+  const refundRequestRef = useRef<object | null>(null);
   const [saving, setSaving] = useState(false);
   const [editingOperation, setEditingOperation] = useState<MoneyOperation | null>(null);
   const [totalTab, setTotalTab] = useState<'total' | 'cashflow'>('total');
@@ -2999,6 +3017,13 @@ export function MoneyOperations({
     }
     setBankStatementImportResult(null);
   }, [bankImportScopeKey]);
+  useEffect(() => {
+    refundRequestRef.current = null;
+    setRefundReceipt(null);
+    setRefundSaving(false);
+    return () => { refundRequestRef.current = null; };
+  }, [user?.id, source, canRequestLateReceiptRefund]);
+
   const handleChooseBankStatementFile = () => {
     if (bankImportInFlightRef.current) return;
     const scope = requireBankImportScope();
@@ -4116,6 +4141,17 @@ export function MoneyOperations({
       if (batch?.moneyAccountId != null && operation.moneyAccountId !== batch.moneyAccountId) {
         throw new Error('Счёт операции изменился. Обновите карточку выписки перед уточнением.');
       }
+      if (operation.isLateInvoiceReceipt) {
+        if (operation.lateReceiptRefundRequested) {
+          toast.success('По поступлению уже создана задача на возврат.', 'Денежный журнал');
+        } else if (operation.hasLateReceiptInvoice && canRequestLateReceiptRefund) {
+          closeBankImportDetail();
+          openLateReceiptRefund(operation);
+        } else {
+          toast.error('Поступление после сторно требует отдельной сверки в Денежном журнале.', 'Выписка банка');
+        }
+        return;
+      }
       bankImportOperationEditorRef.current = { scope, operationId, batchId: batch?.id ?? null,
         page: batch?.rowsPage ?? 1, search: batch?.rowsSearch ?? '' };
       setEditingOperation(operation);
@@ -4502,11 +4538,85 @@ export function MoneyOperations({
     await savePreparedMoneyOperation(prepared);
   };
 
+  const openLateReceiptRefund = (item: MoneyOperation) => {
+    if (!canRequestLateReceiptRefund || !item.hasLateReceiptInvoice || item.lateReceiptRefundRequested) return;
+    setRefundReceipt(item);
+    setRefundReason('');
+    setRefundError('');
+  };
+
+  const submitLateReceiptRefund = async () => {
+    if (!refundReceipt || !canRequestLateReceiptRefund || refundRequestRef.current) return;
+    const reason = refundReason.trim();
+    if (!reason || reason.length > 500) {
+      setRefundError('Укажите причину возврата длиной до 500 символов.');
+      return;
+    }
+
+    const request = {};
+    refundRequestRef.current = request;
+    setRefundSaving(true);
+    setRefundError('');
+    try {
+      const result = await apiService.requestLateReceiptRefund(refundReceipt.id, reason);
+      if (refundRequestRef.current !== request) return;
+      setRefundReceipt(null);
+      toast.success(result.alreadyRequested ? 'Задача на возврат уже создана.' : 'Задача на возврат создана.', 'Денежный журнал');
+      await reload();
+    } catch (error) {
+      if (refundRequestRef.current === request)
+        setRefundError(extractDisplayErrorMessage(error, 'Не удалось создать задачу на возврат.'));
+    } finally {
+      if (refundRequestRef.current === request) {
+        refundRequestRef.current = null;
+        setRefundSaving(false);
+      }
+    }
+  };
+
   const handleEdit = (item: MoneyOperation) => {
     if (!canEditMoneyOperations) return;
-    if (item.isReadonly || item.id <= 0) return;
+    if (item.isReadonly || item.id <= 0 || item.isLateInvoiceReceipt) return;
     setEditingOperation(item);
     setModalOpen(true);
+  };
+
+  const renderMoneyEditActions = (item: MoneyOperation) => {
+    const cannotEdit = Boolean(item.isReadonly) || item.id <= 0 || !canEditMoneyOperations;
+    if (item.isLateInvoiceReceipt) {
+      return !cannotEdit && canRequestLateReceiptRefund && item.hasLateReceiptInvoice && !item.lateReceiptRefundRequested ? (
+        <button
+          type="button"
+          onClick={() => openLateReceiptRefund(item)}
+          className="whitespace-nowrap rounded-md border border-amber-200 px-2 py-1 text-sm text-amber-700 hover:bg-amber-50">
+          Подготовить возврат
+        </button>
+      ) : null;
+    }
+
+    return (
+      <>
+        {item.matchStatus === 'ClarificationRequired' && (
+          <button
+            type="button"
+            onClick={() => handleEdit(item)}
+            disabled={cannotEdit}
+            className="rounded-md border border-amber-200 p-2 text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-40"
+            aria-label="Уточнить"
+            title="Уточнить операцию и привязать счёт">
+            <AlertTriangle className="h-4 w-4" />
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => handleEdit(item)}
+          disabled={cannotEdit}
+          className="rounded-md border border-slate-200 p-2 text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+          aria-label="Изменить">
+          <Pencil className="h-4 w-4" />
+        </button>
+      </>
+    );
   };
 
   const handleDelete = (item: MoneyOperation) => {
@@ -4799,25 +4909,7 @@ export function MoneyOperations({
                           <td className="px-3 py-2">{renderMatchStatusBadge(item, openLinkedInvoice, handleEdit)}</td>
                           <td className="px-3 py-2 text-right">
                             <div className="inline-flex items-center gap-2">
-                              {item.matchStatus === 'ClarificationRequired' && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleEdit(item)}
-                                  disabled={Boolean(item.isReadonly) || item.id <= 0 || !canEditMoneyOperations}
-                                  className="rounded-md border border-amber-200 p-2 text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-40"
-                                  aria-label="Уточнить"
-                                  title="Уточнить операцию и привязать счёт">
-                                  <AlertTriangle className="h-4 w-4" />
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => handleEdit(item)}
-                                disabled={Boolean(item.isReadonly) || item.id <= 0 || !canEditMoneyOperations}
-                                className="rounded-md border border-slate-200 p-2 text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                                aria-label="Изменить">
-                                <Pencil className="h-4 w-4" />
-                              </button>
+                              {renderMoneyEditActions(item)}
                             </div>
                           </td>
                         </tr>
@@ -6246,25 +6338,7 @@ export function MoneyOperations({
                             <ReceiptText className="h-4 w-4" />
                           </button>
                         )}
-                        {item.matchStatus === 'ClarificationRequired' && (
-                          <button
-                            type="button"
-                            onClick={() => handleEdit(item)}
-                            disabled={Boolean(item.isReadonly) || item.id <= 0 || !canEditMoneyOperations}
-                            className="rounded-md border border-amber-200 p-2 text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-40"
-                            aria-label="Уточнить"
-                            title="Уточнить операцию и привязать счёт">
-                            <AlertTriangle className="h-4 w-4" />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => handleEdit(item)}
-                          disabled={Boolean(item.isReadonly) || item.id <= 0 || !canEditMoneyOperations}
-                          className="rounded-md border border-slate-200 p-2 text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                          aria-label="Изменить">
-                          <Pencil className="h-4 w-4" />
-                        </button>
+                        {renderMoneyEditActions(item)}
                         <button
                           type="button"
                           onClick={() => handleDelete(item)}
@@ -6528,6 +6602,20 @@ export function MoneyOperations({
           document.body,
         )}
 
+      <TextPromptModal
+        open={Boolean(refundReceipt)}
+        title="Подготовить возврат"
+        description={refundReceipt ? `Поступление № ${refundReceipt.id} на ${formatMoney(refundReceipt.amount)} ₽. Задача появится в журнале задач с назначением на вас.` : undefined}
+        label="Причина возврата"
+        value={refundReason}
+        onValueChange={setRefundReason}
+        error={refundError}
+        loading={refundSaving}
+        multiline
+        confirmLabel="Создать задачу"
+        onConfirm={submitLateReceiptRefund}
+        onCancel={() => { if (!refundRequestRef.current) setRefundReceipt(null); }}
+      />
       <MoneyOperationModal
         source={apiSource ?? 'Bank'}
         initialData={editingOperation}

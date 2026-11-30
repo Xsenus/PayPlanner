@@ -9752,6 +9752,13 @@ export class ApiService {
     });
   }
 
+  async requestLateReceiptRefund(id: number, reason: string) {
+    return this.request<{ alreadyRequested: boolean }>(`/money-operations/${id}/late-receipt/refund-request`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+  }
+
   async deleteMoneyOperation(id: number) {
     return this.request<void>(`/money-operations/${id}`, { method: 'DELETE' });
   }

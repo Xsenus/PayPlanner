@@ -271,6 +271,7 @@ public class PaymentContext : DbContext
     public DbSet<PaymentCreateAttempt> PaymentCreateAttempts => Set<PaymentCreateAttempt>();
     public DbSet<BalanceApplicationReceipt> BalanceApplicationReceipts => Set<BalanceApplicationReceipt>();
     public DbSet<MoneyOperation> MoneyOperations => Set<MoneyOperation>();
+    public DbSet<BankLateInvoiceReceipt> BankLateInvoiceReceipts => Set<BankLateInvoiceReceipt>();
     public DbSet<MoneyAccount> MoneyAccounts => Set<MoneyAccount>();
     public DbSet<CashOrder> CashOrders => Set<CashOrder>();
     public DbSet<CashInventory> CashInventories => Set<CashInventory>();
@@ -1470,6 +1471,18 @@ public class PaymentContext : DbContext
                 .HasDatabaseName("IX_MoneyBalanceReconciliationResults_ScopeKey_Date");
             entity.HasIndex(e => new { e.CompanyId, e.MoneyAccountId, e.Date })
                 .HasDatabaseName("IX_MoneyBalanceReconciliationResults_Company_Account_Date");
+        });
+
+        modelBuilder.Entity<BankLateInvoiceReceipt>(entity =>
+        {
+            entity.ToTable(table => table.HasCheckConstraint("CK_BankLateInvoiceReceipts_RefundRequiresInvoice",
+                "\"RefundTaskId\" IS NULL OR \"InvoiceId\" IS NOT NULL"));
+            entity.HasKey(row => row.MoneyOperationId);
+            entity.HasOne(row => row.MoneyOperation).WithOne(operation => operation.LateInvoiceReceipt)
+                .HasForeignKey<BankLateInvoiceReceipt>(row => row.MoneyOperationId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(row => row.Invoice).WithMany().HasForeignKey(row => row.InvoiceId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(row => row.RefundTask).WithMany().HasForeignKey(row => row.RefundTaskId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(row => row.RefundTaskId).IsUnique();
         });
 
         modelBuilder.Entity<BankStatementImportBatch>(entity =>

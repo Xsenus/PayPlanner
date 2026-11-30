@@ -69,46 +69,6 @@ public partial class ContractsController
         catch (CryptographicException) { return false; }
     }
 
-    private async Task<DateTime> CalculateConfirmationDueAsync(DateTime now, int actorId, CancellationToken ct)
-    {
-        var zone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, actorId, ct);
-        var localStart = CalendarTimeZoneHelper.ToUserLocal(now, zone);
-        var calendar = await ReadConfirmationCalendarAsync(ct);
-        var date = ProceduralDeadlineCalculator.Calculate(new ProceduralDeadlineCalculationRequest
-        {
-            StartAt = localStart,
-            Rule = "workingDays",
-            DaysToAdd = 3,
-            WorkingDates = calendar.WorkingDates,
-            AdditionalNonWorkingDates = calendar.NonWorkingDates,
-        }).DeadlineAt!.Value;
-        return CalendarTimeZoneHelper.FromUserLocalToUtc(date.Date.Add(localStart.TimeOfDay), zone);
-    }
-
-    private async Task<(List<DateTime> WorkingDates, List<DateTime> NonWorkingDates)> ReadConfirmationCalendarAsync(CancellationToken ct)
-    {
-        var raw = await _db.SystemSettings.AsNoTracking().Where(item => item.Key == "cases.productionCalendar")
-            .Select(item => item.Value).SingleOrDefaultAsync(ct);
-        if (string.IsNullOrWhiteSpace(raw)) return ([], []);
-        try
-        {
-            using var document = JsonDocument.Parse(raw);
-            return (ReadDates("workingDates"), ReadDates("nonWorkingDates"));
-
-            List<DateTime> ReadDates(string name)
-                => document.RootElement.ValueKind == JsonValueKind.Object
-                    && document.RootElement.TryGetProperty(name, out var array) && array.ValueKind == JsonValueKind.Array
-                    ? array.EnumerateArray()
-                        .Where(value => value.ValueKind == JsonValueKind.Object)
-                        .Select(value => value.TryGetProperty("date", out var date) && date.ValueKind == JsonValueKind.String
-                            && DateTime.TryParseExact(date.GetString(), "yyyy-MM-dd", CultureInfo.InvariantCulture,
-                                DateTimeStyles.None, out var result) ? (DateTime?)result : null)
-                        .OfType<DateTime>().ToList()
-                    : [];
-        }
-        catch (JsonException) { return ([], []); }
-    }
-
     private TaskJournalItem MakeTerminationConfirmationTask(Contract contract, ConfirmationRecipient recipient, int actorId,
         DateTime now, DateTime dueAt)
     {

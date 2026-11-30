@@ -3840,7 +3840,7 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
             EffectiveDate = date,
             Reason = "Расторжение",
             ActorUserId = 1,
-            PostedAtUtc = DateTime.UtcNow,
+            PostedAtUtc = DateTime.SpecifyKind(date.AddHours(10), DateTimeKind.Utc),
             Lines = [new InvoiceAccrualReversalLine
             {
                 SourcePaymentId = closed.Id, OriginalAccrualMinor = 1_200_000, RecordedPaymentsMinor = 400_000, AdjustmentMinor = -800_000,
@@ -3854,13 +3854,15 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
                 "Дата;Сумма;Контрагент;Назначение;Номер\n" +
                 "30.04.2026;8000;Синтетический плательщик;Оплата по счету №32;101\n" +
                 "30.04.2026;8000;Синтетический плательщик;Поступление от клиента;102\n" +
-                "30.04.2026;8000;Синтетический плательщик;Оплата по счету №33;103\n",
+                "30.04.2026;8000;Синтетический плательщик;Оплата по счету №33;103\n" +
+                "30.04.2026;8000;Синтетический плательщик;Оплата по договору №32;104\n" +
+                "29.04.2026;8000;Синтетический плательщик;Оплата по счету №32;105\n",
                 "late-receipt.csv"), CancellationToken.None);
         var report = Assert.IsType<BankStatementImportResultDto>(Assert.IsType<OkObjectResult>(action.Result).Value);
-        Assert.Equal(3, report.Created);
+        Assert.Equal(5, report.Created);
         var operations = await db.MoneyOperations.AsNoTracking().OrderBy(item => item.PaymentOrderNumber).ToArrayAsync();
-        Assert.Equal(3, operations.Length);
-        Assert.All(operations.Take(2), late =>
+        Assert.Equal(5, operations.Length);
+        Assert.All(new[] { operations[0], operations[1], operations[3], operations[4] }, late =>
         {
             Assert.Equal(8_000m, late.Amount);
             Assert.Null(late.LinkedInvoiceId);
@@ -3880,6 +3882,70 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         var visibleOptions = Assert.IsAssignableFrom<IReadOnlyList<MoneyOperationInvoiceCandidateDto>>(
             Assert.IsType<OkObjectResult>(selection.Result).Value);
         Assert.DoesNotContain(visibleOptions, candidate => candidate.InvoiceId == closed.InvoiceId);
+
+        var reviews = await db.BankLateInvoiceReceipts.AsNoTracking().OrderBy(item => item.MoneyOperationId).ToArrayAsync();
+        Assert.Equal(4, reviews.Length);
+        Assert.Equal(closed.InvoiceId, Assert.Single(reviews, row => row.MoneyOperationId == operations[0].Id).InvoiceId);
+        Assert.Null(Assert.Single(reviews, row => row.MoneyOperationId == operations[1].Id).InvoiceId);
+        Assert.Null(Assert.Single(reviews, row => row.MoneyOperationId == operations[3].Id).InvoiceId);
+        Assert.Equal(closed.InvoiceId, Assert.Single(reviews, row => row.MoneyOperationId == operations[4].Id).InvoiceId);
+
+        var actor = await db.Users.SingleAsync(item => item.Email == "bank-import-case@example.test");
+        var reason = new MoneyOperationsController.RequestLateReceiptRefund("Вернуть оплату по закрытому счёту");
+        Assert.IsType<ForbidResult>(await controller.RequestRefundForLateReceipt(operations[0].Id, reason, default));
+        db.RolePermissions.AddRange(new[] { RolePermissionCatalog.AccrualReversals, RolePermissionCatalog.Tasks }
+            .Select(section => new RolePermission
+            {
+                RoleId = actor.RoleId,
+                Section = section,
+                CanView = true,
+                CanCreate = true,
+                ViewScope = DataVisibilityScope.All,
+            }));
+        await db.SaveChangesAsync();
+        Assert.IsType<BadRequestObjectResult>(await controller.RequestRefundForLateReceipt(operations[0].Id, new(" "), default));
+        Assert.IsType<BadRequestObjectResult>(await controller.RequestRefundForLateReceipt(operations[1].Id, reason, default));
+        var sameDay = Assert.IsType<BadRequestObjectResult>(await controller.RequestRefundForLateReceipt(operations[4].Id, reason, default));
+        Assert.Contains("По дате выписки", Assert.IsType<string>(sameDay.Value));
+        Assert.IsType<NotFoundResult>(await controller.RequestRefundForLateReceipt(operations[2].Id, reason, default));
+        Assert.IsType<BadRequestObjectResult>(await controller.Ignore(operations[0].Id, default));
+        Assert.IsType<BadRequestObjectResult>(await controller.LinkInvoice(operations[0].Id, new() { InvoiceId = open.InvoiceId!.Value }, default));
+        Assert.IsType<BadRequestObjectResult>(await controller.Update(operations[0].Id, operations[0], default));
+        Assert.Empty(await db.TaskJournalItems.ToArrayAsync());
+
+        var first = Assert.IsType<MoneyOperationsController.LateReceiptRefundResult>(Assert.IsType<OkObjectResult>(
+            await controller.RequestRefundForLateReceipt(operations[0].Id, reason, default)).Value);
+        var retry = Assert.IsType<MoneyOperationsController.LateReceiptRefundResult>(Assert.IsType<OkObjectResult>(
+            await controller.RequestRefundForLateReceipt(operations[0].Id, reason, default)).Value);
+        Assert.False(first.AlreadyRequested);
+        Assert.True(retry.AlreadyRequested);
+        var task = await db.TaskJournalItems.SingleAsync();
+        Assert.Equal(actor.Id, task.AssigneeUserId);
+        Assert.Equal(TaskClientBillingClassification.Internal, task.ClientBillingClassification);
+        Assert.InRange(task.DueAt, task.CreatedAt.AddHours(23), task.CreatedAt.AddDays(4));
+        Assert.Contains("счёт № 32", task.Description);
+        Assert.Contains(reason.Reason!, task.Description);
+        Assert.Equal(task.Id, (await db.BankLateInvoiceReceipts.SingleAsync(item => item.MoneyOperationId == operations[0].Id)).RefundTaskId);
+        Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "LATE_RECEIPT_REFUND_REQUESTED").ToArrayAsync());
+
+        var page = await controller.GetPaged(null, null, MoneyOperationSource.Bank, null, null);
+        var pageModel = Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(page.Result).Value);
+        var bankItem = Assert.Single(pageModel.Items, item => item.Id == operations[0].Id);
+        Assert.True(bankItem.IsLateInvoiceReceipt);
+        Assert.True(bankItem.HasLateReceiptInvoice);
+        Assert.True(bankItem.LateReceiptRefundRequested);
+        Assert.Null(bankItem.LinkedInvoiceId);
+
+        var rollback = Assert.IsType<BankStatementImportRollbackResultDto>(Assert.IsType<OkObjectResult>(
+            (await controller.RollbackBankStatementImport(report.BatchId!.Value, default)).Result).Value);
+        Assert.Equal(3, rollback.DeletedOperations);
+        Assert.Equal(2, rollback.SkippedRows);
+        var preserved = await db.MoneyOperations.AsNoTracking().SingleAsync(item => item.Id == operations[0].Id);
+        Assert.Equal(8_000m, preserved.Amount);
+        Assert.Null(preserved.LinkedInvoiceId);
+        Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, preserved.MatchStatus);
+        Assert.False(await db.MoneyOperations.AnyAsync(item => item.Direction == MoneyOperationDirection.Expense));
+        Assert.Empty(await db.ClientBalanceTransactions.ToArrayAsync());
 
         Payment Header(string number, decimal amount, decimal paid) => new()
         {

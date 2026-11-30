@@ -1019,7 +1019,7 @@ public partial class ContractsController : ControllerBase
             var reversals = await ReadTerminationReversalsAsync(contract, ct);
             WriteTerminationProcess(draft, date, terms, request.Reason, request.FinancialTerms,
                 BuildTerminationSnapshot(contract, GetTerminationDebts(contract, reversals), reversals), reviewed, now);
-            var dueAt = await CalculateConfirmationDueAsync(now, actorId, ct);
+            var dueAt = await WorkingDayDeadline.CalculateAsync(_db, now, actorId, days: 3, ct);
             var delivery = new ContractTerminationConfirmationRequest
             {
                 Id = Guid.NewGuid(),

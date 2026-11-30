@@ -46,6 +46,11 @@ public class MoneyOperation
     // Assigned by the import service, never by the public money-operation form.
     [JsonIgnore]
     public string? SourceMovementKey { get; set; }
+    [JsonIgnore]
+    public BankLateInvoiceReceipt? LateInvoiceReceipt { get; set; }
+    public bool IsLateInvoiceReceipt => LateInvoiceReceipt != null;
+    public bool HasLateReceiptInvoice => LateInvoiceReceipt?.InvoiceId.HasValue == true;
+    public bool LateReceiptRefundRequested => LateInvoiceReceipt?.RefundTaskId.HasValue == true;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? UpdatedAt { get; set; }
     public ICollection<CashOrder> CashOrders { get; set; } = new List<CashOrder>();

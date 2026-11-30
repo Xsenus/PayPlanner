@@ -2057,6 +2057,9 @@ export interface MoneyOperation {
   linkedInvoiceNumber?: string | null;
   linkedInvoiceDate?: string | null;
   isInvoiceLinkProtected?: boolean;
+  isLateInvoiceReceipt?: boolean;
+  hasLateReceiptInvoice?: boolean;
+  lateReceiptRefundRequested?: boolean;
   linkedContractId?: number | null;
   linkedContractNumber?: string | null;
   linkedActId?: number | null;
