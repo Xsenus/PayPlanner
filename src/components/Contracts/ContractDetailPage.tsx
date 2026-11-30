@@ -29,6 +29,7 @@ import { MessengerDocumentDeliveryModal } from '../Cases/MessengerDocumentDelive
 import { ElectronicSignatureModal } from '../Documents/ElectronicSignatureModal';
 import { DocumentImagePrintDialog } from '../Documents/DocumentImagePrintDialog';
 import type { DocumentImagePrintOptions } from '../../types/documentImagePrint';
+import { ContractTerminationDialog, type ContractTerminationDraft } from './ContractTerminationDialog';
 
 interface Props {
   contractId: number;
@@ -178,7 +179,7 @@ export function ContractDetailPage({
   const { user } = useAuth();
   const isAdmin = (user?.role?.name ?? '').toLowerCase() === 'admin';
   const toast = useToast();
-  const { confirm, prompt } = useDialog();
+  const { prompt } = useDialog();
   const rolePermissions = useRolePermissions(user?.role?.id);
   const canView = rolePermissions.contracts.canView;
   const canExport = rolePermissions.contracts.canExport;
@@ -220,6 +221,17 @@ export function ContractDetailPage({
   const [saving, setSaving] = useState(false);
   const [workflowSaving, setWorkflowSaving] = useState(false);
   const [editMode, setEditMode] = useState(false);
+  const canTerminate = canView && (isAdmin || rolePermissions.contracts.canEdit);
+  const terminationOwner = useDocumentDeliveryOwner(JSON.stringify([
+    detailScope, user?.companyIds, user?.departmentId, rolePermissions.contracts, canTerminate, canViewInvoices,
+    requiresFinancialActionReason, contract?.status, editMode,
+  ]));
+  const [terminationDraft, setTerminationDraft] = useState<{
+    scope: string; owner: DocumentDeliveryRead; open: boolean; fields: ContractTerminationDraft;
+  } | null>(null);
+  useEffect(() => {
+    setTerminationDraft(draft => draft?.scope === terminationOwner.scope ? draft : null);
+  }, [terminationOwner.scope]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [messengerDeliveryOpen, setMessengerDeliveryOpen] = useState<string | null>(null);
   const [electronicSignatureOpen, setElectronicSignatureOpen] = useState<string | null>(null);
@@ -822,95 +834,55 @@ export function ContractDetailPage({
     });
   };
 
-  const runWorkflowAction = async (action: 'markNotSigned' | 'sendToSigning' | 'markConcluded' | 'terminate' | 'cancel') => {
-    if (!contract || workflowSaving) return;
+  const openTermination = () => {
+    if (!canTerminate || !contract || contract.id !== contractId || editMode || workflowSaving || terminationOwner.busy
+      || contract.status === 'Terminated' || contract.status === 'Cancelled') return;
+    const owner = terminationOwner.capture();
+    if (!owner) return;
+    setTerminationDraft(previous => ({
+      scope: terminationOwner.scope,
+      owner,
+      open: true,
+      fields: previous?.scope === terminationOwner.scope && previous.owner.isCurrent()
+        ? previous.fields : { date: todayYMD(), terms: '', reason: '', financialTerms: '' },
+    }));
+  };
 
-    let terminatePayload:
-      | { terminationDate: string; terms: string; reason?: string | null; financialTerms?: string | null }
-      | null = null;
-    let cancelReason: string | null = null;
-
-    if (action === 'terminate') {
-      const terminationDate = (await prompt({
-        title: 'Дата расторжения договора',
-        label: 'Дата расторжения',
-        defaultValue: todayYMD(),
-        inputType: 'date',
-        confirmLabel: 'Продолжить',
-        cancelLabel: 'Отмена',
-      }))?.trim();
-      if (!terminationDate) return;
-
-      const terms = (await prompt({
-        title: 'Условия расторжения договора',
-        label: 'Условия расторжения',
-        multiline: true,
-        confirmLabel: 'Продолжить',
-        cancelLabel: 'Отмена',
-      }))?.trim();
-      if (!terms) {
-        toast.error('Условия расторжения обязательны.', 'Договоры');
+  const submitTermination = async (input: ContractTerminationDraft, owner: DocumentDeliveryRead) => {
+    if (!canTerminate || !owner.isCurrent() || contract?.id !== contractId || workflowSaving || editMode) return;
+    const operation = terminationOwner.begin('terminate');
+    if (!operation) return;
+    try {
+      // A previous write may have succeeded without returning a response.
+      const current = await apiService.getContract(contractId, { cache: 'no-store' });
+      if (!operation.isCurrent()) return;
+      if (current?.id !== contractId) throw new Error('Не удалось подтвердить текущий договор.');
+      if (current.status === 'Cancelled' || current.status === 'Terminated') {
+        setContract(current);
+        setTerminationDraft(null);
+        if (current.status === 'Terminated') toast.success('Расторжение уже оформлено.', 'Договоры');
+        else toast.error('Договор аннулирован.', 'Договоры');
         return;
       }
-
-      const reason = (await prompt({
-        title: 'Причина расторжения договора',
-        label: requiresFinancialActionReason ? 'Причина расторжения' : 'Причина расторжения (необязательно)',
-        multiline: true,
-        confirmLabel: 'Продолжить',
-        cancelLabel: 'Отмена',
-      }))?.trim();
-      if (requiresFinancialActionReason && !reason) {
-        toast.error('Причина расторжения обязательна и будет сохранена в журнале.', 'Договоры');
-        return;
+      const updated = await apiService.terminateContract(
+        contractId, input.date, input.terms, input.reason || null, input.financialTerms || null,
+      );
+      if (!operation.isCurrent()) return;
+      if (updated?.id !== contractId || updated.status !== 'Terminated') {
+        throw new Error('CRM не подтвердила расторжение договора.');
       }
-
-      let financialTerms: string | null = null;
-      try {
-        const terminationCheck = await apiService.getContractTerminationCheck(contract.id);
-        if (terminationCheck.hasUnpaidInvoices) {
-          const proceed = await confirm({
-            title: 'Продолжить расторжение?',
-            description: `По договору есть неоплаченные счета: ${terminationCheck.unpaidInvoiceCount} шт. на сумму ${formatAmount(terminationCheck.unpaidInvoiceAmount)} ₽.`,
-            confirmLabel: 'Продолжить',
-            cancelLabel: 'Отмена',
-            variant: 'danger',
-          });
-          if (!proceed) return;
-
-          financialTerms = (await prompt({
-            title: 'Финансовые условия',
-            label: 'Финансовые условия по неоплаченным счетам',
-            multiline: true,
-            confirmLabel: 'Продолжить',
-            cancelLabel: 'Отмена',
-          }))?.trim() || null;
-          if (!financialTerms) {
-            toast.error('Заполните финансовые условия, чтобы расторгнуть договор с неоплаченными счетами.', 'Договоры');
-            return;
-          }
-        } else {
-          financialTerms = (await prompt({
-            title: 'Финансовые условия',
-            label: 'Финансовые условия (необязательно)',
-            multiline: true,
-            confirmLabel: 'Продолжить',
-            cancelLabel: 'Отмена',
-          }))?.trim() || null;
-        }
-      } catch (error) {
-        toast.error(extractDisplayErrorMessage(error, 'Не удалось проверить неоплаченные счета договора'), 'Договоры');
-        return;
-      }
-
-      terminatePayload = {
-        terminationDate,
-        terms,
-        reason: reason || null,
-        financialTerms,
-      };
+      setContract(updated);
+      setAmountInput(formatAmountInput(updated.billingMode === 'Fixed' ? updated.amount : null));
+      setTerminationDraft(null);
+      toast.success('Договор расторгнут.', 'Статус договора обновлён');
+    } finally {
+      operation.finish();
     }
+  };
 
+  const runWorkflowAction = async (action: 'markNotSigned' | 'sendToSigning' | 'markConcluded' | 'cancel') => {
+    if (!contract || workflowSaving || terminationOwner.busy || terminationDraft?.open) return;
+    let cancelReason: string | null = null;
     if (action === 'cancel') {
       const reason = (await prompt({
         title: 'Аннулирование договора',
@@ -964,15 +936,6 @@ export function ContractDetailPage({
         if (reason === undefined) return;
         updatedContract = await apiService.updateContractStatus(contract.id, 'Concluded', reason);
         successMessage = 'Договор отмечен подписанным.';
-      } else if (action === 'terminate' && terminatePayload) {
-        updatedContract = await apiService.terminateContract(
-          contract.id,
-          terminatePayload.terminationDate,
-          terminatePayload.terms,
-          terminatePayload.reason,
-          terminatePayload.financialTerms,
-        );
-        successMessage = 'Договор расторгнут.';
       } else if (action === 'cancel' && cancelReason) {
         updatedContract = await apiService.cancelContract(contract.id, cancelReason);
         successMessage = 'Договор аннулирован.';
@@ -1123,18 +1086,19 @@ export function ContractDetailPage({
   const isTerminated = contract?.status === 'Terminated';
   const isCancelled = contract?.status === 'Cancelled';
   const canCreateTerminationAgreement = Boolean(isTerminated && contract?.terminationDate && contract?.terminationTerms);
-  const notSignedDisabled = workflowSaving || editMode || contract?.status === 'NotSigned' || isTerminated || isCancelled;
-  const workflowDisabled = workflowSaving || editMode || isTerminated || isCancelled;
-  const terminateDisabled = workflowSaving || editMode || isTerminated || isCancelled;
+  const workflowBusy = workflowSaving || terminationOwner.busy || Boolean(terminationDraft?.open && terminationDraft.owner.isCurrent());
+  const notSignedDisabled = workflowBusy || editMode || contract?.status === 'NotSigned' || isTerminated || isCancelled;
+  const workflowDisabled = workflowBusy || editMode || isTerminated || isCancelled;
+  const terminateDisabled = !canTerminate || workflowBusy || editMode || isTerminated || isCancelled;
   const cancelDisabled =
-    workflowSaving ||
+    workflowBusy ||
     editMode ||
     !contract?.status ||
     !cancellableContractStatuses.includes(contract.status);
 
   if (!canView || (loadError?.scope === detailScope && !contract)) {
     return <div className="space-y-3 p-3 lg:p-4">
-      <button type="button" onClick={() => { printOwner.invalidate(); delivery.invalidate(); onBack(); }} className="inline-flex items-center gap-2 rounded border px-3 py-2"><ArrowLeft className="h-4 w-4" />Назад</button>
+      <button type="button" onClick={() => { printOwner.invalidate(); delivery.invalidate(); terminationOwner.invalidate(); onBack(); }} className="inline-flex items-center gap-2 rounded border px-3 py-2"><ArrowLeft className="h-4 w-4" />Назад</button>
       <p role="alert">{!canView ? 'Нет доступа к договору.' : loadError?.message}</p>
     </div>;
   }
@@ -1149,7 +1113,7 @@ export function ContractDetailPage({
   return (
     <div className="p-6">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <button onClick={() => { printOwner.invalidate(); delivery.invalidate(); onBack(); }} className="inline-flex items-center gap-2 rounded border px-3 py-2">
+        <button onClick={() => { printOwner.invalidate(); delivery.invalidate(); terminationOwner.invalidate(); onBack(); }} className="inline-flex items-center gap-2 rounded border px-3 py-2">
           <ArrowLeft className="h-4 w-4" />
           Назад
         </button>
@@ -1262,12 +1226,12 @@ export function ContractDetailPage({
           </button>
           <button
             type="button"
-            onClick={() => void runWorkflowAction('terminate')}
+            onClick={openTermination}
             disabled={terminateDisabled}
             className="inline-flex items-center gap-2 rounded border border-orange-200 px-3 py-2 text-sm text-orange-700 disabled:opacity-60"
           >
             {workflowSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileX className="h-4 w-4" />}
-            Расторгнуть
+            {terminationDraft?.scope === terminationOwner.scope && !terminationDraft.open ? 'Продолжить расторжение' : 'Расторгнуть'}
           </button>
           <button
             type="button"
@@ -2399,6 +2363,15 @@ export function ContractDetailPage({
         onApply={handleApplyCounterparties}
         onClose={() => setPickerOpen(false)}
       />
+      {terminationDraft?.open && terminationDraft.scope === terminationOwner.scope && terminationDraft.owner.isCurrent()
+        && canTerminate && !isTerminated && !isCancelled && !editMode ? (
+          <ContractTerminationDialog contractId={contract.id} number={contract.number || String(contract.id)}
+            draft={terminationDraft.fields} requiresReason={requiresFinancialActionReason} canViewInvoices={canViewInvoices}
+            owner={terminationDraft.owner}
+            onChange={fields => setTerminationDraft(previous => previous?.owner === terminationDraft.owner ? { ...previous, fields } : previous)}
+            onClose={() => setTerminationDraft(previous => previous?.owner === terminationDraft.owner ? { ...previous, open: false } : previous)}
+            onSubmit={input => submitTermination(input, terminationDraft.owner)} />
+        ) : null}
       {imagePrintRequest && canView && canExport && contract.id === contractId && imagePrintRequest.scope === printScope && imagePrintRequest.documentId === contract.id ? (
         <DocumentImagePrintDialog key={`${contract.id}:${imagePrintRequest.generation}`} owner={imagePrintRequest.owner}
           documentName={`Договор № ${contract.number || contract.id}`} initialOptions={imagePrintRequest.initialOptions}

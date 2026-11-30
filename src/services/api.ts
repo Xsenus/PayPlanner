@@ -3823,8 +3823,8 @@ export class ApiService {
     return this.request<PagedResult<Contract>>(`/contracts${q}`, { signal: options?.signal });
   }
 
-  async getContract(id: number) {
-    return this.request<Contract>(`/contracts/${id}`);
+  async getContract(id: number, options?: Pick<RequestInit, 'cache'>) {
+    return this.request<Contract>(`/contracts/${id}`, options);
   }
 
   async getNextContractNumber(date: string, excludeId?: number) {
@@ -3905,8 +3905,8 @@ export class ApiService {
     return this.request<Contract>(`/contracts/${id}/mark-not-signed`, { method: 'POST' });
   }
 
-  async getContractTerminationCheck(id: number) {
-    return this.request<ContractTerminationCheck>(`/contracts/${id}/termination-check`);
+  async getContractTerminationCheck(id: number, signal?: AbortSignal) {
+    return this.request<ContractTerminationCheck>(`/contracts/${id}/termination-check`, { signal, cache: 'no-store' });
   }
 
   async updateContractStatus(id: number, status: ContractStatus, reason?: string | null) {
