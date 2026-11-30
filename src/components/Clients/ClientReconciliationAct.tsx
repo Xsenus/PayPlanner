@@ -12,10 +12,10 @@ import {
   Save,
   Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useUserTimeZone } from "../../hooks/useUserTimeZone";
-import { apiService, type ReconciliationCompanyParty } from "../../services/api";
+import { apiService, type PagedResult, type ReconciliationCompanyParty } from "../../services/api";
 import type {
   Act,
   Client,
@@ -28,9 +28,9 @@ import type {
 import { todayYMD, toRuDate } from "../../utils/dateUtils";
 import { formatCurrencySmart } from "../../utils/formatters";
 import {
-  buildReconciliationRows,
+  buildReconciliation,
   type ReconciliationRow,
-  roundMoney,
+  type ReconciliationTotals,
 } from "./clientReconciliationActUtils";
 
 type ReconciliationStatus =
@@ -120,6 +120,34 @@ function extractItems<T>(response: MaybePaged<T> | null | undefined): T[] {
   if (!response) return [];
   if (Array.isArray(response)) return response;
   return Array.isArray(response.items) ? response.items : [];
+}
+
+async function readReconciliationPages<T extends { id: number }>(
+  fetchPage: (page: number) => Promise<PagedResult<T>>,
+  signal: AbortSignal,
+): Promise<T[]> {
+  const first = await fetchPage(1);
+  const { total, pageSize } = first;
+  const fail = () => new Error("Список операций изменился во время загрузки. Обновите акт сверки.");
+  if (!Number.isSafeInteger(total) || total < 0 || !Number.isSafeInteger(pageSize) || pageSize < 1) {
+    throw fail();
+  }
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const items = new Map<number, T>();
+  for (let page = 1; page <= pages; page++) {
+    signal.throwIfAborted();
+    const response = page === 1 ? first : await fetchPage(page);
+    const expectedSize = Math.min(pageSize, total - (page - 1) * pageSize);
+    if (response.page !== page || response.total !== total || response.pageSize !== pageSize
+        || response.items.length !== expectedSize) {
+      throw fail();
+    }
+    for (const item of response.items) {
+      if (items.has(item.id)) throw fail();
+      items.set(item.id, item);
+    }
+  }
+  return [...items.values()];
 }
 
 function formatMoney(value: number) {
@@ -251,10 +279,13 @@ function getCleanDocumentNumber(row: ReconciliationRow) {
 }
 
 function getOperationName(row: ReconciliationRow, side: "executor" | "client") {
+  if (row.accountedInInvoice) {
+    return "Акт к счёту";
+  }
   if (row.sourceKind === "payment") {
     return row.documentType === "Аванс" ? "Аванс" : "Оплата";
   }
-  if (row.sourceKind === "balance") {
+  if (row.sourceKind === "balance" || row.sourceKind === "reversal" || row.sourceKind === "accrualReconciliation") {
     return row.documentType;
   }
 
@@ -325,7 +356,7 @@ function buildReconciliationExcelHtml({
 }: {
   draft: ReconciliationDraft;
   rows: ReconciliationRow[];
-  totals: { debit: number; credit: number; balance: number };
+  totals: ReconciliationTotals;
   executor: ReconciliationParty;
   client: ReconciliationParty;
   counterpartyRows?: "filled" | "blank";
@@ -350,6 +381,8 @@ function buildReconciliationExcelHtml({
 
   const balanceDebit = totals.balance > 0 ? totals.balance : 0;
   const balanceCredit = totals.balance < 0 ? Math.abs(totals.balance) : 0;
+  const openingDebit = Math.max(0, totals.openingBalance);
+  const openingCredit = Math.max(0, -totals.openingBalance);
 
   return `\uFEFF<!doctype html>
 <html>
@@ -527,7 +560,12 @@ function buildReconciliationExcelHtml({
       </tr>
     </thead>
     <tbody>
-      <tr class="balance-row"><td colspan="2">Сальдо начальное</td><td></td><td></td><td colspan="2">Сальдо начальное</td><td></td><td></td></tr>
+      <tr class="balance-row">
+        <td colspan="2">Сальдо начальное</td>
+        <td class="amount">${escapeHtml(formatAccountingMoney(openingDebit))}</td>
+        <td class="amount">${escapeHtml(formatAccountingMoney(openingCredit))}</td>
+        <td colspan="2">Сальдо начальное</td><td></td><td></td>
+      </tr>
       ${rowsHtml || `<tr><td colspan="8" style="text-align:center">За выбранный период операций нет.</td></tr>`}
       <tr class="total">
         <td colspan="2">Обороты за период</td>
@@ -622,6 +660,7 @@ export function ClientReconciliationAct({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [savedLabel, setSavedLabel] = useState<string | null>(null);
+  const activeLoad = useRef<AbortController | null>(null);
   const timeZoneId = useUserTimeZone();
 
   const updateDraft = useCallback(
@@ -633,6 +672,10 @@ export function ClientReconciliationAct({
   );
 
   const loadData = useCallback(async () => {
+    activeLoad.current?.abort();
+    const request = new AbortController();
+    activeLoad.current = request;
+    const { signal } = request;
     setLoading(true);
     setLoadError(null);
 
@@ -650,64 +693,68 @@ export function ClientReconciliationAct({
           clientId,
           sortBy: "title",
           sortDir: "asc",
-        }),
-        apiService.getContracts({
+        }, { signal }),
+        readReconciliationPages(page => apiService.getContracts({
           clientId,
-          page: 1,
-          pageSize: 500,
+          page,
+          pageSize: 200,
+        }, { signal }), signal),
+        readReconciliationPages(page => apiService.getInvoices({
+          clientId,
+          page,
+          pageSize: 200,
           sortBy: "date",
           sortDir: "desc",
-        }),
-        apiService.getInvoices({
+        }, { signal }), signal),
+        readReconciliationPages(page => apiService.getPaymentsV2({
           clientId,
-          page: 1,
-          pageSize: 500,
+          page,
+          pageSize: 200,
           sortBy: "date",
           sortDir: "desc",
-        }),
-        apiService.getPaymentsV2({
+        }, { signal }), signal),
+        readReconciliationPages(page => apiService.getActs({
           clientId,
-          page: 1,
-          pageSize: 500,
+          page,
+          pageSize: 200,
           sortBy: "date",
           sortDir: "desc",
-        }),
-        apiService.getActs({
-          clientId,
-          page: 1,
-          pageSize: 500,
-          sortBy: "date",
-          sortDir: "desc",
-        }),
-        apiService.getClientBalanceTransactions(clientId),
+        }, { signal }), signal),
+        apiService.getClientBalanceTransactions(clientId, { signal }),
         apiService.getReconciliationCompanyParty(clientId).catch(() => null),
       ]);
 
+      if (signal.aborted) return;
       setCases(extractItems<ClientCase>(casesResponse));
-      setContracts(extractItems<Contract>(contractsResponse));
-      setInvoices(extractItems<Invoice>(invoicesResponse));
-      setPayments(extractItems<Payment>(paymentsResponse));
-      setActs(extractItems<Act>(actsResponse));
+      setContracts(contractsResponse);
+      setInvoices(invoicesResponse);
+      setPayments(paymentsResponse);
+      setActs(actsResponse);
       setBalanceTransactions(balanceTransactionsResponse);
       setCompanyProfile(companyProfileResponse);
     } catch (error) {
+      if (signal.aborted) return;
       setLoadError(
         error instanceof Error
           ? error.message
           : "Не удалось загрузить данные для акта сверки.",
       );
     } finally {
-      setLoading(false);
+      if (!signal.aborted) {
+        setLoading(false);
+        request.abort();
+      }
     }
   }, [clientId]);
 
   useEffect(() => {
     void loadData();
+    return () => activeLoad.current?.abort();
   }, [loadData]);
 
-  const rows = useMemo(
+  const { rows, totals } = useMemo(
     () =>
-      buildReconciliationRows({
+      buildReconciliation({
         invoices,
         payments,
         acts,
@@ -737,19 +784,6 @@ export function ClientReconciliationAct({
       payments,
       timeZoneId,
     ],
-  );
-
-  const totals = useMemo(
-    () =>
-      rows.reduce(
-        (acc, row) => ({
-          debit: roundMoney(acc.debit + row.debit),
-          credit: roundMoney(acc.credit + row.credit),
-          balance: row.balance,
-        }),
-        { debit: 0, credit: 0, balance: 0 },
-      ),
-    [rows],
   );
 
   const selectedCase = useMemo(
@@ -1021,7 +1055,7 @@ export function ClientReconciliationAct({
             <button
               type="button"
               onClick={exportExcel}
-              disabled={loading}
+              disabled={loading || Boolean(loadError)}
               className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Download className="h-4 w-4" />
@@ -1030,7 +1064,7 @@ export function ClientReconciliationAct({
             <button
               type="button"
               onClick={printReconciliationAct}
-              disabled={loading}
+              disabled={loading || Boolean(loadError)}
               className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Printer className="h-4 w-4" />
@@ -1130,8 +1164,14 @@ export function ClientReconciliationAct({
             </thead>
             <tbody className="bg-white text-slate-800">
               <tr>
-                <td className="border border-slate-300 px-3 py-2" colSpan={4}>
+                <td className="border border-slate-300 px-3 py-2" colSpan={2}>
                   Сальдо начальное
+                </td>
+                <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-right">
+                  {formatAccountingMoney(Math.max(0, totals.openingBalance))}
+                </td>
+                <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-right">
+                  {formatAccountingMoney(Math.max(0, -totals.openingBalance))}
                 </td>
                 <td className="border border-slate-300 px-3 py-2" colSpan={4}>
                   Сальдо начальное

@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ClientReconciliationAct } from "./ClientReconciliationAct";
-import { buildReconciliationRows } from "./clientReconciliationActUtils";
+import { buildReconciliation } from "./clientReconciliationActUtils";
 import { apiService } from "../../services/api";
 import type { Act, Client, ClientBalanceTransaction, Contract, Invoice, Payment } from "../../types";
 
@@ -95,11 +95,14 @@ function balanceTransaction(
   } as ClientBalanceTransaction;
 }
 
-describe("buildReconciliationRows", () => {
-  it("builds a running balance from invoices, acts and actual payments", () => {
-    const rows = buildReconciliationRows({
+describe("buildReconciliation", () => {
+  it("shows partial acts without repeating the invoice amount in the balance", () => {
+    const { rows } = buildReconciliation({
       invoices: [invoice()],
-      acts: [act()],
+      acts: [
+        act({ creationMode: "Partial" }),
+        act({ id: 31, amount: 8000, creationMode: "Partial", date: "2026-01-25" }),
+      ],
       payments: [payment()],
       periodFrom: "2026-01-01",
       periodTo: "2026-01-31",
@@ -110,12 +113,160 @@ describe("buildReconciliationRows", () => {
       includePayments: true,
     });
 
-    expect(rows.map((row) => row.documentType)).toEqual(["Счёт", "Платёж", "Акт"]);
-    expect(rows.map((row) => row.balance)).toEqual([10000, 7000, 9000]);
+    expect(rows.map((row) => row.documentType)).toEqual(["Счёт", "Платёж", "Акт", "Акт"]);
+    expect(rows.map((row) => row.balance)).toEqual([10000, 7000, 7000, 7000]);
+    expect(rows.slice(2)).toMatchObject([
+      { debit: 0, credit: 0, accountedInInvoice: true },
+      { debit: 0, credit: 0, accountedInInvoice: true },
+    ]);
+  });
+
+  it("keeps a standalone act with the same document number as an invoice", () => {
+    const { rows } = buildReconciliation({
+      invoices: [invoice()],
+      acts: [act({ number: "15", invoiceNumber: "15", invoiceId: null })],
+      payments: [],
+      periodFrom: "2026-01-01",
+      periodTo: "2026-01-31",
+      caseId: "all",
+      contractId: "all",
+      includeInvoices: true,
+      includeActs: true,
+      includePayments: false,
+    });
+
+    expect(rows.map((row) => row.balance)).toEqual([10000, 12000]);
+    expect(rows[1]).toMatchObject({ debit: 2000, accountedInInvoice: false });
+  });
+
+  it("uses the invoice month in the combined report and the act month in an acts-only report", () => {
+    const options = {
+      invoices: [invoice()],
+      acts: [act({ date: "2026-02-03", amount: 10000 })],
+      payments: [payment({ date: "2026-02-04" })],
+      periodFrom: "2026-02-01",
+      periodTo: "2026-02-28",
+      caseId: "all",
+      contractId: "all",
+      includeInvoices: true,
+      includeActs: true,
+      includePayments: true,
+    };
+
+    const { rows: january } = buildReconciliation({ ...options, periodFrom: "2026-01-01", periodTo: "2026-01-31" });
+    const { rows: february, totals } = buildReconciliation(options);
+    const { rows: bothMonths } = buildReconciliation({ ...options, periodFrom: "2026-01-01" });
+    const { rows: actsOnly } = buildReconciliation({ ...options, includeInvoices: false });
+
+    expect(january).toMatchObject([{ sourceKind: "invoice", debit: 10000, balance: 10000 }]);
+    expect(february).toMatchObject([
+      { sourceKind: "act", date: "2026-02-03", debit: 0, credit: 0, accountedInInvoice: true },
+      { sourceKind: "payment", credit: 3000, balance: 7000 },
+    ]);
+    expect(totals).toEqual({ openingBalance: 10000, debit: 0, credit: 3000, balance: 7000 });
+    expect(bothMonths.at(-1)?.balance).toBe(7000);
+    expect(actsOnly[0]).toMatchObject({ sourceKind: "act", debit: 10000, accountedInInvoice: false });
+  });
+
+  it("keeps the separate storno date and carries the prior invoice and receipt into opening balance", () => {
+    const options = {
+      invoices: [invoice({
+        invoiceEntityId: 900,
+        amount: 100000,
+        accrualReversal: { id: "posting", effectiveDate: "2026-02-05", adjustment: -60000, accruedBefore: 100000, adjustedAccrual: 40000 },
+      })],
+      acts: [act({ date: "2026-02-03", amount: 40000 })],
+      payments: [
+        payment({ id: 10, invoiceId: 900, documentKind: "Invoice", amount: 100000, paidAmount: 40000 }),
+        payment({ invoiceId: 900, documentKind: "Payment", amount: 40000, paidAmount: 40000, contractId: null, clientCaseId: null }),
+      ],
+      periodFrom: "2026-02-01",
+      periodTo: "2026-02-28",
+      caseId: "7",
+      contractId: "5",
+      includeInvoices: true,
+      includeActs: true,
+      includePayments: true,
+    };
+    const february = buildReconciliation(options);
+    expect(february.rows).toMatchObject([
+      { sourceKind: "act", accountedInInvoice: true, balance: 60000 },
+      { sourceKind: "reversal", date: "2026-02-05", debit: -60000, credit: 0, balance: 0 },
+    ]);
+    expect(february.totals).toEqual({ openingBalance: 60000, debit: -60000, credit: 0, balance: 0 });
+    const january = buildReconciliation({ ...options, periodFrom: "2026-01-01", periodTo: "2026-01-31" });
+    expect(january.rows.map(row => row.sourceId)).toEqual([10, 20]);
+    expect(january.totals).toEqual({ openingBalance: 0, debit: 100000, credit: 40000, balance: 60000 });
+    const emptyPeriod = buildReconciliation({ ...options, periodFrom: "2026-01-14", periodTo: "2026-01-31" });
+    expect(emptyPeriod.rows).toEqual([]);
+    expect(emptyPeriod.totals).toEqual({ openingBalance: 60000, debit: 0, credit: 0, balance: 60000 });
+  });
+
+  it.each(["Income", "Expense"] as const)("explains the existing accrual difference and records only the storno in its own row for %s", (type) => {
+    const { rows, totals } = buildReconciliation({
+      invoices: [invoice({
+        type,
+        amount: 100000,
+        accrualReversal: { id: "posting", effectiveDate: "2026-02-05", adjustment: -40000, accruedBefore: 90000, adjustedAccrual: 50000 },
+      })],
+      payments: [payment({ id: 10, documentKind: "Invoice", type, amount: 100000, paidAmount: 50000 })],
+      acts: [],
+      periodFrom: "2026-01-01",
+      periodTo: "2026-02-28",
+      caseId: "all",
+      contractId: "all",
+      includeInvoices: true,
+      includeActs: true,
+      includePayments: true,
+    });
+    expect(rows.map(row => row.sourceKind)).toEqual(["invoice", "payment", "accrualReconciliation", "reversal"]);
+    const accrualSide = type === "Expense" ? "credit" : "debit";
+    expect(rows.map(row => row[accrualSide])).toEqual([100000, 0, -10000, -40000]);
+    expect(totals).toEqual({ openingBalance: 0, debit: 50000, credit: 50000, balance: 0 });
+  });
+
+  it("keeps the balance at 63,000 when partial acts explicitly link to a receipt under the invoice", () => {
+    const { rows, totals } = buildReconciliation({
+      invoices: [invoice({ amount: 100000, invoiceEntityId: 900 })],
+      acts: [
+        act({ invoiceId: 20, amount: 80000, creationMode: "Partial" }),
+        act({ id: 31, invoiceId: 10, amount: 20000, creationMode: "Partial" }),
+      ],
+      payments: [payment({ invoiceId: 900, documentKind: "Payment", amount: 37000, paidAmount: 37000 })],
+      periodFrom: "2026-01-01",
+      periodTo: "2026-01-31",
+      caseId: "all",
+      contractId: "all",
+      includeInvoices: true,
+      includeActs: true,
+      includePayments: true,
+    });
+    expect(rows.filter(row => row.sourceKind === "act").map(row => row.accountedInInvoice)).toEqual([true, true]);
+    expect(totals).toEqual({ openingBalance: 0, debit: 100000, credit: 37000, balance: 63000 });
+  });
+
+  it.each([
+    { reason: "cancelled", linkedInvoice: invoice({ status: "Cancelled" }) },
+    { reason: "excluded by contract", linkedInvoice: invoice({ contractId: 6 }) },
+  ])("counts the act when its invoice is $reason", ({ linkedInvoice }) => {
+    const { rows } = buildReconciliation({
+      invoices: [linkedInvoice],
+      acts: [act()],
+      payments: [],
+      periodFrom: "2026-01-01",
+      periodTo: "2026-01-31",
+      caseId: "all",
+      contractId: "5",
+      includeInvoices: true,
+      includeActs: true,
+      includePayments: false,
+    });
+
+    expect(rows).toMatchObject([{ sourceKind: "act", debit: 2000, balance: 2000 }]);
   });
 
   it("shows an accepted unallocated payment as an advance without duplicating the balance transaction", () => {
-    const rows = buildReconciliationRows({
+    const { rows } = buildReconciliation({
       invoices: [invoice()],
       acts: [],
       payments: [
@@ -145,7 +296,7 @@ describe("buildReconciliationRows", () => {
   });
 
   it("includes accepted advance balance transactions when payments are hidden", () => {
-    const rows = buildReconciliationRows({
+    const { rows } = buildReconciliation({
       invoices: [invoice()],
       acts: [],
       payments: [
@@ -174,7 +325,7 @@ describe("buildReconciliationRows", () => {
   });
 
   it("hides advance review payments when advances are disabled", () => {
-    const rows = buildReconciliationRows({
+    const { rows } = buildReconciliation({
       invoices: [invoice()],
       acts: [],
       payments: [
@@ -203,7 +354,7 @@ describe("buildReconciliationRows", () => {
   });
 
   it("does not include cancelled documents and unpaid planned payments", () => {
-    const rows = buildReconciliationRows({
+    const { rows } = buildReconciliation({
       invoices: [
         invoice(),
         invoice({
@@ -238,7 +389,7 @@ describe("buildReconciliationRows", () => {
   });
 
   it("uses the profile time zone when fallback dates are UTC instants", () => {
-    const rows = buildReconciliationRows({
+    const { rows } = buildReconciliation({
       invoices: [
         invoice({
           date: "",
@@ -377,7 +528,8 @@ describe("ClientReconciliationAct", () => {
     expect(screen.getAllByText("Обороты за период").length).toBeGreaterThan(0);
     expect(screen.getByText("Продажа (№15 от 10.01.2026)")).toBeTruthy();
     expect(screen.getAllByText("Оплата (от 12.01.2026)").length).toBeGreaterThan(0);
-    expect(screen.getByText("Продажа (№4 от 20.01.2026)")).toBeTruthy();
+    expect(screen.getAllByText("Акт к счёту (№4 от 20.01.2026)")).toHaveLength(2);
+    expect(screen.getAllByText("7 000,00").length).toBeGreaterThan(0);
     expect(screen.getByText(/задолженность ООО Ромашка перед ООО ЭлитПраво/)).toBeTruthy();
   });
 
@@ -427,11 +579,79 @@ describe("ClientReconciliationAct", () => {
     const html = await blob.text();
     expect(html).toContain("По данным ООО ЭлитПраво");
     expect(html).toContain("Продажа (№15 от 10.01.2026)");
+    expect(html).toContain("Акт к счёту (№4 от 20.01.2026)");
+    expect(html).toContain("7 000,00");
     expect(downloadedFileName).toMatch(/akt-sverki-.+\.xls/);
 
     clickSpy.mockRestore();
     createObjectUrl.mockRestore();
     revokeObjectUrl.mockRestore();
+  });
+
+  it("loads older invoice pages and uses the same opening balance and storno in the report and Excel", async () => {
+    window.localStorage.setItem("pp.client_reconciliation_act.1.v1", JSON.stringify({
+      periodFrom: "2026-02-01",
+      periodTo: "2026-02-28",
+    }));
+    apiMock.getInvoices
+      .mockResolvedValueOnce({
+        items: [invoice({ id: 11, number: "16", date: "2026-03-01" })],
+        total: 2, page: 1, pageSize: 1,
+      })
+      .mockResolvedValueOnce({
+        items: [invoice({
+          accrualReversal: { id: "posting", effectiveDate: "2026-02-05", adjustment: -7000, accruedBefore: 10000, adjustedAccrual: 3000 },
+        })],
+        total: 2, page: 2, pageSize: 1,
+      });
+    const createObjectUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:reconciliation");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    render(<ClientReconciliationAct clientId={1} clientName="ООО Ромашка" client={null} />);
+    const lines = await screen.findAllByText("Сторно начислений (№15 от 05.02.2026)");
+    expect(lines).toHaveLength(2);
+    expect(apiMock.getInvoices).toHaveBeenCalledWith(expect.objectContaining({ page: 2 }), expect.anything());
+    const opening = screen.getAllByText("Сальдо начальное")[0].closest("tr");
+    expect(opening?.cells[1].textContent?.trim()).toBe("7 000,00");
+    expect(lines[0].closest("tr")?.cells[2].textContent?.trim()).toBe("-7 000,00");
+    expect(screen.getByText(/задолженности нет/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Excel/i }));
+    const blob = createObjectUrl.mock.calls.map(([value]) => value).find(
+      (value): value is Blob => value instanceof Blob && value.type === "application/vnd.ms-excel;charset=utf-8",
+    );
+    if (!blob) throw new Error("Excel export blob was not created");
+    const exported = new DOMParser().parseFromString(await blob.text(), "text/html");
+    const exportedRows = [...exported.querySelectorAll("tr")];
+    expect(exportedRows.find(row => row.cells[0]?.textContent === "Сальдо начальное")?.cells[1].textContent).toBe("7 000,00");
+    expect(exportedRows.find(row => row.cells[1]?.textContent?.includes("Сторно начислений"))?.cells[2].textContent).toBe("-7 000,00");
+    expect(exported.body.textContent).toContain("задолженности нет");
+
+    const writePrint = vi.fn();
+    const print = vi.fn();
+    vi.spyOn(window, "open").mockReturnValue({
+      document: { open: vi.fn(), write: writePrint, close: vi.fn() },
+      focus: vi.fn(),
+      print,
+    } as unknown as Window);
+    fireEvent.click(screen.getByRole("button", { name: /PDF/i }));
+    const printed = new DOMParser().parseFromString(String(writePrint.mock.calls[0]?.[0]), "text/html");
+    const printedRows = [...printed.querySelectorAll("tr")];
+    expect(printedRows.find(row => row.cells[0]?.textContent === "Сальдо начальное")?.cells[1].textContent).toBe("7 000,00");
+    expect(printedRows.find(row => row.cells[1]?.textContent?.includes("Сторно начислений"))?.cells[2].textContent).toBe("-7 000,00");
+    await waitFor(() => expect(print).toHaveBeenCalledOnce());
+  });
+
+  it("blocks export if pagination returns the same operation twice", async () => {
+    apiMock.getInvoices
+      .mockResolvedValueOnce({ items: [invoice()], total: 2, page: 1, pageSize: 1 })
+      .mockResolvedValueOnce({ items: [invoice()], total: 2, page: 2, pageSize: 1 });
+
+    render(<ClientReconciliationAct clientId={1} clientName="ООО Ромашка" client={null} />);
+    expect(await screen.findByText(/список операций изменился во время загрузки/i)).toBeTruthy();
+    expect((screen.getByRole("button", { name: /Excel/i }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: /PDF/i }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("toggles advance rows in the reconciliation act and exports them when enabled", async () => {
@@ -539,12 +759,6 @@ describe("ClientReconciliationAct", () => {
         total: 1,
       },
     });
-    apiMock.getActs.mockResolvedValueOnce({
-      items: [],
-      total: 0,
-      page: 1,
-      pageSize: 500,
-    });
 
     render(
       <ClientReconciliationAct
@@ -577,6 +791,7 @@ describe("ClientReconciliationAct", () => {
     expect(writtenHtml).toContain("width: 265mm");
     expect(writtenHtml).toContain("По данным ООО ЭлитПраво, руб.");
     expect(writtenHtml).toContain("Продажа (№15 от 10.01.2026)");
+    expect(writtenHtml).toContain("Акт к счёту (№4 от 20.01.2026)");
     expect(writtenHtml).toContain("10 000,00");
     expect(writtenHtml).toContain("<strong>на ");
     expect(writtenHtml).toContain("задолженности нет</strong>");

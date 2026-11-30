@@ -4030,7 +4030,9 @@ public class InvoicesController : ControllerBase
                 : query.OrderBy(x => x.Payment.CreatedAt),
             _ => desc
                 ? query.OrderByDescending(x => x.Payment.Invoice != null ? x.Payment.Invoice.Date : (x.Payment.AccountDate ?? x.Payment.Date))
-                : query.OrderBy(x => x.Payment.Invoice != null ? x.Payment.Invoice.Date : (x.Payment.AccountDate ?? x.Payment.Date)),
+                    .ThenByDescending(x => x.Payment.Id)
+                : query.OrderBy(x => x.Payment.Invoice != null ? x.Payment.Invoice.Date : (x.Payment.AccountDate ?? x.Payment.Date))
+                    .ThenBy(x => x.Payment.Id),
         };
     }
 

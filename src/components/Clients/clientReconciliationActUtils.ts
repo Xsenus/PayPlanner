@@ -2,7 +2,7 @@ import type { Act, ClientBalanceTransaction, Invoice, Payment } from "../../type
 import { toDateInputValue, toRuDate } from "../../utils/dateUtils";
 import { toTimeZoneDateKey } from "../../utils/timeZoneDate";
 
-type ReconciliationSourceKind = "invoice" | "act" | "payment" | "balance";
+type ReconciliationSourceKind = "invoice" | "act" | "payment" | "balance" | "accrualReconciliation" | "reversal";
 
 export type ReconciliationRow = {
   index: number;
@@ -16,6 +16,7 @@ export type ReconciliationRow = {
   note: string;
   sourceKind: ReconciliationSourceKind;
   sourceId: number;
+  accountedInInvoice?: boolean;
 };
 
 export type BuildReconciliationRowsOptions = {
@@ -34,11 +35,15 @@ export type BuildReconciliationRowsOptions = {
   timeZoneId?: string | null;
 };
 
+export type ReconciliationTotals = { openingBalance: number; debit: number; credit: number; balance: number };
+
 const SOURCE_ORDER: Record<ReconciliationSourceKind, number> = {
   invoice: 1,
   act: 2,
   payment: 3,
   balance: 4,
+  accrualReconciliation: 5,
+  reversal: 6,
 };
 
 const BALANCE_TRANSACTION_LABELS: Record<ClientBalanceTransaction["type"], string> = {
@@ -64,12 +69,7 @@ function normalizeDate(value: string | Date | null | undefined, timeZoneId?: str
   return toDateInputValue(value);
 }
 
-function isWithinPeriod(date: string, from: string, to: string) {
-  if (!date) return false;
-  if (from && date < from) return false;
-  if (to && date > to) return false;
-  return true;
-}
+const isThroughPeriodEnd = (date: string, to: string) => Boolean(date && (!to || date <= to));
 
 function selectedNumber(value: string) {
   if (value === "all") return null;
@@ -104,28 +104,26 @@ function invoiceMatchesCase(invoice: Invoice, caseId: number | null) {
 function paymentMatchesCase(
   payment: Payment,
   caseId: number | null,
-  invoiceById: Map<number, Invoice>,
+  invoiceByEntityId: Map<number, Invoice>,
 ) {
   if (!caseId) return true;
   if (payment.clientCaseId === caseId || payment.clientCase?.id === caseId) {
     return true;
   }
-  const invoice = payment.invoiceId ? invoiceById.get(payment.invoiceId) : null;
-  return invoice ? invoiceMatchesCase(invoice, caseId) : false;
-}
-
-function actMatchesCase(
-  act: Act,
-  caseId: number | null,
-  invoiceById: Map<number, Invoice>,
-) {
-  if (!caseId) return true;
-  const invoice = act.invoiceId ? invoiceById.get(act.invoiceId) : null;
+  const invoice = payment.invoiceId ? invoiceByEntityId.get(payment.invoiceId) : null;
   return invoice ? invoiceMatchesCase(invoice, caseId) : false;
 }
 
 function matchesContract(contractId: number | null | undefined, selectedId: number | null) {
   return !selectedId || contractId === selectedId;
+}
+
+function matchingKnownInvoiceParties(
+  document: Pick<Invoice, "clientId" | "legalEntityId" | "sellerCompanyId" | "sellerBranchId">,
+  invoice: Invoice,
+) {
+  const keys = ["clientId", "legalEntityId", "sellerCompanyId", "sellerBranchId"] as const;
+  return keys.every(key => document[key] == null || invoice[key] == null || document[key] === invoice[key]);
 }
 
 function isCancelledWorkflow(status: string | null | undefined) {
@@ -185,7 +183,31 @@ function createInvoiceRow(invoice: Invoice, timeZoneId?: string | null): Omit<Re
   };
 }
 
-function createActRow(act: Act, timeZoneId?: string | null): Omit<ReconciliationRow, "index" | "balance"> {
+function createInvoiceAdjustmentRow(
+  invoice: Invoice,
+  date: string,
+  amount: number,
+  sourceKind: "accrualReconciliation" | "reversal",
+): Omit<ReconciliationRow, "index" | "balance"> {
+  const isExpense = invoice.type === "Expense";
+  const documentType = sourceKind === "reversal" ? "Сторно начислений" : "Уточнение начислений";
+  const documentNumber = invoice.number ? `№${invoice.number}` : `ID ${invoice.id}`;
+  return {
+    date, documentNumber, documentType,
+    description: `${documentType} по счёту ${documentNumber}`,
+    debit: isExpense ? 0 : amount,
+    credit: isExpense ? amount : 0,
+    note: "",
+    sourceKind,
+    sourceId: invoice.id,
+  };
+}
+
+function createActRow(
+  act: Act,
+  accountedInInvoice: boolean,
+  timeZoneId?: string | null,
+): Omit<ReconciliationRow, "index" | "balance"> {
   const amount = Number(act.amount ?? 0);
   const isExpense = act.type === "Expense";
   const date = normalizeDate(act.date || act.createdAt, timeZoneId);
@@ -200,11 +222,15 @@ function createActRow(act: Act, timeZoneId?: string | null): Omit<Reconciliation
       act.title,
       act.comment,
     ]),
-    debit: isExpense ? 0 : amount,
-    credit: isExpense ? amount : 0,
-    note: act.workflowStatus ? `Статус документа: ${act.workflowStatus}` : "",
+    debit: accountedInInvoice || isExpense ? 0 : amount,
+    credit: accountedInInvoice || !isExpense ? 0 : amount,
+    note: compactText([
+      accountedInInvoice ? "Сумма учтена по связанному счёту" : null,
+      act.workflowStatus ? `Статус документа: ${act.workflowStatus}` : null,
+    ]),
     sourceKind: "act",
     sourceId: act.id,
+    accountedInInvoice,
   };
 }
 
@@ -266,7 +292,7 @@ function createBalanceTransactionRow(
   };
 }
 
-export function buildReconciliationRows({
+export function buildReconciliation({
   invoices,
   payments,
   acts,
@@ -280,24 +306,49 @@ export function buildReconciliationRows({
   includeAdvances = false,
   balanceTransactions = [],
   timeZoneId,
-}: BuildReconciliationRowsOptions): ReconciliationRow[] {
+}: BuildReconciliationRowsOptions): { rows: ReconciliationRow[]; totals: ReconciliationTotals } {
+  const totals: ReconciliationTotals = { openingBalance: 0, debit: 0, credit: 0, balance: 0 };
+  if (periodFrom && periodTo && periodFrom > periodTo) return { rows: [], totals };
+
   const selectedCaseId = selectedNumber(caseId);
   const selectedContractId = selectedNumber(contractId);
   const invoiceById = new Map(invoices.map((invoice) => [invoice.id, invoice]));
+  const invoiceByEntityId = new Map(invoices.flatMap(invoice => invoice.invoiceEntityId != null
+    ? [[invoice.invoiceEntityId, invoice] as const] : []));
+  const accountingInvoices = new Map<number, Invoice>();
   const paymentById = new Map(payments.map((payment) => [payment.id, payment]));
+  const paidInvoiceReceipts = new Set(payments.flatMap(payment => {
+    if (payment.documentKind !== "Payment" || !payment.invoiceId || isCancelledWorkflow(payment.status) || !isActualPayment(payment)) return [];
+    const invoice = invoiceByEntityId.get(payment.invoiceId);
+    return !invoice || matchingKnownInvoiceParties(payment, invoice) ? [`${payment.invoiceId}:${payment.type}`] : [];
+  }));
   const includedPaymentIds = new Set<number>();
-  const rows: Array<Omit<ReconciliationRow, "index" | "balance">> = [];
+  const history: Array<Omit<ReconciliationRow, "index" | "balance">> = [];
 
   if (includeInvoices) {
     invoices.forEach((invoice) => {
-      if (isCancelledWorkflow(invoice.status) || isCancelledWorkflow(invoice.workflowStatus)) {
+      const reversal = invoice.accrualReversal;
+      if (!reversal && (isCancelledWorkflow(invoice.status) || isCancelledWorkflow(invoice.workflowStatus))) {
         return;
       }
       const date = normalizeDate(invoice.date || invoice.createdAt, timeZoneId);
-      if (!isWithinPeriod(date, periodFrom, periodTo)) return;
+      if (!date) return;
       if (!invoiceMatchesCase(invoice, selectedCaseId)) return;
       if (!matchesContract(invoice.contractId, selectedContractId)) return;
-      rows.push(createInvoiceRow(invoice, timeZoneId));
+      // The invoice remains the basis for accounting when the act falls in another period.
+      accountingInvoices.set(invoice.id, invoice);
+      if (isThroughPeriodEnd(date, periodTo)) history.push(createInvoiceRow(invoice, timeZoneId));
+      if (reversal) {
+        const effectiveDate = normalizeDate(reversal.effectiveDate, timeZoneId);
+        if (!isThroughPeriodEnd(effectiveDate, periodTo)) return;
+        // Date any difference in the accrued basis at the documented settlement.
+        // An older cancellation may have a known amount without a reliable date.
+        const basisDifference = roundMoney(reversal.adjustedAccrual - reversal.adjustment - invoice.amount);
+        if (basisDifference !== 0) {
+          history.push(createInvoiceAdjustmentRow(invoice, effectiveDate, basisDifference, "accrualReconciliation"));
+        }
+        history.push(createInvoiceAdjustmentRow(invoice, effectiveDate, reversal.adjustment, "reversal"));
+      }
     });
   }
 
@@ -307,10 +358,16 @@ export function buildReconciliationRows({
         return;
       }
       const date = normalizeDate(act.date || act.createdAt, timeZoneId);
-      if (!isWithinPeriod(date, periodFrom, periodTo)) return;
-      if (!actMatchesCase(act, selectedCaseId, invoiceById)) return;
-      if (!matchesContract(act.contractId, selectedContractId)) return;
-      rows.push(createActRow(act, timeZoneId));
+      if (!isThroughPeriodEnd(date, periodTo)) return;
+      const linkedPayment = act.invoiceId ? paymentById.get(act.invoiceId) : undefined;
+      const invoice = act.invoiceId ? invoiceById.get(act.invoiceId) ?? (linkedPayment?.invoiceId
+        ? invoiceByEntityId.get(linkedPayment.invoiceId) : undefined) : undefined;
+      if (selectedCaseId && (!invoice || !invoiceMatchesCase(invoice, selectedCaseId))) return;
+      if (!matchesContract(act.contractId ?? invoice?.contractId, selectedContractId)) return;
+      const accountedInInvoice = invoice !== undefined && accountingInvoices.has(invoice.id)
+        && (!act.type || act.type === invoice.type)
+        && matchingKnownInvoiceParties(act, invoice);
+      history.push(createActRow(act, accountedInInvoice, timeZoneId));
     });
   }
 
@@ -319,15 +376,17 @@ export function buildReconciliationRows({
       if (isCancelledWorkflow(payment.status) || !isActualPayment(payment)) {
         return;
       }
+      if (payment.documentKind === "Invoice" && paidInvoiceReceipts.has(`${payment.invoiceId}:${payment.type}`)) return;
       if (!includeAdvances && isAdvanceReviewPayment(payment)) {
         return;
       }
       const date = getPaymentActualDate(payment, timeZoneId);
-      if (!isWithinPeriod(date, periodFrom, periodTo)) return;
-      if (!paymentMatchesCase(payment, selectedCaseId, invoiceById)) return;
-      if (!matchesContract(payment.contractId, selectedContractId)) return;
+      if (!isThroughPeriodEnd(date, periodTo)) return;
+      if (!paymentMatchesCase(payment, selectedCaseId, invoiceByEntityId)) return;
+      const invoice = payment.invoiceId ? invoiceByEntityId.get(payment.invoiceId) : undefined;
+      if (!matchesContract(payment.contractId ?? invoice?.contractId, selectedContractId)) return;
       includedPaymentIds.add(payment.id);
-      rows.push(createPaymentRow(payment, timeZoneId));
+      history.push(createPaymentRow(payment, timeZoneId));
     });
   }
 
@@ -335,12 +394,12 @@ export function buildReconciliationRows({
     balanceTransactions.forEach((transaction) => {
       const date = normalizeDate(transaction.createdAt, timeZoneId);
       const payment = transaction.paymentId ? paymentById.get(transaction.paymentId) : null;
-      const invoice = transaction.invoiceId ? invoiceById.get(transaction.invoiceId) : null;
+      const invoice = transaction.invoiceId ? invoiceByEntityId.get(transaction.invoiceId) : null;
 
-      if (!isWithinPeriod(date, periodFrom, periodTo)) return;
+      if (!isThroughPeriodEnd(date, periodTo)) return;
       if (selectedCaseId) {
         const caseMatched =
-          (payment ? paymentMatchesCase(payment, selectedCaseId, invoiceById) : false) ||
+          (payment ? paymentMatchesCase(payment, selectedCaseId, invoiceByEntityId) : false) ||
           (invoice ? invoiceMatchesCase(invoice, selectedCaseId) : false);
         if (!caseMatched) return;
       }
@@ -357,25 +416,22 @@ export function buildReconciliationRows({
       ) {
         return;
       }
-      rows.push(createBalanceTransactionRow(transaction, timeZoneId));
+      history.push(createBalanceTransactionRow(transaction, timeZoneId));
     });
   }
 
-  let balance = 0;
-  return rows
-    .sort((left, right) => {
-      const dateCompare = left.date.localeCompare(right.date);
-      if (dateCompare !== 0) return dateCompare;
-      const sourceCompare = SOURCE_ORDER[left.sourceKind] - SOURCE_ORDER[right.sourceKind];
-      if (sourceCompare !== 0) return sourceCompare;
-      return left.sourceId - right.sourceId;
-    })
-    .map((row, index) => {
-      balance = roundMoney(balance + row.debit - row.credit);
-      return {
-        ...row,
-        index: index + 1,
-        balance,
-      };
-    });
+  history.sort((left, right) => left.date.localeCompare(right.date)
+    || SOURCE_ORDER[left.sourceKind] - SOURCE_ORDER[right.sourceKind] || left.sourceId - right.sourceId);
+  const rows: ReconciliationRow[] = [];
+  for (const row of history) {
+    totals.balance = roundMoney(totals.balance + row.debit - row.credit);
+    if (periodFrom && row.date < periodFrom) {
+      totals.openingBalance = totals.balance;
+      continue;
+    }
+    totals.debit = roundMoney(totals.debit + row.debit);
+    totals.credit = roundMoney(totals.credit + row.credit);
+    rows.push({ ...row, index: rows.length + 1, balance: totals.balance });
+  }
+  return { rows, totals };
 }
