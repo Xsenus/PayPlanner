@@ -90,7 +90,7 @@ describe('shared safe bulk billing dialog', () => {
     expect((screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
     await waitFor(() => expect((screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' }) as HTMLButtonElement).disabled).toBe(false));
-    expect(mocks.get).toHaveBeenCalledExactlyOnceWith(2); submit();
+    expect(mocks.get).toHaveBeenCalledExactlyOnceWith(2, { cache: 'no-store' }); submit();
     await screen.findByText(/Изменено: 1.*Уже установлен нужный учёт: 1.*Конфликтов: 0/);
     expect(mocks.bulk.mock.calls[1][0]).toEqual({ ids: [2], billingClassification: 'internal', includeCompleted: false,
       expectedUpdatedAtById: { '2': '2026-10-24T03:04:05.1111111Z' } });
@@ -106,7 +106,7 @@ describe('shared safe bulk billing dialog', () => {
     await screen.findByText(/Изменено: 1.*Пропущено: 1/);
     fireEvent.click(screen.getByRole('button', { name: 'Включить договорные задачи и обновить' }));
     await waitFor(() => expect((screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' }) as HTMLButtonElement).disabled).toBe(false));
-    expect(mocks.get).toHaveBeenCalledExactlyOnceWith(2);
+    expect(mocks.get).toHaveBeenCalledExactlyOnceWith(2, { cache: 'no-store' });
     expect(mocks.bulk).toHaveBeenCalledTimes(1);
     submit();
     await screen.findByText(/Изменено: 2.*Пропущено: 0/);
@@ -202,6 +202,74 @@ describe('shared safe bulk billing dialog', () => {
     submit();
     await screen.findByText(/Изменено: 1/);
     expect(mocks.bulk.mock.calls[1][0].expectedUpdatedAtById).toEqual({ 1: '2026-10-24T04:04:05.1111111Z' });
+  });
+  it('keeps current task restrictions and past server-only denials out of the same retry', async () => {
+    const tasks = Array.from({ length: 6 }, (_, index) => ({ ...rows[0], id: index + 1, title: `Строка ${index + 1}` }));
+    const rejected = result([3, 4], 'skipped');
+    mocks.bulk.mockResolvedValueOnce({ requested: 6, updated: 0, unchanged: 0, skipped: 2, conflicted: 4,
+      items: [...result([1, 2, 5, 6], 'conflict').items, { ...rejected.items[0], reason: 'paid' }, { ...rejected.items[1], reason: 'forbidden' }] });
+    const fresh = [
+      { ...tasks[0], status: 'cancelled' }, { ...tasks[1], contractorPaymentId: 87 }, tasks[2], tasks[3],
+      { ...tasks[4], status: 'done' }, tasks[5],
+    ];
+    mocks.get.mockImplementation(async (id: number) => ({ ...fresh[id - 1], updatedAt: '2026-10-24T04:04:05.1111111Z' }));
+    render(<Harness tasks={tasks} />); await open(); submit();
+    await screen.findByText(/Пропущено: 2.*Конфликтов: 4/);
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+    await screen.findByText(/Готово к повтору после свежего чтения: 1\./);
+    const results = within(screen.getByLabelText('Построчный итог смены учёта'));
+    expect(results.getByText(/Отменённая задача/)).toBeTruthy();
+    expect(results.getByText(/Выплата исполнителю или её расчёт/)).toBeTruthy();
+    expect(results.getByText(/Есть фактическая выплата/)).toBeTruthy();
+    expect(results.getByText(/Недостаточно прав на изменение задачи/)).toBeTruthy();
+    expect(results.getByText(/Завершённая задача не включена/)).toBeTruthy();
+    submit();
+    await waitFor(() => expect(mocks.bulk).toHaveBeenCalledTimes(2));
+    expect(mocks.bulk.mock.calls[1][0].ids).toEqual([6]);
+    expect(mocks.bulk.mock.calls[1][0].expectedUpdatedAtById).toEqual({ 6: '2026-10-24T04:04:05.1111111Z' });
+    await screen.findByText(/Другие ограничения, вне повтора: 5\./);
+    expect((screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+  it('lets the user explicitly add a completed contract task to the original retry in two steps', async () => {
+    const task = { ...rows[0], status: 'done' as const, billingContractId: 301, billingMode: 'Fixed' as const };
+    mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' });
+    mocks.bulk.mockResolvedValueOnce(result([1], 'skipped'));
+    mocks.get.mockResolvedValue(task);
+    render(<Harness tasks={[task]} />); await open(); submit();
+    await screen.findByText(/Пропущено: 1/);
+    fireEvent.click(screen.getByRole('button', { name: 'Включить договорные задачи и обновить' }));
+    const includeCompleted = await screen.findByRole('button', { name: 'Включить завершённые задачи и обновить' });
+    expect((screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(includeCompleted);
+    await screen.findByText(/Готово к повтору после свежего чтения: 1\./);
+    expect(mocks.bulk).toHaveBeenCalledTimes(1);
+    expect(mocks.get.mock.calls.map(([id]) => id)).toEqual([1, 1]);
+    submit();
+    await screen.findByText(/Изменено: 1/);
+    expect(mocks.bulk.mock.calls[1][0]).toEqual({ ids: [1], billingClassification: 'internal', includeCompleted: true,
+      allowContractClassification: true, expectedUpdatedAtById: { 1: task.updatedAt } });
+  });
+  it('lets a confirmed retry continue with other tasks after contract permission is revoked', async () => {
+    const contract = { ...rows[0], billingContractId: 301, billingMode: 'Actual' as const };
+    const tasks = [contract, rows[1]];
+    mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' });
+    mocks.bulk.mockResolvedValueOnce(result([1, 2], 'conflict'));
+    mocks.get.mockImplementation(async (id: number) => ({ ...tasks[id - 1], updatedAt: '2026-10-24T04:04:05.1111111Z' }));
+    render(<Harness tasks={tasks} />); await open();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Также включить договорные задачи/ }));
+    submit();
+    await screen.findByText(/Конфликтов: 2/);
+    mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'retainContractTasks' });
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+    const continueWithout = await screen.findByRole('button', { name: 'Продолжить без договорных задач' });
+    expect(mocks.get).not.toHaveBeenCalled();
+    fireEvent.click(continueWithout);
+    await screen.findByText(/Готово к повтору после свежего чтения: 1\./);
+    expect(mocks.bulk).toHaveBeenCalledTimes(1);
+    submit();
+    await screen.findByText(/Изменено: 1/);
+    expect(mocks.bulk.mock.calls[1][0].ids).toEqual([2]);
+    expect(mocks.bulk.mock.calls[1][0]).not.toHaveProperty('allowContractClassification');
   });
   it.each([403, 409, 500])('preserves the operation on HTTP %i and never reports partial success', async (code) => {
     mocks.bulk.mockRejectedValueOnce(new Error(`HTTP ${code} - {"message":"Отказ операции"}`));
@@ -417,7 +485,7 @@ describe('shared safe bulk billing dialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
     await waitFor(() => expect((screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' }) as HTMLButtonElement).disabled).toBe(false));
     submit(); await waitFor(() => expect(mocks.bulk).toHaveBeenCalledTimes(2));
-    expect(mocks.get).toHaveBeenCalledExactlyOnceWith(2);
+    expect(mocks.get).toHaveBeenCalledExactlyOnceWith(2, { cache: 'no-store' });
     expect(mocks.bulk.mock.calls[1][0]).toEqual({ ids: [2], billingClassification: 'internal', includeCompleted: false,
       expectedUpdatedAtById: { '2': '2026-10-24T03:04:05.1111111Z' }, allowContractClassification: true });
   });

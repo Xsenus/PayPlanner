@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiService, type ContractTaskBillingMode } from '../../services/api';
 import { useDialog } from '../../hooks/useDialog';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
-import { type TaskBillingBulkItemResult, type TaskBillingBulkResult, type TaskJournalItem } from '../../utils/taskJournalStore';
+import { type TaskBillingBulkItemResult, type TaskBillingBulkReason, type TaskBillingBulkResult, type TaskJournalItem } from '../../utils/taskJournalStore';
 import { TaskBulkBillingDialog } from './TaskBulkBillingDialog';
-import { billingPayload, checkedBillingResult, freezeBillingSelection, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
+import { billingPayload, checkedBillingResult, freezeBillingSelection, getBillingPreviewReason, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
 
 type Params = {
   tasks: TaskJournalItem[];
@@ -21,6 +21,7 @@ type Params = {
 type ActiveSnapshot = BillingSnapshot & { identityKey: string; operationId: number };
 type ContractPolicy = { operationId: number; authorityRevision: number; status: 'loading' | 'ready' | 'failed'; mode: ContractTaskBillingMode; error: string };
 type FreshRead = { ids: number[]; authorityRevision: number };
+type RetryChange = 'includeContracts' | 'includeCompleted' | 'excludeContracts';
 
 /** The controller survives hiding its dialog and changing the visible page. No financial draft is persisted to storage. */
 export function useTaskBulkBilling(params: Params) {
@@ -92,13 +93,33 @@ export function useTaskBulkBilling(params: Params) {
     return () => document.removeEventListener('keydown', guard);
   }, [open]);
 
+  const lastResult = new Map(outcomes.map((item) => [item.id, item]));
   const settled = new Set(outcomes.filter((item) => item.outcome === 'updated' || item.outcome === 'unchanged').map((item) => item.id));
   const remaining = snapshot?.tasks.filter((task) => !settled.has(task.id)) ?? [];
   const freshReadExpired = freshRead !== null && freshRead.authorityRevision !== authorityRef.current.revision;
   const refreshRequired = needsRefresh || freshReadExpired;
   const retryIds = freshRead && !freshReadExpired ? new Set(freshRead.ids) : null;
-  const candidates = retryIds === null ? remaining : remaining.filter((task) => retryIds.has(task.id) && task.billingInvoiceId == null);
+  const policyReady = policy?.status === 'ready' && policy.operationId === snapshot?.operationId
+    && policy.authorityRevision === authorityRef.current.revision;
+  const contractMode = policyReady ? policy.mode : 'retainContractTasks';
+  const retryBlocks = new Map<number, TaskBillingBulkReason>();
+  for (const task of remaining) {
+    if (!retryIds?.has(task.id)) continue;
+    const previous = lastResult.get(task.id)?.reason;
+    // Read access does not disprove a denial of edit access or a payout found in financial history.
+    const reason = previous === 'forbidden' || previous === 'paid' || previous === 'contractorPaymentProtected'
+      ? previous
+      : getBillingPreviewReason(task, target, includeCompleted, allowContracts ? contractMode : 'retainContractTasks');
+    if (reason) retryBlocks.set(task.id, reason);
+  }
+  const candidates = retryIds === null ? remaining : remaining.filter((task) => retryIds.has(task.id) && !retryBlocks.has(task.id));
   const confirmedInvoiceCount = retryIds ? remaining.filter((task) => retryIds.has(task.id) && task.billingInvoiceId != null).length : 0;
+  const hasSkippedReason = (reason: TaskBillingBulkReason) => remaining.some((task) =>
+    (retryIds?.has(task.id) ? retryBlocks.get(task.id) : lastResult.get(task.id)?.reason) === reason);
+  const canIncludeContractsInRetry = policyReady && contractMode === 'allowFutureClassification' && !allowContracts && hasSkippedReason('contractual');
+  const canIncludeCompletedInRetry = policyReady && (!allowContracts || contractMode === 'allowFutureClassification')
+    && !includeCompleted && hasSkippedReason('completedExcluded');
+  const canContinueWithoutContracts = policyReady && contractMode === 'retainContractTasks' && allowContracts && attempted;
   // A row may legitimately disappear from the filtered page during realtime. Its membership is not an authority check.
   const currentOrigin = () => Boolean(snapshot && mounted.current && live.current.identityKey === snapshot.identityKey
     && live.current.scopeKey === snapshot.scopeKey && live.current.canEdit);
@@ -155,10 +176,10 @@ export function useTaskBulkBilling(params: Params) {
         const outcome = merged.get(task.id)?.outcome;
         return outcome !== 'updated' && outcome !== 'unchanged';
       });
-      const confirmedInvoiceIds = unresolved.filter((task) => retryIds?.has(task.id) && task.billingInvoiceId != null).map((task) => task.id);
+      const blockedIds = unresolved.filter((task) => retryBlocks.has(task.id)).map((task) => task.id);
       setOutcomes([...merged.values()]);
-      setFreshRead(confirmedInvoiceIds.length ? { ids: confirmedInvoiceIds, authorityRevision: revision } : null);
-      setRefreshRequired(unresolved.length !== confirmedInvoiceIds.length);
+      setFreshRead(blockedIds.length ? { ids: blockedIds, authorityRevision: revision } : null);
+      setRefreshRequired(unresolved.length !== blockedIds.length);
       // Refresh only the originating visible scope. The frozen result remains available after navigation.
       if (currentOrigin() && revision === authorityRef.current.revision && (result.updated > 0 || result.unchanged > 0)) {
         live.current.onApplied(result);
@@ -172,9 +193,13 @@ export function useTaskBulkBilling(params: Params) {
       }
     } finally { saving.current = false; if (mounted.current) setBusy(false); }
   };
-  const refresh = async (includeContractsInRetry = false) => {
-    if (saving.current || !remaining.length || !currentScope() || (includeContractsInRetry && !canIncludeContractsInRetry)) return;
+  const refresh = async (change?: RetryChange) => {
+    if (saving.current || !remaining.length || !currentScope()
+      || (change === 'includeContracts' && !canIncludeContractsInRetry)
+      || (change === 'includeCompleted' && !canIncludeCompletedInRetry)
+      || (change === 'excludeContracts' && !canContinueWithoutContracts)) return;
     saving.current = true; setBusy(true); setError('');
+    setRefreshRequired(true);
     const owner = snapshot!; const revision = authorityRef.current.revision;
     const ids = remaining.map((task) => task.id);
     const fetched = new Map<number, TaskJournalItem>();
@@ -184,7 +209,8 @@ export function useTaskBulkBilling(params: Params) {
     try {
       const freshPolicy = await loadPolicy(owner);
       if (!freshPolicy || !currentScope() || revision !== authorityRef.current.revision) return;
-      if ((allowContracts || includeContractsInRetry) && freshPolicy.mode !== 'allowFutureClassification') {
+      const nextAllowContracts = change === 'includeContracts' || (allowContracts && change !== 'excludeContracts');
+      if (nextAllowContracts && freshPolicy.mode !== 'allowFutureClassification') {
         setError('Включение договорных задач отключено в настройках. Повтор не отправлен; параметры сохранены.'); return;
       }
       // Existing API has no exact-ID batch read. Bound fresh reads to four in flight and the frozen remainder.
@@ -193,7 +219,7 @@ export function useTaskBulkBilling(params: Params) {
           if (!currentScope() || revision !== authorityRef.current.revision || stopReads) return;
           const id = ids[cursor++];
           try {
-            const task = await apiService.getTaskJournalItem(id);
+            const task = await apiService.getTaskJournalItem(id, { cache: 'no-store' });
             if (!task || task.id !== id) throw new Error('Не удалось подтвердить свежие сведения выбранной задачи.');
             fetched.set(id, task);
           } catch (reason) {
@@ -208,34 +234,33 @@ export function useTaskBulkBilling(params: Params) {
       if (!currentScope() || revision !== authorityRef.current.revision) return;
       ids.forEach((id) => { if (!fetched.has(id) && !failures[id]) failures[id] = 'Свежие сведения не получены; в повтор не включена.'; });
       setSnapshot((previous) => previous ? { ...previous, tasks: previous.tasks.map((task) => fetched.get(task.id) ? { ...fetched.get(task.id)!, updatedAt: fetched.get(task.id)!.updatedAt ?? null } : task) } : previous);
-      if (includeContractsInRetry) setAllowContracts(true);
+      setAllowContracts(nextAllowContracts);
+      if (change === 'includeCompleted') setIncludeCompleted(true);
       setFreshRead({ ids: [...fetched.keys()], authorityRevision: revision });
       setReadErrors(failures); setRefreshRequired(fetched.size === 0);
-      if (Object.keys(failures).length) setError(`Обновлены сведения ${fetched.size} из ${ids.length} оставшихся задач. В повтор войдут только успешно прочитанные строки; остальные сохранены в списке.`);
+      if (Object.keys(failures).length) setError(`Обновлены сведения ${fetched.size} из ${ids.length} оставшихся задач. Строки, которые не удалось прочитать, сохранены в списке.`);
     } catch (reason) {
       if (mounted.current) setError(`${extractDisplayErrorMessage(reason, 'Не удалось обновить выбранные задачи.')} Повтор не отправлен; набор сохранён.`);
     } finally { saving.current = false; if (mounted.current) setBusy(false); }
   };
 
-  const policyReady = policy?.status === 'ready' && policy.operationId === snapshot?.operationId
-    && policy.authorityRevision === authorityRef.current.revision;
-  const canIncludeContractsInRetry = policyReady && policy.mode === 'allowFutureClassification'
-    && !allowContracts && outcomes.some((item) => item.reason === 'contractual');
   const visibleIdentity = !snapshot || (snapshot.identityKey === params.identityKey && params.canEdit);
   return {
     begin, busy, hasDraft: Boolean(snapshot),
     dialog: snapshot && open ? <TaskBulkBillingDialog
       snapshot={visibleIdentity ? snapshot : null} outcomes={visibleIdentity ? outcomes : []} target={target} includeCompleted={includeCompleted}
       policyReady={policyReady} policyLoading={policy?.status === 'loading'} policyError={policy?.error ?? ''}
-      contractMode={policyReady ? policy!.mode : 'retainContractTasks'} allowContracts={allowContracts} onAllowContracts={setAllowContracts}
+      contractMode={contractMode} allowContracts={allowContracts} onAllowContracts={setAllowContracts}
       onPolicyRetry={() => { if (!saving.current && snapshot && currentScope()) void loadPolicy(snapshot); }}
       busy={busy} attempted={attempted} error={visibleIdentity ? error : snapshot.identityKey !== params.identityKey
         ? 'Сотрудник изменился. Исходный набор недоступен в этой сессии.' : 'Право редактирования отозвано. Исходный набор сохранён, отправка заблокирована.'}
-      scopeCurrent={currentScope()} refreshRequired={refreshRequired} remaining={remaining.length} readyCount={candidates.length} readErrors={readErrors}
-      refreshedTaskIds={retryIds} confirmedInvoiceCount={confirmedInvoiceCount} invoiceAccessKey={params.invoiceAccessKey}
+      scopeCurrent={currentScope()} refreshRequired={refreshRequired} remaining={remaining.length} readyCount={candidates.length} readErrors={freshReadExpired ? {} : readErrors}
+      refreshedTaskIds={retryIds} retryBlocks={retryBlocks} confirmedInvoiceCount={confirmedInvoiceCount} invoiceAccessKey={params.invoiceAccessKey}
       canReplace={params.canEdit && !params.loading && params.tasks.length > 0}
       onTarget={setTarget} onIncludeCompleted={setIncludeCompleted} onApply={() => void apply()} onRefresh={() => void refresh()}
-      onIncludeContractsInRetry={canIncludeContractsInRetry ? () => void refresh(true) : undefined}
+      onIncludeContractsInRetry={canIncludeContractsInRetry ? () => void refresh('includeContracts') : undefined}
+      onIncludeCompletedInRetry={canIncludeCompletedInRetry ? () => void refresh('includeCompleted') : undefined}
+      onContinueWithoutContracts={canContinueWithoutContracts ? () => void refresh('excludeContracts') : undefined}
       onReplace={() => void replace()} onClose={() => {
         if (saving.current) return;
         policyRequest.current += 1; setPolicy(null); setOpen(false);

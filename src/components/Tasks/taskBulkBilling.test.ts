@@ -131,6 +131,13 @@ describe('fixed bulk billing contract', () => {
     expect(billingPreview(task(1), 'billable', true)).toContain('клиент и дело');
     expect(billingPreview(task(1, { status: 'done' }), 'internal', true)).toContain('решение принимает сервер');
   });
+  it('requires one billing owner and accepts the legacy spelling of a supported task status', () => {
+    const row = task(1, { clientId: 12, legalEntityId: 24, clientCaseId: 15 });
+    expect(billingPreview(row, 'billable', true)).toBe(BILLING_REASONS.clientCaseRequired);
+    const legacyStatus = { ...row, legalEntityId: null, status: 'DONE' } as unknown as TaskJournalItem;
+    expect(billingPreview(legacyStatus, 'billable', false)).toBe(BILLING_REASONS.completedExcluded);
+    expect(billingPreview(legacyStatus, 'billable', true)).toContain('решение принимает сервер');
+  });
   it.each(['billable', 'internal'] as const)('protects a completed result-triggered payout before any %s no-op assessment', (target) => {
     const row = task(1, { status: 'done', clientId: 12, clientCaseId: 15, clientBillingClassification: target,
       contractorPaymentEnabled: true, contractorPaymentOnResult: true, contractorPaymentId: null, contractorPaymentStatus: '',

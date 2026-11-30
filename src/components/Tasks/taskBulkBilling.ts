@@ -44,26 +44,32 @@ export function billingPayload(tasks: TaskJournalItem[], target: BillingTarget, 
   };
 }
 
-export function billingPreview(task: TaskJournalItem, target: BillingTarget, includeCompleted: boolean, contractMode: ContractTaskBillingMode = 'retainContractTasks'): string {
-  if (task.billingInvoiceId != null) return BILLING_REASONS.invoiced;
-  if (task.contractorPaymentId != null || task.contractorPaymentStatus) return BILLING_REASONS.contractorPaymentProtected;
+export function getBillingPreviewReason(task: TaskJournalItem, target: BillingTarget, includeCompleted: boolean, contractMode: ContractTaskBillingMode = 'retainContractTasks'): TaskBillingBulkReason | null {
+  const status = typeof task.status === 'string' ? task.status.toLowerCase() : '';
+  if (task.billingInvoiceId != null) return 'invoiced';
+  if (task.contractorPaymentId != null || task.contractorPaymentStatus) return 'contractorPaymentProtected';
   // Updating a completed result-triggered task also shifts delayed payout backfill, even before a payment exists.
-  if (task.status === 'done' && task.contractorPaymentEnabled && task.contractorPaymentOnResult) return BILLING_REASONS.contractorPaymentProtected;
+  if (status === 'done' && task.contractorPaymentEnabled && task.contractorPaymentOnResult) return 'contractorPaymentProtected';
   if (task.billingContractId != null || task.billingMode) {
-    if (contractMode !== 'allowFutureClassification' || !Number.isSafeInteger(task.billingContractId)
-      || Number(task.billingContractId) <= 0 || !['Fixed', 'Actual'].includes(task.billingMode ?? '')) return BILLING_REASONS.contractual;
     // Inactive zero defaults are not an obligation; nonzero/malformed saved configuration stays protected.
     if (task.contractorPaymentEnabled || task.contractorPaymentOnResult
       || (task.contractorPaymentAmount != null && task.contractorPaymentAmount !== 0)
       || task.contractorPaymentDueDate != null
-      || (task.contractorPaymentResultDelayDays != null && task.contractorPaymentResultDelayDays !== 0)) return BILLING_REASONS.contractorPaymentProtected;
+      || (task.contractorPaymentResultDelayDays != null && task.contractorPaymentResultDelayDays !== 0)) return 'contractorPaymentProtected';
+    if (contractMode !== 'allowFutureClassification' || !Number.isSafeInteger(task.billingContractId)
+      || Number(task.billingContractId) <= 0 || !['Fixed', 'Actual'].includes(task.billingMode ?? '')) return 'contractual';
   }
-  if (task.status === 'cancelled') return BILLING_REASONS.cancelled;
-  if (task.status === 'done' && !includeCompleted) return BILLING_REASONS.completedExcluded;
-  if (!['new', 'inProgress', 'waiting', 'onApproval', 'approved', 'revision', 'overdueApproval', 'done'].includes(task.status)) return BILLING_REASONS.unsupportedStatus;
-  if (task.clientBillingClassification && !['legacy', 'billable', 'internal'].includes(task.clientBillingClassification)) return BILLING_REASONS.unknownClassification;
-  if (target === 'billable' && (!task.clientCaseId || (!task.clientId && !task.legalEntityId))) return BILLING_REASONS.clientCaseRequired;
-  return 'Предварительно подходит; окончательное решение принимает сервер.';
+  if (status === 'cancelled') return 'cancelled';
+  if (status === 'done' && !includeCompleted) return 'completedExcluded';
+  if (!['new', 'inprogress', 'waiting', 'onapproval', 'approved', 'revision', 'overdueapproval', 'done'].includes(status)) return 'unsupportedStatus';
+  if (task.clientBillingClassification && !['legacy', 'billable', 'internal'].includes(task.clientBillingClassification)) return 'unknownClassification';
+  if (target === 'billable' && (!task.clientCaseId || Boolean(task.clientId) === Boolean(task.legalEntityId))) return 'clientCaseRequired';
+  return null;
+}
+
+export function billingPreview(task: TaskJournalItem, target: BillingTarget, includeCompleted: boolean, contractMode: ContractTaskBillingMode = 'retainContractTasks'): string {
+  const reason = getBillingPreviewReason(task, target, includeCompleted, contractMode);
+  return reason ? BILLING_REASONS[reason] : 'Предварительно подходит; окончательное решение принимает сервер.';
 }
 
 /** Fail closed: HTTP 200 is insufficient evidence of a complete, internally consistent outcome. */
