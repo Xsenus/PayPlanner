@@ -10,6 +10,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Cases;
 using PayPlanner.Api.Services.Clients;
 using PayPlanner.Api.Services.LegalEntities;
 
@@ -505,55 +506,21 @@ public class ClientsController : ControllerBase
             return Ok(Array.Empty<ClientCaseFinanceSummaryDto>());
         }
 
-        var caseIdSet = caseIds.ToHashSet();
-
-        var payments = await _db.Payments
+        var paymentQuery = _db.Payments
             .AsNoTracking()
             .ApplyPaymentVisibility(paymentsVisibility)
             .Include(p => p.InvoiceClientCases)
-            .Where(p => p.Status != PaymentStatus.Cancelled)
             .Where(p =>
                 (p.Type == PaymentType.Income && p.ClientId == id) ||
                 (p.Type == PaymentType.Expense &&
                     (p.ExpenseClientId == id || (p.ExpenseClientId == null && p.ClientId == id))))
             .Where(p =>
                 (p.ClientCaseId.HasValue && caseIds.Contains(p.ClientCaseId.Value)) ||
-                p.InvoiceClientCases.Any(link => caseIds.Contains(link.ClientCaseId)))
-            .ToListAsync(ct);
+                p.InvoiceClientCases.Any(link => caseIds.Contains(link.ClientCaseId)));
+        var payments = await CaseFinanceAccruals.IncludeCaseAccrualSources(_db, paymentQuery).ToListAsync(ct);
 
-        var visiblePayments = InvoiceManagedPaymentRules.FilterVisiblePayments(payments);
-
-        foreach (var payment in visiblePayments)
-        {
-            var linkedCaseIds = payment.InvoiceClientCases
-                .Select(link => link.ClientCaseId)
-                .Concat(payment.ClientCaseId.HasValue ? new[] { payment.ClientCaseId.Value } : Array.Empty<int>())
-                .Where(caseIdSet.Contains)
-                .Distinct();
-
-            foreach (var caseId in linkedCaseIds)
-            {
-                var summary = summaries[caseId];
-                var outstanding = payment.Amount > payment.PaidAmount
-                    ? Math.Round(payment.Amount - payment.PaidAmount, 2)
-                    : 0m;
-
-                if (payment.Type == PaymentType.Income)
-                {
-                    summary.IncomeTotal += payment.Amount;
-                    summary.IncomePaid += payment.PaidAmount;
-                    summary.IncomeOutstanding += outstanding;
-                    summary.IncomeCount += 1;
-                }
-                else
-                {
-                    summary.ExpenseTotal += payment.Amount;
-                    summary.ExpensePaid += payment.PaidAmount;
-                    summary.ExpenseOutstanding += outstanding;
-                    summary.ExpenseCount += 1;
-                }
-            }
-        }
+        var accruals = await CaseFinanceAccruals.ReadAsync(_db, payments, paymentsVisibility, ct);
+        accruals.ApplySummaries(payments, summaries);
 
         return Ok(caseIds.Select(caseId => summaries[caseId]).ToList());
     }

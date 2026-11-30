@@ -3305,6 +3305,29 @@ describe('CaseDetailPage', () => {
     expect(await screen.findByText(/Показаны только доступные вам платежи/u)).toBeTruthy();
   });
 
+  it('shows a reversed installment separately from recorded payments in the finance calendar', async () => {
+    const finance = await apiService.getCaseFinance(15);
+    vi.mocked(apiService.getCaseFinance).mockResolvedValue({
+      ...finance,
+      invoices: finance.invoices.map(invoice => ({
+        ...invoice, amount: 35000, outstandingAmount: 0, status: 'ClosedByTermination',
+      })),
+      payments: [...finance.payments, {
+        id: 102, documentKind: 'Payment', type: 'Income', amount: 0, paidAmount: 0, outstandingAmount: 0,
+        status: 'ClosedByTermination', date: '2026-05-11', plannedDate: '2026-05-11', description: 'Закрытый взнос',
+      }],
+    });
+
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Финансы' }).at(-1)!);
+
+    expect((await screen.findAllByText('Закрыт сторно')).length).toBeGreaterThan(0);
+    const reversed = await screen.findByText('Списано сторно');
+    expect(reversed.parentElement?.parentElement?.textContent).toContain('Закрытый взнос');
+    expect(screen.getAllByText('Оплачено').length).toBeGreaterThan(0);
+  });
+
   it('hides finance tab and skips finance loading without finance permission', async () => {
     window.sessionStorage.setItem(
       detailViewStateKey(15),

@@ -8,6 +8,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Cases;
 using PayPlanner.Api.Services.Companies;
 using PayPlanner.Api.Services.LegalEntities;
 using System.Globalization;
@@ -2185,7 +2186,6 @@ public class LegalEntitiesController : ControllerBase, IAsyncActionFilter
         }
 
         var caseIds = cases.Select(item => item.Id).ToList();
-        var caseIdSet = caseIds.ToHashSet();
         var summaries = cases.ToDictionary(
             item => item.Id,
             item => new ClientCaseFinanceSummaryDto
@@ -2197,11 +2197,10 @@ public class LegalEntitiesController : ControllerBase, IAsyncActionFilter
                 CaseCreatedAt = item.CreatedAt,
             });
 
-        var payments = await _db.Payments
+        var paymentQuery = _db.Payments
             .AsNoTracking()
             .ApplyPaymentVisibility(paymentsVisibility)
             .Include(payment => payment.InvoiceClientCases)
-            .Where(payment => payment.Status != PaymentStatus.Cancelled)
             .Where(payment =>
                 (payment.Type == PaymentType.Income && payment.LegalEntityId == id) ||
                 (payment.Type == PaymentType.Expense &&
@@ -2209,42 +2208,10 @@ public class LegalEntitiesController : ControllerBase, IAsyncActionFilter
                      (payment.ExpenseLegalEntityId == null && payment.LegalEntityId == id))))
             .Where(payment =>
                 (payment.ClientCaseId.HasValue && caseIds.Contains(payment.ClientCaseId.Value)) ||
-                payment.InvoiceClientCases.Any(link => caseIds.Contains(link.ClientCaseId)))
-            .ToListAsync(ct);
-
-        var visiblePayments = InvoiceManagedPaymentRules.FilterVisiblePayments(payments);
-
-        foreach (var payment in visiblePayments)
-        {
-            var linkedCaseIds = payment.InvoiceClientCases
-                .Select(link => link.ClientCaseId)
-                .Concat(payment.ClientCaseId.HasValue ? new[] { payment.ClientCaseId.Value } : Array.Empty<int>())
-                .Where(caseIdSet.Contains)
-                .Distinct();
-
-            foreach (var caseId in linkedCaseIds)
-            {
-                var summary = summaries[caseId];
-                var outstanding = payment.Amount > payment.PaidAmount
-                    ? Math.Round(payment.Amount - payment.PaidAmount, 2)
-                    : 0m;
-
-                if (payment.Type == PaymentType.Income)
-                {
-                    summary.IncomeTotal += payment.Amount;
-                    summary.IncomePaid += payment.PaidAmount;
-                    summary.IncomeOutstanding += outstanding;
-                    summary.IncomeCount += 1;
-                }
-                else
-                {
-                    summary.ExpenseTotal += payment.Amount;
-                    summary.ExpensePaid += payment.PaidAmount;
-                    summary.ExpenseOutstanding += outstanding;
-                    summary.ExpenseCount += 1;
-                }
-            }
-        }
+                payment.InvoiceClientCases.Any(link => caseIds.Contains(link.ClientCaseId)));
+        var payments = await CaseFinanceAccruals.IncludeCaseAccrualSources(_db, paymentQuery).ToListAsync(ct);
+        var accruals = await CaseFinanceAccruals.ReadAsync(_db, payments, paymentsVisibility, ct);
+        accruals.ApplySummaries(payments, summaries);
 
         return Ok(caseIds.Select(caseId => summaries[caseId]).ToList());
     }

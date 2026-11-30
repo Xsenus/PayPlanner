@@ -679,6 +679,7 @@ const PAYMENT_STATUS_LABELS: Record<string, string> = {
   Overdue: 'Просрочен',
   Processing: 'В обработке',
   Cancelled: 'Отменен',
+  ClosedByTermination: 'Закрыт сторно',
 };
 
 const PAYMENT_TYPE_LABELS: Record<string, string> = {
@@ -708,13 +709,14 @@ function formatDocumentKind(value?: string | null) {
 }
 
 type CaseFinancePayment = ClientCaseFinanceDetail['payments'][number];
-type PaymentCalendarState = 'paid' | 'planned' | 'overdue' | 'cancelled';
+type PaymentCalendarState = 'paid' | 'planned' | 'overdue' | 'cancelled' | 'reversed';
 
 const PAYMENT_CALENDAR_LABELS: Record<PaymentCalendarState, string> = {
   paid: 'Оплачено',
   planned: 'Ожидает',
   overdue: 'Просрочено',
   cancelled: 'Отменено',
+  reversed: 'Списано сторно',
 };
 
 const PAYMENT_CALENDAR_CLASSES: Record<PaymentCalendarState, string> = {
@@ -722,6 +724,7 @@ const PAYMENT_CALENDAR_CLASSES: Record<PaymentCalendarState, string> = {
   planned: 'bg-blue-50 text-blue-700 border-blue-200',
   overdue: 'bg-rose-50 text-rose-700 border-rose-200',
   cancelled: 'bg-slate-100 text-slate-600 border-slate-200',
+  reversed: 'bg-slate-100 text-slate-600 border-slate-200',
 };
 
 function getPaymentCalendarDate(payment: CaseFinancePayment) {
@@ -729,6 +732,9 @@ function getPaymentCalendarDate(payment: CaseFinancePayment) {
 }
 
 function getPaymentCalendarState(payment: CaseFinancePayment): PaymentCalendarState {
+  if (payment.status === 'ClosedByTermination') {
+    return 'reversed';
+  }
   const status = String(payment.status ?? '').toLowerCase();
   if (status.includes('cancel') || status.includes('отмен')) {
     return 'cancelled';

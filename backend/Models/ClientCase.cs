@@ -335,6 +335,9 @@ namespace PayPlanner.Api.Models
         public decimal IncomeOutstanding { get; set; }
 
         [NotMapped]
+        internal decimal IncomeAccrualReduction { get; set; }
+
+        [NotMapped]
         public int IncomeCount { get; set; }
 
         [NotMapped]

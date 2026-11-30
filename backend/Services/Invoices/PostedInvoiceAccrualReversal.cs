@@ -5,9 +5,10 @@ using PayPlanner.Api.Models.Responses;
 
 namespace PayPlanner.Api.Services.Invoices;
 
-internal sealed record PostedInvoiceAccrualReversal(Guid Id, int InvoiceId, DateTime EffectiveDate,
-    IReadOnlyDictionary<int, decimal> Adjustments)
+internal sealed record PostedInvoiceAccrualReversal(Guid Id, int InvoiceId, int InvoicePaymentId, DateTime EffectiveDate,
+    IReadOnlyDictionary<int, decimal> Adjustments, IReadOnlyDictionary<int, decimal> RecordedPayments)
 {
+    internal const string ClosedStatus = "ClosedByTermination";
     public const string ClosedInvoiceMessage = "По счёту проведено сторно. Новую оплату нужно сверить отдельно.";
     public const string LockedInvoiceMessage = "По счёту проведено сторно. Суммы счёта, график и история защищены.";
 
@@ -33,10 +34,27 @@ internal sealed record PostedInvoiceAccrualReversal(Guid Id, int InvoiceId, Date
         var ids = invoicePaymentIds.Distinct().ToArray();
         if (ids.Length == 0) return new Dictionary<int, PostedInvoiceAccrualReversal>();
 
-        var entries = await db.InvoiceAccrualReversalLines.AsNoTracking()
-            .Where(line => ids.Contains(line.Reversal.InvoicePaymentId)
-                && db.Payments.Any(payment => payment.Id == line.Reversal.InvoicePaymentId
-                    && payment.InvoiceId == line.Reversal.InvoiceId && payment.DocumentKind == DocumentKind.Invoice))
+        return await ReadLinesAsync(db, db.InvoiceAccrualReversalLines
+            .Where(line => ids.Contains(line.Reversal.InvoicePaymentId)), ct);
+    }
+
+    public static async Task<IReadOnlyDictionary<int, PostedInvoiceAccrualReversal>> ReadByInvoiceAsync(
+        PaymentContext db, IEnumerable<int> invoiceIds, CancellationToken ct)
+    {
+        var ids = invoiceIds.Distinct().ToArray();
+        if (ids.Length == 0) return new Dictionary<int, PostedInvoiceAccrualReversal>();
+
+        var byPayment = await ReadLinesAsync(db, db.InvoiceAccrualReversalLines
+            .Where(line => ids.Contains(line.Reversal.InvoiceId)), ct);
+        return byPayment.Values.ToDictionary(item => item.InvoiceId);
+    }
+
+    private static async Task<IReadOnlyDictionary<int, PostedInvoiceAccrualReversal>> ReadLinesAsync(
+        PaymentContext db, IQueryable<InvoiceAccrualReversalLine> lines, CancellationToken ct)
+    {
+        var entries = await lines.AsNoTracking()
+            .Where(line => db.Payments.Any(payment => payment.Id == line.Reversal.InvoicePaymentId
+                && payment.InvoiceId == line.Reversal.InvoiceId && payment.DocumentKind == DocumentKind.Invoice))
             .Select(line => new
             {
                 line.Reversal.InvoicePaymentId,
@@ -45,11 +63,13 @@ internal sealed record PostedInvoiceAccrualReversal(Guid Id, int InvoiceId, Date
                 line.Reversal.EffectiveDate,
                 line.SourcePaymentId,
                 line.AdjustmentMinor,
+                line.RecordedPaymentsMinor,
             })
             .ToArrayAsync(ct);
         return entries.GroupBy(line => new { line.InvoicePaymentId, line.InvoiceId, line.ReversalId, line.EffectiveDate })
             .ToDictionary(group => group.Key.InvoicePaymentId, group => new PostedInvoiceAccrualReversal(
-                group.Key.ReversalId, group.Key.InvoiceId, group.Key.EffectiveDate,
-                group.ToDictionary(line => line.SourcePaymentId, line => line.AdjustmentMinor / 100m)));
+                group.Key.ReversalId, group.Key.InvoiceId, group.Key.InvoicePaymentId, group.Key.EffectiveDate,
+                group.ToDictionary(line => line.SourcePaymentId, line => line.AdjustmentMinor / 100m),
+                group.ToDictionary(line => line.SourcePaymentId, line => line.RecordedPaymentsMinor / 100m)));
     }
 }

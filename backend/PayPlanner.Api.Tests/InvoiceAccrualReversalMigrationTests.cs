@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PayPlanner.Api.Controllers;
+using PayPlanner.Api.Controllers.V2;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
@@ -41,6 +42,16 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         db.Add(contract);
         await db.SaveChangesAsync();
         var document = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+        var clientCase = await db.ClientCases.SingleAsync(item => item.Id == document.ClientCaseId);
+        clientCase.FeeAmount = 101_250.25m;
+        if (upgrade)
+        {
+            var company = new LegalEntity { ShortName = "Synthetic client company", FullName = "Synthetic client company" };
+            db.Add(company);
+            clientCase.ClientId = null;
+            clientCase.LegalEntity = company;
+            await db.SaveChangesAsync();
+        }
         var draft = new ContractTerminationProcess
         {
             Id = Guid.NewGuid(),
@@ -88,6 +99,9 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         var invoices = new InvoicesController(db, null!, formRequirements) { ControllerContext = AdminContext() };
         var accounts = new AccountsController(db) { ControllerContext = AdminContext() };
         var reports = new ReportsController(db, NullLogger<ReportsController>.Instance) { ControllerContext = AdminContext() };
+        var cases = new CasesV2Controller(db, caseDocumentStorage: TerminationEvidenceTestData.Storage) { ControllerContext = AdminContext() };
+        var clients = new ClientsController(db, null!, formRequirements) { ControllerContext = AdminContext() };
+        var companies = new LegalEntitiesController(db, null!, formRequirements) { ControllerContext = AdminContext() };
         var before = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(
             (await contracts.GetTerminationCheck(contract.Id, default)).Result).Value);
         Assert.Equal(unpaidInstallments + 875.12m, before.UnpaidInvoiceAmount);
@@ -248,6 +262,31 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         Assert.Equal(40_375.13m, registry.Summary.Total.Amount);
         Assert.Equal(0, registry.Summary.Pending.Count);
 
+        var caseFinance = await ReadCaseFinanceAsync(cases);
+        Assert.Equal(101_250.25m, caseFinance.Totals.FeeAmount);
+        Assert.Equal(40_375.13m, caseFinance.Totals.IncomeTotal);
+        Assert.Equal(40_375.13m, caseFinance.Totals.IncomePaid);
+        Assert.Equal(0m, caseFinance.Totals.IncomeOutstanding);
+        Assert.Equal(0m, caseFinance.Totals.OutstandingBalance);
+        Assert.Equal(0, caseFinance.Calendar.OverdueCount);
+        Assert.Equal(upgrade ? 1 : 0, caseFinance.Calendar.PaidCount);
+        Assert.Null(caseFinance.Calendar.NextPaymentDate);
+        Assert.Equal(2, caseFinance.Invoices.Count);
+        Assert.All(caseFinance.Invoices, invoice => Assert.Equal("ClosedByTermination", invoice.Status));
+        Assert.Contains(caseFinance.Invoices, invoice => invoice.Id == representative.Id && invoice.Amount == 40_000m);
+        Assert.All(caseFinance.Payments.Where(payment => payment.Id == first.Id || payment.Id == second.Id), payment =>
+        {
+            Assert.Equal("ClosedByTermination", payment.Status);
+            Assert.Equal(representative.Id, payment.InvoiceId);
+        });
+        var summary = Assert.IsType<CasesV2Controller.ClientCaseSummaryDto>(Assert.IsType<OkObjectResult>(
+            (await cases.GetSummary(clientCase.Id, default)).Result).Value);
+        Assert.Equal(0m, summary.DebtAmount);
+        var clientFinance = await ReadClientFinanceAsync();
+        Assert.Equal(40_375.13m, clientFinance.IncomeTotal);
+        Assert.Equal(40_375.13m, clientFinance.IncomePaid);
+        Assert.Equal(0m, clientFinance.IncomeOutstanding);
+
         var statusReport = await ReadInvoiceStatusesAsync(reports);
         Assert.Equal(2, statusReport.InvoiceCount);
         Assert.Equal(0, statusReport.PaidCount);
@@ -316,6 +355,31 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         Assert.Equal(40_575.13m, combinedReport.PaidAmount);
         Assert.Equal(1_800m, combinedReport.OutstandingAmount);
         Assert.Equal(1_800m, Assert.Single(combinedReport.Statuses, status => status.Status == InvoiceWorkflowStatus.Overdue).OutstandingAmount);
+        Assert.Equal(1_800m, (await ReadCaseFinanceAsync(cases)).Totals.OutstandingBalance);
+        Assert.Equal(1_800m, (await ReadClientFinanceAsync()).IncomeOutstanding);
+
+        await db.ClientCases.Where(item => item.Id == clientCase.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.FeeAmount, 106_250.25m));
+        var financeWithUnbilledFee = await ReadCaseFinanceAsync(cases);
+        Assert.Equal(1_800m, financeWithUnbilledFee.Totals.IncomeOutstanding);
+        Assert.Equal(4_800m, financeWithUnbilledFee.Totals.OutstandingBalance);
+
+        var linkedCase = new ClientCase
+        {
+            Title = "Synthetic case linked only to the invoice",
+            FeeAmount = 100_000m,
+            ClientId = clientCase.ClientId,
+            LegalEntityId = clientCase.LegalEntityId,
+        };
+        db.Add(linkedCase);
+        await db.SaveChangesAsync();
+        db.Add(new InvoiceClientCase { PaymentId = representative.Id, ClientCaseId = linkedCase.Id });
+        await db.SaveChangesAsync();
+        var linkedFinance = Assert.IsType<CasesV2Controller.ClientCaseFinanceDetailDto>(Assert.IsType<OkObjectResult>(
+            (await cases.GetFinance(linkedCase.Id, default)).Result).Value);
+        Assert.Equal(40_000m, linkedFinance.Totals.IncomePaid);
+        Assert.Equal(0m, linkedFinance.Totals.OutstandingBalance);
+        Assert.Equal("ClosedByTermination", Assert.Single(linkedFinance.Payments).Status);
 
         await AssertDatabaseConstraintAsync(() => db.InvoiceAccrualReversals.Where(item => item.Id == schedule.Id)
             .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Reason, "Подмена основания")),
@@ -334,6 +398,19 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         async Task<InvoiceStatusReportDto> ReadInvoiceStatusesAsync(ReportsController controller)
             => Assert.IsType<InvoiceStatusReportDto>(Assert.IsType<OkObjectResult>((await controller.InvoiceStatuses(
                 date, date.AddDays(1), default, contractId: contract.Id)).Result).Value);
+
+        async Task<CasesV2Controller.ClientCaseFinanceDetailDto> ReadCaseFinanceAsync(CasesV2Controller controller)
+            => Assert.IsType<CasesV2Controller.ClientCaseFinanceDetailDto>(Assert.IsType<OkObjectResult>(
+                (await controller.GetFinance(clientCase.Id, default)).Result).Value);
+
+        async Task<ClientCaseFinanceSummaryDto> ReadClientFinanceAsync()
+        {
+            var result = clientCase.LegalEntityId is int companyId
+                ? (await companies.GetCaseFinanceSummaries(companyId, default)).Result
+                : await clients.GetCaseFinanceSummaries(clientCase.ClientId!.Value, default);
+            return Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<ClientCaseFinanceSummaryDto>>(
+                Assert.IsType<OkObjectResult>(result).Value));
+        }
 
         async Task<ContractTerminationSettlementPreviewDto> PreviewAsync(Payment payment)
         {
@@ -354,6 +431,10 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         Payment Source(Invoice invoice, DocumentKind kind, decimal amount, decimal paid) => new()
         {
             Invoice = invoice,
+            Account = invoice.Number,
+            ClientCaseId = clientCase.Id,
+            ClientId = clientCase.ClientId,
+            LegalEntityId = clientCase.LegalEntityId,
             DocumentKind = kind,
             Type = PaymentType.Income,
             Status = PaymentStatus.Processing,

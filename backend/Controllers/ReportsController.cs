@@ -21,7 +21,7 @@ namespace PayPlanner.Api.Controllers;
 [Authorize]
 public class ReportsController : ControllerBase
 {
-    private const string InvoiceClosedByTermination = "ClosedByTermination";
+    private const string InvoiceClosedByTermination = PostedInvoiceAccrualReversal.ClosedStatus;
     private const string InvoiceAccrualReversed = "AccrualReversed";
     private const string CaseInactivityAutomationDaysSettingKey = "tasks.automation.caseControl.inactiveDays";
     private const string CaseInactivityAutomationEscalationDaysSettingKey = "tasks.automation.caseControl.escalationDays";

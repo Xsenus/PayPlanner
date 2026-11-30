@@ -4650,21 +4650,22 @@ public partial class CasesV2Controller : ControllerBase
             return NotFound();
         }
 
-        var payments = await _db.Payments
+        var paymentQuery = _db.Payments
             .AsNoTracking()
             .ApplyPaymentVisibility(paymentsVisibility)
             .Include(payment => payment.InvoiceClientCases)
             .Include(payment => payment.PaymentSource)
-            .Where(payment => payment.Status != PaymentStatus.Cancelled)
             .Where(payment =>
                 (payment.ClientCaseId.HasValue && payment.ClientCaseId.Value == id) ||
-                payment.InvoiceClientCases.Any(link => link.ClientCaseId == id))
-            .ToListAsync(ct);
+                payment.InvoiceClientCases.Any(link => link.ClientCaseId == id));
+        var payments = await CaseFinanceAccruals.IncludeCaseAccrualSources(_db, paymentQuery).ToListAsync(ct);
 
-        var visiblePayments = InvoiceManagedPaymentRules.FilterVisiblePayments(payments)
-            .OrderByDescending(ResolveFinancePaymentSortDate)
-            .ThenByDescending(payment => payment.Id)
+        var accruals = await CaseFinanceAccruals.ReadAsync(_db, payments, paymentsVisibility, ct);
+        var finance = accruals.Project(accruals.SelectCandidates(payments));
+        var paymentBalances = finance.Payments.OrderByDescending(payment => ResolveFinancePaymentSortDate(payment.Source))
+            .ThenByDescending(payment => payment.Source.Id)
             .ToList();
+        var visiblePayments = paymentBalances.Select(payment => payment.Source).ToList();
 
         var paymentIds = visiblePayments
             .Select(payment => payment.Id)
@@ -4690,10 +4691,10 @@ public partial class CasesV2Controller : ControllerBase
             CaseTitle = clientCase.Title,
             OwnerName = ResolveCaseOwnerName(clientCase),
             HasCompletePaymentVisibility = paymentsVisibility.SeesAll,
-            Totals = BuildFinanceTotals(clientCase, visiblePayments),
-            Calendar = BuildFinanceCalendar(visiblePayments, statusClock.TodayDate),
-            Invoices = BuildFinanceInvoices(visiblePayments, linkedContracts, statusClock.TodayDate),
-            Payments = visiblePayments.Select(payment => MapFinancePayment(payment, linkedContracts, statusClock.TodayDate)).ToList(),
+            Totals = BuildFinanceTotals(clientCase, paymentBalances, finance.IncomeReduction),
+            Calendar = BuildFinanceCalendar(paymentBalances, statusClock.TodayDate),
+            Invoices = BuildFinanceInvoices(paymentBalances, linkedContracts, statusClock.TodayDate),
+            Payments = paymentBalances.Select(payment => MapFinancePayment(payment, linkedContracts, statusClock.TodayDate)).ToList(),
             Contracts = linkedContracts.Values
                 .OrderByDescending(contract => contract.Date)
                 .ThenBy(contract => contract.Number)
@@ -11389,13 +11390,13 @@ public partial class CasesV2Controller : ControllerBase
 
         var caseById = cases.ToDictionary(item => item.Id);
         var caseIdSet = caseIds.ToHashSet();
-        var payments = await _db.Payments
+        var paymentQuery = _db.Payments
             .AsNoTracking()
             .ApplyPaymentVisibility(paymentsVisibility)
-            .Where(payment => payment.Status != PaymentStatus.Cancelled)
             .Where(payment =>
                 (payment.ClientCaseId.HasValue && caseIds.Contains(payment.ClientCaseId.Value)) ||
-                payment.InvoiceClientCases.Any(link => caseIds.Contains(link.ClientCaseId)))
+                payment.InvoiceClientCases.Any(link => caseIds.Contains(link.ClientCaseId)));
+        var payments = await CaseFinanceAccruals.IncludeCaseAccrualSources(_db, paymentQuery)
             .Select(payment => new Payment
             {
                 Id = payment.Id,
@@ -11414,6 +11415,8 @@ public partial class CasesV2Controller : ControllerBase
                 SystemNotes = payment.SystemNotes,
                 Status = payment.Status,
                 Type = payment.Type,
+                InvoiceWorkflowStatus = payment.InvoiceWorkflowStatus,
+                PlannedDate = payment.PlannedDate,
             })
             .ToListAsync(ct);
 
@@ -11440,36 +11443,26 @@ public partial class CasesV2Controller : ControllerBase
             }
         }
 
-        foreach (var payment in InvoiceManagedPaymentRules.FilterVisiblePayments(payments))
+        var accruals = await CaseFinanceAccruals.ReadAsync(_db, payments, paymentsVisibility, ct);
+        foreach (var group in accruals.GroupByCase(payments, caseIdSet))
         {
-            var linkedCaseIds = payment.InvoiceClientCases
-                .Select(link => link.ClientCaseId)
-                .Concat(payment.ClientCaseId.HasValue ? new[] { payment.ClientCaseId.Value } : Array.Empty<int>())
-                .Where(caseIdSet.Contains)
-                .Distinct();
-            var outstanding = payment.Amount > payment.PaidAmount
-                ? Math.Round(payment.Amount - payment.PaidAmount, 2)
-                : 0m;
-
-            foreach (var caseId in linkedCaseIds)
+            var clientCase = caseById[group.Key];
+            var finance = accruals.Project(group);
+            clientCase.IncomeAccrualReduction = finance.IncomeReduction;
+            foreach (var payment in finance.Payments)
             {
-                if (!caseById.TryGetValue(caseId, out var clientCase))
-                {
-                    continue;
-                }
-
-                if (payment.Type == PaymentType.Income)
+                if (payment.Source.Type == PaymentType.Income)
                 {
                     clientCase.IncomeTotal += payment.Amount;
                     clientCase.IncomePaid += payment.PaidAmount;
-                    clientCase.IncomeOutstanding += outstanding;
+                    clientCase.IncomeOutstanding += payment.OutstandingAmount;
                     clientCase.IncomeCount += 1;
                 }
                 else
                 {
                     clientCase.ExpenseTotal += payment.Amount;
                     clientCase.ExpensePaid += payment.PaidAmount;
-                    clientCase.ExpenseOutstanding += outstanding;
+                    clientCase.ExpenseOutstanding += payment.OutstandingAmount;
                     clientCase.ExpenseCount += 1;
                 }
             }
@@ -12724,9 +12717,8 @@ public partial class CasesV2Controller : ControllerBase
         }
 
         var paidAmount = clientCase.IncomePaid;
-        var debtAmount = clientCase.FeeAmount > 0
-            ? Math.Max(clientCase.FeeAmount - paidAmount, 0m)
-            : clientCase.IncomeOutstanding;
+        var debtAmount = CaseFinanceAccruals.ResolveCaseDebt(
+            clientCase.FeeAmount, paidAmount, clientCase.IncomeOutstanding, clientCase.IncomeAccrualReduction);
 
         return new ClientCaseSummaryDto
         {
@@ -12835,7 +12827,8 @@ public partial class CasesV2Controller : ControllerBase
         return linkedContracts.ToDictionary(contract => contract.Id);
     }
 
-    private static ClientCaseFinanceTotalsDto BuildFinanceTotals(ClientCase clientCase, IReadOnlyCollection<Payment> payments)
+    private static ClientCaseFinanceTotalsDto BuildFinanceTotals(ClientCase clientCase, IReadOnlyCollection<CaseFinancePayment> payments,
+        decimal incomeReduction)
     {
         var totals = new ClientCaseFinanceTotalsDto
         {
@@ -12844,57 +12837,59 @@ public partial class CasesV2Controller : ControllerBase
 
         foreach (var payment in payments)
         {
-            var outstanding = ResolveFinancePaymentOutstanding(payment);
-            if (payment.Type == PaymentType.Income)
+            if (payment.Source.Type == PaymentType.Income)
             {
                 totals.IncomeTotal += payment.Amount;
                 totals.IncomePaid += payment.PaidAmount;
-                totals.IncomeOutstanding += outstanding;
+                totals.IncomeOutstanding += payment.OutstandingAmount;
                 totals.IncomeCount += 1;
             }
             else
             {
                 totals.ExpenseTotal += payment.Amount;
                 totals.ExpensePaid += payment.PaidAmount;
-                totals.ExpenseOutstanding += outstanding;
+                totals.ExpenseOutstanding += payment.OutstandingAmount;
                 totals.ExpenseCount += 1;
             }
         }
 
         totals.PlannedMargin = totals.IncomeTotal - totals.ExpenseTotal;
         totals.PaidMargin = totals.IncomePaid - totals.ExpensePaid;
-        totals.OutstandingBalance = clientCase.FeeAmount > 0
-            ? Math.Max(clientCase.FeeAmount - totals.IncomePaid, 0m)
-            : totals.IncomeOutstanding;
+        totals.OutstandingBalance = CaseFinanceAccruals.ResolveCaseDebt(
+            clientCase.FeeAmount, totals.IncomePaid, totals.IncomeOutstanding, incomeReduction);
         return totals;
     }
 
-    private static ClientCaseFinanceCalendarDto BuildFinanceCalendar(IReadOnlyCollection<Payment> payments, DateTime today)
+    private static ClientCaseFinanceCalendarDto BuildFinanceCalendar(IReadOnlyCollection<CaseFinancePayment> payments, DateTime today)
     {
         var calendar = new ClientCaseFinanceCalendarDto();
 
         foreach (var payment in payments)
         {
-            var outstanding = ResolveFinancePaymentOutstanding(payment);
+            var outstanding = payment.OutstandingAmount;
             calendar.PaymentCount += 1;
             calendar.PlanTotal += payment.Amount;
             calendar.PaidTotal += payment.PaidAmount;
             calendar.OutstandingTotal += outstanding;
 
-            if (payment.Status == PaymentStatus.Cancelled)
+            if (payment.ClosedByReversal)
+            {
+                continue;
+            }
+            if (payment.Source.Status == PaymentStatus.Cancelled)
             {
                 calendar.CancelledCount += 1;
                 continue;
             }
 
-            if (outstanding <= 0m || payment.Status == PaymentStatus.Completed)
+            if (outstanding <= 0m || payment.Source.Status == PaymentStatus.Completed)
             {
                 calendar.PaidCount += 1;
                 continue;
             }
 
-            var plannedDate = ResolveFinancePaymentCalendarDate(payment).Date;
-            if (payment.Status == PaymentStatus.Overdue || plannedDate < today)
+            var plannedDate = ResolveFinancePaymentCalendarDate(payment.Source).Date;
+            if (payment.Source.Status == PaymentStatus.Overdue || plannedDate < today)
             {
                 calendar.OverdueCount += 1;
                 calendar.OverdueTotal += outstanding;
@@ -12911,13 +12906,14 @@ public partial class CasesV2Controller : ControllerBase
     }
 
     private static IReadOnlyList<ClientCaseFinanceInvoiceDto> BuildFinanceInvoices(
-        IReadOnlyCollection<Payment> payments,
+        IReadOnlyCollection<CaseFinancePayment> payments,
         IReadOnlyDictionary<int, Contract> contractsById,
         DateTime today)
     {
         return payments
-            .Where(IsFinanceInvoiceCandidate)
-            .GroupBy(BuildFinanceInvoiceKey, StringComparer.OrdinalIgnoreCase)
+            .Where(payment => payment.IsReversedInvoice || IsFinanceInvoiceCandidate(payment.Source))
+            .GroupBy(payment => payment.IsReversedInvoice ? $"invoice:{payment.Source.InvoiceId}" : BuildFinanceInvoiceKey(payment.Source),
+                StringComparer.OrdinalIgnoreCase)
             .Select(group => MapFinanceInvoice(group.ToList(), contractsById, today))
             .OrderByDescending(invoice => invoice.Date ?? DateTime.MinValue)
             .ThenBy(invoice => invoice.Number)
@@ -12942,11 +12938,11 @@ public partial class CasesV2Controller : ControllerBase
     }
 
     private static ClientCaseFinanceInvoiceDto MapFinanceInvoice(
-        IReadOnlyCollection<Payment> group,
+        IReadOnlyCollection<CaseFinancePayment> group,
         IReadOnlyDictionary<int, Contract> contractsById,
         DateTime today)
     {
-        var representative = group
+        var representative = group.Select(payment => payment.Source)
             .OrderByDescending(payment => payment.DocumentKind == DocumentKind.Invoice)
             .ThenBy(payment => payment.Id)
             .First();
@@ -12956,17 +12952,18 @@ public partial class CasesV2Controller : ControllerBase
 
         var amount = group.Sum(payment => payment.Amount);
         var paidAmount = group.Sum(payment => payment.PaidAmount);
-        var outstandingAmount = group.Sum(ResolveFinancePaymentOutstanding);
+        var outstandingAmount = group.Sum(payment => payment.OutstandingAmount);
 
         return new ClientCaseFinanceInvoiceDto
         {
-            Id = representative.Id,
+            Id = group.Select(payment => payment.InvoiceDocumentId).FirstOrDefault(id => id.HasValue) ?? representative.Id,
             Number = ResolveFinanceInvoiceNumber(representative),
             Date = representative.LegacyAccountDate ?? representative.AccountDate ?? representative.Date,
             Amount = amount,
             PaidAmount = paidAmount,
             OutstandingAmount = outstandingAmount,
-            Status = ResolveFinanceGroupStatus(group, today),
+            Status = outstandingAmount == 0m && group.Any(payment => payment.IsReversedInvoice)
+                ? PostedInvoiceAccrualReversal.ClosedStatus : ResolveFinanceGroupStatus(group, today),
             WorkflowStatus = representative.InvoiceWorkflowStatus,
             ContractId = contract?.Id,
             ContractNumber = contract?.Number,
@@ -12981,7 +12978,7 @@ public partial class CasesV2Controller : ControllerBase
             : $"#{payment.Id}";
     }
 
-    private static string ResolveFinanceGroupStatus(IReadOnlyCollection<Payment> payments, DateTime today)
+    private static string ResolveFinanceGroupStatus(IReadOnlyCollection<CaseFinancePayment> payments, DateTime today)
     {
         if (payments.Any(payment => ResolveFinancePaymentDisplayStatus(payment, today) == PaymentStatus.Overdue))
         {
@@ -12993,31 +12990,34 @@ public partial class CasesV2Controller : ControllerBase
             return PaymentStatus.Completed.ToString();
         }
 
-        if (payments.Any(payment => payment.Status == PaymentStatus.Processing))
+        if (payments.Any(payment => payment.Source.Status == PaymentStatus.Processing))
         {
             return PaymentStatus.Processing.ToString();
         }
 
-        return payments.First().Status.ToString();
+        return payments.First().Source.Status.ToString();
     }
 
     private static ClientCaseFinancePaymentDto MapFinancePayment(
-        Payment payment,
+        CaseFinancePayment balance,
         IReadOnlyDictionary<int, Contract> visibleContracts,
         DateTime today)
-        => new()
+    {
+        var payment = balance.Source;
+        return new()
         {
             Id = payment.Id,
             DocumentKind = payment.DocumentKind.ToString(),
             Type = payment.Type.ToString(),
-            Amount = payment.Amount,
-            PaidAmount = payment.PaidAmount,
-            OutstandingAmount = ResolveFinancePaymentOutstanding(payment),
-            Status = ResolveFinancePaymentDisplayStatus(payment, today).ToString(),
+            Amount = balance.Amount,
+            PaidAmount = balance.PaidAmount,
+            OutstandingAmount = balance.OutstandingAmount,
+            Status = balance.ClosedByReversal ? PostedInvoiceAccrualReversal.ClosedStatus
+                : ResolveFinancePaymentDisplayStatus(balance, today).ToString(),
             Date = payment.Date,
             PlannedDate = payment.PlannedDate,
             PaidDate = payment.PaidDate,
-            InvoiceId = payment.DocumentKind == DocumentKind.Invoice ? payment.Id : null,
+            InvoiceId = balance.InvoiceDocumentId ?? (payment.DocumentKind == DocumentKind.Invoice ? payment.Id : null),
             InvoiceNumber = IsFinanceInvoiceCandidate(payment) ? ResolveFinanceInvoiceNumber(payment) : null,
             InvoiceDate = IsFinanceInvoiceCandidate(payment) ? payment.LegacyAccountDate ?? payment.AccountDate ?? payment.Date : null,
             ContractId = payment.ContractId.HasValue && visibleContracts.ContainsKey(payment.ContractId.Value)
@@ -13031,15 +13031,17 @@ public partial class CasesV2Controller : ControllerBase
             PaymentDocumentDate = payment.PaymentDocumentDate,
             Description = payment.Description,
         };
+    }
 
-    private static PaymentStatus ResolveFinancePaymentDisplayStatus(Payment payment, DateTime today)
+    private static PaymentStatus ResolveFinancePaymentDisplayStatus(CaseFinancePayment balance, DateTime today)
     {
+        var payment = balance.Source;
         if (payment.Status is PaymentStatus.Completed or PaymentStatus.Cancelled)
         {
             return payment.Status;
         }
 
-        if (ResolveFinancePaymentOutstanding(payment) <= 0m)
+        if (balance.OutstandingAmount <= 0m)
         {
             return PaymentStatus.Completed;
         }
@@ -13060,11 +13062,6 @@ public partial class CasesV2Controller : ControllerBase
             Amount = contract.Amount,
             Status = contract.Status,
         };
-
-    private static decimal ResolveFinancePaymentOutstanding(Payment payment)
-        => payment.Amount > payment.PaidAmount
-            ? Math.Round(payment.Amount - payment.PaidAmount, 2)
-            : 0m;
 
     private static DateTime ResolveFinancePaymentSortDate(Payment payment)
         => payment.PaidDate ?? payment.LastPaymentDate ?? payment.Date;
