@@ -83,6 +83,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, identityKey, can
     scopeLabel: `Сверка по клиенту, ${anchor.objectName}`,
     identityKey,
     canEdit,
+    invoiceAccessKey: identityKey,
     loading: busy || tasks === null,
     resetOnClose: true,
     onApplied: (response) => {

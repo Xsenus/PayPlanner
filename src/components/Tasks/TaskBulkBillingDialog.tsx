@@ -1,15 +1,72 @@
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
-import type { ContractTaskBillingMode } from '../../services/api';
+import { apiService, type ContractTaskBillingMode } from '../../services/api';
+import { isHttpErrorStatus } from '../../utils/errorUtils';
 import type { TaskBillingBulkItemResult } from '../../utils/taskJournalStore';
 import { SystemSelect } from '../ui/SystemSelect';
 import { BILLING_REASONS, billingPreview, billingSummary, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
 
-export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, readErrors, canReplace, onTarget, onIncludeCompleted, onApply, onRefresh, onIncludeContractsInRetry, onReplace, onClose }: {
+function LinkedInvoiceLookup({ taskId }: { taskId: number }) {
+  const request = useRef<AbortController | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [invoice, setInvoice] = useState<{ id: number; number: string } | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+
+  const checkInvoice = async () => {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setLoading(true);
+    setError('');
+    try {
+      const task = await apiService.getTaskJournalItem(taskId, { signal: controller.signal, cache: 'no-store' });
+      if (controller.signal.aborted) return;
+      if (task?.id !== taskId) throw new Error('Unexpected task');
+      const id = task.billingInvoiceId;
+      if (id == null) {
+        setError('Связь со счётом снята. Обновите сведения перед повтором.');
+        return;
+      }
+      if (!Number.isSafeInteger(id) || id <= 0) throw new Error('Unexpected invoice ID');
+      const result = await apiService.getInvoice(id, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (result?.id !== id || typeof result.number !== 'string') throw new Error('Unexpected invoice');
+      setInvoice({ id, number: result.number.trim() });
+    } catch (reason) {
+      if (controller.signal.aborted) return;
+      const unavailable = [401, 403, 404].some((status) => isHttpErrorStatus(reason, status));
+      setError(unavailable ? 'Нет доступа к связанному счёту или он недоступен.' : 'Не удалось проверить связанный счёт. Попробуйте ещё раз.');
+    } finally {
+      if (!controller.signal.aborted) {
+        request.current = null;
+        setLoading(false);
+      }
+    }
+  };
+
+  return <div className="mt-1">
+    {invoice ? (
+      <a href={`/invoices/${invoice.id}`} target="_blank" rel="noopener noreferrer"
+        className="inline-block text-sm font-medium text-blue-700 underline">
+        {invoice.number ? `Открыть счёт №${invoice.number}` : 'Открыть связанный счёт'}
+      </a>
+    ) : (
+      <button type="button" disabled={loading} onClick={() => void checkInvoice()}
+        className="text-sm font-medium text-blue-700 underline disabled:opacity-50">
+        {loading ? 'Проверяем счёт…' : 'Проверить связанный счёт'}
+      </button>
+    )}
+    {error ? <p role="alert" className="text-xs text-amber-800">{error}</p> : null}
+  </div>;
+}
+
+export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, readErrors, refreshedTaskIds, confirmedInvoiceCount, invoiceAccessKey, canReplace, onTarget, onIncludeCompleted, onApply, onRefresh, onIncludeContractsInRetry, onReplace, onClose }: {
   snapshot: BillingSnapshot | null; outcomes: TaskBillingBulkItemResult[]; target: BillingTarget; includeCompleted: boolean;
   policyReady: boolean; policyLoading: boolean; policyError: string; contractMode: ContractTaskBillingMode; allowContracts: boolean;
   onAllowContracts: (value: boolean) => void; onPolicyRetry: () => void;
   busy: boolean; attempted: boolean; error: string; scopeCurrent: boolean; refreshRequired: boolean; remaining: number; readyCount: number; readErrors: Record<number, string>; canReplace: boolean;
+  refreshedTaskIds: ReadonlySet<number> | null; confirmedInvoiceCount: number; invoiceAccessKey?: string | null;
   onTarget: (value: BillingTarget) => void; onIncludeCompleted: (value: boolean) => void;
   onApply: () => void; onRefresh: () => void; onReplace: () => void; onClose: () => void;
   onIncludeContractsInRetry?: () => void;
@@ -36,13 +93,20 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         {outcomes.length ? <p role="status" className="text-sm font-semibold">{billingSummary(outcomes)}</p> : null}
         {refreshRequired ? <p className="text-sm">Перед повтором оставшихся {remaining} задач обновите их сведения. Уже изменённые и совпадающие строки повторно не отправляются.</p> : null}
         {!refreshRequired && Object.keys(readErrors).length ? <p className="text-sm">Готово к повтору после свежего чтения: {readyCount}. Недоступные строки не включены.</p> : null}
+        {confirmedInvoiceCount > 0 ? <p className="text-sm text-slate-700">Со счётом, вне повтора: {confirmedInvoiceCount}.</p> : null}
         <ul aria-label="Построчный итог смены учёта" className="max-h-64 space-y-2 overflow-y-auto text-sm">
           {snapshot.tasks.map((task) => {
             const item = byId.get(task.id);
             const preview = billingPreview(task, target, includeCompleted, policyReady && allowContracts ? contractMode : 'retainContractTasks');
-            const showUpdatedPreview = item?.reason === 'contractual' && allowContracts && policyReady && !refreshRequired && !readErrors[task.id];
+            const refreshed = refreshedTaskIds?.has(task.id);
+            const invoiceLinked = refreshed || !item ? task.billingInvoiceId != null : item.reason === 'invoiced';
+            const showUpdatedPreview = refreshed && (invoiceLinked || item?.reason === 'invoiced'
+              || (item?.reason === 'contractual' && allowContracts && policyReady));
             return <li key={task.id} className="rounded border border-slate-200 p-2"><span className="font-semibold">#{task.id} · {task.title}</span>
               <div>{!item || showUpdatedPreview ? preview : item.outcome === 'updated' ? 'Учёт изменён.' : item.outcome === 'unchanged' ? 'Уже установлен нужный учёт.' : item.reason ? BILLING_REASONS[item.reason] : 'Не изменена; причина не указана.'}</div>
+              {invoiceAccessKey && scopeCurrent && !busy && invoiceLinked && !readErrors[task.id] ? (
+                <LinkedInvoiceLookup key={JSON.stringify([invoiceAccessKey, task.updatedAt, task.billingInvoiceId])} taskId={task.id} />
+              ) : null}
               {readErrors[task.id] ? <div className="text-xs text-amber-800">Обновление перед повтором: {readErrors[task.id]}</div> : null}
             </li>;
           })}
@@ -54,7 +118,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         <button type="button" disabled={busy || !canReplace} onClick={onReplace} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Новый выбор с текущей страницы</button>
         {snapshot && !policyLoading && !policyReady ? <button type="button" disabled={busy || !scopeCurrent} onClick={onPolicyRetry} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Повторить проверку настройки</button> : null}
         {snapshot && onIncludeContractsInRetry ? <button type="button" disabled={busy || !scopeCurrent} onClick={onIncludeContractsInRetry} className="rounded border border-blue-300 px-3 py-1.5 text-sm font-semibold text-blue-700 disabled:opacity-50">Включить договорные задачи и обновить</button> : null}
-        {refreshRequired || Object.keys(readErrors).length ? <button type="button" disabled={busy || !scopeCurrent || !remaining} onClick={onRefresh} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Обновить оставшиеся задачи</button> : null}
+        {refreshRequired || Object.keys(readErrors).length || confirmedInvoiceCount > 0 ? <button type="button" disabled={busy || !scopeCurrent || !remaining} onClick={onRefresh} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Обновить оставшиеся задачи</button> : null}
         <button type="button" disabled={busy || !scopeCurrent || refreshRequired || !readyCount || !policyReady || (allowContracts && contractMode !== 'allowFutureClassification')} onClick={onApply} className="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50">{busy ? 'Ожидание операции…' : attempted ? 'Подтвердить повтор оставшихся' : 'Изменить учёт'}</button>
       </div>
     </div>

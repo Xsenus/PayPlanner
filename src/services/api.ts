@@ -5610,8 +5610,8 @@ export class ApiService {
     return this.request<void>(`/tasks/templates/${id}`, { method: 'DELETE' });
   }
 
-  async getTaskJournalItem(id: number) {
-    return this.request<TaskJournalItem>(`/tasks/${id}`);
+  async getTaskJournalItem(id: number, options?: Pick<RequestInit, 'signal' | 'cache'>) {
+    return this.request<TaskJournalItem>(`/tasks/${id}`, options);
   }
 
   async createTaskJournalItem(payload: TaskJournalUpsertPayload) {

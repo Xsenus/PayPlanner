@@ -10,16 +10,16 @@ const confirm = vi.hoisted(() => vi.fn());
 const actor = vi.hoisted(() => ({ user: { id: 7 } }));
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => actor }));
 vi.mock('../../hooks/useDialog', () => ({ useDialog: () => ({ confirm }) }));
-vi.mock('../../services/api', () => ({ apiService: { bulkUpdateTaskJournalItems: vi.fn(), getTaskJournalAssignees: vi.fn(), getTaskJournalItem: vi.fn(), getTaskJournalSettings: vi.fn() } }));
+vi.mock('../../services/api', () => ({ apiService: { bulkUpdateTaskJournalItems: vi.fn(), getTaskJournalAssignees: vi.fn(), getTaskJournalItem: vi.fn(), getTaskJournalSettings: vi.fn(), getInvoice: vi.fn() } }));
 vi.mock('../../utils/caseTaskCsv', async (original) => ({ ...await original<typeof import('../../utils/caseTaskCsv')>(), downloadCaseTaskCsv: vi.fn() }));
 
 const rows = [{ id: 10, title: 'Первая', status: 'new' }, { id: 11, title: 'Вторая', status: 'new' }] as TaskJournalItem[];
 const changed = vi.fn();
-function View({ tasks = rows, canEdit = true, canEditBilling = canEdit, canExport = true, loading = false, scope = '3:all:1', remount = true }: {
-  tasks?: TaskJournalItem[]; canEdit?: boolean; canEditBilling?: boolean; canExport?: boolean; loading?: boolean; scope?: string; remount?: boolean;
+function View({ tasks = rows, canEdit = true, canEditBilling = canEdit, invoiceAccessKey, canExport = true, loading = false, scope = '3:all:1', remount = true }: {
+  tasks?: TaskJournalItem[]; canEdit?: boolean; canEditBilling?: boolean; invoiceAccessKey?: string | null; canExport?: boolean; loading?: boolean; scope?: string; remount?: boolean;
 }) {
   const [message, setMessage] = useState('');
-  return <><p role="status">{message}</p><CaseTaskActions key={remount ? scope : 'stable'} scopeKey={scope} tasks={tasks} caseId={3} loading={loading} canEdit={canEdit} canEditBilling={canEditBilling} canExport={canExport} statusLabels={{ new: 'Новая' }} onChanged={(value) => { changed(value); setMessage(value); }}>
+  return <><p role="status">{message}</p><CaseTaskActions key={remount ? scope : 'stable'} scopeKey={scope} tasks={tasks} caseId={3} loading={loading} canEdit={canEdit} canEditBilling={canEditBilling} invoiceAccessKey={invoiceAccessKey} canExport={canExport} statusLabels={{ new: 'Новая' }} onChanged={(value) => { changed(value); setMessage(value); }}>
     {(selection) => <div>
       {selection.enabled ? <>
         <button disabled={selection.busy} onClick={selection.toggleAll}>Выбрать страницу</button>
@@ -36,6 +36,19 @@ const changeSelect = (label: string, value: string) => fireEvent.change(screen.g
 beforeEach(() => { vi.clearAllMocks(); confirm.mockResolvedValue(true); vi.mocked(apiService.getTaskJournalSettings).mockResolvedValue({ contractTaskBillingMode: 'retainContractTasks' } as Awaited<ReturnType<typeof apiService.getTaskJournalSettings>>); vi.mocked(apiService.bulkUpdateTaskJournalItems).mockResolvedValue({ requested: 2, updated: 2, skipped: 0 }); });
 
 describe('case task page actions', () => {
+  it('verifies the linked invoice from the case and clears the link when finance visibility changes', async () => {
+    const task = { ...rows[0], billingInvoiceId: 87 };
+    vi.mocked(apiService.getTaskJournalItem).mockResolvedValueOnce(task);
+    vi.mocked(apiService.getInvoice).mockResolvedValueOnce({ id: 87, number: 'TEST-1980' } as Awaited<ReturnType<typeof apiService.getInvoice>>);
+    const { rerender } = render(<View tasks={[task]} invoiceAccessKey="finance:company-a" />);
+    selectPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Изменить учёт выбранных' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить связанный счёт' }));
+    expect((await screen.findByRole('link', { name: 'Открыть счёт №TEST-1980' })).getAttribute('href')).toBe('/invoices/87');
+    rerender(<View tasks={[task]} invoiceAccessKey="finance:company-b" />);
+    expect(screen.queryByRole('link', { name: 'Открыть счёт №TEST-1980' })).toBeNull();
+    expect(apiService.bulkUpdateTaskJournalItems).not.toHaveBeenCalled();
+  });
   it('supports a separate billing-only permission without granting old status/assignee writes', async () => {
     vi.mocked(apiService.bulkUpdateTaskJournalItems).mockResolvedValueOnce({ requested: 2, updated: 2, unchanged: 0, skipped: 0, conflicted: 0,
       items: [10, 11].map((id) => ({ id, outcome: 'updated', reason: null, updatedAt: '2026-10-24T02:03:04.7654321Z' })) });

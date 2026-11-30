@@ -24,12 +24,13 @@ interface SelectionControls {
   toggleAll: () => void;
 }
 
-export function CaseTaskActions({ tasks, caseId, loading, canEdit, canEditBilling = canEdit, canExport, statusLabels, onChanged, onBillingChanged = onChanged, children, scopeKey = String(caseId), onBusyChange }: {
+export function CaseTaskActions({ tasks, caseId, loading, canEdit, canEditBilling = canEdit, invoiceAccessKey, canExport, statusLabels, onChanged, onBillingChanged = onChanged, children, scopeKey = String(caseId), onBusyChange }: {
   tasks: TaskJournalItem[];
   caseId: number;
   loading: boolean;
   canEdit: boolean;
   canEditBilling?: boolean;
+  invoiceAccessKey?: string | null;
   canExport: boolean;
   statusLabels: Record<string, string>;
   onChanged: (message: string) => void;
@@ -56,7 +57,7 @@ export function CaseTaskActions({ tasks, caseId, loading, canEdit, canEditBillin
   const selectedTasks = tasks.filter((task) => selected.has(task.id));
   const enabled = canEdit || canEditBilling || canExport;
   const billing = useTaskBulkBilling({ tasks: selectedTasks, scopeKey: `${user?.id}:${scopeKey}`, identityKey: String(user?.id),
-    scopeLabel: `Задачи дела №${caseId}, выбранная страница`, canEdit: Boolean(user?.id && canEditBilling), loading: loading || busy,
+    scopeLabel: `Задачи дела №${caseId}, выбранная страница`, canEdit: Boolean(user?.id && canEditBilling), invoiceAccessKey, loading: loading || busy,
     onApplied: (result) => {
       const done = new Set(result.items.filter((item) => item.outcome === 'updated' || item.outcome === 'unchanged').map((item) => item.id));
       setSelected((previous) => new Set([...previous].filter((id) => !done.has(id))));

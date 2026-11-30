@@ -5033,6 +5033,7 @@ export function TaskJournal({
     scopeLabel: `Журнал задач, страница ${taskPage}`,
     identityKey: String(currentUserId),
     canEdit: Boolean(currentUserId && (isAdminUser || permissions.tasks.canEdit || permissions.tasks.canEditOthers) && !offlineCalendarSnapshot && !isRouteTaskPage),
+    invoiceAccessKey: permissions.accounts.canView ? JSON.stringify([currentUserId, user?.role?.id, user?.departmentId, user?.companyIds, permissions.accounts]) : null,
     loading: loading || !taskSettingsReady || bulkSaving || bulkDeleting,
     onApplied: (result) => {
       const ids = result.items.filter((item) => item.outcome === 'updated' || item.outcome === 'unchanged').map((item) => item.id);

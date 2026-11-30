@@ -129,6 +129,7 @@ interface CaseDetailPageProps {
   canCreateTasks?: boolean;
   canEditTasks?: boolean;
   canEditTaskBilling?: boolean;
+  taskInvoiceAccessKey?: string | null;
   canExportTasks?: boolean;
   canSendMessenger?: boolean;
   canSendToYandexDisk?: boolean;
@@ -1571,6 +1572,7 @@ function CaseDetailScreen({
   canCreateTasks = true,
   canEditTasks = false,
   canEditTaskBilling = canEditTasks,
+  taskInvoiceAccessKey,
   canExportTasks = false,
   canSendMessenger = false,
   canSendToYandexDisk = false,
@@ -4887,6 +4889,7 @@ function CaseDetailScreen({
               caseId={caseId}
               canEditTasks={canViewTasks && canEditTasks}
               canEditTaskBilling={canViewTasks && canEditTaskBilling}
+              invoiceAccessKey={taskInvoiceAccessKey}
               billingBusy={caseTaskBulkBusy}
               onBusyChange={setCaseTaskBulkBusy}
               canExportTasks={canViewTasks && canExportTasks}
@@ -7291,6 +7294,7 @@ function TaskList({
   caseId,
   canEditTasks,
   canEditTaskBilling,
+  invoiceAccessKey,
   billingBusy,
   onBusyChange,
   canExportTasks,
@@ -7312,6 +7316,7 @@ function TaskList({
   caseId: number;
   canEditTasks: boolean;
   canEditTaskBilling: boolean;
+  invoiceAccessKey?: string | null;
   billingBusy: boolean;
   onBusyChange: (busy: boolean) => void;
   canExportTasks: boolean;
@@ -7427,7 +7432,7 @@ function TaskList({
       ) : null}
       <CaseTaskActions scopeKey={`${caseId}:${filter}:${pageData.page}:${pageData.pageSize}`} onBusyChange={onBusyChange}
         tasks={tasks} caseId={caseId} loading={pageData.loading || Boolean(pageData.error)}
-        canEdit={canEditTasks} canEditBilling={canEditTaskBilling} canExport={canExportTasks} statusLabels={TASK_STATUS_LABELS} onChanged={onTasksChanged} onBillingChanged={onTaskBillingChanged}>
+        canEdit={canEditTasks} canEditBilling={canEditTaskBilling} invoiceAccessKey={invoiceAccessKey} canExport={canExportTasks} statusLabels={TASK_STATUS_LABELS} onChanged={onTasksChanged} onBillingChanged={onTaskBillingChanged}>
         {(selection) => <div className="max-w-full overflow-x-auto rounded-xl border border-slate-200 bg-white" aria-busy={pageData.loading}>
         <table aria-label="Задачи дела" className="w-full min-w-[640px] table-fixed text-left text-sm">
           <thead className="bg-slate-50 text-xs font-medium text-slate-500">

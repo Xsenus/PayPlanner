@@ -3,12 +3,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaskJournalBulkUpdatePayload, TaskJournalItem } from '../../utils/taskJournalStore';
 import { useTaskBulkBilling } from './useTaskBulkBilling';
 
-const mocks = vi.hoisted(() => ({ confirm: vi.fn(), bulk: vi.fn(), get: vi.fn(), settings: vi.fn(), applied: vi.fn() }));
+const mocks = vi.hoisted(() => ({ confirm: vi.fn(), bulk: vi.fn(), get: vi.fn(), invoice: vi.fn(), settings: vi.fn(), applied: vi.fn() }));
 vi.mock('../../hooks/useDialog', () => ({ useDialog: () => ({ confirm: mocks.confirm }) }));
-vi.mock('../../services/api', () => ({ apiService: { bulkUpdateTaskJournalItems: mocks.bulk, getTaskJournalItem: mocks.get, getTaskJournalSettings: mocks.settings } }));
+vi.mock('../../services/api', () => ({ apiService: { bulkUpdateTaskJournalItems: mocks.bulk, getTaskJournalItem: mocks.get, getInvoice: mocks.invoice, getTaskJournalSettings: mocks.settings } }));
 const rows = [1, 2].map((id) => ({ id, title: `Выбранная ${id}`, status: 'new', updatedAt: id === 1 ? '2026-10-24T01:02:03.1234567Z' : null })) as TaskJournalItem[];
-function Harness({ tasks = rows, scope = 'company1:page1', actor = '7', canEdit = true, loading = false }) {
-  const action = useTaskBulkBilling({ tasks, scopeKey: scope, scopeLabel: scope, identityKey: actor, canEdit, loading, onApplied: mocks.applied });
+function Harness({ tasks = rows, scope = 'company1:page1', actor = '7', canEdit = true, canViewInvoices = false, loading = false }) {
+  const action = useTaskBulkBilling({ tasks, scopeKey: scope, scopeLabel: scope, identityKey: actor, canEdit,
+    invoiceAccessKey: canViewInvoices ? actor : null, loading, onApplied: mocks.applied });
   return <><button onClick={action.begin}>Открыть учёт</button><span>{action.busy ? 'busy' : 'idle'}</span>{action.dialog}{action.error ? <p role="alert">{action.error}</p> : null}</>;
 }
 const open = async () => {
@@ -24,6 +25,7 @@ const result = (ids: number[], outcome: 'updated' | 'unchanged' | 'skipped' | 'c
 
 beforeEach(() => {
   vi.clearAllMocks(); mocks.confirm.mockResolvedValue(true);
+  mocks.invoice.mockReset();
   mocks.settings.mockReset(); mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'retainContractTasks' });
   mocks.bulk.mockImplementation(async (payload: TaskJournalBulkUpdatePayload) => result(payload.ids));
   mocks.get.mockImplementation(async (id: number) => ({ ...rows.find((task) => task.id === id), id, updatedAt: '2026-10-24T03:04:05.1111111Z' }));
@@ -124,6 +126,82 @@ describe('shared safe bulk billing dialog', () => {
     expect(mocks.get).not.toHaveBeenCalled();
     expect(mocks.bulk).toHaveBeenCalledTimes(1);
     expect((screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+  it('only shows the current invoice number after the finance API confirms access', async () => {
+    const tasks = [{ ...rows[0], billingInvoiceId: 17, billingInvoiceNumber: 'STALE-INVOICE' }];
+    const { rerender } = render(<Harness tasks={tasks} canViewInvoices />); await open();
+    expect(mocks.invoice).not.toHaveBeenCalled();
+    expect(screen.queryByText(/STALE-INVOICE/)).toBeNull();
+    mocks.get.mockResolvedValueOnce({ ...rows[0], billingInvoiceId: 87 });
+    mocks.invoice.mockResolvedValueOnce({ id: 87, number: 'TEST-1980' });
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить связанный счёт' }));
+    const link = await screen.findByRole('link', { name: 'Открыть счёт №TEST-1980' });
+    expect(link.getAttribute('href')).toBe('/invoices/87');
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(mocks.invoice).toHaveBeenCalledExactlyOnceWith(87, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(mocks.bulk).not.toHaveBeenCalled();
+    rerender(<Harness tasks={tasks} />);
+    expect(screen.queryByRole('link', { name: /Открыть счёт/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Проверить связанный счёт' })).toBeNull();
+  });
+  it.each([403, 404])('keeps invoice details hidden after a finance API response %i', async (code) => {
+    const tasks = [{ ...rows[0], billingInvoiceId: 87, billingInvoiceNumber: 'PRIVATE' }];
+    mocks.get.mockResolvedValueOnce(tasks[0]);
+    mocks.invoice.mockRejectedValueOnce(new Error(`HTTP ${code} - PRIVATE`));
+    render(<Harness tasks={tasks} canViewInvoices />); await open();
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить связанный счёт' }));
+    expect(await screen.findByText(/Нет доступа к связанному счёту или он недоступен/)).toBeTruthy();
+    expect(screen.queryByText(/PRIVATE/)).toBeNull();
+    expect(screen.queryByRole('link', { name: /Открыть счёт/ })).toBeNull();
+  });
+  it('drops a late invoice lookup when the company or page changes', async () => {
+    const tasks = [{ ...rows[0], billingInvoiceId: 87 }];
+    const { rerender } = render(<Harness tasks={tasks} canViewInvoices />); await open();
+    mocks.get.mockResolvedValueOnce(tasks[0]);
+    let resolve!: (value: { id: number; number: string }) => void;
+    mocks.invoice.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить связанный счёт' }));
+    await waitFor(() => expect(mocks.invoice).toHaveBeenCalledOnce());
+    const signal = mocks.invoice.mock.calls[0][1].signal as AbortSignal;
+    rerender(<Harness tasks={tasks} canViewInvoices scope="company2:page1" />);
+    expect(signal.aborted).toBe(true);
+    await act(async () => resolve({ id: 87, number: 'STALE-AFTER-SCOPE' }));
+    expect(screen.queryByText(/STALE-AFTER-SCOPE/)).toBeNull();
+    expect(screen.queryByRole('link', { name: /Открыть счёт/ })).toBeNull();
+  });
+  it('excludes a freshly confirmed invoice from retry and keeps the protected task visible after partial success', async () => {
+    mocks.bulk.mockResolvedValueOnce(result([1, 2], 'conflict'));
+    mocks.get.mockImplementation(async (id: number) => ({
+      ...rows[id - 1], billingInvoiceId: id === 1 ? 87 : null, updatedAt: '2026-10-24T03:04:05.1111111Z',
+    }));
+    render(<Harness />); await open(); submit();
+    await screen.findByText(/Конфликтов: 2/);
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+    await screen.findByText(/Со счётом, вне повтора: 1/);
+    submit();
+    await waitFor(() => expect(mocks.bulk).toHaveBeenCalledTimes(2));
+    expect(mocks.bulk.mock.calls[1][0].ids).toEqual([2]);
+    const list = screen.getByLabelText('Построчный итог смены учёта');
+    expect(within(list).getByText('#1 · Выбранная 1')).toBeTruthy();
+    expect(within(list).getByText(/Есть связанный счёт/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+  it('allows a newly unlinked task to rejoin the original retry after another fresh read', async () => {
+    const invoiceSkip = result([1], 'skipped');
+    mocks.bulk.mockResolvedValueOnce({ ...invoiceSkip, items: [{ ...invoiceSkip.items[0], reason: 'invoiced' }] });
+    mocks.get.mockResolvedValueOnce({ ...rows[0], billingInvoiceId: 87 })
+      .mockResolvedValueOnce({ ...rows[0], billingInvoiceId: null, updatedAt: '2026-10-24T04:04:05.1111111Z' });
+    render(<Harness tasks={[rows[0]]} />); await open(); submit();
+    await screen.findByText(/Пропущено: 1/);
+    const refresh = () => fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+    refresh();
+    await screen.findByText(/Со счётом, вне повтора: 1/);
+    refresh();
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Подтвердить повтор оставшихся' }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByText(/Со счётом, вне повтора/)).toBeNull();
+    submit();
+    await screen.findByText(/Изменено: 1/);
+    expect(mocks.bulk.mock.calls[1][0].expectedUpdatedAtById).toEqual({ 1: '2026-10-24T04:04:05.1111111Z' });
   });
   it.each([403, 409, 500])('preserves the operation on HTTP %i and never reports partial success', async (code) => {
     mocks.bulk.mockRejectedValueOnce(new Error(`HTTP ${code} - {"message":"Отказ операции"}`));

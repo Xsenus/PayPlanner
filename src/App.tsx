@@ -1541,6 +1541,7 @@ function AppContent() {
             canCreateTasks={permissions.tasks.canView && permissions.tasks.canCreate}
             canEditTasks={permissions.tasks.canEdit}
             canEditTaskBilling={isAdminRole || permissions.tasks.canEdit || permissions.tasks.canEditOthers}
+            taskInvoiceAccessKey={permissions.accounts.canView ? JSON.stringify([user?.id, user?.role?.id, user?.departmentId, user?.companyIds, permissions.accounts]) : null}
             canExportTasks={permissions.tasks.canExport}
             canSendMessenger={isAdminRole}
             canSendToYandexDisk={permissions.cases.canExport && permissions.yandexDisk.canCreate}
