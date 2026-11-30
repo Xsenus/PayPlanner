@@ -13,6 +13,74 @@ namespace PayPlanner.Api.Tests;
 
 public sealed partial class MaxOutboxServiceTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task PausedInstallmentKeepsItsQueuedMaxReminderAndRechecksItOnResume(bool paidDuringPause, bool pauseAfterClaim)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        fixture.Db.UserSettings.Add(new UserSetting
+        {
+            UserId = fixture.UserId,
+            Key = UserNotificationPreferenceSettings.SettingKey,
+            Value = UserNotificationPreferenceSettings.Serialize(new UserNotificationPreferenceSnapshot([], new Dictionary<string, IReadOnlyList<string>>())),
+        });
+        var token = Guid.NewGuid().ToString("N");
+        var invoice = new Invoice { Number = "SYN-MAX-PAUSE", Date = fixture.Now.AddDays(-10) };
+        var installment = new Payment
+        {
+            Id = 134567,
+            Invoice = invoice,
+            DocumentKind = DocumentKind.Payment,
+            Status = PaymentStatus.Overdue,
+            Amount = 400m,
+            Date = fixture.Now.AddDays(-5),
+            SystemNotes = PayPlanner.Api.Services.InvoiceManagedPaymentRules.InstallmentPaymentMarker,
+        };
+        fixture.Db.Add(installment);
+        fixture.Db.Entry(installment).Property<string?>(PaymentOverdueNotificationQueue.TokenProperty).CurrentValue = token;
+        await fixture.Db.SaveChangesAsync();
+        var eventKey = $"payment-overdue:{installment.Id}:{token}:recipient:{fixture.UserId}";
+        var other = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = "synthetic:independent" }, default);
+        var reminder = await fixture.Outbox.QueueAsync(fixture.Request() with { EventKey = eventKey, NotificationType = UserNotificationTypes.PaymentChanged }, default);
+        Assert.StartsWith("sha256:", reminder.EventKey);
+        Assert.Equal(installment.Id, reminder.OverduePaymentId);
+        var hold = new InvoiceInstallmentSuspension
+        {
+            Id = Guid.NewGuid(),
+            InvoiceId = invoice.Id,
+            RepresentativePaymentId = installment.Id,
+            ContractId = 42,
+            ProcessId = Guid.NewGuid(),
+            SuspendedAtUtc = fixture.Now,
+        };
+        var api = new RecordingApiClient();
+        async Task StartPause()
+        {
+            api.BeforeSend = null;
+            fixture.Db.InvoiceInstallmentSuspensions.Add(hold);
+            await fixture.Db.SaveChangesAsync();
+        }
+        if (pauseAfterClaim) api.BeforeSend = StartPause;
+        else await StartPause();
+        var processor = fixture.Processor(api);
+
+        Assert.Equal(pauseAfterClaim ? 2 : 1, await processor.ProcessBatchAsync(default));
+        Assert.Equal(MaxOutboxStatuses.Sent, other.Status);
+        Assert.Equal(MaxOutboxStatuses.Queued, reminder.Status);
+        Assert.Equal(0, reminder.AttemptCount);
+        Assert.Single(api.Messages);
+
+        hold.ResumedAtUtc = fixture.Now;
+        if (paidDuringPause) installment.IsPaid = true;
+        await fixture.Db.SaveChangesAsync();
+        Assert.Equal(1, await processor.ProcessBatchAsync(default));
+        Assert.Equal(paidDuringPause ? MaxOutboxStatuses.Cancelled : MaxOutboxStatuses.Sent, reminder.Status);
+        Assert.Equal(paidDuringPause ? 1 : 2, api.Messages.Count);
+        Assert.Equal(0, await processor.ProcessBatchAsync(default));
+    }
+
     [Fact]
     public async Task QueueRequiresVerifiedRecipientAndEnabledScenario()
     {
@@ -576,14 +644,16 @@ public sealed partial class MaxOutboxServiceTests
     private sealed class RecordingApiClient(bool transientFailure = false) : IMaxApiClient
     {
         public List<(long UserId, string Text, Uri? Url)> Messages { get; } = [];
+        public Func<Task>? BeforeSend { get; set; }
         public Task<MaxApiResult> CheckHealthAsync(string botToken, CancellationToken cancellationToken = default) => Task.FromResult(new MaxApiResult(true));
         public Task<MaxUploadSlotResult> CreateUploadSlotAsync(string mediaType, string botToken, CancellationToken cancellationToken = default) => Task.FromResult(new MaxUploadSlotResult(false));
-        public Task<MaxApiResult> SendTextAsync(long userId, string text, string botToken, string? actionText = null, Uri? actionUrl = null, CancellationToken cancellationToken = default)
+        public async Task<MaxApiResult> SendTextAsync(long userId, string text, string botToken, string? actionText = null, Uri? actionUrl = null, CancellationToken cancellationToken = default)
         {
+            if (BeforeSend is not null) await BeforeSend();
             Messages.Add((userId, text, actionUrl));
-            return Task.FromResult(transientFailure
+            return transientFailure
                 ? new MaxApiResult(false, ErrorCode: "rate-limited", IsTransient: true)
-                : new MaxApiResult(true, "max-message-1"));
+                : new MaxApiResult(true, "max-message-1");
         }
     }
 

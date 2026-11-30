@@ -70,7 +70,8 @@ public class FinancialNotificationInventoryTests
         AssertMethodContains(contractsSource, "SendToSigning", "NotifyContractChangedAsync");
         AssertMethodContains(contractsSource, "MarkConcluded", "NotifyContractChangedAsync");
         AssertMethodContains(contractsSource, "MarkNotSigned", "NotifyContractChangedAsync");
-        AssertMethodContains(contractsSource, "UpdateStatus", "NotifyContractChangedAsync");
+        AssertMethodContains(contractsSource, "UpdateStatus", "UpdateStatusCoreAsync");
+        AssertMethodContains(contractsSource, "UpdateStatusCoreAsync", "NotifyContractChangedAsync");
         AssertMethodContains(contractsSource, "Terminate", "NotifyContractChangedAsync");
         AssertMethodContains(contractsSource, "Cancel", "NotifyContractChangedAsync");
     }

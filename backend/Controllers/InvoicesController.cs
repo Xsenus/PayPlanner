@@ -1037,6 +1037,8 @@ public class InvoicesController : ControllerBase
         var originalStatus = payment.Status;
         var originalWorkflowStatus = payment.InvoiceWorkflowStatus;
         await LockInvoiceCancellationAggregateAsync(invoiceEntityId.Value, ct);
+        if (await InvoiceInstallmentSuspensions.Active(_db).AnyAsync(item => item.InvoiceId == invoiceEntityId.Value, ct))
+            return Conflict(new { message = "Возобновите график рассрочки в черновике расторжения перед аннулированием счёта." });
         if (payment.Status == PaymentStatus.Cancelled || payment.InvoiceWorkflowStatus == InvoiceWorkflowStatus.Cancelled)
             return Ok(await LoadInvoiceDtoAsync(payment.Id, ct));
         if (await HasInvoiceCancellationCompensationAsync(payment.Id, invoiceEntityId.Value, ct))
@@ -1812,6 +1814,9 @@ public class InvoicesController : ControllerBase
         if (existingInvoiceEntityId.HasValue && existingInvoiceEntityId.Value > 0)
         {
             await LockInvoiceAggregateAsync(existingInvoiceEntityId.Value, ct);
+            if (await InvoiceInstallmentSuspensions.Active(_db).AnyAsync(item => item.InvoiceId == existingInvoiceEntityId.Value
+                && _db.Payments.Any(current => current.Id == payment.Id && current.ContractId != request.ContractId), ct))
+                return Conflict(new { message = "Возобновите график рассрочки перед сменой договора по счёту." });
         }
         else
         {
@@ -3122,6 +3127,9 @@ public class InvoicesController : ControllerBase
         }
 
         var invoiceEntityIds = GetInvoiceEntityIdsToDelete(paymentList);
+        if (invoiceEntityIds.Count > 0 && await InvoiceInstallmentSuspensions.Active(_db)
+            .AnyAsync(item => invoiceEntityIds.Contains(item.InvoiceId), ct))
+            return Conflict(new { message = "Возобновите график рассрочки в черновике расторжения перед удалением счёта." });
         var linkedContractCount = await _db.ContractInvoices
             .CountAsync(link => paymentIds.Contains(link.InvoiceId), ct);
         linkedContractCount += paymentList.Count(payment => payment.ContractId.HasValue && payment.ContractId.Value > 0);

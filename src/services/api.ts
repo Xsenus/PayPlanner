@@ -3976,6 +3976,17 @@ export class ApiService {
     });
   }
 
+  async changeContractTerminationInstallmentSuspension(
+    id: number,
+    paymentId: number,
+    input: { suspended: boolean; suspensionId?: string; draftId?: string; draftVersion?: string; reviewedVersion: string },
+    signal: AbortSignal,
+  ) {
+    return this.request<ContractTerminationScheduleState>(`/contracts/${id}/termination-installments/${paymentId}/suspension`, {
+      method: 'PUT', body: JSON.stringify(input), signal,
+    });
+  }
+
   async cancelContract(id: number, reason: string) {
     return this.request<Contract>(`/contracts/${id}/cancel`, {
       method: 'POST',
@@ -10074,6 +10085,7 @@ import type {
   ContractTerminationCheck,
   ContractTerminationCase,
   ContractTerminationInstallmentDecision,
+  ContractTerminationScheduleState,
   ContractTerminationConfirmationPreview,
   ContractTerminationConfirmationRequest,
   SavedContractTerminationDraft,

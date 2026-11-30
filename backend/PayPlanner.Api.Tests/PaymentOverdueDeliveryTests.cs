@@ -16,6 +16,56 @@ namespace PayPlanner.Api.Tests;
 public sealed class PaymentOverdueDeliveryTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SuspendedSchedule_DefersTheEventAndChecksTheBalanceWhenResumed(bool paidDuringPause)
+    {
+        await using var db = await SqliteTestContextFactory.CreateAsync();
+        await SeedAsync(db, legal: false, invoice: false);
+        var payment = await db.Payments.SingleAsync();
+        var invoice = new Invoice { Number = "SYN-PAUSED-OVERDUE", Date = payment.Date };
+        payment.Invoice = invoice;
+        payment.SystemNotes = InvoiceManagedPaymentRules.InstallmentPaymentMarker;
+        await db.SaveChangesAsync();
+        await using (var transaction = await db.Database.BeginTransactionAsync())
+        {
+            payment.Status = PaymentStatus.Overdue;
+            PaymentOverdueNotificationQueue.Stage(db, [payment], DateTime.UtcNow);
+            await db.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+        var hold = new InvoiceInstallmentSuspension
+        {
+            Id = Guid.NewGuid(),
+            InvoiceId = invoice.Id,
+            RepresentativePaymentId = payment.Id,
+            ContractId = 42,
+            ProcessId = Guid.NewGuid(),
+            SuspendedAtUtc = DateTime.UtcNow,
+        };
+        db.InvoiceInstallmentSuspensions.Add(hold);
+        await db.SaveChangesAsync();
+        var realtime = new ProbeRealtime();
+        await using var provider = SqliteProvider(db, realtime);
+        var processor = Processor(provider);
+        Assert.Equal(0, await processor.ProcessBatchAsync());
+        var pending = await db.PaymentOverdueNotificationOutboxes.AsNoTracking().SingleAsync();
+        Assert.False(await processor.ProcessAsync(pending.Id));
+        Assert.Null(pending.CompletedAt);
+        Assert.Equal(0, pending.Attempts);
+        Assert.Empty(await db.UserNotifications.AsNoTracking().ToArrayAsync());
+        Assert.Equal(0, realtime.Successes);
+
+        hold.ResumedAtUtc = DateTime.UtcNow;
+        if (paidDuringPause) payment.IsPaid = true;
+        await db.SaveChangesAsync();
+        Assert.Equal(1, await processor.ProcessBatchAsync());
+        Assert.Equal(paidDuringPause ? 0 : 1, realtime.Successes);
+        Assert.NotNull((await db.PaymentOverdueNotificationOutboxes.AsNoTracking().SingleAsync()).CompletedAt);
+        Assert.Equal(0, await processor.ProcessBatchAsync());
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]

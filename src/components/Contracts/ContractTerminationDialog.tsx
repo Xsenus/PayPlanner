@@ -88,7 +88,7 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
   const [submitError, setSubmitError] = useState('');
   const [reviewChanged, setReviewChanged] = useState(false);
   const [checkAttempt, setCheckAttempt] = useState(0);
-  const [busy, setBusy] = useState<'save' | 'finish' | 'request' | null>(null);
+  const [busy, setBusy] = useState<'save' | 'finish' | 'request' | 'suspension' | null>(null);
   const close = () => { if (!submission.current && owner.isCurrent()) onClose(Boolean(summary?.draft ?? baseDraft)); };
   const trapFocus = useModalFocusTrap(container, true, close);
 
@@ -120,6 +120,7 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
   const draftChanged = Boolean(summary && (summary.draft?.id !== baseDraft?.id || summary.draft?.version !== baseDraft?.version));
   const delivery = summary?.draft?.confirmationRequest;
   const hasOpenInstallments = summary?.invoices?.some(hasOpenTerminationInstallments) ?? false;
+  const hasSuspendedInstallments = summary?.invoices?.some(invoice => invoice.installmentSuspension?.canResume) ?? false;
   const editInstallmentDecision = (paymentId: number, action: ContractTerminationInstallmentDecision['action'] | '') => {
     setInstallmentDecisions(previous => {
       const others = previous.filter(item => item.paymentId !== paymentId);
@@ -130,7 +131,7 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
 
   const submit = async (action: 'save' | 'finish') => {
     if (submission.current || !owner.isCurrent() || !summary || draftChanged || choosingConfirmation || askingConfirmation) return;
-    if (action === 'finish' && (!validDraft || !confirmation || hasOpenInstallments)) return;
+    if (action === 'finish' && (!validDraft || !confirmation || hasOpenInstallments || hasSuspendedInstallments)) return;
     const controller = new AbortController();
     submission.current = controller;
     const isCurrent = () => !controller.signal.aborted && owner.isCurrent();
@@ -186,6 +187,39 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
     } finally {
       if (submission.current === controller) submission.current = null;
       if (isCurrent()) setBusy(null);
+    }
+  };
+
+  const changeInstallmentSuspension = async (paymentId: number, suspensionId?: string) => {
+    if (submission.current || !owner.isCurrent() || !summary) return;
+    if (!suspensionId && (installmentDecisionsEdited || draftChanged || !baseDraft || !summary.canEditInstallmentDecisions)) return;
+    const controller = new AbortController();
+    submission.current = controller;
+    const isCurrent = () => !controller.signal.aborted && owner.isCurrent();
+    setBusy('suspension');
+    setSubmitError('');
+    try {
+      const response = await apiService.changeContractTerminationInstallmentSuspension(contractId, paymentId, {
+        suspended: !suspensionId, suspensionId, draftId: baseDraft?.id, draftVersion: baseDraft?.version, reviewedVersion: summary.version,
+      }, controller.signal);
+      if (!isCurrent()) return;
+      setSummary(previous => previous ? {
+        ...previous,
+        invoices: previous.invoices?.map(invoice => invoice.paymentId === paymentId
+          ? { ...invoice, installmentSuspension: response.suspension } : invoice),
+      } : previous);
+      if (response.draftVersion && baseDraft) {
+        setBaseDraft({ ...baseDraft, version: response.draftVersion });
+        setInstallmentDecisions(previous => previous.filter(item => item.paymentId !== paymentId || item.action !== 'Suspend'));
+      }
+    } catch (error) {
+      if (isCurrent()) setSubmitError(extractDisplayErrorMessage(error, 'Не удалось подтвердить изменение графика.'));
+    } finally {
+      if (submission.current === controller) submission.current = null;
+      if (isCurrent()) {
+        setCheckAttempt(value => value + 1);
+        setBusy(null);
+      }
     }
   };
 
@@ -259,7 +293,10 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
             ) : !checkError ? <p role="status" className="text-sm text-slate-600">Загружаем условия и проверяем счета договора…</p> : null}
             {canViewInvoices && summary?.invoices?.length ? (
               <ContractTerminationInvoiceReview invoices={summary.invoices} decisions={installmentDecisions}
-                onDecisionChange={summary.canEditInstallmentDecisions && !draftChanged ? editInstallmentDecision : undefined} />
+                onDecisionChange={summary.canEditInstallmentDecisions && !draftChanged ? editInstallmentDecision : undefined}
+                onSuspend={summary.canEditInstallmentDecisions && baseDraft && !draftChanged && !installmentDecisionsEdited
+                  ? paymentId => void changeInstallmentSuspension(paymentId) : undefined}
+                onResume={(paymentId, suspensionId) => void changeInstallmentSuspension(paymentId, suspensionId)} />
             ) : null}
             {summary?.draft?.installmentDecisionsNeedReview ? (
               <p role="status" className="text-sm text-amber-800">График изменился. Выберите действия по взносам заново.</p>
@@ -351,7 +388,7 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
               className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">
               {busy === 'save' ? 'Сохраняем черновик…' : 'Сохранить черновик'}
             </button>
-            <button type="submit" disabled={busy !== null || !summary || draftChanged || choosingConfirmation || askingConfirmation || !validDraft || !confirmation || hasOpenInstallments} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+            <button type="submit" disabled={busy !== null || !summary || draftChanged || choosingConfirmation || askingConfirmation || !validDraft || !confirmation || hasOpenInstallments || hasSuspendedInstallments} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
               {busy === 'finish' ? 'Проверяем расторжение…' : 'Оформить расторжение'}
             </button>
           </div>

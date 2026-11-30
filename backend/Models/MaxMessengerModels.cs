@@ -95,6 +95,8 @@ public sealed class MaxOutboxMessage
     public MaxRecipientLink RecipientLink { get; set; } = null!;
     public int? RecipientUserId { get; set; }
     public User? RecipientUser { get; set; }
+    public int? OverduePaymentId { get; set; }
+    public string? OverdueTransitionToken { get; set; }
     [MaxLength(12000)] public string ProtectedText { get; set; } = string.Empty;
     [MaxLength(512)] public string? ProtectedActionUrl { get; set; }
     [MaxLength(128)] public string? ActionText { get; set; }

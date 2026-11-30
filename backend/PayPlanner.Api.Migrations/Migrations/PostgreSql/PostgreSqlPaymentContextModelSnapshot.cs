@@ -7529,6 +7529,46 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.ToTable("InvoiceClientCases", (string)null);
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.InvoiceInstallmentSuspension", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("ContractId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("InvoiceId")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("ProcessId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("RepresentativePaymentId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("ResumedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<int?>("ResumedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("SuspendedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<int>("SuspendedByUserId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("InvoiceId")
+                        .IsUnique()
+                        .HasFilter("\"ResumedAtUtc\" IS NULL");
+
+                    b.HasIndex("ContractId", "ResumedAtUtc");
+
+                    b.ToTable("InvoiceInstallmentSuspensions");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.InvoiceItemNameDictionaryItem", b =>
                 {
                     b.Property<int>("Id")
@@ -8247,6 +8287,13 @@ namespace PayPlanner.Api.Migrations.PostgreSql
 
                     b.Property<DateTime>("NextAttemptAt")
                         .HasColumnType("timestamp without time zone");
+
+                    b.Property<int?>("OverduePaymentId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("OverdueTransitionToken")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
 
                     b.Property<string>("ProtectedActionUrl")
                         .HasMaxLength(512)

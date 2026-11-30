@@ -3931,6 +3931,18 @@ export interface ContractTerminationInvoice {
   status: PaymentStatus;
   needsVerification: boolean;
   installments: ContractTerminationInstallment[];
+  installmentSuspension?: ContractTerminationInstallmentSuspension | null;
+}
+
+export interface ContractTerminationInstallmentSuspension {
+  id: string;
+  suspendedAtUtc: string;
+  canResume: boolean;
+}
+
+export interface ContractTerminationScheduleState {
+  suspension?: ContractTerminationInstallmentSuspension | null;
+  draftVersion?: string | null;
 }
 
 export interface ContractTerminationInstallment {

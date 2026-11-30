@@ -660,6 +660,14 @@ public class PaymentContext : DbContext
             entity.HasIndex(e => new { e.Number, e.Date }).HasDatabaseName("IX_Invoices_Number_Date");
         });
 
+        modelBuilder.Entity<InvoiceInstallmentSuspension>(entity =>
+        {
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Id).ValueGeneratedNever();
+            entity.HasIndex(item => item.InvoiceId).IsUnique().HasFilter("\"ResumedAtUtc\" IS NULL");
+            entity.HasIndex(item => new { item.ContractId, item.ResumedAtUtc });
+        });
+
         modelBuilder.Entity<InvoiceLineItem>(entity =>
         {
             entity.HasKey(e => e.Id);
@@ -3959,6 +3967,7 @@ public class PaymentContext : DbContext
         modelBuilder.Entity<MaxOutboxMessage>(entity =>
         {
             entity.HasKey(item => item.Id);
+            entity.Property(item => item.OverdueTransitionToken).HasMaxLength(32);
             entity.Property(item => item.EventKey).HasMaxLength(64).IsRequired();
             entity.Property(item => item.Scenario).HasMaxLength(32).IsRequired();
             entity.Property(item => item.ProtectedText).HasMaxLength(12000).IsRequired();
@@ -5490,6 +5499,7 @@ public class PaymentContext : DbContext
     /// Счета.
     /// </summary>
     public DbSet<Invoice> Invoices { get; set; }
+    public DbSet<InvoiceInstallmentSuspension> InvoiceInstallmentSuspensions => Set<InvoiceInstallmentSuspension>();
 
     public DbSet<InvoiceLineItem> InvoiceLineItems { get; set; }
 

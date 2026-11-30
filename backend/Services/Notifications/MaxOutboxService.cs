@@ -8,6 +8,7 @@ using PayPlanner.Api.Data;
 using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Invoices;
 
 namespace PayPlanner.Api.Services.Notifications;
 
@@ -251,12 +252,16 @@ public sealed class MaxOutboxService(
             nextAttemptAt = NextQuotaDayUtc(scheduledLocal, runtime, timeZone);
         }
 
+        var overdue = PaymentOverdueMaxDelivery.IsPaymentNotification(notificationType)
+            ? PaymentOverdueMaxDelivery.ReadSource(request.EventKey, request.RecipientUserId) : null;
         var message = new MaxOutboxMessage
         {
             EventKey = normalizedEventKey,
             Scenario = scenario,
             RecipientLinkId = link.Id,
             RecipientUserId = request.RecipientUserId,
+            OverduePaymentId = overdue?.PaymentId,
+            OverdueTransitionToken = overdue?.TransitionToken,
             ProtectedText = _protector.Protect(notificationType is null
                 ? text
                 : MaxMessageTemplateCatalog.CreateNotificationPayload(notificationType, request.EventKey)),
@@ -417,12 +422,14 @@ public sealed class MaxOutboxProcessor(
         try
         {
             await using var leaseTransaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            var heldPayments = InvoiceInstallmentSuspensions.PaymentsOnHold(db);
             messages = await db.MaxOutboxMessages
                 .Include(item => item.RecipientLink)
                 .Where(item => (item.AttemptCount < item.MaxAttempts
                                 && (item.Status == MaxOutboxStatuses.Queued || item.Status == MaxOutboxStatuses.Failed)
                                 && item.NextAttemptAt <= now)
                                || (item.Status == MaxOutboxStatuses.Processing && item.UpdatedAt < stale))
+                .Where(item => !item.OverduePaymentId.HasValue || !heldPayments.Any(payment => payment.Id == item.OverduePaymentId.Value))
                 .OrderBy(item => item.NextAttemptAt)
                 .ThenBy(item => item.Id)
                 .Take(20)
@@ -737,6 +744,29 @@ public sealed class MaxOutboxProcessor(
                 {
                     await CancelAsync(message, "message-too-long", ct);
                     continue;
+                }
+                if (PaymentOverdueMaxDelivery.IsPaymentNotification(notificationType))
+                {
+                    var overdue = message.OverduePaymentId is int paymentId && message.OverdueTransitionToken is string token
+                        ? new PaymentOverdueMaxDelivery.Source(paymentId, token)
+                        : PaymentOverdueMaxDelivery.ReadSource(sourceEventKey, message.RecipientUserId);
+                    if (overdue is not null || message.EventKey.StartsWith("sha256:", StringComparison.Ordinal))
+                    {
+                        var (paused, current) = await PaymentOverdueMaxDelivery.CheckAsync(db, message.Id, overdue, ct);
+                        if (paused)
+                        {
+                            message.Status = MaxOutboxStatuses.Queued;
+                            message.AttemptCount--;
+                            message.UpdatedAt = timeProvider.GetUtcNow().UtcDateTime;
+                            await db.SaveChangesAsync(ct);
+                            continue;
+                        }
+                        if (!current)
+                        {
+                            await CancelAsync(message, "overdue-payment-no-longer-current", ct);
+                            continue;
+                        }
+                    }
                 }
                 var result = await apiClient.SendTextAsync(
                     recipientId, text, settings.BotToken, message.ActionText, actionUrl, ct);

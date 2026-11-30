@@ -130,6 +130,7 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getCaseDocuments: vi.fn(),
     uploadCaseDocument: vi.fn(),
     saveContractTerminationDraft: vi.fn(),
+    changeContractTerminationInstallmentSuspension: vi.fn(),
     terminateContract: vi.fn(),
     updateContract: vi.fn(),
     downloadContractDocument: vi.fn(),
@@ -196,6 +197,7 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getClientsV2).mockReset();
     vi.mocked(apiService.getContractTerminationCheck).mockReset();
     vi.mocked(apiService.saveContractTerminationDraft).mockReset();
+    vi.mocked(apiService.changeContractTerminationInstallmentSuspension).mockReset();
     vi.mocked(apiService.terminateContract).mockReset();
     vi.mocked(apiService.updateContract).mockReset();
     vi.mocked(apiService.downloadContractDocument).mockReset();
@@ -1280,6 +1282,48 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(refreshed.getByText('Счета и графики оплаты'));
     expect((refreshed.getByRole('combobox', { name: decisionLabel }) as HTMLSelectElement).value).toBe('');
     expect(apiService.terminateContract).not.toHaveBeenCalled();
+  });
+
+  it('applies the saved schedule pause and resumes it from the termination review', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.accounts.canView = true;
+    const draft = {
+      id: 'draft-pause', version: 'draft-paused', step: 'Conditions' as const, needsReview: false,
+      updatedAtUtc: '2026-05-21T12:00:00Z',
+      installmentDecisions: [{ paymentId: 72, action: 'Suspend' as const }],
+    };
+    const invoice = {
+      paymentId: 72, number: 'SYN-72', date: '2026-06-01', amount: 10000,
+      paidAmount: 0, outstandingAmount: 10000, status: 'Pending' as const, needsVerification: false,
+      installments: [{ paymentId: 73, dueDate: '2026-07-01', amount: 10000, paidAmount: 0, outstandingAmount: 10000, status: 'Pending' as const }],
+    };
+    const suspension = { id: 'pause-id', suspendedAtUtc: '2026-06-02T12:00:00Z', canResume: true };
+    const review = {
+      hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 10000, version: 'schedule-review',
+      canEditInstallmentDecisions: true, invoices: [invoice], draft,
+    };
+    vi.mocked(apiService.getContractTerminationCheck)
+      .mockResolvedValueOnce(review)
+      .mockResolvedValueOnce({ ...review, invoices: [{ ...invoice, installmentSuspension: suspension }] })
+      .mockResolvedValue({ ...review, draft: { ...draft, version: 'draft-resumed', installmentDecisions: [] } });
+    vi.mocked(apiService.changeContractTerminationInstallmentSuspension)
+      .mockResolvedValueOnce({ suspension })
+      .mockResolvedValueOnce({ suspension: null, draftVersion: 'draft-resumed' });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    fireEvent.click(await form.findByText('Счета и графики оплаты'));
+    fireEvent.click(form.getByRole('button', { name: 'Приостановить график' }));
+    expect(await form.findByText('График приостановлен')).toBeTruthy();
+    expect(apiService.changeContractTerminationInstallmentSuspension).toHaveBeenNthCalledWith(
+      1, 77, 72, expect.objectContaining({ suspended: true, draftId: 'draft-pause', reviewedVersion: 'schedule-review' }), expect.any(AbortSignal),
+    );
+    fireEvent.click(form.getByRole('button', { name: 'Возобновить сотрудничество' }));
+    await waitFor(() => expect(form.queryByText('График приостановлен')).toBeNull());
+    expect(apiService.changeContractTerminationInstallmentSuspension).toHaveBeenNthCalledWith(
+      2, 77, 72, expect.objectContaining({ suspended: false, suspensionId: 'pause-id' }), expect.any(AbortSignal),
+    );
+    expect(form.queryByRole('button', { name: 'Приостановить график' })).toBeNull();
   });
 
   it('uploads a written confirmation through the case workflow and saves its exact document in the draft', async () => {

@@ -23,9 +23,11 @@ type Props = {
   invoices: ContractTerminationInvoice[];
   decisions: ContractTerminationInstallmentDecision[];
   onDecisionChange?: (paymentId: number, action: ContractTerminationInstallmentDecision['action'] | '') => void;
+  onSuspend?: (paymentId: number) => void;
+  onResume?: (paymentId: number, suspensionId: string) => void;
 };
 
-export function ContractTerminationInvoiceReview({ invoices, decisions, onDecisionChange }: Props) {
+export function ContractTerminationInvoiceReview({ invoices, decisions, onDecisionChange, onSuspend, onResume }: Props) {
   const actions = new Map(decisions.map(item => [item.paymentId, item.action]));
   return (
     <details className="rounded-lg border border-slate-200 p-3 text-sm">
@@ -71,7 +73,16 @@ export function ContractTerminationInvoiceReview({ invoices, decisions, onDecisi
                 </table>
               </div>
             ) : null}
-            {hasOpenTerminationInstallments(invoice) && onDecisionChange ? (
+            {invoice.installmentSuspension ? (
+              <div className="flex flex-wrap items-center gap-2 rounded bg-amber-50 p-2 text-amber-900">
+                <p role="status">График приостановлен</p>
+                {invoice.installmentSuspension.canResume && onResume ? (
+                  <button type="button" className="rounded border border-amber-400 px-2 py-1 font-medium"
+                    onClick={() => onResume(invoice.paymentId, invoice.installmentSuspension!.id)}>Возобновить сотрудничество</button>
+                ) : null}
+              </div>
+            ) : null}
+            {!invoice.installmentSuspension && hasOpenTerminationInstallments(invoice) && onDecisionChange ? (
               <label className="grid gap-1 font-medium">
                 Решение по оставшимся взносам
                 <select aria-label={`Решение по взносам, счёт ${invoice.number || invoice.paymentId}`}
@@ -85,6 +96,10 @@ export function ContractTerminationInvoiceReview({ invoices, decisions, onDecisi
             ) : null}
             {!onDecisionChange && actions.has(invoice.paymentId)
               ? <p>Решение в черновике: {actionLabels[actions.get(invoice.paymentId)!]}</p> : null}
+            {!invoice.installmentSuspension && hasOpenTerminationInstallments(invoice) && actions.get(invoice.paymentId) === 'Suspend' && onSuspend ? (
+              <button type="button" className="rounded border border-slate-300 px-2 py-1 font-medium"
+                onClick={() => onSuspend(invoice.paymentId)}>Приостановить график</button>
+            ) : null}
           </section>
         ))}
       </div>

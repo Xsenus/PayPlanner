@@ -2131,6 +2131,122 @@ public class ContractsControllerTests
     }
 
     [Fact]
+    public async Task ChangeTerminationInstallmentSuspension_RequiresReviewedChoiceAndRecoversQueuedMaxSource()
+    {
+        await using var db = await CreateContextAsync();
+        await TerminationEvidenceTestData.EnableCaseAccessAsync(db, 1);
+        var date = new DateTime(2026, 6, 1);
+        var invoice = await CreateInvoicePaymentAsync(db, "SYN-PAUSE", date, 400m);
+        var installment = new Payment
+        {
+            Id = 134567,
+            InvoiceId = invoice.InvoiceId,
+            DocumentKind = DocumentKind.Payment,
+            Type = PaymentType.Income,
+            Amount = 400m,
+            PaidAmount = 50m,
+            Status = PaymentStatus.Overdue,
+            Date = date,
+            SystemNotes = InvoiceManagedPaymentRules.InstallmentPaymentMarker,
+        };
+        var contract = new Contract
+        {
+            Number = "SYN-PAUSE-CONTRACT",
+            Date = date,
+            Status = ContractStatus.Concluded,
+            ContractInvoices = [new ContractInvoice { InvoiceId = invoice.Id }],
+        };
+        var other = new Contract
+        {
+            Number = "SYN-SHARED-INVOICE",
+            Date = date,
+            Status = ContractStatus.Concluded,
+            ContractInvoices = [new ContractInvoice { InvoiceId = invoice.Id }],
+        };
+        var token = Guid.NewGuid().ToString("N");
+        var source = $"payment-overdue:{installment.Id}:{token}:recipient:1";
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(source))).ToLowerInvariant();
+        var max = new MaxOutboxMessage
+        {
+            EventKey = $"sha256:{hash[..57]}",
+            IdempotencyKey = hash,
+            ProtectedText = "synthetic",
+            Scenario = MaxMessengerScenarios.Notifications,
+            RecipientUserId = 1,
+            RecipientLink = new MaxRecipientLink { UserId = 1, LinkTokenHash = "synthetic", Status = MaxRecipientLinkStatuses.Verified },
+        };
+        db.AddRange(contract, other, installment, max);
+        db.UserNotifications.Add(new UserNotification
+        {
+            RecipientUserId = 1,
+            EventKey = source,
+            Title = "Synthetic overdue installment",
+            ObjectType = "payment",
+            ObjectId = installment.Id,
+            Type = UserNotificationTypes.PaymentChanged,
+        });
+        await db.SaveChangesAsync();
+        var controller = CreateAdminController(db);
+        var preview = await ReadTerminationCheckAsync(controller, contract.Id);
+        var saved = Assert.IsType<ContractTerminationDraftDto>(Assert.IsType<OkObjectResult>(
+            (await controller.SaveTerminationDraft(contract.Id, new SaveContractTerminationDraftRequest
+            {
+                Terms = "Возобновление возможно",
+                TerminationDate = date.AddMonths(1),
+                ReviewedVersion = preview.Version,
+                InstallmentDecisions = [new(invoice.Id, ContractTerminationInstallmentDecision.Suspend)],
+            }, default)).Result).Value);
+        var request = new ChangeTerminationInstallmentSuspensionRequest
+        {
+            Suspended = true,
+            DraftId = saved.Id,
+            DraftVersion = saved.Version,
+            ReviewedVersion = "stale",
+        };
+        Assert.IsType<ConflictObjectResult>((await controller.ChangeTerminationInstallmentSuspension(contract.Id, invoice.Id, request, default)).Result);
+        request.ReviewedVersion = preview.Version;
+        var pause = Assert.IsType<ContractTerminationScheduleStateDto>(Assert.IsType<OkObjectResult>(
+            (await controller.ChangeTerminationInstallmentSuspension(contract.Id, invoice.Id, request, default)).Result).Value);
+        var repeated = Assert.IsType<ContractTerminationScheduleStateDto>(Assert.IsType<OkObjectResult>(
+            (await controller.ChangeTerminationInstallmentSuspension(contract.Id, invoice.Id, request, default)).Result).Value);
+        Assert.Equal(pause.Suspension!.Id, repeated.Suspension!.Id);
+        Assert.True(Assert.Single((await ReadTerminationCheckAsync(controller, contract.Id)).Invoices!).InstallmentSuspension!.CanResume);
+        Assert.False(Assert.Single((await ReadTerminationCheckAsync(controller, other.Id)).Invoices!).InstallmentSuspension!.CanResume);
+        Assert.IsType<ConflictObjectResult>(await controller.Delete(contract.Id, default));
+        var newOwner = await CreateClientAsync(db);
+        var reattach = BuildContractRequest(newOwner.Id, "SYN-CANNOT-MOVE-A-PAUSED-INVOICE");
+        reattach.InvoiceIds = [invoice.Id];
+        Assert.IsType<ConflictObjectResult>((await controller.Create(reattach, default)).Result);
+        var queued = await db.MaxOutboxMessages.AsNoTracking().SingleAsync();
+        Assert.Equal(installment.Id, queued.OverduePaymentId);
+        Assert.Equal(token, queued.OverdueTransitionToken);
+
+        request.Suspended = false;
+        request.SuspensionId = pause.Suspension.Id;
+        Assert.IsType<ConflictObjectResult>((await controller.ChangeTerminationInstallmentSuspension(other.Id, invoice.Id, request, default)).Result);
+        // Actual ledger changes during a pause must not prevent resuming the exact held schedule.
+        var payment = await db.Payments.SingleAsync(item => item.Id == installment.Id);
+        payment.PlannedDate = date.AddDays(3);
+        await db.SaveChangesAsync();
+        var reopened = Assert.IsType<ContractTerminationScheduleStateDto>(Assert.IsType<OkObjectResult>(
+            (await controller.ChangeTerminationInstallmentSuspension(contract.Id, invoice.Id, request, default)).Result).Value);
+        Assert.Null(reopened.Suspension);
+        Assert.NotNull(reopened.DraftVersion);
+        Assert.IsType<OkObjectResult>((await controller.ChangeTerminationInstallmentSuspension(contract.Id, invoice.Id, request, default)).Result);
+        var history = await db.InvoiceInstallmentSuspensions.AsNoTracking().SingleAsync();
+        Assert.Equal(1, history.SuspendedByUserId);
+        Assert.Equal(1, history.ResumedByUserId);
+        Assert.NotNull(history.ResumedAtUtc);
+        var current = await db.Payments.AsNoTracking().SingleAsync(item => item.Id == installment.Id);
+        Assert.Equal(400m, current.Amount);
+        Assert.Equal(50m, current.PaidAmount);
+        Assert.Equal(PaymentStatus.Overdue, current.Status);
+        var finishedReview = await ReadTerminationCheckAsync(controller, contract.Id);
+        Assert.Null(finishedReview.Draft!.InstallmentDecisions);
+        Assert.Null(Assert.Single(finishedReview.Invoices!).InstallmentSuspension);
+    }
+
+    [Fact]
     public async Task GetTerminationCheck_WithConflictingInvoiceOwner_DoesNotUseForeignPaymentAmounts()
     {
         await using var db = await CreateContextAsync();

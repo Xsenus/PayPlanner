@@ -928,9 +928,19 @@ public partial class ContractsController : ControllerBase
             : null;
         var showAmounts = await CanReadTerminationPaymentsAsync(accountsVisibility, debts.Select(debt => debt.PaymentId).ToArray(), ct);
         var invoices = await BuildTerminationInvoiceReviewAsync(contract, accountsVisibility, ct);
-        var canEditInstallmentDecisions = invoices?.Any(CanPlanTerminationInstallments) == true
+        var suspensions = invoices?.Count > 0 ? await ReadActiveInstallmentSuspensionsAsync(contract, ct) : null;
+        var canEditInstallmentDecisions = (invoices?.Any(CanPlanTerminationInstallments) == true || suspensions?.Count > 0)
             && (await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Accounts, ct, requireApprovedUser: true))?.Permission
                 is { CanView: true, CanEdit: true };
+        if (invoices is not null && suspensions?.Count > 0)
+        {
+            var invoiceIds = GetContractInvoicePayments(contract).Where(item => item.InvoiceId.HasValue)
+                .ToDictionary(item => item.Id, item => item.InvoiceId!.Value);
+            invoices = invoices.Select(invoice => invoiceIds.TryGetValue(invoice.PaymentId, out var invoiceId)
+                && suspensions.TryGetValue(invoiceId, out var suspension)
+                    ? invoice with { InstallmentSuspension = MapInstallmentSuspension(suspension, canEditInstallmentDecisions && suspension.ContractId == id) }
+                    : invoice).ToArray();
+        }
         var source = BuildTerminationSnapshot(contract, debts);
         var draft = IsTerminationClosed(contract) ? null
             : await ActiveTerminationDrafts(id).AsNoTracking().SingleOrDefaultAsync(ct);
@@ -1149,6 +1159,11 @@ public partial class ContractsController : ControllerBase
         }, ct);
     }
 
+    [HttpPut("{id:int}/termination-installments/{paymentId:int}/suspension")]
+    public Task<ActionResult<ContractTerminationScheduleStateDto>> ChangeTerminationInstallmentSuspension(
+        int id, int paymentId, [FromBody] ChangeTerminationInstallmentSuspensionRequest request, CancellationToken ct)
+        => ChangeInstallmentSuspensionAsync(id, paymentId, request, ct);
+
     [HttpPost("{id:int}/mark-concluded")]
     public async Task<ActionResult<ContractDto>> MarkConcluded(int id, CancellationToken ct)
     {
@@ -1217,6 +1232,19 @@ public partial class ContractsController : ControllerBase
             return ValidationError(nameof(request.Status), "Unknown contract status.");
         }
 
+        if (status != ContractStatus.Cancelled) return await UpdateStatusCoreAsync(id, request, status, null, ct);
+        if (await CheckTerminationWriteAccessAsync(id, ct) is { } denied) return denied;
+        return await FinancialSourceLease.RunAsync<ContractDto>(_db, async lease =>
+        {
+            await lease.AcquireContractTerminationAsync(id, ct);
+            return await UpdateStatusCoreAsync(id, request, status, lease, ct);
+        }, ct);
+    }
+
+    private async Task<ActionResult<ContractDto>> UpdateStatusCoreAsync(int id, UpdateNamedStatusRequest request, string status,
+        FinancialSourceLease? lease, CancellationToken ct)
+    {
+
         var contract = await LoadEditableContractDetailAsync(id, ct);
         if (contract is null) return NotFound();
         if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct) is { } forbidden)
@@ -1231,6 +1259,8 @@ public partial class ContractsController : ControllerBase
         {
             return originalStatus == ContractStatus.Terminated ? Ok(MapToDto(contract)) : BadRequest(UseTerminationAction);
         }
+        if (status == ContractStatus.Cancelled && await InvoiceInstallmentSuspensions.HasActiveForContractAsync(_db, id, ct))
+            return Conflict(new { message = InvoiceInstallmentSuspensions.ResumeBeforeClosing });
 
         var reason = Normalize(request.Reason);
         var statusChanged = !string.Equals(contract.Status, status, StringComparison.OrdinalIgnoreCase);
@@ -1298,6 +1328,7 @@ public partial class ContractsController : ControllerBase
         }
 
         await _db.SaveChangesAsync(ct);
+        if (lease is not null) await lease.CommitAsync(ct);
 
         var updatedContract = await BuildContractDetailQuery().FirstAsync(c => c.Id == contract.Id, ct);
         if (statusChanged)
@@ -1361,6 +1392,8 @@ public partial class ContractsController : ControllerBase
                 return BadRequest("Приложите письменное подтверждение клиента: письмо или подписанное соглашение.");
             if (evidence is null)
                 return BadRequest(InvalidTerminationConfirmation);
+            if (await InvoiceInstallmentSuspensions.HasActiveForContractAsync(_db, id, ct))
+                return Conflict(new { message = InvoiceInstallmentSuspensions.ResumeBeforeClosing });
             if (HasOutstandingTerminationInstallments(contract))
                 return BadRequest("Сначала завершите сверку по оставшимся взносам в разделе «Счета». До этого расторжение можно сохранить как черновик.");
             if (!await PinTerminationEvidenceAsync(lease, id, evidence, ct))
@@ -1421,6 +1454,8 @@ public partial class ContractsController : ControllerBase
             {
                 return forbidden;
             }
+            if (await InvoiceInstallmentSuspensions.HasActiveForContractAsync(_db, id, ct))
+                return Conflict(new { message = InvoiceInstallmentSuspensions.ResumeBeforeClosing });
             if (!string.Equals(contract.Status, ContractStatus.Draft, StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(contract.Status, ContractStatus.NotSigned, StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(contract.Status, ContractStatus.RequiresClientSignature, StringComparison.OrdinalIgnoreCase)
@@ -1620,6 +1655,9 @@ public partial class ContractsController : ControllerBase
             {
                 return ValidationError(nameof(request.Status), "Unknown contract status.");
             }
+            if (await InvoiceInstallmentSuspensions.Active(_db).AnyAsync(item => item.ContractId == id
+                && (status == ContractStatus.Cancelled || !normalized.InvoiceIds.Contains(item.RepresentativePaymentId)), ct))
+                return Conflict(new { message = "Возобновите график рассрочки перед аннулированием договора или исключением счёта." });
 
             contract.Number = normalized.Number!;
             contract.Title = Normalize(request.Title);
@@ -1661,15 +1699,27 @@ public partial class ContractsController : ControllerBase
     [HttpDelete("{id:int}")]
     public async Task<IActionResult> Delete(int id, CancellationToken ct)
     {
-        var contract = await LoadEditableContractAsync(id, ct);
-        if (contract is null) return NotFound();
-        if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanDelete, ct) is { } forbidden)
+        var visibility = await ResolveContractsVisibilityAsync(ct);
+        if (visibility is null) return MissingContractsVisibilityResult();
+        if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanDelete, ct) is { } denied)
+            return denied;
+        if (!await _db.Contracts.AsNoTracking().ApplyContractVisibility(visibility).AnyAsync(contract => contract.Id == id, ct))
+            return NotFound();
+        var result = await FinancialSourceLease.RunAsync<ContractDto>(_db, async lease =>
         {
-            return forbidden;
-        }
-        _db.Contracts.Remove(contract);
-        await _db.SaveChangesAsync(ct);
-        return NoContent();
+            await lease.AcquireContractTerminationAsync(id, ct);
+            var contract = await LoadEditableContractAsync(id, ct);
+            if (contract is null) return NotFound();
+            if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanDelete, ct) is { } forbidden)
+                return forbidden;
+            if (await InvoiceInstallmentSuspensions.HasActiveForContractAsync(_db, id, ct))
+                return Conflict(new { message = InvoiceInstallmentSuspensions.ResumeBeforeClosing });
+            _db.Contracts.Remove(contract);
+            await _db.SaveChangesAsync(ct);
+            await lease.CommitAsync(ct);
+            return NoContent();
+        }, ct);
+        return result.Result!;
     }
 
     private IQueryable<Contract> BuildContractsQuery() => _db.Contracts.AsNoTracking()
@@ -2638,6 +2688,11 @@ public partial class ContractsController : ControllerBase
             {
                 return (BadRequest($"Не найдены счета: {string.Join(", ", invoiceIds.Except(existing))}"), null, null, false, null, null, [], [], [], [], []);
             }
+            var linkedInvoices = _db.Payments.Where(payment => invoiceIds.Contains(payment.Id));
+            if (await InvoiceInstallmentSuspensions.Active(_db).AnyAsync(item => item.ContractId != contractId
+                && linkedInvoices.Any(payment => payment.InvoiceId == item.InvoiceId), ct))
+                return (Conflict(new { message = "Приостановленный счёт можно перенести только после возобновления графика." }),
+                    null, null, false, null, null, [], [], [], [], []);
         }
         var paymentIds = NormalizeIds(request.PaymentIds);
         if (paymentIds.Count > 0)

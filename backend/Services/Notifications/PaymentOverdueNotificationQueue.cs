@@ -3,6 +3,7 @@ using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Services.Payments;
+using PayPlanner.Api.Services.Invoices;
 
 namespace PayPlanner.Api.Services.Notifications;
 
@@ -11,14 +12,22 @@ public static class PaymentOverdueNotificationQueue
 {
     public const string TokenProperty = "OverdueNotificationToken";
 
+    internal static IQueryable<PaymentOverdueNotificationOutbox> NotPaused(PaymentContext db)
+    {
+        var held = InvoiceInstallmentSuspensions.PaymentsOnHold(db);
+        return db.PaymentOverdueNotificationOutboxes.Where(item => !held.Any(payment => payment.Id == item.PaymentId));
+    }
+
     internal static IQueryable<Payment> CurrentPayments(PaymentContext db, PaymentOverdueNotificationOutbox item)
     {
         var protectedPayments = PaymentCreditInvariantScope.CancellationProtectedPayments(db);
+        var held = InvoiceInstallmentSuspensions.PaymentsOnHold(db);
         return db.Payments.AsNoTracking().ApplyUnambiguousInvoiceLinks()
             .Where(payment => payment.Id == item.PaymentId && payment.Status == PaymentStatus.Overdue
                 && !payment.IsPaid && payment.Amount > 0m && payment.DocumentKind == item.DocumentKind
                 && payment.Date.Date == item.DueDate && EF.Property<string?>(payment, TokenProperty) == item.TransitionToken
-                && !protectedPayments.Any(closed => closed.Id == payment.Id));
+                && !protectedPayments.Any(closed => closed.Id == payment.Id)
+                && !held.Any(paused => paused.Id == payment.Id));
     }
 
     internal static IQueryable<int> RecipientIds(PaymentContext db, PaymentOverdueNotificationOutbox item)

@@ -108,6 +108,16 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         draft.ConfirmationDocumentVersion = evidence.Version;
         const string plan = """{"Source":"synthetic","Decisions":[{"PaymentId":42,"Action":"Suspend"}]}""";
         draft.InstallmentDecisionPlanJson = plan;
+        var pause = new InvoiceInstallmentSuspension
+        {
+            Id = Guid.NewGuid(),
+            InvoiceId = 72,
+            RepresentativePaymentId = 42,
+            ContractId = contract.Id,
+            ProcessId = draft.Id,
+            SuspendedAtUtc = DateTime.UnixEpoch,
+        };
+        db.InvoiceInstallmentSuspensions.Add(pause);
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
         if (postgres)
@@ -130,6 +140,7 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         var retained = await db.ContractTerminationProcesses.AsNoTracking().SingleAsync();
         Assert.Equal(evidence.Id, retained.ConfirmationDocumentId);
         Assert.Equal(plan, retained.InstallmentDecisionPlanJson);
+        Assert.Equal(pause.Id, (await db.InvoiceInstallmentSuspensions.AsNoTracking().SingleAsync()).Id);
     }
 
     private static ContractTerminationProcess Draft(int contractId, string terms)
