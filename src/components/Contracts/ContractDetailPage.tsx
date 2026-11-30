@@ -1471,7 +1471,7 @@ export function ContractDetailPage({
         <div className="rounded border bg-white p-4">
           <div className="text-xs uppercase tracking-wide text-slate-500">Статус документа</div>
           <div className="mt-2 text-xl font-semibold text-slate-900">
-            {contractStatusLabels[contract.status ?? 'Draft']}
+            {contract.waitingForTerminationConfirmation ? 'Ожидаем подтверждения расторжения' : contractStatusLabels[contract.status ?? 'Draft']}
           </div>
           <div className="mt-1 text-xs text-slate-500">
             Подписание: {formatDate(contract.sentForSigningAt)}
@@ -2372,6 +2372,8 @@ export function ContractDetailPage({
               setTerminationDraft(previous => previous?.owner === terminationDraft.owner
                 ? { ...previous, open: false, resumable } : previous);
             }}
+            onWaitingChange={waiting => setContract(current => current?.id === contractId
+              ? { ...current, waitingForTerminationConfirmation: waiting } : current)}
             onSubmit={(input, version, draft, confirmationDocumentId) => submitTermination(input, version, draft, confirmationDocumentId, terminationDraft.owner)} />
         ) : null}
       {imagePrintRequest && canView && canExport && contract.id === contractId && imagePrintRequest.scope === printScope && imagePrintRequest.documentId === contract.id ? (

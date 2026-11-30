@@ -680,7 +680,9 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             var recipientTimeZone = recipientTimeZones[recipientUserId];
             var eventKey = reminderKey == "dailyOverdue"
                 ? $"task:{task.Id}:reminder:{reminderKey}:{CalendarTimeZoneHelper.ToUserLocal(nowUtc, recipientTimeZone):yyyyMMdd}"
-                : $"task:{task.Id}:reminder:{reminderKey}:{dueAtKey}";
+                : reminderKey.StartsWith("termination-confirmation-", StringComparison.Ordinal)
+                    ? $"task:{task.Id}:reminder:{reminderKey}"
+                    : $"task:{task.Id}:reminder:{reminderKey}:{dueAtKey}";
             var reminderSubject = BuildTaskReminderSubject(task, reminderKey, nowUtc);
             var reminderBody = BuildTaskReminderBody(task, reminderKey, nowUtc, recipientTimeZone);
             var message = RenderTemplate(
@@ -6451,6 +6453,9 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             "before15m" => "До срока задачи осталось около 15 минут.",
             "before1h" => "До срока задачи остался примерно 1 час.",
             "before1d" => "До срока задачи остался примерно 1 день.",
+            "termination-confirmation-3d" => "Прошло 3 дня с запроса подтверждения расторжения.",
+            "termination-confirmation-5d" => "Прошло 5 дней с запроса подтверждения расторжения.",
+            "termination-confirmation-7d" => "Прошло 7 дней с запроса подтверждения расторжения.",
             _ => "Напоминание о задаче."
         };
 

@@ -146,6 +146,13 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
         RefreshCleanTracker();
     }
 
+    public async Task AcquireTerminationDeliveryAsync(int contractId, int caseId, CancellationToken ct)
+    {
+        await LockAsync(Root.Contracts, Ids([contractId]), ct);
+        await LockAsync(Root.ClientCases, Ids([caseId]), ct);
+        RefreshCleanTracker();
+    }
+
     public async Task AcquireTerminationEvidenceAsync(int caseId, int documentId, CancellationToken ct)
     {
         // The ordinary case-document delete path first acquires the same case row.

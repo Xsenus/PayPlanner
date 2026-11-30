@@ -19,6 +19,7 @@ public class ContractDto
     public string? Description { get; set; }
     public string BillingMode { get; set; } = ContractBillingMode.Fixed;
     public string Status { get; set; } = ContractStatus.Draft;
+    public bool WaitingForTerminationConfirmation { get; set; }
     public DateTime? SentForSigningAt { get; set; }
     public DateTime? ConcludedAt { get; set; }
     public bool IsOpenEnded { get; set; }
@@ -91,6 +92,7 @@ public sealed class ContractTerminationDraftDto
     public bool NeedsReview { get; set; }
     public bool HasConfirmation { get; set; }
     public ContractTerminationConfirmationDto? Confirmation { get; set; }
+    public ContractTerminationConfirmationRequestDto? ConfirmationRequest { get; set; }
 }
 
 public sealed record ContractTerminationConfirmationDto(int Id, int CaseId, string CaseTitle, string FileName, int Version);

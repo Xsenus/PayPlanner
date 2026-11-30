@@ -2200,6 +2200,76 @@ public partial class SystemJobsControllerTests
         Assert.Equal(responsible.Id, deadlineTask.AssigneeUserId);
     }
 
+    [Theory]
+    [InlineData(2, 0, false)]
+    [InlineData(3, 1, false)]
+    [InlineData(5, 2, false)]
+    [InlineData(7, 3, false)]
+    [InlineData(8, 0, true)]
+    public async Task TaskReminderService_TerminationConfirmationUsesFixedRequestDays(int days, int expected, bool attached)
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var now = DateTime.UtcNow;
+        var role = new Role { Name = "confirmation-reminder", Description = "Synthetic role" };
+        var assignee = new User
+        {
+            Email = "confirmation-reminder@example.test",
+            FullName = "Synthetic assignee",
+            PasswordHash = "test",
+            Role = role,
+            IsApproved = true,
+            IsActive = true,
+        };
+        var contract = new Contract { Number = "SYN-WAIT", Date = new DateTime(2026, 5, 1), Status = ContractStatus.Concluded };
+        scope.Db.AddRange(assignee, contract);
+        await scope.Db.SaveChangesAsync();
+        var proof = await TerminationEvidenceTestData.AddDocumentAsync(scope.Db, contract.Id);
+        var task = new TaskJournalItem
+        {
+            ObjectName = "SYN-WAIT",
+            Title = "Получить подтверждение",
+            AssigneeUserId = assignee.Id,
+            AssigneeName = assignee.FullName,
+            DueAt = now.AddDays(1),
+            ChannelsJson = """["inApp"]""",
+            Status = "new",
+        };
+        var request = new ContractTerminationConfirmationRequest
+        {
+            Id = Guid.NewGuid(),
+            CaseId = proof.ClientCaseId,
+            RequestedByUserId = assignee.Id,
+            RequestedAtUtc = now.AddDays(-days).AddHours(-3),
+            ReplyDueAtUtc = task.DueAt,
+            TerminationDate = new DateTime(2026, 6, 2),
+            DeliveryState = ContractTerminationConfirmationRequest.Sent,
+            Task = task,
+            Process = new ContractTerminationProcess
+            {
+                Id = Guid.NewGuid(),
+                Version = Guid.NewGuid(),
+                ContractId = contract.Id,
+                ConfirmationDocumentId = attached ? proof.Id : null,
+                CreatedAtUtc = now,
+                UpdatedAtUtc = now,
+            },
+        };
+        scope.Db.Add(request);
+        await scope.Db.SaveChangesAsync();
+
+        var notifications = new RecordingTaskReminderNotificationService();
+        var services = new ServiceCollection();
+        services.AddScoped(_ => new PaymentContext(scope.Options, useObjectAuditModel: false));
+        services.AddSingleton<INotificationService>(notifications);
+        await using var provider = services.BuildServiceProvider();
+        var service = new TaskJournalReminderNotificationService(provider.GetRequiredService<IServiceScopeFactory>(),
+            new ConfigurationBuilder().Build(), NullLogger<TaskJournalReminderNotificationService>.Instance);
+
+        Assert.Equal(expected, await service.RunOnceAsync());
+        Assert.Equal(new[] { 3, 5, 7 }.Take(expected).Select(day => (task.Id, $"termination-confirmation-{day}d")),
+            notifications.Reminders);
+    }
+
     [Fact]
     public async Task TaskReminderService_UsesAssigneeLocalDateForDailyOverdue()
     {

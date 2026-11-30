@@ -3922,6 +3922,25 @@ export class ApiService {
       { signal, cache: 'no-store' });
   }
 
+  async getContractTerminationConfirmationPreview(id: number, caseId: number, date: string, signal: AbortSignal) {
+    const query = buildQuery({ caseId, date });
+    return this.request<ContractTerminationConfirmationPreview>(`/contracts/${id}/termination-confirmation/preview${query}`,
+      { signal, cache: 'no-store' });
+  }
+
+  async requestContractTerminationConfirmation(
+    id: number,
+    input: {
+      caseId: number; draftId?: string; draftVersion?: string; terminationDate: string; previewVersion: string;
+      reviewedVersion: string; terms: string; reason: string; financialTerms: string;
+    },
+    signal: AbortSignal,
+  ) {
+    return this.request<ContractTerminationConfirmationRequest>(`/contracts/${id}/termination-confirmation/request`, {
+      method: 'POST', body: JSON.stringify(input), signal,
+    });
+  }
+
   async saveContractTerminationDraft(
     id: number,
     input: {
@@ -10053,6 +10072,8 @@ import type {
   ContractStatus,
   ContractTerminationCheck,
   ContractTerminationCase,
+  ContractTerminationConfirmationPreview,
+  ContractTerminationConfirmationRequest,
   SavedContractTerminationDraft,
   ClientRole,
   Payment,

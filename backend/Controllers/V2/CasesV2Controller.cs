@@ -1,4 +1,5 @@
 using PayPlanner.Api.Services.Cases;
+using PayPlanner.Api.Services.Contracts;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
@@ -7706,38 +7707,45 @@ public partial class CasesV2Controller : ControllerBase
             return forbidden;
         }
 
-        var loadResult = await LoadEditableWorkOrderAsync(id, ct);
-        if (loadResult.Result is not null)
+        var result = await CaseEditTransaction.RunAsync(_db, User, id, async (_, _) =>
         {
-            return loadResult.Result;
-        }
+            if (await ContractTerminationConfirmationState.IsWaitingForCaseAsync(_db, id, ct))
+                return Conflict(new { message = "Изменение услуг приостановлено до письменного подтверждения расторжения." });
 
-        var (clientCase, workOrder) = loadResult.Value;
-        if (IsWorkOrderLockedForEditing(workOrder))
-        {
-            return BadRequest(new { message = BuildWorkOrderLockedMessage(workOrder.Status) });
-        }
+            var loadResult = await LoadEditableWorkOrderAsync(id, ct);
+            if (loadResult.Result is not null)
+            {
+                return loadResult.Result;
+            }
 
-        var (item, itemError) = await BuildWorkOrderItemAsync(workOrder, request, ct);
-        if (itemError is not null)
-        {
-            return BadRequest(new { message = itemError });
-        }
+            var (clientCase, workOrder) = loadResult.Value;
+            if (IsWorkOrderLockedForEditing(workOrder))
+            {
+                return BadRequest(new { message = BuildWorkOrderLockedMessage(workOrder.Status) });
+            }
 
-        item ??= new ClientCaseWorkOrderItem();
-        if (item.ServiceName.Length == 0)
-        {
-            return BadRequest(new { message = "Укажите услугу или этап работ." });
-        }
+            var (item, itemError) = await BuildWorkOrderItemAsync(workOrder, request, ct);
+            if (itemError is not null)
+            {
+                return BadRequest(new { message = itemError });
+            }
 
-        workOrder.Items.Add(item);
-        RecalculateWorkOrder(workOrder);
-        StampWorkOrderUpdate(workOrder);
-        _db.SetAuditReason($"В предварительный расчет дела #{id} добавлена услуга: {item.ServiceName}.");
-        AppendCaseEvent(clientCase, $"В предварительный расчет добавлена услуга «{item.ServiceName}» на сумму {item.TotalAmount:0.##} {workOrder.Currency}. Добавил: {User.GetDisplayName()}.");
-        await _db.SaveChangesAsync(ct);
+            item ??= new ClientCaseWorkOrderItem();
+            if (item.ServiceName.Length == 0)
+            {
+                return BadRequest(new { message = "Укажите услугу или этап работ." });
+            }
 
-        return Ok(MapWorkOrder(workOrder));
+            workOrder.Items.Add(item);
+            RecalculateWorkOrder(workOrder);
+            StampWorkOrderUpdate(workOrder);
+            _db.SetAuditReason($"В предварительный расчет дела #{id} добавлена услуга: {item.ServiceName}.");
+            AppendCaseEvent(clientCase, $"В предварительный расчет добавлена услуга «{item.ServiceName}» на сумму {item.TotalAmount:0.##} {workOrder.Currency}. Добавил: {User.GetDisplayName()}.");
+            await _db.SaveChangesAsync(ct);
+
+            return Ok(MapWorkOrder(workOrder));
+        }, ct);
+        return (ActionResult)result;
     }
 
     [HttpPatch("{id:int}/work-order/items/{itemId:int}")]
@@ -7752,42 +7760,49 @@ public partial class CasesV2Controller : ControllerBase
             return forbidden;
         }
 
-        var loadResult = await LoadEditableWorkOrderAsync(id, ct);
-        if (loadResult.Result is not null)
+        var result = await CaseEditTransaction.RunAsync(_db, User, id, async (_, _) =>
         {
-            return loadResult.Result;
-        }
+            if (await ContractTerminationConfirmationState.IsWaitingForCaseAsync(_db, id, ct))
+                return Conflict(new { message = "Изменение услуг приостановлено до письменного подтверждения расторжения." });
 
-        var (clientCase, workOrder) = loadResult.Value;
-        if (IsWorkOrderLockedForEditing(workOrder))
-        {
-            return BadRequest(new { message = BuildWorkOrderLockedMessage(workOrder.Status) });
-        }
+            var loadResult = await LoadEditableWorkOrderAsync(id, ct);
+            if (loadResult.Result is not null)
+            {
+                return loadResult.Result;
+            }
 
-        var item = workOrder.Items.FirstOrDefault(entry => entry.Id == itemId);
-        if (item is null)
-        {
-            return NotFound();
-        }
+            var (clientCase, workOrder) = loadResult.Value;
+            if (IsWorkOrderLockedForEditing(workOrder))
+            {
+                return BadRequest(new { message = BuildWorkOrderLockedMessage(workOrder.Status) });
+            }
 
-        var itemError = await ApplyWorkOrderItemAsync(item, request, ct);
-        if (itemError is not null)
-        {
-            return BadRequest(new { message = itemError });
-        }
+            var item = workOrder.Items.FirstOrDefault(entry => entry.Id == itemId);
+            if (item is null)
+            {
+                return NotFound();
+            }
 
-        if (item.ServiceName.Length == 0)
-        {
-            return BadRequest(new { message = "Укажите услугу или этап работ." });
-        }
+            var itemError = await ApplyWorkOrderItemAsync(item, request, ct);
+            if (itemError is not null)
+            {
+                return BadRequest(new { message = itemError });
+            }
 
-        RecalculateWorkOrder(workOrder);
-        StampWorkOrderUpdate(workOrder);
-        _db.SetAuditReason($"Позиция предварительного расчета обновлена в деле #{id}: {item.ServiceName}.");
-        AppendCaseEvent(clientCase, $"Позиция предварительного расчета «{item.ServiceName}» обновлена. Изменил: {User.GetDisplayName()}.");
-        await _db.SaveChangesAsync(ct);
+            if (item.ServiceName.Length == 0)
+            {
+                return BadRequest(new { message = "Укажите услугу или этап работ." });
+            }
 
-        return Ok(MapWorkOrder(workOrder));
+            RecalculateWorkOrder(workOrder);
+            StampWorkOrderUpdate(workOrder);
+            _db.SetAuditReason($"Позиция предварительного расчета обновлена в деле #{id}: {item.ServiceName}.");
+            AppendCaseEvent(clientCase, $"Позиция предварительного расчета «{item.ServiceName}» обновлена. Изменил: {User.GetDisplayName()}.");
+            await _db.SaveChangesAsync(ct);
+
+            return Ok(MapWorkOrder(workOrder));
+        }, ct);
+        return (ActionResult)result;
     }
 
     [HttpDelete("{id:int}/work-order/items/{itemId:int}")]
@@ -10862,6 +10877,8 @@ public partial class CasesV2Controller : ControllerBase
     {
         var result = await CaseEditTransaction.RunDeleteAsync(_db, User, id, async (e, _) =>
         {
+            if (await ContractTerminationConfirmationState.IsWaitingForCaseAsync(_db, id, ct))
+                return Conflict(new { message = "По делу ожидается письменное подтверждение расторжения договора." });
             if (await _db.ContractTerminationProcesses.AsNoTracking().AnyAsync(process => process.ConfirmationCaseId == id, ct))
                 return Conflict(new { message = "В деле есть документ, приложенный к расторжению договора. Его нужно сохранить." });
             // Soft-deleted cases can be restored from the audit; their document

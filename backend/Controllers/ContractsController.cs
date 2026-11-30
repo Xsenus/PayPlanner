@@ -377,10 +377,20 @@ public partial class ContractsController : ControllerBase
         if (dto is not null)
         {
             var sellerInfo = await _db.Contracts.AsNoTracking().ApplyContractVisibility(visibility).Where(contract => contract.Id == id)
-                .Select(contract => new { contract.SellerSnapshotPolicy, contract.SellerSnapshotJson }).SingleOrDefaultAsync(ct);
+                .Select(contract => new
+                {
+                    contract.SellerSnapshotPolicy,
+                    contract.SellerSnapshotJson,
+                    WaitingForTerminationConfirmation = contract.Status != ContractStatus.Cancelled
+                        && contract.Status != ContractStatus.Terminated
+                        && _db.ContractTerminationConfirmationRequests.Any(request => request.Process.ContractId == contract.Id
+                            && request.DeliveryState != ContractTerminationConfirmationRequest.Unavailable
+                            && request.Process.CompletedAtUtc == null && request.Process.ConfirmationDocumentId == null),
+                }).SingleOrDefaultAsync(ct);
             if (sellerInfo is not null)
             {
                 dto.SellerSnapshotPolicy = sellerInfo.SellerSnapshotPolicy;
+                dto.WaitingForTerminationConfirmation = sellerInfo.WaitingForTerminationConfirmation;
                 dto.SellerSnapshotInfo = SellerLegalEntityComposer.ReadMetadata(sellerInfo.SellerSnapshotJson);
             }
             await ApplyFinancialSummariesAsync([dto], ct);
@@ -927,6 +937,153 @@ public partial class ContractsController : ControllerBase
         });
     }
 
+    [HttpGet("{id:int}/termination-confirmation/preview")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<ContractTerminationConfirmationPreviewDto>> GetTerminationConfirmationPreview(
+        int id, [FromQuery] int caseId, [FromQuery] DateTime date, CancellationToken ct)
+    {
+        if (await CheckTerminationWriteAccessAsync(id, ct) is { } denied) return denied;
+        if (date == default) return ValidationError(nameof(date), "Укажите дату расторжения.");
+        var contract = await LoadEditableContractAsync(id, ct);
+        if (contract is null) return NotFound();
+        if (IsTerminationClosed(contract)) return Conflict(new { message = "Договор уже закрыт." });
+        var recipient = await ResolveConfirmationRecipientAsync(id, caseId, ct);
+        if (recipient is null) return BadRequest("Выберите доступное для редактирования дело с email контрагента.");
+        var letter = BuildConfirmationLetter(recipient, contract.Number, ContractDomainService.NormalizeLocalDate(date));
+        return Ok(new ContractTerminationConfirmationPreviewDto(caseId, letter.Recipient, letter.Subject, letter.Body,
+            ConfirmationPreviewProtector().Protect(ConfirmationLetterFingerprint(id, letter))));
+    }
+
+    [HttpPost("{id:int}/termination-confirmation/request")]
+    public async Task<ActionResult<ContractTerminationConfirmationRequestDto>> RequestTerminationConfirmation(
+        int id, [FromBody] RequestContractTerminationConfirmation request, CancellationToken ct)
+    {
+        if (!ModelState.IsValid) return ValidationProblem(ModelState);
+        if (User.GetUserId() is not { } actorId) return Unauthorized();
+        if (await CheckTerminationWriteAccessAsync(id, ct) is { } denied) return denied;
+        if (_emailService is null) return StatusCode(503, new { message = "Отправка почты недоступна." });
+        if (request.TerminationDate == default) return ValidationError(nameof(request.TerminationDate), "Укажите дату расторжения.");
+        var terms = Normalize(request.Terms);
+        if (terms is null) return ValidationError(nameof(request.Terms), "Укажите условия расторжения.");
+        var date = ContractDomainService.NormalizeLocalDate(request.TerminationDate);
+        var reviewed = ReadTerminationFingerprint(request.ReviewedVersion);
+        ConfirmationLetter? letterToSend = null;
+        var reserved = await FinancialSourceLease.RunAsync<ContractTerminationConfirmationRequestDto>(_db, async lease =>
+        {
+            await lease.AcquireTerminationDeliveryAsync(id, request.CaseId, ct);
+            var contract = await LoadEditableContractDetailAsync(id, ct);
+            if (contract is null) return NotFound();
+            if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct) is { } forbidden)
+                return forbidden;
+            if (IsTerminationClosed(contract)) return Conflict(new { message = "Договор уже закрыт." });
+            var recipient = await ResolveConfirmationRecipientAsync(id, request.CaseId, ct);
+            if (recipient is null) return BadRequest("Выберите доступное для редактирования дело с email контрагента.");
+            var draft = await ActiveTerminationDrafts(id).SingleOrDefaultAsync(ct);
+            if (draft?.ConfirmationDocumentId.HasValue == true)
+                return Conflict(new { message = "Подтверждение уже приложено. Можно продолжить расторжение." });
+            if (draft is not null)
+            {
+                var current = await _db.ContractTerminationConfirmationRequests.AsNoTracking()
+                    .SingleOrDefaultAsync(item => item.ProcessId == draft.Id
+                        && item.DeliveryState != ContractTerminationConfirmationRequest.Unavailable, ct);
+                if (current is not null) return Ok(MapConfirmationRequest(current, false));
+            }
+            if (!MatchesTerminationDraft(draft, request.DraftId, request.DraftVersion))
+                return Conflict(new { message = TerminationDraftChanged });
+
+            var letter = BuildConfirmationLetter(recipient, contract.Number, date);
+            if (!MatchesConfirmationPreview(id, letter, request.PreviewVersion))
+                return Conflict(new { message = "Данные письма изменились. Откройте новый предпросмотр." });
+            var now = DateTime.UtcNow;
+            draft ??= StartTerminationProcess(id, now);
+            WriteTerminationProcess(draft, date, terms, request.Reason, request.FinancialTerms,
+                BuildTerminationSnapshot(contract, GetTerminationDebts(contract)), reviewed, now);
+            var dueAt = await CalculateConfirmationDueAsync(now, actorId, ct);
+            var delivery = new ContractTerminationConfirmationRequest
+            {
+                Id = Guid.NewGuid(),
+                Process = draft,
+                CaseId = request.CaseId,
+                RequestedByUserId = actorId,
+                RequestedAtUtc = now,
+                ReplyDueAtUtc = dueAt,
+                TerminationDate = date,
+                Task = MakeTerminationConfirmationTask(contract, recipient, actorId, now, dueAt),
+            };
+            _db.ContractTerminationConfirmationRequests.Add(delivery);
+            await _db.SaveChangesAsync(ct);
+            await lease.CommitAsync(ct);
+            letterToSend = letter;
+            return Ok(MapConfirmationRequest(delivery, false));
+        }, ct);
+
+        if (letterToSend is null || reserved.Result is not OkObjectResult { Value: ContractTerminationConfirmationRequestDto pending })
+            return reserved;
+
+        // The intent and control task are already durable. Do not repeat an attempt
+        // with an unknown SMTP outcome, including after a lost browser response.
+        using var sendTimeout = new CancellationTokenSource(ConfirmationDeliveryTimeout);
+        var state = ContractTerminationConfirmationRequest.Unavailable;
+        try
+        {
+            var recipient = await ResolveConfirmationRecipientAsync(id, request.CaseId, sendTimeout.Token);
+            if (recipient?.Email == letterToSend.Recipient
+                && await CheckTerminationWriteAccessAsync(id, sendTimeout.Token) is null
+                && await _db.ContractTerminationConfirmationRequests.AsNoTracking().AnyAsync(item =>
+                    item.Id == pending.Id && item.DeliveryState == ContractTerminationConfirmationRequest.Sending
+                    && item.Process.CompletedAtUtc == null && item.Process.ConfirmationDocumentId == null
+                    && _db.Contracts.Any(contract => contract.Id == item.Process.ContractId
+                        && contract.Status != ContractStatus.Cancelled && contract.Status != ContractStatus.Terminated), sendTimeout.Token))
+            {
+                state = await _emailService.SendOperationalEmailAsync(letterToSend.Recipient, letterToSend.Subject,
+                    letterToSend.Body, sendTimeout.Token)
+                    ? ContractTerminationConfirmationRequest.Sent : ContractTerminationConfirmationRequest.Unavailable;
+            }
+        }
+        catch
+        {
+            state = ContractTerminationConfirmationRequest.Uncertain;
+        }
+
+        using var receiptTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            return await RecordConfirmationOutcomeAsync(id, request.CaseId, pending, state, receiptTimeout.Token);
+        }
+        catch (OperationCanceledException) when (receiptTimeout.IsCancellationRequested) { return Ok(pending); }
+    }
+
+    private async Task<ActionResult<ContractTerminationConfirmationRequestDto>> RecordConfirmationOutcomeAsync(
+        int contractId, int caseId, ContractTerminationConfirmationRequestDto pending, string state, CancellationToken ct)
+    {
+        var result = await FinancialSourceLease.RunAsync<ContractTerminationConfirmationRequestDto>(_db, async lease =>
+        {
+            await lease.AcquireTerminationDeliveryAsync(contractId, caseId, ct);
+            var delivery = await _db.ContractTerminationConfirmationRequests
+                .Include(item => item.Process).Include(item => item.Task)
+                .SingleOrDefaultAsync(item => item.Id == pending.Id && item.Process.ContractId == contractId, ct);
+            if (delivery is null) return NotFound();
+            if (delivery.DeliveryState == ContractTerminationConfirmationRequest.Sending)
+            {
+                var now = DateTime.UtcNow;
+                delivery.DeliveryState = state;
+                delivery.DeliveryCheckedAtUtc = now;
+                if (state == ContractTerminationConfirmationRequest.Unavailable && delivery.Task is { } task
+                    && task.Status is not ("done" or "cancelled"))
+                {
+                    task.Status = "cancelled";
+                    task.Result = "Почтовая отправка недоступна. Запрос можно отправить после проверки настроек.";
+                    task.UpdatedAt = now;
+                    task.StatusTransitionToken = Guid.NewGuid().ToString("N");
+                }
+                await _db.SaveChangesAsync(ct);
+            }
+            await lease.CommitAsync(ct);
+            return Ok(MapConfirmationRequest(delivery, delivery.Process.ConfirmationDocumentId.HasValue));
+        }, ct);
+        return result.Result is ConflictObjectResult ? Ok(pending) : result;
+    }
+
     [HttpPut("{id:int}/termination-draft")]
     public async Task<ActionResult<ContractTerminationDraftDto>> SaveTerminationDraft(
         int id, [FromBody] SaveContractTerminationDraftRequest request, CancellationToken ct)
@@ -964,7 +1121,11 @@ public partial class ContractsController : ControllerBase
             var source = BuildTerminationSnapshot(contract, GetTerminationDebts(contract));
             WriteTerminationProcess(draft, request.TerminationDate, request.Terms, request.Reason, request.FinancialTerms,
                 source, reviewed, now);
-            if (request.ClearConfirmation || evidence is not null) WriteTerminationEvidence(draft, evidence);
+            if (request.ClearConfirmation || evidence is not null)
+            {
+                WriteTerminationEvidence(draft, evidence);
+                await SyncTerminationConfirmationTaskAsync(draft, now, ct);
+            }
             var dto = await ReadTerminationDraftAsync(draft, source.Fingerprint, ct);
             await _db.SaveChangesAsync(ct);
             await lease.CommitAsync(ct);
@@ -1201,6 +1362,7 @@ public partial class ContractsController : ControllerBase
             WriteTerminationProcess(draft, request.TerminationDate, terms, terminationReason, financialTerms, source, expectedFingerprint, now);
             WriteTerminationEvidence(draft, evidence);
             draft.CompletedAtUtc = now;
+            await SyncTerminationConfirmationTaskAsync(draft, now, ct);
             ApplyAuditReason(terminationReason);
 
             await _db.SaveChangesAsync(ct);
@@ -2054,6 +2216,7 @@ public partial class ContractsController : ControllerBase
             NeedsReview = !string.Equals(process.ReviewedSourceFingerprint, sourceFingerprint, StringComparison.Ordinal),
             HasConfirmation = process.ConfirmationDocumentId.HasValue,
             Confirmation = confirmation?.ToDto(),
+            ConfirmationRequest = await ReadConfirmationRequestAsync(process, ct),
         };
     }
 

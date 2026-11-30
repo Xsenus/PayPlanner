@@ -7,11 +7,12 @@ import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 type Props = {
   contractId: number;
   owner: DocumentDeliveryRead;
-  onSelect: (confirmation: ContractTerminationConfirmation) => void;
+  onSelect?: (confirmation: ContractTerminationConfirmation) => void;
+  onSelectCase?: (item: ContractTerminationCase) => void;
   onClose: () => void;
 };
 
-export function ContractTerminationEvidencePicker({ contractId, owner, onSelect, onClose }: Props) {
+export function ContractTerminationEvidencePicker({ contractId, owner, onSelect, onSelectCase, onClose }: Props) {
   const [query, setQuery] = useState('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -41,7 +42,7 @@ export function ContractTerminationEvidencePicker({ contractId, owner, onSelect,
   }, [attempt, contractId, owner, page, search]);
 
   useEffect(() => {
-    if (!caseId) return;
+    if (!caseId || onSelectCase) return;
     const controller = new AbortController();
     const current = () => !controller.signal.aborted && owner.isCurrent();
     void apiService.getCaseDocuments(caseId, controller.signal).then(result => {
@@ -50,14 +51,14 @@ export function ContractTerminationEvidencePicker({ contractId, owner, onSelect,
       if (current()) setError(extractDisplayErrorMessage(error, 'Не удалось загрузить документы дела.'));
     });
     return () => controller.abort();
-  }, [attempt, caseId, owner]);
+  }, [attempt, caseId, onSelectCase, owner]);
 
   const selectedCase = cases?.items.find(item => item.id === caseId);
   const selectedDocument = documents?.find(file => file.id === choice);
   const attach = (item: ContractTerminationCase, file: ClientCaseDocument) => {
     if (!live.current || !owner.isCurrent() || file.clientCaseId !== item.id || !Number.isSafeInteger(file.id)
       || file.id <= 0 || file.sizeBytes <= 0) return;
-    onSelect({ id: file.id, caseId: item.id, caseTitle: item.title, fileName: file.originalFileName, version: file.version });
+    onSelect?.({ id: file.id, caseId: item.id, caseTitle: item.title, fileName: file.originalFileName, version: file.version });
   };
 
   const upload = async (file: File) => {
@@ -118,7 +119,7 @@ export function ContractTerminationEvidencePicker({ contractId, owner, onSelect,
         </>
       ) : cases ? <p>Дела по договору и его клиентам среди доступных результатов отсутствуют.</p>
         : !error ? <p role="status">Загружаем дела…</p> : null}
-      {selectedCase ? (
+      {selectedCase && !onSelectCase ? (
         <>
           {documents?.length ? <label className="grid gap-1">Документ дела
             <select value={choice} disabled={uploading} onChange={event => setChoice(Number(event.target.value))}
@@ -140,10 +141,17 @@ export function ContractTerminationEvidencePicker({ contractId, owner, onSelect,
       {uploading ? <p role="status">Загружаем файл…</p> : null}
       {error ? <p role="alert" className="text-red-700">{error}</p> : null}
       <div className="flex flex-wrap gap-3">
-        <button type="button" className="font-medium text-blue-700 underline" disabled={uploading || !selectedCase || !selectedDocument}
-          onClick={() => { if (selectedCase && selectedDocument) attach(selectedCase, selectedDocument); }}>
-          Приложить выбранный документ
-        </button>
+        {onSelectCase ? (
+          <button type="button" className="font-medium text-blue-700 underline" disabled={!selectedCase?.canUpload}
+            onClick={() => { if (owner.isCurrent() && selectedCase?.canUpload) onSelectCase(selectedCase); }}>
+            Использовать выбранное дело
+          </button>
+        ) : (
+          <button type="button" className="font-medium text-blue-700 underline" disabled={uploading || !selectedCase || !selectedDocument}
+            onClick={() => { if (selectedCase && selectedDocument) attach(selectedCase, selectedDocument); }}>
+            Приложить выбранный документ
+          </button>
+        )}
         <button type="button" disabled={uploading} onClick={onClose}>Закрыть выбор</button>
       </div>
     </div>

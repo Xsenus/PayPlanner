@@ -477,6 +477,19 @@ public class PaymentContext : DbContext
             entity.HasIndex(process => new { process.ContractId, process.CompletedAtUtc });
         });
 
+        modelBuilder.Entity<ContractTerminationConfirmationRequest>(entity =>
+        {
+            entity.HasKey(request => request.Id);
+            entity.Property(request => request.Id).ValueGeneratedNever();
+            entity.Property(request => request.DeliveryState).HasMaxLength(16);
+            entity.Property(request => request.TerminationDate).HasColumnType("date");
+            entity.HasOne(request => request.Process).WithMany().HasForeignKey(request => request.ProcessId);
+            entity.HasOne(request => request.Task).WithMany().HasForeignKey(request => request.TaskId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasIndex(request => request.ProcessId).IsUnique().HasFilter("\"DeliveryState\" <> 'Unavailable'")
+                .HasDatabaseName("IX_ContractTerminationConfirmationRequests_Active");
+            entity.HasIndex(request => request.CaseId);
+        });
+
         // ------------------ Contract ------------------
         modelBuilder.Entity<Contract>(entity =>
         {
@@ -5455,6 +5468,8 @@ public class PaymentContext : DbContext
     public DbSet<Contract> Contracts { get; set; }
 
     public DbSet<ContractTerminationProcess> ContractTerminationProcesses => Set<ContractTerminationProcess>();
+
+    public DbSet<ContractTerminationConfirmationRequest> ContractTerminationConfirmationRequests => Set<ContractTerminationConfirmationRequest>();
 
     /// <summary>
     /// Связи клиентов и договоров.

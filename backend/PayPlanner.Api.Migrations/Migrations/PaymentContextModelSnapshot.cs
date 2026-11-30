@@ -4697,6 +4697,54 @@ namespace PayPlanner.Api.Migrations
                     b.ToTable("ContractPayments", (string)null);
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationConfirmationRequest", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("CaseId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime?>("DeliveryCheckedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DeliveryState")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("ProcessId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("ReplyDueAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("RequestedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("RequestedByUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("TaskId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("TerminationDate")
+                        .HasColumnType("date");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CaseId");
+
+                    b.HasIndex("ProcessId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_ContractTerminationConfirmationRequests_Active")
+                        .HasFilter("\"DeliveryState\" <> 'Unavailable'");
+
+                    b.HasIndex("TaskId");
+
+                    b.ToTable("ContractTerminationConfirmationRequests");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationProcess", b =>
                 {
                     b.Property<Guid>("Id")
@@ -14848,6 +14896,24 @@ namespace PayPlanner.Api.Migrations
                     b.Navigation("Contract");
 
                     b.Navigation("Payment");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationConfirmationRequest", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationProcess", "Process")
+                        .WithMany()
+                        .HasForeignKey("ProcessId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.TaskJournalItem", "Task")
+                        .WithMany()
+                        .HasForeignKey("TaskId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Process");
+
+                    b.Navigation("Task");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationProcess", b =>

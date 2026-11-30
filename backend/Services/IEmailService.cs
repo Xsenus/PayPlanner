@@ -13,6 +13,10 @@ public interface IEmailService
         EmailSendSettings? settings = null)
         => Task.CompletedTask;
 
+    // False means no provider was called. Exceptions can leave delivery uncertain.
+    Task<bool> SendOperationalEmailAsync(string toEmail, string subject, string body, CancellationToken cancellationToken)
+        => Task.FromResult(false);
+
     Task SendRegistrationPendingEmailAsync(string toEmail, string fullName);
     Task SendRegistrationApprovedEmailAsync(string toEmail, string fullName);
     Task SendRegistrationRejectedEmailAsync(string toEmail, string fullName, string? reason);

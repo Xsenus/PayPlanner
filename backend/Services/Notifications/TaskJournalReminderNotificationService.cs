@@ -165,6 +165,14 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
                     .Select(setting => new { setting.UserId, Value = (string?)setting.Value })
                     .ToDictionaryAsync(setting => setting.UserId, setting => setting.Value, cancellationToken);
             var fallbackTimeZone = CalendarTimeZoneHelper.ResolveTimeZone(null);
+            var taskIds = reminderTasks.Select(task => task.Id).ToArray();
+            var waitingConfirmations = await context.ContractTerminationConfirmationRequests.AsNoTracking()
+                .Where(item => item.TaskId.HasValue && taskIds.Contains(item.TaskId.Value)
+                    && item.DeliveryState != ContractTerminationConfirmationRequest.Unavailable
+                    && item.Process.CompletedAtUtc == null && item.Process.ConfirmationDocumentId == null
+                    && context.Contracts.Any(contract => contract.Id == item.Process.ContractId
+                        && contract.Status != ContractStatus.Cancelled && contract.Status != ContractStatus.Terminated))
+                .ToDictionaryAsync(item => item.TaskId!.Value, item => item.RequestedAtUtc, cancellationToken);
             var assigneeTimeZones = assigneeUserIds.ToDictionary(
                 userId => userId,
                 userId => assigneeTimeZoneIds.TryGetValue(userId, out var timeZoneId)
@@ -190,6 +198,17 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
 
                     var deliveries = await notificationService.NotifyTaskReminderAsync(task, reminder, nowUtc, cancellationToken);
                     sent += deliveries.Count;
+                }
+
+                if (waitingConfirmations.TryGetValue(task.Id, out var requestedAt))
+                {
+                    foreach (var days in new[] { 3, 5, 7 })
+                    {
+                        if (nowUtc < requestedAt.AddDays(days)) continue;
+                        var deliveries = await notificationService.NotifyTaskReminderAsync(
+                            task, $"termination-confirmation-{days}d", nowUtc, cancellationToken);
+                        sent += deliveries.Count;
+                    }
                 }
             }
 

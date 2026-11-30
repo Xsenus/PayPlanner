@@ -125,6 +125,8 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getClientsV2: vi.fn(),
     getContractTerminationCheck: vi.fn(),
     getContractTerminationCases: vi.fn(),
+    getContractTerminationConfirmationPreview: vi.fn(),
+    requestContractTerminationConfirmation: vi.fn(),
     getCaseDocuments: vi.fn(),
     uploadCaseDocument: vi.fn(),
     saveContractTerminationDraft: vi.fn(),
@@ -1161,6 +1163,49 @@ describe('ContractDetailPage integration', () => {
     });
     expect(dialogPromptMock).not.toHaveBeenCalled();
     expect(await screen.findByRole('button', { name: 'Соглашение PDF' })).toBeTruthy();
+  });
+
+  it('shows the recipient and sends after explicit confirmation, then opens the waiting status', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    vi.mocked(apiService.getContractTerminationCases).mockResolvedValue({
+      items: [{ id: 55, title: evidence.caseTitle, canUpload: true }], hasMore: false,
+    });
+    vi.mocked(apiService.getContractTerminationConfirmationPreview).mockResolvedValue({
+      caseId: 55, recipient: 'synthetic@example.test', subject: 'Подтверждение', body: 'Подтвердите дату расторжения.',
+      version: 'reviewed-preview',
+    });
+    const delivery = {
+      id: 'request-id', deliveryState: 'Sent' as const, waiting: true, taskId: 47,
+      requestedAtUtc: '2026-05-21T12:00:00Z', replyDueAtUtc: '2026-05-26T12:00:00Z',
+    };
+    vi.mocked(apiService.getContractTerminationCheck)
+      .mockResolvedValueOnce({ hasUnpaidInvoices: false, version: 'before-send' })
+      .mockResolvedValue({
+        hasUnpaidInvoices: false, version: 'after-send', draft: {
+          id: 'opened-draft', version: 'draft-v1', step: 'Conditions', needsReview: false,
+          updatedAtUtc: '2026-05-21T12:00:00Z', terminationDate: '2026-05-22',
+          terms: 'Первый черновик', confirmationRequest: delivery,
+        },
+      });
+    vi.mocked(apiService.requestContractTerminationConfirmation).mockResolvedValue(delivery);
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    await form.findByText(/нет счетов с неоплаченным остатком/);
+    fireEvent.change(form.getByLabelText('Дата расторжения'), { target: { value: '2026-05-22' } });
+    fireEvent.change(form.getByLabelText('Условия расторжения'), { target: { value: 'Первый черновик' } });
+    fireEvent.click(form.getByRole('button', { name: 'Запросить подтверждение' }));
+    fireEvent.change(await form.findByLabelText('Дело'), { target: { value: '55' } });
+    fireEvent.click(form.getByRole('button', { name: 'Использовать выбранное дело' }));
+    await form.findByText(/synthetic@example.test/);
+    expect(apiService.requestContractTerminationConfirmation).not.toHaveBeenCalled();
+    fireEvent.click(form.getByRole('button', { name: 'Отправить письмо и поставить на паузу' }));
+    expect(await form.findByText(/Задача №47/)).toBeTruthy();
+    expect(apiService.requestContractTerminationConfirmation).toHaveBeenCalledWith(
+      77, expect.objectContaining({ caseId: 55, terminationDate: '2026-05-22', previewVersion: 'reviewed-preview', terms: 'Первый черновик' }),
+      expect.any(AbortSignal),
+    );
+    expect(form.queryByRole('button', { name: 'Запросить подтверждение' })).toBeNull();
   });
 
   it('uploads a written confirmation through the case workflow and saves its exact document in the draft', async () => {

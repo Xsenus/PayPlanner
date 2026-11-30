@@ -3865,6 +3865,7 @@ export type ContractStatus =
 
 export interface Contract {
   id: number;
+  waitingForTerminationConfirmation?: boolean;
   sellerCompanyId?: number | null;
   sellerBranchId?: number | null;
   /** Реквизиты стороны договора зафиксированы при выдаче документа. */
@@ -3930,6 +3931,24 @@ export interface SavedContractTerminationDraft {
   needsReview: boolean;
   hasConfirmation?: boolean;
   confirmation?: ContractTerminationConfirmation | null;
+  confirmationRequest?: ContractTerminationConfirmationRequest | null;
+}
+
+export interface ContractTerminationConfirmationRequest {
+  id: string;
+  deliveryState: 'Sending' | 'Sent' | 'Unavailable' | 'Uncertain';
+  requestedAtUtc: string;
+  replyDueAtUtc: string;
+  taskId?: number | null;
+  waiting: boolean;
+}
+
+export interface ContractTerminationConfirmationPreview {
+  caseId: number;
+  recipient: string;
+  subject: string;
+  body: string;
+  version: string;
 }
 
 export interface ContractTerminationConfirmation {

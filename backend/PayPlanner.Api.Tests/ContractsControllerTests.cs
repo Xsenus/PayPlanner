@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using PayPlanner.Api.Controllers;
+using PayPlanner.Api.Controllers.V2;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
@@ -1465,6 +1466,105 @@ public class ContractsControllerTests
 
         var badRequest = Assert.IsType<BadRequestObjectResult>(terminateResult.Result);
         Assert.Contains("неоплаченные счета", Assert.IsType<string>(badRequest.Value));
+    }
+
+    [Theory]
+    [InlineData(ContractTerminationConfirmationRequest.Sent)]
+    [InlineData(ContractTerminationConfirmationRequest.Unavailable)]
+    [InlineData(ContractTerminationConfirmationRequest.Uncertain)]
+    public async Task RequestTerminationConfirmation_TracksMailOutcomeAndDoesNotRepeatAnUncertainSend(string outcome)
+    {
+        await using var db = await CreateContextAsync();
+        await TerminationEvidenceTestData.EnableCaseAccessAsync(db, 1);
+        var client = await CreateClientAsync(db, "termination-client@example.test");
+        var contract = new Contract
+        {
+            Number = "SYN-REQUEST",
+            Date = new DateTime(2026, 5, 1),
+            Status = ContractStatus.Concluded,
+            ClientContracts = { new ClientContract { ClientId = client.Id } },
+        };
+        db.Add(contract);
+        await db.SaveChangesAsync();
+        var caseItem = await CreateClientCaseAsync(db, client.Id);
+        var unrelatedClient = await CreateClientAsync(db, "different@example.test");
+        var unrelated = await CreateClientCaseAsync(db, unrelatedClient.Id);
+        db.ClientCaseContracts.Add(new ClientCaseContract { ContractId = contract.Id, ClientCaseId = unrelated.Id });
+        db.ClientCaseWorkOrders.Add(new ClientCaseWorkOrder { ClientCaseId = caseItem.Id, Title = "Предварительный расчёт" });
+        await db.SaveChangesAsync();
+        var mail = new CapturingEmailService { OperationalOutcome = outcome };
+        var controller = CreateAdminController(db, emailService: mail);
+        var cases = new CasesV2Controller(db) { ControllerContext = controller.ControllerContext };
+        var date = new DateTime(2026, 6, 2);
+        Assert.IsType<BadRequestObjectResult>((await controller.GetTerminationConfirmationPreview(contract.Id, unrelated.Id, date, default)).Result);
+        var preview = Assert.IsType<ContractTerminationConfirmationPreviewDto>(Assert.IsType<OkObjectResult>(
+            (await controller.GetTerminationConfirmationPreview(contract.Id, caseItem.Id, date, default)).Result).Value);
+        Assert.Equal("termination-client@example.test", preview.Recipient);
+        Assert.Contains("02.06.2026", preview.Body);
+        var review = await ReadTerminationCheckAsync(controller, contract.Id);
+        var request = new RequestContractTerminationConfirmation
+        {
+            CaseId = caseItem.Id,
+            TerminationDate = date,
+            Terms = "Условия черновика",
+            ReviewedVersion = review.Version,
+            PreviewVersion = "wrong-preview-version",
+        };
+        Assert.IsType<ConflictObjectResult>((await controller.RequestTerminationConfirmation(contract.Id, request, default)).Result);
+        Assert.Empty(await db.ContractTerminationConfirmationRequests.AsNoTracking().ToArrayAsync());
+        Assert.Equal(0, mail.OperationalCalls);
+
+        request.PreviewVersion = preview.Version;
+        var sent = Assert.IsType<ContractTerminationConfirmationRequestDto>(Assert.IsType<OkObjectResult>(
+            (await controller.RequestTerminationConfirmation(contract.Id, request, default)).Result).Value);
+        Assert.Equal(outcome, sent.DeliveryState);
+        Assert.Equal(1, mail.OperationalCalls);
+        Assert.Equal(preview.Recipient, mail.ToEmail);
+        Assert.Equal(preview.Body, mail.Body);
+        Assert.Equal(ContractStatus.Concluded, (await db.Contracts.AsNoTracking().SingleAsync()).Status);
+        var task = await db.TaskJournalItems.AsNoTracking().SingleAsync();
+        Assert.Equal(task.Id, sent.TaskId);
+        Assert.Equal(caseItem.Id, task.ClientCaseId);
+        Assert.Equal(1, task.AssigneeUserId);
+        Assert.Equal(TaskClientBillingClassification.Internal, task.ClientBillingClassification);
+        var requested = CalendarTimeZoneHelper.ToUserLocal(sent.RequestedAtUtc, CalendarTimeZoneHelper.ResolveTimeZone(null));
+        var due = CalendarTimeZoneHelper.ToUserLocal(sent.ReplyDueAtUtc, CalendarTimeZoneHelper.ResolveTimeZone(null));
+        var workingDays = Enumerable.Range(1, (due.Date - requested.Date).Days)
+            .Count(offset => !ProceduralDeadlineCalculator.IsRussianNonWorkingDay(requested.Date.AddDays(offset)));
+        Assert.Equal(3, workingDays);
+
+        var waiting = outcome != ContractTerminationConfirmationRequest.Unavailable;
+        Assert.Equal(waiting, sent.Waiting);
+        Assert.Equal(waiting ? "new" : "cancelled", task.Status);
+        var service = new CasesV2Controller.UpsertClientCaseWorkOrderItemRequest { ServiceName = "Новая услуга", Quantity = 1, UnitPrice = 1000m };
+        var amendment = await cases.AddWorkOrderItem(caseItem.Id, service, default);
+        var draft = (await ReadTerminationCheckAsync(controller, contract.Id)).Draft!;
+        Assert.Equal(sent.Id, draft.ConfirmationRequest!.Id);
+        if (waiting)
+        {
+            Assert.IsType<ConflictObjectResult>(amendment.Result);
+            Assert.False(await db.ClientCaseWorkOrderItems.AsNoTracking().AnyAsync());
+            var repeated = Assert.IsType<ContractTerminationConfirmationRequestDto>(Assert.IsType<OkObjectResult>(
+                (await controller.RequestTerminationConfirmation(contract.Id, request, default)).Result).Value);
+            Assert.Equal(sent.Id, repeated.Id);
+            Assert.Equal(1, mail.OperationalCalls);
+
+            var evidence = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+            var resumed = Assert.IsType<ContractTerminationDraftDto>(Assert.IsType<OkObjectResult>(
+                (await controller.SaveTerminationDraft(contract.Id, new SaveContractTerminationDraftRequest
+                {
+                    DraftId = draft.Id,
+                    DraftVersion = draft.Version,
+                    Terms = draft.Terms,
+                    TerminationDate = draft.TerminationDate,
+                    ConfirmationDocumentId = evidence.Id,
+                }, default)).Result).Value);
+            Assert.False(resumed.ConfirmationRequest!.Waiting);
+            Assert.Equal("done", (await db.TaskJournalItems.AsNoTracking().SingleAsync()).Status);
+            amendment = await cases.AddWorkOrderItem(caseItem.Id, service, default);
+        }
+        Assert.IsType<OkObjectResult>(amendment.Result);
+        Assert.Equal(service.ServiceName, (await db.ClientCaseWorkOrderItems.AsNoTracking().SingleAsync()).ServiceName);
     }
 
     [Fact]
@@ -3191,6 +3291,19 @@ public class ContractsControllerTests
         public string? AttachmentFileName { get; private set; }
         public byte[]? AttachmentBytes { get; private set; }
         public string? AttachmentContentType { get; private set; }
+        public string OperationalOutcome { get; init; } = ContractTerminationConfirmationRequest.Sent;
+        public int OperationalCalls { get; private set; }
+
+        public Task<bool> SendOperationalEmailAsync(string toEmail, string subject, string body, CancellationToken cancellationToken)
+        {
+            OperationalCalls++;
+            ToEmail = toEmail;
+            Subject = subject;
+            Body = body;
+            if (OperationalOutcome == ContractTerminationConfirmationRequest.Uncertain)
+                throw new TimeoutException("Synthetic unknown SMTP outcome");
+            return Task.FromResult(OperationalOutcome == ContractTerminationConfirmationRequest.Sent);
+        }
 
         public Task SendRegistrationPendingEmailAsync(string toEmail, string fullName) => Task.CompletedTask;
         public Task SendRegistrationApprovedEmailAsync(string toEmail, string fullName) => Task.CompletedTask;
