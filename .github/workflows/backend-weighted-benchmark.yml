@@ -1,0 +1,169 @@
+name: Benchmark balanced backend test groups
+
+on:
+  push:
+    branches: [feature/backend-balanced-scheduling]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: backend-balanced-scheduling-benchmark
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  BackgroundServices__Enabled: "false"
+  Email__Enabled: "false"
+  DOTNET_PROCESSOR_COUNT: "1"
+  SOURCE_RUN: "46291364509"
+  SOURCE_REVISION: 44e2f153634a2d38d8c2a46b78ab278e86c1a7f7
+  SOURCE_RUNTIME_KEY: payplanner-release-v1-runtime-46291364509-44e2f153634a2d38d8c2a46b78ab278e86c1a7f7-1-63551f54415f2a5d44d8487312f9883915af6f0952d744af622f8241468eb3ab
+  EXPECTED_SHA256: 63551f54415f2a5d44d8487312f9883915af6f0952d744af622f8241468eb3ab
+  EXPECTED_MANIFEST_SHA: d2f7498cfc4c7c594442cfa08f1be2eae2bf47d0c239c19b24e38ff51cc36f3f
+  EXPECTED_SDK_VERSION: "9.0.321"
+
+jobs:
+  backend-build:
+    name: Prepare weighted plan from the qualified test assembly
+    runs-on: windows-2025
+    timeout-minutes: 12
+    outputs:
+      sdk-version: ${{ env.EXPECTED_SDK_VERSION }}
+      runtime-key: ${{ steps.runtime.outputs.key }}
+      runtime-sha: ${{ steps.runtime.outputs.sha256 }}
+      manifest-sha: ${{ steps.runtime.outputs.manifest-sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: ${{ env.EXPECTED_SDK_VERSION }}
+      - uses: actions/cache/restore@v5
+        id: source-runtime
+        with:
+          path: test-runtime.tar.gz
+          key: ${{ env.SOURCE_RUNTIME_KEY }}
+          fail-on-cache-miss: true
+      - name: Discover and verify the exact same cases with weighted planning
+        id: runtime
+        env:
+          CACHE_HIT: ${{ steps.source-runtime.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          test "$CACHE_HIT" = true
+          node --input-type=module -e 'import { verifyTransferKey } from "./scripts/hosted-release/transfer.mjs"; const e = process.env; verifyTransferKey("runtime", e.EXPECTED_SHA256, e.SOURCE_RUNTIME_KEY, { GITHUB_RUN_ID: e.SOURCE_RUN, GITHUB_RUN_ATTEMPT: "1", GITHUB_SHA: e.SOURCE_REVISION });'
+          bash scripts/hosted-release/run.sh unpack-runtime
+          mv test-plan.json original-test-plan.json
+          mv test-plan.summary.json original-test-plan.summary.json
+          node scripts/hosted-release/benchmark-weighted-plan.mjs prepare
+          dotnet tools/PayPlanner.TestShards/bin/Release/net9.0/PayPlanner.TestShards.dll discover --assembly backend/PayPlanner.Api.Tests/bin/Release/net9.0/PayPlanner.Api.Tests.dll --manifest test-plan.json --revision "$SOURCE_REVISION" --shards 16 --execution-profile bounded --timings weighted-timings.json
+          node scripts/hosted-release/benchmark-weighted-plan.mjs verify
+          tar -czf test-runtime.tar.gz test-plan.json test-plan.summary.json backend/PayPlanner.Api.Tests/bin/Release/net9.0 tools/PayPlanner.TestShards/bin/Release/net9.0
+          node scripts/hosted-release/transfer.mjs seal test-runtime.tar.gz runtime
+          printf 'manifest-sha=%s\n' "$(node -p "require('./test-plan.summary.json').ManifestSha256")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/save@v5
+        with:
+          path: test-runtime.tar.gz
+          key: ${{ steps.runtime.outputs.key }}
+      - uses: actions/upload-artifact@v6
+        with:
+          name: benchmark-plan-comparison-${{ github.run_attempt }}
+          path: weighted-plan-verification.json
+          if-no-files-found: error
+          retention-days: 14
+
+  backend-test:
+    name: Backend shard ${{ matrix.shard }}
+    needs: [backend-build]
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    uses: ./.github/workflows/release-shard.yml
+    with:
+      shard: ${{ matrix.shard }}
+      runtime-key: ${{ needs.backend-build.outputs.runtime-key }}
+      runtime-sha: ${{ needs.backend-build.outputs.runtime-sha }}
+      manifest-sha: ${{ needs.backend-build.outputs.manifest-sha }}
+      sdk-version: ${{ needs.backend-build.outputs.sdk-version }}
+
+  backend-union:
+    needs: [backend-build, backend-test]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      RUNTIME_KEY: ${{ needs.backend-build.outputs.runtime-key }}
+      EXPECTED_SHA256: ${{ needs.backend-build.outputs.runtime-sha }}
+      EXPECTED_MANIFEST_SHA: ${{ needs.backend-build.outputs.manifest-sha }}
+      EXPECTED_SDK_VERSION: ${{ needs.backend-build.outputs.sdk-version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 32
+      - name: Setup Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: ${{ needs.backend-build.outputs.sdk-version }}
+      - name: Verify exact runtime cache key
+        run: node scripts/hosted-release/transfer.mjs verify-key runtime "$RUNTIME_KEY"
+      - name: Restore exact compiled test runtime
+        id: runtime
+        uses: actions/cache/restore@v5
+        with:
+          path: test-runtime.tar.gz
+          key: ${{ needs.backend-build.outputs.runtime-key }}
+          fail-on-cache-miss: true
+      - name: Verify and unpack compiled test runtime
+        env:
+          CACHE_HIT: ${{ steps.runtime.outputs.cache-hit }}
+        run: |
+          test "$CACHE_HIT" = true
+          bash scripts/hosted-release/run.sh unpack-runtime
+      - name: Select exact shard artifacts from this release run
+        id: shard-artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" > weighted-artifacts.json
+          node scripts/hosted-release/benchmark-weighted-artifacts.mjs
+      - name: Download the exact shard results
+        uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ steps.shard-artifacts.outputs.artifact-ids }}
+          path: test-results
+      - name: Verify complete backend case union
+        run: |
+          node scripts/hosted-release/shard-artifacts.mjs stage
+          dotnet tools/PayPlanner.TestShards/bin/Release/net9.0/PayPlanner.TestShards.dll verify --manifest test-plan.json --manifest-sha "$EXPECTED_MANIFEST_SHA" --results-root test-results
+      - name: Produce timing estimates from the qualified full run
+        run: dotnet tools/PayPlanner.TestShards/bin/Release/net9.0/PayPlanner.TestShards.dll timings --manifest test-plan.json --manifest-sha "$EXPECTED_MANIFEST_SHA" --results-root test-results --output payplanner-test-timings.json
+      - name: Preserve the exact test manifest and native qualification
+        uses: actions/upload-artifact@v6
+        with:
+          name: backend-qualification-${{ github.run_attempt }}
+          path: |
+            test-plan.json
+            test-plan.summary.json
+            test-results/aggregate-qualification.json
+            backend-shard-artifacts.json
+            payplanner-test-timings.json
+          if-no-files-found: error
+          retention-days: 14
