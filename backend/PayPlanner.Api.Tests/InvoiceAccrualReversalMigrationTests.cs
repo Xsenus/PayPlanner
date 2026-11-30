@@ -120,6 +120,28 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         Assert.Equal(375.13m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == ordinary.Id)).PaidAmount);
         Assert.Equal(10_000m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == first.Id)).PaidAmount);
 
+        var incomingOperation = new MoneyOperation
+        {
+            Source = MoneyOperationSource.Bank,
+            Direction = MoneyOperationDirection.Income,
+            AccountingType = MoneyOperationAccountingType.Fact,
+            Amount = 30_000m,
+            Currency = "RUB",
+            Date = date.AddDays(1),
+        };
+        db.Add(incomingOperation);
+        await db.SaveChangesAsync();
+        await using (await db.Database.BeginTransactionAsync())
+        {
+            var refused = await Assert.ThrowsAsync<MoneyInvoiceAllocationException>(() =>
+                MoneyOperationInvoiceAllocationService.ApplyAsync(db, incomingOperation, installmentInvoice.Id));
+            Assert.True(refused.ClosedByReversal);
+            Assert.Contains("проведено сторно", refused.Message);
+        }
+        Assert.Null((await db.MoneyOperations.AsNoTracking().SingleAsync(item => item.Id == incomingOperation.Id)).LinkedInvoiceId);
+        Assert.Equal(10_000m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == first.Id)).PaidAmount);
+        Assert.Empty(await db.ClientBalanceTransactions.AsNoTracking().ToArrayAsync());
+
         var checkedContract = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(
             (await contracts.GetTerminationCheck(contract.Id, default)).Result).Value);
         Assert.NotEqual(before.Version, checkedContract.Version);

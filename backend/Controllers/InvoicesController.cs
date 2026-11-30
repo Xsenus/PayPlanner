@@ -1037,6 +1037,8 @@ public class InvoicesController : ControllerBase
         var originalStatus = payment.Status;
         var originalWorkflowStatus = payment.InvoiceWorkflowStatus;
         await LockInvoiceCancellationAggregateAsync(invoiceEntityId.Value, ct);
+        if (await PostedInvoiceAccrualReversal.ExistsAsync(_db, invoiceEntityId.Value, ct))
+            return Conflict(new { message = PostedInvoiceAccrualReversal.LockedInvoiceMessage });
         if (await InvoiceInstallmentSuspensions.Active(_db).AnyAsync(item => item.InvoiceId == invoiceEntityId.Value, ct))
             return Conflict(new { message = "Возобновите график рассрочки в черновике расторжения перед аннулированием счёта." });
         if (payment.Status == PaymentStatus.Cancelled || payment.InvoiceWorkflowStatus == InvoiceWorkflowStatus.Cancelled)
@@ -1157,6 +1159,8 @@ public class InvoicesController : ControllerBase
             if (targetInvoiceEntityId.HasValue && targetInvoiceEntityId.Value > 0)
             {
                 await LockInvoiceCancellationAggregateAsync(targetInvoiceEntityId.Value, ct);
+                if (await PostedInvoiceAccrualReversal.ExistsAsync(_db, targetInvoiceEntityId.Value, ct))
+                    return Conflict(new { message = PostedInvoiceAccrualReversal.ClosedInvoiceMessage });
             }
 
             var targetOutstandingAmount = ResolveOutstandingAmount(reallocationTarget);
@@ -1814,6 +1818,8 @@ public class InvoicesController : ControllerBase
         if (existingInvoiceEntityId.HasValue && existingInvoiceEntityId.Value > 0)
         {
             await LockInvoiceAggregateAsync(existingInvoiceEntityId.Value, ct);
+            if (await PostedInvoiceAccrualReversal.ExistsAsync(_db, existingInvoiceEntityId.Value, ct))
+                return Conflict(new { message = PostedInvoiceAccrualReversal.LockedInvoiceMessage });
             if (await InvoiceInstallmentSuspensions.Active(_db).AnyAsync(item => item.InvoiceId == existingInvoiceEntityId.Value
                 && _db.Payments.Any(current => current.Id == payment.Id && current.ContractId != request.ContractId), ct))
                 return Conflict(new { message = "Возобновите график рассрочки перед сменой договора по счёту." });
@@ -3127,6 +3133,9 @@ public class InvoicesController : ControllerBase
         }
 
         var invoiceEntityIds = GetInvoiceEntityIdsToDelete(paymentList);
+        if (invoiceEntityIds.Count > 0 && await PostedInvoiceAccrualReversal.InvoiceIds(_db)
+            .AnyAsync(invoiceId => invoiceEntityIds.Contains(invoiceId), ct))
+            return Conflict(new { message = PostedInvoiceAccrualReversal.LockedInvoiceMessage });
         if (invoiceEntityIds.Count > 0 && await InvoiceInstallmentSuspensions.Active(_db)
             .AnyAsync(item => invoiceEntityIds.Contains(item.InvoiceId), ct))
             return Conflict(new { message = "Возобновите график рассрочки в черновике расторжения перед удалением счёта." });

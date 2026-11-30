@@ -1003,6 +1003,7 @@ public partial class MoneyOperationsController : ControllerBase
         var operationAmount = Math.Round(operation.Amount, 2, MidpointRounding.AwayFromZero);
         var operationCounterparty = operation.CounterpartyName?.Trim();
 
+        var postedInvoiceIds = PostedInvoiceAccrualReversal.InvoiceIds(_db);
         var invoiceQuery = InvoicePaymentAccess.ScopeHeaders(_db, invoiceAccess.Section, invoiceAccess.CompanyId)
             .Include(payment => payment.Invoice)
             .Include(payment => payment.Client)
@@ -1013,7 +1014,7 @@ public partial class MoneyOperationsController : ControllerBase
                 payment.DocumentKind == DocumentKind.Invoice &&
                 payment.Type == targetPaymentType &&
                 payment.Status != PaymentStatus.Cancelled &&
-                payment.InvoiceId.HasValue)
+                payment.InvoiceId.HasValue && !postedInvoiceIds.Contains(payment.InvoiceId.Value))
             ;
 
         var candidates = new List<MoneyOperationInvoiceCandidateDto>();
@@ -1144,7 +1145,8 @@ public partial class MoneyOperationsController : ControllerBase
             return Conflict("Денежная операция изменилась. Начните поиск счетов заново.");
         var candidateIds = candidates.Select(candidate => candidate.InvoiceId).ToArray();
         int[] allowedIds = candidateIds.Length == 0 ? [] : await InvoicePaymentAccess.ScopeHeaders(_db, freshAccess.Section, freshAccess.CompanyId)
-            .Where(payment => payment.Type == targetPaymentType && payment.InvoiceId.HasValue && candidateIds.Contains(payment.InvoiceId.Value))
+            .Where(payment => payment.Type == targetPaymentType && payment.InvoiceId.HasValue
+                && candidateIds.Contains(payment.InvoiceId.Value) && !postedInvoiceIds.Contains(payment.InvoiceId.Value))
             .Select(payment => payment.InvoiceId!.Value).Distinct().ToArrayAsync(ct);
         if (candidates.Any(candidate => !allowedIds.Contains(candidate.InvoiceId)))
             return Conflict("Доступный список счетов изменился. Начните поиск заново.");
@@ -3049,6 +3051,8 @@ public partial class MoneyOperationsController : ControllerBase
         var invoicePayment = eligibleHeaders.OrderByDescending(payment => payment.Amount).ThenBy(payment => payment.Id).FirstOrDefault();
         if (invoicePayment?.Invoice is not { } invoice)
             return new(null, "Счёт недоступен для сверки денежной операции.");
+        if (await PostedInvoiceAccrualReversal.ExistsAsync(_db, invoiceId, ct))
+            return new(invoice, PostedInvoiceAccrualReversal.ClosedInvoiceMessage);
 
         var invoicePayments = await _db.Payments.AsNoTracking()
             .Where(payment => payment.InvoiceId == invoiceId && payment.Status != PaymentStatus.Cancelled).ToListAsync(ct);

@@ -677,8 +677,10 @@ public static class BankStatementImportRules
     public static BankStatementInvoiceCandidate? TryResolveBankStatementInvoiceMatch(
         BankStatementImportItem item,
         IReadOnlyCollection<BankStatementInvoiceCandidate> candidates,
-        IReadOnlyDictionary<int, decimal> reservedByInvoice)
+        IReadOnlyDictionary<int, decimal> reservedByInvoice,
+        out bool referencesPostedReversal)
     {
+        referencesPostedReversal = false;
         if (item.Direction is not (MoneyOperationDirection.Income or MoneyOperationDirection.Expense))
         {
             return null;
@@ -690,6 +692,12 @@ public static class BankStatementImportRules
         var tokens = ExtractInvoiceNumberTokens(item.Purpose).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (tokens.Count > 0)
         {
+            // An explicit reference to a closed invoice must not fall through
+            // to matching another invoice by counterparty or amount.
+            referencesPostedReversal = candidates.Any(candidate => candidate.HasPostedReversal
+                && candidate.PaymentType == targetPaymentType && candidate.InvoiceNumberTokens.Any(tokens.Contains));
+            if (referencesPostedReversal) return null;
+
             var matchingCandidates = candidates
                 .Where(candidate =>
                     candidate.PaymentType == targetPaymentType &&
@@ -709,6 +717,12 @@ public static class BankStatementImportRules
                 return null;
             }
         }
+
+        referencesPostedReversal = candidates.Any(candidate => candidate.HasPostedReversal
+            && candidate.PaymentType == targetPaymentType && candidate.OutstandingBeforeReversal > 0m
+            && Math.Abs(candidate.OutstandingBeforeReversal - item.Amount) <= 0.009m
+            && NamesLookRelated(item.CounterpartyName, candidate.ClientName ?? candidate.CounterpartyName));
+        if (referencesPostedReversal) return null;
 
         var exactNamedCandidates = candidates
             .Where(candidate =>
@@ -1026,7 +1040,10 @@ public static class BankStatementImportRules
     {
         public IEnumerable<string> MatchingNumberTokens => InvoiceNumberTokens.Concat(ContractNumberTokens);
 
-        public decimal OutstandingAmount => CalculateOutstandingAmount(Amount, PaidAmount, Status);
+        public bool HasPostedReversal { get; init; }
+
+        public decimal OutstandingBeforeReversal => CalculateOutstandingAmount(Amount, PaidAmount, Status);
+        public decimal OutstandingAmount => HasPostedReversal ? 0m : OutstandingBeforeReversal;
     }
 
     public sealed record BankStatementIncomeTypeCandidate(

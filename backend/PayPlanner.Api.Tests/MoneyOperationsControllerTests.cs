@@ -3804,6 +3804,99 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
     }
 
     [Fact]
+    public async Task ImportBankStatement_KeepsLateReceiptUnallocatedEvenWhenAnotherInvoiceHasTheSameAmount()
+    {
+        await using var db = await CreateContextAsync();
+        var date = new DateTime(2026, 4, 29);
+        var client = new Client { Name = "Синтетический плательщик", IsActive = true };
+        var contract = new Contract { Number = "SYN-STORNO-IMPORT", Date = date, Status = ContractStatus.Concluded };
+        db.AddRange(client, contract);
+        await db.SaveChangesAsync();
+        var document = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+        var draft = new ContractTerminationProcess
+        {
+            Id = Guid.NewGuid(),
+            Version = Guid.NewGuid(),
+            ContractId = contract.Id,
+            TerminationDate = date,
+            ConfirmationCaseId = document.ClientCaseId,
+            ConfirmationDocumentId = document.Id,
+            ConfirmationDocumentVersion = document.Version,
+            CreatedAtUtc = DateTime.UtcNow,
+            UpdatedAtUtc = DateTime.UtcNow,
+        };
+        var closed = Header("32", 12_000m, 4_000m);
+        var open = Header("33", 8_000m, 0m);
+        db.AddRange(draft, closed, open);
+        await db.SaveChangesAsync();
+        db.Add(new InvoiceAccrualReversal
+        {
+            Id = Guid.NewGuid(),
+            InvoiceId = closed.InvoiceId!.Value,
+            InvoicePaymentId = closed.Id,
+            TerminationProcessId = draft.Id,
+            BasisDocumentId = document.Id,
+            BasisDocumentVersion = document.Version,
+            EffectiveDate = date,
+            Reason = "Расторжение",
+            ActorUserId = 1,
+            PostedAtUtc = DateTime.UtcNow,
+            Lines = [new InvoiceAccrualReversalLine
+            {
+                SourcePaymentId = closed.Id, OriginalAccrualMinor = 1_200_000, RecordedPaymentsMinor = 400_000, AdjustmentMinor = -800_000,
+            }],
+        });
+        await db.SaveChangesAsync();
+        var controller = await CreateBankImportControllerAsync(db);
+
+        var action = await controller.ImportBankStatement(
+            CreateFormFile(
+                "Дата;Сумма;Контрагент;Назначение;Номер\n" +
+                "30.04.2026;8000;Синтетический плательщик;Оплата по счету №32;101\n" +
+                "30.04.2026;8000;Синтетический плательщик;Поступление от клиента;102\n" +
+                "30.04.2026;8000;Синтетический плательщик;Оплата по счету №33;103\n",
+                "late-receipt.csv"), CancellationToken.None);
+        var report = Assert.IsType<BankStatementImportResultDto>(Assert.IsType<OkObjectResult>(action.Result).Value);
+        Assert.Equal(3, report.Created);
+        var operations = await db.MoneyOperations.AsNoTracking().OrderBy(item => item.PaymentOrderNumber).ToArrayAsync();
+        Assert.Equal(3, operations.Length);
+        Assert.All(operations.Take(2), late =>
+        {
+            Assert.Equal(8_000m, late.Amount);
+            Assert.Null(late.LinkedInvoiceId);
+            Assert.True(late.IsAdvancePayment);
+            Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, late.MatchStatus);
+            Assert.Contains("проведено сторно", late.MatchComment);
+        });
+        Assert.Equal(open.InvoiceId, operations[2].LinkedInvoiceId);
+        Assert.Equal(MoneyOperationMatchStatus.Matched, operations[2].MatchStatus);
+        Assert.Equal(4_000m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == closed.Id)).PaidAmount);
+        Assert.Equal(8_000m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == open.Id)).PaidAmount);
+        Assert.Empty(await db.ClientBalanceTransactions.AsNoTracking().ToListAsync());
+        var lateRow = await db.BankStatementImportRows.AsNoTracking().SingleAsync(item => item.MoneyOperationId == operations[0].Id);
+        Assert.Equal(BankStatementImportRowStatus.Created, lateRow.Status);
+        Assert.Contains("проведено сторно", lateRow.Message);
+        var selection = await controller.GetInvoiceCandidates(operations[0].Id, default, search: "32");
+        var visibleOptions = Assert.IsAssignableFrom<IReadOnlyList<MoneyOperationInvoiceCandidateDto>>(
+            Assert.IsType<OkObjectResult>(selection.Result).Value);
+        Assert.DoesNotContain(visibleOptions, candidate => candidate.InvoiceId == closed.InvoiceId);
+
+        Payment Header(string number, decimal amount, decimal paid) => new()
+        {
+            Invoice = new Invoice { Number = number, Date = date },
+            Client = client,
+            Account = number,
+            Date = date,
+            ContractId = contract.Id,
+            DocumentKind = DocumentKind.Invoice,
+            Type = PaymentType.Income,
+            Status = paid == 0m ? PaymentStatus.Pending : PaymentStatus.Processing,
+            Amount = amount,
+            PaidAmount = paid,
+        };
+    }
+
+    [Fact]
     public async Task ImportBankStatement_AutoMatchesInvoiceByContractNumberInPurpose()
     {
         await using var db = await CreateContextAsync();

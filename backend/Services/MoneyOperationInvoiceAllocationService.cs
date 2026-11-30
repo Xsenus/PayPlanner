@@ -5,6 +5,7 @@ using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Services.Payments;
+using PayPlanner.Api.Services.Invoices;
 
 namespace PayPlanner.Api.Services;
 
@@ -55,6 +56,8 @@ public static class MoneyOperationInvoiceAllocationService
         var currentIds = await graph.AsNoTracking().OrderBy(payment => payment.Id).Select(payment => payment.Id).Take(MaximumRelatedPayments + 1).ToArrayAsync(ct);
         if (!ids.SequenceEqual(currentIds)) throw new DbUpdateConcurrencyException("Invoice allocation graph changed.");
         if (await graph.HasAmbiguousInvoiceLinksAsync(ct)) throw new MoneyInvoiceAllocationException(InvoiceQueryExtensions.ConflictMessage);
+        if (await PostedInvoiceAccrualReversal.ExistsAsync(db, invoiceId, ct))
+            throw new MoneyInvoiceAllocationException(PostedInvoiceAccrualReversal.ClosedInvoiceMessage, closedByReversal: true);
         if (await PaymentCreditInvariantScope.CancellationProtectedPayments(db).AnyAsync(payment => ids.Contains(payment.Id), ct))
             throw new MoneyInvoiceAllocationException(PaymentCreditInvariantScope.CancellationProtectedMessage);
         var overpaymentKey = $"money-operation-overpayment:{operation.Id}";
@@ -174,4 +177,7 @@ public static class MoneyOperationInvoiceAllocationService
         => payment.SystemNotes = string.IsNullOrWhiteSpace(payment.SystemNotes) ? note : $"{payment.SystemNotes.Trim()}\n{note}";
 }
 
-public sealed class MoneyInvoiceAllocationException(string message) : InvalidOperationException(message);
+public sealed class MoneyInvoiceAllocationException(string message, bool closedByReversal = false) : InvalidOperationException(message)
+{
+    public bool ClosedByReversal { get; } = closedByReversal;
+}

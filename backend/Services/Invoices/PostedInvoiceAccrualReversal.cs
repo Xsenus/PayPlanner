@@ -8,6 +8,15 @@ namespace PayPlanner.Api.Services.Invoices;
 internal sealed record PostedInvoiceAccrualReversal(Guid Id, int InvoiceId, DateTime EffectiveDate,
     IReadOnlyDictionary<int, decimal> Adjustments)
 {
+    public const string ClosedInvoiceMessage = "По счёту проведено сторно. Новую оплату нужно сверить отдельно.";
+    public const string LockedInvoiceMessage = "По счёту проведено сторно. Суммы счёта, график и история защищены.";
+
+    public static IQueryable<int> InvoiceIds(PaymentContext db)
+        => db.InvoiceAccrualReversals.AsNoTracking().Where(posting => posting.Lines.Any()).Select(posting => posting.InvoiceId);
+
+    public static Task<bool> ExistsAsync(PaymentContext db, int invoiceId, CancellationToken ct)
+        => InvoiceIds(db).ContainsAsync(invoiceId, ct);
+
     public InvoiceAccrualReversalDto Describe(decimal originalAmount, decimal paid, decimal outstanding)
     {
         var amount = Adjustments.Values.Sum();

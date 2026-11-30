@@ -15,6 +15,80 @@ namespace PayPlanner.Api.Tests;
 
 public sealed class PaymentOverdueDeliveryTests
 {
+    [Fact]
+    public async Task PostedReversal_CompletesTheQueuedReminderWithoutPublishing()
+    {
+        await using var db = await SqliteTestContextFactory.CreateAsync();
+        await SeedAsync(db, legal: false, invoice: false);
+        var payment = await db.Payments.SingleAsync();
+        var date = payment.Date.Date;
+        var invoice = new Invoice { Number = "SYN-REVERSED-OVERDUE", Date = date };
+        var contract = new Contract { Number = "SYN-TERM-OVERDUE", Date = date, Status = ContractStatus.Concluded };
+        var representative = new Payment
+        {
+            Invoice = invoice,
+            Contract = contract,
+            ClientId = payment.ClientId,
+            DocumentKind = DocumentKind.Invoice,
+            Type = payment.Type,
+            Status = PaymentStatus.Pending,
+            Amount = payment.Amount,
+            Date = date,
+        };
+        payment.Invoice = invoice;
+        payment.SystemNotes = InvoiceManagedPaymentRules.InstallmentPaymentMarker;
+        db.Add(representative);
+        await db.SaveChangesAsync();
+        await using (var transaction = await db.Database.BeginTransactionAsync())
+        {
+            payment.Status = PaymentStatus.Overdue;
+            PaymentOverdueNotificationQueue.Stage(db, [payment], DateTime.UtcNow);
+            await db.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+        Assert.Null((await db.PaymentOverdueNotificationOutboxes.AsNoTracking().SingleAsync()).CompletedAt);
+
+        var now = DateTime.UtcNow;
+        var document = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+        var draft = new ContractTerminationProcess
+        {
+            Id = Guid.NewGuid(),
+            Version = Guid.NewGuid(),
+            ContractId = contract.Id,
+            TerminationDate = date,
+            ConfirmationCaseId = document.ClientCaseId,
+            ConfirmationDocumentId = document.Id,
+            ConfirmationDocumentVersion = document.Version,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now,
+        };
+        db.Add(draft);
+        var amountMinor = (long)(payment.Amount * 100m);
+        db.Add(new InvoiceAccrualReversal
+        {
+            Id = Guid.NewGuid(),
+            InvoiceId = invoice.Id,
+            InvoicePaymentId = representative.Id,
+            TerminationProcessId = draft.Id,
+            BasisDocumentId = document.Id,
+            BasisDocumentVersion = document.Version,
+            EffectiveDate = date,
+            Reason = "Расторжение",
+            ActorUserId = 1,
+            PostedAtUtc = now,
+            Lines = [new InvoiceAccrualReversalLine { SourcePaymentId = payment.Id, OriginalAccrualMinor = amountMinor, AdjustmentMinor = -amountMinor }],
+        });
+        await db.SaveChangesAsync();
+
+        var realtime = new ProbeRealtime();
+        await using var provider = SqliteProvider(db, realtime);
+        Assert.Equal(1, await Processor(provider).ProcessBatchAsync());
+        Assert.Empty(await db.UserNotifications.AsNoTracking().ToArrayAsync());
+        Assert.Equal(0, realtime.Successes);
+        Assert.NotNull((await db.PaymentOverdueNotificationOutboxes.AsNoTracking().SingleAsync()).CompletedAt);
+        Assert.Equal(PaymentStatus.Overdue, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == payment.Id)).Status);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
