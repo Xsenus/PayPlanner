@@ -7513,6 +7513,84 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.ToTable("Invoices");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.InvoiceAccrualReversal", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("ActorUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("BasisDocumentId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("BasisDocumentVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("EffectiveDate")
+                        .HasColumnType("date");
+
+                    b.Property<int>("InvoiceId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("InvoicePaymentId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("PostedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<Guid>("TerminationProcessId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BasisDocumentId");
+
+                    b.HasIndex("InvoiceId")
+                        .IsUnique();
+
+                    b.HasIndex("InvoicePaymentId");
+
+                    b.HasIndex("TerminationProcessId");
+
+                    b.ToTable("InvoiceAccrualReversals", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_InvoiceAccrualReversals_Basis", " \"BasisDocumentVersion\" > 0 AND \"ActorUserId\" > 0 AND length(trim(\"Reason\")) BETWEEN 1 AND 1000 ");
+                        });
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.InvoiceAccrualReversalLine", b =>
+                {
+                    b.Property<int>("SourcePaymentId")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("AdjustmentMinor")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("OriginalAccrualMinor")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("RecordedPaymentsMinor")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("ReversalId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("SourcePaymentId");
+
+                    b.HasIndex("ReversalId");
+
+                    b.ToTable("InvoiceAccrualReversalLines", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_InvoiceAccrualReversalLines_Amounts", " \"OriginalAccrualMinor\" BETWEEN 1 AND 999999999999999999 AND \"RecordedPaymentsMinor\" BETWEEN 0 AND \"OriginalAccrualMinor\" - 1 AND \"AdjustmentMinor\" = \"RecordedPaymentsMinor\" - \"OriginalAccrualMinor\" ");
+                        });
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.InvoiceClientCase", b =>
                 {
                     b.Property<int>("PaymentId")
@@ -15795,6 +15873,50 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Navigation("TaskJournalItem");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.InvoiceAccrualReversal", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ClientCaseDocument", null)
+                        .WithMany()
+                        .HasForeignKey("BasisDocumentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.Invoice", null)
+                        .WithMany()
+                        .HasForeignKey("InvoiceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.Payment", null)
+                        .WithMany()
+                        .HasForeignKey("InvoicePaymentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationProcess", null)
+                        .WithMany()
+                        .HasForeignKey("TerminationProcessId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.InvoiceAccrualReversalLine", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.InvoiceAccrualReversal", "Reversal")
+                        .WithMany("Lines")
+                        .HasForeignKey("ReversalId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.Payment", null)
+                        .WithMany()
+                        .HasForeignKey("SourcePaymentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Reversal");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.InvoiceClientCase", b =>
                 {
                     b.HasOne("PayPlanner.Api.Models.ClientCase", "ClientCase")
@@ -17091,6 +17213,11 @@ namespace PayPlanner.Api.Migrations.PostgreSql
             modelBuilder.Entity("PayPlanner.Api.Models.Invoice", b =>
                 {
                     b.Navigation("Payments");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.InvoiceAccrualReversal", b =>
+                {
+                    b.Navigation("Lines");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.LegalEntity", b =>

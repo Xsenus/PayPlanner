@@ -1,0 +1,176 @@
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using PayPlanner.Api.Data;
+using PayPlanner.Api.Models;
+using PayPlanner.Api.Services;
+using Xunit;
+
+namespace PayPlanner.Api.Tests;
+
+public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTemplate template) : IClassFixture<PostgreSqlMigratedTemplate>
+{
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task PostedHistoryRetainsBasisAndSourcesAcrossCleanAndUpgradedDatabases(bool postgres, bool upgrade)
+    {
+        await using var database = postgres ? await template.CreateDatabaseAsync("pp_invoice_reversal_") : null;
+        await using var sqlite = postgres ? null : new SqliteConnection("Data Source=:memory:");
+        if (sqlite is not null) await sqlite.OpenAsync();
+        await using PaymentContext db = postgres
+            ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database!.ConnectionString).Options)
+            : new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(sqlite!).UsePayPlannerSqliteMigrations().Options);
+        var previous = postgres ? "20261130194858_AddInvoiceInstallmentSuspensionsPostgreSql" : "20261130194850_AddInvoiceInstallmentSuspensions";
+        if (upgrade) await db.Database.MigrateAsync(previous);
+        else await db.Database.MigrateAsync();
+
+        var date = new DateTime(2026, 6, 1);
+        var now = DateTime.UnixEpoch.AddDays(1);
+        var contract = new Contract { Number = "SYN-ACCRUAL-CONTRACT", Date = date, Status = ContractStatus.Concluded };
+        db.Add(contract);
+        await db.SaveChangesAsync();
+        var document = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+        var draft = new ContractTerminationProcess
+        {
+            Id = Guid.NewGuid(),
+            Version = Guid.NewGuid(),
+            ContractId = contract.Id,
+            TerminationDate = date,
+            ConfirmationDocumentId = document.Id,
+            ConfirmationDocumentVersion = document.Version,
+            ConfirmationCaseId = document.ClientCaseId,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now,
+        };
+        db.Add(draft);
+        var installmentInvoice = new Invoice { Number = "SYN-INSTALLMENT", Date = date };
+        var ordinaryInvoice = new Invoice { Number = "SYN-ORDINARY", Date = date };
+        var representative = Source(installmentInvoice, DocumentKind.Invoice, 100_000m, 40_000m);
+        var first = Source(installmentInvoice, DocumentKind.Payment, 40_000m, 10_000m);
+        var second = Source(installmentInvoice, DocumentKind.Payment, 60_000m, 30_000m);
+        var ordinary = Source(ordinaryInvoice, DocumentKind.Invoice, 1_250.25m, 375.13m);
+        db.AddRange(representative, first, second, ordinary);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        if (upgrade) await db.Database.MigrateAsync();
+        Assert.False(db.Database.HasPendingModelChanges());
+        Assert.Empty(await db.InvoiceAccrualReversals.ToArrayAsync());
+        Assert.Equal(4, await db.Payments.CountAsync(item => item.ContractId == contract.Id));
+
+        var obsolete = Header(representative);
+        obsolete.BasisDocumentVersion++;
+        await RejectAsync(obsolete, "requires the reviewed contract and confirmation version");
+        await RejectAsync(Header(representative, Line(first, 4_000_001, 1_000_000)),
+            "requires the original unpaid accrual");
+        await RejectAsync(Header(representative, Line(first, 4_000_000, 999_999)),
+            "requires the original unpaid accrual");
+        await RejectAsync(Header(representative, Line(representative, 10_000_000, 4_000_000)),
+            "requires the original unpaid accrual");
+        await RejectAsync(Header(representative, Line(first, 4_000_000, 1_000_000), Line(ordinary, 125_025, 37_513)),
+            "requires the original unpaid accrual");
+        var mismatchedAdjustment = Line(first, 4_000_000, 1_000_000);
+        mismatchedAdjustment.AdjustmentMinor--;
+        await RejectAsync(Header(representative, mismatchedAdjustment), "CK_InvoiceAccrualReversalLines_Amounts");
+        Assert.Empty(await db.InvoiceAccrualReversalLines.ToArrayAsync());
+
+        var schedule = Header(representative, Line(first, 4_000_000, 1_000_000), Line(second, 6_000_000, 3_000_000));
+        var ordinaryPosting = Header(ordinary, Line(ordinary, 125_025, 37_513));
+        db.AddRange(schedule, ordinaryPosting);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        db.Add(Header(representative));
+        await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+        db.ChangeTracker.Clear();
+
+        var storedSchedule = await db.InvoiceAccrualReversals.AsNoTracking().Include(item => item.Lines)
+            .SingleAsync(item => item.Id == schedule.Id);
+        Assert.Equal(draft.Id, storedSchedule.TerminationProcessId);
+        Assert.Equal(document.Id, storedSchedule.BasisDocumentId);
+        Assert.Equal(document.Version, storedSchedule.BasisDocumentVersion);
+        Assert.Equal(2, storedSchedule.Lines.Count);
+        Assert.Equal(-6_000_000L, storedSchedule.Lines.Sum(item => item.AdjustmentMinor));
+        var storedOrdinary = await db.InvoiceAccrualReversalLines.AsNoTracking()
+            .SingleAsync(item => item.ReversalId == ordinaryPosting.Id);
+        Assert.Equal(-87_512L, storedOrdinary.AdjustmentMinor);
+        Assert.Equal(375.13m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == ordinary.Id)).PaidAmount);
+        Assert.Equal(10_000m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == first.Id)).PaidAmount);
+
+        await AssertDatabaseConstraintAsync(() => db.InvoiceAccrualReversals.Where(item => item.Id == schedule.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Reason, "Подмена основания")),
+            "Posted accrual reversal history is immutable");
+        await AssertDatabaseConstraintAsync(() => db.InvoiceAccrualReversalLines.Where(item => item.SourcePaymentId == first.Id)
+            .ExecuteDeleteAsync(), "Posted accrual reversal history is immutable");
+        await AssertDatabaseConstraintAsync(() => db.Database.MigrateAsync(previous),
+            postgres ? "Posted accrual reversal history requires its schema" : "CHECK constraint failed");
+        Assert.Equal(2, await db.InvoiceAccrualReversals.CountAsync());
+        Assert.Equal(3, await db.InvoiceAccrualReversalLines.CountAsync());
+
+        Payment Source(Invoice invoice, DocumentKind kind, decimal amount, decimal paid) => new()
+        {
+            Invoice = invoice,
+            DocumentKind = kind,
+            Type = PaymentType.Income,
+            Status = PaymentStatus.Processing,
+            ContractId = contract.Id,
+            Date = date,
+            Amount = amount,
+            PaidAmount = paid,
+            SystemNotes = kind == DocumentKind.Payment ? InvoiceManagedPaymentRules.InstallmentPaymentMarker : string.Empty,
+        };
+
+        InvoiceAccrualReversal Header(Payment invoice, params InvoiceAccrualReversalLine[] lines) => new()
+        {
+            Id = Guid.NewGuid(),
+            InvoiceId = invoice.InvoiceId!.Value,
+            InvoicePaymentId = invoice.Id,
+            TerminationProcessId = draft.Id,
+            BasisDocumentId = document.Id,
+            BasisDocumentVersion = document.Version,
+            EffectiveDate = date,
+            Reason = "Расторжение по соглашению",
+            PostedAtUtc = now,
+            ActorUserId = 1,
+            Lines = lines,
+        };
+
+        static InvoiceAccrualReversalLine Line(Payment payment, long original, long paid) => new()
+        {
+            SourcePaymentId = payment.Id,
+            OriginalAccrualMinor = original,
+            RecordedPaymentsMinor = paid,
+            AdjustmentMinor = paid - original,
+        };
+
+        async Task RejectAsync(InvoiceAccrualReversal reversal, string expectedMessage)
+        {
+            db.Add(reversal);
+            var error = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+            if (postgres && expectedMessage.StartsWith("CK_", StringComparison.Ordinal))
+                Assert.Contains(expectedMessage, Assert.IsType<PostgresException>(error.InnerException).ConstraintName, StringComparison.OrdinalIgnoreCase);
+            else
+                Assert.Contains(expectedMessage, error.InnerException!.Message, StringComparison.OrdinalIgnoreCase);
+            db.ChangeTracker.Clear();
+            Assert.Empty(await db.InvoiceAccrualReversals.ToArrayAsync());
+        }
+
+        async Task AssertDatabaseConstraintAsync(Func<Task> action, string expectedMessage)
+        {
+            if (postgres)
+            {
+                var error = await Assert.ThrowsAsync<PostgresException>(action);
+                Assert.Equal(PostgresErrorCodes.CheckViolation, error.SqlState);
+                Assert.Contains(expectedMessage, error.Message, StringComparison.OrdinalIgnoreCase);
+            }
+            else
+            {
+                var error = await Assert.ThrowsAsync<SqliteException>(action);
+                Assert.Equal(19, error.SqliteErrorCode);
+                Assert.Contains(expectedMessage, error.Message, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+    }
+}

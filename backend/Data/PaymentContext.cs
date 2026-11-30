@@ -490,6 +490,34 @@ public class PaymentContext : DbContext
             entity.HasIndex(request => request.CaseId);
         });
 
+        modelBuilder.Entity<InvoiceAccrualReversal>(entity =>
+        {
+            entity.ToTable("InvoiceAccrualReversals", table =>
+                table.HasCheckConstraint("CK_InvoiceAccrualReversals_Basis",
+                    """ "BasisDocumentVersion" > 0 AND "ActorUserId" > 0 AND length(trim("Reason")) BETWEEN 1 AND 1000 """));
+            entity.HasKey(reversal => reversal.Id);
+            entity.Property(reversal => reversal.Id).ValueGeneratedNever();
+            entity.Property(reversal => reversal.EffectiveDate).HasColumnType("date");
+            entity.Property(reversal => reversal.Reason).HasMaxLength(1000);
+            entity.HasIndex(reversal => reversal.InvoiceId).IsUnique();
+            entity.HasOne<Invoice>().WithMany().HasForeignKey(reversal => reversal.InvoiceId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Payment>().WithMany().HasForeignKey(reversal => reversal.InvoicePaymentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ContractTerminationProcess>().WithMany().HasForeignKey(reversal => reversal.TerminationProcessId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ClientCaseDocument>().WithMany().HasForeignKey(reversal => reversal.BasisDocumentId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<InvoiceAccrualReversalLine>(entity =>
+        {
+            entity.ToTable("InvoiceAccrualReversalLines", table =>
+                table.HasCheckConstraint("CK_InvoiceAccrualReversalLines_Amounts",
+                    """ "OriginalAccrualMinor" BETWEEN 1 AND 999999999999999999 AND "RecordedPaymentsMinor" BETWEEN 0 AND "OriginalAccrualMinor" - 1 AND "AdjustmentMinor" = "RecordedPaymentsMinor" - "OriginalAccrualMinor" """));
+            entity.HasKey(line => line.SourcePaymentId);
+            entity.Property(line => line.SourcePaymentId).ValueGeneratedNever();
+            entity.HasOne(line => line.Reversal).WithMany(reversal => reversal.Lines).HasForeignKey(line => line.ReversalId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Payment>().WithMany().HasForeignKey(line => line.SourcePaymentId).OnDelete(DeleteBehavior.Restrict);
+        });
+
         // ------------------ Contract ------------------
         modelBuilder.Entity<Contract>(entity =>
         {
@@ -5477,6 +5505,8 @@ public class PaymentContext : DbContext
     public DbSet<Contract> Contracts { get; set; }
 
     public DbSet<ContractTerminationProcess> ContractTerminationProcesses => Set<ContractTerminationProcess>();
+    public DbSet<InvoiceAccrualReversal> InvoiceAccrualReversals => Set<InvoiceAccrualReversal>();
+    public DbSet<InvoiceAccrualReversalLine> InvoiceAccrualReversalLines => Set<InvoiceAccrualReversalLine>();
 
     public DbSet<ContractTerminationConfirmationRequest> ContractTerminationConfirmationRequests => Set<ContractTerminationConfirmationRequest>();
 
