@@ -26,9 +26,9 @@
     "sendRealNotificationsForSmoke": false,
     "sourceOrArtifactRebuild": false
   },
-  "previousRevision": "44e2f153634a2d38d8c2a46b78ab278e86c1a7f7",
-  "expectedPreviousApiSha256": "e95242a75940a318ff688bcffa905eb10d397e3e9416cac6e15d675f638c990f",
-  "expectedPreviousMigrationsSha256": "1552e5c40cfed32783af0a4df96304e1f856855ce215a884d6fbe863fc1ffda9",
+  "previousRevision": "7b2a1da78b976c3e0b6f8b1e8613d9576e0e0359",
+  "expectedPreviousApiSha256": "d4cd9f530ed601d513562852bf623a689a7aa3743e47a131214a2296fdbe81ba",
+  "expectedPreviousMigrationsSha256": "f129a2bb426972a9f73933d28fb53c715d0b18f9a38e43f07cdaef086d66580b",
   "expectedMigration": null,
   "expectedAddedProtectedTables": [],
   "expectedBaselineMigrations": [
@@ -1176,6 +1176,26 @@
     }
   ],
   "expectedBaselineMigrationIdsSha256": "bf2b5530e4ad9c54a2b91d110c65a52df453d22a971daabae9495184d1b9e55a",
-  "expectedReleaseCatalogSha256": "e5559c4519782173825b894c8e3739dd49df70d741a680ef8ea47a253cac9c13",
-  "expectedReleaseSeeds": []
+  "expectedReleaseCatalogSha256": "55d1e3c7920b1bfea3e8cc202b5f8f8cdb2a0bec8755ed846064c6349f7dbe0c",
+  "expectedReleaseSeeds": [
+    {
+      "releaseId": "2026-11-30-task-journal-and-supplier-card",
+      "version": "1.14.948",
+      "releasedAt": "2026-11-30T08:34:00Z",
+      "title": "Журнал задач и карточка поставщика",
+      "summary": "Журнал открывается при доступе к списку задач, а длинные назначения платежей помещаются в карточке поставщика.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Если сохранённый календарь или режим «Нагрузка» недоступен вашей роли, журнал показывает список задач."
+        },
+        {
+          "type": "fixed",
+          "text": "Карточка поставщика открывается для просмотра. Изменения доступны через кнопку «Редактировать». Длинное назначение платежа сокращается в строке, а полный текст виден при наведении."
+        }
+      ]
+    }
+  ]
 }

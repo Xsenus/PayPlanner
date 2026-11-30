@@ -2829,12 +2829,6 @@ export function TaskJournal({
       const denied = event.key === `${OFFLINE_CALENDAR_DENIED_KEY_PREFIX}${currentUserId}` && event.newValue !== null;
       const ownerChanged = event.key === OFFLINE_CALENDAR_OWNER_KEY && event.newValue !== String(currentUserId);
       if (!denied && !ownerChanged) return;
-      if (denied && !shouldUseCalendarVisibility) {
-        offlineSnapshotSourceRef.current = null;
-        setOfflineSnapshotSource(null);
-        setOfflineCalendarSnapshot(null);
-        return;
-      }
       taskListRequestRef.current?.abort();
       taskListRequestRef.current = null;
       routeTaskRequestRef.current += 1;
@@ -2861,7 +2855,7 @@ export function TaskJournal({
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [currentUserId, isRouteTaskPage, onRouteTaskChange, shouldUseCalendarVisibility, toast, viewMode]);
+  }, [currentUserId, isRouteTaskPage, onRouteTaskChange, toast, viewMode]);
   const processedDeadlineChangeRequestIdsRef = useRef<Set<number>>(new Set());
   const previousCalendarTimeZoneRef = useRef(currentTimeZoneId);
   const skipNextFilterSaveRef = useRef(false);

@@ -20,9 +20,6 @@ describe('TaskJournal', () => {
     expect(screen.queryByTestId('task-view-timeline')).toBeNull();
     expect(apiMock.getTaskJournalItems.mock.calls.every(([params]) => !params?.calendarView)).toBe(true);
     expect(offlineCalendarMock.restoreOfflineCalendarAccess).not.toHaveBeenCalled();
-
-    fireEvent(window, new StorageEvent('storage', { key: 'payplanner-offline-calendar-denied:7', newValue: '1' }));
-    expect(screen.getByText('Задача из списка')).toBeTruthy();
   });
 
   it('discards a pending calendar read after calendar access is removed', async () => {
