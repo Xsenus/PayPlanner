@@ -21,6 +21,8 @@ namespace PayPlanner.Api.Controllers;
 [Authorize]
 public class ReportsController : ControllerBase
 {
+    private const string InvoiceClosedByTermination = "ClosedByTermination";
+    private const string InvoiceAccrualReversed = "AccrualReversed";
     private const string CaseInactivityAutomationDaysSettingKey = "tasks.automation.caseControl.inactiveDays";
     private const string CaseInactivityAutomationEscalationDaysSettingKey = "tasks.automation.caseControl.escalationDays";
     private static readonly string[] LegalWorkVisibilitySections =
@@ -7801,12 +7803,15 @@ public class ReportsController : ControllerBase
                 item.Type,
                 item.Status,
                 WorkflowStatus = item.InvoiceWorkflowStatus,
+                ReversedPaymentId = _db.InvoiceAccrualReversals.Any(reversal => reversal.InvoicePaymentId == item.Id
+                    && reversal.InvoiceId == item.InvoiceId && reversal.Lines.Any()) ? (int?)item.Id : null,
             })
             .Select(group => new InvoiceStatusQueryRow
             {
                 Type = group.Key.Type,
                 Status = group.Key.Status,
                 WorkflowStatus = group.Key.WorkflowStatus,
+                ReversedPaymentId = group.Key.ReversedPaymentId,
                 Amount = group.Sum(item => item.Amount),
                 PaidAmount = group.Sum(item => item.PaidAmount < item.Amount ? item.PaidAmount : item.Amount),
                 OutstandingAmount = group.Sum(item => item.Amount > item.PaidAmount ? item.Amount - item.PaidAmount : 0m),
@@ -7814,6 +7819,7 @@ public class ReportsController : ControllerBase
             })
             .ToListAsync(ct);
 
+        await ApplyPostedInvoiceReversalsAsync(rows, accountsVisibility, ct);
         var totalAmount = rows.Sum(item => item.Amount);
         var statuses = rows
             .Select(item => new
@@ -7838,8 +7844,8 @@ public class ReportsController : ControllerBase
                     InvoiceCount = group.Sum(item => item.Count),
                     IncomeCount = group.Where(item => item.Type == PaymentType.Income).Sum(item => item.Count),
                     ExpenseCount = group.Where(item => item.Type == PaymentType.Expense).Sum(item => item.Count),
-                    PaidCount = group.Where(item => item.Status == PaymentStatus.Completed).Sum(item => item.Count),
-                    OverdueCount = group.Where(item => item.Status == PaymentStatus.Overdue).Sum(item => item.Count),
+                    PaidCount = group.Where(item => item.Status == PaymentStatus.Completed && item.WorkflowStatus != InvoiceClosedByTermination).Sum(item => item.Count),
+                    OverdueCount = group.Where(item => item.Status == PaymentStatus.Overdue && item.WorkflowStatus != InvoiceClosedByTermination).Sum(item => item.Count),
                     TotalAmount = statusTotal,
                     PaidAmount = group.Sum(item => item.PaidAmount),
                     OutstandingAmount = group.Sum(item => item.OutstandingAmount),
@@ -7859,13 +7865,49 @@ public class ReportsController : ControllerBase
             InvoiceCount = rows.Sum(item => item.Count),
             IncomeCount = rows.Where(item => item.Type == PaymentType.Income).Sum(item => item.Count),
             ExpenseCount = rows.Where(item => item.Type == PaymentType.Expense).Sum(item => item.Count),
-            PaidCount = rows.Where(item => item.Status == PaymentStatus.Completed).Sum(item => item.Count),
-            OverdueCount = rows.Where(item => item.Status == PaymentStatus.Overdue).Sum(item => item.Count),
+            PaidCount = statuses.Sum(item => item.PaidCount),
+            OverdueCount = statuses.Sum(item => item.OverdueCount),
             TotalAmount = totalAmount,
             PaidAmount = rows.Sum(item => item.PaidAmount),
             OutstandingAmount = rows.Sum(item => item.OutstandingAmount),
             Statuses = statuses,
         };
+    }
+
+    private async Task ApplyPostedInvoiceReversalsAsync(List<InvoiceStatusQueryRow> rows, DataVisibilityAccess visibility,
+        CancellationToken ct)
+    {
+        var reversals = await PostedInvoiceAccrualReversal.ReadAsync(_db,
+            rows.Where(row => row.ReversedPaymentId.HasValue).Select(row => row.ReversedPaymentId!.Value), ct);
+        if (reversals.Count == 0) return;
+
+        var invoiceIds = reversals.Values.Select(reversal => reversal.InvoiceId).ToArray();
+        var payments = await _db.Payments.AsNoTracking().ApplyPaymentVisibility(visibility).ApplyUnambiguousInvoiceLinks()
+            .Where(payment => payment.InvoiceId.HasValue && invoiceIds.Contains(payment.InvoiceId.Value)).ToListAsync(ct);
+        var byInvoice = payments.ToLookup(payment => payment.InvoiceId!.Value);
+        var now = DateTime.UtcNow;
+        for (var index = 0; index < rows.Count; index++)
+        {
+            var row = rows[index];
+            if (row.ReversedPaymentId is not int paymentId || !reversals.TryGetValue(paymentId, out var reversal))
+                continue;
+
+            var sources = byInvoice[reversal.InvoiceId].ToArray();
+            var invoice = sources.FirstOrDefault(payment => payment.Id == paymentId);
+            var (paid, outstanding, status) = invoice is null
+                ? (row.PaidAmount, row.OutstandingAmount, row.Status)
+                : InvoicePaymentStateService.ResolveInvoiceAmounts(invoice, sources, now);
+            var adjustment = reversal.Describe(row.Amount, paid, outstanding);
+            var balance = PostedInvoiceAccrualReversal.ResolveOutstanding(adjustment, paid);
+            rows[index] = row with
+            {
+                Status = status,
+                WorkflowStatus = balance == 0m ? InvoiceClosedByTermination : InvoiceAccrualReversed,
+                Amount = adjustment.AdjustedAccrual,
+                PaidAmount = paid,
+                OutstandingAmount = balance,
+            };
+        }
     }
 
     private static string NormalizeInvoiceReportStatus(
@@ -7874,6 +7916,8 @@ public class ReportsController : ControllerBase
         decimal paidAmount,
         decimal amount)
     {
+        if (workflowStatus is InvoiceClosedByTermination or InvoiceAccrualReversed)
+            return workflowStatus;
         var normalized = InvoiceWorkflowStatus.Normalize(workflowStatus);
         return normalized ?? InvoiceWorkflowStatus.FromPaymentStatus(paymentStatus, paidAmount, amount);
     }
@@ -7894,6 +7938,8 @@ public class ReportsController : ControllerBase
             InvoiceWorkflowStatus.PartiallyPaid => 10,
             InvoiceWorkflowStatus.Paid => 11,
             InvoiceWorkflowStatus.Cancelled => 12,
+            InvoiceClosedByTermination => 13,
+            InvoiceAccrualReversed => 14,
             _ => 99,
         };
 
@@ -7913,6 +7959,8 @@ public class ReportsController : ControllerBase
             InvoiceWorkflowStatus.PartiallyPaid => "Частично оплачен",
             InvoiceWorkflowStatus.Overdue => "Просрочен",
             InvoiceWorkflowStatus.Cancelled => "Аннулирован",
+            InvoiceClosedByTermination => "Закрыт сторно",
+            InvoiceAccrualReversed => "Сторно проведено",
             _ => status,
         };
 
@@ -9897,11 +9945,12 @@ public class ReportsController : ControllerBase
         public int FirstOperationId { get; init; }
     }
 
-    private sealed class InvoiceStatusQueryRow
+    private sealed record InvoiceStatusQueryRow
     {
         public PaymentType Type { get; init; }
         public PaymentStatus Status { get; init; }
         public string? WorkflowStatus { get; init; }
+        public int? ReversedPaymentId { get; init; }
         public decimal Amount { get; init; }
         public decimal PaidAmount { get; init; }
         public decimal OutstandingAmount { get; init; }

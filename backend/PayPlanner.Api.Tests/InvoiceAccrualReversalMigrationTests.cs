@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
@@ -55,9 +56,12 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         db.Add(draft);
         var installmentInvoice = new Invoice { Number = "SYN-INSTALLMENT", Date = date };
         var ordinaryInvoice = new Invoice { Number = "SYN-ORDINARY", Date = date };
-        var representative = Source(installmentInvoice, DocumentKind.Invoice, 100_000m, 40_000m);
+        var representative = Source(installmentInvoice, DocumentKind.Invoice, 100_000m, 35_000m);
+        representative.Status = PaymentStatus.Overdue;
+        representative.InvoiceWorkflowStatus = InvoiceWorkflowStatus.Overdue;
         var first = Source(installmentInvoice, DocumentKind.Payment, 40_000m, 10_000m);
-        var second = Source(installmentInvoice, DocumentKind.Payment, 60_000m, 30_000m);
+        var second = Source(installmentInvoice, DocumentKind.Payment, upgrade ? 50_000m : 60_000m, 30_000m);
+        var unpaidInstallments = first.Amount - first.PaidAmount + second.Amount - second.PaidAmount;
         var ordinary = Source(ordinaryInvoice, DocumentKind.Invoice, 1_250.25m, 375.13m);
         db.AddRange(representative, first, second, ordinary);
         if (upgrade)
@@ -65,14 +69,16 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
             var receipt = Source(ordinaryInvoice, DocumentKind.Payment, 375.13m, 375.13m);
             receipt.Status = PaymentStatus.Completed;
             receipt.SystemNotes = string.Empty;
-            db.Add(receipt);
+            var cancelled = Source(installmentInvoice, DocumentKind.Payment, 10_000m, 0m);
+            cancelled.Status = PaymentStatus.Cancelled;
+            db.AddRange(receipt, cancelled);
         }
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
         if (upgrade) await db.Database.MigrateAsync();
         Assert.False(db.Database.HasPendingModelChanges());
         Assert.Empty(await db.InvoiceAccrualReversals.ToArrayAsync());
-        Assert.Equal(upgrade ? 5 : 4, await db.Payments.CountAsync(item => item.ContractId == contract.Id));
+        Assert.Equal(upgrade ? 6 : 4, await db.Payments.CountAsync(item => item.ContractId == contract.Id));
         await TerminationEvidenceTestData.EnableCaseAccessAsync(db, 1);
         var formRequirements = new FormRequirementsService(db);
         var contracts = new ContractsController(db, formRequirements, caseDocumentStorage: TerminationEvidenceTestData.Storage)
@@ -84,8 +90,9 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         var reports = new ReportsController(db, NullLogger<ReportsController>.Instance) { ControllerContext = AdminContext() };
         var before = Assert.IsType<ContractTerminationCheckDto>(Assert.IsType<OkObjectResult>(
             (await contracts.GetTerminationCheck(contract.Id, default)).Result).Value);
-        Assert.Equal(60_875.12m, before.UnpaidInvoiceAmount);
-        Assert.Equal(60_875.12m, (await ReadForecastAsync()).ExpectedIncome);
+        Assert.Equal(unpaidInstallments + 875.12m, before.UnpaidInvoiceAmount);
+        Assert.Equal(unpaidInstallments + 875.12m, (await ReadForecastAsync()).ExpectedIncome);
+        Assert.Equal(1, (await ReadInvoiceStatusesAsync(reports)).OverdueCount);
 
         var obsolete = Header(representative);
         obsolete.BasisDocumentVersion++;
@@ -164,7 +171,7 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         Assert.Equal(document.Id, storedSchedule.BasisDocumentId);
         Assert.Equal(document.Version, storedSchedule.BasisDocumentVersion);
         Assert.Equal(2, storedSchedule.Lines.Count);
-        Assert.Equal(-6_000_000L, storedSchedule.Lines.Sum(item => item.AdjustmentMinor));
+        Assert.Equal((long)(-unpaidInstallments * 100m), storedSchedule.Lines.Sum(item => item.AdjustmentMinor));
         var storedOrdinary = await db.InvoiceAccrualReversalLines.AsNoTracking()
             .SingleAsync(item => item.ReversalId == ordinaryPosting.Id);
         Assert.Equal(-87_512L, storedOrdinary.AdjustmentMinor);
@@ -204,11 +211,13 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         var scheduleReview = Assert.Single(checkedContract.Invoices!, item => item.PaymentId == representative.Id);
         Assert.Equal(40_000m, scheduleReview.PaidAmount);
         Assert.Equal(40_000m, scheduleReview.AccrualReversal!.AdjustedAccrual);
-        Assert.Equal(-60_000m, scheduleReview.AccrualReversal.Adjustment);
+        Assert.Equal(-unpaidInstallments, scheduleReview.AccrualReversal.Adjustment);
         Assert.All(scheduleReview.Installments, item =>
         {
             Assert.Equal(0m, item.OutstandingAmount);
-            Assert.Equal(-30_000m, item.AccrualAdjustment);
+            var expected = item.PaymentId == first.Id ? first.PaidAmount - first.Amount
+                : item.PaymentId == second.Id ? second.PaidAmount - second.Amount : (decimal?)null;
+            Assert.Equal(expected, item.AccrualAdjustment);
         });
         var preview = await contracts.GetTerminationSettlementPreview(contract.Id, representative.Id,
             new PreviewTerminationSettlementRequest { ReviewedVersion = checkedContract.Version }, default);
@@ -239,6 +248,75 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         Assert.Equal(40_375.13m, registry.Summary.Total.Amount);
         Assert.Equal(0, registry.Summary.Pending.Count);
 
+        var statusReport = await ReadInvoiceStatusesAsync(reports);
+        Assert.Equal(2, statusReport.InvoiceCount);
+        Assert.Equal(0, statusReport.PaidCount);
+        Assert.Equal(0, statusReport.OverdueCount);
+        Assert.Equal(40_375.13m, statusReport.TotalAmount);
+        Assert.Equal(40_375.13m, statusReport.PaidAmount);
+        Assert.Equal(0m, statusReport.OutstandingAmount);
+        var closedBucket = Assert.Single(statusReport.Statuses);
+        Assert.Equal("ClosedByTermination", closedBucket.Status);
+        Assert.Equal("Закрыт сторно", closedBucket.StatusLabel);
+        Assert.Equal(2, closedBucket.InvoiceCount);
+        Assert.Equal(100m, closedBucket.Share);
+
+        var scopeRole = new Role
+        {
+            Name = "Synthetic invoice report reader",
+            Permissions =
+            [
+                new RolePermission { Section = RolePermissionCatalog.Reports, CanView = true, ViewScope = DataVisibilityScope.All },
+                new RolePermission { Section = RolePermissionCatalog.Accounts, CanView = true, ViewScope = DataVisibilityScope.Own },
+            ],
+        };
+        var reader = new User
+        {
+            Id = 2,
+            Role = scopeRole,
+            FullName = "Synthetic report reader",
+            Email = "report-reader@example.test",
+            PasswordHash = "test",
+            IsActive = true,
+            IsApproved = true,
+        };
+        db.Add(new PaymentResponsible { PaymentId = ordinary.Id, User = reader });
+        await db.SaveChangesAsync();
+        var scopedReports = new ReportsController(db, NullLogger<ReportsController>.Instance)
+        {
+            ControllerContext = AdminContext(),
+        };
+        scopedReports.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, reader.Id.ToString(System.Globalization.CultureInfo.InvariantCulture))], "Test"));
+        var scopedReport = await ReadInvoiceStatusesAsync(scopedReports);
+        Assert.Equal(1, scopedReport.InvoiceCount);
+        Assert.Equal(375.13m, scopedReport.TotalAmount);
+        Assert.Equal(375.13m, scopedReport.PaidAmount);
+        Assert.Equal(0m, scopedReport.OutstandingAmount);
+        Assert.Equal("ClosedByTermination", Assert.Single(scopedReport.Statuses).Status);
+
+        var export = Assert.IsType<FileContentResult>(await reports.ExportManagementReportCsv("invoice-statuses",
+            date, date.AddDays(1), null, null, null, null, null, contract.Id, null, null, null,
+            null, null, null, null, null, null, null, null, null, default));
+        var csv = Encoding.UTF8.GetString(export.FileContents);
+        Assert.Contains("Закрыт сторно", csv);
+        Assert.Contains("40375.13", csv);
+        Assert.DoesNotContain("101250.25", csv);
+
+        var openInvoice = Source(new Invoice { Number = "SYN-OPEN", Date = date.AddDays(1) }, DocumentKind.Invoice, 2_000m, 200m);
+        openInvoice.Date = date.AddDays(1);
+        openInvoice.Status = PaymentStatus.Overdue;
+        openInvoice.InvoiceWorkflowStatus = InvoiceWorkflowStatus.Overdue;
+        db.Add(openInvoice);
+        await db.SaveChangesAsync();
+        var combinedReport = await ReadInvoiceStatusesAsync(reports);
+        Assert.Equal(3, combinedReport.InvoiceCount);
+        Assert.Equal(1, combinedReport.OverdueCount);
+        Assert.Equal(42_375.13m, combinedReport.TotalAmount);
+        Assert.Equal(40_575.13m, combinedReport.PaidAmount);
+        Assert.Equal(1_800m, combinedReport.OutstandingAmount);
+        Assert.Equal(1_800m, Assert.Single(combinedReport.Statuses, status => status.Status == InvoiceWorkflowStatus.Overdue).OutstandingAmount);
+
         await AssertDatabaseConstraintAsync(() => db.InvoiceAccrualReversals.Where(item => item.Id == schedule.Id)
             .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Reason, "Подмена основания")),
             "Posted accrual reversal history is immutable");
@@ -252,6 +330,10 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         async Task<CashFlowForecastReportDto> ReadForecastAsync()
             => Assert.IsType<CashFlowForecastReportDto>(Assert.IsType<OkObjectResult>((await reports.CashFlowForecast(
                 date, date.AddDays(1), null, null, null, null, contract.Id, null, default)).Result).Value);
+
+        async Task<InvoiceStatusReportDto> ReadInvoiceStatusesAsync(ReportsController controller)
+            => Assert.IsType<InvoiceStatusReportDto>(Assert.IsType<OkObjectResult>((await controller.InvoiceStatuses(
+                date, date.AddDays(1), default, contractId: contract.Id)).Result).Value);
 
         async Task<ContractTerminationSettlementPreviewDto> PreviewAsync(Payment payment)
         {

@@ -114,16 +114,9 @@ public partial class ContractsController
     private static (decimal Paid, decimal Outstanding, PaymentStatus Status) ResolveTerminationInvoiceAmounts(Payment invoice)
     {
         var payments = invoice.Invoice?.Payments;
-        if (invoice.InvoiceWorkflowStatus == InvoiceWorkflowStatus.Cancelled || payments is null || payments.Count == 0
-            || HasConflictingTerminationSources(invoice, payments))
+        if (payments is null || HasConflictingTerminationSources(invoice, payments))
             return ResolveTerminationInvoiceFallback(invoice);
 
-        var sources = InvoicePaymentStateService.SelectStatusSourcePayments(payments.ToArray(), invoice.Id, invoice.Amount);
-        var paid = sources.Sum(InvoicePaymentStateService.ResolvePaidAmount);
-        var sourceOutstanding = sources.Sum(InvoicePaymentStateService.ResolveOutstandingAmount);
-        var status = InvoicePaymentStateService.DeriveInvoiceStatus(sources, invoice.Amount, invoice.Status, invoice.Date, DateTime.UtcNow);
-        var outstanding = InvoicePaymentStateService.ResolveEffectiveOutstandingAmount(invoice.Amount, paid, status,
-            sourceOutstanding, payments.Any(payment => payment.Status == PaymentStatus.Cancelled));
-        return (paid, outstanding, status);
+        return InvoicePaymentStateService.ResolveInvoiceAmounts(invoice, payments.ToArray(), DateTime.UtcNow);
     }
 }
