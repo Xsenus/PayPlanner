@@ -3847,16 +3847,19 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
             }],
         });
         await db.SaveChangesAsync();
-        var controller = await CreateBankImportControllerAsync(db);
+        const string ownAccount = "40702810900000000001";
+        const string payerAccount = "40817810000000000001";
+        const string header = "Дата;Сумма;Контрагент;Назначение;Номер;Счёт плательщика;Счёт получателя\n";
+        var controller = await CreateBankImportControllerAsync(db, selectedBankAccountNumber: ownAccount);
 
         var action = await controller.ImportBankStatement(
             CreateFormFile(
-                "Дата;Сумма;Контрагент;Назначение;Номер\n" +
-                "30.04.2026;8000;Синтетический плательщик;Оплата по счету №32;101\n" +
-                "30.04.2026;8000;Синтетический плательщик;Поступление от клиента;102\n" +
-                "30.04.2026;8000;Синтетический плательщик;Оплата по счету №33;103\n" +
-                "30.04.2026;8000;Синтетический плательщик;Оплата по договору №32;104\n" +
-                "29.04.2026;8000;Синтетический плательщик;Оплата по счету №32;105\n",
+                header +
+                $"30.04.2026;8000;Синтетический плательщик;Оплата по счету №32;101;{payerAccount};{ownAccount}\n" +
+                $"30.04.2026;8000;Синтетический плательщик;Поступление от клиента;102;{payerAccount};{ownAccount}\n" +
+                $"30.04.2026;8000;Синтетический плательщик;Оплата по счету №33;103;{payerAccount};{ownAccount}\n" +
+                $"30.04.2026;8000;Синтетический плательщик;Оплата по договору №32;104;{payerAccount};{ownAccount}\n" +
+                $"29.04.2026;8000;Синтетический плательщик;Оплата по счету №32;105;{payerAccount};{ownAccount}\n",
                 "late-receipt.csv"), CancellationToken.None);
         var report = Assert.IsType<BankStatementImportResultDto>(Assert.IsType<OkObjectResult>(action.Result).Value);
         Assert.Equal(5, report.Created);
@@ -3946,6 +3949,74 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, preserved.MatchStatus);
         Assert.False(await db.MoneyOperations.AnyAsync(item => item.Direction == MoneyOperationDirection.Expense));
         Assert.Empty(await db.ClientBalanceTransactions.ToArrayAsync());
+
+        var refundReference = $"PP-REFUND-{preserved.Id}";
+        Assert.Equal(refundReference, bankItem.LateReceiptRefundReference);
+        Assert.Contains(refundReference, task.Description);
+        Assert.NotNull((await db.BankLateInvoiceReceipts.AsNoTracking().SingleAsync(item => item.MoneyOperationId == preserved.Id)).CounterpartyAccountKey);
+        var debitDate = task.CreatedAt.ToString("dd.MM.yyyy", System.Globalization.CultureInfo.InvariantCulture);
+
+        var candidates = await ImportFileAsync("review-refund.csv",
+            Debit("-7999", refundReference, "106", payerAccount),
+            Debit("-8000", $"{refundReference} {refundReference}", "107", payerAccount));
+        Assert.All(candidates.Operations, item => Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, item.MatchStatus));
+        Assert.False(await db.BankLateInvoiceReceipts.AnyAsync(item => item.RefundBankOperationId.HasValue));
+
+        var debitLine = Debit("-8000", refundReference, "108", payerAccount);
+        var debitBatch = await ImportFileAsync("refund.csv", debitLine);
+        var debitId = Assert.Single(debitBatch.Operations).Id;
+        var debit = await db.MoneyOperations.AsNoTracking().SingleAsync(item => item.Id == debitId);
+        Assert.Equal(MoneyOperationDirection.Expense, debit.Direction);
+        Assert.Equal(8_000m, debit.Amount);
+        Assert.Equal("Возврат клиенту", debit.CategoryName);
+        Assert.Equal(MoneyOperationMatchStatus.Matched, debit.MatchStatus);
+        Assert.Null(debit.LinkedInvoiceId);
+        Assert.Equal(debitId, (await db.BankLateInvoiceReceipts.AsNoTracking().SingleAsync(item => item.MoneyOperationId == preserved.Id)).RefundBankOperationId);
+        var replay = await ImportFileAsync("refund.csv", debitLine);
+        Assert.Equal(debitBatch.BatchId, replay.BatchId);
+        Assert.Equal(debitId, Assert.Single(replay.Operations).Id);
+        Assert.Equal(3, await db.MoneyOperations.CountAsync(item => item.Direction == MoneyOperationDirection.Expense));
+        Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "LATE_RECEIPT_REFUND_CONFIRMED").ToArrayAsync());
+        Assert.IsType<BadRequestObjectResult>(await controller.Ignore(debitId, default));
+        var debitRollback = Assert.IsType<BankStatementImportRollbackResultDto>(Assert.IsType<OkObjectResult>(
+            (await controller.RollbackBankStatementImport(debitBatch.BatchId!.Value, default)).Result).Value);
+        Assert.Equal(0, debitRollback.DeletedOperations);
+        Assert.Equal(1, debitRollback.SkippedRows);
+        var debitDetail = Assert.IsType<MoneyOperation>(Assert.IsType<OkObjectResult>(await controller.GetById(debitId, default)).Value);
+        Assert.True(debitDetail.IsLateReceiptRefundDebit);
+        var updatedPage = await controller.GetPaged(null, null, MoneyOperationSource.Bank, null, null);
+        var updatedItems = Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(updatedPage.Result).Value).Items;
+        Assert.True(Assert.Single(updatedItems, item => item.Id == preserved.Id).LateReceiptRefundConfirmed);
+        Assert.True(Assert.Single(updatedItems, item => item.Id == debitId).IsLateReceiptRefundDebit);
+
+        var otherReceiptBatch = await ImportFileAsync("second-receipt.csv",
+            $"01.05.2026;8200;Синтетический плательщик;Оплата по счету №32;109;{payerAccount};{ownAccount}\n");
+        var otherReceiptId = Assert.Single(otherReceiptBatch.Operations).Id;
+        Assert.IsType<OkObjectResult>(await controller.RequestRefundForLateReceipt(otherReceiptId, reason, default));
+        var otherReference = $"PP-REFUND-{otherReceiptId}";
+        var wrongAccount = await ImportFileAsync("wrong-payee-account.csv", Debit("-8200", otherReference, "110", "40817810000000000002"));
+        var wrongDebit = Assert.Single(wrongAccount.Operations);
+        Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, wrongDebit.MatchStatus);
+        await db.MoneyOperations.Where(item => item.Id == wrongDebit.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Purpose, "Уточнение бухгалтера"));
+        var laterAttempt = await ImportFileAsync("still-ambiguous.csv", Debit("-8200", otherReference, "113", payerAccount));
+        Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, Assert.Single(laterAttempt.Operations).MatchStatus);
+        var duplicateAttempts = await ImportFileAsync("several-refunds.csv",
+            Debit("-8200", otherReference, "111", payerAccount),
+            Debit("-8200", otherReference, "112", payerAccount));
+        Assert.Equal(2, duplicateAttempts.Operations.Count);
+        Assert.All(duplicateAttempts.Operations, item => Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, item.MatchStatus));
+        Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "LATE_RECEIPT_REFUND_CONFIRMED").ToArrayAsync());
+        Assert.Null((await db.BankLateInvoiceReceipts.AsNoTracking().SingleAsync(item => item.MoneyOperationId == otherReceiptId)).RefundBankOperationId);
+        Assert.Equal(4_000m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == closed.Id)).PaidAmount);
+        Assert.Empty(await db.ClientBalanceTransactions.ToArrayAsync());
+
+        string Debit(string amount, string reference, string number, string recipient)
+            => $"{debitDate};{amount};СИНТЕТИЧЕСКИЙ ПЛАТЕЛЬЩИК;Возврат клиенту по счету №32 {reference};{number};{ownAccount};{recipient}\n";
+
+        async Task<BankStatementImportResultDto> ImportFileAsync(string fileName, params string[] lines)
+            => Assert.IsType<BankStatementImportResultDto>(Assert.IsType<OkObjectResult>((await controller.ImportBankStatement(
+                CreateFormFile(header + string.Concat(lines), fileName), default)).Result).Value);
 
         Payment Header(string number, decimal amount, decimal paid) => new()
         {

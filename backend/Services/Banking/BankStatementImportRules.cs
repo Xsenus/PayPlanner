@@ -317,6 +317,7 @@ public static class BankStatementImportRules
                 ? GetDictionaryValue(document, "Получатель") : GetDictionaryValue(document, "Плательщик")),
             NormalizeStatementText(GetDictionaryValue(document, "НазначениеПлатежа")), documentNumber)
         {
+            CounterpartyAccount = direction == MoneyOperationDirection.Expense ? recipientAccount : payerAccount,
             ValidationError = BuildStatementValidationMessage(errors),
         });
     }
@@ -592,6 +593,7 @@ public static class BankStatementImportRules
             NormalizeStatementText(GetOptionalCell(row, map.Purpose)),
             NormalizeStatementText(GetOptionalCell(row, map.DocumentNumber)))
         {
+            CounterpartyAccount = direction == MoneyOperationDirection.Expense ? recipient : payer,
             ValidationError = BuildStatementValidationMessage(errors),
         };
 
@@ -1212,6 +1214,7 @@ public static class BankStatementImportRules
         public string? ExternalOperationId { get; init; }
         public string? MovementKey { get; init; }
         public bool IsBooked { get; init; } = true;
+        public string? CounterpartyAccount { get; init; }
     }
 
     public static void ApplyAdvanceReviewHint(MoneyOperation operation)

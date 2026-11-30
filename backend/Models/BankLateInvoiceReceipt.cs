@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace PayPlanner.Api.Models;
 
 public sealed class BankLateInvoiceReceipt
@@ -8,4 +10,10 @@ public sealed class BankLateInvoiceReceipt
     public Invoice? Invoice { get; set; }
     public int? RefundTaskId { get; set; }
     public TaskJournalItem? RefundTask { get; set; }
+    public int? RefundBankOperationId { get; set; }
+    public MoneyOperation? RefundBankOperation { get; set; }
+    public string? CounterpartyAccountKey { get; set; }
+
+    internal const string RefundReferencePrefix = "PP-REFUND-";
+    internal static string RefundReference(int receiptId) => RefundReferencePrefix + receiptId.ToString(CultureInfo.InvariantCulture);
 }

@@ -347,6 +347,13 @@ function renderMatchStatusBadge(
   onOpenInvoice?: (invoiceId: number, type?: 'Income' | 'Expense') => void,
   onClarify?: (item: MoneyOperation) => void,
 ) {
+  if (item.isLateReceiptRefundDebit || item.lateReceiptRefundConfirmed) {
+    return (
+      <span className="inline-flex rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
+        Возврат подтверждён выпиской
+      </span>
+    );
+  }
   if (item.matchStatus === 'Matched') {
     if (item.linkedInvoiceId && onOpenInvoice) {
       return (
@@ -469,6 +476,7 @@ function isUnallocatedAdvanceMoneyOperation(item: MoneyOperation) {
     item.amount > 0 &&
     !item.linkedInvoiceId &&
     !item.isInvoiceLinkProtected &&
+    !item.lateReceiptRefundConfirmed &&
     item.matchStatus !== 'Ignored'
   );
 }
@@ -4141,6 +4149,10 @@ export function MoneyOperations({
       if (batch?.moneyAccountId != null && operation.moneyAccountId !== batch.moneyAccountId) {
         throw new Error('Счёт операции изменился. Обновите карточку выписки перед уточнением.');
       }
+      if (operation.isLateReceiptRefundDebit) {
+        toast.success('Возврат подтверждён выпиской.', 'Денежный журнал');
+        return;
+      }
       if (operation.isLateInvoiceReceipt) {
         if (operation.lateReceiptRefundRequested) {
           toast.success('По поступлению уже создана задача на возврат.', 'Денежный журнал');
@@ -4576,14 +4588,35 @@ export function MoneyOperations({
 
   const handleEdit = (item: MoneyOperation) => {
     if (!canEditMoneyOperations) return;
-    if (item.isReadonly || item.id <= 0 || item.isLateInvoiceReceipt) return;
+    if (item.isReadonly || item.id <= 0 || item.isLateInvoiceReceipt || item.isLateReceiptRefundDebit) return;
     setEditingOperation(item);
     setModalOpen(true);
   };
 
+  const copyRefundReference = async (reference: string) => {
+    try {
+      await navigator.clipboard.writeText(reference);
+      toast.success('Код скопирован. Добавьте его в назначение платёжного поручения.', 'Денежный журнал');
+    } catch {
+      toast.error(`Код возврата: ${reference}`, 'Денежный журнал');
+    }
+  };
+
   const renderMoneyEditActions = (item: MoneyOperation) => {
     const cannotEdit = Boolean(item.isReadonly) || item.id <= 0 || !canEditMoneyOperations;
+    if (item.isLateReceiptRefundDebit || item.lateReceiptRefundConfirmed) return null;
     if (item.isLateInvoiceReceipt) {
+      if (item.lateReceiptRefundRequested && item.lateReceiptRefundReference) {
+        const reference = item.lateReceiptRefundReference;
+        return (
+          <button
+            type="button"
+            onClick={() => void copyRefundReference(reference)}
+            className="whitespace-nowrap rounded-md border border-slate-200 px-2 py-1 text-sm text-slate-700 hover:bg-slate-50">
+            Скопировать код возврата
+          </button>
+        );
+      }
       return !cannotEdit && canRequestLateReceiptRefund && item.hasLateReceiptInvoice && !item.lateReceiptRefundRequested ? (
         <button
           type="button"

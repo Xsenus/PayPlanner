@@ -2060,6 +2060,9 @@ export interface MoneyOperation {
   isLateInvoiceReceipt?: boolean;
   hasLateReceiptInvoice?: boolean;
   lateReceiptRefundRequested?: boolean;
+  lateReceiptRefundConfirmed?: boolean;
+  isLateReceiptRefundDebit?: boolean;
+  lateReceiptRefundReference?: string | null;
   linkedContractId?: number | null;
   linkedContractNumber?: string | null;
   linkedActId?: number | null;

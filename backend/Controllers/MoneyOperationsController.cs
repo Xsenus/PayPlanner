@@ -847,6 +847,7 @@ public partial class MoneyOperationsController : ControllerBase
             .Include(operation => operation.MoneyAccount)
             .Include(operation => operation.ResponsibleUser)
             .Include(operation => operation.LateInvoiceReceipt)
+            .Include(operation => operation.ConfirmedLateReceiptRefund)
             .FirstOrDefaultAsync(operation => operation.Id == id, ct);
         if (item is null) return NotFound();
         if (item.LinkedInvoiceId is int invoiceId && !await CanAccessMoneyInvoiceAsync(item, invoiceId, forWrite: false, ct))
@@ -1963,6 +1964,7 @@ public partial class MoneyOperationsController : ControllerBase
         var operations = await _db.MoneyOperations
             .Include(operation => operation.CashOrders)
             .Include(operation => operation.LateInvoiceReceipt)
+            .Include(operation => operation.ConfirmedLateReceiptRefund)
             .Where(operation => operationIds.Contains(operation.Id))
             .ToListAsync(ct);
 
@@ -1991,22 +1993,16 @@ public partial class MoneyOperationsController : ControllerBase
                 continue;
             }
 
-            if (operation.LinkedInvoiceId.HasValue || operation.MatchStatus == MoneyOperationMatchStatus.Matched)
+            var rollbackProtection = operation.ConfirmedLateReceiptRefund != null ? "списание подтверждает возврат"
+                : operation.LateInvoiceReceipt?.RefundTaskId.HasValue == true ? "по поступлению создана задача на возврат"
+                : operation.LinkedInvoiceId.HasValue || operation.MatchStatus == MoneyOperationMatchStatus.Matched
+                    ? "операция сверена со счётом" : null;
+            if (rollbackProtection is not null)
             {
                 row.Status = BankStatementImportRowStatus.RollbackSkipped;
-                row.Message = "Операция уже сверена со счётом, автоматический откат пропущен.";
+                row.Message = $"Откат строки пропущен: {rollbackProtection}.";
                 row.RolledBackAt = DateTime.UtcNow;
-                messages.Add($"Строка {row.RowNumber}: операция сверена со счётом.");
-                skipped++;
-                continue;
-            }
-
-            if (operation.LateInvoiceReceipt?.RefundTaskId.HasValue == true)
-            {
-                row.Status = BankStatementImportRowStatus.RollbackSkipped;
-                row.Message = "По поступлению создана задача на возврат. Откат строки пропущен.";
-                row.RolledBackAt = DateTime.UtcNow;
-                messages.Add($"Строка {row.RowNumber}: создана задача на возврат.");
+                messages.Add($"Строка {row.RowNumber}: {rollbackProtection}.");
                 skipped++;
                 continue;
             }
@@ -2480,6 +2476,9 @@ public partial class MoneyOperationsController : ControllerBase
             IsLateInvoiceReceipt = row.IsLateInvoiceReceipt,
             HasLateReceiptInvoice = row.HasLateReceiptInvoice,
             LateReceiptRefundRequested = row.LateReceiptRefundRequested,
+            LateReceiptRefundConfirmed = row.LateReceiptRefundConfirmed,
+            IsLateReceiptRefundDebit = row.IsLateReceiptRefundDebit,
+            LateReceiptRefundReference = row.LateReceiptRefundRequested ? BankLateInvoiceReceipt.RefundReference(row.Id) : null,
             LinkedInvoiceNumber = row.LinkedInvoiceNumber,
             LinkedInvoiceDate = row.LinkedInvoiceDate,
             LinkedContractId = row.LinkedContractId,

@@ -61,6 +61,71 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BankRefundDebitMigrationPreservesExistingRequestsAndProtectsMatchedDebits(bool postgres)
+    {
+        await using var database = postgres ? await template.CreateDatabaseAsync("pp_refund_debit_") : null;
+        await using var sqlite = postgres ? null : new SqliteConnection("Data Source=:memory:");
+        if (sqlite is not null) await sqlite.OpenAsync();
+        await using PaymentContext db = postgres
+            ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database!.ConnectionString).Options)
+            : new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(sqlite!).UsePayPlannerSqliteMigrations().Options);
+        var previous = postgres ? "20261130230700_AddBankLateInvoiceReceipts" : "20261130230651_AddBankLateInvoiceReceipts";
+        await db.Database.MigrateAsync(previous);
+        var now = DateTime.UtcNow;
+        var invoice = new Invoice { Number = "SYN-REFUND-DEBIT", Date = now.Date };
+        var task = new TaskJournalItem
+        {
+            Title = "Synthetic refund",
+            ObjectName = invoice.Number,
+            DueAt = now.AddDays(1),
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+        var receipt = Movement(MoneyOperationDirection.Income);
+        var debit = Movement(MoneyOperationDirection.Expense);
+        db.AddRange(invoice, task, receipt, debit);
+        await db.SaveChangesAsync();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "BankLateInvoiceReceipts" ("MoneyOperationId", "InvoiceId", "RefundTaskId")
+            VALUES ({receipt.Id}, {invoice.Id}, {task.Id})
+            """);
+
+        await db.Database.MigrateAsync();
+        await db.Database.MigrateAsync(previous);
+        await db.Database.MigrateAsync();
+        Assert.False(db.Database.HasPendingModelChanges());
+        var review = await db.BankLateInvoiceReceipts.SingleAsync();
+        Assert.Equal(task.Id, review.RefundTaskId);
+        Assert.Null(review.RefundBankOperationId);
+
+        review.RefundBankOperationId = receipt.Id;
+        await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+        db.ChangeTracker.Clear();
+        review = await db.BankLateInvoiceReceipts.SingleAsync();
+        review.RefundBankOperationId = debit.Id;
+        await db.SaveChangesAsync();
+        if (postgres)
+            await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(previous));
+        else
+            await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(previous));
+
+        Assert.Equal(debit.Id, (await db.BankLateInvoiceReceipts.AsNoTracking().SingleAsync()).RefundBankOperationId);
+        Assert.Equal(2, await db.MoneyOperations.CountAsync());
+
+        MoneyOperation Movement(MoneyOperationDirection direction) => new()
+        {
+            Source = MoneyOperationSource.Bank,
+            Direction = direction,
+            AccountingType = MoneyOperationAccountingType.Fact,
+            Date = now.Date,
+            Amount = 8_000m,
+            Currency = "RUB",
+        };
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]

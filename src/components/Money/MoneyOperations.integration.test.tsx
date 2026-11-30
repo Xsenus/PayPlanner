@@ -2767,7 +2767,7 @@ describe('MoneyOperations integration', () => {
       { ...createOperation({ id: 8, matchStatus: 'ClarificationRequired' }), isLateInvoiceReceipt: true },
     ];
     requestLateReceiptRefundMock.mockImplementationOnce(async () => {
-      operations[0] = { ...operations[0]!, lateReceiptRefundRequested: true };
+      operations[0] = { ...operations[0]!, lateReceiptRefundRequested: true, lateReceiptRefundReference: 'PP-REFUND-7' };
       return { alreadyRequested: false };
     });
     render(<MoneyOperations source="Bank" />);
@@ -2785,7 +2785,23 @@ describe('MoneyOperations integration', () => {
     expect(requestLateReceiptRefundMock).toHaveBeenCalledExactlyOnceWith(7, 'Оплата после сторно');
     expect(screen.getByText('После сторно: уточнить счёт')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Подготовить возврат' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Скопировать код возврата' }));
+    expect(await navigator.clipboard.readText()).toBe('PP-REFUND-7');
     expect(updateMoneyOperationMock).not.toHaveBeenCalled();
+  });
+
+  it('shows a confirmed bank refund for both the receipt and the debit', async () => {
+    testColumnState.matchStatus = true;
+    operations = [
+      { ...createOperation({ id: 7, matchStatus: 'ClarificationRequired' }), isLateInvoiceReceipt: true, lateReceiptRefundRequested: true,
+        lateReceiptRefundReference: 'PP-REFUND-7', lateReceiptRefundConfirmed: true },
+      { ...createOperation({ id: 9, direction: 'Expense', matchStatus: 'Matched' }), isLateReceiptRefundDebit: true },
+    ];
+    render(<MoneyOperations source="Bank" />);
+
+    expect(await screen.findAllByText('Возврат подтверждён выпиской')).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: 'Подготовить возврат' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Скопировать код возврата' })).toBeNull();
   });
 
   it('links a bank operation to an invoice from the edit form', async () => {

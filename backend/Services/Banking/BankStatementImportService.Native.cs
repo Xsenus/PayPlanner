@@ -162,6 +162,7 @@ public sealed partial class BankStatementImportService
             BankStatementOperationId = operation.Id,
             ExternalOperationId = operation.ExternalOperationId,
             IsBooked = operation.IsBooked,
+            CounterpartyAccount = operation.CounterpartyAccount,
             MovementKey = Hash($"native|{session.Context.CompanyId}|{session.Context.Account.Id}|{session.Provider}|{operation.ExternalOperationId}"),
         }).ToArray();
         await ImportAsync(session.Context, items, new BankStatementImportResultDto { RowsRead = items.Length },

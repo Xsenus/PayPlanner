@@ -85,7 +85,9 @@ public partial class MoneyOperationsController
                 Description = $"""
                     Поступление № {id} в денежном журнале, сумма {amount} руб., счёт № {invoiceNumber}.
                     Причина возврата: {reason}
-                    Сверьте входящий платёж и реквизиты плательщика. Подготовьте платёжное поручение. После отправки проверьте списание по выписке.
+                    Сверьте входящий платёж и реквизиты плательщика.
+                    Назначение для платёжного поручения: Возврат клиенту по счёту № {invoiceNumber}. {BankLateInvoiceReceipt.RefundReference(id)}
+                    После отправки проверьте списание по выписке в денежном журнале.
                     """,
                 ClientBillingClassification = TaskClientBillingClassification.Internal,
                 BillingDecisionAt = now,
@@ -128,5 +130,6 @@ public partial class MoneyOperationsController
                 static permission => permission.CanView && permission.CanCreate, ct);
 
     private Task<bool> HasLateInvoiceReceiptAsync(int operationId, CancellationToken ct)
-        => _db.BankLateInvoiceReceipts.AnyAsync(receipt => receipt.MoneyOperationId == operationId, ct);
+        => _db.BankLateInvoiceReceipts.AnyAsync(receipt => receipt.MoneyOperationId == operationId
+            || receipt.RefundBankOperationId == operationId, ct);
 }

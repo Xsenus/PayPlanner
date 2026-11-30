@@ -48,9 +48,14 @@ public class MoneyOperation
     public string? SourceMovementKey { get; set; }
     [JsonIgnore]
     public BankLateInvoiceReceipt? LateInvoiceReceipt { get; set; }
+    [JsonIgnore]
+    public BankLateInvoiceReceipt? ConfirmedLateReceiptRefund { get; set; }
     public bool IsLateInvoiceReceipt => LateInvoiceReceipt != null;
     public bool HasLateReceiptInvoice => LateInvoiceReceipt?.InvoiceId.HasValue == true;
     public bool LateReceiptRefundRequested => LateInvoiceReceipt?.RefundTaskId.HasValue == true;
+    public bool LateReceiptRefundConfirmed => LateInvoiceReceipt?.RefundBankOperationId.HasValue == true;
+    public bool IsLateReceiptRefundDebit => ConfirmedLateReceiptRefund != null;
+    public string? LateReceiptRefundReference => LateReceiptRefundRequested ? BankLateInvoiceReceipt.RefundReference(Id) : null;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? UpdatedAt { get; set; }
     public ICollection<CashOrder> CashOrders { get; set; } = new List<CashOrder>();

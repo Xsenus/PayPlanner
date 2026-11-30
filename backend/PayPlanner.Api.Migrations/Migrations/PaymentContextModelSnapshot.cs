@@ -846,7 +846,14 @@ namespace PayPlanner.Api.Migrations
                     b.Property<int>("MoneyOperationId")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("CounterpartyAccountKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
                     b.Property<int?>("InvoiceId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("RefundBankOperationId")
                         .HasColumnType("INTEGER");
 
                     b.Property<int?>("RefundTaskId")
@@ -856,11 +863,16 @@ namespace PayPlanner.Api.Migrations
 
                     b.HasIndex("InvoiceId");
 
+                    b.HasIndex("RefundBankOperationId")
+                        .IsUnique();
+
                     b.HasIndex("RefundTaskId")
                         .IsUnique();
 
                     b.ToTable("BankLateInvoiceReceipts", t =>
                         {
+                            t.HasCheckConstraint("CK_BankLateInvoiceReceipts_DebitRequiresRefund", "\"RefundBankOperationId\" IS NULL OR (\"RefundTaskId\" IS NOT NULL AND \"RefundBankOperationId\" <> \"MoneyOperationId\")");
+
                             t.HasCheckConstraint("CK_BankLateInvoiceReceipts_RefundRequiresInvoice", "\"RefundTaskId\" IS NULL OR \"InvoiceId\" IS NOT NULL");
                         });
                 });
@@ -14299,6 +14311,11 @@ namespace PayPlanner.Api.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("PayPlanner.Api.Models.MoneyOperation", "RefundBankOperation")
+                        .WithOne("ConfirmedLateReceiptRefund")
+                        .HasForeignKey("PayPlanner.Api.Models.BankLateInvoiceReceipt", "RefundBankOperationId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("PayPlanner.Api.Models.TaskJournalItem", "RefundTask")
                         .WithMany()
                         .HasForeignKey("RefundTaskId")
@@ -14307,6 +14324,8 @@ namespace PayPlanner.Api.Migrations
                     b.Navigation("Invoice");
 
                     b.Navigation("MoneyOperation");
+
+                    b.Navigation("RefundBankOperation");
 
                     b.Navigation("RefundTask");
                 });
@@ -16984,6 +17003,8 @@ namespace PayPlanner.Api.Migrations
             modelBuilder.Entity("PayPlanner.Api.Models.MoneyOperation", b =>
                 {
                     b.Navigation("CashOrders");
+
+                    b.Navigation("ConfirmedLateReceiptRefund");
 
                     b.Navigation("LateInvoiceReceipt");
                 });

@@ -128,6 +128,9 @@ public sealed partial class BankStatementImportService(PaymentContext db)
         var incomeTypes = await db.IncomeTypes.AsNoTracking().Where(item => item.IsActive)
             .Select(item => new BankStatementIncomeTypeCandidate(item.Id, item.Name, item.PaymentType)).ToListAsync(ct);
         var seenFacts = new HashSet<string>(StringComparer.Ordinal);
+        var uniqueRefunds = items.Where(item => item.IsBooked && item.ValidationError is null && HasRefundReference(item))
+            .Select(item => ReadRefundReceiptId(item.Purpose)).OfType<int>().GroupBy(id => id)
+            .Where(group => group.Count() == 1).Select(group => group.Key).ToHashSet();
         foreach (var sourceChunk in items.Chunk(ChunkSize))
         {
             var chunk = await ValidateSqliteAmountsAsync(sourceChunk, ct);
@@ -146,10 +149,14 @@ public sealed partial class BankStatementImportService(PaymentContext db)
             var crossSourceOverlaps = await FindCrossSourceOverlapsAsync(context, processable, ct);
             var candidatesToMatch = processable.Where(item => !crossSourceOverlaps.Contains(item)).ToArray();
             var ambiguousFacts = await FindAmbiguousFactsAsync(context, candidatesToMatch.Where(item => !item.BankStatementOperationId.HasValue).ToArray(), ct);
-            var candidates = await LoadInvoiceCandidatesAsync(context, candidatesToMatch, ct);
+            var refundIds = candidatesToMatch.Where(HasRefundReference).Select(item => ReadRefundReceiptId(item.Purpose))
+                .OfType<int>().Where(uniqueRefunds.Contains).Distinct().ToArray();
+            var refunds = await LoadRefundCandidatesAsync(context, refundIds, ct);
+            var candidates = await LoadInvoiceCandidatesAsync(context, candidatesToMatch.Where(item => !HasRefundReference(item)).ToArray(), ct);
             var reserved = new Dictionary<int, decimal>();
             var created = new List<MoneyOperation>();
             var tentativeMatches = new Dictionary<MoneyOperation, BankStatementImportRow>(ReferenceEqualityComparer.Instance);
+            var refundMatches = new List<(BankLateInvoiceReceipt Receipt, MoneyOperation Debit)>();
             foreach (var item in chunk)
             {
                 ct.ThrowIfCancellationRequested();
@@ -290,9 +297,25 @@ public sealed partial class BankStatementImportService(PaymentContext db)
                     Purpose = item.Purpose,
                     MatchStatus = MoneyOperationMatchStatus.ClarificationRequired,
                 };
+                var hasRefundReference = HasRefundReference(item);
+                if (hasRefundReference)
+                {
+                    operation.MatchComment = RefundDebitReviewMessage;
+                    if (ReadRefundReceiptId(item.Purpose) is int receiptId && refunds.TryGetValue(receiptId, out var refund)
+                        && IsRefundDebit(context, refund, item))
+                    {
+                        operation.IncomeTypeId = null;
+                        operation.CategoryName = RefundCategory;
+                        operation.MatchStatus = MoneyOperationMatchStatus.Matched;
+                        operation.MatchedAt = DateTime.UtcNow;
+                        operation.MatchComment = RefundDebitConfirmedMessage;
+                        refundMatches.Add((refund.Receipt, operation));
+                    }
+                    row.Message = operation.MatchComment;
+                }
                 var referencesPostedReversal = false;
                 int? reversedInvoiceId = null;
-                var match = string.Equals(operation.Currency, "RUB", StringComparison.OrdinalIgnoreCase)
+                var match = !hasRefundReference && string.Equals(operation.Currency, "RUB", StringComparison.OrdinalIgnoreCase)
                     ? TryResolveBankStatementInvoiceMatch(item, candidates, reserved, out referencesPostedReversal, out reversedInvoiceId) : null;
                 if (match is not null)
                 {
@@ -311,7 +334,11 @@ public sealed partial class BankStatementImportService(PaymentContext db)
                     operation.MatchComment = "Есть совпадение со счётом, по которому проведено сторно. Операция требует ручной сверки.";
                     row.Message = operation.MatchComment;
                     if (operation.Direction == MoneyOperationDirection.Income)
-                        operation.LateInvoiceReceipt = new BankLateInvoiceReceipt { InvoiceId = reversedInvoiceId };
+                        operation.LateInvoiceReceipt = new BankLateInvoiceReceipt
+                        {
+                            InvoiceId = reversedInvoiceId,
+                            CounterpartyAccountKey = RefundCounterpartyAccountKey(context.CompanyId, item.CounterpartyAccount),
+                        };
                 }
                 ApplyAdvanceReviewHint(operation);
                 db.MoneyOperations.Add(operation);
@@ -321,6 +348,7 @@ public sealed partial class BankStatementImportService(PaymentContext db)
                 result.Created++;
             }
             await db.SaveChangesAsync(ct);
+            foreach (var (receipt, debit) in refundMatches) CompleteRefundDebit(context, receipt, debit);
             foreach (var pair in previousRows)
             {
                 var old = oldStates.GetValueOrDefault(pair.Key);
@@ -370,7 +398,12 @@ public sealed partial class BankStatementImportService(PaymentContext db)
                     MatchStatus = operation.MatchStatus,
                 });
             foreach (var row in db.ChangeTracker.Entries<BankStatementImportRow>().Where(entry => entry.Entity.BatchId == batch.Id).ToArray()) row.State = EntityState.Detached;
-            foreach (var operation in existing.Values) db.Entry(operation).State = EntityState.Detached;
+            foreach (var operation in existing.Values)
+            {
+                if (operation.LateInvoiceReceipt is { } lateReceipt) db.Entry(lateReceipt).State = EntityState.Detached;
+                db.Entry(operation).State = EntityState.Detached;
+            }
+            foreach (var refund in refunds.Values) db.Entry(refund.Receipt).State = EntityState.Detached;
         }
         var trackedBatch = db.BankStatementImportBatches.Local.FirstOrDefault(item => item.Id == batch.Id);
         if (trackedBatch is not null) db.Entry(trackedBatch).State = EntityState.Detached;

@@ -303,6 +303,8 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                 IsLateInvoiceReceipt = operation.LateInvoiceReceipt != null,
                 HasLateReceiptInvoice = operation.LateInvoiceReceipt != null && operation.LateInvoiceReceipt.InvoiceId.HasValue,
                 LateReceiptRefundRequested = operation.LateInvoiceReceipt != null && operation.LateInvoiceReceipt.RefundTaskId.HasValue,
+                LateReceiptRefundConfirmed = operation.LateInvoiceReceipt != null && operation.LateInvoiceReceipt.RefundBankOperationId.HasValue,
+                IsLateReceiptRefundDebit = operation.ConfirmedLateReceiptRefund != null,
                 LinkedInvoiceNumber = readable.LinkedInvoiceId.HasValue && operation.LinkedInvoice != null ? operation.LinkedInvoice.Number : null,
                 LinkedInvoiceDate = readable.LinkedInvoiceId.HasValue && operation.LinkedInvoice != null ? operation.LinkedInvoice.Date : null,
                 LinkedContractId = contractReferences
@@ -473,6 +475,8 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                 IsLateInvoiceReceipt = false,
                 HasLateReceiptInvoice = false,
                 LateReceiptRefundRequested = false,
+                LateReceiptRefundConfirmed = false,
+                IsLateReceiptRefundDebit = false,
                 LinkedInvoiceNumber = payment.Invoice != null ? payment.Invoice.Number : payment.Account,
                 LinkedInvoiceDate = payment.Invoice != null ? payment.Invoice.Date : payment.AccountDate,
                 LinkedContractId = contractReferences.Where(reference => reference.PaymentId == payment.Id)

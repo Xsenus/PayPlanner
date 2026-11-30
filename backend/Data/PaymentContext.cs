@@ -1475,14 +1475,22 @@ public class PaymentContext : DbContext
 
         modelBuilder.Entity<BankLateInvoiceReceipt>(entity =>
         {
-            entity.ToTable(table => table.HasCheckConstraint("CK_BankLateInvoiceReceipts_RefundRequiresInvoice",
-                "\"RefundTaskId\" IS NULL OR \"InvoiceId\" IS NOT NULL"));
+            entity.ToTable(table =>
+            {
+                table.HasCheckConstraint("CK_BankLateInvoiceReceipts_RefundRequiresInvoice",
+                    "\"RefundTaskId\" IS NULL OR \"InvoiceId\" IS NOT NULL");
+                table.HasCheckConstraint("CK_BankLateInvoiceReceipts_DebitRequiresRefund",
+                    "\"RefundBankOperationId\" IS NULL OR (\"RefundTaskId\" IS NOT NULL AND \"RefundBankOperationId\" <> \"MoneyOperationId\")");
+            });
+            entity.Property(row => row.CounterpartyAccountKey).HasMaxLength(64);
             entity.HasKey(row => row.MoneyOperationId);
             entity.HasOne(row => row.MoneyOperation).WithOne(operation => operation.LateInvoiceReceipt)
                 .HasForeignKey<BankLateInvoiceReceipt>(row => row.MoneyOperationId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne(row => row.Invoice).WithMany().HasForeignKey(row => row.InvoiceId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(row => row.RefundTask).WithMany().HasForeignKey(row => row.RefundTaskId).OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(row => row.RefundTaskId).IsUnique();
+            entity.HasOne(row => row.RefundBankOperation).WithOne(operation => operation.ConfirmedLateReceiptRefund)
+                .HasForeignKey<BankLateInvoiceReceipt>(row => row.RefundBankOperationId).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<BankStatementImportBatch>(entity =>
