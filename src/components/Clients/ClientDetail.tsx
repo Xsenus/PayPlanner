@@ -321,6 +321,7 @@ const CLIENT_BALANCE_TRANSACTION_LABELS: Record<
   ManualAdjustment: "Корректировка",
   Refund: "Возврат",
   AdvanceFromCancelledInvoice: "Аванс по аннулированному счёту",
+  LateReceiptCredit: "Поступление после сторно",
   UnallocatedAdvance: "Нераспределенный аванс",
 };
 
@@ -11150,7 +11151,7 @@ function ClientDetailScreen({
           onAdjustRemainderTransfer={adjustPaymentRemainderTransfer}
           canViewLinkedInvoices={accountPermissions.canView}
           canCreateLinkedInvoices={accountPermissions.canView && accountPermissions.canCreate}
-          availableClientBalance={clientBalance?.balance ?? 0}
+          availableClientBalance={editingPayment ? undefined : clientBalance?.balance ?? 0}
           onApplyClientBalance={applyClientBalanceToPayment}
           onBalanceApplied={paymentBalanceApplied}
           onCreateRemainder={createPaymentRemainder}

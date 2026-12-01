@@ -72,6 +72,7 @@ public partial class MoneyOperationsController
             if (reversal is null) return Conflict("Сторно исходного счёта не подтверждено. Обновите данные.");
             if (operation.Date.Date <= reversal.EffectiveDate.Date || operation.Date.Date <= reversal.PostedAtUtc.Date)
                 return BadRequest("По дате выписки нельзя подтвердить, что оплата поступила после сторно. Нужна отдельная сверка.");
+            if (receipt.BalanceTransactionId.HasValue) return Conflict("Поступление уже зачислено на баланс клиента.");
             if (receipt.RefundTaskId.HasValue) return Ok(new LateReceiptRefundResult(AlreadyRequested: true));
 
             var now = DateTime.UtcNow;

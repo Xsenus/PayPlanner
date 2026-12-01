@@ -31,8 +31,7 @@ internal static class BalanceApplicationService
             if (!result.Success) return new BadRequestObjectResult(new { message = result.Error });
             await db.SaveChangesAsync(ct);
             if (!await credit.KeepsAppliedCreditAsync(ct)) return new BadRequestObjectResult(new { message = PaymentCreditInvariantScope.RejectionMessage });
-            var balance = clientId.HasValue ? await ClientBalanceService.GetBalanceAsync(db, clientId.Value, ct)
-                : await ClientBalanceService.GetLegalEntityBalanceAsync(db, legalEntityId!.Value, ct);
+            var balance = await ClientBalanceService.GetAvailableForPaymentAsync(db, context.User, clientId, legalEntityId, request.PaymentId, ct);
             await lease.CommitAsync(ct);
             return new OkObjectResult(new { appliedAmount = result.AppliedAmount, balance = Math.Round(balance, 2, MidpointRounding.AwayFromZero) });
         }
@@ -247,8 +246,7 @@ internal static class BalanceApplicationService
             var result = await SpendAsync(db, clientId, legalEntityId, request, context, externalKey, ct);
             if (!result.Success) return new BadRequestObjectResult(new { message = result.Error });
             await db.SaveChangesAsync(ct);
-            var balance = clientId.HasValue ? await ClientBalanceService.GetBalanceAsync(db, clientId.Value, ct)
-                : await ClientBalanceService.GetLegalEntityBalanceAsync(db, legalEntityId!.Value, ct);
+            var balance = await ClientBalanceService.GetAvailableForPaymentAsync(db, context.User, clientId, legalEntityId, request.PaymentId, ct);
             balance = Math.Round(balance, 2, MidpointRounding.AwayFromZero);
             db.BalanceApplicationReceipts.Add(new BalanceApplicationReceipt
             {

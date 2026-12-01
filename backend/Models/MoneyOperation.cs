@@ -54,6 +54,7 @@ public class MoneyOperation
     public bool HasLateReceiptInvoice => LateInvoiceReceipt?.InvoiceId.HasValue == true;
     public bool LateReceiptRefundRequested => LateInvoiceReceipt?.RefundTaskId.HasValue == true;
     public bool LateReceiptRefundConfirmed => LateInvoiceReceipt?.RefundBankOperationId.HasValue == true;
+    public bool LateReceiptBalanceCredited => LateInvoiceReceipt?.BalanceTransactionId.HasValue == true;
     public bool IsLateReceiptRefundDebit => ConfirmedLateReceiptRefund != null;
     public string? LateReceiptRefundReference => LateReceiptRefundRequested ? BankLateInvoiceReceipt.RefundReference(Id) : null;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;

@@ -1627,6 +1627,8 @@ export function InvoiceModal({
     movementsEnabled: open && canReadFinancialContext && canViewPayments && mode === 'edit' && !pageViewMode,
     clientId: form.clientId ? Number(form.clientId) : null, legalEntityId: form.legalEntityId ? Number(form.legalEntityId) : null,
     invoiceId: invoice?.invoiceEntityId ?? invoice?.id ?? null,
+    paymentId: mode === 'edit' && invoice && Number(form.clientId || 0) === Number(invoice.clientId || 0)
+      && Number(form.legalEntityId || 0) === Number(invoice.legalEntityId || 0) ? invoice.id : undefined,
   });
   const linkedMoneyOperations = financialReads.movements;
   const linkedMoneyOperationsLoading = financialReads.movementsLoading;

@@ -36,17 +36,23 @@ public partial class MoneyOperationsController : ControllerBase
     private readonly PaymentContext _db;
     private readonly ILogger<MoneyOperationsController> _logger;
     private readonly IInvoiceDocumentPdfService? _pdfService;
+    private readonly ICaseDocumentStorage? _caseDocumentStorage;
+    private readonly PayPlanner.Api.Services.Storage.IProductStorageReader? _productStorageReader;
     private static readonly JsonSerializerOptions BankStatementAutoImportJsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly JsonSerializerOptions BankStatementCategoryRulesJsonOptions = CreateBankStatementCategoryRulesJsonOptions();
 
     public MoneyOperationsController(
         PaymentContext db,
         ILogger<MoneyOperationsController> logger,
-        IInvoiceDocumentPdfService? pdfService = null)
+        IInvoiceDocumentPdfService? pdfService = null,
+        ICaseDocumentStorage? caseDocumentStorage = null,
+        PayPlanner.Api.Services.Storage.IProductStorageReader? productStorageReader = null)
     {
         _db = db;
         _logger = logger;
         _pdfService = pdfService;
+        _caseDocumentStorage = caseDocumentStorage;
+        _productStorageReader = productStorageReader;
     }
 
     private async Task<DataVisibilityAccess?> ResolveMoneyVisibilityAsync(CancellationToken ct)
@@ -1171,6 +1177,14 @@ public partial class MoneyOperationsController : ControllerBase
         int id, CancellationToken ct, [FromQuery] string? search = null)
         => GetInvoiceCandidates(id, ct, search);
 
+    [HttpGet("{id:int}/late-receipt/credit-evidence")]
+    public Task<IActionResult> GetLateReceiptCreditEvidence(int id, CancellationToken ct)
+        => ReadLateReceiptCreditEvidenceAsync(id, ct);
+
+    [HttpPost("{id:int}/late-receipt/credit")]
+    public Task<IActionResult> CreditLateReceipt(int id, [FromBody] LateReceiptCreditRequest request, CancellationToken ct)
+        => PostLateReceiptCreditAsync(id, request, ct);
+
     [HttpPost("{id:int}/late-receipt/refund-request")]
     public Task<IActionResult> RequestRefundForLateReceipt(
         int id, [FromBody] RequestLateReceiptRefund request, CancellationToken ct)
@@ -1993,7 +2007,8 @@ public partial class MoneyOperationsController : ControllerBase
                 continue;
             }
 
-            var rollbackProtection = operation.ConfirmedLateReceiptRefund != null ? "списание подтверждает возврат"
+            var rollbackProtection = operation.LateInvoiceReceipt?.BalanceTransactionId.HasValue == true ? "поступление зачислено на баланс клиента"
+                : operation.ConfirmedLateReceiptRefund != null ? "списание подтверждает возврат"
                 : operation.LateInvoiceReceipt?.RefundTaskId.HasValue == true ? "по поступлению создана задача на возврат"
                 : operation.LinkedInvoiceId.HasValue || operation.MatchStatus == MoneyOperationMatchStatus.Matched
                     ? "операция сверена со счётом" : null;
@@ -2477,6 +2492,7 @@ public partial class MoneyOperationsController : ControllerBase
             HasLateReceiptInvoice = row.HasLateReceiptInvoice,
             LateReceiptRefundRequested = row.LateReceiptRefundRequested,
             LateReceiptRefundConfirmed = row.LateReceiptRefundConfirmed,
+            LateReceiptBalanceCredited = row.LateReceiptBalanceCredited,
             IsLateReceiptRefundDebit = row.IsLateReceiptRefundDebit,
             LateReceiptRefundReference = row.LateReceiptRefundRequested ? BankLateInvoiceReceipt.RefundReference(row.Id) : null,
             LinkedInvoiceNumber = row.LinkedInvoiceNumber,

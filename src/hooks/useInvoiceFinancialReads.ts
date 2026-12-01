@@ -15,6 +15,7 @@ type Options = {
   clientId: number | null;
   legalEntityId: number | null;
   invoiceId: number | null;
+  paymentId?: number;
 };
 const EMPTY_OPERATIONS: MoneyOperation[] = [];
 const PAGE_SIZE = 20;
@@ -48,25 +49,26 @@ function assertMoneyPage(value: unknown, invoiceId: number, page: number): asser
 }
 
 export function useInvoiceFinancialReads(options: Options) {
-  const { clientId, legalEntityId, invoiceId, owner } = options;
+  const { clientId, legalEntityId, invoiceId, paymentId, owner } = options;
   const captureForm = owner.capture;
   const hasOwner = captureAuthSessionIdentity().authenticated && Boolean(captureForm());
   const balanceEnabled = options.balanceEnabled && hasOwner
     && (validId(clientId) && legalEntityId == null || validId(legalEntityId) && clientId == null);
   const movementsEnabled = options.movementsEnabled && hasOwner && validId(invoiceId);
-  const balanceScope = JSON.stringify([owner.scope, clientId, legalEntityId]);
+  const balanceScope = JSON.stringify([owner.scope, clientId, legalEntityId, paymentId]);
   const movementScope = JSON.stringify([owner.scope, invoiceId]);
   const [pageState, setPageState] = useState({ scope: movementScope, page: 1 });
   const page = pageState.scope === movementScope ? pageState.page : 1;
   const readBalance = useCallback(async (signal: AbortSignal) => {
     const form = captureForm();
     if (!form) throw new StaleUiOperationError();
+    const balanceOptions = paymentId ? { signal, paymentId } : { signal };
     const value = await awaitOwnedUiResult(() => clientId
-      ? apiService.getClientBalance(clientId, { signal })
-      : apiService.getLegalEntityBalance(legalEntityId!, { signal }), () => form.isCurrent() && !signal.aborted)
+      ? apiService.getClientBalance(clientId, balanceOptions)
+      : apiService.getLegalEntityBalance(legalEntityId!, balanceOptions), () => form.isCurrent() && !signal.aborted)
       .catch(error => { throw error instanceof Error ? error : new Error('Не удалось загрузить баланс контрагента. Повторите загрузку.'); });
     assertBalance(value, clientId, legalEntityId); return value;
-  }, [captureForm, clientId, legalEntityId]);
+  }, [captureForm, clientId, legalEntityId, paymentId]);
   const readMovements = useCallback(async (signal: AbortSignal) => {
     const form = captureForm();
     if (!form) throw new StaleUiOperationError();

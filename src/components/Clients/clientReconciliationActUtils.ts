@@ -52,6 +52,7 @@ const BALANCE_TRANSACTION_LABELS: Record<ClientBalanceTransaction["type"], strin
   ManualAdjustment: "Корректировка баланса",
   Refund: "Возврат",
   AdvanceFromCancelledInvoice: "Аванс по аннулированному счету",
+  LateReceiptCredit: "Поступление после сторно",
   UnallocatedAdvance: "Нераспределенный аванс",
 };
 

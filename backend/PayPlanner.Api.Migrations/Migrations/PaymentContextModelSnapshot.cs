@@ -846,6 +846,15 @@ namespace PayPlanner.Api.Migrations
                     b.Property<int>("MoneyOperationId")
                         .HasColumnType("INTEGER");
 
+                    b.Property<int?>("BalanceTransactionId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("ConsentDocumentId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("ConsentDocumentVersion")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("CounterpartyAccountKey")
                         .HasMaxLength(64)
                         .HasColumnType("TEXT");
@@ -861,6 +870,11 @@ namespace PayPlanner.Api.Migrations
 
                     b.HasKey("MoneyOperationId");
 
+                    b.HasIndex("BalanceTransactionId")
+                        .IsUnique();
+
+                    b.HasIndex("ConsentDocumentId");
+
                     b.HasIndex("InvoiceId");
 
                     b.HasIndex("RefundBankOperationId")
@@ -871,6 +885,8 @@ namespace PayPlanner.Api.Migrations
 
                     b.ToTable("BankLateInvoiceReceipts", t =>
                         {
+                            t.HasCheckConstraint("CK_BankLateInvoiceReceipts_CreditNeedsConsent", "(\"BalanceTransactionId\" IS NULL AND \"ConsentDocumentId\" IS NULL AND \"ConsentDocumentVersion\" IS NULL) OR (\"BalanceTransactionId\" IS NOT NULL AND \"ConsentDocumentId\" IS NOT NULL AND \"ConsentDocumentVersion\" IS NOT NULL AND \"ConsentDocumentVersion\" > 0 AND \"RefundTaskId\" IS NULL AND \"InvoiceId\" IS NOT NULL)");
+
                             t.HasCheckConstraint("CK_BankLateInvoiceReceipts_DebitRequiresRefund", "\"RefundBankOperationId\" IS NULL OR (\"RefundTaskId\" IS NOT NULL AND \"RefundBankOperationId\" <> \"MoneyOperationId\")");
 
                             t.HasCheckConstraint("CK_BankLateInvoiceReceipts_RefundRequiresInvoice", "\"RefundTaskId\" IS NULL OR \"InvoiceId\" IS NOT NULL");
@@ -1934,6 +1950,9 @@ namespace PayPlanner.Api.Migrations
                     b.Property<int?>("PaymentId")
                         .HasColumnType("INTEGER");
 
+                    b.Property<int?>("SellerCompanyId")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("Type")
                         .IsRequired()
                         .HasColumnType("TEXT");
@@ -1956,8 +1975,13 @@ namespace PayPlanner.Api.Migrations
                     b.HasIndex("LegalEntityId", "CreatedAt")
                         .HasDatabaseName("IX_ClientBalanceTransactions_LegalEntityId_CreatedAt");
 
+                    b.HasIndex("SellerCompanyId", "ClientId", "LegalEntityId")
+                        .HasDatabaseName("IX_ClientBalanceTransactions_SellerCounterparty");
+
                     b.ToTable("ClientBalanceTransactions", t =>
                         {
+                            t.HasCheckConstraint("CK_ClientBalanceTransactions_LateReceiptCompany", "(\"Type\" <> 'LateReceiptCredit' OR (\"SellerCompanyId\" IS NOT NULL AND \"Direction\" = 'Credit')) AND (\"SellerCompanyId\" IS NULL OR \"Type\" IN ('LateReceiptCredit', 'CreditApplied'))");
+
                             t.HasCheckConstraint("CK_ClientBalanceTransactions_Owner", "(\"ClientId\" IS NOT NULL AND \"LegalEntityId\" IS NULL) OR (\"ClientId\" IS NULL AND \"LegalEntityId\" IS NOT NULL)");
                         });
                 });
@@ -14300,6 +14324,16 @@ namespace PayPlanner.Api.Migrations
 
             modelBuilder.Entity("PayPlanner.Api.Models.BankLateInvoiceReceipt", b =>
                 {
+                    b.HasOne("PayPlanner.Api.Models.ClientBalanceTransaction", "BalanceTransaction")
+                        .WithMany()
+                        .HasForeignKey("BalanceTransactionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PayPlanner.Api.Models.ClientCaseDocument", "ConsentDocument")
+                        .WithMany()
+                        .HasForeignKey("ConsentDocumentId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("PayPlanner.Api.Models.Invoice", "Invoice")
                         .WithMany()
                         .HasForeignKey("InvoiceId")
@@ -14320,6 +14354,10 @@ namespace PayPlanner.Api.Migrations
                         .WithMany()
                         .HasForeignKey("RefundTaskId")
                         .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("BalanceTransaction");
+
+                    b.Navigation("ConsentDocument");
 
                     b.Navigation("Invoice");
 
@@ -14540,6 +14578,11 @@ namespace PayPlanner.Api.Migrations
                         .WithMany()
                         .HasForeignKey("PaymentId")
                         .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("PayPlanner.Api.Models.LegalEntity", null)
+                        .WithMany()
+                        .HasForeignKey("SellerCompanyId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Client");
 

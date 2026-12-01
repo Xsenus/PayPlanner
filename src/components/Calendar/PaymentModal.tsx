@@ -1407,9 +1407,10 @@ export function PaymentModal({
     let cancelled = false;
     const current = () => !cancelled && owner.isCurrent();
     setClientBalanceLoading(true);
-    const request = clientId > 0
-      ? apiService.getClientBalance(clientId)
-      : apiService.getLegalEntityBalance(legalEntityId);
+    const readBalance = clientId > 0
+      ? apiService.getClientBalance.bind(apiService, clientId)
+      : apiService.getLegalEntityBalance.bind(apiService, legalEntityId);
+    const request = savedCounterpartyIsCurrent && payment?.id ? readBalance({ paymentId: payment.id }) : readBalance();
 
     request
       .then((summary) => {
@@ -1425,7 +1426,7 @@ export function PaymentModal({
     return () => {
       cancelled = true;
     };
-  }, [suppliedBalanceIsCurrent, captureBalanceRead, canViewSharedBalance, formData.clientId, formData.legalEntityId, formData.type, isOpen]);
+  }, [suppliedBalanceIsCurrent, captureBalanceRead, canViewSharedBalance, formData.clientId, formData.legalEntityId, formData.type, isOpen, payment?.id, savedCounterpartyIsCurrent]);
 
   useEffect(() => {
     if (!isOpen || !formData.invoiceId) {

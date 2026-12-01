@@ -50,6 +50,8 @@ const {
   reprocessBankStatementImportMock,
   rollbackBankStatementImportMock,
   requestLateReceiptRefundMock,
+  getLateReceiptCreditEvidenceMock,
+  creditLateReceiptMock,
   toastMock,
   toastErrorMock,
   toastInfoMock,
@@ -109,6 +111,8 @@ const {
     reprocessBankStatementImportMock: vi.fn(),
     rollbackBankStatementImportMock: vi.fn(),
     requestLateReceiptRefundMock: vi.fn(),
+    getLateReceiptCreditEvidenceMock: vi.fn(),
+    creditLateReceiptMock: vi.fn(),
     toastMock: { error: toastErrorMock, info: toastInfoMock, success: toastSuccessMock },
     toastErrorMock,
     toastInfoMock,
@@ -261,6 +265,8 @@ vi.mock('../../services/api', () => ({
     reprocessBankStatementImport: reprocessBankStatementImportMock,
     rollbackBankStatementImport: rollbackBankStatementImportMock,
     requestLateReceiptRefund: requestLateReceiptRefundMock,
+    getLateReceiptCreditEvidence: getLateReceiptCreditEvidenceMock,
+    creditLateReceipt: creditLateReceiptMock,
     updateCashOrder: updateCashOrderMock,
     updateMoneyOperation: updateMoneyOperationMock,
     upsertUserSetting: upsertUserSettingMock,
@@ -469,6 +475,8 @@ describe('MoneyOperations integration', () => {
     updateCashOrderMock.mockReset();
     updateMoneyOperationMock.mockReset();
     requestLateReceiptRefundMock.mockReset();
+    getLateReceiptCreditEvidenceMock.mockReset();
+    creditLateReceiptMock.mockReset();
     upsertUserSettingMock.mockReset();
     permissionsState.accountsCanView = true;
     permissionsState.clientsCanView = true;
@@ -2802,6 +2810,36 @@ describe('MoneyOperations integration', () => {
     expect(await screen.findAllByText('Возврат подтверждён выпиской')).toHaveLength(2);
     expect(screen.queryByRole('button', { name: 'Подготовить возврат' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Скопировать код возврата' })).toBeNull();
+  });
+
+  it('requires a specific version of the consent before crediting a late receipt', async () => {
+    testColumnState.matchStatus = true;
+    const user = userEvent.setup();
+    operations = [{ ...createOperation({ id: 7, matchStatus: 'ClarificationRequired' }),
+      isLateInvoiceReceipt: true, hasLateReceiptInvoice: true }];
+    getLateReceiptCreditEvidenceMock.mockResolvedValue({ caseId: 42, documents: [
+      { id: 21, version: 3, fileName: 'Согласие клиента.pdf' },
+    ] });
+    creditLateReceiptMock.mockImplementationOnce(async () => {
+      operations[0] = { ...operations[0]!, lateReceiptBalanceCredited: true };
+      return { alreadyCredited: false };
+    });
+    render(<MoneyOperations source="Bank" />);
+
+    await user.click(await screen.findByRole('button', { name: 'Зачислить на баланс' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Зачислить на баланс' });
+    const submit = within(dialog).getByRole('button', { name: 'Зачислить' }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    const select = await within(dialog).findByLabelText('Документ согласия', { selector: 'select' });
+    await user.selectOptions(select, '21');
+    expect(submit.disabled).toBe(true);
+    await user.click(within(dialog).getByRole('checkbox'));
+    await user.click(submit);
+    await screen.findByText('Зачислено на баланс');
+    expect(creditLateReceiptMock).toHaveBeenCalledExactlyOnceWith(7, {
+      consentDocumentId: 21, consentVersion: 3, confirmedConsent: true,
+    });
+    expect(screen.queryByRole('button', { name: 'Подготовить возврат' })).toBeNull();
   });
 
   it('links a bank operation to an invoice from the edit form', async () => {

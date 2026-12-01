@@ -39,6 +39,7 @@ public sealed class MoneyOperationListItemDto
     public bool HasLateReceiptInvoice { get; init; }
     public bool LateReceiptRefundRequested { get; init; }
     public bool LateReceiptRefundConfirmed { get; init; }
+    public bool LateReceiptBalanceCredited { get; init; }
     public bool IsLateReceiptRefundDebit { get; init; }
     public string? LateReceiptRefundReference { get; init; }
     public string? LinkedInvoiceNumber { get; init; }

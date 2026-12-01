@@ -44,6 +44,7 @@ import { useTabNavigation } from '../../contexts/TabContext';
 import { fromInputToApiDate, toDateInputValue, todayYMD } from '../../utils/dateUtils';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { TextPromptModal } from '../ui/TextPromptModal';
+import { LateReceiptCreditDialog } from './LateReceiptCreditDialog';
 import { ObjectAuditModal } from '../ui/ObjectAuditModal';
 import { TableColumnSettings } from '../ui/TableColumnSettings';
 import { TablePagination } from '../ui/TablePagination';
@@ -347,6 +348,11 @@ function renderMatchStatusBadge(
   onOpenInvoice?: (invoiceId: number, type?: 'Income' | 'Expense') => void,
   onClarify?: (item: MoneyOperation) => void,
 ) {
+  if (item.lateReceiptBalanceCredited) {
+    return <span className="inline-flex rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
+      Зачислено на баланс
+    </span>;
+  }
   if (item.isLateReceiptRefundDebit || item.lateReceiptRefundConfirmed) {
     return (
       <span className="inline-flex rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
@@ -477,6 +483,7 @@ function isUnallocatedAdvanceMoneyOperation(item: MoneyOperation) {
     !item.linkedInvoiceId &&
     !item.isInvoiceLinkProtected &&
     !item.lateReceiptRefundConfirmed &&
+    !item.lateReceiptBalanceCredited &&
     item.matchStatus !== 'Ignored'
   );
 }
@@ -2531,9 +2538,10 @@ export function MoneyOperations({
   const canCreateMoneyOperations = permissions.payments.canCreate;
   const canEditMoneyOperations = permissions.payments.canEdit;
   const canDeleteMoneyOperations = permissions.payments.canDelete;
-  const canRequestLateReceiptRefund = canEditMoneyOperations && permissions.accounts?.canView && permissions.accounts.canEdit
-    && permissions.accrualReversals?.canView && permissions.accrualReversals.canCreate
-    && permissions.tasks?.canView && permissions.tasks.canCreate;
+  const canDecideLateReceipt = canEditMoneyOperations && permissions.accounts?.canView && permissions.accounts.canEdit
+    && permissions.accrualReversals?.canView && permissions.accrualReversals.canCreate;
+  const canRequestLateReceiptRefund = canDecideLateReceipt && permissions.tasks?.canView && permissions.tasks.canCreate;
+  const canCreditLateReceipt = canDecideLateReceipt && permissions.cases?.canView;
   const canViewFullMoneyBalance = permissions.payments.canView && permissions.payments.viewScope === 'all';
   const canOpenLinkedAccounts = permissions.accounts?.canView === true;
   const canOpenLinkedClients = permissions.clients?.canView === true;
@@ -2565,6 +2573,7 @@ export function MoneyOperations({
   const [balanceReconciliationRunning, setBalanceReconciliationRunning] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [refundReceipt, setRefundReceipt] = useState<MoneyOperation | null>(null);
+  const [creditReceipt, setCreditReceipt] = useState<MoneyOperation | null>(null);
   const [refundReason, setRefundReason] = useState('');
   const [refundError, setRefundError] = useState('');
   const [refundSaving, setRefundSaving] = useState(false);
@@ -3031,6 +3040,7 @@ export function MoneyOperations({
     setRefundSaving(false);
     return () => { refundRequestRef.current = null; };
   }, [user?.id, source, canRequestLateReceiptRefund]);
+  useEffect(() => { setCreditReceipt(null); }, [user?.id, source, canCreditLateReceipt]);
 
   const handleChooseBankStatementFile = () => {
     if (bankImportInFlightRef.current) return;
@@ -4154,7 +4164,9 @@ export function MoneyOperations({
         return;
       }
       if (operation.isLateInvoiceReceipt) {
-        if (operation.lateReceiptRefundRequested) {
+        if (operation.lateReceiptBalanceCredited) {
+          toast.success('Поступление зачислено на баланс.', 'Денежный журнал');
+        } else if (operation.lateReceiptRefundRequested) {
           toast.success('По поступлению уже создана задача на возврат.', 'Денежный журнал');
         } else if (operation.hasLateReceiptInvoice && canRequestLateReceiptRefund) {
           closeBankImportDetail();
@@ -4604,7 +4616,7 @@ export function MoneyOperations({
 
   const renderMoneyEditActions = (item: MoneyOperation) => {
     const cannotEdit = Boolean(item.isReadonly) || item.id <= 0 || !canEditMoneyOperations;
-    if (item.isLateReceiptRefundDebit || item.lateReceiptRefundConfirmed) return null;
+    if (item.isLateReceiptRefundDebit || item.lateReceiptRefundConfirmed || item.lateReceiptBalanceCredited) return null;
     if (item.isLateInvoiceReceipt) {
       if (item.lateReceiptRefundRequested && item.lateReceiptRefundReference) {
         const reference = item.lateReceiptRefundReference;
@@ -4617,14 +4629,23 @@ export function MoneyOperations({
           </button>
         );
       }
-      return !cannotEdit && canRequestLateReceiptRefund && item.hasLateReceiptInvoice && !item.lateReceiptRefundRequested ? (
-        <button
-          type="button"
-          onClick={() => openLateReceiptRefund(item)}
-          className="whitespace-nowrap rounded-md border border-amber-200 px-2 py-1 text-sm text-amber-700 hover:bg-amber-50">
-          Подготовить возврат
-        </button>
-      ) : null;
+      if (cannotEdit || !item.hasLateReceiptInvoice || item.lateReceiptRefundRequested) return null;
+      return (
+        <>
+          {canRequestLateReceiptRefund && (
+            <button type="button" onClick={() => openLateReceiptRefund(item)}
+              className="whitespace-nowrap rounded-md border border-amber-200 px-2 py-1 text-sm text-amber-700 hover:bg-amber-50">
+              Подготовить возврат
+            </button>
+          )}
+          {canCreditLateReceipt && (
+            <button type="button" onClick={() => setCreditReceipt(item)}
+              className="whitespace-nowrap rounded-md border border-blue-200 px-2 py-1 text-sm text-blue-700 hover:bg-blue-50">
+              Зачислить на баланс
+            </button>
+          )}
+        </>
+      );
     }
 
     return (
@@ -6635,6 +6656,14 @@ export function MoneyOperations({
           document.body,
         )}
 
+      {creditReceipt && canCreditLateReceipt && (
+        <LateReceiptCreditDialog key={creditReceipt.id} receipt={creditReceipt} onCancel={() => setCreditReceipt(null)}
+          onCredited={alreadyCredited => {
+            setCreditReceipt(null);
+            toast.success(alreadyCredited ? 'Поступление уже зачислено на баланс.' : 'Поступление зачислено на баланс.', 'Денежный журнал');
+            void reload();
+          }} />
+      )}
       <TextPromptModal
         open={Boolean(refundReceipt)}
         title="Подготовить возврат"

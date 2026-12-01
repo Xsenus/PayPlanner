@@ -126,6 +126,60 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LateReceiptCreditMigrationKeepsLegacyBalanceAndProtectsCompanyEntries(bool postgres)
+    {
+        await using var database = postgres ? await template.CreateDatabaseAsync("pp_credit_consent_") : null;
+        await using var sqlite = postgres ? null : new SqliteConnection("Data Source=:memory:");
+        if (sqlite is not null) await sqlite.OpenAsync();
+        await using PaymentContext db = postgres
+            ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database!.ConnectionString).Options)
+            : new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(sqlite!).UsePayPlannerSqliteMigrations().Options);
+        var previous = postgres ? "20261130233029_ConfirmBankLateReceiptRefunds" : "20261130233021_ConfirmBankLateReceiptRefunds";
+        await db.Database.MigrateAsync(previous);
+        var now = DateTime.UtcNow;
+        var client = new Client { Name = "Legacy balance customer" };
+        var company = new LegalEntity { ShortName = "Synthetic seller for credit" };
+        db.AddRange(client, company);
+        await db.SaveChangesAsync();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "ClientBalanceTransactions" ("ClientId", "Amount", "Type", "Direction", "Description", "CreatedAt")
+            VALUES ({client.Id}, {100m}, 'ManualAdjustment', 'Credit', 'legacy', {now})
+            """);
+
+        await db.Database.MigrateAsync();
+        await db.Database.MigrateAsync(previous);
+        await db.Database.MigrateAsync();
+        Assert.False(db.Database.HasPendingModelChanges());
+        var legacy = await db.ClientBalanceTransactions.AsNoTracking().SingleAsync();
+        Assert.Equal(100m, legacy.Amount);
+        Assert.Null(legacy.SellerCompanyId);
+
+        db.ClientBalanceTransactions.Add(ScopedCredit(null));
+        await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+        db.ChangeTracker.Clear();
+        db.ClientBalanceTransactions.Add(ScopedCredit(company.Id));
+        await db.SaveChangesAsync();
+
+        if (postgres)
+            await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(previous));
+        else
+            await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(previous));
+        Assert.Equal(500m, (await db.ClientBalanceTransactions.AsNoTracking().SingleAsync(item => item.SellerCompanyId == company.Id)).Amount);
+
+        ClientBalanceTransaction ScopedCredit(int? sellerCompanyId) => new()
+        {
+            ClientId = client.Id,
+            SellerCompanyId = sellerCompanyId,
+            Amount = 500m,
+            Type = ClientBalanceTransactionType.LateReceiptCredit,
+            Direction = ClientBalanceDirection.Credit,
+            CreatedAt = now,
+        };
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]

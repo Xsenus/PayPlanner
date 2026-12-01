@@ -2061,6 +2061,7 @@ export interface MoneyOperation {
   hasLateReceiptInvoice?: boolean;
   lateReceiptRefundRequested?: boolean;
   lateReceiptRefundConfirmed?: boolean;
+  lateReceiptBalanceCredited?: boolean;
   isLateReceiptRefundDebit?: boolean;
   lateReceiptRefundReference?: string | null;
   linkedContractId?: number | null;
@@ -3559,7 +3560,8 @@ export type ClientBalanceTransactionType =
   | 'ManualAdjustment'
   | 'Refund'
   | 'AdvanceFromCancelledInvoice'
-  | 'UnallocatedAdvance';
+  | 'UnallocatedAdvance'
+  | 'LateReceiptCredit';
 
 export type ClientBalanceDirection = 'Credit' | 'Debit';
 
@@ -3573,6 +3575,7 @@ export interface ClientBalanceTransaction {
   id: number;
   clientId?: number | null;
   legalEntityId?: number | null;
+  sellerCompanyId?: number | null;
   invoiceId?: number | null;
   paymentId?: number | null;
   amount: number;

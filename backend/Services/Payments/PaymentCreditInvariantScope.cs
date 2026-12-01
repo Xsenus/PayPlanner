@@ -63,10 +63,16 @@ internal sealed class PaymentCreditInvariantScope : IDisposable
             var applied = await db.ClientBalanceTransactions.AsNoTracking()
                 .Where(t => t.PaymentId.HasValue && ids.Contains(t.PaymentId.Value)
                     && t.Type == ClientBalanceTransactionType.CreditApplied && t.Direction == ClientBalanceDirection.Debit)
-                .GroupBy(t => t.PaymentId!.Value)
-                .Select(group => new { Id = group.Key, Amount = group.Sum(t => t.Amount) }).ToArrayAsync(ct);
-            foreach (var credit in applied)
-                if (!Covers(payments[credit.Id], credit.Amount)) return false;
+                .GroupBy(t => new { Id = t.PaymentId!.Value, t.SellerCompanyId, t.ClientId, t.LegalEntityId })
+                .Select(group => new { group.Key, Amount = group.Sum(t => t.Amount) }).ToArrayAsync(ct);
+            foreach (var credits in applied.GroupBy(item => item.Key.Id))
+            {
+                var payment = payments[credits.Key];
+                if (!Covers(payment, credits.Sum(item => item.Amount))
+                    || credits.Any(item => item.Key.SellerCompanyId.HasValue && (item.Key.SellerCompanyId != payment.SellerCompanyId
+                        || item.Key.ClientId != payment.ClientId || item.Key.LegalEntityId != payment.LegalEntityId)))
+                    return false;
+            }
         }
 
         // A representative includes its child payments. Independent debits on both

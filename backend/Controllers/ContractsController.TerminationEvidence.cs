@@ -46,23 +46,8 @@ public partial class ContractsController
         if (evidence is null) return null;
         // Object storage can take time. Verify readability before taking database leases,
         // then recheck the authorized version under the case/document locks before writing.
-        if (_productStorageReader is not null)
-        {
-            var result = await _productStorageReader.OpenReadAsync(LegacyStorageSources.CaseDocuments,
-                evidence.Id, evidence.FileName, evidence.ContentType, ct);
-            await using var file = result.File;
-            if (result.Status != ProductStorageReadStatus.Legacy)
-                return result.Status == ProductStorageReadStatus.Available && file is not null ? evidence : null;
-        }
-
-        try
-        {
-            return _caseDocumentStorage?.Exists(evidence.StoragePath) == true ? evidence : null;
-        }
-        catch (Exception error) when (error is InvalidOperationException or ArgumentException or NotSupportedException)
-        {
-            return null;
-        }
+        return await CaseDocumentAvailability.ExistsAsync(evidence.Id, evidence.StoragePath, evidence.FileName, evidence.ContentType,
+            _caseDocumentStorage, _productStorageReader, ct) ? evidence : null;
     }
 
     private async Task<bool> PinTerminationEvidenceAsync(

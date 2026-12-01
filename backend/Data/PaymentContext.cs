@@ -1345,14 +1345,21 @@ public class PaymentContext : DbContext
                   .HasForeignKey(e => e.PaymentId)
                   .OnDelete(DeleteBehavior.SetNull);
 
+            entity.HasOne<LegalEntity>().WithMany().HasForeignKey(e => e.SellerCompanyId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(e => new { e.SellerCompanyId, e.ClientId, e.LegalEntityId })
+                .HasDatabaseName("IX_ClientBalanceTransactions_SellerCounterparty");
             entity.HasIndex(e => new { e.ClientId, e.CreatedAt }).HasDatabaseName("IX_ClientBalanceTransactions_ClientId_CreatedAt");
             entity.HasIndex(e => new { e.LegalEntityId, e.CreatedAt }).HasDatabaseName("IX_ClientBalanceTransactions_LegalEntityId_CreatedAt");
             entity.HasIndex(e => e.PaymentId).HasDatabaseName("IX_ClientBalanceTransactions_PaymentId");
             entity.HasIndex(e => e.InvoiceId).HasDatabaseName("IX_ClientBalanceTransactions_InvoiceId");
             entity.HasIndex(e => e.ExternalKey).IsUnique().HasDatabaseName("IX_ClientBalanceTransactions_ExternalKey");
-            entity.ToTable(t => t.HasCheckConstraint(
-                "CK_ClientBalanceTransactions_Owner",
-                "(\"ClientId\" IS NOT NULL AND \"LegalEntityId\" IS NULL) OR (\"ClientId\" IS NULL AND \"LegalEntityId\" IS NOT NULL)"));
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_ClientBalanceTransactions_Owner",
+                    "(\"ClientId\" IS NOT NULL AND \"LegalEntityId\" IS NULL) OR (\"ClientId\" IS NULL AND \"LegalEntityId\" IS NOT NULL)");
+                t.HasCheckConstraint("CK_ClientBalanceTransactions_LateReceiptCompany",
+                    "(\"Type\" <> 'LateReceiptCredit' OR (\"SellerCompanyId\" IS NOT NULL AND \"Direction\" = 'Credit')) AND (\"SellerCompanyId\" IS NULL OR \"Type\" IN ('LateReceiptCredit', 'CreditApplied'))");
+            });
         });
 
         // ------------------ MoneyAccount ------------------
@@ -1481,6 +1488,8 @@ public class PaymentContext : DbContext
                     "\"RefundTaskId\" IS NULL OR \"InvoiceId\" IS NOT NULL");
                 table.HasCheckConstraint("CK_BankLateInvoiceReceipts_DebitRequiresRefund",
                     "\"RefundBankOperationId\" IS NULL OR (\"RefundTaskId\" IS NOT NULL AND \"RefundBankOperationId\" <> \"MoneyOperationId\")");
+                table.HasCheckConstraint("CK_BankLateInvoiceReceipts_CreditNeedsConsent",
+                    "(\"BalanceTransactionId\" IS NULL AND \"ConsentDocumentId\" IS NULL AND \"ConsentDocumentVersion\" IS NULL) OR (\"BalanceTransactionId\" IS NOT NULL AND \"ConsentDocumentId\" IS NOT NULL AND \"ConsentDocumentVersion\" IS NOT NULL AND \"ConsentDocumentVersion\" > 0 AND \"RefundTaskId\" IS NULL AND \"InvoiceId\" IS NOT NULL)");
             });
             entity.Property(row => row.CounterpartyAccountKey).HasMaxLength(64);
             entity.HasKey(row => row.MoneyOperationId);
@@ -1489,6 +1498,9 @@ public class PaymentContext : DbContext
             entity.HasOne(row => row.Invoice).WithMany().HasForeignKey(row => row.InvoiceId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(row => row.RefundTask).WithMany().HasForeignKey(row => row.RefundTaskId).OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(row => row.RefundTaskId).IsUnique();
+            entity.HasOne(row => row.BalanceTransaction).WithMany().HasForeignKey(row => row.BalanceTransactionId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(row => row.BalanceTransactionId).IsUnique();
+            entity.HasOne(row => row.ConsentDocument).WithMany().HasForeignKey(row => row.ConsentDocumentId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(row => row.RefundBankOperation).WithOne(operation => operation.ConfirmedLateReceiptRefund)
                 .HasForeignKey<BankLateInvoiceReceipt>(row => row.RefundBankOperationId).OnDelete(DeleteBehavior.Restrict);
         });

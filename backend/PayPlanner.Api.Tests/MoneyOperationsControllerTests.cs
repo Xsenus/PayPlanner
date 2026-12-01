@@ -4034,6 +4034,175 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
     }
 
     [Fact]
+    public async Task CreditLateReceiptKeepsConsentAndCompanyScopeThroughBalanceApplication()
+    {
+        await using var db = await CreateContextAsync();
+        var date = new DateTime(2026, 4, 29);
+        var client = new Client { Name = "Синтетический плательщик", IsActive = true };
+        var contract = new Contract { Number = "SYN-LATE-CREDIT", Date = date, Status = ContractStatus.Concluded };
+        db.AddRange(client, contract);
+        await db.SaveChangesAsync();
+        var basis = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+        basis.ClientCase.ClientId = client.Id;
+        basis.ClientCase.Client = client;
+        var consent = new ClientCaseDocument
+        {
+            ClientCaseId = basis.ClientCaseId,
+            DocumentKey = "manual:consent",
+            Version = 2,
+            DocumentType = "Письменное согласие",
+            OriginalFileName = "consent.pdf",
+            StoredFileName = "consent.pdf",
+            StoragePath = "synthetic/present.pdf",
+            ContentType = "application/pdf",
+            SizeBytes = 100,
+        };
+        var unavailable = new ClientCaseDocument
+        {
+            ClientCaseId = basis.ClientCaseId,
+            DocumentKey = "manual:unavailable",
+            Version = 1,
+            OriginalFileName = "unavailable.pdf",
+            StoredFileName = "unavailable.pdf",
+            StoragePath = "synthetic/missing.pdf",
+            ContentType = "application/pdf",
+            SizeBytes = 100,
+        };
+        var foreign = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+        var invoice = new Invoice { Number = "82", Date = date };
+        var closed = new Payment
+        {
+            Invoice = invoice,
+            Client = client,
+            ContractId = contract.Id,
+            Account = "82",
+            Date = date,
+            DocumentKind = DocumentKind.Invoice,
+            Type = PaymentType.Income,
+            Status = PaymentStatus.Pending,
+            Amount = 8_000m,
+        };
+        var draft = new ContractTerminationProcess
+        {
+            Id = Guid.NewGuid(),
+            Version = Guid.NewGuid(),
+            ContractId = contract.Id,
+            TerminationDate = date,
+            ConfirmationCaseId = basis.ClientCaseId,
+            ConfirmationDocumentId = basis.Id,
+            ConfirmationDocumentVersion = basis.Version,
+            CreatedAtUtc = DateTime.UtcNow,
+            UpdatedAtUtc = DateTime.UtcNow,
+        };
+        db.AddRange(closed, draft, consent, unavailable);
+        await db.SaveChangesAsync();
+        db.InvoiceAccrualReversals.Add(new InvoiceAccrualReversal
+        {
+            Id = Guid.NewGuid(),
+            InvoiceId = invoice.Id,
+            InvoicePaymentId = closed.Id,
+            TerminationProcessId = draft.Id,
+            BasisDocumentId = basis.Id,
+            BasisDocumentVersion = basis.Version,
+            EffectiveDate = date,
+            PostedAtUtc = DateTime.SpecifyKind(date, DateTimeKind.Utc),
+            ActorUserId = 1,
+            Reason = "Синтетическое основание",
+            Lines = [new InvoiceAccrualReversalLine { SourcePaymentId = closed.Id, OriginalAccrualMinor = 800_000, AdjustmentMinor = -800_000 }],
+        });
+        await db.SaveChangesAsync();
+        var controller = await CreateBankImportControllerAsync(db);
+        var actor = await db.Users.SingleAsync(item => item.Email == "bank-import-case@example.test");
+        await TerminationEvidenceTestData.EnableCaseAccessAsync(db, actor.Id);
+        db.RolePermissions.AddRange(new[] { RolePermissionCatalog.AccrualReversals, RolePermissionCatalog.Clients, RolePermissionCatalog.Tasks }
+            .Select(section => new RolePermission
+            {
+                RoleId = actor.RoleId,
+                Section = section,
+                CanView = true,
+                CanCreate = true,
+                ViewScope = DataVisibilityScope.All,
+            }));
+        await db.SaveChangesAsync();
+        var bank = await db.MoneyAccounts.SingleAsync();
+        var imported = Assert.IsType<BankStatementImportResultDto>(Assert.IsType<OkObjectResult>((await controller.ImportBankStatement(
+            CreateFormFile("Дата;Сумма;Контрагент;Назначение;Номер\n30.04.2026;8000;Синтетический плательщик;Оплата по счету №82;181\n",
+                "credit-receipt.csv"), default)).Result).Value);
+        var receiptId = Assert.Single(imported.Operations).Id;
+        Assert.IsType<OkObjectResult>(await controller.GetLateReceiptCreditEvidence(receiptId, default));
+        Assert.IsType<BadRequestObjectResult>(await controller.CreditLateReceipt(receiptId, new(consent.Id, consent.Version, false), default));
+        Assert.IsType<BadRequestObjectResult>(await controller.CreditLateReceipt(receiptId, new(consent.Id, 1, true), default));
+        Assert.IsType<BadRequestObjectResult>(await controller.CreditLateReceipt(receiptId, new(foreign.Id, foreign.Version, true), default));
+        Assert.IsType<BadRequestObjectResult>(await controller.CreditLateReceipt(receiptId, new(unavailable.Id, unavailable.Version, true), default));
+        Assert.Empty(await db.ClientBalanceTransactions.ToArrayAsync());
+
+        var creditRequest = new MoneyOperationsController.LateReceiptCreditRequest(consent.Id, consent.Version, true);
+        var first = Assert.IsType<MoneyOperationsController.LateReceiptCreditResult>(Assert.IsType<OkObjectResult>(
+            await controller.CreditLateReceipt(receiptId, creditRequest, default)).Value);
+        Assert.False(first.AlreadyCredited);
+        Assert.True(Assert.IsType<MoneyOperationsController.LateReceiptCreditResult>(Assert.IsType<OkObjectResult>(
+            await controller.CreditLateReceipt(receiptId, creditRequest, default)).Value).AlreadyCredited);
+        Assert.IsType<ConflictObjectResult>(await controller.RequestRefundForLateReceipt(receiptId, new("Проверка"), default));
+        var credit = await db.ClientBalanceTransactions.AsNoTracking().SingleAsync();
+        Assert.Equal(bank.CompanyId, credit.SellerCompanyId);
+        Assert.Equal(8_000m, credit.Amount);
+        Assert.Equal(ClientBalanceTransactionType.LateReceiptCredit, credit.Type);
+        Assert.Equal(0m, await ClientBalanceService.GetBalanceAsync(db, client.Id));
+        var receipt = await db.BankLateInvoiceReceipts.AsNoTracking().SingleAsync(item => item.MoneyOperationId == receiptId);
+        Assert.Equal(credit.Id, receipt.BalanceTransactionId);
+        Assert.Equal(consent.Id, receipt.ConsentDocumentId);
+        Assert.Equal(consent.Version, receipt.ConsentDocumentVersion);
+        var rollback = Assert.IsType<BankStatementImportRollbackResultDto>(Assert.IsType<OkObjectResult>(
+            (await controller.RollbackBankStatementImport(imported.BatchId!.Value, default)).Result).Value);
+        Assert.Equal(0, rollback.DeletedOperations);
+        Assert.Equal(1, rollback.SkippedRows);
+
+        var otherCompany = new LegalEntity { ShortName = "Синтетическая вторая компания" };
+        db.LegalEntities.Add(otherCompany);
+        await db.SaveChangesAsync();
+        var companies = await db.SystemSettings.SingleAsync(item => item.Key == "legalEntities.mainCompanyIds");
+        companies.Value = System.Text.Json.JsonSerializer.Serialize(new[] { bank.CompanyId!.Value, otherCompany.Id });
+        db.UserCompanyAccesses.Add(new UserCompanyAccess { UserId = actor.Id, LegalEntityId = otherCompany.Id });
+        var target = Target(bank.CompanyId.Value, "83");
+        var foreignTarget = Target(otherCompany.Id, "84");
+        db.AddRange(target, foreignTarget);
+        await db.SaveChangesAsync();
+
+        var balances = new ClientBalancesController(db) { ControllerContext = controller.ControllerContext };
+        var owner = Assert.IsType<ClientBalanceSummaryDto>(Assert.IsType<OkObjectResult>(await balances.GetSummary(client.Id, default)).Value);
+        Assert.Equal(8_000m, owner.Balance);
+        var foreignBalance = Assert.IsType<ClientBalanceSummaryDto>(Assert.IsType<OkObjectResult>(
+            await balances.GetSummary(client.Id, default, foreignTarget.Id)).Value);
+        Assert.Equal(0m, foreignBalance.Balance);
+        Assert.IsType<BadRequestObjectResult>(await balances.ApplyCredit(client.Id,
+            new() { PaymentId = foreignTarget.Id, RequestId = Guid.NewGuid(), Amount = 4_000m }, default));
+        var apply = new ApplyClientBalanceRequest { PaymentId = target.Id, RequestId = Guid.NewGuid(), Amount = 3_000m };
+        var applied = Assert.IsType<BalanceApplicationResultDto>(Assert.IsType<OkObjectResult>(await balances.ApplyCredit(client.Id, apply, default)).Value);
+        Assert.Equal(3_000m, applied.AppliedAmount);
+        Assert.Equal(5_000m, applied.Balance);
+        Assert.True(Assert.IsType<BalanceApplicationResultDto>(Assert.IsType<OkObjectResult>(
+            await balances.ApplyCredit(client.Id, apply, default)).Value).IsReplay);
+        var debit = await db.ClientBalanceTransactions.AsNoTracking().SingleAsync(item => item.Direction == ClientBalanceDirection.Debit);
+        Assert.Equal(bank.CompanyId, debit.SellerCompanyId);
+        Assert.Equal(0m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == closed.Id)).PaidAmount);
+        Assert.Equal(8_000m, (await db.MoneyOperations.AsNoTracking().SingleAsync(item => item.Id == receiptId)).Amount);
+        Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "LATE_RECEIPT_CREDIT_POSTED").ToArrayAsync());
+
+        Payment Target(int company, string number) => new()
+        {
+            Invoice = new Invoice { Number = number, Date = date },
+            ClientId = client.Id,
+            SellerCompanyId = company,
+            Amount = 10_000m,
+            Date = date,
+            Account = number,
+            Type = PaymentType.Income,
+            DocumentKind = DocumentKind.Invoice,
+            Status = PaymentStatus.Pending,
+        };
+    }
+
+    [Fact]
     public async Task ImportBankStatement_AutoMatchesInvoiceByContractNumberInPurpose()
     {
         await using var db = await CreateContextAsync();

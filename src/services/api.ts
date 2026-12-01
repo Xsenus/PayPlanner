@@ -6259,8 +6259,8 @@ export class ApiService {
     return this.request<ClientCaseFinanceSummary[]>(`/legal-entities/${id}/case-finance-summaries`, { signal: options?.signal, cache: 'no-store' });
   }
 
-  async getClientBalance(id: number, options?: { signal?: AbortSignal }) {
-    return this.request<ClientBalanceSummary>(`/clients/${id}/balance`, { signal: options?.signal, cache: 'no-store', expectedStatus: 200 });
+  async getClientBalance(id: number, options?: { signal?: AbortSignal; paymentId?: number }) {
+    return this.request<ClientBalanceSummary>(`/clients/${id}/balance${buildQuery({ paymentId: options?.paymentId })}`, { signal: options?.signal, cache: 'no-store', expectedStatus: 200 });
   }
 
   async getClientBalanceTransactions(id: number, options?: { signal?: AbortSignal }) {
@@ -6385,8 +6385,8 @@ export class ApiService {
     return this.cancelBalanceApplication('legalEntity', id, paymentId, requestId, signal);
   }
 
-  async getLegalEntityBalance(id: number, options?: { signal?: AbortSignal }) {
-    return this.request<ClientBalanceSummary>(`/legal-entities/${id}/balance`, { signal: options?.signal, cache: 'no-store', expectedStatus: 200 });
+  async getLegalEntityBalance(id: number, options?: { signal?: AbortSignal; paymentId?: number }) {
+    return this.request<ClientBalanceSummary>(`/legal-entities/${id}/balance${buildQuery({ paymentId: options?.paymentId })}`, { signal: options?.signal, cache: 'no-store', expectedStatus: 200 });
   }
 
   async getLegalEntityBalanceTransactions(id: number, options?: { signal?: AbortSignal }) {
@@ -9747,6 +9747,19 @@ export class ApiService {
 
   async linkMoneyOperationInvoice(id: number, payload: { invoiceId: number; comment?: string | null }) {
     return this.request<MoneyOperation>(`/money-operations/${id}/link-invoice`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async getLateReceiptCreditEvidence(id: number, signal: AbortSignal) {
+    return this.request<{ caseId: number; documents: { id: number; version: number; fileName: string }[] }>(
+      `/money-operations/${id}/late-receipt/credit-evidence`, { signal, cache: 'no-store' },
+    );
+  }
+
+  async creditLateReceipt(id: number, payload: { consentDocumentId: number; consentVersion: number; confirmedConsent: boolean }) {
+    return this.request<{ alreadyCredited: boolean }>(`/money-operations/${id}/late-receipt/credit`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });

@@ -6055,6 +6055,8 @@ public partial class CasesV2Controller : ControllerBase
         storagePath = document.StoragePath;
         if (await _db.ContractTerminationProcesses.AsNoTracking().AnyAsync(process => process.ConfirmationDocumentId == documentId, ct))
             return Conflict(new { message = "Документ приложен к расторжению договора. Его нужно сохранить." });
+        if (await _db.BankLateInvoiceReceipts.AsNoTracking().AnyAsync(receipt => receipt.ConsentDocumentId == documentId, ct))
+            return Conflict(new { message = "Документ подтверждает зачисление на баланс клиента. Его нужно сохранить." });
         var deletion = _productStorageDeletion is null ? "legacy" : await _productStorageDeletion.DeleteAsync(
             LegacyStorageSources.CaseDocuments, document.Id, document.OriginalFileName, document.ContentType,
             _caseDocumentStorage.ResolvePath(storagePath), User.GetUserId(), ct);
@@ -10882,6 +10884,9 @@ public partial class CasesV2Controller : ControllerBase
                 return Conflict(new { message = "По делу ожидается письменное подтверждение расторжения договора." });
             if (await _db.ContractTerminationProcesses.AsNoTracking().AnyAsync(process => process.ConfirmationCaseId == id, ct))
                 return Conflict(new { message = "В деле есть документ, приложенный к расторжению договора. Его нужно сохранить." });
+            if (await _db.BankLateInvoiceReceipts.AsNoTracking().AnyAsync(receipt => receipt.ConsentDocument != null
+                    && receipt.ConsentDocument.ClientCaseId == id, ct))
+                return Conflict(new { message = "В деле есть согласие клиента на зачисление на баланс. Его нужно сохранить." });
             // Soft-deleted cases can be restored from the audit; their document
             // objects must stay intact. A hard delete follows attachment retention.
             if (!_db.UseObjectAuditModel && _productStorageDeletion is not null)
