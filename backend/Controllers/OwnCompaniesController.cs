@@ -23,6 +23,10 @@ public sealed record OwnCompanyOption(int Id, string ShortName, bool IsDefault, 
 [Authorize]
 public partial class OwnCompaniesController : ControllerBase
 {
+    [HttpGet("reconciliation-company-options")]
+    public Task<ActionResult<IReadOnlyList<ReconciliationCompanyOption>>> GetReconciliationCompanyOptions(
+        [FromQuery] int clientId, CancellationToken ct)
+        => ReadReconciliationCompanyOptionsAsync(clientId, ct);
     private const string MainCompanyIdsSettingKey = "legalEntities.mainCompanyIds";
     private const string DefaultMainCompanyIdSettingKey = "legalEntities.defaultMainCompanyId";
     private const string LegacyMainCompanySettingKey = "legalEntities.mainCompanyId";

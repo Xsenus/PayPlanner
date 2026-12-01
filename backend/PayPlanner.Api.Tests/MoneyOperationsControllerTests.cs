@@ -3989,6 +3989,28 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.True(Assert.Single(updatedItems, item => item.Id == preserved.Id).LateReceiptRefundConfirmed);
         Assert.True(Assert.Single(updatedItems, item => item.Id == debitId).IsLateReceiptRefundDebit);
 
+        var companyId = (await db.MoneyAccounts.AsNoTracking().SingleAsync(item => item.Id == debit.MoneyAccountId)).CompanyId!.Value;
+        var clients = new ClientsController(db, null!, new FormRequirementsService(db)) { ControllerContext = controller.ControllerContext };
+        Assert.IsType<ForbidResult>((await clients.GetReconciliationLateReceipts(client.Id, companyId)).Result);
+        db.RolePermissions.Add(new RolePermission
+        {
+            RoleId = actor.RoleId,
+            Section = RolePermissionCatalog.Clients,
+            CanView = true,
+            ViewScope = DataVisibilityScope.All,
+        });
+        await db.SaveChangesAsync();
+        var proof = await clients.GetReconciliationLateReceipts(client.Id, companyId);
+        var proofPage = Assert.IsType<PagedResponse<ClientReconciliationLateReceipt>>(Assert.IsType<OkObjectResult>(proof.Result).Value);
+        var verified = Assert.Single(proofPage.Items);
+        Assert.Equal(preserved.Id, verified.Id);
+        Assert.Equal(debitId, verified.RefundId);
+        Assert.Equal(new DateOnly(2026, 4, 30), verified.ReceiptDate);
+        Assert.Equal(DateOnly.FromDateTime(debit.Date), verified.RefundDate);
+        Assert.Equal(8_000m, verified.Amount);
+        Assert.Equal(contract.Id, verified.ContractId);
+        Assert.Equal(document.ClientCaseId, verified.CaseId);
+
         var otherReceiptBatch = await ImportFileAsync("second-receipt.csv",
             $"01.05.2026;8200;Синтетический плательщик;Оплата по счету №32;109;{payerAccount};{ownAccount}\n");
         var otherReceiptId = Assert.Single(otherReceiptBatch.Operations).Id;
@@ -4187,6 +4209,17 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Equal(0m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == closed.Id)).PaidAmount);
         Assert.Equal(8_000m, (await db.MoneyOperations.AsNoTracking().SingleAsync(item => item.Id == receiptId)).Amount);
         Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "LATE_RECEIPT_CREDIT_POSTED").ToArrayAsync());
+        var clients = new ClientsController(db, null!, new FormRequirementsService(db)) { ControllerContext = controller.ControllerContext };
+        var reconciliation = await clients.GetReconciliationLateReceipts(client.Id, bank.CompanyId.Value);
+        var sourceRows = Assert.IsType<PagedResponse<ClientReconciliationLateReceipt>>(Assert.IsType<OkObjectResult>(reconciliation.Result).Value);
+        var sourceRow = Assert.Single(sourceRows.Items);
+        Assert.Equal(receiptId, sourceRow.Id);
+        Assert.Equal(credit.Id, sourceRow.BalanceTransactionId);
+        Assert.Null(sourceRow.RefundId);
+        Assert.Equal(new DateOnly(2026, 4, 30), sourceRow.ReceiptDate);
+        var otherReconciliation = await clients.GetReconciliationLateReceipts(client.Id, otherCompany.Id);
+        var foreignRows = Assert.IsType<PagedResponse<ClientReconciliationLateReceipt>>(Assert.IsType<OkObjectResult>(otherReconciliation.Result).Value);
+        Assert.Empty(foreignRows.Items);
 
         Payment Target(int company, string number) => new()
         {

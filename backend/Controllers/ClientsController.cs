@@ -19,7 +19,7 @@ namespace PayPlanner.Api.Controllers;
 [ApiController]
 [Route("api/[controller]")]
 [Authorize]
-public class ClientsController : ControllerBase
+public partial class ClientsController : ControllerBase
 {
     private const string CLIENT_PROFILE_NOTES_PREFIX = "__PP_CLIENT_PROFILE_V2__:";
     private const int FullClientListRateLimitWindowSeconds = 60;
@@ -49,6 +49,11 @@ public class ClientsController : ControllerBase
         _enrichment = enrichment;
         _formRequirements = formRequirements;
     }
+
+    [HttpGet("{id:int}/reconciliation/late-receipts")]
+    public Task<ActionResult<PagedResponse<ClientReconciliationLateReceipt>>> GetReconciliationLateReceipts(
+        int id, [FromQuery] int companyId, [FromQuery] int page = 1, [FromQuery] int pageSize = 200, CancellationToken ct = default)
+        => ReadReconciliationLateReceiptsAsync(id, companyId, page, pageSize, ct);
 
     private IQueryable<Client> BuildVisibleClientsQuery(DataVisibilityAccess? access)
         => _db.Clients.ApplyClientVisibility(access);

@@ -3565,6 +3565,20 @@ export type ClientBalanceTransactionType =
 
 export type ClientBalanceDirection = 'Credit' | 'Debit';
 
+export interface ClientReconciliationLateReceipt {
+  id: number;
+  invoiceId: number;
+  invoiceNumber: string;
+  contractId: number;
+  caseId?: number | null;
+  sellerCompanyId: number;
+  receiptDate: string;
+  amount: number;
+  balanceTransactionId?: number | null;
+  refundId?: number | null;
+  refundDate?: string | null;
+}
+
 export interface ClientBalanceSummary {
   clientId?: number | null;
   legalEntityId?: number | null;
@@ -4129,6 +4143,8 @@ export interface Payment {
   expenseLegalEntityInn?: string | null;
   expenseLegalEntity?: LegalEntitySummary | null;
   contractId?: number | null;
+  sellerCompanyId?: number | null;
+  sellerBranchId?: number | null;
   documentKind?: DocumentKind;
   paymentOrderNumber?: string | null;
   paymentDocumentDate?: string | null;
@@ -4161,6 +4177,8 @@ export interface Payment {
 
 export type PaymentPayload = Omit<
   Payment,
+  | 'sellerCompanyId'
+  | 'sellerBranchId'
   | 'remainderConfirmationToken'
   | 'id'
   | 'createdAt'

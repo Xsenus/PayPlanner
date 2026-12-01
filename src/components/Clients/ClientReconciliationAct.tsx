@@ -21,6 +21,7 @@ import type {
   Client,
   ClientCase,
   ClientBalanceTransaction,
+  ClientReconciliationLateReceipt,
   Contract,
   Invoice,
   Payment,
@@ -56,6 +57,7 @@ type ReconciliationDraft = {
   periodTo: string;
   caseId: string;
   contractId: string;
+  companyId?: number;
   includeInvoices: boolean;
   includeActs: boolean;
   includePayments: boolean;
@@ -285,7 +287,8 @@ function getOperationName(row: ReconciliationRow, side: "executor" | "client") {
   if (row.sourceKind === "payment") {
     return row.documentType === "Аванс" ? "Аванс" : "Оплата";
   }
-  if (row.sourceKind === "balance" || row.sourceKind === "reversal" || row.sourceKind === "accrualReconciliation") {
+  if (row.sourceKind === "balance" || row.sourceKind === "reversal" || row.sourceKind === "accrualReconciliation"
+    || row.sourceKind === "bankReceipt" || row.sourceKind === "bankRefund") {
     return row.documentType;
   }
 
@@ -656,6 +659,9 @@ export function ClientReconciliationAct({
   const [payments, setPayments] = useState<Payment[]>([]);
   const [acts, setActs] = useState<Act[]>([]);
   const [balanceTransactions, setBalanceTransactions] = useState<ClientBalanceTransaction[]>([]);
+  const [lateReceipts, setLateReceipts] = useState<ClientReconciliationLateReceipt[]>([]);
+  const [companyOptions, setCompanyOptions] = useState<{ id: number; shortName: string }[]>([]);
+  const [defaultCompanyId, setDefaultCompanyId] = useState<number | null>(null);
   const [companyProfile, setCompanyProfile] = useState<ReconciliationCompanyParty | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -687,7 +693,8 @@ export function ClientReconciliationAct({
         paymentsResponse,
         actsResponse,
         balanceTransactionsResponse,
-        companyProfileResponse,
+        defaultCompanyProfile,
+        availableCompanies,
       ] = await Promise.all([
         apiService.getCasesV1({
           clientId,
@@ -721,17 +728,31 @@ export function ClientReconciliationAct({
           sortDir: "desc",
         }, { signal }), signal),
         apiService.getClientBalanceTransactions(clientId, { signal }),
-        apiService.getReconciliationCompanyParty(clientId).catch(() => null),
+        apiService.getReconciliationCompanyParty(clientId, { signal }).catch(() => null),
+        apiService.getReconciliationCompanyOptions(clientId, signal),
       ]);
+      signal.throwIfAborted();
+      const chosenCompany = availableCompanies.find(item => item.id === draft.companyId)
+        ?? availableCompanies.find(item => item.id === defaultCompanyProfile?.id)
+        ?? availableCompanies[0];
+      const selectedCompanyId = chosenCompany?.id;
+      const [profile, bankReceipts] = selectedCompanyId ? await Promise.all([
+        selectedCompanyId === defaultCompanyProfile?.id ? defaultCompanyProfile
+          : apiService.getReconciliationCompanyParty(clientId, { companyId: selectedCompanyId, signal }),
+        readReconciliationPages(page => apiService.getClientReconciliationLateReceipts(clientId, selectedCompanyId, page, signal), signal),
+      ]) : [defaultCompanyProfile, []];
 
       if (signal.aborted) return;
+      setCompanyOptions(availableCompanies);
+      setDefaultCompanyId(defaultCompanyProfile?.id ?? null);
+      setLateReceipts(bankReceipts);
       setCases(extractItems<ClientCase>(casesResponse));
       setContracts(contractsResponse);
       setInvoices(invoicesResponse);
       setPayments(paymentsResponse);
       setActs(actsResponse);
       setBalanceTransactions(balanceTransactionsResponse);
-      setCompanyProfile(companyProfileResponse);
+      setCompanyProfile(profile);
     } catch (error) {
       if (signal.aborted) return;
       setLoadError(
@@ -745,7 +766,7 @@ export function ClientReconciliationAct({
         request.abort();
       }
     }
-  }, [clientId]);
+  }, [clientId, draft.companyId]);
 
   useEffect(() => {
     void loadData();
@@ -753,8 +774,8 @@ export function ClientReconciliationAct({
   }, [loadData]);
 
   const { rows, totals } = useMemo(
-    () =>
-      buildReconciliation({
+    () => loading || loadError ? { rows: [], totals: { openingBalance: 0, debit: 0, credit: 0, balance: 0 } }
+      : buildReconciliation({
         invoices,
         payments,
         acts,
@@ -767,12 +788,18 @@ export function ClientReconciliationAct({
         includePayments: draft.includePayments,
         includeAdvances: draft.includeAdvances,
         balanceTransactions,
+        lateReceipts,
+        sellerCompanyId: companyProfile?.id ?? null,
+        includeUnassignedCompany: draft.companyId == null && companyProfile?.id === defaultCompanyId,
         timeZoneId,
       }),
     [
       acts,
+      companyProfile?.id,
+      defaultCompanyId,
       draft.caseId,
       draft.contractId,
+      draft.companyId,
       draft.includeActs,
       draft.includeAdvances,
       draft.includeInvoices,
@@ -781,6 +808,9 @@ export function ClientReconciliationAct({
       draft.periodTo,
       invoices,
       balanceTransactions,
+      lateReceipts,
+      loading,
+      loadError,
       payments,
       timeZoneId,
     ],
@@ -951,7 +981,22 @@ export function ClientReconciliationAct({
             </label>
           </div>
 
-          <div className="mt-4 grid gap-4 md:grid-cols-2">
+          <div className="mt-4 grid gap-4 md:grid-cols-3">
+            {companyOptions.length > 1 && (
+              <label className="text-sm font-medium text-slate-700">
+                Компания
+                <SystemSelect
+                  value={String(draft.companyId ?? "")}
+                  onChange={event => {
+                    setLoading(true);
+                    updateDraft({ companyId: event.target.value ? Number(event.target.value) : undefined, caseId: "all", contractId: "all" });
+                  }}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900">
+                  <option value="">По умолчанию</option>
+                  {companyOptions.map(item => <option key={item.id} value={item.id}>{item.shortName}</option>)}
+                </SystemSelect>
+              </label>
+            )}
             <label className="text-sm font-medium text-slate-700">
               Дело
               <SystemSelect
@@ -975,7 +1020,8 @@ export function ClientReconciliationAct({
                 className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
               >
                 <option value="all">Все договоры</option>
-                {contracts.map((item) => (
+                {contracts.filter(item => !companyProfile || item.sellerCompanyId === companyProfile.id
+                  || (item.sellerCompanyId == null && draft.companyId == null && companyProfile.id === defaultCompanyId)).map((item) => (
                   <option key={item.id} value={item.id}>
                     №{item.number} от {toRuDate(item.date)}
                   </option>

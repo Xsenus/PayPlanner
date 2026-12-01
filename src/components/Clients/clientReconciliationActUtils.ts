@@ -1,8 +1,8 @@
-import type { Act, ClientBalanceTransaction, Invoice, Payment } from "../../types";
+import type { Act, ClientBalanceTransaction, ClientReconciliationLateReceipt, Invoice, Payment } from "../../types";
 import { toDateInputValue, toRuDate } from "../../utils/dateUtils";
 import { toTimeZoneDateKey } from "../../utils/timeZoneDate";
 
-type ReconciliationSourceKind = "invoice" | "act" | "payment" | "balance" | "accrualReconciliation" | "reversal";
+type ReconciliationSourceKind = "invoice" | "act" | "payment" | "balance" | "accrualReconciliation" | "reversal" | "bankReceipt" | "bankRefund";
 
 export type ReconciliationRow = {
   index: number;
@@ -32,6 +32,9 @@ export type BuildReconciliationRowsOptions = {
   includePayments: boolean;
   includeAdvances?: boolean;
   balanceTransactions?: ClientBalanceTransaction[];
+  lateReceipts?: ClientReconciliationLateReceipt[];
+  sellerCompanyId?: number | null;
+  includeUnassignedCompany?: boolean;
   timeZoneId?: string | null;
 };
 
@@ -44,6 +47,8 @@ const SOURCE_ORDER: Record<ReconciliationSourceKind, number> = {
   balance: 4,
   accrualReconciliation: 5,
   reversal: 6,
+  bankReceipt: 7,
+  bankRefund: 8,
 };
 
 const BALANCE_TRANSACTION_LABELS: Record<ClientBalanceTransaction["type"], string> = {
@@ -306,6 +311,9 @@ export function buildReconciliation({
   includePayments,
   includeAdvances = false,
   balanceTransactions = [],
+  lateReceipts = [],
+  sellerCompanyId = null,
+  includeUnassignedCompany = true,
   timeZoneId,
 }: BuildReconciliationRowsOptions): { rows: ReconciliationRow[]; totals: ReconciliationTotals } {
   const totals: ReconciliationTotals = { openingBalance: 0, debit: 0, credit: 0, balance: 0 };
@@ -318,13 +326,17 @@ export function buildReconciliation({
     ? [[invoice.invoiceEntityId, invoice] as const] : []));
   const accountingInvoices = new Map<number, Invoice>();
   const paymentById = new Map(payments.map((payment) => [payment.id, payment]));
+  const matchesCompany = (companyId?: number | null) =>
+    !sellerCompanyId || companyId === sellerCompanyId || companyId == null && includeUnassignedCompany;
   const paidInvoiceReceipts = new Set(payments.flatMap(payment => {
     if (payment.documentKind !== "Payment" || !payment.invoiceId || isCancelledWorkflow(payment.status) || !isActualPayment(payment)) return [];
     const invoice = invoiceByEntityId.get(payment.invoiceId);
-    return !invoice || matchingKnownInvoiceParties(payment, invoice) ? [`${payment.invoiceId}:${payment.type}`] : [];
+    return matchesCompany(payment.sellerCompanyId ?? invoice?.sellerCompanyId) && (!invoice || matchingKnownInvoiceParties(payment, invoice))
+      ? [`${payment.invoiceId}:${payment.type}`] : [];
   }));
   const includedPaymentIds = new Set<number>();
   const history: Array<Omit<ReconciliationRow, "index" | "balance">> = [];
+  const bankBalanceIds = new Set<number>();
 
   if (includeInvoices) {
     invoices.forEach((invoice) => {
@@ -335,7 +347,7 @@ export function buildReconciliation({
       const date = normalizeDate(invoice.date || invoice.createdAt, timeZoneId);
       if (!date) return;
       if (!invoiceMatchesCase(invoice, selectedCaseId)) return;
-      if (!matchesContract(invoice.contractId, selectedContractId)) return;
+      if (!matchesContract(invoice.contractId, selectedContractId) || !matchesCompany(invoice.sellerCompanyId)) return;
       // The invoice remains the basis for accounting when the act falls in another period.
       accountingInvoices.set(invoice.id, invoice);
       if (isThroughPeriodEnd(date, periodTo)) history.push(createInvoiceRow(invoice, timeZoneId));
@@ -364,7 +376,8 @@ export function buildReconciliation({
       const invoice = act.invoiceId ? invoiceById.get(act.invoiceId) ?? (linkedPayment?.invoiceId
         ? invoiceByEntityId.get(linkedPayment.invoiceId) : undefined) : undefined;
       if (selectedCaseId && (!invoice || !invoiceMatchesCase(invoice, selectedCaseId))) return;
-      if (!matchesContract(act.contractId ?? invoice?.contractId, selectedContractId)) return;
+      if (!matchesContract(act.contractId ?? invoice?.contractId, selectedContractId)
+        || !matchesCompany(act.sellerCompanyId ?? invoice?.sellerCompanyId)) return;
       const accountedInInvoice = invoice !== undefined && accountingInvoices.has(invoice.id)
         && (!act.type || act.type === invoice.type)
         && matchingKnownInvoiceParties(act, invoice);
@@ -385,11 +398,37 @@ export function buildReconciliation({
       if (!isThroughPeriodEnd(date, periodTo)) return;
       if (!paymentMatchesCase(payment, selectedCaseId, invoiceByEntityId)) return;
       const invoice = payment.invoiceId ? invoiceByEntityId.get(payment.invoiceId) : undefined;
-      if (!matchesContract(payment.contractId ?? invoice?.contractId, selectedContractId)) return;
+      if (!matchesContract(payment.contractId ?? invoice?.contractId, selectedContractId)
+        || !matchesCompany(payment.sellerCompanyId ?? invoice?.sellerCompanyId)) return;
       includedPaymentIds.add(payment.id);
       history.push(createPaymentRow(payment, timeZoneId));
     });
   }
+
+  lateReceipts.forEach(receipt => {
+    if (!matchesCompany(receipt.sellerCompanyId) || !matchesContract(receipt.contractId, selectedContractId)) return;
+    const invoice = invoiceByEntityId.get(receipt.invoiceId);
+    if (selectedCaseId && receipt.caseId !== selectedCaseId && (!invoice || !invoiceMatchesCase(invoice, selectedCaseId))) return;
+
+    const balanceCredit = receipt.balanceTransactionId != null;
+    if (receipt.balanceTransactionId != null) bankBalanceIds.add(receipt.balanceTransactionId);
+    if (balanceCredit ? !includeAdvances : !includePayments) return;
+    const number = receipt.invoiceNumber ? `№${receipt.invoiceNumber}` : `ID ${receipt.invoiceId}`;
+    if (isThroughPeriodEnd(receipt.receiptDate, periodTo)) {
+      history.push({
+        date: receipt.receiptDate, documentNumber: `ID ${receipt.id}`, documentType: "Поступление после сторно",
+        description: `Поступление по счёту ${number}`, debit: 0, credit: receipt.amount,
+        note: balanceCredit ? "Зачислено на баланс клиента" : "По банковской выписке", sourceKind: "bankReceipt", sourceId: receipt.id,
+      });
+    }
+    if (receipt.refundId != null && receipt.refundDate && isThroughPeriodEnd(receipt.refundDate, periodTo)) {
+      history.push({
+        date: receipt.refundDate, documentNumber: `ID ${receipt.refundId}`, documentType: "Возврат после сторно",
+        description: `Возврат по счёту ${number}`, debit: receipt.amount, credit: 0,
+        note: "Подтверждено выпиской", sourceKind: "bankRefund", sourceId: receipt.refundId,
+      });
+    }
+  });
 
   if (includeAdvances) {
     balanceTransactions.forEach((transaction) => {
@@ -397,7 +436,8 @@ export function buildReconciliation({
       const payment = transaction.paymentId ? paymentById.get(transaction.paymentId) : null;
       const invoice = transaction.invoiceId ? invoiceByEntityId.get(transaction.invoiceId) : null;
 
-      if (!isThroughPeriodEnd(date, periodTo)) return;
+      if (!isThroughPeriodEnd(date, periodTo) || !matchesCompany(transaction.sellerCompanyId ?? payment?.sellerCompanyId ?? invoice?.sellerCompanyId)
+        || (transaction.type === "LateReceiptCredit" && bankBalanceIds.has(transaction.id))) return;
       if (selectedCaseId) {
         const caseMatched =
           (payment ? paymentMatchesCase(payment, selectedCaseId, invoiceByEntityId) : false) ||

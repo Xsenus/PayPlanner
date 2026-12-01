@@ -68,6 +68,8 @@ public sealed class PaymentListItemDto
     public string? ExpenseLegalEntityName { get; init; }
     public string? ExpenseLegalEntityInn { get; init; }
     public int? ContractId { get; init; }
+    public int? SellerCompanyId { get; init; }
+    public int? SellerBranchId { get; init; }
     public DocumentKind DocumentKind { get; init; }
     public string? PaymentOrderNumber { get; init; }
     public DateTime? PaymentDocumentDate { get; init; }

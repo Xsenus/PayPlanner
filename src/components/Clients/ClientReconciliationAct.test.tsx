@@ -15,6 +15,8 @@ vi.mock("../../services/api", () => ({
     getActs: vi.fn(),
     getClientBalanceTransactions: vi.fn(),
     getReconciliationCompanyParty: vi.fn(),
+    getReconciliationCompanyOptions: vi.fn(),
+    getClientReconciliationLateReceipts: vi.fn(),
   },
 }));
 
@@ -96,6 +98,38 @@ function balanceTransaction(
 }
 
 describe("buildReconciliation", () => {
+  it("carries the incoming bank fact into opening balance and the later refund into turnover", () => {
+    const { rows, totals } = buildReconciliation({
+      invoices: [], payments: [], acts: [], periodFrom: "2026-02-01", periodTo: "2026-02-28",
+      caseId: "7", contractId: "5", includeInvoices: true, includeActs: true, includePayments: true,
+      sellerCompanyId: 100, includeUnassignedCompany: false,
+      lateReceipts: [
+        { id: 70, invoiceId: 1, invoiceNumber: "15", contractId: 5, caseId: 7, sellerCompanyId: 100,
+          receiptDate: "2026-01-31", amount: 8000, refundId: 72, refundDate: "2026-02-03" },
+        { id: 71, invoiceId: 2, invoiceNumber: "16", contractId: 5, caseId: 7, sellerCompanyId: 101,
+          receiptDate: "2026-01-31", amount: 12000 },
+      ],
+    });
+    expect(rows).toMatchObject([{ sourceKind: "bankRefund", sourceId: 72, date: "2026-02-03", debit: 8000, credit: 0 }]);
+    expect(totals).toEqual({ openingBalance: -8000, debit: 8000, credit: 0, balance: 0 });
+  });
+
+  it("shows a credited receipt by its bank date once and excludes another company's documents", () => {
+    const { rows, totals } = buildReconciliation({
+      invoices: [invoice({ sellerCompanyId: 101 })],
+      payments: [payment({ sellerCompanyId: 101 })],
+      acts: [act({ sellerCompanyId: 101 })],
+      periodFrom: "2026-02-01", periodTo: "2026-02-28", caseId: "7", contractId: "5",
+      includeInvoices: true, includeActs: true, includePayments: true, includeAdvances: true,
+      sellerCompanyId: 100, includeUnassignedCompany: false,
+      lateReceipts: [{ id: 70, invoiceId: 10, invoiceNumber: "15", contractId: 5, caseId: 7, sellerCompanyId: 100,
+        receiptDate: "2026-01-31", amount: 8000, balanceTransactionId: 20 }],
+      balanceTransactions: [{ id: 20, invoiceId: 10, type: "LateReceiptCredit", direction: "Credit", amount: 8000,
+        sellerCompanyId: 100, description: "Зачисление", createdAt: "2026-02-04T00:00:00Z" }],
+    });
+    expect(rows).toEqual([]);
+    expect(totals).toEqual({ openingBalance: -8000, debit: 0, credit: 0, balance: -8000 });
+  });
   it("shows partial acts without repeating the invoice amount in the balance", () => {
     const { rows } = buildReconciliation({
       invoices: [invoice()],
@@ -485,6 +519,8 @@ describe("ClientReconciliationAct", () => {
       pageSize: 500,
     });
     apiMock.getClientBalanceTransactions.mockResolvedValue([]);
+    apiMock.getReconciliationCompanyOptions.mockResolvedValue([{ id: 100, shortName: "ЭлитПраво" }]);
+    apiMock.getClientReconciliationLateReceipts.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 200 });
     apiMock.getReconciliationCompanyParty.mockResolvedValue({
       id: 100,
       shortName: "ЭлитПраво",
@@ -517,7 +553,7 @@ describe("ClientReconciliationAct", () => {
       />,
     );
 
-    await waitFor(() => expect(apiMock.getInvoices).toHaveBeenCalled());
+    await screen.findByText("Продажа (№15 от 10.01.2026)");
 
     expect(screen.getByTestId("client-reconciliation-act")).toBeTruthy();
     expect(screen.getByText("Акт сверки")).toBeTruthy();
@@ -531,6 +567,29 @@ describe("ClientReconciliationAct", () => {
     expect(screen.getAllByText("Акт к счёту (№4 от 20.01.2026)")).toHaveLength(2);
     expect(screen.getAllByText("7 000,00").length).toBeGreaterThan(0);
     expect(screen.getByText(/задолженность ООО Ромашка перед ООО ЭлитПраво/)).toBeTruthy();
+  });
+
+  it("loads the bank history and statement issuer for the selected company", async () => {
+    apiMock.getReconciliationCompanyOptions.mockResolvedValue([
+      { id: 100, shortName: "ЭлитПраво" }, { id: 101, shortName: "Вторая компания" },
+    ]);
+    apiMock.getReconciliationCompanyParty.mockImplementation(async (_clientId, options) => options?.companyId === 101
+      ? { id: 101, shortName: "Вторая компания" } : { id: 100, shortName: "ЭлитПраво" });
+    apiMock.getClientReconciliationLateReceipts.mockImplementation(async (_clientId, companyId) => {
+      const items = companyId === 101 ? [
+        { id: 52, invoiceId: 88, invoiceNumber: "80", contractId: 5, caseId: 7, sellerCompanyId: 101,
+          receiptDate: "2026-01-17", amount: 8000, refundId: 53, refundDate: "2026-01-26" },
+      ] : [];
+      return { items, total: items.length, page: 1, pageSize: 200 };
+    });
+    render(<ClientReconciliationAct clientId={1} clientName="ООО Ромашка" client={null} />);
+    const selector = await screen.findByLabelText("Компания", { selector: "select" });
+    fireEvent.change(selector, { target: { value: "101" } });
+
+    await screen.findByText("По данным Вторая компания");
+    expect(await screen.findAllByText(/Возврат после сторно/)).not.toHaveLength(0);
+    expect(screen.queryByText(/По данным ЭлитПраво/)).toBeNull();
+    expect(apiMock.getClientReconciliationLateReceipts).toHaveBeenCalledWith(1, 101, 1, expect.any(AbortSignal));
   });
 
   it("exports the accounting reconciliation act as Excel HTML", async () => {

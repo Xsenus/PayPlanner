@@ -6552,8 +6552,21 @@ export class ApiService {
     return this.request<LegalEntityDetail>('/legal-entities/company-profile', { cache: 'no-store' });
   }
 
-  async getReconciliationCompanyParty(clientId: number) {
-    return this.request<ReconciliationCompanyParty>(`/own-companies/reconciliation-party?clientId=${clientId}`);
+  async getReconciliationCompanyParty(clientId: number, options?: { companyId?: number; signal?: AbortSignal }) {
+    return this.request<ReconciliationCompanyParty>(`/own-companies/reconciliation-party${buildQuery({ clientId, companyId: options?.companyId })}`,
+      { signal: options?.signal, cache: 'no-store' });
+  }
+
+  async getReconciliationCompanyOptions(clientId: number, signal: AbortSignal) {
+    return this.request<{ id: number; shortName: string }[]>(`/own-companies/reconciliation-company-options${buildQuery({ clientId })}`,
+      { signal, cache: 'no-store' });
+  }
+
+  async getClientReconciliationLateReceipts(clientId: number, companyId: number, page: number, signal: AbortSignal) {
+    return this.request<PagedResult<import('../types').ClientReconciliationLateReceipt>>(
+      `/clients/${clientId}/reconciliation/late-receipts${buildQuery({ companyId, page, pageSize: 200 })}`,
+      { signal, cache: 'no-store' },
+    );
   }
 
   async getMainCompanySettings() {
