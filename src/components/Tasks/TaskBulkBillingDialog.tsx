@@ -4,7 +4,7 @@ import { apiService, type ContractTaskBillingMode } from '../../services/api';
 import { isHttpErrorStatus } from '../../utils/errorUtils';
 import type { TaskBillingBulkItemResult, TaskBillingBulkReason } from '../../utils/taskJournalStore';
 import { SystemSelect } from '../ui/SystemSelect';
-import { BILLING_REASONS, billingPreview, billingSummary, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
+import { BILLING_REASONS, CONTRACT_BILLING_BLOCKS, billingPreview, billingSummary, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
 
 function LinkedInvoiceLookup({ taskId }: { taskId: number }) {
   const request = useRef<AbortController | null>(null);
@@ -110,11 +110,13 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
             const refreshed = refreshedTaskIds?.has(task.id);
             const invoiceLinked = (refreshed || !item) ? task.billingInvoiceId != null : item.reason === 'invoiced';
             const retryReason = retryBlocks.get(task.id);
+            const contractDetail = item?.contractBlock ? CONTRACT_BILLING_BLOCKS[item.contractBlock] : undefined;
+            const contractReviewStillApplies = item?.contractBlock === 'reviewRequired' && (!retryReason || retryReason === 'contractual');
             const details = refreshed
-              ? retryReason ? BILLING_REASONS[retryReason] : 'Готова к повторной проверке.'
+              ? contractReviewStillApplies ? contractDetail : retryReason ? BILLING_REASONS[retryReason] : 'Готова к повторной проверке.'
               : !item ? billingPreview(task, target, includeCompleted, policyReady && allowContracts ? contractMode : 'retainContractTasks')
                 : item.outcome === 'updated' ? 'Учёт изменён.' : item.outcome === 'unchanged' ? 'Уже установлен нужный учёт.'
-                  : item.reason ? BILLING_REASONS[item.reason] : 'Не изменена; причина не указана.';
+                  : contractDetail ?? (item.reason ? BILLING_REASONS[item.reason] : 'Не изменена; причина не указана.');
             return <li key={task.id} className="rounded border border-slate-200 p-2"><span className="font-semibold">#{task.id} · {task.title}</span>
               <div>{details}</div>
               {invoiceAccessKey && scopeCurrent && !busy && invoiceLinked && !readErrors[task.id] ? (

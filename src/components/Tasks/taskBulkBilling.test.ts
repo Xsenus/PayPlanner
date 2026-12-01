@@ -78,6 +78,19 @@ describe('fixed bulk billing contract', () => {
     ] });
     expect(JSON.stringify(raw)).toBe(nativeWireJson);
   });
+  it('keeps only recognised contract details on a contractual skip', () => {
+    const row = { id: 1, outcome: 'skipped', reason: 'contractual' };
+    const read = (fields: Record<string, unknown>) => checkedBillingResult({
+      requested: 1, updated: 0, unchanged: 0, skipped: 1, conflicted: 0, items: [{ ...row, ...fields }],
+    }, [1]).items[0];
+    expect(read({ contractBlock: 'notIncluded' }).contractBlock).toBe('notIncluded');
+    expect(read({ contractBlock: 'policyDisabled' }).contractBlock).toBe('policyDisabled');
+    expect(read({ contractBlock: 'reviewRequired' }).contractBlock).toBe('reviewRequired');
+    for (const fields of [{}, { contractBlock: null }, { contractBlock: 'futureDetail' }, { contractBlock: ['reviewRequired'] },
+      { reason: 'invoiced', contractBlock: 'reviewRequired' }]) {
+      expect(read(fields)).not.toHaveProperty('contractBlock');
+    }
+  });
   it.each(['unchanged', 'skipped', 'conflict'] as const)('accepts explicit legacy null and omission for a non-updated %s token', (outcome) => {
     const counters = { requested: 1, updated: 0, unchanged: outcome === 'unchanged' ? 1 : 0, skipped: outcome === 'skipped' ? 1 : 0, conflicted: outcome === 'conflict' ? 1 : 0 };
     const row = { id: 1, outcome, reason: outcome === 'unchanged' ? null : outcome === 'skipped' ? 'forbidden' : 'versionConflict' };

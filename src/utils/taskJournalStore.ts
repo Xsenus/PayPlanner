@@ -329,6 +329,7 @@ export interface TaskBillingBulkItemResult {
   id: number;
   outcome: 'updated' | 'unchanged' | 'skipped' | 'conflict';
   reason: TaskBillingBulkReason | null;
+  contractBlock?: 'notIncluded' | 'policyDisabled' | 'reviewRequired';
   updatedAt: string | null;
 }
 

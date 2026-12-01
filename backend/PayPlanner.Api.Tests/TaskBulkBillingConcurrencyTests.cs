@@ -218,7 +218,12 @@ public sealed class TaskBulkBillingConcurrencyTests(PostgreSqlMigratedTemplate t
         Assert.Equal(contractId, task.BillingContractId); Assert.Equal(ContractBillingMode.Actual, task.BillingModeSnapshot);
         Assert.Equal("retainContractTasks", (await db.SystemSettings.AsNoTracking().SingleAsync(row => row.Key == "tasks.contractTaskBillingMode")).Value);
         Assert.Equal(revokeFirst ? 0 : 1, await db.TaskJournalComments.CountAsync());
-        if (revokeFirst) Assert.Equal("contractual", Assert.Single(Assert.IsType<TaskBulkBillingResultDto>(Assert.IsType<OkObjectResult>(second).Value).Items).Reason);
+        if (revokeFirst)
+        {
+            var skipped = Assert.Single(Assert.IsType<TaskBulkBillingResultDto>(Assert.IsType<OkObjectResult>(second).Value).Items);
+            Assert.Equal("contractual", skipped.Reason);
+            Assert.Equal("policyDisabled", skipped.ContractBlock);
+        }
         Assert.Equal(1234.56m, (await db.Contracts.AsNoTracking().SingleAsync()).Amount);
     }
 
@@ -309,7 +314,9 @@ public sealed class TaskBulkBillingConcurrencyTests(PostgreSqlMigratedTemplate t
         var response = await fixture.Tasks(current).BulkUpdateTasks(fixture.ContractRequest(), CancellationToken.None);
         Assert.True(revoke.Invoked);
         var result = Assert.IsType<TaskBulkBillingResultDto>(Assert.IsType<OkObjectResult>(response.Result).Value);
-        Assert.Equal("contractual", Assert.Single(result.Items).Reason);
+        var skipped = Assert.Single(result.Items);
+        Assert.Equal("contractual", skipped.Reason);
+        Assert.Equal("reviewRequired", skipped.ContractBlock);
         Assert.Equal(0, result.Updated);
         await using var verify = fixture.Open();
         Assert.Equal("billable", (await verify.TaskJournalItems.AsNoTracking().SingleAsync()).ClientBillingClassification);
@@ -334,7 +341,9 @@ public sealed class TaskBulkBillingConcurrencyTests(PostgreSqlMigratedTemplate t
         await using var current = fixture.Open(enable);
         var result = Assert.IsType<TaskBulkBillingResultDto>(Assert.IsType<OkObjectResult>((await fixture.Tasks(current).BulkUpdateTasks(fixture.ContractRequest(), CancellationToken.None)).Result).Value);
         Assert.True(enable.Invoked);
-        Assert.Equal("contractual", Assert.Single(result.Items).Reason);
+        var skipped = Assert.Single(result.Items);
+        Assert.Equal("contractual", skipped.Reason);
+        Assert.Equal("policyDisabled", skipped.ContractBlock);
         await using var verify = fixture.Open();
         Assert.Equal("allowFutureClassification", (await verify.SystemSettings.AsNoTracking().SingleAsync(row => row.Key == "tasks.contractTaskBillingMode")).Value);
         Assert.Equal("billable", (await verify.TaskJournalItems.AsNoTracking().SingleAsync()).ClientBillingClassification);

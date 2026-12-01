@@ -706,7 +706,9 @@ public sealed class TaskBulkBillingTests
         request.AllowContractClassification = optIn;
         var result = await fixture.ApplyAsync(request);
         var after = await fixture.Db.TaskJournalItems.AsNoTracking().SingleAsync();
-        Assert.Equal("contractual", Assert.Single(result.Items).Reason);
+        var row = Assert.Single(result.Items);
+        Assert.Equal("contractual", row.Reason);
+        Assert.Equal(optIn ? "policyDisabled" : "notIncluded", row.ContractBlock);
         Assert.Equal(ScalarSnapshot(fixture.Db, before), ScalarSnapshot(fixture.Db, after));
         Assert.Empty(await fixture.Db.TaskJournalComments.ToArrayAsync());
         Assert.Empty(await fixture.Db.Payments.ToArrayAsync());
@@ -866,7 +868,9 @@ public sealed class TaskBulkBillingTests
         var before = await fixture.Db.TaskJournalItems.AsNoTracking().SingleAsync();
         var request = await fixture.RequestAsync([task.Id]); request.AllowContractClassification = true;
         var result = await fixture.ApplyAsync(request);
-        Assert.Equal(protection == "payout-obligation" ? "contractorPaymentProtected" : "contractual", Assert.Single(result.Items).Reason);
+        var row = Assert.Single(result.Items);
+        Assert.Equal(protection == "payout-obligation" ? "contractorPaymentProtected" : "contractual", row.Reason);
+        Assert.Equal(protection == "payout-obligation" ? null : "reviewRequired", row.ContractBlock);
         Assert.Equal(ScalarSnapshot(fixture.Db, before), ScalarSnapshot(fixture.Db, await fixture.Db.TaskJournalItems.AsNoTracking().SingleAsync()));
         Assert.Empty(await fixture.Db.TaskJournalComments.ToArrayAsync());
     }
@@ -1204,8 +1208,10 @@ public sealed class TaskBulkBillingTests
         var request = await fixture.RequestAsync([task.Id]); request.AllowContractClassification = true;
         var before = JsonSerializer.Serialize(await fixture.Db.Contracts.AsNoTracking().SingleAsync());
         var result = await fixture.ApplyAsync(request);
-        Assert.Equal(mayViewContract ? "updated" : "skipped", Assert.Single(result.Items).Outcome);
-        Assert.Equal(mayViewContract ? null : "contractual", Assert.Single(result.Items).Reason);
+        var row = Assert.Single(result.Items);
+        Assert.Equal(mayViewContract ? "updated" : "skipped", row.Outcome);
+        Assert.Equal(mayViewContract ? null : "contractual", row.Reason);
+        Assert.Equal(mayViewContract ? null : "reviewRequired", row.ContractBlock);
         Assert.Equal(before, JsonSerializer.Serialize(await fixture.Db.Contracts.AsNoTracking().SingleAsync()));
         Assert.Empty(await fixture.Db.Payments.ToArrayAsync());
     }

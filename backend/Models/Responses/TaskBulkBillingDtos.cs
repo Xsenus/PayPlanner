@@ -15,5 +15,6 @@ public sealed class TaskBulkBillingRowResultDto
     public int Id { get; set; }
     public string Outcome { get; set; } = string.Empty;
     public string? Reason { get; set; }
+    public string? ContractBlock { get; set; }
     public string? UpdatedAt { get; set; }
 }

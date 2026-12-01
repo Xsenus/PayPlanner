@@ -18,6 +18,12 @@ export const BILLING_REASONS: Record<TaskBillingBulkReason, string> = {
   versionConflict: 'Задача изменилась. Сначала обновите сведения и подтвердите заново.',
 };
 
+export const CONTRACT_BILLING_BLOCKS: Record<NonNullable<TaskBillingBulkItemResult['contractBlock']>, string> = {
+  notIncluded: 'Договорные задачи не были включены в эту попытку.',
+  policyDisabled: 'Настройка администратора запретила смену учёта договорных задач.',
+  reviewRequired: 'Перед сменой учёта нужна отдельная проверка договора и его связи с задачей.',
+};
+
 export function freezeBillingSelection(tasks: TaskJournalItem[], scopeKey: string, scopeLabel: string): BillingSnapshot {
   if (!tasks.length || tasks.length > 500 || tasks.some((task) => !Number.isSafeInteger(task.id) || task.id <= 0
     || (task.updatedAt != null && typeof task.updatedAt !== 'string'))) {
@@ -95,7 +101,9 @@ export function checkedBillingResult(value: unknown, ids: number[]): TaskBilling
       || (item.outcome === 'conflict' && reason !== 'versionConflict')
       || (reason === 'versionConflict' && item.outcome !== 'conflict')
       || (reason === 'notAvailable' && updatedAt !== null)) return invalid();
-    items.push({ id: item.id, outcome: item.outcome, reason, updatedAt });
+    const contractBlock = reason === 'contractual' && typeof item.contractBlock === 'string'
+      && Object.hasOwn(CONTRACT_BILLING_BLOCKS, item.contractBlock) ? item.contractBlock : undefined;
+    items.push({ id: item.id, outcome: item.outcome, reason, updatedAt, ...(contractBlock ? { contractBlock } : {}) });
     counts[item.outcome] += 1;
   }
   if (expected.size || counts.updated !== result.updated || counts.unchanged !== result.unchanged

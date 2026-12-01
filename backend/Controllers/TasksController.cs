@@ -99,6 +99,9 @@ public class TasksController : ControllerBase
     private const string ContractTaskBillingModeSettingKey = "tasks.contractTaskBillingMode";
     private const string RetainContractTasks = "retainContractTasks";
     private const string AllowFutureContractClassification = "allowFutureClassification";
+    private const string ContractBillingNotIncluded = "notIncluded";
+    private const string ContractBillingPolicyDisabled = "policyDisabled";
+    private const string ContractBillingReviewRequired = "reviewRequired";
     private const string TaskCardWindowModeLegacy = "legacy";
     private const string TaskCardWindowModeModern = "modern";
     private const string ApprovalQuickActionModeSettingKey = "tasks.approvalQuickActionMode";
@@ -3668,7 +3671,7 @@ public class TasksController : ControllerBase
             {
                 if (row.Reason == "notAvailable") return NotFound();
                 if (row.Reason == "forbidden") return Forbid();
-                return BadRequest(new { message = DescribeTaskBillingProtection(row.Reason) });
+                return BadRequest(new { message = DescribeTaskBillingProtection(row.Reason, row.ContractBlock) });
             }
             var freshAccess = await GetTaskAccessAsync(ct);
             if (freshAccess is null) return Unauthorized();
@@ -5214,7 +5217,13 @@ public class TasksController : ControllerBase
                              || entity.ContractorPaymentDueDate.HasValue || entity.ContractorPaymentOnResult
                              || entity.ContractorPaymentResultDelayDays.HasValue && entity.ContractorPaymentResultDelayDays != 0)) reason = "contractorPaymentProtected";
                 else if ((entity.BillingContractId.HasValue || !string.IsNullOrEmpty(entity.BillingModeSnapshot))
-                         && !eligibleContractIds.Contains(entity.Id)) reason = "contractual";
+                         && !eligibleContractIds.Contains(entity.Id))
+                {
+                    reason = "contractual";
+                    result.ContractBlock = !request.AllowContractClassification
+                        ? ContractBillingNotIncluded
+                        : allowContractClassification ? ContractBillingReviewRequired : ContractBillingPolicyDisabled;
+                }
                 else if (!AllowedStatuses.Contains(entity.Status)) reason = "unsupportedStatus";
                 else if (string.Equals(entity.Status, "cancelled", StringComparison.OrdinalIgnoreCase)) reason = "cancelled";
                 else if (!request.IncludeCompleted && string.Equals(entity.Status, "done", StringComparison.OrdinalIgnoreCase)) reason = "completedExcluded";
@@ -5390,11 +5399,14 @@ public class TasksController : ControllerBase
         return true;
     }
 
-    private static string DescribeTaskBillingProtection(string? reason) => reason switch
+    private static string DescribeTaskBillingProtection(string? reason, string? contractBlock) => reason switch
     {
         "invoiced" => "Есть связанный счёт. Изменение выполняется в финансовом разделе.",
         "paid" => "Есть фактическая выплата. Учёт защищён.",
         "contractorPaymentProtected" => "Выплата исполнителю или её расчёт требуют отдельной проверки. Учёт защищён.",
+        "contractual" when contractBlock == ContractBillingNotIncluded => "Договорные задачи не включены в эту операцию.",
+        "contractual" when contractBlock == ContractBillingPolicyDisabled => "Настройка администратора запрещает смену учёта договорных задач.",
+        "contractual" when contractBlock == ContractBillingReviewRequired => "Перед сменой учёта нужна отдельная проверка договора и его связи с задачей.",
         "contractual" => "Договорной учёт защищён настройкой или требует отдельной проверки связи. Договор и его суммы не изменены.",
         "clientCaseRequired" => "Для платной задачи нужны клиент и дело.",
         _ => "Эту задачу нельзя изменить выбранной операцией. Обновите сведения и проверьте её состояние.",

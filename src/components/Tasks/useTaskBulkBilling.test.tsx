@@ -284,6 +284,35 @@ describe('shared safe bulk billing dialog', () => {
     expect(mocks.bulk.mock.calls[1][0]).toEqual({ ids: eligible, billingClassification: 'internal', includeCompleted: true,
       allowContractClassification: true, expectedUpdatedAtById: Object.fromEntries(eligible.map((id) => [id, updatedAt])) });
   });
+  it.each([
+    ['notIncluded', 'Договорные задачи не были включены в эту попытку.'],
+    ['policyDisabled', 'Настройка администратора запретила смену учёта договорных задач.'],
+  ])('shows the server explanation for a contractual skip with %s', async (contractBlock, message) => {
+    const task = { ...rows[0], billingContractId: 301, billingMode: 'Fixed' as const };
+    const outcome = result([1], 'skipped');
+    mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' });
+    mocks.bulk.mockResolvedValueOnce({ ...outcome, items: outcome.items.map((row) => ({ ...row, contractBlock })) });
+    render(<Harness tasks={[task]} />); await open();
+    if (contractBlock === 'policyDisabled') fireEvent.click(screen.getByRole('checkbox', { name: /Также включить договорные/ }));
+    submit();
+    expect(await screen.findByText(message)).toBeTruthy();
+  });
+  it.each([['Fixed', 1], [null, 0]] as const)('keeps the server contract review after rereading a task with mode %s', async (billingMode, readyCount) => {
+    const task = { ...rows[0], billingContractId: 301, billingMode: 'Fixed' as const };
+    const outcome = result([1], 'skipped');
+    mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' });
+    mocks.bulk.mockResolvedValueOnce({ ...outcome, items: outcome.items.map((row) => ({ ...row, contractBlock: 'reviewRequired' })) });
+    mocks.get.mockResolvedValue({ ...task, billingMode });
+    render(<Harness tasks={[task]} />); await open();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Также включить договорные/ }));
+    submit();
+    const message = 'Перед сменой учёта нужна отдельная проверка договора и его связи с задачей.';
+    expect(await screen.findByText(message)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить оставшиеся задачи' }));
+    await screen.findByText(`Готово к повтору после свежего чтения: ${readyCount}. Сервер повторно проверит каждую задачу.`);
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(mocks.bulk).toHaveBeenCalledOnce();
+  });
   it('lets a confirmed retry continue with other tasks after contract permission is revoked', async () => {
     const contract = { ...rows[0], billingContractId: 301, billingMode: 'Actual' as const };
     const tasks = [contract, rows[1]];
