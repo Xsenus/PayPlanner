@@ -17,6 +17,9 @@ vi.mock("../../services/api", () => ({
     getReconciliationCompanyParty: vi.fn(),
     getReconciliationCompanyOptions: vi.fn(),
     getClientReconciliationLateReceipts: vi.fn(),
+    getClientReconciliationVersions: vi.fn(),
+    saveClientReconciliationVersion: vi.fn(),
+    downloadClientReconciliationVersion: vi.fn(),
   },
 }));
 
@@ -590,6 +593,61 @@ describe("ClientReconciliationAct", () => {
     expect(await screen.findAllByText(/Возврат после сторно/)).not.toHaveLength(0);
     expect(screen.queryByText(/По данным ЭлитПраво/)).toBeNull();
     expect(apiMock.getClientReconciliationLateReceipts).toHaveBeenCalledWith(1, 101, 1, expect.any(AbortSignal));
+  });
+
+  it("saves the reviewed statement and opens the same archived PDF after a remount", async () => {
+    window.localStorage.setItem("pp.client_reconciliation_act.1.v1", JSON.stringify({
+      companyId: 100, contractId: "5", periodFrom: "2026-01-01", periodTo: "2026-02-28",
+    }));
+    apiMock.getInvoices.mockResolvedValue({
+      items: [invoice({
+        sellerCompanyId: 100, invoiceEntityId: 88,
+        accrualReversal: { id: "posting", effectiveDate: "2026-01-15", adjustment: -7000, accruedBefore: 10000, adjustedAccrual: 3000 },
+      })], total: 1, page: 1, pageSize: 200,
+    });
+    apiMock.getPaymentsV2.mockResolvedValue({
+      items: [payment({ sellerCompanyId: 100, invoiceId: 88 })], total: 1, page: 1, pageSize: 200,
+      summary: { income: 3000, expense: 0, balance: 3000, incomeCount: 1, expenseCount: 0, total: 1 },
+    });
+    apiMock.getClientReconciliationLateReceipts.mockResolvedValue({
+      items: [{ id: 52, invoiceId: 88, invoiceNumber: "15", contractId: 5, sellerCompanyId: 100,
+        receiptDate: "2026-01-17", amount: 8000, refundId: 53, refundDate: "2026-02-03" }],
+      total: 1, page: 1, pageSize: 200,
+    });
+    const version = {
+      id: "11111111-2222-3333-4444-555555555555", contractId: 5, receiptId: 52, refundId: 53,
+      periodFrom: "2026-01-01", periodTo: "2026-02-28", preparedAtUtc: "2026-02-04T12:00:00Z",
+    };
+    apiMock.getClientReconciliationVersions.mockResolvedValueOnce([]).mockResolvedValue([version]);
+    apiMock.saveClientReconciliationVersion.mockResolvedValue(version);
+    const file = new Blob(["%PDF-test"], { type: "application/pdf" });
+    apiMock.downloadClientReconciliationVersion.mockResolvedValue(file);
+    const createObjectUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:final-act");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    const props = { clientId: 1, clientName: "ООО Ромашка", client: null, canViewVersions: true, canSaveVersion: true };
+    const { unmount } = render(<ClientReconciliationAct {...props} />);
+    const save = await screen.findByRole("button", { name: "Сохранить итоговый PDF" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox", { name: /Проверил операции/ }));
+    await waitFor(() => expect(save.disabled).toBe(false));
+    fireEvent.click(save);
+    await screen.findByRole("button", { name: "Скачать PDF" });
+    expect(apiMock.saveClientReconciliationVersion).toHaveBeenCalledWith(1, expect.objectContaining({
+      reviewed: true, companyId: 100, contractId: 5, receiptId: 52, refundId: 53,
+      rows: expect.arrayContaining([
+        expect.objectContaining({ sourceKind: "bankReceipt", credit: 8000, date: "2026-01-17" }),
+        expect.objectContaining({ sourceKind: "bankRefund", debit: 8000, date: "2026-02-03" }),
+      ]),
+    }));
+
+    unmount();
+    render(<ClientReconciliationAct {...props} canSaveVersion={false} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Скачать PDF" }));
+    await waitFor(() => expect(createObjectUrl).toHaveBeenCalledWith(file));
+    expect(apiMock.downloadClientReconciliationVersion).toHaveBeenCalledWith(1, 100, 5, version.id);
+    expect(screen.queryByRole("button", { name: "Сохранить итоговый PDF" })).toBeNull();
   });
 
   it("exports the accounting reconciliation act as Excel HTML", async () => {

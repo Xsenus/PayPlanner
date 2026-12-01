@@ -12,6 +12,7 @@ using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Cases;
 using PayPlanner.Api.Services.Clients;
+using PayPlanner.Api.Services.Invoices;
 using PayPlanner.Api.Services.LegalEntities;
 
 namespace PayPlanner.Api.Controllers;
@@ -54,6 +55,22 @@ public partial class ClientsController : ControllerBase
     public Task<ActionResult<PagedResponse<ClientReconciliationLateReceipt>>> GetReconciliationLateReceipts(
         int id, [FromQuery] int companyId, [FromQuery] int page = 1, [FromQuery] int pageSize = 200, CancellationToken ct = default)
         => ReadReconciliationLateReceiptsAsync(id, companyId, page, pageSize, ct);
+
+    [HttpGet("{id:int}/reconciliation/versions")]
+    public Task<ActionResult<IReadOnlyList<ClientReconciliationVersionDto>>> GetReconciliationVersions(
+        int id, [FromQuery] int companyId, [FromQuery] int contractId, CancellationToken ct)
+        => ReadReconciliationVersionsAsync(id, companyId, contractId, ct);
+
+    [HttpPost("{id:int}/reconciliation/versions")]
+    [RequestSizeLimit(512 * 1024)]
+    public Task<ActionResult<ClientReconciliationVersionDto>> SaveReconciliationVersion(
+        int id, [FromBody] SaveClientReconciliationVersion request, [FromServices] IInvoiceDocumentPdfService pdf, CancellationToken ct)
+        => SaveReconciliationVersionAsync(id, request, pdf, ct);
+
+    [HttpGet("{id:int}/reconciliation/versions/{versionId:guid}/pdf")]
+    public Task<IActionResult> DownloadReconciliationVersion(int id, Guid versionId,
+        [FromQuery] int companyId, [FromQuery] int contractId, CancellationToken ct)
+        => DownloadReconciliationVersionAsync(id, versionId, companyId, contractId, ct);
 
     private IQueryable<Client> BuildVisibleClientsQuery(DataVisibilityAccess? access)
         => _db.Clients.ApplyClientVisibility(access);

@@ -3803,10 +3803,13 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Contains("Автоматически сверено", row.Message);
     }
 
-    [Fact]
-    public async Task ImportBankStatement_KeepsLateReceiptUnallocatedEvenWhenAnotherInvoiceHasTheSameAmount()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ImportBankStatement_KeepsLateReceiptUnallocatedEvenWhenAnotherInvoiceHasTheSameAmount(bool postgres)
     {
-        await using var db = await CreateContextAsync();
+        await using var database = await CreateModelDatabaseAsync(postgres);
+        var db = database.Db;
         var date = new DateTime(2026, 4, 29);
         var client = new Client { Name = "Синтетический плательщик", IsActive = true };
         var contract = new Contract { Number = "SYN-STORNO-IMPORT", Date = date, Status = ContractStatus.Concluded };
@@ -3827,6 +3830,7 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         };
         var closed = Header("32", 12_000m, 4_000m);
         var open = Header("33", 8_000m, 0m);
+        open.ContractId = null;
         db.AddRange(draft, closed, open);
         await db.SaveChangesAsync();
         db.Add(new InvoiceAccrualReversal
@@ -4012,6 +4016,7 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
             RoleId = actor.RoleId,
             Section = RolePermissionCatalog.Clients,
             CanView = true,
+            CanEdit = true,
             ViewScope = DataVisibilityScope.All,
         });
         await db.SaveChangesAsync();
@@ -4026,9 +4031,47 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Equal(contract.Id, verified.ContractId);
         Assert.Equal(document.ClientCaseId, verified.CaseId);
 
+        var actDate = DateOnly.FromDateTime(date);
+        var reviewed = new SaveClientReconciliationVersion(companyId, contract.Id, preserved.Id, debitId,
+            actDate, verified.RefundDate!.Value, 0m, true,
+            [
+                new(actDate, "invoice", closed.Id, "32", "Счёт", 12_000m, 0m),
+                new(actDate, "payment", closed.Id, "32", "Учтённая оплата", 0m, 4_000m),
+                new(actDate, "reversal", closed.Id, "32", "Сторно", -8_000m, 0m),
+                new(verified.ReceiptDate, "bankReceipt", preserved.Id, "101", "Поступление", 0m, 8_000m),
+                new(verified.RefundDate.Value, "bankRefund", debitId, "108", "По выписке", 8_000m, 0m),
+            ]);
+        var pdf = new RecordingReconciliationPdf();
+        Assert.IsType<ForbidResult>((await clients.SaveReconciliationVersion(client.Id, reviewed, pdf, default)).Result);
+        db.RolePermissions.AddRange(new[] { RolePermissionCatalog.Acts, RolePermissionCatalog.Contracts }.Select(section =>
+            new RolePermission { RoleId = actor.RoleId, Section = section, CanView = true, CanEdit = true, ViewScope = DataVisibilityScope.All }));
+        await db.SaveChangesAsync();
+        Assert.IsType<BadRequestObjectResult>((await clients.SaveReconciliationVersion(client.Id, reviewed with { Reviewed = false }, pdf, default)).Result);
+        var wrongRows = reviewed.Rows.Select(row => row.SourceKind == "bankReceipt" ? row with { Credit = 7_900m }
+            : row.SourceKind == "bankRefund" ? row with { Debit = 7_900m } : row).ToArray();
+        Assert.IsType<ConflictObjectResult>((await clients.SaveReconciliationVersion(client.Id, reviewed with { Rows = wrongRows }, pdf, default)).Result);
+        Assert.Empty(pdf.Rendered);
+        var archivedResult = await clients.SaveReconciliationVersion(client.Id, reviewed, pdf, default);
+        var archived = Assert.IsType<ClientReconciliationVersionDto>(Assert.IsType<OkObjectResult>(archivedResult.Result).Value);
+        var identical = await clients.SaveReconciliationVersion(client.Id, reviewed, pdf, default);
+        Assert.Equal(archived.Id, Assert.IsType<ClientReconciliationVersionDto>(Assert.IsType<OkObjectResult>(identical.Result).Value).Id);
+        Assert.Contains("Расчёты завершены", Assert.Single(pdf.Rendered));
+        await db.Clients.Where(item => item.Id == client.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Name, "Новое имя в карточке"));
+        var savedVersions = await clients.GetReconciliationVersions(client.Id, companyId, contract.Id, default);
+        Assert.Equal(archived.Id, Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<ClientReconciliationVersionDto>>(
+            Assert.IsType<OkObjectResult>(savedVersions.Result).Value)).Id);
+        var savedPdf = Assert.IsType<FileContentResult>(await clients.DownloadReconciliationVersion(client.Id, archived.Id, companyId, contract.Id, default));
+        Assert.Equal(RecordingReconciliationPdf.Bytes, savedPdf.FileContents);
+        Assert.Single(pdf.Rendered);
+        Assert.IsType<ForbidResult>(await clients.DownloadReconciliationVersion(client.Id, archived.Id, companyId + 2000, contract.Id, default));
+        Assert.Single(await db.ClientReconciliationVersions.AsNoTracking().ToArrayAsync());
+        Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "RECONCILIATION_VERSION_SAVED").ToArrayAsync());
+
         var otherReceiptBatch = await ImportFileAsync("second-receipt.csv",
             $"01.05.2026;8200;Синтетический плательщик;Оплата по счету №32;109;{payerAccount};{ownAccount}\n");
         var otherReceiptId = Assert.Single(otherReceiptBatch.Operations).Id;
+        Assert.IsType<ConflictObjectResult>((await clients.SaveReconciliationVersion(client.Id, reviewed, pdf, default)).Result);
         Assert.IsType<OkObjectResult>(await controller.RequestRefundForLateReceipt(otherReceiptId, reason, default));
         var otherReference = $"PP-REFUND-{otherReceiptId}";
         var wrongAccount = await ImportFileAsync("wrong-payee-account.csv", Debit("-8200", otherReference, "110", "40817810000000000002"));
@@ -4088,6 +4131,18 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
             Amount = amount,
             PaidAmount = paid,
         };
+    }
+
+    private sealed class RecordingReconciliationPdf : IInvoiceDocumentPdfService
+    {
+        public static readonly byte[] Bytes = "%PDF-1.4 test fixture"u8.ToArray();
+        public List<string> Rendered { get; } = [];
+
+        public Task<byte[]> RenderAsync(string html, CancellationToken ct = default)
+        {
+            Rendered.Add(html);
+            return Task.FromResult(Bytes);
+        }
     }
 
     [Fact]

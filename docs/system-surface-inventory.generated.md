@@ -6,9 +6,9 @@
 ## Сводка
 
 - Разделов frontend: 55.
-- Backend-контроллеров: 120.
-- HTTP endpoints: 990; с прямой тестовой связью: 704.
-- HTTP endpoints с точной ссылкой из документации: 282; критичных без такой ссылки: 538.
+- Backend-контроллеров: 121.
+- HTTP endpoints: 993; с прямой тестовой связью: 707.
+- HTTP endpoints с точной ссылкой из документации: 282; критичных без такой ссылки: 539.
 - Критичных endpoints без прямой тестовой связи: 238.
 - Реальных HTML-форм: 24; с найденной тестовой связью: 19.
 - Фоновых сервисов: 36; с найденной тестовой связью: 29.
@@ -188,8 +188,9 @@
 | ClientPortalAdminController | backend/Controllers/ClientPortalAdminController.cs | 9 | [Authorize(Policy = "Admin")] | да |
 | ClientPortalController | backend/Controllers/ClientPortalController.cs | 10 | публичный ([AllowAnonymous]) | да |
 | ClientReferenceDataController | backend/Controllers/ClientReferenceDataController.cs | 3 | [Authorize]; [RequireSectionPermission(RolePermissionCatalog.Clients)] | да |
-| ClientsController | backend/Controllers/ClientsController.cs | 13 | [Authorize] | да |
+| ClientsController | backend/Controllers/ClientsController.cs | 16 | [Authorize] | да |
 | ClientsController | backend/Controllers/ClientsController.Reconciliation.cs | 0 | не задано | да |
+| ClientsController | backend/Controllers/ClientsController.ReconciliationVersions.cs | 0 | не задано | да |
 | CompanyBranchesController | backend/Controllers/CompanyBranchesController.cs | 4 | [Authorize] | да |
 | ContactsController | backend/Controllers/ContactsController.ClientPromotion.cs | 0 | не задано | да |
 | ContactsController | backend/Controllers/ContactsController.ClientUpdate.cs | 0 | не задано | да |
@@ -693,19 +694,22 @@
 | GET | api/client-reference-data/okin | ClientReferenceDataController | GetOkin | backend/Controllers/ClientReferenceDataController.cs:26 | [Authorize]; [RequireSectionPermission(RolePermissionCatalog.Clients)] | да | нет |
 | GET | api/client-reference-data/okso | ClientReferenceDataController | GetOkso | backend/Controllers/ClientReferenceDataController.cs:32 | [Authorize]; [RequireSectionPermission(RolePermissionCatalog.Clients)] | да | нет |
 | GET | api/client-reference-data/okpdtr | ClientReferenceDataController | GetOkpdtr | backend/Controllers/ClientReferenceDataController.cs:38 | [Authorize]; [RequireSectionPermission(RolePermissionCatalog.Clients)] | да | нет |
-| GET | api/[controller]/{id:int}/reconciliation/late-receipts | ClientsController | GetReconciliationLateReceipts | backend/Controllers/ClientsController.cs:53 | [Authorize] | да | нет |
-| GET | api/[controller] | ClientsController | GetAll | backend/Controllers/ClientsController.cs:237 | [Authorize] | да | docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/full-project-audit-2026-06-10.md |
-| GET | api/[controller]/{id:int} | ClientsController | GetById | backend/Controllers/ClientsController.cs:292 | [Authorize] | да | docs/payplanner-release-roadmap-2026-10-14.md |
-| GET | api/[controller]/{id:int}/stats | ClientsController | GetStats | backend/Controllers/ClientsController.cs:330 | [Authorize] | да | нет |
-| GET | api/[controller]/{id:int}/case-finance-summaries | ClientsController | GetCaseFinanceSummaries | backend/Controllers/ClientsController.cs:435 | [Authorize] | да | docs/development-2026-10-16-audit-write-budget.md |
-| GET | api/[controller]/{id:int}/case-expense-details | ClientsController | GetCaseExpenseDetails | backend/Controllers/ClientsController.cs:533 | [Authorize] | да | нет |
-| POST | api/[controller]/dadata/clean-address | ClientsController | CleanAddress | backend/Controllers/ClientsController.cs:856 | [Authorize] | да | docs/company-reference-ownership-checkpoint-2026-11-01.md |
-| POST | api/[controller]/dadata/suggest-address | ClientsController | SuggestAddress | backend/Controllers/ClientsController.cs:946 | [Authorize] | да | нет |
-| POST | api/[controller] | ClientsController | Create | backend/Controllers/ClientsController.cs:973 | [Authorize] | да | docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/full-project-audit-2026-06-10.md |
-| PUT | api/[controller]/{id:int} | ClientsController | Update | backend/Controllers/ClientsController.cs:1008 | [Authorize] | да | нет |
-| DELETE | api/[controller]/{id:int} | ClientsController | Delete | backend/Controllers/ClientsController.cs:1278 | [Authorize] | да | нет |
-| POST | api/[controller]/bulk-delete | ClientsController | BulkDelete | backend/Controllers/ClientsController.cs:1282 | [Authorize] | да | нет |
-| POST | api/[controller]/change-responsible | ClientsController | ChangeResponsible | backend/Controllers/ClientsController.cs:1286 | [Authorize] | да | нет |
+| GET | api/[controller]/{id:int}/reconciliation/late-receipts | ClientsController | GetReconciliationLateReceipts | backend/Controllers/ClientsController.cs:54 | [Authorize] | да | нет |
+| GET | api/[controller]/{id:int}/reconciliation/versions | ClientsController | GetReconciliationVersions | backend/Controllers/ClientsController.cs:59 | [Authorize] | да | нет |
+| POST | api/[controller]/{id:int}/reconciliation/versions | ClientsController | SaveReconciliationVersion | backend/Controllers/ClientsController.cs:64 | [Authorize] | да | нет |
+| GET | api/[controller]/{id:int}/reconciliation/versions/{versionId:guid}/pdf | ClientsController | DownloadReconciliationVersion | backend/Controllers/ClientsController.cs:70 | [Authorize] | да | нет |
+| GET | api/[controller] | ClientsController | GetAll | backend/Controllers/ClientsController.cs:254 | [Authorize] | да | docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/full-project-audit-2026-06-10.md |
+| GET | api/[controller]/{id:int} | ClientsController | GetById | backend/Controllers/ClientsController.cs:309 | [Authorize] | да | docs/payplanner-release-roadmap-2026-10-14.md |
+| GET | api/[controller]/{id:int}/stats | ClientsController | GetStats | backend/Controllers/ClientsController.cs:347 | [Authorize] | да | нет |
+| GET | api/[controller]/{id:int}/case-finance-summaries | ClientsController | GetCaseFinanceSummaries | backend/Controllers/ClientsController.cs:452 | [Authorize] | да | docs/development-2026-10-16-audit-write-budget.md |
+| GET | api/[controller]/{id:int}/case-expense-details | ClientsController | GetCaseExpenseDetails | backend/Controllers/ClientsController.cs:550 | [Authorize] | да | нет |
+| POST | api/[controller]/dadata/clean-address | ClientsController | CleanAddress | backend/Controllers/ClientsController.cs:873 | [Authorize] | да | docs/company-reference-ownership-checkpoint-2026-11-01.md |
+| POST | api/[controller]/dadata/suggest-address | ClientsController | SuggestAddress | backend/Controllers/ClientsController.cs:963 | [Authorize] | да | нет |
+| POST | api/[controller] | ClientsController | Create | backend/Controllers/ClientsController.cs:990 | [Authorize] | да | docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/full-project-audit-2026-06-10.md |
+| PUT | api/[controller]/{id:int} | ClientsController | Update | backend/Controllers/ClientsController.cs:1025 | [Authorize] | да | нет |
+| DELETE | api/[controller]/{id:int} | ClientsController | Delete | backend/Controllers/ClientsController.cs:1295 | [Authorize] | да | нет |
+| POST | api/[controller]/bulk-delete | ClientsController | BulkDelete | backend/Controllers/ClientsController.cs:1299 | [Authorize] | да | нет |
+| POST | api/[controller]/change-responsible | ClientsController | ChangeResponsible | backend/Controllers/ClientsController.cs:1303 | [Authorize] | да | нет |
 | GET |  | CompanyBranchesController | List | backend/Controllers/CompanyBranchesController.cs:33 | [Authorize] | да | нет |
 | POST |  | CompanyBranchesController | Create | backend/Controllers/CompanyBranchesController.cs:56 | [Authorize] | да | нет |
 | PUT | {id:int} | CompanyBranchesController | Update | backend/Controllers/CompanyBranchesController.cs:86 | [Authorize] | да | docs/bank-integrations-api-verification-2026-10-09.md, docs/case-access-query-optimization.md, docs/case-conversation-current-state-2026-07-08.md, docs/case-detail-query-optimization.md, docs/case-publication-queue-release-note-draft-2026-10-01.md, docs/company-bank-binding-checkpoint-2026-11-01.md, docs/company-court-command-ownership-checkpoint-2026-11-04.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/crm-legal-module-gap-report-2026-05-25.md, docs/development-act-source-access-2026-10-24.md, docs/development-max-task-notifications-2026-10-23.md, docs/development-pause-plan-2026-09-30.md, docs/financial-cash-access-manual-acceptance-checklist-2026-06-16.md, docs/financial-invoice-cancellation-current-state-2026-07-08.md, docs/full-project-audit-2026-06-10.md, docs/invoice-cancellation-credit-checkpoint-2026-10-31.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payment-operation-key-checkpoint-2026-11-02.md, docs/payplanner-access-security-roadmap-2026-10-14.md, docs/payplanner-bank-roadmap-2026-10-14.md, docs/payplanner-company-roadmap-2026-10-14.md, docs/payplanner-release-roadmap-2026-10-14.md, docs/payplanner-task-workflow-roadmap-2026-10-14.md, docs/storage-resilience-runbook.md, docs/storage-s3-backup-audit-2026-09-22.md, docs/task-critical-events-matrix-2026-07-09.md, docs/task-deadline-change-current-state-2026-07-09.md, docs/task-deadline-change-model-design-2026-07-09.md, docs/task-result-approval-current-state-2026-07-09.md |

@@ -3579,6 +3579,36 @@ export interface ClientReconciliationLateReceipt {
   refundDate?: string | null;
 }
 
+export interface ClientReconciliationVersion {
+  id: string;
+  contractId: number;
+  receiptId: number;
+  refundId: number;
+  periodFrom: string;
+  periodTo: string;
+  preparedAtUtc: string;
+}
+
+export interface SaveClientReconciliationVersion {
+  companyId: number;
+  contractId: number;
+  receiptId: number;
+  refundId: number;
+  periodFrom: string;
+  periodTo: string;
+  openingBalance: number;
+  reviewed: boolean;
+  rows: Array<{
+    date: string;
+    sourceKind: string;
+    sourceId: number;
+    documentNumber: string;
+    description: string;
+    debit: number;
+    credit: number;
+  }>;
+}
+
 export interface ClientBalanceSummary {
   clientId?: number | null;
   legalEntityId?: number | null;

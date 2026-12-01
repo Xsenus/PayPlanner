@@ -6569,6 +6569,32 @@ export class ApiService {
     );
   }
 
+  async getClientReconciliationVersions(clientId: number, companyId: number, contractId: number, signal: AbortSignal) {
+    return this.request<import('../types').ClientReconciliationVersion[]>(
+      `/clients/${clientId}/reconciliation/versions${buildQuery({ companyId, contractId })}`,
+      { signal, cache: 'no-store' },
+    );
+  }
+
+  async saveClientReconciliationVersion(clientId: number, payload: import('../types').SaveClientReconciliationVersion) {
+    return this.request<import('../types').ClientReconciliationVersion>(`/clients/${clientId}/reconciliation/versions`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async downloadClientReconciliationVersion(clientId: number, companyId: number, contractId: number, versionId: string) {
+    const token = getAuthToken();
+    const response = await fetch(`${API_BASE_URL}/clients/${clientId}/reconciliation/versions/${encodeURIComponent(versionId)}/pdf${buildQuery({ companyId, contractId })}`, {
+      cache: 'no-store',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    });
+    if (!response.ok) {
+      throw new Error(await extractResponseErrorMessage(response) || `HTTP ${response.status}`);
+    }
+    return response.blob();
+  }
+
   async getMainCompanySettings() {
     return this.request<MainCompanySettingsDto>('/legal-entities/main-companies/settings');
   }

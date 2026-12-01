@@ -4298,6 +4298,60 @@ namespace PayPlanner.Api.Migrations
                     b.ToTable("ClientPortalSessions");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ClientReconciliationVersion", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("ClientId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("CompanyId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ContentSha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("ContractId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<byte[]>("Pdf")
+                        .IsRequired()
+                        .HasColumnType("BLOB");
+
+                    b.Property<DateOnly>("PeriodFrom")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateOnly>("PeriodTo")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("PreparedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("PreparedByUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ReceiptId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("RefundId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RefundId");
+
+                    b.HasIndex("ReceiptId", "ContentSha256")
+                        .IsUnique();
+
+                    b.HasIndex("ClientId", "CompanyId", "ContractId", "PreparedAtUtc");
+
+                    b.ToTable("ClientReconciliationVersions");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ClientStatusEntity", b =>
                 {
                     b.Property<int>("Id")
@@ -15042,6 +15096,21 @@ namespace PayPlanner.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("Account");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ClientReconciliationVersion", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.BankLateInvoiceReceipt", null)
+                        .WithMany()
+                        .HasForeignKey("ReceiptId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.MoneyOperation", null)
+                        .WithMany()
+                        .HasForeignKey("RefundId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.CompanyBankAccountBinding", b =>

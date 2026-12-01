@@ -25,6 +25,7 @@ import type {
   Contract,
   Invoice,
   Payment,
+  SaveClientReconciliationVersion,
 } from "../../types";
 import { todayYMD, toRuDate } from "../../utils/dateUtils";
 import { formatCurrencySmart } from "../../utils/formatters";
@@ -33,6 +34,7 @@ import {
   type ReconciliationRow,
   type ReconciliationTotals,
 } from "./clientReconciliationActUtils";
+import { ClientReconciliationVersions } from "./ClientReconciliationVersions";
 
 type ReconciliationStatus =
   | "Draft"
@@ -638,10 +640,14 @@ export function ClientReconciliationAct({
   clientId,
   client,
   clientName,
+  canViewVersions = false,
+  canSaveVersion = false,
 }: {
   clientId: number;
   client: Client | null;
   clientName: string;
+  canViewVersions?: boolean;
+  canSaveVersion?: boolean;
 }) {
   const [draft, setDraft] = useState<ReconciliationDraft>(() => {
     const fallback = createDefaultDraft(clientId);
@@ -824,6 +830,22 @@ export function ClientReconciliationAct({
     () => contracts.find((item) => String(item.id) === draft.contractId) ?? null,
     [contracts, draft.contractId],
   );
+  const confirmedRefunds = useMemo(() => lateReceipts.filter(item => item.contractId === selectedContract?.id
+    && item.sellerCompanyId === companyProfile?.id && item.refundId != null && item.refundDate != null),
+  [lateReceipts, selectedContract?.id, companyProfile?.id]);
+  const statement = useMemo((): Omit<SaveClientReconciliationVersion, "reviewed"> | null => {
+    if (!canSaveVersion || loading || loadError || !companyProfile || !selectedContract || draft.caseId !== "all"
+      || !draft.includeActs || !draft.includeAdvances || !draft.includeInvoices || !draft.includePayments
+      || draft.hasDisagreements || totals.balance !== 0 || !draft.periodFrom || !draft.periodTo) return null;
+    const receipt = confirmedRefunds.find(item => item.receiptDate >= draft.periodFrom && item.refundDate! <= draft.periodTo);
+    if (!receipt?.refundId) return null;
+    return {
+      companyId: companyProfile.id, contractId: selectedContract.id, receiptId: receipt.id, refundId: receipt.refundId,
+      periodFrom: draft.periodFrom, periodTo: draft.periodTo, openingBalance: totals.openingBalance,
+      rows: rows.map(({ date, sourceKind, sourceId, documentNumber, description, debit, credit }) =>
+        ({ date, sourceKind, sourceId, documentNumber, description, debit, credit })),
+    };
+  }, [canSaveVersion, loading, loadError, companyProfile, selectedContract, draft, totals, confirmedRefunds, rows]);
   const clientParty = createParty(client?.legalEntity, client?.name || clientName, "Клиент");
   const executorParty = createParty(companyProfile, "Организация CRM", "Руководитель");
   const statusLabel =
@@ -1131,6 +1153,17 @@ export function ClientReconciliationAct({
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           {loadError}
         </div>
+      ) : null}
+
+      {!loading && !loadError && canViewVersions && selectedContract && companyProfile && confirmedRefunds.length > 0 ? (
+        <ClientReconciliationVersions
+          key={`${clientId}:${companyProfile.id}:${selectedContract.id}`}
+          clientId={clientId}
+          companyId={companyProfile.id}
+          contractId={selectedContract.id}
+          canSave={canSaveVersion}
+          statement={statement}
+        />
       ) : null}
 
       <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">

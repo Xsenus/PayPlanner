@@ -4385,6 +4385,60 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.ToTable("ClientPortalSessions");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ClientReconciliationVersion", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("ClientId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("CompanyId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ContentSha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<int>("ContractId")
+                        .HasColumnType("integer");
+
+                    b.Property<byte[]>("Pdf")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<DateOnly>("PeriodFrom")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly>("PeriodTo")
+                        .HasColumnType("date");
+
+                    b.Property<DateTime>("PreparedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<int>("PreparedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("ReceiptId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("RefundId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RefundId");
+
+                    b.HasIndex("ReceiptId", "ContentSha256")
+                        .IsUnique();
+
+                    b.HasIndex("ClientId", "CompanyId", "ContractId", "PreparedAtUtc");
+
+                    b.ToTable("ClientReconciliationVersions");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ClientStatusEntity", b =>
                 {
                     b.Property<int>("Id")
@@ -15354,6 +15408,21 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .IsRequired();
 
                     b.Navigation("Account");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ClientReconciliationVersion", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.BankLateInvoiceReceipt", null)
+                        .WithMany()
+                        .HasForeignKey("ReceiptId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.MoneyOperation", null)
+                        .WithMany()
+                        .HasForeignKey("RefundId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.CompanyBankAccountBinding", b =>

@@ -272,6 +272,7 @@ public class PaymentContext : DbContext
     public DbSet<BalanceApplicationReceipt> BalanceApplicationReceipts => Set<BalanceApplicationReceipt>();
     public DbSet<MoneyOperation> MoneyOperations => Set<MoneyOperation>();
     public DbSet<BankLateInvoiceReceipt> BankLateInvoiceReceipts => Set<BankLateInvoiceReceipt>();
+    public DbSet<ClientReconciliationVersion> ClientReconciliationVersions => Set<ClientReconciliationVersion>();
     public DbSet<MoneyAccount> MoneyAccounts => Set<MoneyAccount>();
     public DbSet<CashOrder> CashOrders => Set<CashOrder>();
     public DbSet<CashInventory> CashInventories => Set<CashInventory>();
@@ -1478,6 +1479,15 @@ public class PaymentContext : DbContext
                 .HasDatabaseName("IX_MoneyBalanceReconciliationResults_ScopeKey_Date");
             entity.HasIndex(e => new { e.CompanyId, e.MoneyAccountId, e.Date })
                 .HasDatabaseName("IX_MoneyBalanceReconciliationResults_Company_Account_Date");
+        });
+
+        modelBuilder.Entity<ClientReconciliationVersion>(entity =>
+        {
+            entity.Property(version => version.ContentSha256).HasMaxLength(64);
+            entity.HasIndex(version => new { version.ReceiptId, version.ContentSha256 }).IsUnique();
+            entity.HasIndex(version => new { version.ClientId, version.CompanyId, version.ContractId, version.PreparedAtUtc });
+            entity.HasOne<BankLateInvoiceReceipt>().WithMany().HasForeignKey(version => version.ReceiptId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<MoneyOperation>().WithMany().HasForeignKey(version => version.RefundId).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<BankLateInvoiceReceipt>(entity =>
