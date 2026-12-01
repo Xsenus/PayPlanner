@@ -181,8 +181,10 @@ public partial class ContractsController
                 return Conflict(new { message = ReviewRemainderInvoice });
         }
         var remainderIds = remainders.Select(item => item.PaymentId).ToHashSet();
+        var replacement = await ReadTerminationRetiredInstallmentsAsync(id, invoiceIds, invoices, payments, ct);
+        if (replacement.Result is { } scheduleError) return scheduleError;
         var (rows, issue) = BuildTerminationReconciliationRows(invoices, payments, acts, movements, balanceRows,
-            reversals, remainderIds, date, out var invoiceAccruals);
+            reversals, remainderIds, replacement.Value!, date, out var invoiceAccruals);
         if (issue is not null) return Conflict(new { message = issue });
         var financialRows = rows!;
         var opening = financialRows.Where(row => row.Date < from).Sum(row => row.Debit - row.Credit);

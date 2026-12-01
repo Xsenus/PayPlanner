@@ -10,6 +10,8 @@ public sealed record ContractTerminationDebtDto(decimal WorkTotal, decimal PaidT
 {
     public ContractTerminationRemainderOfferDto? RemainderOffer { get; init; }
     public ContractTerminationRemainderInvoiceDto? RemainderInvoice { get; init; }
+    public ContractTerminationScheduleOfferDto? ScheduleOffer { get; init; }
+    public ContractTerminationScheduleReceiptDto? ScheduleReplacement { get; init; }
 }
 
 public sealed record ContractTerminationRemainderOfferDto(int BasisActId, string BasisActNumber, decimal Amount,
@@ -17,3 +19,9 @@ public sealed record ContractTerminationRemainderOfferDto(int BasisActId, string
 
 public sealed record ContractTerminationRemainderInvoiceDto(int PaymentId, string Number, int BasisActId,
     decimal Amount, DateOnly DueDate);
+
+public sealed record ContractTerminationScheduleOfferDto(int InvoicePaymentId, string Number, decimal Amount, decimal OldOutstanding,
+    int UnpaidCount, DateOnly EarliestDueDate, string Version);
+
+public sealed record ContractTerminationScheduleReceiptDto(int PaymentId, int InvoicePaymentId, decimal Amount,
+    DateOnly DueDate, IReadOnlyList<int> RetiredPaymentIds, Guid? DraftVersion = null);

@@ -176,18 +176,33 @@ export function parseInstallmentPaymentMetadata(systemNotes?: string | null): In
   }
 }
 
-export function deriveInstallmentPlanFromPayments(payments: Payment[]): InstallmentPlanInput | null {
+export function deriveInstallmentPlanFromPayments(payments: Payment[], replacedDuringTermination = false): InstallmentPlanInput | null {
   const metadataItems = payments
-    .filter((payment) => payment.documentKind !== 'Invoice')
-    .map((payment) => parseInstallmentPaymentMetadata(payment.systemNotes))
-    .filter((item): item is InstallmentPaymentMetadata => item !== null)
-    .sort((left, right) => left.sequence - right.sequence);
+    .filter(payment => payment.documentKind !== 'Invoice' && (!replacedDuringTermination || payment.status !== 'Cancelled'))
+    .flatMap(payment => {
+      const metadata = parseInstallmentPaymentMetadata(payment.systemNotes);
+      return metadata ? [{ payment, metadata }] : [];
+    })
+    .sort((left, right) => left.metadata.sequence - right.metadata.sequence);
 
-  if (metadataItems.length === 0) {
-    return null;
-  }
+  if (metadataItems.length === 0) return null;
 
-  const first = metadataItems[0];
+  const first = replacedDuringTermination
+    ? metadataItems.reduce((latest, item) => item.payment.id > latest.payment.id ? item : latest).metadata
+    : metadataItems[0].metadata;
+  let remainingMinor = Math.round(first.toPay * 100);
+  const items = replacedDuringTermination
+    ? metadataItems.map(({ payment }) => ({
+      date: toDateInputValue(payment.plannedDate || payment.date),
+      amount: payment.amount,
+      id: payment.id,
+    })).sort((left, right) => left.date.localeCompare(right.date) || left.id - right.id)
+      .map((item, index) => {
+        remainingMinor -= Math.round(item.amount * 100);
+        return { sequence: index + 1, date: item.date, payment: item.amount, principal: item.amount, interest: 0,
+          balance: Math.max(0, remainingMinor) / 100 };
+      })
+    : metadataItems.map(({ metadata }) => ({ ...metadata.item }));
 
   return {
     total: first.total,
@@ -202,6 +217,6 @@ export function deriveInstallmentPlanFromPayments(payments: Payment[]): Installm
     loanAmount: first.loanAmount ?? null,
     baseMonthlyPayment: first.baseMonthlyPayment ?? null,
     roundedMonthlyPayment: first.roundedMonthlyPayment ?? null,
-    items: metadataItems.map((item) => ({ ...item.item })),
+    items,
   };
 }

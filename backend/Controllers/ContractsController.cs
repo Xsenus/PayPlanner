@@ -1280,6 +1280,8 @@ public partial class ContractsController : ControllerBase
         {
             return originalStatus == ContractStatus.Terminated ? Ok(MapToDto(contract)) : BadRequest(UseTerminationAction);
         }
+        if (status == ContractStatus.Cancelled && await ContractScheduleReplacements(id).AnyAsync(ct))
+            return Conflict(new { message = LockedTerminationSchedule });
         if (status == ContractStatus.Cancelled && await InvoiceInstallmentSuspensions.HasActiveForContractAsync(_db, id, ct))
             return Conflict(new { message = InvoiceInstallmentSuspensions.ResumeBeforeClosing });
 
@@ -1711,6 +1713,16 @@ public partial class ContractsController : ControllerBase
             if (await InvoiceInstallmentSuspensions.Active(_db).AnyAsync(item => item.ContractId == id
                 && (status == ContractStatus.Cancelled || !normalized.InvoiceIds.Contains(item.RepresentativePaymentId)), ct))
                 return Conflict(new { message = "Возобновите график рассрочки перед аннулированием договора или исключением счёта." });
+            var schedule = await ContractScheduleReplacements(id).Select(item => new
+            {
+                item.RepresentativePaymentId,
+                item.ReplacementPayment.ClientId,
+                item.ReplacementPayment.LegalEntityId,
+            }).SingleOrDefaultAsync(ct);
+            if (schedule is not null && (status == ContractStatus.Cancelled || !normalized.InvoiceIds.Contains(schedule.RepresentativePaymentId)
+                    || !normalized.Clients.Select(link => (int?)link.ClientId).SequenceEqual(schedule.ClientId is int ownerId ? [ownerId] : [])
+                    || !normalized.LegalEntities.Select(link => (int?)link.LegalEntityId).SequenceEqual(schedule.LegalEntityId is int entityId ? [entityId] : [])))
+                return Conflict(new { message = LockedTerminationSchedule });
             var remainderBasis = await ContractRemainderInvoices(id).Select(item => new
             {
                 item.BasisActId,
@@ -1779,6 +1791,8 @@ public partial class ContractsController : ControllerBase
                 return forbidden;
             if (await InvoiceInstallmentSuspensions.HasActiveForContractAsync(_db, id, ct))
                 return Conflict(new { message = InvoiceInstallmentSuspensions.ResumeBeforeClosing });
+            if (await ContractScheduleReplacements(id).AnyAsync(ct))
+                return Conflict(new { message = LockedTerminationSchedule });
             if (await ContractRemainderInvoices(id).AnyAsync(ct))
                 return Conflict(new { message = ReviewRemainderInvoice });
             _db.Contracts.Remove(contract);
@@ -2079,11 +2093,13 @@ public partial class ContractsController : ControllerBase
             return forbidden;
         }
 
+        if (await ContractScheduleReplacements(id).AnyAsync(ct)) return Conflict(new { message = LockedTerminationSchedule });
         if (await ContractRemainderInvoices(id).AnyAsync(ct)) return Conflict(new { message = ReviewRemainderInvoice });
         try
         {
             await _documentSeller.UpdateSelectionAsync(contract, request.CompanyId, request.BranchId, ct,
-                async token => await CanUseContractSellerAsync(id, edit: true, token) && !await ContractRemainderInvoices(id).AnyAsync(token));
+                async token => await CanUseContractSellerAsync(id, edit: true, token)
+                    && !await ContractRemainderInvoices(id).AnyAsync(token) && !await ContractScheduleReplacements(id).AnyAsync(token));
         }
         catch (SellerSelectionException error) { return BadRequest(new { message = error.Message }); }
         catch (SellerSnapshotConflictException error) { return Conflict(new { message = error.Message }); }
@@ -2785,6 +2801,11 @@ public partial class ContractsController : ControllerBase
                 .AnyAsync(item => (actIds.Contains(item.BasisActId) || invoiceIds.Contains(item.PaymentId) || paymentIds.Contains(item.PaymentId))
                     && _db.ContractTerminationProcesses.Any(process => process.Id == item.ProcessId && process.ContractId != contractId), ct))
             return (Conflict(new { message = ReviewRemainderInvoice }), null, null, false, null, null, [], [], [], [], []);
+        if ((invoiceIds.Count > 0 || paymentIds.Count > 0) && await _db.TerminationScheduleReplacements.AsNoTracking()
+            .AnyAsync(item => (invoiceIds.Contains(item.RepresentativePaymentId) || paymentIds.Contains(item.ReplacementPaymentId)
+                    || item.RetiredInstallments.Any(old => paymentIds.Contains(old.PaymentId)))
+                && _db.ContractTerminationProcesses.Any(process => process.Id == item.ProcessId && process.ContractId != contractId), ct))
+            return (Conflict(new { message = LockedTerminationSchedule }), null, null, false, null, null, [], [], [], [], []);
         if (billingMode == ContractBillingMode.Fixed && normalizedAmount.HasValue)
         {
             var invoiceAmountTotal = invoiceIds.Count == 0
@@ -3048,6 +3069,9 @@ public partial class ContractsController : ControllerBase
         }
 
         var paymentTargets = paymentIds.Distinct().ToHashSet();
+        var schedule = ContractScheduleReplacements(contract.Id);
+        paymentTargets.UnionWith(await schedule.Select(item => item.ReplacementPaymentId).ToArrayAsync(ct));
+        paymentTargets.UnionWith(await schedule.SelectMany(item => item.RetiredInstallments).Select(item => item.PaymentId).ToArrayAsync(ct));
         var paymentCandidates = await _db.Payments
             .Where(x => x.DocumentKind != DocumentKind.Invoice && (x.ContractId == contract.Id || paymentTargets.Contains(x.Id)))
             .ToListAsync(ct);

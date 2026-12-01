@@ -132,6 +132,7 @@ vi.mock('../../services/api', async (importOriginal) => ({
     createContractTerminationServiceAct: vi.fn(),
     getContractTerminationDebt: vi.fn(),
     createContractTerminationRemainderInvoice: vi.fn(),
+    replaceContractTerminationSchedule: vi.fn(),
     keepContractTerminationDebt: vi.fn(),
     recordContractTerminationWorkDispute: vi.fn(),
     sendContractTerminationWorkDetails: vi.fn(),
@@ -1395,6 +1396,55 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.keepContractTerminationDebt).toHaveBeenCalledWith(77, {
       draftId: draft.id, draftVersion: draft.version, reconciliationVersionId: closingVersionId,
       signatureExceptionId: undefined, version: 'debt-preview',
+    }, expect.any(AbortSignal));
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
+  });
+
+  it('replaces original unpaid installments with one payment after entering the new due date', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.tasks.canView = true;
+    const draft = { ...closingDraft, terms: 'Заменить график одним платежом' };
+    const check = { hasUnpaidInvoices: true, version: 'reviewed-invoices', draft };
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue(check);
+    vi.mocked(apiService.getContractTerminationWork).mockResolvedValue({
+      date: draft.terminationDate, version: 'work-v1', paidTotal: 40000, needsReview: false, tasks: [], tariffs: [],
+      saved: { workTotal: 100000, paidTotal: 40000, difference: 60000, settlement: 'debt', mode: 'selected',
+        confirmedAtUtc: '2026-05-21T10:00:00Z', lines: [{ description: 'Работы', unit: 'шт', rate: 100000, quantity: 1, amount: 100000 }] },
+    });
+    const candidate: ContractTerminationDebt = {
+      workTotal: 100000, paidTotal: 40000, debt: 60000, reconciliationBalance: 60000, outstanding: 80000,
+      shortfall: 0, excess: 20000, reconciliationVersionId: closingVersionId, invoices: [],
+      scheduleOffer: { invoicePaymentId: 94, number: '1988', amount: 60000, oldOutstanding: 80000,
+        unpaidCount: 2, earliestDueDate: '2026-05-25', version: 'schedule-v1' },
+      message: 'Оставшиеся платежи превышают подтверждённый долг.',
+    };
+    const getDebt = vi.mocked(apiService.getContractTerminationDebt);
+    getDebt.mockResolvedValue(candidate);
+    const replace = vi.mocked(apiService.replaceContractTerminationSchedule);
+    replace.mockReset().mockImplementationOnce(async () => {
+      const receipt = { paymentId: 101, invoicePaymentId: 94, amount: 60000, dueDate: '2026-05-27',
+        retiredPaymentIds: [97, 98], draftVersion: 'debt-v3' };
+      getDebt.mockResolvedValue({ ...candidate, outstanding: 60000, excess: 0, scheduleOffer: null,
+        scheduleReplacement: receipt, confirmedAtUtc: '2026-05-25T12:00:00Z', message: 'Новый платёж сохранён.' });
+      vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({ ...check, draft: { ...draft, version: 'debt-v3' } });
+      return receipt;
+    });
+
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    fireEvent.click(await form.findByRole('button', { name: 'Рассчитать фактически оказанные услуги' }));
+    const button = await form.findByRole('button', { name: 'Заменить график одним платежом' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.change(form.getByLabelText('Срок нового платежа'), { target: { value: '2026-05-24' } });
+    expect(button.disabled).toBe(true);
+    fireEvent.change(form.getByLabelText('Срок нового платежа'), { target: { value: '2026-05-27' } });
+    fireEvent.click(button);
+    expect((await form.findByRole('link', { name: 'Новый график по счёту' })).getAttribute('href')).toBe('/invoices/94');
+    expect(replace).toHaveBeenCalledOnce();
+    expect(replace).toHaveBeenCalledWith(77, {
+      draftId: draft.id, draftVersion: draft.version, reconciliationVersionId: closingVersionId,
+      signatureExceptionId: undefined, version: 'schedule-v1', dueDate: '2026-05-27',
     }, expect.any(AbortSignal));
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });

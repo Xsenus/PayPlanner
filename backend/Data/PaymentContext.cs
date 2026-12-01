@@ -662,6 +662,36 @@ public class PaymentContext : DbContext
             entity.HasIndex(item => item.BasisActId).IsUnique();
         });
 
+        modelBuilder.Entity<TerminationScheduleReplacement>(entity =>
+        {
+            entity.ToTable("TerminationScheduleReplacements", table => table.HasCheckConstraint(
+                "CK_TerminationScheduleReplacements_Amounts",
+                """ "AmountMinor" > 0 AND "CreatedByUserId" > 0 AND "ReplacementPaymentId" <> "RepresentativePaymentId" """));
+            entity.HasKey(item => item.ProcessId);
+            entity.Property(item => item.ProcessId).ValueGeneratedNever();
+            entity.HasOne<ContractTerminationProcess>().WithOne().HasForeignKey<TerminationScheduleReplacement>(item => item.ProcessId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Invoice>().WithOne().HasForeignKey<TerminationScheduleReplacement>(item => item.InvoiceId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Payment>().WithMany().HasForeignKey(item => item.RepresentativePaymentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.ReplacementPayment).WithOne()
+                .HasForeignKey<TerminationScheduleReplacement>(item => item.ReplacementPaymentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ContractTerminationReconciliationVersion>().WithMany().HasForeignKey(item => item.ReconciliationVersionId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<TerminationRetiredInstallment>(entity =>
+        {
+            entity.ToTable("TerminationRetiredInstallments", table => table.HasCheckConstraint(
+                "CK_TerminationRetiredInstallments_Amount", """ "AmountMinor" > 0 """));
+            entity.HasKey(item => item.PaymentId);
+            entity.Property(item => item.PaymentId).ValueGeneratedNever();
+            entity.HasOne<Payment>().WithOne().HasForeignKey<TerminationRetiredInstallment>(item => item.PaymentId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.Replacement).WithMany(item => item.RetiredInstallments).HasForeignKey(item => item.ProcessId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
         // ------------------ Contract ------------------
         modelBuilder.Entity<Contract>(entity =>
         {
@@ -5716,6 +5746,8 @@ public class PaymentContext : DbContext
     public DbSet<ContractTerminationProcess> ContractTerminationProcesses => Set<ContractTerminationProcess>();
     public DbSet<InvoiceAccrualReversal> InvoiceAccrualReversals => Set<InvoiceAccrualReversal>();
     public DbSet<TerminationRemainderInvoice> TerminationRemainderInvoices => Set<TerminationRemainderInvoice>();
+    public DbSet<TerminationScheduleReplacement> TerminationScheduleReplacements => Set<TerminationScheduleReplacement>();
+    public DbSet<TerminationRetiredInstallment> TerminationRetiredInstallments => Set<TerminationRetiredInstallment>();
     public DbSet<InvoiceAccrualReversalLine> InvoiceAccrualReversalLines => Set<InvoiceAccrualReversalLine>();
 
     public DbSet<ContractTerminationConfirmationRequest> ContractTerminationConfirmationRequests => Set<ContractTerminationConfirmationRequest>();

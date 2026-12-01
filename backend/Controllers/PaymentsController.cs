@@ -241,6 +241,9 @@ public class PaymentsController : ControllerBase
             var visibility = await ResolvePaymentsVisibilityAsync(ct);
             if (visibility is null) return AccessDenied();
             if (!await CanAccessPaymentAsync(id, visibility, ct)) return NotFound();
+            if (await _db.TerminationRetiredInstallments.AsNoTracking().AnyAsync(item => item.PaymentId == id, ct)
+                || await _db.TerminationScheduleReplacements.AsNoTracking().AnyAsync(item => item.ReplacementPaymentId == id, ct))
+                return Conflict(new { message = ContractsController.LockedTerminationSchedule });
             return await write(scope);
         }, ct);
 
@@ -1911,6 +1914,15 @@ public class PaymentsController : ControllerBase
         if (transferProtectionError is not null) return transferProtectionError;
         if (await _db.TerminationRemainderInvoices.AsNoTracking().AnyAsync(item => item.PaymentId == id, ct))
             return Conflict(new { message = InvoicesController.LockedTerminationRemainder });
+        if (await _db.TerminationRetiredInstallments.AsNoTracking().AnyAsync(item => item.PaymentId == id, ct))
+            return Conflict(new { message = ContractsController.LockedTerminationSchedule });
+        if (await _db.TerminationScheduleReplacements.AsNoTracking()
+                .AnyAsync(item => item.ReplacementPaymentId == id, ct)
+            && (model.Status == PaymentStatus.Cancelled || model.Amount != e.Amount || model.ClientId != e.ClientId
+                || model.LegalEntityId != e.LegalEntityId || model.ContractId != e.ContractId || model.ClientCaseId != e.ClientCaseId
+                || model.PlannedDate != default && model.PlannedDate.Date != InvoicePaymentStateService.EffectivePlannedDate(e)
+                || model.Status != PaymentStatus.Completed && model.Date.Date != e.Date.Date))
+            return Conflict(new { message = ContractsController.LockedTerminationSchedule });
         var originalTransferPayment = (Payment)_db.Entry(e).CurrentValues.ToObject();
 
         if (model.IncomeTypeId.HasValue)

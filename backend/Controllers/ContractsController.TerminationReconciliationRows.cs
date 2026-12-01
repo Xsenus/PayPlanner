@@ -13,7 +13,8 @@ public partial class ContractsController
     private static (IReadOnlyList<ContractTerminationReconciliationRowDto>? Rows, string? Issue) BuildTerminationReconciliationRows(
         IReadOnlyList<Payment> invoices, IReadOnlyList<Payment> payments, IReadOnlyList<Act> acts,
         IReadOnlyList<ReconciliationMovement> movements, IReadOnlyList<ClientBalanceTransaction> clientBalance,
-        IReadOnlyDictionary<int, PostedInvoiceAccrualReversal> reversals, IReadOnlySet<int> remainderIds, DateOnly through,
+        IReadOnlyDictionary<int, PostedInvoiceAccrualReversal> reversals, IReadOnlySet<int> remainderIds,
+        IReadOnlySet<int> retiredScheduleIds, DateOnly through,
         out IReadOnlyDictionary<int, decimal> effectiveInvoiceAccruals)
     {
         effectiveInvoiceAccruals = new Dictionary<int, decimal>();
@@ -52,7 +53,8 @@ public partial class ContractsController
             if (!cancelled && DateOnly.FromDateTime(invoiceDate) <= through)
             {
                 var cancelledInstallments = related.Where(item => InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(item)
-                    && item.Status == PaymentStatus.Cancelled && (reversal is null || !reversal.Adjustments.ContainsKey(item.Id))).ToArray();
+                    && item.Status == PaymentStatus.Cancelled && !retiredScheduleIds.Contains(item.Id)
+                    && (reversal is null || !reversal.Adjustments.ContainsKey(item.Id))).ToArray();
                 if (cancelledInstallments.Any(item => item.InvoiceCancelledAt is not DateTime cancelledAt
                         || cancelledAt.Date < invoiceDate.Date || item.Amount <= 0 || item.PaidAmount != 0m || item.IsPaid
                         || item.PaidDate.HasValue || item.LastPaymentDate.HasValue))

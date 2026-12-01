@@ -1513,7 +1513,7 @@ public class AccountsController : ControllerBase
         }
 
         var generatedInstallments = payments
-            .Where(payment => payment.Id != representativePaymentId && payment.HasInstallmentMarker)
+            .Where(payment => payment.Id != representativePaymentId && payment.Status != PaymentStatus.Cancelled && payment.HasInstallmentMarker)
             .ToList();
         var generatedInstallmentTotal = generatedInstallments.Sum(payment => payment.Amount);
 

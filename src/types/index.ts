@@ -4167,6 +4167,15 @@ export interface ContractTerminationRemainderInvoice {
   dueDate: string;
 }
 
+export interface ContractTerminationScheduleReceipt {
+  paymentId: number;
+  invoicePaymentId: number;
+  amount: number;
+  dueDate: string;
+  retiredPaymentIds: number[];
+  draftVersion?: string | null;
+}
+
 export interface ContractTerminationDebt {
   workTotal: number;
   paidTotal: number;
@@ -4185,6 +4194,9 @@ export interface ContractTerminationDebt {
   draftVersion?: string | null;
   remainderOffer?: { basisActId: number; basisActNumber: string; amount: number; issueDate: string; version: string } | null;
   remainderInvoice?: ContractTerminationRemainderInvoice | null;
+  scheduleOffer?: { invoicePaymentId: number; number: string; amount: number; oldOutstanding: number;
+    unpaidCount: number; earliestDueDate: string; version: string } | null;
+  scheduleReplacement?: ContractTerminationScheduleReceipt | null;
 }
 
 export type ContractTerminationWorkDisputeAction = 'details' | 'meeting' | 'manager';
@@ -4573,6 +4585,7 @@ export interface Invoice {
   outstandingAmount?: number | null;
   accrualReversal?: InvoiceAccrualReversal | null;
   terminationBasisActId?: number | null;
+  hasTerminationReplacementSchedule?: boolean;
   type: 'Income' | 'Expense';
   status: PaymentStatus;
   workflowStatus?: InvoiceWorkflowStatus;

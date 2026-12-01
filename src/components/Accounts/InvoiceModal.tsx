@@ -1070,7 +1070,8 @@ export function InvoiceModal({
   const [storedDisplayPayments, setDisplayPayments] = useState<Payment[]>(visibleRelatedPayments);
   const displayPayments = canViewPayments ? storedDisplayPayments : EMPTY_RELATED_PAYMENTS;
   const [amountReconciliationDialog, setAmountReconciliationDialog] = useState<InvoiceAmountReconciliation | null>(null);
-  const [installmentPlan, setInstallmentPlan] = useState<InstallmentPlanInput | null>(() => cloneInstallmentPlan(deriveInstallmentPlanFromPayments(visibleRelatedPayments)));
+  const [installmentPlan, setInstallmentPlan] = useState<InstallmentPlanInput | null>(() =>
+    cloneInstallmentPlan(deriveInstallmentPlanFromPayments(visibleRelatedPayments, invoice?.hasTerminationReplacementSchedule)));
   const [installmentModalOpen, setInstallmentModalOpen] = useState(false);
   const [installmentPlanTouched, setInstallmentPlanTouched] = useState(false);
   const [documentPreviewHtml, setDocumentPreviewHtml] = useState('');
@@ -1611,8 +1612,8 @@ export function InvoiceModal({
   const counterpartyPlaceholder = isIncome ? 'Выберите клиента' : 'Выберите поставщика';
   const counterpartyOpenCardLabel = isIncome ? 'Открыть карточку клиента' : 'Открыть карточку поставщика';
   const relatedInstallmentPlan = useMemo(
-    () => cloneInstallmentPlan(deriveInstallmentPlanFromPayments(visibleRelatedPayments)),
-    [visibleRelatedPayments],
+    () => cloneInstallmentPlan(deriveInstallmentPlanFromPayments(visibleRelatedPayments, invoice?.hasTerminationReplacementSchedule)),
+    [invoice?.hasTerminationReplacementSchedule, visibleRelatedPayments],
   );
   const editorDraftOwner = useDocumentDeliveryOwner(JSON.stringify([open, mode, presentation,
     invoice?.invoiceEntityId ?? invoice?.id ?? null, currentUser?.id, currentUser?.role?.id, currentUser?.role?.name,
@@ -4326,6 +4327,11 @@ export function InvoiceModal({
                     </div>
                   </div>
                 </div>
+                {invoice?.hasTerminationReplacementSchedule ? (
+                  <p className="mt-2 text-sm text-slate-600">
+                    График обновлён при расторжении. Оплату можно отметить по новому платежу или связать с банковским поступлением.
+                  </p>
+                ) : null}
                 {invoice?.terminationBasisActId != null ? (
                   <p className="mt-2 text-sm text-slate-600">
                     Счёт на остаток по подписанному акту. Здесь можно отметить полную оплату,
@@ -4665,8 +4671,8 @@ export function InvoiceModal({
             </div>
             <div className="flex flex-wrap gap-1 rounded-md border border-slate-200 bg-slate-50 p-1">
               <button type="button" onClick={() => void handlePageAction('copy')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canCreateInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Copy className="h-4 w-4" />Копировать</button>
-              <button type="button" onClick={() => void handlePageAction('paid')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Check className="h-4 w-4" />Оплачен</button>
-              <button type="button" onClick={() => void handlePageAction('cancel')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Ban className="h-4 w-4" />Отменен</button>
+              <button type="button" onClick={() => void handlePageAction('paid')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice || invoice?.hasTerminationReplacementSchedule} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Check className="h-4 w-4" />Оплачен</button>
+              <button type="button" onClick={() => void handlePageAction('cancel')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice || invoice?.hasTerminationReplacementSchedule} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Ban className="h-4 w-4" />Отменен</button>
               <button type="button" onClick={() => void handlePageAction('delete')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canDeleteInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Trash2 className="h-4 w-4" />Удалить</button>
             </div>
           </div>

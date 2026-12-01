@@ -25,6 +25,26 @@ function createPayment(overrides: Partial<Payment> = {}): Payment {
 }
 
 describe('installmentPlan', () => {
+  it('shows paid installments and the new due date after a schedule replacement', () => {
+    function installment(id: number, sequence: number, amount: number, total: number, date: string, status: Payment['status']) {
+      return createPayment({
+        id, date, plannedDate: date, amount, status,
+        systemNotes: INSTALLMENT_PAYMENT_MARKER + ' ' + JSON.stringify({
+          sequence, total: 100000, toPay: total, months: total === 120000 ? 3 : 2,
+          startDate: '2026-05-10', item: { sequence, date, payment: amount, principal: amount },
+        }),
+      });
+    }
+    const paid = installment(20, 1, 40000, 120000, '2026-05-10', 'Completed');
+    const removed = installment(21, 2, 80000, 120000, '2026-06-10', 'Cancelled');
+    const replacement = installment(22, 2, 60000, 100000, '2026-07-01', 'Pending');
+    expect(deriveInstallmentPlanFromPayments([paid, removed, replacement], true)).toMatchObject({
+      toPay: 100000,
+      months: 2,
+      items: [{ sequence: 1, payment: 40000 }, { sequence: 2, payment: 60000, date: '2026-07-01' }],
+    });
+  });
+
   it('returns null when payments do not contain installment metadata', () => {
     const result = deriveInstallmentPlanFromPayments([
       createPayment({

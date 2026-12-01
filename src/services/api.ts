@@ -3969,6 +3969,15 @@ export class ApiService {
     });
   }
 
+  async replaceContractTerminationSchedule(id: number, input: {
+    draftId: string; draftVersion: string; reconciliationVersionId: string; signatureExceptionId?: string | null;
+    version: string; dueDate: string;
+  }, signal: AbortSignal) {
+    return this.request<ContractTerminationScheduleReceipt>('/contracts/' + id + '/termination-debt/replace-schedule', {
+      method: 'POST', body: JSON.stringify(input), signal, cache: 'no-store',
+    });
+  }
+
   async getContractTerminationReconciliationReadiness(
     id: number, draftId: string, draftVersion: string, date: string, signal: AbortSignal,
   ) {
@@ -10461,6 +10470,7 @@ import type {
   ContractTerminationWorkDisputeMutation,
   ContractTerminationDebt,
   ContractTerminationRemainderInvoice,
+  ContractTerminationScheduleReceipt,
   ContractTerminationReconciliationDisputeFiles,
   ContractTerminationDisputeProtocolInput,
   ContractTerminationReconciliationRejection,

@@ -193,6 +193,18 @@ export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion
       setDebtReload(value => value + 1);
     });
 
+  const replaceSchedule = (debt: ContractTerminationDebt, dueDate: string) =>
+    submit('Не удалось заменить график.', async (signal, current) => {
+      if (!debt.scheduleOffer || !debt.reconciliationVersionId) return;
+      const result = await apiService.replaceContractTerminationSchedule(contractId, {
+        draftId, draftVersion, reconciliationVersionId: debt.reconciliationVersionId,
+        signatureExceptionId: debt.signatureExceptionId, version: debt.scheduleOffer.version, dueDate,
+      }, signal);
+      if (!current()) return;
+      if (result.paymentId <= 0 || !result.draftVersion) throw new Error('CRM не подтвердила замену графика.');
+      onConfirmed(result.draftVersion);
+    });
+
   const locked = disabled || busy;
   const display = preview?.result ?? source?.saved;
   const taskById = new Map(source?.tasks.map(task => [task.id, task]));
@@ -329,7 +341,8 @@ export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion
         {source.saved?.settlement === 'debt' && !preview && !source.needsReview && (!source.dispute || source.dispute.resolvedAtUtc)
           ? <ContractTerminationDebtPanel key={debtReload} contractId={contractId} draftId={draftId} draftVersion={draftVersion}
             settlementRevision={settlementRevision} owner={owner} disabled={locked} onKeep={debt => void keepDebt(debt)}
-            onCreateRemainder={(debt, dueDate) => void createRemainderInvoice(debt, dueDate)} />
+            onCreateRemainder={(debt, dueDate) => void createRemainderInvoice(debt, dueDate)}
+            onReplaceSchedule={(debt, dueDate) => void replaceSchedule(debt, dueDate)} />
           : null}
       </> : null}
     </section>

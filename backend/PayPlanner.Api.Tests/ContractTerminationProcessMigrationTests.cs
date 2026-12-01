@@ -792,6 +792,85 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         Assert.Equal(100m, await db.Acts.Where(item => item.Id == act.Id).Select(item => item.Amount).SingleAsync());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReplacementScheduleMigrationPreservesPaymentHistoryOnRollback(bool postgres)
+    {
+        await using var database = postgres ? await template.CreateDatabaseAsync("pp_term_schedule_migration_") : null;
+        await using var sqlite = postgres ? null : new SqliteConnection("Data Source=:memory:");
+        if (sqlite is not null) await sqlite.OpenAsync();
+        await using PaymentContext db = postgres
+            ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database!.ConnectionString).Options)
+            : new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(sqlite!).UsePayPlannerSqliteMigrations().Options);
+        var previous = postgres ? "20261201170821_RecordTerminationRemainderInvoicePostgres" : "20261201170813_RecordTerminationRemainderInvoice";
+        await db.Database.MigrateAsync(previous);
+        var date = new DateTime(2026, 5, 1);
+        var contract = new Contract { Number = "СИН-ГРАФИК", Date = date };
+        var invoice = new Invoice { Number = "СИН-СЧЁТ-ГРАФИК", Date = date };
+        var representative = new Payment { Invoice = invoice, Date = date, Amount = 100m, DocumentKind = DocumentKind.Invoice };
+        var retired = new Payment { Invoice = invoice, Date = date.AddDays(4), Amount = 100m, DocumentKind = DocumentKind.Payment };
+        db.AddRange(contract, representative, retired);
+        await db.SaveChangesAsync();
+        var draft = Draft(contract.Id, "Замена оставшихся взносов");
+        await SeedPreviousDraftAsync(db, draft);
+        var version = new ContractTerminationReconciliationVersion
+        {
+            Id = Guid.NewGuid(),
+            ProcessId = draft.Id,
+            CompanyId = 1,
+            ClientId = 2,
+            PeriodFrom = DateOnly.FromDateTime(date),
+            PeriodTo = DateOnly.FromDateTime(date),
+            ContentSha256 = new string('A', 64),
+            SnapshotJson = "{}",
+            Pdf = "%PDF-1.7"u8.ToArray(),
+            PreparedByUserId = 3,
+            PreparedAtUtc = DateTime.UnixEpoch,
+        };
+        db.Add(version);
+        await db.SaveChangesAsync();
+        await db.Database.MigrateAsync();
+        Assert.False(db.Database.HasPendingModelChanges());
+        Assert.Empty(await db.TerminationScheduleReplacements.ToArrayAsync());
+        await db.Database.MigrateAsync(previous);
+        await db.Database.MigrateAsync();
+        var due = date.AddDays(10);
+        var replacement = new Payment { Invoice = invoice, Date = due, Amount = 100m, DocumentKind = DocumentKind.Payment };
+        db.TerminationScheduleReplacements.Add(new()
+        {
+            ProcessId = draft.Id,
+            RepresentativePaymentId = representative.Id,
+            ReplacementPayment = replacement,
+            ReconciliationVersionId = version.Id,
+            InvoiceId = invoice.Id,
+            AmountMinor = 10000L,
+            DueDate = DateOnly.FromDateTime(due),
+            CreatedAtUtc = DateTime.UnixEpoch,
+            CreatedByUserId = 3,
+            RetiredInstallments = { new() { PaymentId = retired.Id, AmountMinor = 10000L } },
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => db.TerminationRetiredInstallments
+            .ExecuteUpdateAsync(update => update.SetProperty(item => item.AmountMinor, 0L)));
+        if (postgres)
+        {
+            var error = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(previous));
+            Assert.Equal(PostgresErrorCodes.CheckViolation, error.SqlState);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(previous));
+            Assert.Equal(19, error.SqliteErrorCode);
+        }
+        var saved = await db.TerminationScheduleReplacements.AsNoTracking().Include(item => item.RetiredInstallments).SingleAsync();
+        Assert.Equal(replacement.Id, saved.ReplacementPaymentId);
+        Assert.Equal(retired.Id, Assert.Single(saved.RetiredInstallments).PaymentId);
+        Assert.Equal(100m, await db.Payments.Where(item => item.Id == retired.Id).Select(item => item.Amount).SingleAsync());
+    }
+
     private static Task SeedPreviousDraftAsync(PaymentContext db, ContractTerminationProcess draft) =>
         db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO "ContractTerminationProcesses"

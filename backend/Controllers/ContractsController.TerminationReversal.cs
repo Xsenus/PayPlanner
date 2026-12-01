@@ -144,6 +144,8 @@ public partial class ContractsController
         if (invoice.InvoiceId is not int invoiceId || invoice.Type != PaymentType.Income
             || invoice.IsPaid || invoice.Status is PaymentStatus.Completed or PaymentStatus.Cancelled)
             return "Состояние исходного счёта требует отдельной сверки.";
+        if (await _db.TerminationScheduleReplacements.AsNoTracking().AnyAsync(item => item.InvoiceId == invoiceId, ct))
+            return LockedTerminationSchedule;
         if (await _db.TerminationRemainderInvoices.AsNoTracking().AnyAsync(item => item.InvoiceId == invoiceId, ct))
             return InvoicesController.LockedTerminationRemainder;
         if (await InvoiceInstallmentSuspensions.Active(_db).AnyAsync(item => item.InvoiceId == invoiceId, ct))

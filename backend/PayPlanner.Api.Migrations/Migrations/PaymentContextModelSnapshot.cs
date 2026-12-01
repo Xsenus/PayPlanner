@@ -13660,6 +13660,74 @@ namespace PayPlanner.Api.Migrations
                         });
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.TerminationRetiredInstallment", b =>
+                {
+                    b.Property<int>("PaymentId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("AmountMinor")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("ProcessId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("PaymentId");
+
+                    b.HasIndex("ProcessId");
+
+                    b.ToTable("TerminationRetiredInstallments", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_TerminationRetiredInstallments_Amount", " \"AmountMinor\" > 0 ");
+                        });
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.TerminationScheduleReplacement", b =>
+                {
+                    b.Property<Guid>("ProcessId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("AmountMinor")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("CreatedByUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateOnly>("DueDate")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("InvoiceId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("ReconciliationVersionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("ReplacementPaymentId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("RepresentativePaymentId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("ProcessId");
+
+                    b.HasIndex("InvoiceId")
+                        .IsUnique();
+
+                    b.HasIndex("ReconciliationVersionId");
+
+                    b.HasIndex("ReplacementPaymentId")
+                        .IsUnique();
+
+                    b.HasIndex("RepresentativePaymentId");
+
+                    b.ToTable("TerminationScheduleReplacements", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_TerminationScheduleReplacements_Amounts", " \"AmountMinor\" > 0 AND \"CreatedByUserId\" > 0 AND \"ReplacementPaymentId\" <> \"RepresentativePaymentId\" ");
+                        });
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.TimezoneDictionaryItem", b =>
                 {
                     b.Property<int>("Id")
@@ -17387,6 +17455,58 @@ namespace PayPlanner.Api.Migrations
                     b.Navigation("Payment");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.TerminationRetiredInstallment", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.Payment", null)
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.TerminationRetiredInstallment", "PaymentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.TerminationScheduleReplacement", "Replacement")
+                        .WithMany("RetiredInstallments")
+                        .HasForeignKey("ProcessId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Replacement");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.TerminationScheduleReplacement", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.Invoice", null)
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.TerminationScheduleReplacement", "InvoiceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationProcess", null)
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.TerminationScheduleReplacement", "ProcessId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationReconciliationVersion", null)
+                        .WithMany()
+                        .HasForeignKey("ReconciliationVersionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.Payment", "ReplacementPayment")
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.TerminationScheduleReplacement", "ReplacementPaymentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.Payment", null)
+                        .WithMany()
+                        .HasForeignKey("RepresentativePaymentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("ReplacementPayment");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.User", b =>
                 {
                     b.HasOne("PayPlanner.Api.Models.User", "ApprovedBy")
@@ -17940,6 +18060,11 @@ namespace PayPlanner.Api.Migrations
             modelBuilder.Entity("PayPlanner.Api.Models.TaskJournalTemplate", b =>
                 {
                     b.Navigation("Participants");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.TerminationScheduleReplacement", b =>
+                {
+                    b.Navigation("RetiredInstallments");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.User", b =>

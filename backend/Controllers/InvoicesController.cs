@@ -779,10 +779,13 @@ public class InvoicesController : ControllerBase
         if (await _db.TerminationRemainderInvoices.AsNoTracking().AnyAsync(item => item.PaymentId == id, ct))
             return Conflict(new { message = LockedTerminationRemainder });
 
+        if (payment.InvoiceId is int invoiceId && await HasTerminationReplacementScheduleAsync(invoiceId, ct))
+            return Conflict(new { message = ContractsController.LockedTerminationSchedule });
         try
         {
             await _documentSeller.UpdateSelectionAsync(payment, request.CompanyId, request.BranchId, ct,
-                token => CanUseInvoiceSellerAsync(id, edit: true, token));
+                async token => await CanUseInvoiceSellerAsync(id, edit: true, token)
+                    && (payment.InvoiceId is not int entityId || !await HasTerminationReplacementScheduleAsync(entityId, token)));
         }
         catch (SellerSelectionException error) { return BadRequest(new { message = error.Message }); }
         catch (SellerSnapshotConflictException error) { return Conflict(new { message = error.Message }); }
@@ -1044,6 +1047,8 @@ public class InvoicesController : ControllerBase
         await LockInvoiceCancellationAggregateAsync(invoiceEntityId.Value, ct);
         if (await _db.TerminationRemainderInvoices.AsNoTracking().AnyAsync(item => item.InvoiceId == invoiceEntityId.Value, ct))
             return Conflict(new { message = LockedTerminationRemainder });
+        if (await HasTerminationReplacementScheduleAsync(invoiceEntityId.Value, ct))
+            return Conflict(new { message = ContractsController.LockedTerminationSchedule });
         if (await PostedInvoiceAccrualReversal.ExistsAsync(_db, invoiceEntityId.Value, ct))
             return Conflict(new { message = PostedInvoiceAccrualReversal.LockedInvoiceMessage });
         if (await InvoiceInstallmentSuspensions.Active(_db).AnyAsync(item => item.InvoiceId == invoiceEntityId.Value, ct))
@@ -1829,6 +1834,8 @@ public class InvoicesController : ControllerBase
         if (existingInvoiceEntityId.HasValue && existingInvoiceEntityId.Value > 0)
         {
             await LockInvoiceAggregateAsync(existingInvoiceEntityId.Value, ct);
+            if (await HasTerminationReplacementScheduleAsync(existingInvoiceEntityId.Value, ct))
+                return Conflict(new { message = ContractsController.LockedTerminationSchedule });
             if (await PostedInvoiceAccrualReversal.ExistsAsync(_db, existingInvoiceEntityId.Value, ct))
                 return Conflict(new { message = PostedInvoiceAccrualReversal.LockedInvoiceMessage });
             if (await InvoiceInstallmentSuspensions.Active(_db).AnyAsync(item => item.InvoiceId == existingInvoiceEntityId.Value
@@ -2852,6 +2859,8 @@ public class InvoicesController : ControllerBase
             return Forbid();
         }
 
+        if (await HasTerminationReplacementScheduleAsync(invoiceEntityId, ct))
+            return Conflict(new { message = ContractsController.LockedTerminationSchedule });
         if (await _db.Payments.Where(p => p.InvoiceId == invoiceEntityId).HasAmbiguousInvoiceLinksAsync(ct))
             return Conflict(new { message = InvoiceQueryExtensions.ConflictMessage });
 
@@ -3182,6 +3191,9 @@ public class InvoicesController : ControllerBase
         }
 
         var invoiceEntityIds = GetInvoiceEntityIdsToDelete(paymentList);
+        if (invoiceEntityIds.Count > 0 && await _db.TerminationScheduleReplacements.AsNoTracking()
+            .AnyAsync(item => invoiceEntityIds.Contains(item.InvoiceId), ct))
+            return Conflict(new { message = ContractsController.LockedTerminationSchedule });
         if (invoiceEntityIds.Count > 0 && await _db.TerminationRemainderInvoices.AsNoTracking()
             .AnyAsync(item => invoiceEntityIds.Contains(item.InvoiceId), ct))
             return Conflict(new { message = LockedTerminationRemainder });
@@ -5056,8 +5068,14 @@ public class InvoicesController : ControllerBase
             var basisActs = await _db.TerminationRemainderInvoices.AsNoTracking()
                 .Where(item => invoiceEntityIds.Contains(item.InvoiceId))
                 .ToDictionaryAsync(item => item.PaymentId, item => item.BasisActId, ct);
+            var scheduleIds = await _db.TerminationScheduleReplacements.AsNoTracking()
+                .Where(item => invoiceEntityIds.Contains(item.InvoiceId)).Select(item => item.RepresentativePaymentId).ToArrayAsync(ct);
+            var replacedSchedules = scheduleIds.ToHashSet();
             foreach (var item in items)
+            {
                 if (basisActs.TryGetValue(item.Id, out var basisActId)) item.TerminationBasisActId = basisActId;
+                item.HasTerminationReplacementSchedule = replacedSchedules.Contains(item.Id);
+            }
         }
 
         var legacyGroupKeys = items
@@ -5870,7 +5888,7 @@ public class InvoicesController : ControllerBase
         return requestedDueDate.Value;
     }
 
-    private void ApplyInstallmentPayment(
+    internal static void ApplyInstallmentPayment(
         Payment payment,
         Payment invoicePayment,
         UpsertInvoiceRequest request,
@@ -7387,7 +7405,8 @@ public class InvoicesController : ControllerBase
         var invoicePayments = await _db.Payments
             .AsNoTracking()
             .Where(p =>
-                p.InvoiceId == invoiceId.Value)
+                p.InvoiceId == invoiceId.Value
+                && !_db.TerminationRetiredInstallments.Any(item => item.PaymentId == p.Id))
             .Select(p => new { p.Id, p.Date, p.PlannedDate, p.Amount, p.DocumentKind, p.SystemNotes })
             .ToListAsync(ct);
 
@@ -7495,6 +7514,9 @@ public class InvoicesController : ControllerBase
         return await _documentSeller.ResolveAsync(payment, defaultCompany, freeze, ct,
             token => CanUseInvoiceSellerAsync(payment.Id, edit: false, token));
     }
+
+    private Task<bool> HasTerminationReplacementScheduleAsync(int invoiceId, CancellationToken ct)
+        => _db.TerminationScheduleReplacements.AsNoTracking().AnyAsync(item => item.InvoiceId == invoiceId, ct);
 
     private async Task<bool> CanUseInvoiceSellerAsync(int id, bool edit, CancellationToken ct)
     {

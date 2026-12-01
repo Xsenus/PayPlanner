@@ -15,17 +15,19 @@ type Props = {
   disabled: boolean;
   onKeep: (debt: ContractTerminationDebt) => void;
   onCreateRemainder: (debt: ContractTerminationDebt, dueDate: string) => void;
+  onReplaceSchedule: (debt: ContractTerminationDebt, dueDate: string) => void;
 };
 
 const money = (value: number) => formatCurrencySmart(value).full;
 
 export function ContractTerminationDebtPanel({
-  contractId, draftId, draftVersion, settlementRevision, owner, disabled, onKeep, onCreateRemainder,
+  contractId, draftId, draftVersion, settlementRevision, owner, disabled, onKeep, onCreateRemainder, onReplaceSchedule,
 }: Props) {
   const [plan, setPlan] = useState<ContractTerminationDebt>();
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [dueDate, setDueDate] = useState('');
+  const [scheduleDueDate, setScheduleDueDate] = useState('');
 
   useEffect(() => {
     const controller = new AbortController();
@@ -80,6 +82,23 @@ export function ContractTerminationDebtPanel({
           <a href={'/invoices/' + plan.remainderInvoice.paymentId} target="_blank" rel="noreferrer"
             className="font-medium text-blue-700 underline">Счёт на остаток №{plan.remainderInvoice.number}</a>
           {' · '}{money(plan.remainderInvoice.amount)} · срок {toRuDate(plan.remainderInvoice.dueDate)}
+        </p> : null}
+        {plan.scheduleOffer && !error ? <div className="grid justify-items-start gap-2">
+          <p>CRM отменит неоплаченные взносы по счёту №{plan.scheduleOffer.number}
+            {' ('}{plan.scheduleOffer.unpaidCount}{' шт.)'} и создаст один платёж на {money(plan.scheduleOffer.amount)}.
+            Оплаченные взносы сохранятся в истории.</p>
+          <label className="grid gap-1">Срок нового платежа
+            <input type="date" value={scheduleDueDate} min={plan.scheduleOffer.earliestDueDate} disabled={disabled}
+              className="rounded border border-slate-300 p-1" onChange={event => setScheduleDueDate(event.target.value)} />
+          </label>
+          <button type="button" disabled={disabled || scheduleDueDate < plan.scheduleOffer.earliestDueDate}
+            className="font-medium text-blue-700 underline disabled:opacity-50"
+            onClick={() => onReplaceSchedule(plan, scheduleDueDate)}>Заменить график одним платежом</button>
+        </div> : null}
+        {plan.scheduleReplacement ? <p>
+          <a href={'/invoices/' + plan.scheduleReplacement.invoicePaymentId} target="_blank" rel="noreferrer"
+            className="font-medium text-blue-700 underline">Новый график по счёту</a>
+          {' · '}{money(plan.scheduleReplacement.amount)} · срок {toRuDate(plan.scheduleReplacement.dueDate)}
         </p> : null}
         {plan.version && !error ? <button type="button" disabled={disabled} className="font-medium text-blue-700 underline disabled:opacity-50"
           onClick={() => onKeep(plan)}>Оставить действующие платежи к оплате</button> : null}
