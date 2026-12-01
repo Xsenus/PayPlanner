@@ -85,7 +85,9 @@ public partial class ContractsController
                 return Ok(new ContractTerminationReconciliationSignatureDto(DateTime.SpecifyKind(existing.RecordedAtUtc, DateTimeKind.Utc)));
             }
             if (await _db.ContractTerminationReconciliationSignatures.AsNoTracking().AnyAsync(item => item.SignedDocumentId == proof.Id, ct)
-                || await _db.ClientReconciliationSignatures.AsNoTracking().AnyAsync(item => item.SignedDocumentId == proof.Id, ct))
+                || await _db.ClientReconciliationSignatures.AsNoTracking().AnyAsync(item => item.SignedDocumentId == proof.Id, ct)
+                || await _db.ContractTerminationReconciliationDisputeProtocols.AsNoTracking().AnyAsync(item =>
+                    item.SignedDocumentId == proof.Id || item.ProtocolDocumentId == proof.Id, ct))
                 return Conflict(new { message = "Этот экземпляр уже приложен к другой версии акта сверки." });
 
             var now = DateTime.UtcNow;

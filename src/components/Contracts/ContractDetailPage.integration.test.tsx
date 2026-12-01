@@ -130,6 +130,8 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getContractTerminationReconciliationVersions: vi.fn(),
     getContractTerminationReconciliationVersionSnapshot: vi.fn(),
     getContractTerminationReconciliationSignatureCases: vi.fn(),
+    recordContractTerminationReconciliationDisputeProtocol: vi.fn(),
+    getContractTerminationReconciliationDisputeProtocol: vi.fn(),
     recordContractTerminationReconciliationSignature: vi.fn(),
     getContractTerminationReconciliationSignature: vi.fn(),
     recordContractTerminationReconciliationObjection: vi.fn(),
@@ -1364,6 +1366,63 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.getContractTerminationReconciliationSignature).toHaveBeenCalledWith(77, 'draft-1', archived.id, expect.any(AbortSignal));
     await waitFor(() => expect(apiService.downloadCaseDocument).toHaveBeenCalledWith(55, 171, { signal: expect.any(AbortSignal) }));
     await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(signedPdf));
+  });
+
+  it('stores one combined signed act and dispute protocol and keeps termination blocked', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.acts.canEdit = true;
+    rolePermissionsResult.cases.canEdit = true;
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
+      hasUnpaidInvoices: false, version: 'reviewed-invoices',
+      draft: { id: 'draft-1', version: 'draft-v1', step: 'Conditions', needsReview: false,
+        terminationDate: '2026-05-23', updatedAtUtc: '2026-05-20T10:00:00Z' },
+    });
+    const archived = { id: 'archived-for-protocol', periodFrom: '2026-02-01', periodTo: '2026-05-23', preparedAtUtc: '2026-05-20T11:15:00Z' };
+    const recordedAtUtc = '2026-05-21T12:30:00Z';
+    const detail = 'Клиент оспаривает начисление';
+    const objection = { details: detail, recordedAtUtc, protocolRecordedAtUtc: recordedAtUtc, disputedAmount: 1250.75 };
+    const combinedFile = { ...evidence, fileName: 'акт-и-протокол.pdf' };
+    vi.mocked(apiService.getContractTerminationReconciliationVersions).mockResolvedValue({ items: [archived], hasMore: false });
+    vi.mocked(apiService.getContractTerminationReconciliationReadiness)
+      .mockRejectedValueOnce(new ApiHttpFailure(409, 'Приложите подписанный акт.'))
+      .mockRejectedValue(new ApiHttpFailure(409, 'Есть открытые разногласия.'));
+    vi.mocked(apiService.getContractTerminationReconciliationSignatureCases)
+      .mockResolvedValue({ items: [{ id: 55, title: evidence.caseTitle, canUpload: true }], hasMore: false });
+    vi.mocked(apiService.getCaseDocuments).mockResolvedValue([{ ...evidenceDocument, originalFileName: combinedFile.fileName }]);
+    const record = vi.mocked(apiService.recordContractTerminationReconciliationDisputeProtocol).mockResolvedValue(objection);
+    const readFiles = vi.mocked(apiService.getContractTerminationReconciliationDisputeProtocol)
+      .mockResolvedValue({ signedAct: combinedFile, protocol: combinedFile });
+    const pdf = new Blob(['%PDF-act-and-protocol'], { type: 'application/pdf' });
+    vi.mocked(apiService.downloadCaseDocument).mockResolvedValue({ blob: pdf, fileName: combinedFile.fileName });
+
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    fireEvent.click(await form.findByRole('button', { name: 'Подписан с разногласиями' }));
+    const editor = within(form.getByRole('region', { name: 'Акт с протоколом разногласий' }));
+    fireEvent.change(editor.getByLabelText('С чем не согласен клиент'), { target: { value: detail } });
+    fireEvent.change(editor.getByLabelText('Сумма разногласий, ₽'), { target: { value: '1250,75' } });
+    fireEvent.click(editor.getByRole('checkbox', { name: 'Акт и протокол идут одним файлом' }));
+    fireEvent.click(editor.getByRole('button', { name: 'Выбрать подписанный акт' }));
+    fireEvent.change(await editor.findByLabelText('Дело'), { target: { value: '55' } });
+    fireEvent.change(await editor.findByLabelText('Документ дела'), { target: { value: '171' } });
+    fireEvent.click(editor.getByRole('button', { name: 'Приложить выбранный документ' }));
+    const save = editor.getByRole<HTMLButtonElement>('button', { name: 'Сохранить акт и протокол' });
+    expect(save.disabled).toBe(true);
+    fireEvent.click(editor.getByRole('checkbox', { name: 'Клиент подписал эту версию акта с протоколом разногласий' }));
+    fireEvent.click(save);
+    const document = { caseId: 55, documentId: 171, documentVersion: 3 };
+    expect(record).toHaveBeenCalledWith(77, archived.id, {
+      draftId: 'draft-1', draftVersion: 'draft-v1', signedAct: document, protocol: document, details: detail, disputedAmount: 1250.75,
+    }, expect.any(AbortSignal));
+    expect(await form.findByText('Есть открытые разногласия.')).toBeTruthy();
+    expect(form.getByRole<HTMLButtonElement>('button', { name: 'Оформить расторжение' }).disabled).toBe(true);
+    expect(form.queryByText(/подписанный экземпляр приложен/i)).toBeNull();
+    fireEvent.click(await form.findByRole('button', { name: 'Открыть файлы разногласий' }));
+    expect(readFiles).toHaveBeenCalledWith(77, 'draft-1', archived.id, expect.any(AbortSignal));
+    fireEvent.click(await form.findByRole('button', { name: 'Скачать акт и протокол' }));
+    await waitFor(() => expect(apiService.downloadCaseDocument).toHaveBeenCalledWith(55, 171, { signal: expect.any(AbortSignal) }));
+    await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(pdf));
   });
 
   it('shows the reply status in the archive and refreshes closing readiness after resolving an objection', async () => {

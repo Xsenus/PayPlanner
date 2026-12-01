@@ -11,12 +11,13 @@ type Props = {
   onSelectCase?: (item: ContractTerminationCase) => void;
   readCases?: (search: string, page: number, signal: AbortSignal) => Promise<{ items: ContractTerminationCase[]; hasMore: boolean }>;
   signedReconciliation?: boolean;
+  disputeProtocol?: boolean;
   onClose: () => void;
 };
 
 const signedFileTypes = ["application/pdf", "image/png", "image/jpeg", "image/tiff"];
 
-export function ContractTerminationEvidencePicker({ contractId, owner, onSelect, onSelectCase, readCases, signedReconciliation, onClose }: Props) {
+export function ContractTerminationEvidencePicker({ contractId, owner, onSelect, onSelectCase, readCases, signedReconciliation, disputeProtocol, onClose }: Props) {
   const [query, setQuery] = useState('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -29,6 +30,7 @@ export function ContractTerminationEvidencePicker({ contractId, owner, onSelect,
   const [uploading, setUploading] = useState(false);
   const live = useRef(false);
   const uploadInFlight = useRef(false);
+  const reconciliationFile = Boolean(signedReconciliation || disputeProtocol);
 
   useEffect(() => {
     live.current = true;
@@ -54,12 +56,12 @@ export function ContractTerminationEvidencePicker({ contractId, owner, onSelect,
     const current = () => !controller.signal.aborted && owner.isCurrent();
     void apiService.getCaseDocuments(caseId, controller.signal).then(result => {
       if (current()) setDocuments(result.filter(file => file.clientCaseId === caseId && file.sizeBytes > 0
-        && (!signedReconciliation || signedFileTypes.includes(file.contentType))));
+        && (!reconciliationFile || signedFileTypes.includes(file.contentType))));
     }).catch(error => {
       if (current()) setError(extractDisplayErrorMessage(error, 'Не удалось загрузить документы дела.'));
     });
     return () => controller.abort();
-  }, [attempt, caseId, onSelectCase, owner, signedReconciliation]);
+  }, [attempt, caseId, onSelectCase, owner, reconciliationFile]);
 
   const selectedCase = cases?.items.find(item => item.id === caseId);
   const selectedDocument = documents?.find(file => file.id === choice);
@@ -76,7 +78,8 @@ export function ContractTerminationEvidencePicker({ contractId, owner, onSelect,
     setError('');
     try {
       const saved = await apiService.uploadCaseDocument(selectedCase.id, file, {
-        documentType: signedReconciliation ? 'Подписанный акт сверки' : 'Письменное подтверждение расторжения',
+        documentType: disputeProtocol ? 'Протокол разногласий по акту сверки'
+          : signedReconciliation ? 'Подписанный акт сверки' : 'Письменное подтверждение расторжения',
         status: 'Получен',
       });
       attach(selectedCase, saved);
@@ -132,13 +135,15 @@ export function ContractTerminationEvidencePicker({ contractId, owner, onSelect,
           {documents?.length ? <label className="grid gap-1">Документ дела
             <select value={choice} disabled={uploading} onChange={event => setChoice(Number(event.target.value))}
               className="rounded border px-2 py-1">
-              <option value={0}>{signedReconciliation ? 'Выберите подписанный акт' : 'Выберите письмо или соглашение'}</option>
+              <option value={0}>{disputeProtocol ? 'Выберите протокол разногласий'
+                : signedReconciliation ? 'Выберите подписанный акт' : 'Выберите письмо или соглашение'}</option>
               {documents.map(file => <option key={file.id} value={file.id}>{file.originalFileName} (версия {file.version})</option>)}
             </select>
           </label> : documents ? <p>В деле пока нет доступных файлов.</p>
             : !error ? <p role="status">Загружаем документы…</p> : null}
-          {selectedCase.canUpload ? <label className="grid gap-1">{signedReconciliation ? 'Загрузить PDF или скан акта' : 'Загрузить письмо или соглашение'}
-            <input type="file" accept={signedReconciliation ? signedFileTypes.join(',') : undefined} disabled={uploading} onChange={event => {
+          {selectedCase.canUpload ? <label className="grid gap-1">{disputeProtocol ? 'Загрузить PDF или скан протокола'
+            : signedReconciliation ? 'Загрузить PDF или скан акта' : 'Загрузить письмо или соглашение'}
+            <input type="file" accept={reconciliationFile ? signedFileTypes.join(',') : undefined} disabled={uploading} onChange={event => {
               const file = event.currentTarget.files?.[0];
               event.currentTarget.value = '';
               if (file) void upload(file);

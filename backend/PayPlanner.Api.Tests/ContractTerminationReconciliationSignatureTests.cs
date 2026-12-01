@@ -64,6 +64,8 @@ public sealed class ContractTerminationReconciliationSignatureTests(PostgreSqlMo
         var unrelatedFile = File(unrelated, "unrelated.pdf", 2);
         var wrongPartyFile = File(wrongParty, "other-party.pdf", 2);
         db.AddRange(right, replacement, missing, badType, unrelatedFile, wrongPartyFile);
+        var protocolFile = organization ? File(matching, "protocol.pdf", 2) : replacement;
+        if (organization) db.Add(protocolFile);
         var draft = new ContractTerminationProcess
         {
             Id = Guid.NewGuid(),
@@ -132,12 +134,46 @@ public sealed class ContractTerminationReconciliationSignatureTests(PostgreSqlMo
         Assert.False(signedVersion.SignatureFollowUp?.Waiting);
         Assert.Null(Assert.Single(versions.Items, item => item.Id == second.Id).SignatureRecordedAtUtc);
         Assert.IsType<ConflictObjectResult>((await controller.GetTerminationReconciliationEmailPreview(contract.Id, first.Id, draft.Id, default)).Result);
+
+        if (organization) await TerminationEvidenceTestData.EnableCaseAccessAsync(db, 502);
+        var dispute = new RecordContractTerminationReconciliationDisputeProtocolRequest(draft.Id, draft.Version,
+            Reference(replacement), Reference(protocolFile), "Клиент оспаривает начисление.", 1250.75m, true);
+        Assert.IsType<BadRequestObjectResult>((await Protocol(second.Id, dispute with { DisputedAmount = -1m })).Result);
+        Assert.IsType<ConflictObjectResult>((await Protocol(second.Id, dispute with { DraftVersion = Guid.NewGuid() })).Result);
+        Assert.IsType<ConflictObjectResult>((await Protocol(second.Id, dispute with { Protocol = Reference(wrongPartyFile) })).Result);
+        Assert.IsType<ConflictObjectResult>((await Protocol(first.Id, dispute)).Result);
+        var disputed = Value(await Protocol(second.Id, dispute));
+        Assert.Equal(1250.75m, disputed.DisputedAmount);
+        Assert.NotNull(disputed.ProtocolRecordedAtUtc);
+        Assert.Null(disputed.ResolvedAtUtc);
+        Assert.Equal(organization, disputed.EscalatedAtUtc.HasValue);
+        Assert.Equal(disputed, Value(await Protocol(second.Id, dispute)));
+        Assert.IsType<ConflictObjectResult>((await Protocol(second.Id, dispute with { DisputedAmount = 1300m })).Result);
+        Assert.IsType<ConflictObjectResult>((await Save(second.Id, selection with
+        {
+            DocumentId = replacement.Id,
+            DocumentVersion = replacement.Version,
+        })).Result);
+        Assert.IsType<NotFoundResult>((await controller.GetTerminationReconciliationSignature(contract.Id, second.Id, draft.Id, default)).Result);
+        Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "TERMINATION_ACT_DISPUTE_PROTOCOL_RECORDED").ToArrayAsync());
+        var disputeFiles = Value(await controller.GetTerminationReconciliationDisputeProtocol(contract.Id, second.Id, draft.Id, default));
+        Assert.Equal(replacement.Id, disputeFiles.SignedAct.Id);
+        Assert.Equal(protocolFile.Id, disputeFiles.Protocol.Id);
+        var archivedDispute = Assert.Single(Value(await controller.GetTerminationReconciliationVersions(contract.Id, draft.Id, default)).Items,
+            item => item.Id == second.Id);
+        Assert.Equal(disputed, archivedDispute.Objection);
+        Assert.Null(archivedDispute.SignatureRecordedAtUtc);
+
         var caseController = new CasesV2Controller(db, caseDocumentStorage: TerminationEvidenceTestData.Storage)
         {
             ControllerContext = controller.ControllerContext,
         };
         Assert.IsType<ConflictObjectResult>(await caseController.DeleteDocument(matching.Id, right.Id, default));
+        Assert.IsType<ConflictObjectResult>(await caseController.DeleteDocument(matching.Id, replacement.Id, default));
+        Assert.IsType<ConflictObjectResult>(await caseController.DeleteDocument(matching.Id, protocolFile.Id, default));
+        Assert.IsType<ConflictObjectResult>(await caseController.Delete(matching.Id, default));
         await Assert.ThrowsAnyAsync<DbException>(() => db.ClientCaseDocuments.Where(item => item.Id == right.Id).ExecuteDeleteAsync());
+        await Assert.ThrowsAnyAsync<DbException>(() => db.ClientCaseDocuments.Where(item => item.Id == protocolFile.Id).ExecuteDeleteAsync());
 
         var restricted = new User
         {
@@ -158,10 +194,13 @@ public sealed class ContractTerminationReconciliationSignatureTests(PostgreSqlMo
         await db.SaveChangesAsync();
         Assert.IsType<ForbidResult>((await Controller(db, restricted.Id)
             .GetTerminationReconciliationSignature(contract.Id, first.Id, draft.Id, default)).Result);
+        Assert.IsType<ForbidResult>((await Controller(db, restricted.Id)
+            .GetTerminationReconciliationDisputeProtocol(contract.Id, second.Id, draft.Id, default)).Result);
 
         // The association was checked when recorded. The retained proof still belongs to the same party after un-linking the case.
         await db.ClientCaseContracts.Where(item => item.ClientCaseId == matching.Id && item.ContractId == contract.Id).ExecuteDeleteAsync();
         Assert.Equal(download, Value(await controller.GetTerminationReconciliationSignature(contract.Id, first.Id, draft.Id, default)));
+        Assert.Equal(disputeFiles, Value(await controller.GetTerminationReconciliationDisputeProtocol(contract.Id, second.Id, draft.Id, default)));
 
         ContractTerminationReconciliationVersion Archive(ContractTerminationProcess process, char digest) => new()
         {
@@ -181,6 +220,12 @@ public sealed class ContractTerminationReconciliationSignatureTests(PostgreSqlMo
 
         Task<ActionResult<ContractTerminationReconciliationSignatureDto>> Save(Guid versionId, RecordContractTerminationReconciliationSignature input)
             => controller.RecordTerminationReconciliationSignature(contract.Id, versionId, input, default);
+
+        Task<ActionResult<ContractTerminationReconciliationObjectionDto>> Protocol(Guid versionId, RecordContractTerminationReconciliationDisputeProtocolRequest input)
+            => controller.RecordTerminationReconciliationDisputeProtocol(contract.Id, versionId, input, default);
+
+        static ContractTerminationDisputeDocumentRequest Reference(ClientCaseDocument document)
+            => new(document.ClientCaseId, document.Id, document.Version);
     }
 
     private static ClientCaseDocument File(ClientCase clientCase, string name, int version, string path = "synthetic/present.pdf", string media = "application/pdf") => new()

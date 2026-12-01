@@ -25,6 +25,8 @@ public partial class ContractsController
         var details = request.Details?.Trim();
         if (details is not { Length: > 0 and <= 2000 })
             return BadRequest(new { message = "Опишите разногласия, до 2000 символов." });
+        if (!IsValidTerminationDisputedAmount(request.DisputedAmount))
+            return BadRequest(new { message = "Укажите сумму разногласий в рублях с точностью до копеек." });
         if (User.GetUserId() is not int actorId || actorId <= 0) return Unauthorized();
         if (await CheckTerminationWriteAccessAsync(id, ct) is { } denied) return denied;
 
@@ -35,11 +37,12 @@ public partial class ContractsController
             var (target, error) = await ReadTerminationObjectionTargetAsync(id, request.DraftId, request.DraftVersion, versionId, ct);
             if (target is null) return error ?? NotFound();
 
-            var existing = await _db.ContractTerminationReconciliationObjections.AsNoTracking().Include(item => item.Rejection)
+            var existing = await _db.ContractTerminationReconciliationObjections.AsNoTracking().Include(item => item.Rejection).Include(item => item.Protocol)
                 .SingleOrDefaultAsync(item => item.VersionId == versionId, ct);
             if (existing is not null)
             {
-                if (existing.Details != details) return Conflict(new { message = "Разногласия по этой версии уже зафиксированы." });
+                if (existing.Details != details || existing.DisputedAmount != request.DisputedAmount)
+                    return Conflict(new { message = "Разногласия по этой версии уже зафиксированы." });
                 await lease.CommitAsync(ct);
                 return Ok(MapTerminationObjection(existing));
             }
@@ -50,6 +53,7 @@ public partial class ContractsController
             {
                 VersionId = versionId,
                 Details = details,
+                DisputedAmount = request.DisputedAmount,
                 RecordedAtUtc = TerminationObjectionTimestamp(),
                 RecordedByUserId = actorId,
             };
@@ -78,35 +82,42 @@ public partial class ContractsController
             if (await ReadTerminationSignatureCaseAccessAsync(write: true, ct) is null) return Forbid();
             var (target, error) = await ReadTerminationObjectionTargetAsync(id, request.DraftId, request.DraftVersion, versionId, ct);
             if (target is null) return error ?? NotFound();
-            var objection = await _db.ContractTerminationReconciliationObjections.Include(item => item.Rejection)
+            var objection = await _db.ContractTerminationReconciliationObjections.Include(item => item.Rejection).Include(item => item.Protocol)
                 .SingleOrDefaultAsync(item => item.VersionId == versionId, ct);
             if (objection is null) return NotFound();
             if (objection.ResolvedAtUtc.HasValue)
                 return Conflict(new { message = "Разногласия по этой версии уже урегулированы." });
             if (!objection.EscalatedAtUtc.HasValue)
             {
-                var now = TerminationObjectionTimestamp();
-                var task = await TerminationReconciliationSignatureTasks.CreateObjectionEscalationTaskAsync(_db, objection, actorId, now, ct);
-                if (task is null)
+                if (!await TryEscalateTerminationObjectionAsync(id, request.DraftId, actorId, objection, ct))
                     return Conflict(new { message = "Не найден руководитель или администратор с доступом к этому договору и акту сверки." });
-                objection.EscalatedAtUtc = now;
-                objection.EscalationTask = task;
-                _db.ObjectAuditEvents.Add(new ObjectAuditEvent
-                {
-                    ObjectType = "contract",
-                    ObjectId = id,
-                    Action = "TERMINATION_ACT_DISPUTE_ESCALATED",
-                    Description = "Разногласия по акту сверки переданы на рассмотрение.",
-                    ActorUserId = actorId,
-                    ActorUserName = User.GetDisplayName(),
-                    CreatedAt = now,
-                    MetadataJson = JsonSerializer.Serialize(new { request.DraftId, objection.VersionId, task.AssigneeUserId }),
-                });
                 await _db.SaveChangesAsync(ct);
             }
             await lease.CommitAsync(ct);
             return Ok(MapTerminationObjection(objection));
         }, ct);
+    }
+
+    private async Task<bool> TryEscalateTerminationObjectionAsync(int id, Guid draftId, int actorId,
+        ContractTerminationReconciliationObjection objection, CancellationToken ct)
+    {
+        var now = TerminationObjectionTimestamp();
+        var task = await TerminationReconciliationSignatureTasks.CreateObjectionEscalationTaskAsync(_db, objection, actorId, now, ct);
+        if (task is null) return false;
+        objection.EscalatedAtUtc = now;
+        objection.EscalationTask = task;
+        _db.ObjectAuditEvents.Add(new ObjectAuditEvent
+        {
+            ObjectType = "contract",
+            ObjectId = id,
+            Action = "TERMINATION_ACT_DISPUTE_ESCALATED",
+            Description = "Разногласия по акту сверки переданы на рассмотрение.",
+            ActorUserId = actorId,
+            ActorUserName = User.GetDisplayName(),
+            CreatedAt = now,
+            MetadataJson = JsonSerializer.Serialize(new { DraftId = draftId, objection.VersionId, task.AssigneeUserId }),
+        });
+        return true;
     }
 
     [HttpPost("{id:int}/termination-reconciliation/versions/{versionId:guid}/objection/resolve")]
@@ -121,7 +132,7 @@ public partial class ContractsController
         if (await ReadTerminationSignatureCaseAccessAsync(write: true, ct) is not { } access) return Forbid();
         var (target, error) = await ReadTerminationObjectionTargetAsync(id, request.DraftId, request.DraftVersion, versionId, ct);
         if (target is null) return error ?? NotFound();
-        var existing = await _db.ContractTerminationReconciliationObjections.AsNoTracking().Include(item => item.Rejection)
+        var existing = await _db.ContractTerminationReconciliationObjections.AsNoTracking().Include(item => item.Rejection).Include(item => item.Protocol)
             .SingleOrDefaultAsync(item => item.VersionId == versionId, ct);
         if (existing is null) return NotFound();
         if (existing.ResolvedAtUtc.HasValue) return Ok(MapTerminationObjection(existing));
@@ -139,7 +150,7 @@ public partial class ContractsController
             if (await ReadTerminationSignatureCaseAccessAsync(write: true, ct) is not { } currentAccess) return Forbid();
             var (currentTarget, changed) = await ReadTerminationObjectionTargetAsync(id, request.DraftId, request.DraftVersion, versionId, ct);
             if (currentTarget is null) return changed ?? NotFound();
-            var objection = await _db.ContractTerminationReconciliationObjections.Include(item => item.Rejection)
+            var objection = await _db.ContractTerminationReconciliationObjections.Include(item => item.Rejection).Include(item => item.Protocol)
                 .SingleOrDefaultAsync(item => item.VersionId == versionId, ct);
             if (objection is null) return NotFound();
             if (!objection.ResolvedAtUtc.HasValue)
@@ -214,7 +225,11 @@ public partial class ContractsController
 
     private static ContractTerminationReconciliationObjectionDto MapTerminationObjection(ContractTerminationReconciliationObjection objection)
         => NormalizeTerminationObjection(new(objection.Details, objection.RecordedAtUtc, objection.ResolvedAtUtc,
-            objection.ResolutionVersionId, objection.EscalatedAtUtc, objection.Rejection?.RecordedAtUtc));
+            objection.ResolutionVersionId, objection.EscalatedAtUtc, objection.Rejection?.RecordedAtUtc, objection.DisputedAmount,
+            objection.Protocol?.RecordedAtUtc));
+
+    private static bool IsValidTerminationDisputedAmount(decimal? amount)
+        => amount is null || amount is >= 0 and <= 9999999999999999.99m && decimal.Round(amount.Value, 2) == amount.Value;
 
     private static ContractTerminationReconciliationObjectionDto NormalizeTerminationObjection(ContractTerminationReconciliationObjectionDto value)
         => value with
@@ -223,5 +238,6 @@ public partial class ContractsController
             ResolvedAtUtc = value.ResolvedAtUtc is DateTime resolved ? DateTime.SpecifyKind(resolved, DateTimeKind.Utc) : null,
             EscalatedAtUtc = value.EscalatedAtUtc is DateTime escalated ? DateTime.SpecifyKind(escalated, DateTimeKind.Utc) : null,
             RejectedAtUtc = value.RejectedAtUtc is DateTime rejected ? DateTime.SpecifyKind(rejected, DateTimeKind.Utc) : null,
+            ProtocolRecordedAtUtc = value.ProtocolRecordedAtUtc is DateTime protocol ? DateTime.SpecifyKind(protocol, DateTimeKind.Utc) : null,
         };
 }

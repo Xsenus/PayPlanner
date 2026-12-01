@@ -278,6 +278,7 @@ public class PaymentContext : DbContext
     public DbSet<ContractTerminationReconciliationSignature> ContractTerminationReconciliationSignatures => Set<ContractTerminationReconciliationSignature>();
     public DbSet<ContractTerminationReconciliationObjection> ContractTerminationReconciliationObjections => Set<ContractTerminationReconciliationObjection>();
     public DbSet<ContractTerminationReconciliationRejection> ContractTerminationReconciliationRejections => Set<ContractTerminationReconciliationRejection>();
+    public DbSet<ContractTerminationReconciliationDisputeProtocol> ContractTerminationReconciliationDisputeProtocols => Set<ContractTerminationReconciliationDisputeProtocol>();
     public DbSet<ClientReconciliationEmailDelivery> ClientReconciliationEmailDeliveries => Set<ClientReconciliationEmailDelivery>();
     public DbSet<ClientReconciliationSignature> ClientReconciliationSignatures => Set<ClientReconciliationSignature>();
     public DbSet<MoneyAccount> MoneyAccounts => Set<MoneyAccount>();
@@ -532,6 +533,7 @@ public class PaymentContext : DbContext
             entity.HasKey(objection => objection.VersionId);
             entity.Property(objection => objection.VersionId).ValueGeneratedNever();
             entity.Property(objection => objection.Details).HasMaxLength(2000).IsRequired();
+            entity.Property(objection => objection.DisputedAmount).HasPrecision(18, 2);
             entity.HasOne(objection => objection.Version).WithOne(version => version.Objection)
                 .HasForeignKey<ContractTerminationReconciliationObjection>(objection => objection.VersionId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(objection => objection.ResolutionSignature).WithMany()
@@ -539,6 +541,20 @@ public class PaymentContext : DbContext
             entity.HasOne(objection => objection.EscalationTask).WithMany()
                 .HasForeignKey(objection => objection.EscalationTaskId).OnDelete(DeleteBehavior.SetNull);
             entity.HasIndex(objection => objection.EscalationTaskId).IsUnique();
+        });
+
+        modelBuilder.Entity<ContractTerminationReconciliationDisputeProtocol>(entity =>
+        {
+            entity.HasKey(protocol => protocol.VersionId);
+            entity.Property(protocol => protocol.VersionId).ValueGeneratedNever();
+            entity.HasOne(protocol => protocol.Objection).WithOne(objection => objection.Protocol)
+                .HasForeignKey<ContractTerminationReconciliationDisputeProtocol>(protocol => protocol.VersionId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ClientCaseDocument>().WithMany().HasForeignKey(protocol => protocol.SignedDocumentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ClientCaseDocument>().WithMany().HasForeignKey(protocol => protocol.ProtocolDocumentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(protocol => protocol.SignedDocumentId).IsUnique();
+            entity.HasIndex(protocol => protocol.ProtocolDocumentId).IsUnique();
+            entity.HasIndex(protocol => protocol.SignedCaseId);
+            entity.HasIndex(protocol => protocol.ProtocolCaseId);
         });
 
         modelBuilder.Entity<ContractTerminationReconciliationRejection>(entity =>

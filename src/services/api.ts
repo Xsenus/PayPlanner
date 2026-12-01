@@ -3995,10 +3995,25 @@ export class ApiService {
   }
 
   async recordContractTerminationReconciliationObjection(id: number, versionId: string,
-    input: { draftId: string; draftVersion: string; details: string }, signal: AbortSignal) {
+    input: { draftId: string; draftVersion: string; details: string; disputedAmount?: number }, signal: AbortSignal) {
     return this.request<ContractTerminationReconciliationObjection>(
       `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/objection`,
       { method: 'POST', body: JSON.stringify(input), signal },
+    );
+  }
+
+  async recordContractTerminationReconciliationDisputeProtocol(id: number, versionId: string,
+    input: ContractTerminationDisputeProtocolInput & { draftId: string; draftVersion: string }, signal: AbortSignal) {
+    return this.request<ContractTerminationReconciliationObjection>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/objection/protocol`,
+      { method: 'POST', body: JSON.stringify({ ...input, confirmed: true }), signal },
+    );
+  }
+
+  async getContractTerminationReconciliationDisputeProtocol(id: number, draftId: string, versionId: string, signal: AbortSignal) {
+    return this.request<ContractTerminationReconciliationDisputeFiles>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/objection/protocol${buildQuery({ draftId })}`,
+      { signal, cache: 'no-store' },
     );
   }
 
@@ -10318,6 +10333,8 @@ import type {
   ContractTerminationReconciliation,
   ContractTerminationReconciliationVersion,
   ContractTerminationReconciliationObjection,
+  ContractTerminationReconciliationDisputeFiles,
+  ContractTerminationDisputeProtocolInput,
   ContractTerminationReconciliationRejection,
   InvoiceAccrualReversal,
   ContractTerminationConfirmation,

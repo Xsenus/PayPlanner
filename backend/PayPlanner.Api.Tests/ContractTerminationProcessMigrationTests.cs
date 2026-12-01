@@ -526,6 +526,8 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => db.ContractTerminationReconciliationSignatures
             .Where(item => item.VersionId == version.Id).ExecuteDeleteAsync());
         await AssertRollbackBlocked(beforeEscalation);
+        // A downgrade may remove earlier empty additions before hitting the protected history.
+        await db.Database.MigrateAsync();
         var retained = await db.ContractTerminationReconciliationVersions.AsNoTracking().Include(item => item.Objection)
             .ThenInclude(item => item!.ResolutionSignature).SingleAsync(item => item.Id == version.Id);
         Assert.Equal(version.Pdf, retained.Pdf);
@@ -533,7 +535,6 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         Assert.Equal(5, retained.Objection?.ResolvedByUserId);
         Assert.Equal(file.Id, retained.Objection?.ResolutionSignature?.SignedDocumentId);
 
-        await db.Database.MigrateAsync();
         var savedLetter = new ContractTerminationReconciliationRejection
         {
             VersionId = version.Id,
@@ -552,6 +553,17 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         await AssertRollbackBlocked(beforeRejection);
         Assert.Equal(savedLetter.Body, await db.ContractTerminationReconciliationRejections.AsNoTracking()
             .Where(item => item.VersionId == version.Id).Select(item => item.Body).SingleAsync());
+        await db.Database.MigrateAsync();
+        var disputed = await db.ContractTerminationReconciliationObjections.SingleAsync(item => item.VersionId == version.Id);
+        disputed.DisputedAmount = 18.75m;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var beforeProtocol = postgres
+            ? "20261201122128_RecordTerminationReconciliationRejectionsPostgres"
+            : "20261201122119_RecordTerminationReconciliationRejections";
+        await AssertRollbackBlocked(beforeProtocol);
+        Assert.Equal(18.75m, await db.ContractTerminationReconciliationObjections.AsNoTracking()
+            .Where(item => item.VersionId == version.Id).Select(item => item.DisputedAmount).SingleAsync());
 
         async Task AssertRollbackBlocked(string target)
         {

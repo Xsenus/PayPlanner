@@ -6061,6 +6061,9 @@ public partial class CasesV2Controller : ControllerBase
             return Conflict(new { message = "Документ приложен как подписанный экземпляр итогового акта сверки." });
         if (await _db.ContractTerminationReconciliationSignatures.AsNoTracking().AnyAsync(signature => signature.SignedDocumentId == documentId, ct))
             return Conflict(new { message = "Документ приложен как подписанный экземпляр акта сверки при расторжении." });
+        if (await _db.ContractTerminationReconciliationDisputeProtocols.AsNoTracking().AnyAsync(protocol =>
+                protocol.SignedDocumentId == documentId || protocol.ProtocolDocumentId == documentId, ct))
+            return Conflict(new { message = "Документ сохранён в разногласиях по акту сверки при расторжении." });
         var deletion = _productStorageDeletion is null ? "legacy" : await _productStorageDeletion.DeleteAsync(
             LegacyStorageSources.CaseDocuments, document.Id, document.OriginalFileName, document.ContentType,
             _caseDocumentStorage.ResolvePath(storagePath), User.GetUserId(), ct);
@@ -10888,6 +10891,9 @@ public partial class CasesV2Controller : ControllerBase
                 return Conflict(new { message = "По делу ожидается письменное подтверждение расторжения договора." });
             if (await _db.ContractTerminationProcesses.AsNoTracking().AnyAsync(process => process.ConfirmationCaseId == id, ct))
                 return Conflict(new { message = "В деле есть документ, приложенный к расторжению договора. Его нужно сохранить." });
+            if (await _db.ContractTerminationReconciliationDisputeProtocols.AsNoTracking().AnyAsync(protocol =>
+                    protocol.SignedCaseId == id || protocol.ProtocolCaseId == id, ct))
+                return Conflict(new { message = "В деле есть акт сверки или протокол разногласий при расторжении. Эти документы нужно сохранить." });
             if (await _db.BankLateInvoiceReceipts.AsNoTracking().AnyAsync(receipt => receipt.ConsentDocument != null
                     && receipt.ConsentDocument.ClientCaseId == id, ct))
                 return Conflict(new { message = "В деле есть согласие клиента на зачисление на баланс. Его нужно сохранить." });

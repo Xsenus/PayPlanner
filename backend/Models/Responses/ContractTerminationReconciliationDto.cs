@@ -17,7 +17,11 @@ public sealed record ContractTerminationReconciliationVersionDto(Guid Id, DateOn
 public sealed record ContractTerminationSignatureFollowUpDto(DateTime? DueAtUtc, DateTime? EscalatedAtUtc, bool Waiting);
 
 public sealed record ContractTerminationReconciliationObjectionDto(string Details, DateTime RecordedAtUtc,
-    DateTime? ResolvedAtUtc, Guid? ResolutionVersionId, DateTime? EscalatedAtUtc = null, DateTime? RejectedAtUtc = null);
+    DateTime? ResolvedAtUtc, Guid? ResolutionVersionId, DateTime? EscalatedAtUtc = null, DateTime? RejectedAtUtc = null,
+    decimal? DisputedAmount = null, DateTime? ProtocolRecordedAtUtc = null);
+
+public sealed record ContractTerminationReconciliationDisputeFilesDto(
+    ContractTerminationConfirmationDto SignedAct, ContractTerminationConfirmationDto Protocol);
 
 public sealed record ContractTerminationReconciliationRejectionDto(string Subject, string Body, DateTime RecordedAtUtc);
 

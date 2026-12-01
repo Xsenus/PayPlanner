@@ -5014,6 +5014,50 @@ namespace PayPlanner.Api.Migrations
                     b.ToTable("ContractTerminationProcesses");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationDisputeProtocol", b =>
+                {
+                    b.Property<Guid>("VersionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("ProtocolCaseId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ProtocolDocumentId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ProtocolDocumentVersion")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("RecordedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("RecordedByUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("SignedCaseId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("SignedDocumentId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("SignedDocumentVersion")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("VersionId");
+
+                    b.HasIndex("ProtocolCaseId");
+
+                    b.HasIndex("ProtocolDocumentId")
+                        .IsUnique();
+
+                    b.HasIndex("SignedCaseId");
+
+                    b.HasIndex("SignedDocumentId")
+                        .IsUnique();
+
+                    b.ToTable("ContractTerminationReconciliationDisputeProtocols");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationEmail", b =>
                 {
                     b.Property<Guid>("VersionId")
@@ -5072,6 +5116,10 @@ namespace PayPlanner.Api.Migrations
                     b.Property<string>("Details")
                         .IsRequired()
                         .HasMaxLength(2000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal?>("DisputedAmount")
+                        .HasPrecision(18, 2)
                         .HasColumnType("TEXT");
 
                     b.Property<DateTime?>("EscalatedAtUtc")
@@ -15560,6 +15608,29 @@ namespace PayPlanner.Api.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationDisputeProtocol", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ClientCaseDocument", null)
+                        .WithMany()
+                        .HasForeignKey("ProtocolDocumentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.ClientCaseDocument", null)
+                        .WithMany()
+                        .HasForeignKey("SignedDocumentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationReconciliationObjection", "Objection")
+                        .WithOne("Protocol")
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationReconciliationDisputeProtocol", "VersionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Objection");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationEmail", b =>
                 {
                     b.HasOne("PayPlanner.Api.Models.TaskJournalItem", "EscalationTask")
@@ -17424,6 +17495,8 @@ namespace PayPlanner.Api.Migrations
 
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationObjection", b =>
                 {
+                    b.Navigation("Protocol");
+
                     b.Navigation("Rejection");
                 });
 

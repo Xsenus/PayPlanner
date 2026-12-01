@@ -4084,6 +4084,26 @@ export interface ContractTerminationReconciliationObjection {
   resolutionVersionId?: string | null;
   escalatedAtUtc?: string | null;
   rejectedAtUtc?: string | null;
+  disputedAmount?: number | null;
+  protocolRecordedAtUtc?: string | null;
+}
+
+export interface ContractTerminationReconciliationDisputeDocument {
+  caseId: number;
+  documentId: number;
+  documentVersion: number;
+}
+
+export interface ContractTerminationReconciliationDisputeFiles {
+  signedAct: ContractTerminationConfirmation;
+  protocol: ContractTerminationConfirmation;
+}
+
+export interface ContractTerminationDisputeProtocolInput {
+  signedAct: ContractTerminationReconciliationDisputeDocument;
+  protocol: ContractTerminationReconciliationDisputeDocument;
+  details?: string;
+  disputedAmount?: number;
 }
 
 export interface ContractTerminationReconciliationRejection {

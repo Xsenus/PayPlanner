@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import { ApiHttpFailure, apiService } from '../../services/api';
 import type {
-  ClientReconciliationEmailDelivery, ClientReconciliationEmailPreview, ContractTerminationReconciliation,
+  ClientReconciliationEmailDelivery, ClientReconciliationEmailPreview, ContractTerminationConfirmation, ContractTerminationDisputeProtocolInput,
+  ContractTerminationReconciliation, ContractTerminationReconciliationDisputeFiles,
   ContractTerminationReconciliationRejection, ContractTerminationReconciliationRow, ContractTerminationReconciliationVersion,
   SavedContractTerminationDraft,
 } from '../../types';
@@ -14,6 +15,8 @@ import { formatCurrencySmart } from '../../utils/formatters';
 import { formatDateTimeWithSecondsInTimeZone } from '../../utils/timeZoneDate';
 import { SignedReconciliationEvidenceEditor } from '../Clients/ReconciliationSignatureEditor';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
+import { ContractTerminationDisputeProtocolEditor } from './ContractTerminationDisputeProtocolEditor';
+import { parseDisputedAmount } from './terminationDisputedAmount';
 
 const rowLabels: Record<ContractTerminationReconciliationRow['kind'], string> = {
   invoice: 'Счёт',
@@ -96,19 +99,24 @@ export function ContractTerminationReconciliationPanel({
   const [page, setPage] = useState(1);
   const [archiveAttempt, setArchiveAttempt] = useState(0);
   const [signatureVersionId, setSignatureVersionId] = useState<string | null>(null);
+  const [protocolVersionId, setProtocolVersionId] = useState<string | null>(null);
+  const [disputeFiles, setDisputeFiles] = useState<{
+    draftId: string; versionId: string; files: ContractTerminationReconciliationDisputeFiles;
+  } | null>(null);
   const [objectionEditor, setObjectionEditor] = useState<
-    ({ versionId: string; draftVersion: string } & ({ details: string } | { confirm: boolean } | { reason: string })) | null
+    ({ versionId: string; draftVersion: string } & ({ details: string; amount: string } | { confirm: boolean } | { reason: string })) | null
   >(null);
   const [rejectionLetter, setRejectionLetter] = useState<{
     draftId: string; versionId: string; letter: ContractTerminationReconciliationRejection;
   } | null>(null);
   const draftId = savedDraft?.id;
   const canSave = savedDraft && toDateInputValue(savedDraft.terminationDate) === date;
+  const evidenceVersionId = signatureVersionId ?? protocolVersionId;
   const readSignatureCases = useCallback((search: string, page: number, signal: AbortSignal) =>
-    draftId && signatureVersionId
-      ? apiService.getContractTerminationReconciliationSignatureCases(contractId, draftId, signatureVersionId, search, page, signal)
+    draftId && evidenceVersionId
+      ? apiService.getContractTerminationReconciliationSignatureCases(contractId, draftId, evidenceVersionId, search, page, signal)
       : Promise.resolve({ items: [], hasMore: false }),
-  [contractId, draftId, signatureVersionId]);
+  [contractId, draftId, evidenceVersionId]);
 
   useEffect(() => () => request.current?.abort(), []);
 
@@ -209,6 +217,7 @@ export function ContractTerminationReconciliationPanel({
   const previewEmail = (versionId: string) => {
     if (!canSend || !canSave || !savedDraft) return;
     setSignatureVersionId(null);
+    setProtocolVersionId(null);
     setObjectionEditor(null);
     return run('previewEmail', 'Не удалось проверить адрес контрагента.', async (signal, isCurrent) => {
       setEmailPreview(null);
@@ -257,11 +266,15 @@ export function ContractTerminationReconciliationPanel({
       });
     }
     const resolving = 'confirm' in editor;
+    const disputedAmount = 'amount' in editor ? parseDisputedAmount(editor.amount) : undefined;
+    if (Number.isNaN(disputedAmount)) return;
     if (resolving ? !editor.confirm : !editor.details.trim()) return;
     return run('objection', 'Не удалось сохранить ответ клиента по акту сверки.', async (signal, isCurrent) => {
       const objection = resolving
         ? await apiService.resolveContractTerminationReconciliationObjection(contractId, editor.versionId, input, signal)
-        : await apiService.recordContractTerminationReconciliationObjection(contractId, editor.versionId, { ...input, details: editor.details.trim() }, signal);
+        : await apiService.recordContractTerminationReconciliationObjection(contractId, editor.versionId, {
+          ...input, details: editor.details.trim(), ...(disputedAmount !== undefined ? { disputedAmount } : {}),
+        }, signal);
       if (!isCurrent()) return;
       setArchive(previous => previous && {
         ...previous, items: previous.items.map(item => item.id === editor.versionId ? { ...item, objection } : item),
@@ -297,8 +310,44 @@ export function ContractTerminationReconciliationPanel({
     });
   };
 
+  const saveDisputeProtocol = (versionId: string, input: ContractTerminationDisputeProtocolInput) => {
+    if (!canRecordSignature || !canSave || !savedDraft) return;
+    return run('objection', 'Не удалось сохранить акт и протокол разногласий.', async (signal, isCurrent) => {
+      const objection = await apiService.recordContractTerminationReconciliationDisputeProtocol(contractId, versionId,
+        { ...input, draftId: savedDraft.id, draftVersion: savedDraft.version }, signal);
+      if (!isCurrent()) return;
+      setArchive(previous => previous && {
+        ...previous, items: previous.items.map(item => item.id === versionId ? { ...item, objection } : item),
+      });
+      setProtocolVersionId(null);
+      if (!objection.escalatedAtUtc) setNotice('Акт и протокол сохранены. Руководитель с доступом к договору пока не найден.');
+      onReadinessChanged();
+    });
+  };
+
+  const openDisputeFiles = (versionId: string) => {
+    if (!draftId || !canReadSignature) return;
+    if (disputeFiles?.draftId === draftId && disputeFiles.versionId === versionId) {
+      setDisputeFiles(null);
+      return;
+    }
+    return run('readVersion', 'Не удалось открыть файлы разногласий.', async (signal, isCurrent) => {
+      setDisputeFiles(null);
+      const files = await apiService.getContractTerminationReconciliationDisputeProtocol(contractId, draftId, versionId, signal);
+      if (isCurrent()) setDisputeFiles({ draftId, versionId, files });
+    });
+  };
+
+  const downloadDisputeFile = (proof: ContractTerminationConfirmation) =>
+    run('download', 'Не удалось скачать файл по разногласиям.', async (signal, isCurrent) => {
+      const file = await apiService.downloadCaseDocument(proof.caseId, proof.id, { signal });
+      if (isCurrent()) downloadBlob(file.blob, file.fileName || proof.fileName);
+    });
+
   const movePage = (direction: number) => {
     setSignatureVersionId(null);
+    setProtocolVersionId(null);
+    setDisputeFiles(null);
     setEmailPreview(null);
     setObjectionEditor(null);
     setRejectionLetter(null);
@@ -370,6 +419,8 @@ export function ContractTerminationReconciliationPanel({
                 ? versionReview.snapshot : undefined;
               const letter = rejectionLetter?.draftId === draftId && rejectionLetter?.versionId === version.id
                 ? rejectionLetter.letter : undefined;
+              const files = disputeFiles?.draftId === draftId && disputeFiles?.versionId === version.id
+                ? disputeFiles.files : undefined;
               const awaitsReply = version.emailDelivery?.state === 'Sent' && !version.signatureRecordedAtUtc && !version.objection;
               const followUp = version.signatureFollowUp;
               const awaitingSignature = awaitsReply && followUp?.waiting !== false;
@@ -397,8 +448,10 @@ export function ContractTerminationReconciliationPanel({
                     {version.objection ? (
                       <div className="space-y-1 text-xs">
                         <p role="status" className={objectionOpen ? 'font-medium text-amber-800' : 'text-emerald-700'}>
-                          {objectionOpen ? 'Есть разногласия' : 'Разногласия урегулированы'}
+                          {objectionOpen ? version.objection.protocolRecordedAtUtc ? 'Подписан с разногласиями' : 'Есть разногласия'
+                            : 'Разногласия урегулированы'}
                         </p>
+                        {version.objection.disputedAmount != null ? <p>Сумма разногласий {money(version.objection.disputedAmount)}</p> : null}
                         {version.objection.escalatedAtUtc ? (
                           <p role="status" className="text-slate-600">
                             Передано на рассмотрение {formatDateTimeWithSecondsInTimeZone(version.objection.escalatedAtUtc)}
@@ -437,18 +490,36 @@ export function ContractTerminationReconciliationPanel({
                       <button type="button" disabled={busy !== null || loadingPage} onClick={() => {
                         setEmailPreview(null);
                         setSignatureVersionId(null);
+                        setProtocolVersionId(null);
                         setObjectionEditor({ versionId: version.id, draftVersion: savedDraft.version, reason: '' });
                       }} className="text-blue-700 underline disabled:opacity-50">
                         Отклонить с обоснованием
                       </button>
                     ) : null}
+                    {version.objection?.protocolRecordedAtUtc && canReadSignature ? (
+                      <button type="button" disabled={busy !== null || loadingPage} aria-expanded={Boolean(files)}
+                        onClick={() => void openDisputeFiles(version.id)} className="text-blue-700 underline disabled:opacity-50">
+                        {files ? 'Скрыть файлы разногласий' : 'Открыть файлы разногласий'}
+                      </button>
+                    ) : !version.signatureRecordedAtUtc && !version.objection?.resolvedAtUtc && !version.objection?.protocolRecordedAtUtc
+                      && canRecordSignature && canSave && savedDraft ? (
+                        <button type="button" disabled={busy !== null || loadingPage}
+                          onClick={() => {
+                            setEmailPreview(null);
+                            setObjectionEditor(null);
+                            setSignatureVersionId(null);
+                            setProtocolVersionId(version.id);
+                          }} className="text-blue-700 underline disabled:opacity-50">
+                          {objectionOpen ? 'Приложить протокол разногласий' : 'Подписан с разногласиями'}
+                        </button>
+                      ) : null}
                     {version.signatureRecordedAtUtc && canReadSignature ? (
                       <button type="button" disabled={busy !== null} onClick={() => void downloadSigned(version.id)}
                         className="text-blue-700 underline disabled:opacity-50">Скачать подписанный акт</button>
                     ) : null}
                     {!version.signatureRecordedAtUtc && canRecordSignature && canSave ? (
                       <button type="button" disabled={busy !== null || loadingPage}
-                        onClick={() => { setEmailPreview(null); setObjectionEditor(null); setSignatureVersionId(version.id); }}
+                        onClick={() => { setEmailPreview(null); setObjectionEditor(null); setProtocolVersionId(null); setSignatureVersionId(version.id); }}
                         className="text-blue-700 underline disabled:opacity-50">Приложить подписанный акт</button>
                     ) : null}
                     {canRecordSignature && canSave && savedDraft && (objectionOpen || !version.objection && !version.signatureRecordedAtUtc) ? (
@@ -456,8 +527,9 @@ export function ContractTerminationReconciliationPanel({
                         onClick={() => {
                           setEmailPreview(null);
                           setSignatureVersionId(null);
+                          setProtocolVersionId(null);
                           const target = { versionId: version.id, draftVersion: savedDraft.version };
-                          setObjectionEditor(objectionOpen ? { ...target, confirm: false } : { ...target, details: '' });
+                          setObjectionEditor(objectionOpen ? { ...target, confirm: false } : { ...target, details: '', amount: '' });
                         }}
                         className="text-blue-700 underline disabled:opacity-50">
                         {objectionOpen ? 'Зафиксировать урегулирование' : 'Записать разногласия'}
@@ -496,6 +568,18 @@ export function ContractTerminationReconciliationPanel({
                       }}>Скачать письмо</button>
                     </section>
                   ) : null}
+                  {files ? (
+                    <section aria-label="Файлы разногласий" className="flex basis-full flex-wrap gap-3 rounded border border-slate-200 p-2">
+                      <button type="button" disabled={busy !== null} className="text-blue-700 underline disabled:opacity-50"
+                        onClick={() => void downloadDisputeFile(files.signedAct)}>
+                        {files.signedAct.id === files.protocol.id ? 'Скачать акт и протокол' : 'Скачать акт с разногласиями'}
+                      </button>
+                      {files.signedAct.id !== files.protocol.id ? (
+                        <button type="button" disabled={busy !== null} className="text-blue-700 underline disabled:opacity-50"
+                          onClick={() => void downloadDisputeFile(files.protocol)}>Скачать протокол</button>
+                      ) : null}
+                    </section>
+                  ) : null}
                   {editor && canRecordSignature && canSave ? (
                     <div className="basis-full space-y-2 rounded border border-slate-200 p-2">
                       {'confirm' in editor ? (
@@ -513,9 +597,17 @@ export function ContractTerminationReconciliationPanel({
                               ? { ...editor, reason: event.target.value } : { ...editor, details: event.target.value })} />
                         </label>
                       )}
+                      {'amount' in editor ? (
+                        <label className="grid gap-1">Сумма разногласий, ₽
+                          <input className="w-full max-w-60 rounded border border-slate-300 px-2 py-1" value={editor.amount}
+                            inputMode="decimal" maxLength={16} disabled={busy !== null} aria-invalid={Number.isNaN(parseDisputedAmount(editor.amount))}
+                            onChange={event => setObjectionEditor({ ...editor, amount: event.target.value })} />
+                        </label>
+                      ) : null}
                       <div className="flex gap-3">
                         <button type="button" className="font-medium text-blue-700 underline disabled:opacity-50"
-                          disabled={busy !== null || ('confirm' in editor ? !editor.confirm : !('reason' in editor ? editor.reason : editor.details).trim())}
+                          disabled={busy !== null || ('confirm' in editor ? !editor.confirm : 'reason' in editor ? !editor.reason.trim()
+                            : !editor.details.trim() || Number.isNaN(parseDisputedAmount(editor.amount)))}
                           onClick={() => void submitObjection()}>
                           {'details' in editor ? 'Сохранить разногласия' : 'reason' in editor
                             ? 'Сохранить отказ и письмо' : 'Подтвердить урегулирование'}
@@ -524,6 +616,12 @@ export function ContractTerminationReconciliationPanel({
                       </div>
                     </div>
                   ) : null}
+                  {protocolVersionId === version.id && !version.objection?.protocolRecordedAtUtc && !version.objection?.resolvedAtUtc
+                    && !version.signatureRecordedAtUtc && canRecordSignature && canSave && savedDraft ? (
+                      <ContractTerminationDisputeProtocolEditor key={`${savedDraft.id}:${savedDraft.version}:${version.id}`}
+                        contractId={contractId} owner={owner} readCases={readSignatureCases} objection={version.objection}
+                        busy={busy !== null} onSave={input => void saveDisputeProtocol(version.id, input)} onClose={() => setProtocolVersionId(null)} />
+                    ) : null}
                   {signatureVersionId === version.id && !version.signatureRecordedAtUtc && canRecordSignature && canSave && savedDraft ? (
                     <div className="basis-full">
                       <SignedReconciliationEvidenceEditor key={`${savedDraft.id}:${savedDraft.version}:${version.id}`}
