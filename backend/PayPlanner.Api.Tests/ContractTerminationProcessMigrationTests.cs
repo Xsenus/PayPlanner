@@ -525,22 +525,47 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
             .SetProperty(item => item.ResolutionVersionId, version.Id));
         await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => db.ContractTerminationReconciliationSignatures
             .Where(item => item.VersionId == version.Id).ExecuteDeleteAsync());
-        if (postgres)
-        {
-            var blocked = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(beforeEscalation));
-            Assert.Equal(PostgresErrorCodes.CheckViolation, blocked.SqlState);
-        }
-        else
-        {
-            var blocked = await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(beforeEscalation));
-            Assert.Equal(19, blocked.SqliteErrorCode);
-        }
+        await AssertRollbackBlocked(beforeEscalation);
         var retained = await db.ContractTerminationReconciliationVersions.AsNoTracking().Include(item => item.Objection)
             .ThenInclude(item => item!.ResolutionSignature).SingleAsync(item => item.Id == version.Id);
         Assert.Equal(version.Pdf, retained.Pdf);
         Assert.Equal("Спорная строка сверки", retained.Objection?.Details);
         Assert.Equal(5, retained.Objection?.ResolvedByUserId);
         Assert.Equal(file.Id, retained.Objection?.ResolutionSignature?.SignedDocumentId);
+
+        await db.Database.MigrateAsync();
+        var savedLetter = new ContractTerminationReconciliationRejection
+        {
+            VersionId = version.Id,
+            Reason = "Расчёт подтверждён документами",
+            Subject = "Ответ по акту сверки",
+            Body = "Обоснование сохранено в письме клиенту.",
+            RecordedAtUtc = recordedAt.AddMinutes(20),
+            RecordedByUserId = 4,
+        };
+        db.ContractTerminationReconciliationRejections.Add(savedLetter);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var beforeRejection = postgres
+            ? "20261201120003_EscalateTerminationReconciliationObjectionsPostgres"
+            : "20261201115954_EscalateTerminationReconciliationObjections";
+        await AssertRollbackBlocked(beforeRejection);
+        Assert.Equal(savedLetter.Body, await db.ContractTerminationReconciliationRejections.AsNoTracking()
+            .Where(item => item.VersionId == version.Id).Select(item => item.Body).SingleAsync());
+
+        async Task AssertRollbackBlocked(string target)
+        {
+            if (postgres)
+            {
+                var blocked = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(target));
+                Assert.Equal(PostgresErrorCodes.CheckViolation, blocked.SqlState);
+            }
+            else
+            {
+                var blocked = await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(target));
+                Assert.Equal(19, blocked.SqliteErrorCode);
+            }
+        }
     }
 
     [Theory]

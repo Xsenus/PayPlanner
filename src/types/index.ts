@@ -4083,6 +4083,13 @@ export interface ContractTerminationReconciliationObjection {
   resolvedAtUtc?: string | null;
   resolutionVersionId?: string | null;
   escalatedAtUtc?: string | null;
+  rejectedAtUtc?: string | null;
+}
+
+export interface ContractTerminationReconciliationRejection {
+  subject: string;
+  body: string;
+  recordedAtUtc: string;
 }
 
 export interface ContractTerminationClosingAct {

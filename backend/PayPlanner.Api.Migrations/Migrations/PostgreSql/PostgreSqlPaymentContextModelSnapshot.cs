@@ -5205,6 +5205,36 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         });
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationRejection", b =>
+                {
+                    b.Property<Guid>("VersionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Body")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTime>("RecordedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<int>("RecordedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Subject")
+                        .IsRequired()
+                        .HasMaxLength(350)
+                        .HasColumnType("character varying(350)");
+
+                    b.HasKey("VersionId");
+
+                    b.ToTable("ContractTerminationReconciliationRejections");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationSignature", b =>
                 {
                     b.Property<Guid>("VersionId")
@@ -15893,6 +15923,17 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Navigation("Version");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationRejection", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationReconciliationObjection", "Objection")
+                        .WithOne("Rejection")
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationReconciliationRejection", "VersionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Objection");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationSignature", b =>
                 {
                     b.HasOne("PayPlanner.Api.Models.ClientCaseDocument", "SignedDocument")
@@ -17692,6 +17733,11 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Navigation("LegalEntityContracts");
 
                     b.Navigation("Payments");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationObjection", b =>
+                {
+                    b.Navigation("Rejection");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationVersion", b =>

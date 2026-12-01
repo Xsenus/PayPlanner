@@ -6,9 +6,9 @@
 ## Сводка
 
 - Разделов frontend: 55.
-- Backend-контроллеров: 130.
-- HTTP endpoints: 1011; с прямой тестовой связью: 725.
-- HTTP endpoints с точной ссылкой из документации: 282; критичных без такой ссылки: 550.
+- Backend-контроллеров: 131.
+- HTTP endpoints: 1013; с прямой тестовой связью: 727.
+- HTTP endpoints с точной ссылкой из документации: 282; критичных без такой ссылки: 551.
 - Критичных endpoints без прямой тестовой связи: 238.
 - Реальных HTML-форм: 24; с найденной тестовой связью: 19.
 - Фоновых сервисов: 36; с найденной тестовой связью: 29.
@@ -209,6 +209,7 @@
 | ContractsController | backend/Controllers/ContractsController.TerminationReconciliationClosure.cs | 1 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationReconciliationEmail.cs | 2 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationReconciliationObjection.cs | 3 | не задано | да |
+| ContractsController | backend/Controllers/ContractsController.TerminationReconciliationRejection.cs | 2 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationReconciliationRows.cs | 0 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationReconciliationSignature.cs | 3 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs | 4 | не задано | да |
@@ -778,15 +779,17 @@
 | GET | {id:int}/termination-reconciliation/versions/{versionId:guid}/email-preview | ContractsController | GetTerminationReconciliationEmailPreview | backend/Controllers/ContractsController.TerminationReconciliationEmail.cs:25 | не задано | да | нет |
 | POST | {id:int}/termination-reconciliation/versions/{versionId:guid}/email | ContractsController | SendTerminationReconciliationEmail | backend/Controllers/ContractsController.TerminationReconciliationEmail.cs:51 | не задано | да | нет |
 | POST | {id:int}/termination-reconciliation/versions/{versionId:guid}/objection | ContractsController | RecordTerminationReconciliationObjection | backend/Controllers/ContractsController.TerminationReconciliationObjection.cs:19 | не задано | да | нет |
-| POST | {id:int}/termination-reconciliation/versions/{versionId:guid}/objection/escalate | ContractsController | EscalateTerminationReconciliationObjection | backend/Controllers/ContractsController.TerminationReconciliationObjection.cs:64 | не задано | да | нет |
-| POST | {id:int}/termination-reconciliation/versions/{versionId:guid}/objection/resolve | ContractsController | ResolveTerminationReconciliationObjection | backend/Controllers/ContractsController.TerminationReconciliationObjection.cs:110 | не задано | да | нет |
+| POST | {id:int}/termination-reconciliation/versions/{versionId:guid}/objection/escalate | ContractsController | EscalateTerminationReconciliationObjection | backend/Controllers/ContractsController.TerminationReconciliationObjection.cs:65 | не задано | да | нет |
+| POST | {id:int}/termination-reconciliation/versions/{versionId:guid}/objection/resolve | ContractsController | ResolveTerminationReconciliationObjection | backend/Controllers/ContractsController.TerminationReconciliationObjection.cs:112 | не задано | да | нет |
+| GET | {id:int}/termination-reconciliation/versions/{versionId:guid}/objection/rejection | ContractsController | GetTerminationReconciliationObjectionRejection | backend/Controllers/ContractsController.TerminationReconciliationRejection.cs:14 | не задано | да | нет |
+| POST | {id:int}/termination-reconciliation/versions/{versionId:guid}/objection/rejection | ContractsController | RejectTerminationReconciliationObjection | backend/Controllers/ContractsController.TerminationReconciliationRejection.cs:27 | не задано | да | нет |
 | GET | {id:int}/termination-reconciliation/versions/{versionId:guid}/signature-cases | ContractsController | GetTerminationReconciliationSignatureCases | backend/Controllers/ContractsController.TerminationReconciliationSignature.cs:20 | не задано | да | нет |
 | POST | {id:int}/termination-reconciliation/versions/{versionId:guid}/signature | ContractsController | RecordTerminationReconciliationSignature | backend/Controllers/ContractsController.TerminationReconciliationSignature.cs:44 | не задано | да | нет |
 | GET | {id:int}/termination-reconciliation/versions/{versionId:guid}/signature | ContractsController | GetTerminationReconciliationSignature | backend/Controllers/ContractsController.TerminationReconciliationSignature.cs:120 | не задано | да | нет |
-| POST | {id:int}/termination-reconciliation/versions | ContractsController | SaveTerminationReconciliationVersion | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs:41 | не задано | да | нет |
-| GET | {id:int}/termination-reconciliation/versions | ContractsController | GetTerminationReconciliationVersions | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs:150 | не задано | да | нет |
-| GET | {id:int}/termination-reconciliation/versions/{versionId:guid}/pdf | ContractsController | DownloadTerminationReconciliationVersion | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs:171 | не задано | да | нет |
-| GET | {id:int}/termination-reconciliation/versions/{versionId:guid}/snapshot | ContractsController | GetTerminationReconciliationVersionSnapshot | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs:182 | не задано | да | нет |
+| POST | {id:int}/termination-reconciliation/versions | ContractsController | SaveTerminationReconciliationVersion | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs:42 | не задано | да | нет |
+| GET | {id:int}/termination-reconciliation/versions | ContractsController | GetTerminationReconciliationVersions | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs:151 | не задано | да | нет |
+| GET | {id:int}/termination-reconciliation/versions/{versionId:guid}/pdf | ContractsController | DownloadTerminationReconciliationVersion | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs:172 | не задано | да | нет |
+| GET | {id:int}/termination-reconciliation/versions/{versionId:guid}/snapshot | ContractsController | GetTerminationReconciliationVersionSnapshot | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs:183 | не задано | да | нет |
 | POST | {id:int}/termination-invoices/{paymentId:int}/reversal | ContractsController | PostTerminationReversal | backend/Controllers/ContractsController.TerminationReversal.cs:21 | не задано | да | нет |
 | GET | api/integrations/dadata/settings | DadataIntegrationSettingsController | Get | backend/Controllers/DadataIntegrationSettingsController.cs:26 | [Authorize] | да | нет |
 | PUT | api/integrations/dadata/settings | DadataIntegrationSettingsController | Update | backend/Controllers/DadataIntegrationSettingsController.cs:61 | [Authorize] | да | нет |

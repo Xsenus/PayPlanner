@@ -14,4 +14,5 @@ public sealed class ContractTerminationReconciliationObjection
     public int? ResolvedByUserId { get; set; }
     public Guid? ResolutionVersionId { get; set; }
     public ContractTerminationReconciliationSignature? ResolutionSignature { get; set; }
+    public ContractTerminationReconciliationRejection? Rejection { get; set; }
 }

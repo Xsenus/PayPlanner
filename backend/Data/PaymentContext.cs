@@ -277,6 +277,7 @@ public class PaymentContext : DbContext
     public DbSet<ContractTerminationReconciliationEmail> ContractTerminationReconciliationEmails => Set<ContractTerminationReconciliationEmail>();
     public DbSet<ContractTerminationReconciliationSignature> ContractTerminationReconciliationSignatures => Set<ContractTerminationReconciliationSignature>();
     public DbSet<ContractTerminationReconciliationObjection> ContractTerminationReconciliationObjections => Set<ContractTerminationReconciliationObjection>();
+    public DbSet<ContractTerminationReconciliationRejection> ContractTerminationReconciliationRejections => Set<ContractTerminationReconciliationRejection>();
     public DbSet<ClientReconciliationEmailDelivery> ClientReconciliationEmailDeliveries => Set<ClientReconciliationEmailDelivery>();
     public DbSet<ClientReconciliationSignature> ClientReconciliationSignatures => Set<ClientReconciliationSignature>();
     public DbSet<MoneyAccount> MoneyAccounts => Set<MoneyAccount>();
@@ -538,6 +539,17 @@ public class PaymentContext : DbContext
             entity.HasOne(objection => objection.EscalationTask).WithMany()
                 .HasForeignKey(objection => objection.EscalationTaskId).OnDelete(DeleteBehavior.SetNull);
             entity.HasIndex(objection => objection.EscalationTaskId).IsUnique();
+        });
+
+        modelBuilder.Entity<ContractTerminationReconciliationRejection>(entity =>
+        {
+            entity.HasKey(rejection => rejection.VersionId);
+            entity.Property(rejection => rejection.VersionId).ValueGeneratedNever();
+            entity.Property(rejection => rejection.Reason).HasMaxLength(2000).IsRequired();
+            entity.Property(rejection => rejection.Subject).HasMaxLength(350).IsRequired();
+            entity.Property(rejection => rejection.Body).IsRequired();
+            entity.HasOne(rejection => rejection.Objection).WithOne(objection => objection.Rejection)
+                .HasForeignKey<ContractTerminationReconciliationRejection>(rejection => rejection.VersionId).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<ContractTerminationConfirmationRequest>(entity =>

@@ -3,7 +3,7 @@ import type { DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner'
 import { ApiHttpFailure, apiService } from '../../services/api';
 import type {
   ClientReconciliationEmailDelivery, ClientReconciliationEmailPreview, ContractTerminationReconciliation,
-  ContractTerminationReconciliationRow, ContractTerminationReconciliationVersion,
+  ContractTerminationReconciliationRejection, ContractTerminationReconciliationRow, ContractTerminationReconciliationVersion,
   SavedContractTerminationDraft,
 } from '../../types';
 import { createClientRequestId } from '../../utils/clientRequestId';
@@ -97,8 +97,11 @@ export function ContractTerminationReconciliationPanel({
   const [archiveAttempt, setArchiveAttempt] = useState(0);
   const [signatureVersionId, setSignatureVersionId] = useState<string | null>(null);
   const [objectionEditor, setObjectionEditor] = useState<
-    { versionId: string; draftVersion: string; details: string } | { versionId: string; draftVersion: string; confirm: boolean } | null
+    ({ versionId: string; draftVersion: string } & ({ details: string } | { confirm: boolean } | { reason: string })) | null
   >(null);
+  const [rejectionLetter, setRejectionLetter] = useState<{
+    draftId: string; versionId: string; letter: ContractTerminationReconciliationRejection;
+  } | null>(null);
   const draftId = savedDraft?.id;
   const canSave = savedDraft && toDateInputValue(savedDraft.terminationDate) === date;
   const readSignatureCases = useCallback((search: string, page: number, signal: AbortSignal) =>
@@ -239,6 +242,20 @@ export function ContractTerminationReconciliationPanel({
     if (!canRecordSignature || !canSave || !savedDraft || !objectionEditor || objectionEditor.draftVersion !== savedDraft.version) return;
     const editor = objectionEditor;
     const input = { draftId: savedDraft.id, draftVersion: savedDraft.version };
+    if ('reason' in editor) {
+      const reason = editor.reason.trim();
+      if (!reason) return;
+      return run('objection', 'Не удалось сохранить письменное обоснование.', async (signal, isCurrent) => {
+        const letter = await apiService.rejectContractTerminationReconciliationObjection(contractId, editor.versionId, { ...input, reason }, signal);
+        if (!isCurrent()) return;
+        setArchive(previous => previous && {
+          ...previous, items: previous.items.map(item => item.id === editor.versionId && item.objection
+            ? { ...item, objection: { ...item.objection, rejectedAtUtc: letter.recordedAtUtc } } : item),
+        });
+        setRejectionLetter({ draftId: input.draftId, versionId: editor.versionId, letter });
+        setObjectionEditor(null);
+      });
+    }
     const resolving = 'confirm' in editor;
     if (resolving ? !editor.confirm : !editor.details.trim()) return;
     return run('objection', 'Не удалось сохранить ответ клиента по акту сверки.', async (signal, isCurrent) => {
@@ -251,6 +268,19 @@ export function ContractTerminationReconciliationPanel({
       });
       setObjectionEditor(null);
       onReadinessChanged();
+    });
+  };
+
+  const openRejectionLetter = (versionId: string) => {
+    if (!draftId) return;
+    if (rejectionLetter?.draftId === draftId && rejectionLetter.versionId === versionId) {
+      setRejectionLetter(null);
+      return;
+    }
+    return run('readVersion', 'Не удалось открыть письмо по акту сверки.', async (signal, isCurrent) => {
+      setRejectionLetter(null);
+      const letter = await apiService.getContractTerminationReconciliationRejection(contractId, draftId, versionId, signal);
+      if (isCurrent()) setRejectionLetter({ draftId, versionId, letter });
     });
   };
 
@@ -271,6 +301,7 @@ export function ContractTerminationReconciliationPanel({
     setSignatureVersionId(null);
     setEmailPreview(null);
     setObjectionEditor(null);
+    setRejectionLetter(null);
     setLoadingPage(true);
     setPage(value => value + direction);
   };
@@ -337,6 +368,8 @@ export function ContractTerminationReconciliationPanel({
               const objectionOpen = version.objection && !version.objection.resolvedAtUtc;
               const savedSnapshot = versionReview?.draftId === draftId && versionReview?.versionId === version.id
                 ? versionReview.snapshot : undefined;
+              const letter = rejectionLetter?.draftId === draftId && rejectionLetter?.versionId === version.id
+                ? rejectionLetter.letter : undefined;
               const awaitsReply = version.emailDelivery?.state === 'Sent' && !version.signatureRecordedAtUtc && !version.objection;
               const followUp = version.signatureFollowUp;
               const awaitingSignature = awaitsReply && followUp?.waiting !== false;
@@ -371,6 +404,11 @@ export function ContractTerminationReconciliationPanel({
                             Передано на рассмотрение {formatDateTimeWithSecondsInTimeZone(version.objection.escalatedAtUtc)}
                           </p>
                         ) : null}
+                        {version.objection.rejectedAtUtc ? (
+                          <p role="status" className="text-slate-600">
+                            Письменный отказ сохранён {formatDateTimeWithSecondsInTimeZone(version.objection.rejectedAtUtc)}
+                          </p>
+                        ) : null}
                         <p className="whitespace-pre-wrap break-words text-slate-700">{version.objection.details}</p>
                       </div>
                     ) : null}
@@ -388,6 +426,20 @@ export function ContractTerminationReconciliationPanel({
                       <button type="button" disabled={busy !== null || loadingPage}
                         onClick={() => void escalateObjection(version.id)} className="text-blue-700 underline disabled:opacity-50">
                         Передать руководителю
+                      </button>
+                    ) : null}
+                    {version.objection?.rejectedAtUtc ? (
+                      <button type="button" disabled={busy !== null || loadingPage} aria-expanded={Boolean(letter)}
+                        onClick={() => void openRejectionLetter(version.id)} className="text-blue-700 underline disabled:opacity-50">
+                        {letter ? 'Скрыть письмо' : 'Открыть письмо'}
+                      </button>
+                    ) : objectionOpen && canRecordSignature && canSave && savedDraft ? (
+                      <button type="button" disabled={busy !== null || loadingPage} onClick={() => {
+                        setEmailPreview(null);
+                        setSignatureVersionId(null);
+                        setObjectionEditor({ versionId: version.id, draftVersion: savedDraft.version, reason: '' });
+                      }} className="text-blue-700 underline disabled:opacity-50">
+                        Отклонить с обоснованием
                       </button>
                     ) : null}
                     {version.signatureRecordedAtUtc && canReadSignature ? (
@@ -432,27 +484,41 @@ export function ContractTerminationReconciliationPanel({
                       <ReconciliationRows rows={savedSnapshot.rows} />
                     </section>
                   ) : null}
+                  {letter ? (
+                    <section aria-label="Письмо по разногласиям" className="min-w-0 basis-full space-y-2 rounded border border-slate-200 p-2">
+                      <h5 className="font-medium">{letter.subject}</h5>
+                      <p className="text-slate-600">Письмо сохранено. Его можно скачать для отправки клиенту.</p>
+                      <textarea aria-label="Текст письма" readOnly value={letter.body} rows={7}
+                        className="w-full rounded border border-slate-300 px-2 py-1" />
+                      <button type="button" className="text-blue-700 underline" onClick={() => {
+                        if (owner.isCurrent())
+                          downloadBlob(new Blob([`${letter.subject}\n\n${letter.body}`], { type: 'text/plain;charset=utf-8' }), 'Ответ-по-акту-сверки.txt');
+                      }}>Скачать письмо</button>
+                    </section>
+                  ) : null}
                   {editor && canRecordSignature && canSave ? (
                     <div className="basis-full space-y-2 rounded border border-slate-200 p-2">
-                      {'details' in editor ? (
-                        <label className="block space-y-1">
-                          <span>С чем не согласен клиент</span>
-                          <textarea className="w-full rounded border border-slate-300 px-2 py-1" rows={3} maxLength={2000}
-                            disabled={busy !== null} value={editor.details}
-                            onChange={event => setObjectionEditor({ ...editor, details: event.target.value })} />
-                        </label>
-                      ) : (
+                      {'confirm' in editor ? (
                         <label className="flex items-start gap-2">
                           <SystemCheckbox disabled={busy !== null} checked={editor.confirm}
                             onChange={event => setObjectionEditor({ ...editor, confirm: event.target.checked })} />
                           Клиент снял разногласия и подписал актуальный акт. Подписанный экземпляр приложен.
                         </label>
+                      ) : (
+                        <label className="block space-y-1">
+                          <span>{'reason' in editor ? 'Почему оставляем расчёт по акту без изменений' : 'С чем не согласен клиент'}</span>
+                          <textarea className="w-full rounded border border-slate-300 px-2 py-1" rows={3} maxLength={2000}
+                            disabled={busy !== null} value={'reason' in editor ? editor.reason : editor.details}
+                            onChange={event => setObjectionEditor('reason' in editor
+                              ? { ...editor, reason: event.target.value } : { ...editor, details: event.target.value })} />
+                        </label>
                       )}
                       <div className="flex gap-3">
                         <button type="button" className="font-medium text-blue-700 underline disabled:opacity-50"
-                          disabled={busy !== null || ('details' in editor ? !editor.details.trim() : !editor.confirm)}
+                          disabled={busy !== null || ('confirm' in editor ? !editor.confirm : !('reason' in editor ? editor.reason : editor.details).trim())}
                           onClick={() => void submitObjection()}>
-                          {'details' in editor ? 'Сохранить разногласия' : 'Подтвердить урегулирование'}
+                          {'details' in editor ? 'Сохранить разногласия' : 'reason' in editor
+                            ? 'Сохранить отказ и письмо' : 'Подтвердить урегулирование'}
                         </button>
                         <button type="button" disabled={busy !== null} onClick={() => setObjectionEditor(null)}>Отмена</button>
                       </div>

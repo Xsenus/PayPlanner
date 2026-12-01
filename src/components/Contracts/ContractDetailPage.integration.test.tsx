@@ -135,6 +135,8 @@ vi.mock('../../services/api', async (importOriginal) => ({
     recordContractTerminationReconciliationObjection: vi.fn(),
     resolveContractTerminationReconciliationObjection: vi.fn(),
     escalateContractTerminationReconciliationObjection: vi.fn(),
+    rejectContractTerminationReconciliationObjection: vi.fn(),
+    getContractTerminationReconciliationRejection: vi.fn(),
     downloadCaseDocument: vi.fn(),
     getContractTerminationReconciliationEmailPreview: vi.fn(),
     sendContractTerminationReconciliationEmail: vi.fn(),
@@ -1377,7 +1379,10 @@ describe('ContractDetailPage integration', () => {
       emailDelivery: { state: 'Sent' as const, recipient: 'counterparty@example.test', requestedAtUtc: '2026-05-20T11:20:00Z' } };
     const objection = { details: 'Не сходится сумма оплаты', recordedAtUtc: '2026-05-21T11:15:00Z' };
     const escalated = { ...objection, escalatedAtUtc: '2026-05-21T12:30:00Z' };
-    const resolved = { ...escalated, resolvedAtUtc: '2026-05-22T11:15:00Z', resolutionVersionId: 'signed-current-pdf' };
+    const letter = { subject: 'Ответ на разногласия по акту сверки', body: 'Начисление подтверждено подписанным актом.',
+      recordedAtUtc: '2026-05-21T13:30:00Z' };
+    const resolved = { ...escalated, rejectedAtUtc: letter.recordedAtUtc, resolvedAtUtc: '2026-05-22T11:15:00Z',
+      resolutionVersionId: 'signed-current-pdf' };
     vi.mocked(apiService.getContractTerminationReconciliationVersions)
       .mockResolvedValueOnce({ items: [archived], hasMore: false })
       .mockResolvedValue({ items: [{ ...archived, objection: resolved }], hasMore: false });
@@ -1391,6 +1396,8 @@ describe('ContractDetailPage integration', () => {
     });
     const record = vi.mocked(apiService.recordContractTerminationReconciliationObjection).mockResolvedValue(objection);
     const escalate = vi.mocked(apiService.escalateContractTerminationReconciliationObjection).mockResolvedValue(escalated);
+    const reject = vi.mocked(apiService.rejectContractTerminationReconciliationObjection).mockResolvedValue(letter);
+    const getLetter = vi.mocked(apiService.getContractTerminationReconciliationRejection).mockResolvedValue(letter);
     const resolve = vi.mocked(apiService.resolveContractTerminationReconciliationObjection).mockResolvedValue(resolved);
     vi.mocked(apiService.getContractTerminationReconciliationReadiness)
       .mockRejectedValueOnce(new ApiHttpFailure(409, 'Приложите подписанный акт.'))
@@ -1427,6 +1434,22 @@ describe('ContractDetailPage integration', () => {
     expect(escalate).toHaveBeenCalledWith(77, archived.id, { draftId: 'draft-1', draftVersion: 'draft-v1' }, expect.any(AbortSignal));
     expect(await form.findByText(/передано на рассмотрение/i)).toBeTruthy();
     expect(form.queryByRole('button', { name: 'Передать руководителю' })).toBeNull();
+    expect(form.getByRole<HTMLButtonElement>('button', { name: 'Оформить расторжение' }).disabled).toBe(true);
+
+    fireEvent.click(form.getByRole('button', { name: 'Отклонить с обоснованием' }));
+    const saveLetter = form.getByRole<HTMLButtonElement>('button', { name: 'Сохранить отказ и письмо' });
+    expect(saveLetter.disabled).toBe(true);
+    fireEvent.change(form.getByLabelText('Почему оставляем расчёт по акту без изменений'), { target: { value: ` ${letter.body} ` } });
+    fireEvent.click(saveLetter);
+    expect(reject).toHaveBeenCalledWith(77, archived.id,
+      { draftId: 'draft-1', draftVersion: 'draft-v1', reason: letter.body }, expect.any(AbortSignal));
+    expect(await form.findByText(/письменный отказ сохранён/i)).toBeTruthy();
+    expect(form.getByLabelText<HTMLTextAreaElement>('Текст письма').value).toBe(letter.body);
+    fireEvent.click(form.getByRole('button', { name: 'Скрыть письмо' }));
+    expect(form.queryByRole('region', { name: 'Письмо по разногласиям' })).toBeNull();
+    fireEvent.click(form.getByRole('button', { name: 'Открыть письмо' }));
+    expect(getLetter).toHaveBeenCalledWith(77, 'draft-1', archived.id, expect.any(AbortSignal));
+    expect(await form.findByRole('region', { name: 'Письмо по разногласиям' })).toBeTruthy();
     expect(form.getByRole<HTMLButtonElement>('button', { name: 'Оформить расторжение' }).disabled).toBe(true);
 
     fireEvent.click(form.getByRole('button', { name: 'Зафиксировать урегулирование' }));

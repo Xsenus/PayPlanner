@@ -24,7 +24,8 @@ public partial class ContractsController
                 version.EmailDelivery.RequestedAtUtc, version.EmailDelivery.CheckedAtUtc),
             version.Signature != null ? version.Signature.RecordedAtUtc : null,
             version.Objection != null ? new ContractTerminationReconciliationObjectionDto(version.Objection.Details, version.Objection.RecordedAtUtc,
-                version.Objection.ResolvedAtUtc, version.Objection.ResolutionVersionId, version.Objection.EscalatedAtUtc) : null,
+                version.Objection.ResolvedAtUtc, version.Objection.ResolutionVersionId, version.Objection.EscalatedAtUtc,
+                version.Objection.Rejection != null ? version.Objection.Rejection.RecordedAtUtc : null) : null,
             version.EmailDelivery != null && version.EmailDelivery.State == ContractTerminationReconciliationEmail.Sent
                 && version.EmailDelivery.CheckedAtUtc.HasValue
                 ? new ContractTerminationSignatureFollowUpDto(version.EmailDelivery.SignatureDueAtUtc, version.EmailDelivery.EscalatedAtUtc, false)

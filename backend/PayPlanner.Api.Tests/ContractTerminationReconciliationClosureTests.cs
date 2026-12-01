@@ -108,6 +108,8 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
         var report = new ContractTerminationReconciliationObjectionRequest(request.DraftId!.Value, request.DraftVersion!.Value, "  Клиент оспаривает сумму по акту.  ");
         var agreement = new ResolveContractTerminationReconciliationObjectionRequest(report.DraftId, report.DraftVersion, true);
         var escalation = new EscalateContractTerminationReconciliationObjectionRequest(report.DraftId, report.DraftVersion);
+        var rejection = new RejectContractTerminationReconciliationObjectionRequest(report.DraftId, report.DraftVersion,
+            "  Начисление подтверждено подписанным актом.\r\nОплата учтена в выписке.  ");
         Assert.IsType<ConflictObjectResult>((await Record(first, report)).Result);
         Assert.IsType<NotFoundResult>((await Record(Guid.NewGuid(), report)).Result);
         Assert.IsType<ConflictObjectResult>((await Record(disputedVersion, report with { DraftVersion = Guid.NewGuid() })).Result);
@@ -152,6 +154,21 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
         Assert.Equal("new", escalationTask.Status);
         Assert.NotNull(escalationTask.Description);
         Assert.DoesNotContain(objection.Details, escalationTask.Description);
+        Assert.IsType<NotFoundResult>((await Reject(first, rejection)).Result);
+        Assert.IsType<ConflictObjectResult>((await Reject(disputedVersion, rejection with { DraftVersion = Guid.NewGuid() })).Result);
+        Assert.IsType<BadRequestObjectResult>((await Reject(disputedVersion, rejection with { Reason = " " })).Result);
+        var writtenResponse = Value(await Reject(disputedVersion, rejection));
+        Assert.Contains(contract.Number, writtenResponse.Body);
+        Assert.Contains("Начисление подтверждено подписанным актом.\nОплата учтена в выписке.", writtenResponse.Body);
+        Assert.Equal(writtenResponse, Value(await Reject(disputedVersion, rejection)));
+        Assert.IsType<ConflictObjectResult>((await Reject(disputedVersion, rejection with { Reason = "Изменённый ответ" })).Result);
+        Assert.IsType<NotFoundResult>((await controller.GetTerminationReconciliationObjectionRejection(
+            contract.Id, disputedVersion, Guid.NewGuid(), default)).Result);
+        Assert.Equal(writtenResponse, Value(await controller.GetTerminationReconciliationObjectionRejection(
+            contract.Id, disputedVersion, report.DraftId, default)));
+        Assert.Equal(writtenResponse.RecordedAtUtc, (await ListObjection()).RejectedAtUtc);
+        Assert.Equal(writtenResponse.RecordedAtUtc, Value(await Escalate(disputedVersion, escalation)).RejectedAtUtc);
+        Assert.Equal(1, await db.ContractTerminationReconciliationRejections.AsNoTracking().CountAsync());
         await AssertOpenObjectionBlocksClosure();
 
         // An older signature for a calculation that becomes current again cannot settle a later objection.
@@ -182,10 +199,13 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
         Assert.Equal(resolved, Value(await Resolve(agreement)));
         Assert.Equal(resolved, await ListObjection());
         Assert.IsType<ConflictObjectResult>((await Escalate(disputedVersion, escalation)).Result);
+        Assert.IsType<ConflictObjectResult>((await Reject(disputedVersion, rejection)).Result);
+        Assert.Equal(writtenResponse.RecordedAtUtc, resolved.RejectedAtUtc);
         Assert.Equal("done", await db.TaskJournalItems.Where(item => item.Id == escalationTask.Id).Select(item => item.Status).SingleAsync());
         var history = await db.ObjectAuditEvents.AsNoTracking().Where(item => item.Action == "TERMINATION_ACT_DISPUTED"
-            || item.Action == "TERMINATION_ACT_DISPUTE_RESOLVED" || item.Action == "TERMINATION_ACT_DISPUTE_ESCALATED").ToArrayAsync();
-        Assert.Equal(3, history.Length);
+            || item.Action == "TERMINATION_ACT_DISPUTE_RESOLVED" || item.Action == "TERMINATION_ACT_DISPUTE_ESCALATED"
+            || item.Action == "TERMINATION_ACT_DISPUTE_REJECTED").ToArrayAsync();
+        Assert.Equal(4, history.Length);
         Assert.All(history, item => Assert.Equal(actorId, item.ActorUserId));
         Assert.Equal(latest, Value(await Readiness()).VersionId);
         request.ReconciliationVersionId = first;
@@ -218,6 +238,8 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
         Assert.Equal(request.DraftId!.Value, details.RootElement.GetProperty("DraftId").GetGuid());
         Assert.Equal(2, await db.ContractTerminationReconciliationSignatures.CountAsync());
         Assert.IsType<ConflictObjectResult>((await Readiness()).Result);
+        Assert.Equal(writtenResponse, Value(await controller.GetTerminationReconciliationObjectionRejection(
+            contract.Id, disputedVersion, report.DraftId, default)));
 
         Task PrepareAct() => TerminationEvidenceTestData.PrepareSignedTerminationActAsync(db, controller, contract.Id, request);
 
@@ -229,6 +251,9 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
 
         Task<ActionResult<ContractTerminationReconciliationObjectionDto>> Escalate(Guid version, EscalateContractTerminationReconciliationObjectionRequest input)
             => controller.EscalateTerminationReconciliationObjection(contract.Id, version, input, default);
+
+        Task<ActionResult<ContractTerminationReconciliationRejectionDto>> Reject(Guid version, RejectContractTerminationReconciliationObjectionRequest input)
+            => controller.RejectTerminationReconciliationObjection(contract.Id, version, input, default);
 
         async Task<ContractTerminationReconciliationObjectionDto> ListObjection()
         {

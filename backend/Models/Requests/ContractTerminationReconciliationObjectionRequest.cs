@@ -4,4 +4,6 @@ public sealed record ContractTerminationReconciliationObjectionRequest(Guid Draf
 
 public sealed record EscalateContractTerminationReconciliationObjectionRequest(Guid DraftId, Guid DraftVersion);
 
+public sealed record RejectContractTerminationReconciliationObjectionRequest(Guid DraftId, Guid DraftVersion, string? Reason);
+
 public sealed record ResolveContractTerminationReconciliationObjectionRequest(Guid DraftId, Guid DraftVersion, bool Confirmed);
