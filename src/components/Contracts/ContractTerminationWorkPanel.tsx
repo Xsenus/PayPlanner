@@ -74,6 +74,7 @@ export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const [debtReload, setDebtReload] = useState(0);
   const pending = useRef<AbortController | null>(null);
   const manualKey = useRef(-1);
 
@@ -179,6 +180,18 @@ export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion
     if (!result.confirmedAtUtc || !result.draftVersion) throw new Error('CRM не подтвердила решение по долгу.');
     onConfirmed(result.draftVersion);
   });
+
+  const createRemainderInvoice = (debt: ContractTerminationDebt, dueDate: string) =>
+    submit('Не удалось создать счёт на остаток.', async (signal, current) => {
+      if (!debt.remainderOffer || !debt.reconciliationVersionId) return;
+      const invoice = await apiService.createContractTerminationRemainderInvoice(contractId, {
+        draftId, draftVersion, reconciliationVersionId: debt.reconciliationVersionId,
+        signatureExceptionId: debt.signatureExceptionId, version: debt.remainderOffer.version, dueDate,
+      }, signal);
+      if (!current()) return;
+      if (invoice.paymentId <= 0) throw new Error('CRM не подтвердила создание счёта.');
+      setDebtReload(value => value + 1);
+    });
 
   const locked = disabled || busy;
   const display = preview?.result ?? source?.saved;
@@ -314,8 +327,9 @@ export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion
           draftVersion={draftVersion} owner={owner} dispute={source.dispute} canReview={Boolean(source.saved?.confirmedAtUtc && !source.needsReview && !preview)}
           disabled={locked} onRefresh={() => setAttempt(value => value + 1)} submit={changeDispute} /> : null}
         {source.saved?.settlement === 'debt' && !preview && !source.needsReview && (!source.dispute || source.dispute.resolvedAtUtc)
-          ? <ContractTerminationDebtPanel contractId={contractId} draftId={draftId} draftVersion={draftVersion}
-            settlementRevision={settlementRevision} owner={owner} disabled={locked} onKeep={debt => void keepDebt(debt)} />
+          ? <ContractTerminationDebtPanel key={debtReload} contractId={contractId} draftId={draftId} draftVersion={draftVersion}
+            settlementRevision={settlementRevision} owner={owner} disabled={locked} onKeep={debt => void keepDebt(debt)}
+            onCreateRemainder={(debt, dueDate) => void createRemainderInvoice(debt, dueDate)} />
           : null}
       </> : null}
     </section>

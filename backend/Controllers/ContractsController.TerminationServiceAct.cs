@@ -46,7 +46,7 @@ public partial class ContractsController
 
                 var read = await ReadTerminationWorkSourceAsync(contract, draft, ct);
                 if (read.Result is { } blocked) return blocked;
-                await lease.AcquireTerminationServiceActsAsync(read.Value!.Financial.Facts!.Acts.Select(act => act.Id), ct);
+                await lease.AcquireActRowsAsync(read.Value!.Financial.Facts!.Acts.Select(act => act.Id), ct);
                 await lease.AcquireTerminationWorkTasksAsync(read.Value!.Tasks.Select(task => task.Id), ct);
                 var numbering = new ActAnnualNumberingService(_db);
                 await numbering.LockAsync(ct);
@@ -226,7 +226,7 @@ public partial class ContractsController
             return resolutionError;
         var read = await ReadTerminationWorkSourceAsync(contract, draft, ct);
         if (read.Result is { } blocked) return blocked;
-        await lease.AcquireTerminationServiceActsAsync(read.Value!.Financial.Facts!.Acts.Select(act => act.Id), ct);
+        await lease.AcquireActRowsAsync(read.Value!.Financial.Facts!.Acts.Select(act => act.Id), ct);
         await lease.AcquireTerminationWorkTasksAsync(read.Value!.Tasks.Select(task => task.Id), ct);
         read = await ReadTerminationWorkSourceAsync(contract, draft, ct);
         if (read.Result is { } changed) return changed;

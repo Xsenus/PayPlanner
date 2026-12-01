@@ -716,6 +716,8 @@ public class InvoicesController : ControllerBase
         return Ok(result);
     }
 
+    internal const string LockedTerminationRemainder = "Счёт создан на остаток задолженности по акту. Изменение реквизитов или отмена требуют отдельной выверки.";
+
     [HttpPost("{id:int}/send-to-signing")]
     public async Task<ActionResult<InvoiceDto>> SendToSigning(int id, CancellationToken ct)
     {
@@ -773,6 +775,9 @@ public class InvoicesController : ControllerBase
         {
             return BadRequest(new { message = "У расходного счёта продавец — контрагент, выбрать собственную компанию нельзя." });
         }
+
+        if (await _db.TerminationRemainderInvoices.AsNoTracking().AnyAsync(item => item.PaymentId == id, ct))
+            return Conflict(new { message = LockedTerminationRemainder });
 
         try
         {
@@ -1037,6 +1042,8 @@ public class InvoicesController : ControllerBase
         var originalStatus = payment.Status;
         var originalWorkflowStatus = payment.InvoiceWorkflowStatus;
         await LockInvoiceCancellationAggregateAsync(invoiceEntityId.Value, ct);
+        if (await _db.TerminationRemainderInvoices.AsNoTracking().AnyAsync(item => item.InvoiceId == invoiceEntityId.Value, ct))
+            return Conflict(new { message = LockedTerminationRemainder });
         if (await PostedInvoiceAccrualReversal.ExistsAsync(_db, invoiceEntityId.Value, ct))
             return Conflict(new { message = PostedInvoiceAccrualReversal.LockedInvoiceMessage });
         if (await InvoiceInstallmentSuspensions.Active(_db).AnyAsync(item => item.InvoiceId == invoiceEntityId.Value, ct))
@@ -1751,6 +1758,10 @@ public class InvoicesController : ControllerBase
             return BadRequest("Аннулированный счёт нельзя изменить или вернуть в работу.");
         }
 
+        if (payment.InvoiceId is int remainderInvoiceId && await _db.TerminationRemainderInvoices.AsNoTracking()
+            .AnyAsync(item => item.PaymentId == id && item.InvoiceId == remainderInvoiceId, ct))
+            return await RecordTerminationRemainderPaymentAsync(payment, remainderInvoiceId, request, workflowStatus, ct);
+
         var counterpartyValidationError = await ValidateCounterpartyAsync(request.ClientId, request.LegalEntityId, "counterparty", ct);
         if (counterpartyValidationError is not null) return counterpartyValidationError;
 
@@ -1973,6 +1984,8 @@ public class InvoicesController : ControllerBase
 
         await SyncInvoiceLineItemsAsync(payment, request.LineItems, ct);
         await SyncInvoiceClientCasesAsync(payment, clientCaseValidation.ClientCaseIds, ct);
+        actValidation = await ValidateInvoiceActsAsync(request.ClientId, request.LegalEntityId, request, id, existingInvoiceEntityId, ct);
+        if (actValidation.Error is not null) return actValidation.Error;
         await SyncInvoiceActsAsync(payment, actValidation.ActIds, number, ct, previousInvoiceNumber);
         await SyncLinkedPaymentBindingsAsync(payment, clientCaseValidation.ClientCaseIds, responsibleIds, preservedProtectedPaymentId, ct);
         var installmentSyncError = await SyncInstallmentPaymentsAsync(payment, request, responsibleIds, ct);
@@ -1988,6 +2001,42 @@ public class InvoicesController : ControllerBase
         await NotifyInvoiceChangedAsync(payment, BuildInvoiceStatusChangeLabels(originalStatus, payment.Status, originalWorkflowStatus, payment.InvoiceWorkflowStatus), ct);
 
         return Ok(dto);
+    }
+
+    private async Task<ActionResult<InvoiceDto>> RecordTerminationRemainderPaymentAsync(Payment payment, int invoiceId,
+        UpsertInvoiceRequest request, string workflowStatus, CancellationToken ct)
+    {
+        await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await LockInvoiceAggregateAsync(invoiceId, ct);
+        await _db.Entry(payment).ReloadAsync(ct);
+        if (await RequireAccountsPermissionAsync(permission => permission.CanEdit, ct) is { } forbidden) return forbidden;
+        if (payment.InvoiceId != invoiceId || request.Status != PaymentStatus.Completed || payment.Invoice is not { } invoice
+            || payment.Status == PaymentStatus.Cancelled || request.Type != payment.Type
+            || request.ClientId != payment.ClientId || request.LegalEntityId != payment.LegalEntityId
+            || request.ContractId != payment.ContractId || request.Amount != payment.Amount || Normalize(request.Number) != invoice.Number
+            || request.Date.Date != invoice.Date.Date || request.ReplaceInstallmentPlan || request.InstallmentPlan is not null
+            || NormalizeInvoiceActIds(request).Count > 0 || workflowStatus != payment.InvoiceWorkflowStatus
+            || request.DueDate.HasValue && request.DueDate.Value.Date != payment.Date.Date)
+            return Conflict(new { message = LockedTerminationRemainder });
+        if (payment.Status != PaymentStatus.Completed)
+        {
+            if (payment.PaidAmount != 0m || await _db.MoneyOperations.AsNoTracking()
+                .AnyAsync(item => item.LinkedInvoiceId == invoiceId, ct))
+                return Conflict(new { message = "По счёту уже есть поступления. Сверьте оставшуюся оплату в разделе «Деньги»." });
+            var today = await ResolveInvoiceTodayAsync(ct);
+            var paidAt = request.PaidDate?.Date ?? today;
+            if (paidAt < invoice.Date.Date || paidAt > today)
+                return BadRequest(new { message = "Укажите дату оплаты между датой счёта и сегодняшним днём." });
+            var reason = Normalize(request.ActionReason);
+            var rejected = await ValidateFinancialActionReasonAsync(reason, "изменения статуса счета", ct);
+            if (rejected is not null) return rejected;
+            ApplyAuditReason(reason);
+            payment.Status = PaymentStatus.Completed;
+            ApplyPaidFlags(payment, paidAt, today);
+            await _db.SaveChangesAsync(ct);
+        }
+        await transaction.CommitAsync(ct);
+        return Ok(await LoadInvoiceDtoAsync(payment.Id, ct));
     }
 
     private async Task<bool> ShouldForkProtectedRepresentativeInvoicePaymentAsync(
@@ -3133,6 +3182,9 @@ public class InvoicesController : ControllerBase
         }
 
         var invoiceEntityIds = GetInvoiceEntityIdsToDelete(paymentList);
+        if (invoiceEntityIds.Count > 0 && await _db.TerminationRemainderInvoices.AsNoTracking()
+            .AnyAsync(item => invoiceEntityIds.Contains(item.InvoiceId), ct))
+            return Conflict(new { message = LockedTerminationRemainder });
         if (invoiceEntityIds.Count > 0 && await PostedInvoiceAccrualReversal.InvoiceIds(_db)
             .AnyAsync(invoiceId => invoiceEntityIds.Contains(invoiceId), ct))
             return Conflict(new { message = PostedInvoiceAccrualReversal.LockedInvoiceMessage });
@@ -4518,6 +4570,13 @@ public class InvoicesController : ControllerBase
             return (BadRequest($"В счёте можно указать не более {rules.MaxActsPerInvoice} акта(ов)."), new List<int>());
         }
 
+        // Both callers run the final association check inside their write transaction.
+        if (_db.Database.CurrentTransaction is not null && _db.Database.IsNpgsql())
+            await _db.Database.SqlQuery<int>($"""SELECT "Id" AS "Value" FROM "Acts" WHERE "Id" = ANY({actIds.ToArray()}) ORDER BY "Id" FOR UPDATE""")
+                .ToArrayAsync(ct);
+        if (await _db.TerminationRemainderInvoices.AsNoTracking().AnyAsync(item => actIds.Contains(item.BasisActId), ct))
+            return (Conflict(new { message = ActsController.LockedTerminationRemainderBasis }), new List<int>());
+
         var acts = await _db.Acts
             .AsNoTracking()
             .Where(x => actIds.Contains(x.Id))
@@ -4991,6 +5050,15 @@ public class InvoicesController : ControllerBase
 
         var reversals = await PostedInvoiceAccrualReversal.ReadAsync(_db,
             items.Where(item => item.InvoiceEntityId.HasValue).Select(item => item.Id), ct);
+
+        if (invoiceEntityIds.Count > 0)
+        {
+            var basisActs = await _db.TerminationRemainderInvoices.AsNoTracking()
+                .Where(item => invoiceEntityIds.Contains(item.InvoiceId))
+                .ToDictionaryAsync(item => item.PaymentId, item => item.BasisActId, ct);
+            foreach (var item in items)
+                if (basisActs.TryGetValue(item.Id, out var basisActId)) item.TerminationBasisActId = basisActId;
+        }
 
         var legacyGroupKeys = items
             .Select(item => BuildLegacyGroupKey(item.Number, item.Date, item.ClientId, item.ClientCaseId, item.Type))

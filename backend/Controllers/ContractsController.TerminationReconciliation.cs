@@ -147,7 +147,42 @@ public partial class ContractsController
             return Conflict(new { message = ReviewReconciliationLinks });
 
         var reversals = await ReadTerminationReversalsAsync(contract, ct);
-        var (rows, issue) = BuildTerminationReconciliationRows(invoices, payments, acts, movements, balanceRows, reversals, date, out var invoiceAccruals);
+        var remainders = await _db.TerminationRemainderInvoices.AsNoTracking()
+            .Where(item => invoiceIds.Contains(item.InvoiceId) || paymentIds.Contains(item.PaymentId))
+            .ToArrayAsync(ct);
+        var remainderProcessIds = remainders.Select(item => item.ProcessId).ToArray();
+        var scopedProcesses = await _db.ContractTerminationProcesses.AsNoTracking()
+            .Where(item => item.ContractId == id && remainderProcessIds.Contains(item.Id)).Select(item => item.Id).ToArrayAsync(ct);
+        var invoiceByPayment = invoices.ToDictionary(item => item.Id);
+        var actById = acts.ToDictionary(item => item.Id);
+        foreach (var remainder in remainders)
+        {
+            if (!scopedProcesses.Contains(remainder.ProcessId)
+                || !invoiceByPayment.TryGetValue(remainder.PaymentId, out var payment)
+                || payment.InvoiceId != remainder.InvoiceId || payment.DocumentKind != DocumentKind.Invoice
+                || payment.Amount != remainder.AmountMinor / 100m || !directActIds.Contains(remainder.BasisActId)
+                || payment.Status == PaymentStatus.Cancelled
+                || InvoiceWorkflowStatus.Normalize(payment.InvoiceWorkflowStatus) == InvoiceWorkflowStatus.Cancelled
+                || reversals.ContainsKey(payment.Id)
+                || payment.Invoice!.Payments.Any(item => item.Id != payment.Id)
+                || payment.ClientId != party!.ClientId || payment.LegalEntityId != party.LegalEntityId
+                || payment.SellerCompanyId != companyId || payment.SellerBranchId != contract.SellerBranchId)
+                return Conflict(new { message = ReviewRemainderInvoice });
+
+            // For a period before the underlying Act was issued there is no service accrual yet.
+            if (!actById.TryGetValue(remainder.BasisActId, out var basis))
+            {
+                if (DateOnly.FromDateTime(InvoiceReconciliationDate(payment)) <= date)
+                    return Conflict(new { message = ReviewRemainderInvoice });
+                continue;
+            }
+            if (!IsRemainderBasisAct(basis) || basis.Amount != remainder.BasisAmountMinor / 100m
+                || acts.Any(item => item.OriginalActId == basis.Id || item.InvoiceId == payment.Id))
+                return Conflict(new { message = ReviewRemainderInvoice });
+        }
+        var remainderIds = remainders.Select(item => item.PaymentId).ToHashSet();
+        var (rows, issue) = BuildTerminationReconciliationRows(invoices, payments, acts, movements, balanceRows,
+            reversals, remainderIds, date, out var invoiceAccruals);
         if (issue is not null) return Conflict(new { message = issue });
         var financialRows = rows!;
         var opening = financialRows.Where(row => row.Date < from).Sum(row => row.Debit - row.Credit);

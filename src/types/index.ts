@@ -4159,6 +4159,14 @@ export interface ContractTerminationWorkReview {
   dispute?: ContractTerminationWorkDispute | null;
 }
 
+export interface ContractTerminationRemainderInvoice {
+  paymentId: number;
+  number: string;
+  basisActId: number;
+  amount: number;
+  dueDate: string;
+}
+
 export interface ContractTerminationDebt {
   workTotal: number;
   paidTotal: number;
@@ -4175,6 +4183,8 @@ export interface ContractTerminationDebt {
   signatureExceptionId?: string | null;
   confirmedAtUtc?: string | null;
   draftVersion?: string | null;
+  remainderOffer?: { basisActId: number; basisActNumber: string; amount: number; issueDate: string; version: string } | null;
+  remainderInvoice?: ContractTerminationRemainderInvoice | null;
 }
 
 export type ContractTerminationWorkDisputeAction = 'details' | 'meeting' | 'manager';
@@ -4562,6 +4572,7 @@ export interface Invoice {
   paidAmount?: number | null;
   outstandingAmount?: number | null;
   accrualReversal?: InvoiceAccrualReversal | null;
+  terminationBasisActId?: number | null;
   type: 'Income' | 'Expense';
   status: PaymentStatus;
   workflowStatus?: InvoiceWorkflowStatus;

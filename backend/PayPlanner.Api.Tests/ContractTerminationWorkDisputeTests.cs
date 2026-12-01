@@ -135,7 +135,7 @@ public sealed class ContractTerminationWorkDisputeTests(PostgreSqlModelTemplate 
             await db.ContractTerminationProcesses.Select(item => item.Step).SingleAsync());
         Assert.Equal("available", Value(await controller.GetTerminationWork(contract.Id, draft.Id, resolved.DraftVersion, default)).ServiceAct?.State);
         Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "TERMINATION_WORK_DISPUTE_OPENED").ToArrayAsync());
-        Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "TERMINATION_WORK_DISPUTE_RESOLVED").ToArrayAsync());
+        Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "TERM_WORK_DISPUTE_RESOLVED").ToArrayAsync());
         if (action != "details") Assert.Equal(0, mail.Calls);
 
         async Task<ClientCaseDocument> AddProof(int caseId, DateTime uploadedAt, string key)

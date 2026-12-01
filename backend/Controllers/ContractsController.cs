@@ -1711,6 +1711,18 @@ public partial class ContractsController : ControllerBase
             if (await InvoiceInstallmentSuspensions.Active(_db).AnyAsync(item => item.ContractId == id
                 && (status == ContractStatus.Cancelled || !normalized.InvoiceIds.Contains(item.RepresentativePaymentId)), ct))
                 return Conflict(new { message = "Возобновите график рассрочки перед аннулированием договора или исключением счёта." });
+            var remainderBasis = await ContractRemainderInvoices(id).Select(item => new
+            {
+                item.BasisActId,
+                item.PaymentId,
+                item.Payment.ClientId,
+                item.Payment.LegalEntityId,
+            }).ToArrayAsync(ct);
+            if (remainderBasis.Any(item => status == ContractStatus.Cancelled || !normalized.ActIds.Contains(item.BasisActId)
+                    || !normalized.InvoiceIds.Contains(item.PaymentId)
+                    || !normalized.Clients.Select(link => (int?)link.ClientId).SequenceEqual(item.ClientId is int clientId ? [clientId] : [])
+                    || !normalized.LegalEntities.Select(link => (int?)link.LegalEntityId).SequenceEqual(item.LegalEntityId is int legalId ? [legalId] : [])))
+                return Conflict(new { message = ReviewRemainderInvoice });
 
             contract.Number = normalized.Number!;
             contract.Title = Normalize(request.Title);
@@ -1767,6 +1779,8 @@ public partial class ContractsController : ControllerBase
                 return forbidden;
             if (await InvoiceInstallmentSuspensions.HasActiveForContractAsync(_db, id, ct))
                 return Conflict(new { message = InvoiceInstallmentSuspensions.ResumeBeforeClosing });
+            if (await ContractRemainderInvoices(id).AnyAsync(ct))
+                return Conflict(new { message = ReviewRemainderInvoice });
             _db.Contracts.Remove(contract);
             await _db.SaveChangesAsync(ct);
             await lease.CommitAsync(ct);
@@ -2065,10 +2079,11 @@ public partial class ContractsController : ControllerBase
             return forbidden;
         }
 
+        if (await ContractRemainderInvoices(id).AnyAsync(ct)) return Conflict(new { message = ReviewRemainderInvoice });
         try
         {
             await _documentSeller.UpdateSelectionAsync(contract, request.CompanyId, request.BranchId, ct,
-                token => CanUseContractSellerAsync(id, edit: true, token));
+                async token => await CanUseContractSellerAsync(id, edit: true, token) && !await ContractRemainderInvoices(id).AnyAsync(token));
         }
         catch (SellerSelectionException error) { return BadRequest(new { message = error.Message }); }
         catch (SellerSnapshotConflictException error) { return Conflict(new { message = error.Message }); }
@@ -2765,6 +2780,11 @@ public partial class ContractsController : ControllerBase
                 return (BadRequest($"Не найдены платежи: {string.Join(", ", paymentIds.Except(existing))}"), null, null, false, null, null, [], [], [], [], []);
             }
         }
+        if ((actIds.Count > 0 || invoiceIds.Count > 0 || paymentIds.Count > 0)
+            && await _db.TerminationRemainderInvoices.AsNoTracking()
+                .AnyAsync(item => (actIds.Contains(item.BasisActId) || invoiceIds.Contains(item.PaymentId) || paymentIds.Contains(item.PaymentId))
+                    && _db.ContractTerminationProcesses.Any(process => process.Id == item.ProcessId && process.ContractId != contractId), ct))
+            return (Conflict(new { message = ReviewRemainderInvoice }), null, null, false, null, null, [], [], [], [], []);
         if (billingMode == ContractBillingMode.Fixed && normalizedAmount.HasValue)
         {
             var invoiceAmountTotal = invoiceIds.Count == 0

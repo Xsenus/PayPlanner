@@ -111,7 +111,7 @@ public partial class ContractsController
             {
                 ObjectType = "contract",
                 ObjectId = id,
-                Action = "TERMINATION_ACT_SIGNATURE_EXCEPTION_APPROVED",
+                Action = "TERM_ACT_SIGNATURE_EXCEPTION_OK",
                 Description = "Руководитель разрешил расторжение без подписи акта сверки. Переписка сохранена.",
                 ActorUserId = actorId,
                 ActorUserName = User.GetDisplayName(),

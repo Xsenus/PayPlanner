@@ -163,7 +163,7 @@ public partial class ContractsController
                 ResolutionFingerprint = TerminationWorkCalculationKey(saved),
             };
             WriteWorkDispute(draft, saved, resolved, now, changeVersion: true);
-            AddWorkDisputeAudit(draft, resolved, "TERMINATION_WORK_DISPUTE_RESOLVED", "Подтверждено согласие клиента с расчётом работ.", now);
+            AddWorkDisputeAudit(draft, resolved, "TERM_WORK_DISPUTE_RESOLVED", "Подтверждено согласие клиента с расчётом работ.", now);
             await TerminationReconciliationSignatureTasks.CompleteWorkDisputeAsync(_db, dispute.TaskId, now, ct);
             await _db.SaveChangesAsync(ct);
             await lease.CommitAsync(ct);

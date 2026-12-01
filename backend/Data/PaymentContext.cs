@@ -643,6 +643,25 @@ public class PaymentContext : DbContext
             entity.HasOne<Payment>().WithMany().HasForeignKey(line => line.SourcePaymentId).OnDelete(DeleteBehavior.Restrict);
         });
 
+        modelBuilder.Entity<TerminationRemainderInvoice>(entity =>
+        {
+            entity.ToTable("TerminationRemainderInvoices", table => table.HasCheckConstraint(
+                "CK_TerminationRemainderInvoices_Amounts",
+                """ "AmountMinor" BETWEEN 1 AND "BasisAmountMinor" AND "CreatedByUserId" > 0 """));
+            entity.HasKey(item => item.InvoiceId);
+            entity.Property(item => item.InvoiceId).ValueGeneratedNever();
+            entity.HasOne(item => item.Invoice).WithOne(invoice => invoice.TerminationRemainder)
+                .HasForeignKey<TerminationRemainderInvoice>(item => item.InvoiceId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.Payment).WithOne().HasForeignKey<TerminationRemainderInvoice>(item => item.PaymentId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ContractTerminationProcess>().WithMany().HasForeignKey(item => item.ProcessId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Act>().WithMany().HasForeignKey(item => item.BasisActId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ContractTerminationReconciliationVersion>().WithMany().HasForeignKey(item => item.ReconciliationVersionId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(item => item.ProcessId).IsUnique();
+            entity.HasIndex(item => item.BasisActId).IsUnique();
+        });
+
         // ------------------ Contract ------------------
         modelBuilder.Entity<Contract>(entity =>
         {
@@ -5696,6 +5715,7 @@ public class PaymentContext : DbContext
 
     public DbSet<ContractTerminationProcess> ContractTerminationProcesses => Set<ContractTerminationProcess>();
     public DbSet<InvoiceAccrualReversal> InvoiceAccrualReversals => Set<InvoiceAccrualReversal>();
+    public DbSet<TerminationRemainderInvoice> TerminationRemainderInvoices => Set<TerminationRemainderInvoice>();
     public DbSet<InvoiceAccrualReversalLine> InvoiceAccrualReversalLines => Set<InvoiceAccrualReversalLine>();
 
     public DbSet<ContractTerminationConfirmationRequest> ContractTerminationConfirmationRequests => Set<ContractTerminationConfirmationRequest>();

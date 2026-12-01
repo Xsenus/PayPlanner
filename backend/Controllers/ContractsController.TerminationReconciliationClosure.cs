@@ -15,7 +15,7 @@ public partial class ContractsController
     private const string SignedTerminationActChanged = "Акт сверки изменился. Пересчитайте его на дату расторжения и приложите подписанный экземпляр актуальной версии.";
     private const string SignedTerminationActUnavailable = "Подписанный акт сверки недоступен. Проверьте файл и доступ к делу.";
     private const string TerminationClosedWithAct = "TERMINATION_CLOSED_WITH_ACT";
-    private const string TerminationClosedWithSignatureException = "TERMINATION_CLOSED_WITH_SIGNATURE_EXCEPTION";
+    private const string TerminationClosedWithSignatureException = "TERM_CLOSED_SIGNATURE_EXCEPTION";
 
     private sealed record CurrentTerminationAct(Guid VersionId, string Fingerprint, TerminationSignatureTarget Target,
         ReconciliationPreviewSource Financial, Guid? SignatureExceptionId = null);

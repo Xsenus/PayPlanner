@@ -1909,6 +1909,8 @@ public class PaymentsController : ControllerBase
 
         var transferProtectionError = await ValidatePartialRemainderUpdateAsync(e, model, ct);
         if (transferProtectionError is not null) return transferProtectionError;
+        if (await _db.TerminationRemainderInvoices.AsNoTracking().AnyAsync(item => item.PaymentId == id, ct))
+            return Conflict(new { message = InvoicesController.LockedTerminationRemainder });
         var originalTransferPayment = (Payment)_db.Entry(e).CurrentValues.ToObject();
 
         if (model.IncomeTypeId.HasValue)

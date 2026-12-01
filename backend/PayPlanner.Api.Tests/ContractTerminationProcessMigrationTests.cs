@@ -719,6 +719,79 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
             .Select(item => item.SignatureDueAtUtc).SingleAsync());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RemainderInvoiceMigrationKeepsTheOriginalAccrualAndRejectsLossOfBasisOnRollback(bool postgres)
+    {
+        await using var database = postgres ? await template.CreateDatabaseAsync("pp_term_remainder_migration_") : null;
+        await using var sqlite = postgres ? null : new SqliteConnection("Data Source=:memory:");
+        if (sqlite is not null) await sqlite.OpenAsync();
+        await using PaymentContext db = postgres
+            ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database!.ConnectionString).Options)
+            : new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(sqlite!).UsePayPlannerSqliteMigrations().Options);
+        var previous = postgres ? "20261201150303_RecordContractTerminationWorkReviewPostgres" : "20261201150253_RecordContractTerminationWorkReview";
+        await db.Database.MigrateAsync(previous);
+        var date = new DateTime(2026, 5, 1);
+        var contract = new Contract { Number = "СИН-ОСТАТОК", Date = date };
+        var act = new Act { Number = "СИН-АКТ", Date = date, Amount = 100m };
+        db.AddRange(contract, act);
+        await db.SaveChangesAsync();
+        var draft = Draft(contract.Id, "Сумма к оплате");
+        await SeedPreviousDraftAsync(db, draft);
+        var version = new ContractTerminationReconciliationVersion
+        {
+            Id = Guid.NewGuid(),
+            ProcessId = draft.Id,
+            CompanyId = 1,
+            ClientId = 2,
+            PeriodFrom = DateOnly.FromDateTime(date),
+            PeriodTo = DateOnly.FromDateTime(date),
+            ContentSha256 = new string('F', 64),
+            SnapshotJson = "{}",
+            Pdf = "%PDF-1.7"u8.ToArray(),
+            PreparedByUserId = 3,
+            PreparedAtUtc = DateTime.UnixEpoch,
+        };
+        db.Add(version);
+        await db.SaveChangesAsync();
+        await db.Database.MigrateAsync();
+        Assert.False(db.Database.HasPendingModelChanges());
+        Assert.Empty(await db.TerminationRemainderInvoices.ToArrayAsync());
+        await db.Database.MigrateAsync(previous);
+        await db.Database.MigrateAsync();
+        var payment = new Payment { Amount = 60m, Date = date, ContractId = contract.Id, Invoice = new() { Number = "СИН-СЧЁТ", Date = date } };
+        db.TerminationRemainderInvoices.Add(new()
+        {
+            Invoice = payment.Invoice,
+            Payment = payment,
+            ProcessId = draft.Id,
+            ReconciliationVersionId = version.Id,
+            BasisActId = act.Id,
+            AmountMinor = 6000,
+            BasisAmountMinor = 10000,
+            CreatedAtUtc = DateTime.UnixEpoch,
+            CreatedByUserId = 3,
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => db.TerminationRemainderInvoices
+            .ExecuteUpdateAsync(update => update.SetProperty(item => item.AmountMinor, 10001L)));
+        if (postgres)
+        {
+            var error = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(previous));
+            Assert.Equal(PostgresErrorCodes.CheckViolation, error.SqlState);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(previous));
+            Assert.Equal(19, error.SqliteErrorCode);
+        }
+        Assert.Equal(6000L, (await db.TerminationRemainderInvoices.AsNoTracking().SingleAsync()).AmountMinor);
+        Assert.Equal(100m, await db.Acts.Where(item => item.Id == act.Id).Select(item => item.Amount).SingleAsync());
+    }
+
     private static Task SeedPreviousDraftAsync(PaymentContext db, ContractTerminationProcess draft) =>
         db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO "ContractTerminationProcesses"

@@ -4326,6 +4326,12 @@ export function InvoiceModal({
                     </div>
                   </div>
                 </div>
+                {invoice?.terminationBasisActId != null ? (
+                  <p className="mt-2 text-sm text-slate-600">
+                    Счёт на остаток по подписанному акту. Здесь можно отметить полную оплату,
+                    а банковское поступление можно связать со счётом в разделе «Деньги».
+                  </p>
+                ) : null}
                 {invoice?.accrualReversal ? (
                   <p className="mt-2 text-sm text-slate-700">
                     Сторно {formatCurrencySmart(invoice.accrualReversal.adjustment).full}.

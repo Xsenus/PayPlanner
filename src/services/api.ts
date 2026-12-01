@@ -3960,6 +3960,15 @@ export class ApiService {
     });
   }
 
+  async createContractTerminationRemainderInvoice(id: number, input: {
+    draftId: string; draftVersion: string; reconciliationVersionId: string; signatureExceptionId?: string | null;
+    version: string; dueDate: string;
+  }, signal: AbortSignal) {
+    return this.request<ContractTerminationRemainderInvoice>('/contracts/' + id + '/termination-debt/remainder-invoice', {
+      method: 'POST', body: JSON.stringify(input), signal, cache: 'no-store',
+    });
+  }
+
   async getContractTerminationReconciliationReadiness(
     id: number, draftId: string, draftVersion: string, date: string, signal: AbortSignal,
   ) {
@@ -10451,6 +10460,7 @@ import type {
   ContractTerminationWorkDisputeAction,
   ContractTerminationWorkDisputeMutation,
   ContractTerminationDebt,
+  ContractTerminationRemainderInvoice,
   ContractTerminationReconciliationDisputeFiles,
   ContractTerminationDisputeProtocolInput,
   ContractTerminationReconciliationRejection,

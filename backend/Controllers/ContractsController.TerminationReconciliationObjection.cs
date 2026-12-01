@@ -110,7 +110,7 @@ public partial class ContractsController
         {
             ObjectType = "contract",
             ObjectId = id,
-            Action = "TERMINATION_ACT_DISPUTE_ESCALATED",
+            Action = "TERM_ACT_DISPUTE_ESCALATED",
             Description = "Разногласия по акту сверки переданы на рассмотрение.",
             ActorUserId = actorId,
             ActorUserName = User.GetDisplayName(),

@@ -155,7 +155,7 @@ public sealed class ContractTerminationReconciliationSignatureTests(PostgreSqlMo
             DocumentVersion = replacement.Version,
         })).Result);
         Assert.IsType<NotFoundResult>((await controller.GetTerminationReconciliationSignature(contract.Id, second.Id, draft.Id, default)).Result);
-        Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "TERMINATION_ACT_DISPUTE_PROTOCOL_RECORDED").ToArrayAsync());
+        Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "TERM_ACT_DISPUTE_PROTOCOL_FILED").ToArrayAsync());
         var disputeFiles = Value(await controller.GetTerminationReconciliationDisputeProtocol(contract.Id, second.Id, draft.Id, default));
         Assert.Equal(replacement.Id, disputeFiles.SignedAct.Id);
         Assert.Equal(protocolFile.Id, disputeFiles.Protocol.Id);

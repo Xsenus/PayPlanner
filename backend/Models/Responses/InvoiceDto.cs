@@ -13,6 +13,7 @@ public class InvoiceDto
     public decimal PaidAmount { get; set; }
     public decimal OutstandingAmount { get; set; }
     public InvoiceAccrualReversalDto? AccrualReversal { get; set; }
+    public int? TerminationBasisActId { get; set; }
     public PaymentType Type { get; set; }
     public PaymentStatus Status { get; set; }
     public string WorkflowStatus { get; set; } = InvoiceWorkflowStatus.Draft;

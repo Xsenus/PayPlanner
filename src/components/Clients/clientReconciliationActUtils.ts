@@ -348,6 +348,8 @@ export function buildReconciliation({
       if (!date) return;
       if (!invoiceMatchesCase(invoice, selectedCaseId)) return;
       if (!matchesContract(invoice.contractId, selectedContractId) || !matchesCompany(invoice.sellerCompanyId)) return;
+      // A termination remainder collects money for a service already accrued in the original Act.
+      if (invoice.terminationBasisActId != null) return;
       // The invoice remains the basis for accounting when the act falls in another period.
       accountingInvoices.set(invoice.id, invoice);
       if (isThroughPeriodEnd(date, periodTo)) history.push(createInvoiceRow(invoice, timeZoneId));

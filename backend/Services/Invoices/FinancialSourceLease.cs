@@ -166,7 +166,7 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
     public Task AcquireTerminationWorkTasksAsync(IEnumerable<int> taskIds, CancellationToken ct)
         => LockAsync(Root.Tasks, Ids(taskIds), ct);
 
-    public Task AcquireTerminationServiceActsAsync(IEnumerable<int> actIds, CancellationToken ct)
+    public Task AcquireActRowsAsync(IEnumerable<int> actIds, CancellationToken ct)
         => LockAsync(Root.Acts, Ids(actIds), ct);
 
     private static void RequireCleanTracker(PaymentContext db)

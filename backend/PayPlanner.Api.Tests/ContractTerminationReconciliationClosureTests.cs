@@ -235,7 +235,7 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
 
         var caseHistory = await db.ClientCases.Where(item => item.Id == correspondence.ClientCaseId).Select(item => item.EventHistory).SingleAsync();
         Assert.Contains("Акт сверки не подписан по вине клиента", caseHistory);
-        var audit = await db.ObjectAuditEvents.AsNoTracking().SingleAsync(item => item.Action == "TERMINATION_CLOSED_WITH_SIGNATURE_EXCEPTION");
+        var audit = await db.ObjectAuditEvents.AsNoTracking().SingleAsync(item => item.Action == "TERM_CLOSED_SIGNATURE_EXCEPTION");
         using var metadata = JsonDocument.Parse(audit.MetadataJson!);
         Assert.Equal(approval.ApprovalId, metadata.RootElement.GetProperty("SignatureExceptionId").GetGuid());
         Assert.Equal(correspondence.Id, metadata.RootElement.GetProperty("DocumentId").GetInt32());
@@ -518,7 +518,7 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
         Assert.Equal(writtenResponse.RecordedAtUtc, resolved.RejectedAtUtc);
         Assert.Equal("done", await db.TaskJournalItems.Where(item => item.Id == escalationTask.Id).Select(item => item.Status).SingleAsync());
         var history = await db.ObjectAuditEvents.AsNoTracking().Where(item => item.Action == "TERMINATION_ACT_DISPUTED"
-            || item.Action == "TERMINATION_ACT_DISPUTE_RESOLVED" || item.Action == "TERMINATION_ACT_DISPUTE_ESCALATED"
+            || item.Action == "TERMINATION_ACT_DISPUTE_RESOLVED" || item.Action == "TERM_ACT_DISPUTE_ESCALATED"
             || item.Action == "TERMINATION_ACT_DISPUTE_REJECTED").ToArrayAsync();
         Assert.Equal(4, history.Length);
         Assert.All(history, item => Assert.Equal(actorId, item.ActorUserId));

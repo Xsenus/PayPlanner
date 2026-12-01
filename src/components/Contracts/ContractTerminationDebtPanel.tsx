@@ -14,14 +14,18 @@ type Props = {
   owner: DocumentDeliveryRead;
   disabled: boolean;
   onKeep: (debt: ContractTerminationDebt) => void;
+  onCreateRemainder: (debt: ContractTerminationDebt, dueDate: string) => void;
 };
 
 const money = (value: number) => formatCurrencySmart(value).full;
 
-export function ContractTerminationDebtPanel({ contractId, draftId, draftVersion, settlementRevision, owner, disabled, onKeep }: Props) {
+export function ContractTerminationDebtPanel({
+  contractId, draftId, draftVersion, settlementRevision, owner, disabled, onKeep, onCreateRemainder,
+}: Props) {
   const [plan, setPlan] = useState<ContractTerminationDebt>();
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const [dueDate, setDueDate] = useState('');
 
   useEffect(() => {
     const controller = new AbortController();
@@ -60,6 +64,23 @@ export function ContractTerminationDebtPanel({ contractId, draftId, draftVersion
           </ul>
         </details> : null}
         <p role="status">{plan.message}</p>
+        {plan.remainderOffer && !error ? <div className="grid justify-items-start gap-2">
+          <p>Основание: <a href={'/acts/' + plan.remainderOffer.basisActId} target="_blank" rel="noreferrer"
+            className="text-blue-700 underline">акт №{plan.remainderOffer.basisActNumber}</a>.</p>
+          <label className="grid gap-1">Срок оплаты
+            <input type="date" value={dueDate} min={plan.remainderOffer.issueDate} disabled={disabled}
+              className="rounded border border-slate-300 p-1" onChange={event => setDueDate(event.target.value)} />
+          </label>
+          <button type="button" disabled={disabled || dueDate < plan.remainderOffer.issueDate}
+            className="font-medium text-blue-700 underline disabled:opacity-50" onClick={() => onCreateRemainder(plan, dueDate)}>
+            Создать счёт на {money(plan.remainderOffer.amount)}
+          </button>
+        </div> : null}
+        {plan.remainderInvoice ? <p>
+          <a href={'/invoices/' + plan.remainderInvoice.paymentId} target="_blank" rel="noreferrer"
+            className="font-medium text-blue-700 underline">Счёт на остаток №{plan.remainderInvoice.number}</a>
+          {' · '}{money(plan.remainderInvoice.amount)} · срок {toRuDate(plan.remainderInvoice.dueDate)}
+        </p> : null}
         {plan.version && !error ? <button type="button" disabled={disabled} className="font-medium text-blue-700 underline disabled:opacity-50"
           onClick={() => onKeep(plan)}>Оставить действующие платежи к оплате</button> : null}
       </> : !error ? <p role="status">Сверяем задолженность и действующие платежи…</p> : null}

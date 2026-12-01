@@ -13612,6 +13612,54 @@ namespace PayPlanner.Api.Migrations
                     b.ToTable("TelegramAuthRequests");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.TerminationRemainderInvoice", b =>
+                {
+                    b.Property<int>("InvoiceId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("AmountMinor")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("BasisActId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("BasisAmountMinor")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("CreatedByUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("PaymentId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("ProcessId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("ReconciliationVersionId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("InvoiceId");
+
+                    b.HasIndex("BasisActId")
+                        .IsUnique();
+
+                    b.HasIndex("PaymentId")
+                        .IsUnique();
+
+                    b.HasIndex("ProcessId")
+                        .IsUnique();
+
+                    b.HasIndex("ReconciliationVersionId");
+
+                    b.ToTable("TerminationRemainderInvoices", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_TerminationRemainderInvoices_Amounts", " \"AmountMinor\" BETWEEN 1 AND \"BasisAmountMinor\" AND \"CreatedByUserId\" > 0 ");
+                        });
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.TimezoneDictionaryItem", b =>
                 {
                     b.Property<int>("Id")
@@ -17302,6 +17350,43 @@ namespace PayPlanner.Api.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.TerminationRemainderInvoice", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.Act", null)
+                        .WithMany()
+                        .HasForeignKey("BasisActId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.Invoice", "Invoice")
+                        .WithOne("TerminationRemainder")
+                        .HasForeignKey("PayPlanner.Api.Models.TerminationRemainderInvoice", "InvoiceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.Payment", "Payment")
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.TerminationRemainderInvoice", "PaymentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationProcess", null)
+                        .WithMany()
+                        .HasForeignKey("ProcessId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationReconciliationVersion", null)
+                        .WithMany()
+                        .HasForeignKey("ReconciliationVersionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Invoice");
+
+                    b.Navigation("Payment");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.User", b =>
                 {
                     b.HasOne("PayPlanner.Api.Models.User", "ApprovedBy")
@@ -17725,6 +17810,8 @@ namespace PayPlanner.Api.Migrations
             modelBuilder.Entity("PayPlanner.Api.Models.Invoice", b =>
                 {
                     b.Navigation("Payments");
+
+                    b.Navigation("TerminationRemainder");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.InvoiceAccrualReversal", b =>

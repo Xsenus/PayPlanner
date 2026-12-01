@@ -109,7 +109,7 @@ public partial class ContractsController
             {
                 ObjectType = "contract",
                 ObjectId = id,
-                Action = "TERMINATION_ACT_DISPUTE_PROTOCOL_RECORDED",
+                Action = "TERM_ACT_DISPUTE_PROTOCOL_FILED",
                 Description = "Приложен акт сверки, подписанный с протоколом разногласий.",
                 ActorUserId = actorId,
                 ActorUserName = User.GetDisplayName(),

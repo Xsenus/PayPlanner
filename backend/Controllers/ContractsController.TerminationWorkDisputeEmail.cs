@@ -65,7 +65,7 @@ public partial class ContractsController
                 EmailAttemptAtUtc = now,
             };
             WriteWorkDispute(draft, saved, sending, now, changeVersion: false);
-            AddWorkDisputeAudit(draft, sending, "TERMINATION_WORK_DETAILS_RESERVED", "Подтверждена отправка детализации работ.", now);
+            AddWorkDisputeAudit(draft, sending, "TERM_WORK_DETAILS_RESERVED", "Подтверждена отправка детализации работ.", now);
             await _db.SaveChangesAsync(ct);
             await lease.CommitAsync(ct);
             toSend = letter;
@@ -107,7 +107,7 @@ public partial class ContractsController
                 var now = TerminationObjectionTimestamp();
                 var outcome = dispute with { DeliveryState = state };
                 WriteWorkDispute(draft, saved, outcome, now, changeVersion: false);
-                AddWorkDisputeAudit(draft, outcome, "TERMINATION_WORK_DETAILS_DELIVERY", "Зафиксирован результат отправки детализации.", now);
+                AddWorkDisputeAudit(draft, outcome, "TERM_WORK_DETAILS_DELIVERY", "Зафиксирован результат отправки детализации.", now);
                 await _db.SaveChangesAsync(receiptTimeout.Token);
                 await lease.CommitAsync(receiptTimeout.Token);
                 return Ok(new ContractTerminationWorkDisputeMutationDto(draft.Version, ToWorkDisputeDto(outcome)));

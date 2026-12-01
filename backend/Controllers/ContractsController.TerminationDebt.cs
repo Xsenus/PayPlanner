@@ -18,7 +18,7 @@ public partial class ContractsController
     private const string KeepTerminationDebtRequired = "Подтвердите, какие действующие счета и взносы останутся к оплате.";
     private sealed record TerminationDebtDisposition(string Fingerprint, Guid ReconciliationVersionId, Guid? SignatureExceptionId,
         int DocumentId, int DocumentVersion, DateTime ConfirmedAtUtc, int ConfirmedByUserId);
-    private sealed record TerminationDebtPlan(ContractTerminationDebtDto View, string? Fingerprint);
+    private sealed record TerminationDebtPlan(ContractTerminationDebtDto View, string? Fingerprint, bool RemainderEligible = false);
 
     [HttpGet("{id:int}/termination-debt")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -46,7 +46,8 @@ public partial class ContractsController
             var reversals = await ReadTerminationReversalsAsync(contract, ct);
             var plan = await BuildTerminationDebtPlanAsync(contract, saved, source.Financial, reversals, ct);
             var view = plan.View;
-            if (plan.Fingerprint is not null)
+            view = view with { RemainderInvoice = await ReadTerminationRemainderInvoiceAsync(draft.Id, ct) };
+            if (plan.Fingerprint is not null || plan.RemainderEligible)
             {
                 var serviceAct = await ReadTerminationServiceActAsync(contract, draft, source, saved.Result, ct);
                 if (serviceAct.View.State != "covered")
@@ -64,8 +65,18 @@ public partial class ContractsController
                         SignatureExceptionId = current.SignatureExceptionId,
                         ConfirmedAtUtc = accepted ? saved.DebtDisposition!.ConfirmedAtUtc : null,
                     };
-                    if (!accepted && await RequireSectionPermissionAsync(RolePermissionCatalog.Accounts, permission => permission.CanEdit, ct) is null)
+                    if (plan.Fingerprint is not null && !accepted
+                        && await RequireSectionPermissionAsync(RolePermissionCatalog.Accounts, permission => permission.CanEdit, ct) is null)
                         view = view with { Version = TerminationWorkProtector().Protect(TerminationDebtToken(draft.Id, draft.Version, plan, current, proof)) };
+                    if (plan.RemainderEligible && view.RemainderInvoice is null
+                        && await RequireSectionPermissionAsync(RolePermissionCatalog.Accounts, permission => permission.CanCreate, ct) is null
+                        && await ReadTerminationRemainderBasisAsync(plan, current, ct) is { } basis)
+                    {
+                        var issueDate = await ResolveTerminationInvoiceDateAsync(ct);
+                        var offer = new ContractTerminationRemainderOfferDto(basis.Id, basis.Number, plan.View.Shortfall, issueDate,
+                            TerminationWorkProtector().Protect(TerminationRemainderToken(draft, saved, plan, current, proof, basis, issueDate)));
+                        view = view with { RemainderOffer = offer, Message = "Можно создать счёт на недостающую сумму по оформленному акту." };
+                    }
                 }
                 else view = view with { Message = "Сначала приложите подписанный актуальный акт сверки или оформите решение руководителя." };
             }
@@ -138,7 +149,7 @@ public partial class ContractsController
             {
                 ObjectType = "contract",
                 ObjectId = id,
-                Action = "TERMINATION_DEBT_RECEIVABLES_KEPT",
+                Action = "TERMINATION_RECEIVABLES_KEPT",
                 Description = "Подтверждены счета и взносы, оставленные на контроле после расторжения.",
                 ActorUserId = actor,
                 ActorUserName = User.GetDisplayName(),
@@ -194,10 +205,6 @@ public partial class ContractsController
             return new(view with { Message = "Счёт или его платежи связаны с другим договором. Проверьте принадлежность задолженности." }, null);
         if (financial.Preview.Balance != work.Difference)
             return new(view with { Message = "Сальдо акта сверки расходится с долгом по фактически оказанным услугам. Сверьте начисления, акты и оплаты." }, null);
-        if (view.Shortfall > 0m)
-            return new(view with { Message = "Действующих платежей не хватает для покрытия долга. Уточните недостающую сумму перед закрытием." }, null);
-        if (view.Excess > 0m)
-            return new(view with { Message = "Оставшиеся платежи превышают подтверждённый долг. Уточните лишние начисления перед закрытием." }, null);
         var payable = schedules.Values.SelectMany(items => items).Where(item => InvoicePaymentStateService.ResolveOutstandingAmount(item) > 0m)
             .DistinctBy(item => item.Id).ToArray();
         var obligations = payable.Select(item => item.Id).ToArray();
@@ -206,6 +213,11 @@ public partial class ContractsController
             || await PaymentCreditInvariantScope.CancellationProtectedPayments(_db).AsNoTracking()
                 .AnyAsync(item => obligations.Contains(item.Id), ct))
             return new(view with { Message = "Часть остатка нельзя оставить на обычном контроле. Проверьте сроки и статусы платежей в счетах." }, null);
+        if (view.Shortfall > 0m)
+            return new(view with { Message = "Действующих платежей не хватает для покрытия долга. Проверьте основание для счёта на остаток." },
+                null, RemainderEligible: true);
+        if (view.Excess > 0m)
+            return new(view with { Message = "Оставшиеся платежи превышают подтверждённый долг. Уточните лишние начисления перед закрытием." }, null);
         var fingerprint = HashTerminationWork(new
         {
             Work = TerminationWorkCalculationKey(saved),

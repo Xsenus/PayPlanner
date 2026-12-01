@@ -131,6 +131,7 @@ vi.mock('../../services/api', async (importOriginal) => ({
     calculateContractTerminationWork: vi.fn(),
     createContractTerminationServiceAct: vi.fn(),
     getContractTerminationDebt: vi.fn(),
+    createContractTerminationRemainderInvoice: vi.fn(),
     keepContractTerminationDebt: vi.fn(),
     recordContractTerminationWorkDispute: vi.fn(),
     sendContractTerminationWorkDetails: vi.fn(),
@@ -1334,7 +1335,7 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
 
-  it('keeps the signed matching receivables and never exposes the decision for a shortfall', async () => {
+  it('issues a remainder invoice for the confirmed act before choosing to keep the receivables', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.tasks.canView = true;
     const draft = { ...closingDraft, terms: 'Сохранить действующие сроки оплаты' };
@@ -1354,8 +1355,13 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue(check);
     vi.mocked(apiService.getContractTerminationWork).mockResolvedValue(work);
     const readDebt = vi.mocked(apiService.getContractTerminationDebt);
+    const receipt = { paymentId: 98, number: 'Раст-77', basisActId: 107, amount: 50000, dueDate: '2026-06-08' };
+    const prepare = vi.mocked(apiService.createContractTerminationRemainderInvoice);
+    prepare.mockReset().mockResolvedValue(receipt);
     readDebt.mockResolvedValueOnce({ ...candidate, outstanding: 10000, shortfall: 50000, invoices: [], version: null,
-      message: 'Действующих платежей не хватает для покрытия долга.' }).mockResolvedValueOnce(candidate);
+      remainderOffer: { basisActId: 107, basisActNumber: 'Акт 12', amount: 50000, issueDate: '2026-05-25', version: 'remainder-preview' },
+      message: 'Действующих платежей не хватает для покрытия долга.' })
+      .mockResolvedValueOnce({ ...candidate, remainderInvoice: receipt });
     vi.mocked(apiService.keepContractTerminationDebt).mockImplementationOnce(async () => {
       const kept = { ...candidate, version: null, confirmedAtUtc: '2026-05-21T12:00:00Z', draftVersion: 'debt-v2',
         message: 'Действующие суммы оставлены к оплате по указанным срокам.' };
@@ -1370,7 +1376,17 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(await form.findByRole('button', { name: 'Рассчитать фактически оказанные услуги' }));
     expect(await form.findByText(/Действующими платежами не покрыто/)).toBeTruthy();
     expect(form.queryByRole('button', { name: 'Оставить действующие платежи к оплате' })).toBeNull();
-    fireEvent.click(form.getByRole('button', { name: 'Обновить выверку долга' }));
+    const issue = form.getByRole('button', { name: /Создать счёт на/ });
+    expect((issue as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(form.getByLabelText('Срок оплаты'), { target: { value: '2026-05-24' } });
+    expect((issue as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(form.getByLabelText('Срок оплаты'), { target: { value: receipt.dueDate } });
+    fireEvent.click(issue);
+    expect((await form.findByRole('link', { name: 'Счёт на остаток №Раст-77' })).getAttribute('href')).toBe('/invoices/98');
+    expect(prepare).toHaveBeenCalledWith(77, {
+      draftId: draft.id, draftVersion: draft.version, reconciliationVersionId: closingVersionId,
+      signatureExceptionId: undefined, version: 'remainder-preview', dueDate: receipt.dueDate,
+    }, expect.any(AbortSignal));
     const keep = await form.findByRole('button', { name: 'Оставить действующие платежи к оплате' });
     fireEvent.click(form.getByText('Счета и взносы к оплате'));
     expect(form.getByRole('link', { name: 'Счёт №1988' }).getAttribute('href')).toBe('/invoices/94');

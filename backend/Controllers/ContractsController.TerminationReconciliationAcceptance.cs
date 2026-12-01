@@ -202,9 +202,9 @@ public partial class ContractsController
             ObjectId = id,
             Action = proposal.Decision switch
             {
-                ContractTerminationReconciliationAcceptance.Approved => "TERMINATION_ACT_ACCEPTANCE_APPROVED",
-                ContractTerminationReconciliationAcceptance.Returned => "TERMINATION_ACT_ACCEPTANCE_RETURNED",
-                _ => "TERMINATION_ACT_ACCEPTANCE_REQUESTED",
+                ContractTerminationReconciliationAcceptance.Approved => "TERM_ACT_ACCEPTANCE_APPROVED",
+                ContractTerminationReconciliationAcceptance.Returned => "TERM_ACT_ACCEPTANCE_RETURNED",
+                _ => "TERM_ACT_ACCEPTANCE_REQUESTED",
             },
             Description = proposal.Decision switch
             {

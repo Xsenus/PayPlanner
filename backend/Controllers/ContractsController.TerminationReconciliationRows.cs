@@ -13,7 +13,7 @@ public partial class ContractsController
     private static (IReadOnlyList<ContractTerminationReconciliationRowDto>? Rows, string? Issue) BuildTerminationReconciliationRows(
         IReadOnlyList<Payment> invoices, IReadOnlyList<Payment> payments, IReadOnlyList<Act> acts,
         IReadOnlyList<ReconciliationMovement> movements, IReadOnlyList<ClientBalanceTransaction> clientBalance,
-        IReadOnlyDictionary<int, PostedInvoiceAccrualReversal> reversals, DateOnly through,
+        IReadOnlyDictionary<int, PostedInvoiceAccrualReversal> reversals, IReadOnlySet<int> remainderIds, DateOnly through,
         out IReadOnlyDictionary<int, decimal> effectiveInvoiceAccruals)
     {
         effectiveInvoiceAccruals = new Dictionary<int, decimal>();
@@ -31,7 +31,8 @@ public partial class ContractsController
             var related = invoice.InvoiceId.HasValue ? paymentsByInvoice[invoice.InvoiceId].ToArray() : [invoice];
             var invoiceDate = InvoiceReconciliationDate(invoice);
             var number = invoice.Invoice?.Number ?? invoice.Account ?? invoice.LegacyAccountNumber;
-            Add(invoiceDate, "invoice", invoice.Id, number, invoice.Amount, invoice.Amount, 0);
+            if (!remainderIds.Contains(invoice.Id))
+                Add(invoiceDate, "invoice", invoice.Id, number, invoice.Amount, invoice.Amount, 0);
             var reversal = MatchTerminationReversal(invoice, reversals);
             var cancelled = invoice.Status == PaymentStatus.Cancelled
                 || InvoiceWorkflowStatus.Normalize(invoice.InvoiceWorkflowStatus) == InvoiceWorkflowStatus.Cancelled;

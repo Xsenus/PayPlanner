@@ -108,6 +108,21 @@ function balanceTransaction(
 }
 
 describe("buildReconciliation", () => {
+  it("keeps the original act accrual and credits later receipts on the termination remainder invoice", () => {
+    const options = {
+      invoices: [invoice({ id: 90, invoiceEntityId: 50, amount: 60000, terminationBasisActId: 30, date: "2026-02-05" })],
+      acts: [act({ amount: 100000, invoiceId: null, status: "Signed" })],
+      payments: [payment({ amount: 40000, paidAmount: 40000, paidDate: "2026-01-12" })],
+      periodFrom: "2026-01-01", periodTo: "2026-02-28", caseId: "", contractId: "5",
+      includeInvoices: true, includeActs: true, includePayments: true,
+    };
+    expect(buildReconciliation(options).totals).toEqual({ openingBalance: 0, debit: 100000, credit: 40000, balance: 60000 });
+    const receipt = payment({ id: 91, invoiceId: 50, documentKind: "Payment", amount: 60000, paidAmount: 60000, paidDate: "2026-03-01" });
+    const later = buildReconciliation({ ...options, payments: [...options.payments, receipt],
+      periodFrom: "2026-03-01", periodTo: "2026-03-31" });
+    expect(later.totals).toEqual({ openingBalance: 60000, debit: 0, credit: 60000, balance: 0 });
+  });
+
   it("carries the incoming bank fact into opening balance and the later refund into turnover", () => {
     const { rows, totals } = buildReconciliation({
       invoices: [], payments: [], acts: [], periodFrom: "2026-02-01", periodTo: "2026-02-28",
