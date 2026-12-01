@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
 using Microsoft.AspNetCore.DataProtection;
@@ -12,6 +13,7 @@ using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Notifications;
+using PayPlanner.Api.Services.Storage;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
@@ -79,6 +81,63 @@ public sealed class ClientPortalServiceTests
     }
 
     [Fact]
+    public async Task Case_due_date_requires_deadline_permission_in_the_list_detail_and_previews()
+    {
+        await using var fixture = await Fixture.CreateAsync(enabled: true);
+        var ct = CancellationToken.None;
+        var dueDate = new DateTime(2030, 11, 15, 0, 0, 0, DateTimeKind.Utc);
+        var clientCase = await fixture.Db.ClientCases.SingleAsync(item => item.Id == fixture.Case1Id, ct);
+        clientCase.DueDate = dueDate;
+        await fixture.Db.SaveChangesAsync(ct);
+
+        Task<ClientPortalAdminAccountDto> SaveRepresentativeAsync(string email, bool canViewDeadlines)
+            => fixture.Service.CreateOrUpdateAccessAsync(new ClientPortalAccessRequest
+            {
+                Email = email,
+                DisplayName = "Представитель",
+                AccountType = "representative",
+                ClientCaseId = fixture.Case1Id,
+                CanViewCaseSummary = true,
+                CanViewDeadlines = canViewDeadlines,
+            }, 7, "Администратор", ct);
+
+        async Task AssertDatesAsync(ClientPortalAdminAccountDto account, DateTime? expected)
+        {
+            var session = new ClientPortalSessionContext(account.Id, account.PublicId, account.DisplayName, account.Email);
+            var item = Assert.Single((await fixture.Service.GetHomeAsync(session, 1, 20, ct)).Items);
+            Assert.Equal("Дело 1", item.Title);
+            Assert.Equal(expected, item.DueDate);
+
+            var detail = await fixture.Service.GetCaseAsync(session, account.Grants.Single().CasePublicId, ct);
+            Assert.NotNull(detail);
+            Assert.Equal(expected, detail.DueDate);
+
+            var savedPreview = await fixture.Service.PreviewCaseAsync(fixture.Case1Id,
+                new ClientPortalCasePreviewRequest { AccountId = account.Id, CanViewDeadlines = expected is null },
+                7, "Администратор", ct);
+            Assert.NotNull(savedPreview);
+            Assert.Equal(expected, savedPreview.DueDate);
+        }
+
+        var first = await SaveRepresentativeAsync("first-representative@example.test", true);
+        var second = await SaveRepresentativeAsync("second-representative@example.test", false);
+        await AssertDatesAsync(first, dueDate);
+        await AssertDatesAsync(second, null);
+
+        await SaveRepresentativeAsync(first.Email, false);
+        await AssertDatesAsync(first, null);
+
+        var draft = new ClientPortalCasePreviewRequest();
+        var draftPreview = await fixture.Service.PreviewCaseAsync(fixture.Case1Id, draft, 7, "Администратор", ct);
+        Assert.NotNull(draftPreview);
+        Assert.Null(draftPreview.DueDate);
+        draft.CanViewDeadlines = true;
+        draftPreview = await fixture.Service.PreviewCaseAsync(fixture.Case1Id, draft, 7, "Администратор", ct);
+        Assert.NotNull(draftPreview);
+        Assert.Equal(dueDate, draftPreview.DueDate);
+    }
+
+    [Fact]
     public async Task Magic_link_and_otp_are_single_use_and_create_session()
     {
         await using var fixture = await Fixture.CreateAsync(enabled: true);
@@ -95,6 +154,32 @@ public sealed class ClientPortalServiceTests
         var replay = await Assert.ThrowsAsync<ClientPortalException>(() =>
             fixture.Service.VerifyLoginAsync(challenge.ChallengeId, fixture.Email.Token, fixture.Email.Otp, null, null, CancellationToken.None));
         Assert.Equal("link_unavailable", replay.Code);
+    }
+
+    [Fact]
+    public async Task Logged_out_session_token_cannot_be_reused_and_logout_all_revokes_other_sessions()
+    {
+        await using var fixture = await Fixture.CreateAsync(enabled: true);
+        var ct = CancellationToken.None;
+        var account = await fixture.CreateAccessAsync(1, fixture.Client1Id, fixture.Case1Id);
+        async Task<string> SignInAsync()
+        {
+            var challenge = await fixture.Service.SendLoginAsync(account.Id, ct);
+            var session = await fixture.Service.VerifyLoginAsync(
+                challenge.ChallengeId, fixture.Email.Token, fixture.Email.Otp, null, null, ct);
+            return session.SessionToken;
+        }
+
+        var first = await SignInAsync();
+        var second = await SignInAsync();
+        await fixture.Service.RevokeSessionAsync(first, all: false, ct);
+        Assert.Null(await fixture.Service.ResolveSessionAsync(first, null, null, ct));
+        Assert.NotNull(await fixture.Service.ResolveSessionAsync(second, null, null, ct));
+
+        var third = await SignInAsync();
+        await fixture.Service.RevokeSessionAsync(second, all: true, ct);
+        Assert.Null(await fixture.Service.ResolveSessionAsync(second, null, null, ct));
+        Assert.Null(await fixture.Service.ResolveSessionAsync(third, null, null, ct));
     }
 
     [Fact]
@@ -419,6 +504,202 @@ public sealed class ClientPortalServiceTests
         var otherContext = context with { AccountId = account.Id + 100 };
         Assert.Null(await fixture.Service.GetDocumentAsync(otherContext, publicDocumentId, grant.GrantToken, CancellationToken.None));
         Assert.Null(await fixture.Service.GetDocumentAsync(context, publicDocumentId, grant.GrantToken + "x", CancellationToken.None));
+        await fixture.Service.RevokeCaseAccessAsync(account.Id, fixture.Case1Id, 7, "Проверка отзыва", CancellationToken.None);
+        Assert.Null(await fixture.Service.CreateDocumentGrantAsync(context, publicDocumentId, CancellationToken.None));
+        Assert.Null(await fixture.Service.GetDocumentAsync(context, publicDocumentId, grant.GrantToken, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Managed_document_download_returns_verified_stream_without_legacy_file()
+    {
+        var ct = CancellationToken.None;
+        await using var fixture = await Fixture.CreateAsync(enabled: true);
+        var (document, session, publicId, grant) = await fixture.CreateDocumentDownloadAsync();
+        using var stream = new MemoryStream("verified managed document"u8.ToArray(), writable: false);
+        var reader = new RecordingProductStorageReader(new(ProductStorageReadStatus.Available, ManagedFile(document, stream)));
+        var service = fixture.CreateService(fixture.Db, fixture.Email, reader);
+
+        Assert.False(fixture.Storage.Exists(document.StoragePath));
+        var result = await service.GetDocumentAsync(session, publicId, grant.GrantToken, ct);
+
+        Assert.NotNull(result);
+        Assert.Same(stream, result.Content);
+        Assert.Equal(string.Empty, result.FullPath);
+        Assert.Equal(document.OriginalFileName, result.FileName);
+        Assert.Equal(document.ContentType, result.ContentType);
+        using var downloaded = new MemoryStream();
+        await stream.CopyToAsync(downloaded, ct);
+        Assert.Equal("verified managed document"u8.ToArray(), downloaded.ToArray());
+        Assert.Equal((LegacyStorageSources.CaseDocuments, (long)document.Id, document.OriginalFileName, document.ContentType),
+            Assert.Single(reader.Calls));
+        Assert.Equal(1, await fixture.Db.ClientPortalAuditEvents.CountAsync(item => item.EventType == "document_downloaded", ct));
+    }
+
+    [Theory]
+    [InlineData(ProductStorageReadStatus.Legacy)]
+    [InlineData(ProductStorageReadStatus.Deleted)]
+    [InlineData(ProductStorageReadStatus.Unavailable)]
+    [InlineData(ProductStorageReadStatus.Available)]
+    public async Task Product_reader_status_controls_legacy_document_fallback(ProductStorageReadStatus status)
+    {
+        var ct = CancellationToken.None;
+        await using var fixture = await Fixture.CreateAsync(enabled: true);
+        var (document, session, publicId, grant) = await fixture.CreateDocumentDownloadAsync(saveLegacy: true);
+        var reader = new RecordingProductStorageReader(new(status));
+        var service = fixture.CreateService(fixture.Db, fixture.Email, reader);
+
+        Assert.True(fixture.Storage.Exists(document.StoragePath));
+        if (status is ProductStorageReadStatus.Available or ProductStorageReadStatus.Unavailable)
+        {
+            var error = await Assert.ThrowsAsync<ClientPortalException>(() => service.GetDocumentAsync(session, publicId, grant.GrantToken, ct));
+            Assert.Equal("document_unavailable", error.Code);
+        }
+        else
+        {
+            var download = await service.GetDocumentAsync(session, publicId, grant.GrantToken, ct);
+            if (status == ProductStorageReadStatus.Legacy)
+            {
+                Assert.NotNull(download);
+                Assert.Null(download.Content);
+                Assert.Equal("legacy portal document", await File.ReadAllTextAsync(download.FullPath, ct));
+            }
+            else
+            {
+                Assert.Null(download);
+            }
+        }
+
+        Assert.Single(reader.Calls);
+        var auditCount = await fixture.Db.ClientPortalAuditEvents.CountAsync(item => item.EventType == "document_downloaded", ct);
+        Assert.Equal(status == ProductStorageReadStatus.Legacy ? 1 : 0, auditCount);
+    }
+
+    [Fact]
+    public async Task Managed_document_download_rejects_invalid_grant_and_identity_before_opening_storage()
+    {
+        var ct = CancellationToken.None;
+        await using var fixture = await Fixture.CreateAsync(enabled: true);
+        var (document, session, publicId, grant) = await fixture.CreateDocumentDownloadAsync();
+        var reader = new RecordingProductStorageReader(new(ProductStorageReadStatus.Legacy));
+        var service = fixture.CreateService(fixture.Db, fixture.Email, reader);
+
+        Assert.Null(await service.GetDocumentAsync(session with { AccountId = session.AccountId + 1 }, publicId, grant.GrantToken, ct));
+        Assert.Null(await service.GetDocumentAsync(session with { AccountPublicId = Guid.NewGuid() }, publicId, grant.GrantToken, ct));
+        Assert.Null(await service.GetDocumentAsync(session, Guid.NewGuid(), grant.GrantToken, ct));
+        Assert.Null(await service.GetDocumentAsync(session, publicId, grant.GrantToken + "x", ct));
+        var expired = DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(fixture.StorageRoot, "keys")))
+            .CreateProtector("PayPlanner.ClientPortal.DocumentGrant.v1")
+            .ToTimeLimitedDataProtector()
+            .Protect(JsonSerializer.Serialize(new ClientPortalDocumentGrantPayload(session.AccountId, publicId)), DateTimeOffset.UtcNow.AddMinutes(-1));
+        Assert.Null(await service.GetDocumentAsync(session, publicId, expired, ct));
+
+        await using (var writer = fixture.OpenSecondContext())
+        {
+            var moved = await writer.ClientCaseDocuments.SingleAsync(item => item.Id == document.Id, ct);
+            moved.ClientCaseId = fixture.Case2Id;
+            await writer.SaveChangesAsync(ct);
+        }
+        Assert.Null(await service.GetDocumentAsync(session, publicId, grant.GrantToken, ct));
+
+        await using (var writer = fixture.OpenSecondContext())
+        {
+            (await writer.ClientCaseDocuments.SingleAsync(item => item.Id == document.Id, ct)).ClientCaseId = fixture.Case1Id;
+            (await writer.ClientPortalSessions.SingleAsync(ct)).RevokedAt = DateTime.UtcNow;
+            await writer.SaveChangesAsync(ct);
+        }
+        Assert.Null(await service.GetDocumentAsync(session, publicId, grant.GrantToken, ct));
+        Assert.Empty(reader.Calls);
+        Assert.False(await fixture.Db.ClientPortalAuditEvents.AnyAsync(item => item.EventType == "document_downloaded", ct));
+    }
+
+    [Theory]
+    [InlineData("session", ProductStorageReadStatus.Available)]
+    [InlineData("account", ProductStorageReadStatus.Available)]
+    [InlineData("case", ProductStorageReadStatus.Available)]
+    [InlineData("document", ProductStorageReadStatus.Available)]
+    [InlineData("document-case", ProductStorageReadStatus.Available)]
+    [InlineData("document-name", ProductStorageReadStatus.Available)]
+    [InlineData("document", ProductStorageReadStatus.Legacy)]
+    public async Task Document_download_rechecks_live_authority_after_opening_storage(string change, ProductStorageReadStatus status)
+    {
+        var ct = CancellationToken.None;
+        await using var fixture = await Fixture.CreateAsync(enabled: true);
+        var (document, session, publicId, grant) = await fixture.CreateDocumentDownloadAsync(saveLegacy: true);
+        using var stream = new MemoryStream("verified managed document"u8.ToArray(), writable: false);
+        var file = status == ProductStorageReadStatus.Available ? ManagedFile(document, stream) : null;
+        var reader = new RecordingProductStorageReader(new(status, file), async () =>
+        {
+            await Task.Yield();
+            await using var writer = fixture.OpenSecondContext();
+            var now = DateTime.UtcNow;
+            switch (change)
+            {
+                case "session":
+                    (await writer.ClientPortalSessions.SingleAsync(ct)).RevokedAt = now;
+                    break;
+                case "account":
+                    (await writer.ClientPortalAccounts.SingleAsync(ct)).IsActive = false;
+                    break;
+                case "case":
+                    (await writer.ClientPortalCaseGrants.SingleAsync(ct)).CanViewDocuments = false;
+                    break;
+                case "document":
+                    (await writer.ClientPortalDocumentGrants.SingleAsync(ct)).RevokedAt = now;
+                    break;
+                case "document-case":
+                    (await writer.ClientCaseDocuments.SingleAsync(ct)).ClientCaseId = fixture.Case2Id;
+                    break;
+                case "document-name":
+                    (await writer.ClientCaseDocuments.SingleAsync(ct)).OriginalFileName = "Новая версия.pdf";
+                    break;
+                default:
+                    throw new InvalidOperationException($"Unknown synthetic access change {change}.");
+            }
+            await writer.SaveChangesAsync(ct);
+        });
+        var service = fixture.CreateService(fixture.Db, fixture.Email, reader);
+
+        Assert.Null(await service.GetDocumentAsync(session, publicId, grant.GrantToken, ct));
+
+        Assert.Single(reader.Calls);
+        if (file is not null) Assert.False(stream.CanRead);
+        Assert.False(await fixture.Db.ClientPortalAuditEvents.AnyAsync(item => item.EventType == "document_downloaded", ct));
+    }
+
+    [Fact]
+    public async Task Managed_document_download_releases_stream_when_recheck_is_cancelled()
+    {
+        await using var fixture = await Fixture.CreateAsync(enabled: true);
+        var (document, session, publicId, grant) = await fixture.CreateDocumentDownloadAsync();
+        using var cancellation = new CancellationTokenSource();
+        using var stream = new MemoryStream("verified managed document"u8.ToArray(), writable: false);
+        var reader = new RecordingProductStorageReader(new(ProductStorageReadStatus.Available, ManagedFile(document, stream)), () =>
+        {
+            cancellation.Cancel();
+            return Task.CompletedTask;
+        });
+        var service = fixture.CreateService(fixture.Db, fixture.Email, reader);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.GetDocumentAsync(session, publicId, grant.GrantToken, cancellation.Token));
+
+        Assert.False(stream.CanRead);
+        Assert.False(await fixture.Db.ClientPortalAuditEvents.AnyAsync(item => item.EventType == "document_downloaded"));
+    }
+
+    private static StorageObjectReadResult ManagedFile(ClientCaseDocument document, Stream content)
+        => new(Guid.NewGuid(), 1, document.ContentType, document.OriginalFileName, content.Length, content, "local");
+
+    private sealed class RecordingProductStorageReader(ProductStorageReadResult result, Func<Task>? onOpen = null) : IProductStorageReader
+    {
+        public List<(string Source, long Id, string Name, string ContentType)> Calls { get; } = [];
+
+        public async Task<ProductStorageReadResult> OpenReadAsync(string source, long fileId, string logicalName, string contentType,
+            CancellationToken cancellationToken)
+        {
+            Calls.Add((source, fileId, logicalName, contentType));
+            if (onOpen is not null) await onOpen();
+            return result;
+        }
     }
 
     [Fact]
@@ -502,9 +783,54 @@ public sealed class ClientPortalServiceTests
         public PaymentContext OpenSecondContext()
             => new(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(_connection.ConnectionString).Options);
 
-        public ClientPortalService CreateService(PaymentContext db, RecordingEmailService email)
+        public ClientPortalService CreateService(PaymentContext db, RecordingEmailService email, IProductStorageReader? productStorageReader = null)
             => new(db, email, _configuration, _flags, Storage,
-                DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(StorageRoot, "keys"))));
+                DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(StorageRoot, "keys"))), productStorageReader);
+
+        public async Task<(ClientCaseDocument Document, ClientPortalSessionContext Session, Guid PublicId, ClientPortalDocumentGrantDto Grant)>
+            CreateDocumentDownloadAsync(bool saveLegacy = false)
+        {
+            var ct = CancellationToken.None;
+            var storedName = $"{Guid.NewGuid():N}.pdf";
+            var storagePath = Storage.BuildRelativePath(Case1Id, storedName);
+            if (saveLegacy) await Storage.SaveAsync(storagePath, "legacy portal document"u8.ToArray(), ct);
+            var document = new ClientCaseDocument
+            {
+                ClientCaseId = Case1Id,
+                DocumentKey = Guid.NewGuid().ToString("N"),
+                OriginalFileName = "Документ.pdf",
+                StoredFileName = storedName,
+                StoragePath = storagePath,
+                ContentType = "application/pdf",
+                SizeBytes = "verified managed document"u8.Length,
+                DocumentType = "Документ",
+                Status = "Готов",
+                UploadedByName = "Тест",
+            };
+            Db.ClientCaseDocuments.Add(document);
+            await Db.SaveChangesAsync(ct);
+            var account = await Service.CreateOrUpdateAccessAsync(new ClientPortalAccessRequest
+            {
+                Email = "managed-portal@example.test",
+                DisplayName = "Клиент с документом",
+                AccountType = "client",
+                ClientId = Client1Id,
+                ClientCaseId = Case1Id,
+                CanViewCaseSummary = true,
+                CanViewDocuments = true,
+                DocumentIds = [document.Id],
+            }, 7, "Администратор", ct);
+            var challenge = await Service.SendLoginAsync(account.Id, ct);
+            var login = await Service.VerifyLoginAsync(challenge.ChallengeId, Email.Token, Email.Otp, null, null, ct);
+            var session = await Service.ResolveSessionAsync(login.SessionToken, null, null, ct);
+            Assert.NotNull(session);
+            var publicId = await Db.ClientPortalDocumentGrants.Select(item => item.PublicId).SingleAsync(ct);
+            var before = DateTime.UtcNow;
+            var grant = await Service.CreateDocumentGrantAsync(session, publicId, ct);
+            Assert.NotNull(grant);
+            Assert.InRange(grant.ExpiresAt, before.AddMinutes(5), DateTime.UtcNow.AddMinutes(5));
+            return (document, session, publicId, grant);
+        }
 
         public Task<ClientPortalAdminAccountDto> CreateAccessAsync(int suffix, int clientId, int caseId)
             => Service.CreateOrUpdateAccessAsync(new ClientPortalAccessRequest

@@ -7,9 +7,9 @@
 
 - Разделов frontend: 55.
 - Backend-контроллеров: 111.
-- HTTP endpoints: 979; с прямой тестовой связью: 694.
+- HTTP endpoints: 979; с прямой тестовой связью: 695.
 - HTTP endpoints с точной ссылкой из документации: 282; критичных без такой ссылки: 532.
-- Критичных endpoints без прямой тестовой связи: 238.
+- Критичных endpoints без прямой тестовой связи: 237.
 - Реальных HTML-форм: 22; с найденной тестовой связью: 19.
 - Фоновых сервисов: 36; с найденной тестовой связью: 29.
 - Исходящих HTTP-интеграций: 12; с найденной тестовой связью: 12.
@@ -90,7 +90,7 @@
 | DocumentImagePrintDialog | src/components/Documents/DocumentImagePrintDialog.tsx | 93 | да | docs/payplanner-company-roadmap-2026-10-14.md |
 | LegalEntityModal | src/components/LegalEntities/LegalEntityModal.tsx | 4078 | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/company-autofill-ownership-checkpoint-2026-11-01.md, docs/company-automatic-read-ownership-checkpoint-2026-10-31.md, docs/company-branch-version-checkpoint-2026-10-31.md, docs/company-branches-ui-checkpoint-2026-10-30.md, docs/company-deletion-atomicity-checkpoint-2026-10-30.md, docs/company-finance-ownership-checkpoint-2026-10-31.md, docs/company-images-remaining-audit-2026-10-30.md, docs/company-payment-write-ownership-checkpoint-2026-10-31.md, docs/company-profile-concurrency-checkpoint-2026-10-30.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/company-related-read-ownership-checkpoint-2026-10-31.md, docs/company-related-write-ownership-checkpoint-2026-10-31.md, docs/development-profile-max-planning-final-gate-2026-10-23.md, docs/full-project-audit-2026-06-10.md, docs/invoice-case-ownership-checkpoint-2026-10-31.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-access-security-roadmap-2026-10-14.md, docs/payplanner-company-roadmap-2026-10-14.md, docs/payplanner-source-review-2026-11-11.md, docs/payplanner-work-order-2026-10-21.md |
 | MoneyOperations | src/components/Money/MoneyOperations.tsx | 6435 | да | docs/bank-integrations-api-verification-2026-10-09.md, docs/batch-operations-audit-coverage-2026-06-10.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/date-time-inventory.md, docs/deployment-manual-2026-10-22.md, docs/development-bank-import-verification-2026-10-16.md, docs/development-client-detail-visual-2026-10-24.md, docs/development-performance-audit-2026-10-23.md, docs/development-performance-implementation-2026-10-23.md, docs/development-roadmap-release-integration-2026-10-28.md, docs/development-test-speed-drafts-2026-10-24.md, docs/financial-cash-access-acceptance-report-2026-06-16.md, docs/full-project-audit-2026-06-10.md, docs/hosted-service-lifecycle-coverage-2026-06-10.md, docs/max-finance-provenance-review-2026-10-15.md, docs/max-latest-reply-drafts-2026-10-15.md, docs/max-review-and-replies-2026-10-16.md, docs/max-today-reply-drafts-2026-10-14.md, docs/payplanner-bank-import-guide-2026-10-24.md, docs/payplanner-bank-roadmap-2026-10-14.md |
-| ClientPortalPage | src/components/Public/ClientPortalPage.tsx | 221 | да | нет |
+| ClientPortalPage | src/components/Public/ClientPortalPage.tsx | 307 | да | нет |
 | RoleModal | src/components/Roles/RoleModal.tsx | 121 | нет | docs/full-project-audit-2026-06-10.md |
 | S3Storage | src/components/S3Storage/S3Storage.tsx | 773 | да | docs/date-time-inventory.md, docs/development-pause-plan-2026-09-30.md, docs/file-upload-limits-2026-06-10.md, docs/full-project-audit-2026-06-10.md, docs/http-integration-error-coverage-2026-06-10.md, docs/s3-storage-acceptance-checklist.md, docs/storage-s3-backup-audit-2026-09-22.md, docs/unpushed-changes-map-2026-10-03.md |
 | TaskJournalSettings | src/components/Settings/TaskJournalSettings.tsx | 1037 | да | docs/action-map-pay-20-task-cards-2026-10-12.md, docs/payplanner-task-billing-bulk-plan-2026-10-23.md, docs/payplanner-visual-comparison-2026-10-23.md, docs/task-template-current-state-2026-07-09.md |
@@ -301,7 +301,6 @@
 
 | Метод | Маршрут | Контроллер.действие | Причина приоритета | Файл:строка |
 | --- | --- | --- | --- | --- |
-| POST | api/portal/documents/{documentPublicId:guid}/download | ClientPortalController.DownloadDocument | публичный доступ, изменение данных, чувствительные данные или операция | backend/Controllers/ClientPortalController.cs:132 |
 | PUT | api/auth/admin/providers | AuthProvidersAdminController.UpdateSettings | изменение данных, чувствительные данные или операция | backend/Controllers/AuthProvidersAdminController.cs:41 |
 | PUT | api/auth/admin/providers/google | AuthProvidersAdminController.UpdateGoogleSettings | изменение данных, чувствительные данные или операция | backend/Controllers/AuthProvidersAdminController.cs:56 |
 | PUT | api/auth/admin/providers/telegram/bot | AuthProvidersAdminController.UpdateTelegramBotSettings | изменение данных, чувствительные данные или операция | backend/Controllers/AuthProvidersAdminController.cs:101 |
@@ -363,9 +362,9 @@
 | PUT | api/notifications/settings/sms | NotificationsController.UpdateSmsSettings | изменение данных, чувствительные данные или операция | backend/Controllers/NotificationsController.cs:74 |
 | PUT | api/notifications/settings/telegram | NotificationsController.UpdateTelegramSettings | изменение данных, чувствительные данные или операция | backend/Controllers/NotificationsController.cs:65 |
 | POST | api/notifications/users/{id:int}/issue-password | NotificationsController.IssuePassword | изменение данных, чувствительные данные или операция | backend/Controllers/NotificationsController.cs:569 |
-| POST | api/portal/logout | ClientPortalController.Logout | публичный доступ, изменение данных | backend/Controllers/ClientPortalController.cs:158 |
-| POST | api/portal/max/link | ClientPortalController.CreateMaxLink | публичный доступ, изменение данных | backend/Controllers/ClientPortalController.cs:181 |
-| DELETE | api/portal/max/link | ClientPortalController.DeleteMaxLink | публичный доступ, изменение данных | backend/Controllers/ClientPortalController.cs:198 |
+| POST | api/portal/logout | ClientPortalController.Logout | публичный доступ, изменение данных | backend/Controllers/ClientPortalController.cs:172 |
+| POST | api/portal/max/link | ClientPortalController.CreateMaxLink | публичный доступ, изменение данных | backend/Controllers/ClientPortalController.cs:195 |
+| DELETE | api/portal/max/link | ClientPortalController.DeleteMaxLink | публичный доступ, изменение данных | backend/Controllers/ClientPortalController.cs:212 |
 | GET | api/portal/profile | ClientPortalController.Profile | публичный доступ, чувствительные данные или операция | backend/Controllers/ClientPortalController.cs:111 |
 | PUT | api/profile | ProfileController.UpdateProfile | изменение данных, чувствительные данные или операция | backend/Controllers/ProfileController.cs:112 |
 | DELETE | api/profile/external/{provider} | ProfileController.DetachExternalIdentity | изменение данных, чувствительные данные или операция | backend/Controllers/ProfileController.cs:280 |
@@ -673,10 +672,10 @@
 | GET | api/portal/cases/{casePublicId:guid} | ClientPortalController | GetCase | backend/Controllers/ClientPortalController.cs:91 | публичный ([AllowAnonymous]) | нет | нет |
 | GET | api/portal/profile | ClientPortalController | Profile | backend/Controllers/ClientPortalController.cs:111 | публичный ([AllowAnonymous]) | нет | нет |
 | POST | api/portal/documents/{documentPublicId:guid}/grant | ClientPortalController | CreateDocumentGrant | backend/Controllers/ClientPortalController.cs:121 | публичный ([AllowAnonymous]) | да | нет |
-| POST | api/portal/documents/{documentPublicId:guid}/download | ClientPortalController | DownloadDocument | backend/Controllers/ClientPortalController.cs:132 | публичный ([AllowAnonymous]) | нет | нет |
-| POST | api/portal/logout | ClientPortalController | Logout | backend/Controllers/ClientPortalController.cs:158 | публичный ([AllowAnonymous]) | нет | нет |
-| POST | api/portal/max/link | ClientPortalController | CreateMaxLink | backend/Controllers/ClientPortalController.cs:181 | публичный ([AllowAnonymous]) | нет | нет |
-| DELETE | api/portal/max/link | ClientPortalController | DeleteMaxLink | backend/Controllers/ClientPortalController.cs:198 | публичный ([AllowAnonymous]) | нет | нет |
+| POST | api/portal/documents/{documentPublicId:guid}/download | ClientPortalController | DownloadDocument | backend/Controllers/ClientPortalController.cs:132 | публичный ([AllowAnonymous]) | да | нет |
+| POST | api/portal/logout | ClientPortalController | Logout | backend/Controllers/ClientPortalController.cs:172 | публичный ([AllowAnonymous]) | нет | нет |
+| POST | api/portal/max/link | ClientPortalController | CreateMaxLink | backend/Controllers/ClientPortalController.cs:195 | публичный ([AllowAnonymous]) | нет | нет |
+| DELETE | api/portal/max/link | ClientPortalController | DeleteMaxLink | backend/Controllers/ClientPortalController.cs:212 | публичный ([AllowAnonymous]) | нет | нет |
 | GET | api/client-reference-data/okin | ClientReferenceDataController | GetOkin | backend/Controllers/ClientReferenceDataController.cs:26 | [Authorize]; [RequireSectionPermission(RolePermissionCatalog.Clients)] | да | нет |
 | GET | api/client-reference-data/okso | ClientReferenceDataController | GetOkso | backend/Controllers/ClientReferenceDataController.cs:32 | [Authorize]; [RequireSectionPermission(RolePermissionCatalog.Clients)] | да | нет |
 | GET | api/client-reference-data/okpdtr | ClientReferenceDataController | GetOkpdtr | backend/Controllers/ClientReferenceDataController.cs:38 | [Authorize]; [RequireSectionPermission(RolePermissionCatalog.Clients)] | да | нет |

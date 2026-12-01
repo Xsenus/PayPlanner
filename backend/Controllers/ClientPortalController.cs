@@ -145,9 +145,23 @@ public sealed class ClientPortalController(
                 return Unauthorized(new { code = "session_unavailable", message = "Войдите в кабинет ещё раз." });
             }
             var document = await service.GetDocumentAsync(session, documentPublicId, request?.GrantToken ?? string.Empty, ct);
-            return document is null
-                ? NotFound()
-                : PhysicalFile(document.FullPath, document.ContentType, document.FileName);
+            if (document is null)
+            {
+                return NotFound();
+            }
+            if (document.Content is not { } content)
+            {
+                return PhysicalFile(document.FullPath, document.ContentType, document.FileName);
+            }
+            try
+            {
+                return File(content, document.ContentType, document.FileName);
+            }
+            catch
+            {
+                await content.DisposeAsync();
+                throw;
+            }
         }
         catch (ClientPortalException ex)
         {
@@ -242,6 +256,7 @@ public sealed class ClientPortalController(
         => ex.Code switch
         {
             "validation_error" or "invalid_confirmation" => BadRequest(new { ex.Code, message = ex.Message }),
+            "document_unavailable" => StatusCode(StatusCodes.Status503ServiceUnavailable, new { ex.Code, message = ex.Message }),
             "feature_disabled" or "link_unavailable" or "account_unavailable" =>
                 NotFound(new { code = "link_unavailable", message = "Ссылка недействительна или больше недоступна." }),
             _ => Conflict(new { ex.Code, message = ex.Message }),

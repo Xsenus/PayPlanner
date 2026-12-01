@@ -9,6 +9,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Services.Storage;
 
 namespace PayPlanner.Api.Services;
 
@@ -45,6 +46,7 @@ public sealed class ClientPortalService : IClientPortalService
     private readonly IConfiguration _configuration;
     private readonly IOptionsMonitor<AppFeatureFlagsOptions> _flags;
     private readonly ICaseDocumentStorage _documentStorage;
+    private readonly IProductStorageReader? _productStorageReader;
     private readonly ITimeLimitedDataProtector _documentGrantProtector;
 
     public ClientPortalService(
@@ -53,13 +55,15 @@ public sealed class ClientPortalService : IClientPortalService
         IConfiguration configuration,
         IOptionsMonitor<AppFeatureFlagsOptions> flags,
         ICaseDocumentStorage documentStorage,
-        IDataProtectionProvider dataProtectionProvider)
+        IDataProtectionProvider dataProtectionProvider,
+        IProductStorageReader? productStorageReader = null)
     {
         _db = db;
         _email = email;
         _configuration = configuration;
         _flags = flags;
         _documentStorage = documentStorage;
+        _productStorageReader = productStorageReader;
         _documentGrantProtector = dataProtectionProvider
             .CreateProtector("PayPlanner.ClientPortal.DocumentGrant.v1")
             .ToTimeLimitedDataProtector();
@@ -523,7 +527,10 @@ public sealed class ClientPortalService : IClientPortalService
             session.LastSeenAt = DateTime.UtcNow;
             await _db.SaveChangesAsync(ct);
         }
-        return new ClientPortalSessionContext(session.Account.Id, session.Account.PublicId, session.Account.DisplayName, session.Account.Email);
+        return new ClientPortalSessionContext(session.Account.Id, session.Account.PublicId, session.Account.DisplayName, session.Account.Email)
+        {
+            SessionId = session.Id,
+        };
     }
 
     public async Task RevokeSessionAsync(string? token, bool all, CancellationToken ct)
@@ -584,7 +591,7 @@ public sealed class ClientPortalService : IClientPortalService
                 CaseType = grant.ClientCase.CaseType,
                 Status = grant.ClientCase.Status.ToString(),
                 Stage = grant.ClientCase.Stage,
-                DueDate = grant.ClientCase.DueDate,
+                DueDate = grant.CanViewDeadlines ? grant.ClientCase.DueDate : null,
                 CanViewDeadlines = grant.CanViewDeadlines,
                 CanViewDocuments = grant.CanViewDocuments,
                 CanViewFinance = grant.CanViewFinance,
@@ -705,7 +712,7 @@ public sealed class ClientPortalService : IClientPortalService
                     Status = item.ClientCase.Status.ToString(),
                     Stage = item.ClientCase.Stage,
                     StartDate = item.ClientCase.StartDate,
-                    DueDate = item.ClientCase.DueDate,
+                    DueDate = item.CanViewDeadlines ? item.ClientCase.DueDate : null,
                 })).SingleOrDefaultAsync(ct);
     }
 
@@ -721,7 +728,7 @@ public sealed class ClientPortalService : IClientPortalService
                 Status = item.Status.ToString(),
                 Stage = item.Stage,
                 StartDate = item.StartDate,
-                DueDate = item.DueDate,
+                DueDate = request.CanViewDeadlines ? item.DueDate : null,
             }).SingleOrDefaultAsync(ct);
         if (preview is null) return null;
 
@@ -854,13 +861,7 @@ public sealed class ClientPortalService : IClientPortalService
         Guid documentPublicId,
         CancellationToken ct)
     {
-        var allowed = await _db.ClientPortalDocumentGrants.AsNoTracking()
-            .AnyAsync(item => item.PublicId == documentPublicId
-                && item.RevokedAt == null
-                && item.CaseGrant.ClientPortalAccountId == session.AccountId
-                && item.CaseGrant.RevokedAt == null
-                && item.CaseGrant.CanViewCaseSummary
-                && item.CaseGrant.CanViewDocuments, ct);
+        var allowed = await AuthorizedDocumentGrants(session, documentPublicId).AnyAsync(ct);
         if (!allowed)
         {
             return null;
@@ -881,10 +882,12 @@ public sealed class ClientPortalService : IClientPortalService
         string grantToken,
         CancellationToken ct)
     {
+        EnsureEnabled(publicSurface: true);
         ClientPortalDocumentGrantPayload payload;
+        DateTimeOffset grantExpiresAt;
         try
         {
-            var json = _documentGrantProtector.Unprotect(grantToken.Trim(), out _);
+            var json = _documentGrantProtector.Unprotect(grantToken.Trim(), out grantExpiresAt);
             payload = JsonSerializer.Deserialize<ClientPortalDocumentGrantPayload>(json)
                 ?? throw new CryptographicException("Empty portal document grant.");
         }
@@ -897,33 +900,96 @@ public sealed class ClientPortalService : IClientPortalService
             return null;
         }
 
-        var document = await _db.ClientPortalDocumentGrants.AsNoTracking()
-            .Where(item => item.PublicId == documentPublicId
-                && item.RevokedAt == null
-                && item.CaseGrant.ClientPortalAccountId == session.AccountId
-                && item.CaseGrant.RevokedAt == null
-                && item.CaseGrant.CanViewCaseSummary
-                && item.CaseGrant.CanViewDocuments)
-            .Select(item => new
-            {
-                item.ClientPortalCaseGrantId,
-                item.Document.StoragePath,
-                item.Document.ContentType,
-                item.Document.OriginalFileName,
-            })
-            .FirstOrDefaultAsync(ct);
-        if (document is null || !_documentStorage.Exists(document.StoragePath))
+        if (_productStorageReader is not null && !session.SessionId.HasValue)
         {
             return null;
         }
 
-        Audit(session.AccountId, document.ClientPortalCaseGrantId, "document_downloaded", "document", documentPublicId.ToString("D"), null, null);
-        await _db.SaveChangesAsync(ct);
-        return new ClientPortalDocumentDownloadDto(
-            _documentStorage.ResolvePath(document.StoragePath),
-            document.ContentType,
-            document.OriginalFileName);
+        var document = await LoadDocumentReadScopeAsync(session, documentPublicId, ct);
+        if (document is null)
+        {
+            return null;
+        }
+
+        var read = _productStorageReader is null
+            ? new ProductStorageReadResult(ProductStorageReadStatus.Legacy)
+            : await _productStorageReader.OpenReadAsync(LegacyStorageSources.CaseDocuments,
+                document.DocumentId, document.FileName, document.ContentType, ct);
+        var file = read.File;
+        var handedOff = false;
+        try
+        {
+            if (_productStorageReader is not null)
+            {
+                var current = await LoadDocumentReadScopeAsync(session, documentPublicId, ct);
+                EnsureEnabled(publicSurface: true);
+                if (current != document || grantExpiresAt <= DateTimeOffset.UtcNow)
+                {
+                    return null;
+                }
+            }
+
+            var download = read.Status switch
+            {
+                ProductStorageReadStatus.Available when file is not null =>
+                    new ClientPortalDocumentDownloadDto(string.Empty, file.ContentType, document.FileName) { Content = file.Content },
+                ProductStorageReadStatus.Legacy when _documentStorage.Exists(document.StoragePath) =>
+                    new ClientPortalDocumentDownloadDto(_documentStorage.ResolvePath(document.StoragePath), document.ContentType, document.FileName),
+                ProductStorageReadStatus.Legacy or ProductStorageReadStatus.Deleted => null,
+                _ => throw Error("document_unavailable", "Проверенная копия документа временно недоступна. Повторите скачивание позже."),
+            };
+            if (download is null)
+            {
+                return null;
+            }
+
+            Audit(session.AccountId, document.CaseGrantId, "document_downloaded", "document", documentPublicId.ToString("D"), null, null);
+            await _db.SaveChangesAsync(ct);
+            handedOff = download.Content is not null;
+            return download;
+        }
+        finally
+        {
+            if (!handedOff && file is not null)
+            {
+                await file.DisposeAsync();
+            }
+        }
     }
+
+    private IQueryable<ClientPortalDocumentGrant> AuthorizedDocumentGrants(ClientPortalSessionContext session, Guid documentPublicId)
+    {
+        var grants = _db.ClientPortalDocumentGrants.AsNoTracking()
+            .Where(item => item.PublicId == documentPublicId
+                && item.RevokedAt == null
+                && item.CaseGrant.ClientPortalAccountId == session.AccountId
+                && item.CaseGrant.Account.PublicId == session.AccountPublicId
+                && item.CaseGrant.Account.IsActive
+                && item.CaseGrant.Account.RevokedAt == null
+                && item.CaseGrant.RevokedAt == null
+                && item.CaseGrant.CanViewCaseSummary
+                && item.CaseGrant.CanViewDocuments
+                && item.Document.ClientCaseId == item.CaseGrant.ClientCaseId);
+        if (session.SessionId is { } sessionId)
+        {
+            var now = DateTime.UtcNow;
+            grants = grants.Where(item => _db.ClientPortalSessions.Any(active =>
+                active.Id == sessionId && active.ClientPortalAccountId == item.CaseGrant.ClientPortalAccountId
+                && active.RevokedAt == null && active.ExpiresAt > now));
+        }
+
+        return grants;
+    }
+
+    private Task<DocumentReadScope?> LoadDocumentReadScopeAsync(
+        ClientPortalSessionContext session, Guid documentPublicId, CancellationToken ct)
+        => AuthorizedDocumentGrants(session, documentPublicId)
+            .Select(item => new DocumentReadScope(item.Id, item.ClientPortalCaseGrantId, item.CaseGrant.ClientCaseId,
+                item.ClientCaseDocumentId, item.Document.StoragePath, item.Document.ContentType, item.Document.OriginalFileName))
+            .FirstOrDefaultAsync(ct);
+
+    private sealed record DocumentReadScope(int DocumentGrantId, int CaseGrantId, int CaseId, int DocumentId,
+        string StoragePath, string ContentType, string FileName);
 
     private async Task<ClientPortalLoginChallenge> LoadChallengeAsync(Guid publicId, string token, CancellationToken ct)
     {
@@ -990,8 +1056,15 @@ public sealed class ClientPortalService : IClientPortalService
 }
 
 public sealed class ClientPortalException(string code, string message) : Exception(message) { public string Code { get; } = code; }
-public sealed record ClientPortalSessionContext(int AccountId, Guid AccountPublicId, string DisplayName, string Email);
-public sealed record ClientPortalDocumentDownloadDto(string FullPath, string ContentType, string FileName);
+public sealed record ClientPortalSessionContext(int AccountId, Guid AccountPublicId, string DisplayName, string Email)
+{
+    internal int? SessionId { get; init; }
+}
+
+public sealed record ClientPortalDocumentDownloadDto(string FullPath, string ContentType, string FileName)
+{
+    public Stream? Content { get; init; }
+}
 public sealed record ClientPortalDocumentGrantPayload(int AccountId, Guid DocumentPublicId);
 public sealed class ClientPortalCasePreviewRequest
 {

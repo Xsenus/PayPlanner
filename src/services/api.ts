@@ -7626,7 +7626,7 @@ export class ApiService {
     });
     if (!response.ok) {
       const text = await extractResponseErrorMessage(response);
-      throw new Error(text || `HTTP ${response.status} ${response.statusText}`);
+      throw new ApiHttpFailure(response.status, `HTTP ${response.status} ${response.statusText}${text ? ` - ${text}` : ''}`);
     }
     return response.blob();
   }

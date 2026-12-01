@@ -101,6 +101,50 @@ public sealed class ClientPortalControllerSecurityTests
         Assert.Contains("samesite=strict", cookie, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DownloadReturnsTheAuthorizedFileWithPrivateHeaders(bool managed)
+    {
+        var controller = CreateController(out var service);
+        controller.Request.Headers["X-Portal-Request"] = "1";
+        using var content = new MemoryStream("portal file"u8.ToArray(), writable: false);
+        var fullPath = Path.Combine(Path.GetTempPath(), "portal-fixture.pdf");
+        service.Download = new(managed ? string.Empty : fullPath, "application/pdf", "Документ.pdf")
+        {
+            Content = managed ? content : null,
+        };
+
+        var result = await controller.DownloadDocument(Guid.NewGuid(),
+            new ClientPortalDocumentDownloadRequest { GrantToken = "opaque-grant" }, CancellationToken.None);
+
+        if (managed)
+            Assert.Same(content, Assert.IsType<FileStreamResult>(result).FileStream);
+        else
+            Assert.Equal(fullPath, Assert.IsType<PhysicalFileResult>(result).FileName);
+        var file = Assert.IsAssignableFrom<FileResult>(result);
+        Assert.Equal("application/pdf", file.ContentType);
+        Assert.Equal("Документ.pdf", file.FileDownloadName);
+        Assert.Equal("no-store, max-age=0", controller.Response.Headers.CacheControl);
+        Assert.Equal("no-referrer", controller.Response.Headers["Referrer-Policy"]);
+    }
+
+    [Fact]
+    public async Task DownloadReturnsServiceUnavailableForAnUnavailableManagedCopy()
+    {
+        var controller = CreateController(out var service);
+        controller.Request.Headers["X-Portal-Request"] = "1";
+        service.DownloadError = new("document_unavailable", "Проверенная копия документа временно недоступна.");
+
+        var result = await controller.DownloadDocument(Guid.NewGuid(),
+            new ClientPortalDocumentDownloadRequest { GrantToken = "opaque-grant" }, CancellationToken.None);
+
+        var unavailable = Assert.IsType<ObjectResult>(result);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, unavailable.StatusCode);
+        Assert.Contains("document_unavailable", unavailable.Value!.ToString(), StringComparison.Ordinal);
+        Assert.Equal("no-store, max-age=0", controller.Response.Headers.CacheControl);
+    }
+
     private static ClientPortalController CreateController(out PortalServiceStub service)
     {
         service = new PortalServiceStub();
@@ -113,6 +157,8 @@ public sealed class ClientPortalControllerSecurityTests
     private sealed class PortalServiceStub : IClientPortalService
     {
         public bool DocumentGrantRequested { get; private set; }
+        public ClientPortalDocumentDownloadDto? Download { get; set; }
+        public ClientPortalException? DownloadError { get; set; }
 
         public Task<ClientPortalLoginPreviewDto> PreviewLoginAsync(Guid challengeId, string token, CancellationToken ct)
             => Task.FromResult(new ClientPortalLoginPreviewDto
@@ -151,7 +197,8 @@ public sealed class ClientPortalControllerSecurityTests
         public Task<ClientPortalHomeDto> GetHomeAsync(ClientPortalSessionContext session, int page, int pageSize, CancellationToken ct, string? search = null, string? status = null) => throw new NotSupportedException();
         public Task<ClientPortalProfileDto> GetProfileAsync(ClientPortalSessionContext session, CancellationToken ct) => throw new NotSupportedException();
         public Task<ClientPortalCaseDto?> GetCaseAsync(ClientPortalSessionContext session, Guid casePublicId, CancellationToken ct) => throw new NotSupportedException();
-        public Task<ClientPortalDocumentDownloadDto?> GetDocumentAsync(ClientPortalSessionContext session, Guid documentPublicId, string grantToken, CancellationToken ct) => throw new NotSupportedException();
+        public Task<ClientPortalDocumentDownloadDto?> GetDocumentAsync(ClientPortalSessionContext session, Guid documentPublicId, string grantToken, CancellationToken ct)
+            => DownloadError is { } error ? Task.FromException<ClientPortalDocumentDownloadDto?>(error) : Task.FromResult(Download);
     }
 
     private sealed class MaxWebhookServiceStub : IMaxWebhookService
