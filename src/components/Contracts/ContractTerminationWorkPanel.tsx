@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import { apiService } from '../../services/api';
 import type {
-  ContractTerminationWorkCalculation, ContractTerminationWorkDisputeMutation, ContractTerminationWorkMode,
+  ContractTerminationDebt, ContractTerminationWorkCalculation, ContractTerminationWorkDisputeMutation, ContractTerminationWorkMode,
   ContractTerminationWorkResult, ContractTerminationWorkReview, SavedContractTerminationDraft,
 } from '../../types';
 import { toRuDate } from '../../utils/dateUtils';
@@ -10,11 +10,13 @@ import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { ContractTerminationWorkDisputePanel } from './ContractTerminationWorkDisputePanel';
+import { ContractTerminationDebtPanel } from './ContractTerminationDebtPanel';
 
 type Props = {
   contractId: number;
   draftId: string;
   draftVersion: string;
+  settlementRevision: number;
   owner: DocumentDeliveryRead;
   disabled: boolean;
   onConfirmed: (version: string, step?: SavedContractTerminationDraft['step']) => void;
@@ -62,7 +64,7 @@ function workState(source: ContractTerminationWorkReview) {
   }))];
 }
 
-export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion, owner, disabled, onConfirmed, onWorkingChanged }: Props) {
+export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion, settlementRevision, owner, disabled, onConfirmed, onWorkingChanged }: Props) {
   const [source, setSource] = useState<ContractTerminationWorkReview>();
   const [rows, setRows] = useState<Row[]>([]);
   const [mode, setMode] = useState<ContractTerminationWorkMode>('all');
@@ -166,6 +168,17 @@ export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion
       if (result.draftVersion !== draftVersion) onConfirmed(result.draftVersion, result.dispute.resolvedAtUtc ? 'Conditions' : 'WorkDispute');
       else setSource(previous => previous ? { ...previous, dispute: result.dispute } : previous);
     });
+
+  const keepDebt = (debt: ContractTerminationDebt) => submit('Не удалось сохранить решение по долгу.', async (signal, current) => {
+    if (!debt.version || !debt.reconciliationVersionId) return;
+    const result = await apiService.keepContractTerminationDebt(contractId, {
+      draftId, draftVersion, reconciliationVersionId: debt.reconciliationVersionId,
+      signatureExceptionId: debt.signatureExceptionId, version: debt.version,
+    }, signal);
+    if (!current()) return;
+    if (!result.confirmedAtUtc || !result.draftVersion) throw new Error('CRM не подтвердила решение по долгу.');
+    onConfirmed(result.draftVersion);
+  });
 
   const locked = disabled || busy;
   const display = preview?.result ?? source?.saved;
@@ -300,6 +313,10 @@ export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion
         {source.saved || source.dispute ? <ContractTerminationWorkDisputePanel contractId={contractId} draftId={draftId}
           draftVersion={draftVersion} owner={owner} dispute={source.dispute} canReview={Boolean(source.saved?.confirmedAtUtc && !source.needsReview && !preview)}
           disabled={locked} onRefresh={() => setAttempt(value => value + 1)} submit={changeDispute} /> : null}
+        {source.saved?.settlement === 'debt' && !preview && !source.needsReview && (!source.dispute || source.dispute.resolvedAtUtc)
+          ? <ContractTerminationDebtPanel contractId={contractId} draftId={draftId} draftVersion={draftVersion}
+            settlementRevision={settlementRevision} owner={owner} disabled={locked} onKeep={debt => void keepDebt(debt)} />
+          : null}
       </> : null}
     </section>
   );

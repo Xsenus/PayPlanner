@@ -1422,7 +1422,8 @@ public partial class ContractsController : ControllerBase
                 return Conflict(new { message = PostedReversalBasisChanged });
             if (await InvoiceInstallmentSuspensions.HasActiveForContractAsync(_db, id, ct))
                 return Conflict(new { message = InvoiceInstallmentSuspensions.ResumeBeforeClosing });
-            if (HasOutstandingTerminationInstallments(contract, reversals))
+            var work = ReadTerminationPackageJson<SavedTerminationWork>(draft?.WorkReviewJson);
+            if (work?.Result is not { Difference: > 0m, ConfirmedAtUtc: not null } && HasOutstandingTerminationInstallments(contract, reversals))
                 return BadRequest("Сначала завершите сверку по оставшимся взносам в разделе «Счета». До этого расторжение можно сохранить как черновик.");
             var normalizedDate = ContractDomainService.NormalizeLocalDate(request.TerminationDate);
             var terminationDay = DateOnly.FromDateTime(normalizedDate);
@@ -1446,6 +1447,8 @@ public partial class ContractsController : ControllerBase
             if (signatureAccess is null || await ReadRecordedTerminationClosingEvidenceAsync(id, approvedAct.VersionId,
                     approvedAct.Target, signatureAccess, approvedAct.SignatureExceptionId, ct) != closingEvidence)
                 return Conflict(new { message = closingEvidenceError });
+            if (await CheckTerminationDebtDispositionAsync(contract, work, approvedAct, closingEvidence, reversals, ct) is { } debtError)
+                return debtError;
 
             var originalStatus = contract.Status;
             var originalValidUntil = contract.ValidUntil;

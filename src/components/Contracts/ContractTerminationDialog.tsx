@@ -422,7 +422,7 @@ export function ContractTerminationDialog({
               {!savedDateMatches ? <p className="text-sm text-slate-600">Для расчёта работ сохраните черновик с датой расторжения.</p> : null}
               {workOpen && baseDraft && savedDateMatches && !draftChanged ? (
                 <ContractTerminationWorkPanel key={baseDraft.version} contractId={contractId} draftId={baseDraft.id}
-                  draftVersion={baseDraft.version} owner={owner} disabled={busy !== null}
+                  draftVersion={baseDraft.version} settlementRevision={readinessAttempt} owner={owner} disabled={busy !== null}
                   onWorkingChanged={setWorkPending}
                   onConfirmed={(version, step) => {
                     setBaseDraft(previous => previous ? { ...previous, version, step: step ?? previous.step } : previous);

@@ -22,7 +22,7 @@ public partial class ContractsController
     private sealed record TerminationWorkSource(DateOnly Date, decimal PaidTotal, string Fingerprint,
         ContractTerminationWorkTaskDto[] Tasks, ContractTerminationTariffDto[] Tariffs, ReconciliationPreviewSource Financial);
     private sealed record SavedTerminationWork(string SourceFingerprint, ContractTerminationWorkResultDto Result,
-        TerminationWorkDispute? Dispute = null);
+        TerminationWorkDispute? Dispute = null, TerminationDebtDisposition? DebtDisposition = null);
 
     [HttpGet("{id:int}/termination-work")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -98,7 +98,8 @@ public partial class ContractsController
                     return Conflict(new { message = "Дождитесь результата отправки детализации." });
                 var now = DateTime.UtcNow;
                 result = result with { ConfirmedAtUtc = now };
-                draft.WorkReviewJson = JsonSerializer.Serialize(new SavedTerminationWork(source.Fingerprint, result, previous?.Dispute));
+                draft.WorkReviewJson = JsonSerializer.Serialize(new SavedTerminationWork(source.Fingerprint, result,
+                    previous?.Dispute, previous?.DebtDisposition));
                 draft.Version = Guid.NewGuid();
                 draft.UpdatedAtUtc = now;
                 draft.UpdatedByUserId = User.GetUserId();

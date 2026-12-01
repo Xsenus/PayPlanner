@@ -3948,6 +3948,18 @@ export class ApiService {
     });
   }
 
+  async getContractTerminationDebt(id: number, draftId: string, draftVersion: string, signal: AbortSignal) {
+    const query = buildQuery({ draftId, draftVersion });
+    return this.request<ContractTerminationDebt>('/contracts/' + id + '/termination-debt' + query, { signal, cache: 'no-store' });
+  }
+
+  async keepContractTerminationDebt(id: number, input: { draftId: string; draftVersion: string; reconciliationVersionId: string;
+    signatureExceptionId?: string | null; version: string }, signal: AbortSignal) {
+    return this.request<ContractTerminationDebt>('/contracts/' + id + '/termination-debt/keep', {
+      method: 'POST', body: JSON.stringify(input), signal, cache: 'no-store',
+    });
+  }
+
   async getContractTerminationReconciliationReadiness(
     id: number, draftId: string, draftVersion: string, date: string, signal: AbortSignal,
   ) {
@@ -10438,6 +10450,7 @@ import type {
   ContractTerminationServiceAct,
   ContractTerminationWorkDisputeAction,
   ContractTerminationWorkDisputeMutation,
+  ContractTerminationDebt,
   ContractTerminationReconciliationDisputeFiles,
   ContractTerminationDisputeProtocolInput,
   ContractTerminationReconciliationRejection,

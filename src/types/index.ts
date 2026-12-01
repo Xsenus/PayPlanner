@@ -4159,6 +4159,24 @@ export interface ContractTerminationWorkReview {
   dispute?: ContractTerminationWorkDispute | null;
 }
 
+export interface ContractTerminationDebt {
+  workTotal: number;
+  paidTotal: number;
+  debt: number;
+  reconciliationBalance: number;
+  outstanding: number;
+  shortfall: number;
+  excess: number;
+  invoices: Array<{ paymentId: number; number?: string | null; paidAmount: number; outstandingAmount: number;
+    dueDate: string; installments: ContractTerminationInstallment[] }>;
+  message: string;
+  version?: string | null;
+  reconciliationVersionId?: string | null;
+  signatureExceptionId?: string | null;
+  confirmedAtUtc?: string | null;
+  draftVersion?: string | null;
+}
+
 export type ContractTerminationWorkDisputeAction = 'details' | 'meeting' | 'manager';
 
 export interface ContractTerminationWorkDispute {

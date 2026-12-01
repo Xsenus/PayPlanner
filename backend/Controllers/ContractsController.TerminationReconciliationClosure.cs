@@ -17,7 +17,8 @@ public partial class ContractsController
     private const string TerminationClosedWithAct = "TERMINATION_CLOSED_WITH_ACT";
     private const string TerminationClosedWithSignatureException = "TERMINATION_CLOSED_WITH_SIGNATURE_EXCEPTION";
 
-    private sealed record CurrentTerminationAct(Guid VersionId, string Fingerprint, TerminationSignatureTarget Target, Guid? SignatureExceptionId = null);
+    private sealed record CurrentTerminationAct(Guid VersionId, string Fingerprint, TerminationSignatureTarget Target,
+        ReconciliationPreviewSource Financial, Guid? SignatureExceptionId = null);
     private sealed record TerminationClosingRecord(Guid DraftId, Guid ReconciliationVersionId, DateOnly Date, string ContentSha256,
         Guid? SignatureExceptionId, int DocumentId, int DocumentVersion, int CaseId);
 
@@ -57,14 +58,7 @@ public partial class ContractsController
                 return Conflict(new { message = TerminationDraftChanged });
             if (await RequireTerminationServiceActAsync(contract, draft, lease, ct) is { } serviceActError)
                 return serviceActError;
-            var current = await ResolveCurrentSignedTerminationActAsync(contract, draft, date, ct);
-            if (current.Result is { } signedError)
-            {
-                var approvalId = await ActiveTerminationSignatureExceptions(draft, DateTime.UtcNow)
-                    .Select(item => (Guid?)item.Id).SingleOrDefaultAsync(ct);
-                if (approvalId is null) return signedError;
-                current = await ResolveTerminationSignatureExceptionActAsync(contract, draft, date, approvalId.Value, ct);
-            }
+            var current = await ResolveCurrentTerminationClosingActAsync(contract, draft, date, ct);
             if (current.Result is { } error) return error;
             var act = current.Value!;
             var proof = await ReadRecordedTerminationClosingEvidenceAsync(id, act.VersionId, act.Target, access, act.SignatureExceptionId, ct);
@@ -73,12 +67,29 @@ public partial class ContractsController
                 message = act.SignatureExceptionId.HasValue
                 ? SignatureExceptionFileRequired : SignedTerminationActUnavailable
             });
+            var work = ReadTerminationPackageJson<SavedTerminationWork>(draft.WorkReviewJson);
+            if (work?.Result.Difference > 0m
+                && await CheckTerminationDebtDispositionAsync(contract, work, act, proof,
+                    await ReadTerminationReversalsAsync(contract, ct), ct) is { } debtError)
+                return debtError;
 
             await lease.CommitAsync(ct);
             return new TerminationReadinessProof(act.VersionId, act.Fingerprint, proof, act.SignatureExceptionId);
         }, ct);
 
     private sealed record TerminationReadinessProof(Guid VersionId, string Fingerprint, TerminationEvidence Proof, Guid? SignatureExceptionId = null);
+
+    private async Task<ActionResult<CurrentTerminationAct>> ResolveCurrentTerminationClosingActAsync(
+        Contract contract, ContractTerminationProcess draft, DateOnly date, CancellationToken ct)
+    {
+        var current = await ResolveCurrentSignedTerminationActAsync(contract, draft, date, ct);
+        if (current.Result is null) return current;
+        var approvalId = await ActiveTerminationSignatureExceptions(draft, DateTime.UtcNow)
+            .Select(item => (Guid?)item.Id).SingleOrDefaultAsync(ct);
+        return approvalId is Guid approved
+            ? await ResolveTerminationSignatureExceptionActAsync(contract, draft, date, approved, ct)
+            : current;
+    }
 
     private Task<bool> HasOpenTerminationActObjectionsAsync(Guid draftId, CancellationToken ct)
         => _db.ContractTerminationReconciliationObjections.AsNoTracking()
@@ -104,7 +115,7 @@ public partial class ContractsController
             .Select(item => (Guid?)item.Id).SingleOrDefaultAsync(ct);
         if (!id.HasValue) return Conflict(new { message = SignedTerminationActChanged });
         return new CurrentTerminationAct(id.Value, fingerprint, new TerminationSignatureTarget(
-            source.ClientId, source.LegalEntityId, draft.ConfirmationCaseId, draft.Version, draft.CompletedAtUtc));
+            source.ClientId, source.LegalEntityId, draft.ConfirmationCaseId, draft.Version, draft.CompletedAtUtc), source);
     }
 
     private async Task<TerminationEvidence?> ReadAvailableTerminationClosingProofAsync(

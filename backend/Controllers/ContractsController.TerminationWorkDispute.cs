@@ -77,7 +77,7 @@ public partial class ContractsController
             _db.TaskJournalItems.Add(task);
             await _db.SaveChangesAsync(ct);
             var dispute = new TerminationWorkDispute(Guid.NewGuid(), request.Action, details, disputeCase.Id, disputeCase.Title,
-                task.Id, now, WorkDisputeCalculationKey(saved));
+                task.Id, now, TerminationWorkCalculationKey(saved));
             WriteWorkDispute(draft, saved, dispute, now, changeVersion: true);
             AddWorkDisputeAudit(draft, dispute, "TERMINATION_WORK_DISPUTE_OPENED", "Зафиксирован спор по объёму оказанных услуг.", now);
             await _db.SaveChangesAsync(ct);
@@ -160,7 +160,7 @@ public partial class ContractsController
                 ResolutionNote = note,
                 EvidenceId = evidence.Id,
                 EvidenceVersion = evidence.Version,
-                ResolutionFingerprint = WorkDisputeCalculationKey(saved),
+                ResolutionFingerprint = TerminationWorkCalculationKey(saved),
             };
             WriteWorkDispute(draft, saved, resolved, now, changeVersion: true);
             AddWorkDisputeAudit(draft, resolved, "TERMINATION_WORK_DISPUTE_RESOLVED", "Подтверждено согласие клиента с расчётом работ.", now);
@@ -226,7 +226,7 @@ public partial class ContractsController
     {
         if (saved.Dispute is not { } dispute) return null;
         if (dispute.ResolvedAtUtc is null) return Conflict(new { message = ActiveWorkDispute });
-        if (dispute.ResolutionFingerprint != WorkDisputeCalculationKey(saved))
+        if (dispute.ResolutionFingerprint != TerminationWorkCalculationKey(saved))
             return Conflict(new { message = "После урегулирования расчёт изменился. Зафиксируйте согласие клиента с новым итогом." });
         var evidence = await ReadTerminationEvidenceAsync(id, dispute.EvidenceId, ct);
         if (evidence is null || evidence.CaseId != dispute.CaseId || evidence.Version != dispute.EvidenceVersion
@@ -235,7 +235,7 @@ public partial class ContractsController
         return null;
     }
 
-    private static string WorkDisputeCalculationKey(SavedTerminationWork saved)
+    private static string TerminationWorkCalculationKey(SavedTerminationWork saved)
         => HashTerminationWork(new { saved.SourceFingerprint, Result = saved.Result with { ConfirmedAtUtc = null } });
 
     private void WriteWorkDispute(ContractTerminationProcess draft, SavedTerminationWork saved, TerminationWorkDispute dispute,

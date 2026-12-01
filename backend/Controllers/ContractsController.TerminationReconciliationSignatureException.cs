@@ -163,7 +163,7 @@ public partial class ContractsController
         if (approval.ContentSha256 != HashReconciliationPreview(source))
             return Conflict(new { message = "Расчёт акта изменился. Отправьте актуальную версию клиенту." });
         return new CurrentTerminationAct(approval.Id, approval.ContentSha256, new TerminationSignatureTarget(
-            source.ClientId, source.LegalEntityId, draft.ConfirmationCaseId, draft.Version, draft.CompletedAtUtc), approvalId);
+            source.ClientId, source.LegalEntityId, draft.ConfirmationCaseId, draft.Version, draft.CompletedAtUtc), source, approvalId);
     }
 
     private Task<TerminationEvidence?> ReadSignatureExceptionEvidenceAsync(int id, TerminationSignatureTarget target,
