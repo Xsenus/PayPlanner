@@ -6,6 +6,7 @@ from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 import hashlib
 from http.client import HTTPException
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from xml.etree import ElementTree as ET
+from zipfile import BadZipFile, ZipFile
 
 
 DEFAULT_MAX_BYTES = 16 * 1024 * 1024
@@ -170,6 +172,45 @@ def snapshot_key(info: os.stat_result) -> tuple[int, ...]:
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
+def read_destination(target: Path, byte_limit: int) -> tuple[bytes, os.stat_result]:
+    if not target.is_absolute():
+        raise PublishError("destination_path_not_absolute")
+    if byte_limit < 1:
+        raise PublishError("byte_limit_invalid")
+    info = target.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise PublishError("destination_must_be_existing_xml")
+    if info.st_size > byte_limit:
+        raise PublishError("destination_too_large")
+    with target.open("rb") as stream:
+        if not os.path.samestat(os.fstat(stream.fileno()), info):
+            raise PublishError("destination_changed")
+        data = stream.read(byte_limit + 1)
+    if len(data) > byte_limit:
+        raise PublishError("destination_too_large")
+    if snapshot_key(target.lstat()) != snapshot_key(info):
+        raise PublishError("destination_changed")
+    return data, info
+
+
+def inspect_destination(target: Path, byte_limit: int) -> dict:
+    data, _ = read_destination(target, byte_limit)
+    digest = hashlib.sha256(data).hexdigest()
+    if data.startswith(b"PK\x03\x04"):
+        try:
+            with ZipFile(BytesIO(data)) as package:
+                workbook_parts = {"[Content_Types].xml", "xl/workbook.xml"}
+                if workbook_parts.issubset(package.namelist()):
+                    return dict(status="unsupported", format="xlsx-package", sha256=digest)
+        except BadZipFile:
+            raise PublishError("destination_archive_invalid") from None
+    if data.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+        return dict(status="unsupported", format="office-binary-container", sha256=digest)
+    root, menu = destination_layout(data)
+    count = len(menu) if menu is not None else len(root.findall("DirectoryEntry"))
+    return dict(status="inspected", format=root.tag, contacts=count, sha256=digest)
+
+
 def atomic_write(path: Path, data: bytes, previous: os.stat_result | None = None) -> None:
     fd, name = tempfile.mkstemp(prefix=".phonebook-", suffix=".tmp", dir=path.parent)
     pending = Path(name)
@@ -204,15 +245,7 @@ def run(source_url: str, target: Path, private_dir: Path, site_root: Path, publi
 
     token = read_token(private_dir)
     with publish_lock(private_dir) if publish else nullcontext():
-        info = target.lstat()
-        if not stat.S_ISREG(info.st_mode):
-            raise PublishError("destination_must_be_existing_xml")
-        with target.open("rb") as stream:
-            existing = stream.read(byte_limit + 1)
-        if len(existing) > byte_limit:
-            raise PublishError("destination_too_large")
-        if snapshot_key(target.lstat()) != snapshot_key(info):
-            raise PublishError("destination_changed")
+        existing, info = read_destination(target, byte_limit)
         destination, menu = destination_layout(existing)
         previous_rows = contact_rows(destination, menu)
         book, count = render_replacement(destination, menu, fetch_export(source_url, token, byte_limit))
@@ -244,17 +277,28 @@ def run(source_url: str, target: Path, private_dir: Path, site_root: Path, publi
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Validate and refresh an existing Yealink phonebook.")
-    parser.add_argument("--source-url", required=True)
+    parser.add_argument("--source-url")
     parser.add_argument("--target", type=Path, required=True)
-    parser.add_argument("--site-root", type=Path, required=True)
-    parser.add_argument("--private-dir", type=Path, required=True)
+    parser.add_argument("--site-root", type=Path)
+    parser.add_argument("--private-dir", type=Path)
     parser.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES)
-    parser.add_argument("--publish", action="store_true", help="Replace the existing file after validation.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--inspect", action="store_true", help="Identify the local file format without contacting CRM.")
+    mode.add_argument("--publish", action="store_true", help="Replace the existing file after validation.")
     args = parser.parse_args()
+    source_args = (args.source_url, args.private_dir, args.site_root)
+    if args.inspect and any(value is not None for value in source_args):
+        parser.error("--inspect accepts only --target and --max-bytes")
+    if not args.inspect and not all(source_args):
+        parser.error("--source-url, --private-dir and --site-root are required outside --inspect")
 
     code = 0
     try:
-        result = run(args.source_url, args.target, args.private_dir, args.site_root, args.publish, args.max_bytes)
+        if args.inspect:
+            result = inspect_destination(args.target, args.max_bytes)
+            code = 1 if result["status"] == "unsupported" else 0
+        else:
+            result = run(args.source_url, args.target, args.private_dir, args.site_root, args.publish, args.max_bytes)
     except PublishError as error:
         result = dict(status="error", error=str(error))
         code = 1

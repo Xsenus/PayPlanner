@@ -1,13 +1,17 @@
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from xml.etree import ElementTree as ET
+from zipfile import ZipFile
 import hashlib
 import importlib.util
+import json
 import os
 import stat
+import sys
 import tempfile
 import unittest
 
@@ -45,6 +49,39 @@ class PhonebookPublicationTests(unittest.TestCase):
             result = phonebook.run(SOURCE, self.target, self.private, self.site, published, 1024 * 1024)
             fetch.assert_called_once_with(SOURCE, "test-publisher-token", 1024 * 1024)
             return result
+
+    def test_inspects_existing_book_without_reading_token_or_fetching(self):
+        for data, expected_format in ((OLD_BOOK, "YealinkIPPhoneBook"), (OLD_DIRECTORY, "YealinkIPPhoneDirectory")):
+            with self.subTest(expected_format=expected_format):
+                self.target.write_bytes(data)
+                original_mtime = self.target.stat().st_mtime_ns
+                report = StringIO()
+                with ExitStack() as context:
+                    context.enter_context(patch.object(sys, "argv", ["publisher", "--inspect", "--target", str(self.target)]))
+                    context.enter_context(patch.object(phonebook, "read_token", side_effect=AssertionError("must not read token")))
+                    context.enter_context(patch.object(phonebook, "fetch_export", side_effect=AssertionError("must not contact CRM")))
+                    context.enter_context(redirect_stdout(report))
+                    self.assertEqual(phonebook.main(), 0)
+                result = json.loads(report.getvalue())
+                self.assertEqual(result["status"], "inspected")
+                self.assertEqual(result["format"], expected_format)
+                self.assertEqual(result["contacts"], 1)
+                self.assertEqual(result["sha256"], hashlib.sha256(data).hexdigest())
+                self.assertNotIn("71110000003", report.getvalue())
+                self.assertEqual(self.target.read_bytes(), data)
+                self.assertEqual(self.target.stat().st_mtime_ns, original_mtime)
+                self.assertFalse(self.backup.exists())
+
+    def test_identifies_workbook_contents_even_when_the_name_ends_in_xml(self):
+        with ZipFile(self.target, "w") as workbook:
+            workbook.writestr("[Content_Types].xml", "<Types/>")
+            workbook.writestr("xl/workbook.xml", "<workbook/>")
+        data = self.target.read_bytes()
+        self.assertEqual(
+            phonebook.inspect_destination(self.target, 4096),
+            dict(status="unsupported", format="xlsx-package", sha256=hashlib.sha256(data).hexdigest()),
+        )
+        self.assertEqual(self.target.read_bytes(), data)
 
     def test_default_preflight_preserves_files(self):
         result = self.execute()
