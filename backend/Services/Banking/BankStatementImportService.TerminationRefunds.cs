@@ -69,6 +69,9 @@ public sealed partial class BankStatementImportService
         List<(ContractTerminationRefund Refund, MoneyOperation Debit)> matches, CancellationToken ct)
     {
         if (matches.Count == 0) return;
+        var processes = matches.Select(match => match.Refund.ProcessId).ToArray();
+        var splitProcesses = await db.ContractTerminationBalanceCredits.AsNoTracking()
+            .Where(item => processes.Contains(item.ProcessId)).Select(item => item.ProcessId).ToHashSetAsync(ct);
         var followUps = new Dictionary<Guid, TaskJournalItem>();
         foreach (var (refund, debit) in matches)
         {
@@ -85,6 +88,8 @@ public sealed partial class BankStatementImportService
                 entry.Property(item => item.Result).CurrentValue = $"{TerminationRefundDebitConfirmed} Операция № {debit.Id}.";
                 entry.Property(item => item.UpdatedAt).CurrentValue = now;
             }
+            // The closing transaction owns the combined reconciliation task.
+            if (splitProcesses.Contains(refund.ProcessId)) continue;
             var followUp = new TaskJournalItem
             {
                 Title = RefundFollowUpTitle,
@@ -112,7 +117,8 @@ public sealed partial class BankStatementImportService
         await db.SaveChangesAsync(ct);
         foreach (var (refund, debit) in matches)
         {
-            var followUp = followUps[refund.ProcessId];
+            var followUp = followUps.GetValueOrDefault(refund.ProcessId);
+            int? followUpId = followUp?.Id;
             // Bind the booked debit and its generated task once, under the same account transaction.
             var confirmed = await db.ContractTerminationRefunds
                 .Where(item => item.ProcessId == refund.ProcessId && !item.DebitOperationId.HasValue
@@ -120,7 +126,7 @@ public sealed partial class BankStatementImportService
                 .ExecuteUpdateAsync(set => set
                     .SetProperty(item => item.DebitOperationId, debit.Id)
                     .SetProperty(item => item.ConfirmedAtUtc, debit.MatchedAt)
-                    .SetProperty(item => item.FollowUpTaskId, followUp.Id), ct);
+                    .SetProperty(item => item.FollowUpTaskId, followUpId), ct);
             if (confirmed != 1) throw new BalanceApplicationConflictException();
             db.ObjectAuditEvents.Add(new ObjectAuditEvent
             {
@@ -135,12 +141,12 @@ public sealed partial class BankStatementImportService
                 {
                     refund.ProcessId,
                     refund.RefundTaskId,
-                    FollowUpTaskId = followUp.Id,
+                    FollowUpTaskId = followUpId,
                     debit.Amount,
                     debit.BankStatementImportBatchId,
                 }),
             });
-            db.Entry(followUp).State = EntityState.Detached;
+            if (followUp is not null) db.Entry(followUp).State = EntityState.Detached;
         }
     }
 }

@@ -1453,7 +1453,9 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
 
-  it.each(['refund', 'balance', 'offset'] as const)('prepares overpayment disposition %s with its required case document', async (mode) => {
+  it.each(['refund', 'balance', 'offset', 'split-balance', 'split-offset'] as const)(
+    'prepares overpayment disposition %s with its required case document', async mode => {
+    const splitMode = mode === 'split-balance' || mode === 'split-offset';
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.tasks.canView = true;
     const draft = { ...closingDraft, terms: 'Клиенту вернуть переплату' };
@@ -1472,11 +1474,13 @@ describe('ContractDetailPage integration', () => {
     read.mockReset().mockResolvedValue({
       message: 'Назначьте бухгалтера',
       offer: { amount: 30000, reconciliationVersionId: closingVersionId, earliestDueDate: '2026-05-25',
-        bankAccounts: [{ id: 71, name: 'Счёт компании' }], accountants: [{ id: 46, name: 'Бухгалтер' }], version: 'refund-v1' },
+        bankAccounts: [{ id: 71, name: 'Счёт компании' }], accountants: [{ id: 46, name: 'Бухгалтер' }], version: 'refund-v1',
+        offsetTargets: [{ contractId: 93, contractNumber: 'Д-93', invoicePaymentId: 92, invoiceNumber: 'С-92', outstanding: 20000 }] },
     });
     const request = vi.mocked(apiService.requestContractTerminationRefund);
     request.mockReset().mockImplementationOnce(async () => {
-      const receipt = { taskId: 240, amount: 30000, purpose: 'Возврат переплаты', recipientAccountTail: '0022',
+      const receipt = { taskId: 240, amount: splitMode ? 12345.67 : 30000, purpose: 'Возврат переплаты', recipientAccountTail: '0022',
+        ...(splitMode ? { remainderAmount: 17654.33, remainderPosted: false, remainderIsOffset: mode === 'split-offset' } : {}),
         detailsDocumentId: 171, detailsCaseId: 55, dueAtUtc: '2026-06-10T12:00:00Z', draftVersion: 'refund-v2' };
       read.mockResolvedValue({ message: 'Бухгалтеру назначена задача.', receipt });
       vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({ ...check, draft: { ...draft, version: 'refund-v2' } });
@@ -1501,7 +1505,7 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
     const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
     fireEvent.click(await form.findByRole('button', { name: 'Рассчитать фактически оказанные услуги' }));
-    if (mode !== 'refund') {
+    if (mode === 'balance' || mode === 'offset') {
       const offset = mode === 'offset';
       fireEvent.click(await form.findByRole('button', { name: offset ? 'Зачесть по другому договору' : 'Зачислить на баланс клиента' }));
       const save = await form.findByRole('button', {
@@ -1539,7 +1543,10 @@ describe('ContractDetailPage integration', () => {
       expect(apiService.terminateContract).not.toHaveBeenCalled();
       return;
     }
-    const submit = await form.findByRole('button', { name: 'Назначить возврат бухгалтеру' }) as HTMLButtonElement;
+    if (splitMode) fireEvent.click(await form.findByRole('button', { name: 'Вернуть часть переплаты' }));
+    const submit = await form.findByRole('button', {
+      name: splitMode ? 'Сохранить разделение переплаты' : 'Назначить возврат бухгалтеру',
+    }) as HTMLButtonElement;
     fireEvent.change(form.getByLabelText('Счёт компании для списания'), { target: { value: '71' } });
     fireEvent.change(form.getByLabelText('Ответственный бухгалтер'), { target: { value: '46' } });
     fireEvent.change(form.getByLabelText('Получатель по документу'), { target: { value: 'Синтетический клиент' } });
@@ -1549,6 +1556,27 @@ describe('ContractDetailPage integration', () => {
     fireEvent.change(await form.findByLabelText('Дело'), { target: { value: '55' } });
     fireEvent.change(await form.findByLabelText('Документ дела'), { target: { value: '171' } });
     fireEvent.click(form.getByRole('button', { name: 'Приложить выбранный документ' }));
+    if (splitMode) {
+      fireEvent.change(form.getByLabelText('Сумма возврата'), { target: { value: '30 000' } });
+      expect(submit.disabled).toBe(true);
+      fireEvent.change(form.getByLabelText('Сумма возврата'), { target: { value: '12 345,67' } });
+      expect(submit.disabled).toBe(true);
+      if (mode === 'split-offset') {
+        fireEvent.change(form.getByLabelText('Что сделать с остатком'), { target: { value: 'offset' } });
+        fireEvent.change(form.getByLabelText('Номер договора или счёта'), { target: { value: 'С-92' } });
+        fireEvent.click(form.getByRole('button', { name: 'Найти договор или счёт' }));
+        await waitFor(() => expect(read).toHaveBeenCalledWith(77, expect.any(AbortSignal), { splitRefundAmount: 12345.67, targetSearch: 'С-92' }));
+        await form.findByRole('option', { name: /Договор № Д-93/ });
+        fireEvent.change(form.getByLabelText('Счёт по другому договору'), { target: { value: '92' } });
+      }
+      fireEvent.click(form.getByRole('button', { name: 'Выбрать письменное согласие на остаток' }));
+      fireEvent.change(await form.findByLabelText('Дело'), { target: { value: '55' } });
+      fireEvent.change(await form.findByLabelText('Документ дела'), { target: { value: '171' } });
+      fireEvent.click(form.getByRole('button', { name: 'Приложить выбранный документ' }));
+      expect(submit.disabled).toBe(true);
+      fireEvent.click(form.getByRole('checkbox', { name: 'Клиент письменно согласовал выбранное распоряжение остатком' }));
+      expect(submit.disabled).toBe(false);
+    }
     fireEvent.click(submit);
     expect((await form.findByRole('link', { name: 'Задача возврата №240' })).getAttribute('href')).toBe('/tasks/240');
     expect(request).toHaveBeenCalledWith(77, {
@@ -1556,6 +1584,10 @@ describe('ContractDetailPage integration', () => {
       signatureExceptionId: undefined, version: 'refund-v1', moneyAccountId: 71, assigneeId: 46,
       detailsDocumentId: 171, detailsDocumentVersion: 3, recipientName: 'Синтетический клиент',
       recipientAccount: '40817810000000000022', dueDate: undefined,
+      ...(splitMode ? { split: {
+        refundAmount: 12345.67, consentDocumentId: 171, consentDocumentVersion: 3, confirmedConsent: true,
+        ...(mode === 'split-offset' ? { targetContractId: 93, targetInvoicePaymentId: 92 } : {}),
+      } } : {}),
     }, expect.any(AbortSignal));
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });

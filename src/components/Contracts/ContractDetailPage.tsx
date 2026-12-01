@@ -1517,9 +1517,9 @@ export function ContractDetailPage({
                   }
                 }}>{contract.hasTerminationBalanceCredit ? 'Состояние переплаты' : 'Состояние возврата'}</button>
               {refundViewer?.scope === terminationOwner.scope
-                ? contract.hasTerminationBalanceCredit
-                  ? <ContractTerminationBalanceCreditPanel contractId={contract.id} owner={refundViewer.owner} />
-                  : <ContractTerminationRefundPanel contractId={contract.id} owner={refundViewer.owner} />
+                ? contract.hasTerminationRefund
+                  ? <ContractTerminationRefundPanel contractId={contract.id} owner={refundViewer.owner} />
+                  : <ContractTerminationBalanceCreditPanel contractId={contract.id} owner={refundViewer.owner} />
                 : null}
             </div>
           ) : null}

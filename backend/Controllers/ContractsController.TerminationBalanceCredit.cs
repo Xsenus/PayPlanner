@@ -56,7 +56,8 @@ public partial class ContractsController
                 return Ok(new ContractTerminationBalanceCreditDto(null, receipt,
                     credit.TargetContractId.HasValue ? TerminationOffsetPosted : TerminationBalanceCreditPosted));
             }
-            if (await ScopedTerminationRefunds(id).AnyAsync(ct))
+            var refund = await ScopedTerminationRefunds(id).AsNoTracking().Include(item => item.RefundTask).SingleOrDefaultAsync(ct);
+            if (refund is not null && credit is null)
                 return Conflict(new { message = "По переплате уже оформлена задача денежного возврата." });
             if (!await CanPrepareTerminationRefundAsync(ct)) return Forbid();
             var draft = await ActiveTerminationDrafts(id).AsNoTracking().SingleOrDefaultAsync(ct);
@@ -64,13 +65,16 @@ public partial class ContractsController
             var resolved = await ResolveRefundPlanAsync(contract, draft, ct);
             if (resolved.Result is { } invalid) return invalid;
             var plan = resolved.Value!;
+            var amount = plan.Amount - (refund?.AmountMinor ?? 0) / 100m;
+            if (refund is not null && await CheckTerminationSplitRemainderAsync(contract, draft, plan, refund, credit!, ct) is { } splitError)
+                return splitError;
             var accountants = await TerminationRefundPolicy.Accountants(_db, plan.Act.Financial.CompanyId)
                 .OrderBy(item => item.FullName).ThenBy(item => item.Id)
                 .Select(item => new ContractTerminationRefundOptionDto(item.Id, item.FullName)).ToArrayAsync(ct);
             var targets = offsetTargets || targetSearch is not null
-                ? await ReadTerminationOffsetTargetsAsync(id, plan, targetSearch, ct)
+                ? await ReadTerminationOffsetTargetsAsync(id, plan with { Amount = amount }, targetSearch, ct)
                 : (Targets: Array.Empty<ContractTerminationOffsetTargetDto>(), HasMore: false);
-            var offer = new ContractTerminationBalanceCreditOfferDto(plan.Amount, plan.Act.VersionId,
+            var offer = new ContractTerminationBalanceCreditOfferDto(amount, plan.Act.VersionId,
                 plan.Act.SignatureExceptionId, accountants, TerminationWorkProtector().Protect(TerminationRefundToken(draft, plan)),
                 targets.Targets, targets.HasMore);
             await lease.CommitAsync(ct);
@@ -82,7 +86,8 @@ public partial class ContractsController
                     : receipt with { DraftVersion = draft.Version };
             }
             return Ok(new ContractTerminationBalanceCreditDto(offer, receipt,
-                receipt is null ? TerminationConsentRequired : receipt.Consent is null ? TerminationBalanceCreditChanged
+                refund is not null ? "Здесь можно изменить только распоряжение остатком. Сумма денежного возврата уже зафиксирована."
+                : receipt is null ? TerminationConsentRequired : receipt.Consent is null ? TerminationBalanceCreditChanged
                 : credit!.TargetContractId.HasValue ? TerminationOffsetSelected : TerminationBalanceCreditSelected));
         }, ct);
     }
@@ -120,12 +125,13 @@ public partial class ContractsController
             var draft = await ActiveTerminationDrafts(id).SingleOrDefaultAsync(ct);
             if (draft is null || draft.Id != request.DraftId || IsTerminationClosed(contract))
                 return Conflict(new { message = TerminationDraftChanged });
-            if (await ScopedTerminationRefunds(id).AnyAsync(ct))
-                return Conflict(new { message = "По переплате уже оформлена задача денежного возврата." });
+            var refund = await ScopedTerminationRefunds(id).AsNoTracking().Include(item => item.RefundTask).SingleOrDefaultAsync(ct);
             var money = await ResolveTerminationReconciliationAccessAsync(ct);
             if (money is null) return Forbid();
             var credit = await ScopedTerminationBalanceCredits(id).SingleOrDefaultAsync(ct);
             if (credit is not null && !money.AllowedCompanyIds.Contains(credit.CompanyId)) return Forbid();
+            if (refund is not null && credit is null)
+                return Conflict(new { message = "По переплате уже оформлена задача денежного возврата." });
             if (credit?.ProcessId == draft.Id && credit.ReconciliationVersionId == request.ReconciliationVersionId
                 && credit.SignatureExceptionId == request.SignatureExceptionId && credit.ClosingDocumentId == proof.Id
                 && credit.ClosingDocumentVersion == proof.Version && credit.ConsentDocumentId == consent.Id
@@ -147,43 +153,68 @@ public partial class ContractsController
                 || plan.Act.VersionId != request.ReconciliationVersionId || plan.Act.SignatureExceptionId != request.SignatureExceptionId)
                 return Conflict(new { message = TerminationBalanceCreditChanged });
             var financial = plan.Act.Financial;
-            if (await ReadWorkDisputeCaseAsync(contract, draft, consent.CaseId, financial.ClientId, financial.LegalEntityId, ct) is null)
-                return Conflict(new { message = consentRequired });
+            if (refund is not null && await CheckTerminationSplitRemainderAsync(contract, draft, plan, refund, credit!, ct) is { } splitError)
+                return splitError;
+            var amount = plan.Amount - (refund?.AmountMinor ?? 0) / 100m;
             if (!await TerminationRefundPolicy.Accountants(_db, financial.CompanyId).AnyAsync(item => item.Id == request.AssigneeId, ct))
                 return Conflict(new { message = "Выберите бухгалтера с доступом к платежам, счетам и делу." });
-            OffsetPlan? target = null;
-            if (request.TargetContractId is int other && request.TargetInvoicePaymentId is int invoice)
-            {
-                target = await ReadTerminationOffsetPlanAsync(id, other, invoice, financial, plan.Amount, tracking: false, ct);
-                if (target is null) return Conflict(new { message = TerminationOffsetTargetChanged });
-            }
+            var destination = await ValidateTerminationCreditDestinationAsync(contract, draft, financial, consent, amount,
+                request.TargetContractId, request.TargetInvoicePaymentId, ct);
+            if (destination.Error is { } targetError) return targetError;
 
-            if (credit is null)
-            {
-                credit = new ContractTerminationBalanceCredit { ProcessId = draft.Id };
-                _db.ContractTerminationBalanceCredits.Add(credit);
-            }
-            credit.ReconciliationVersionId = plan.Act.VersionId;
-            credit.SignatureExceptionId = plan.Act.SignatureExceptionId;
-            credit.ClosingDocumentId = proof.Id;
-            credit.ClosingDocumentVersion = proof.Version;
-            credit.ConsentDocumentId = consent.Id;
-            credit.ConsentDocumentVersion = consent.Version;
-            credit.CompanyId = financial.CompanyId;
-            credit.AssigneeId = request.AssigneeId;
-            credit.AmountMinor = decimal.ToInt64(plan.Amount * 100m);
-            credit.TargetContractId = target?.Header.ContractId;
-            credit.TargetInvoicePaymentId = target?.Header.HeaderId;
-            credit.TargetFingerprint = target is null ? null : TerminationOffsetFingerprint(target.Header);
+            credit = SetTerminationBalanceCredit(credit, draft, plan, consent, request.AssigneeId, amount, destination.Target);
             var now = TerminationObjectionTimestamp();
             if (!await AdvanceTerminationOverpaymentDraftAsync(draft, plan.Act, actor, now, ct))
                 return Conflict(new { message = TerminationBalanceCreditChanged });
             RecordTerminationBalanceCredit(id, credit, "TERM_BALANCE_CREDIT_SELECTED",
-                target is null ? TerminationBalanceCreditSelected : TerminationOffsetSelected, now);
+                destination.Target is null ? TerminationBalanceCreditSelected : TerminationOffsetSelected, now);
             await _db.SaveChangesAsync(ct);
             await lease.CommitAsync(ct);
             return Ok(MapTerminationBalanceCredit(credit, consent, draft.Version));
         }, ct);
+    }
+
+    private async Task<ActionResult?> CheckTerminationSplitRemainderAsync(Contract contract, ContractTerminationProcess draft,
+        RefundPlan plan, ContractTerminationRefund refund, ContractTerminationBalanceCredit credit, CancellationToken ct)
+    {
+        if (credit.ProcessId != draft.Id || credit.BalanceTransactionId.HasValue
+            || (credit.AmountMinor / 100m + refund.AmountMinor / 100m) != plan.Amount)
+            return Conflict(new { message = SplitAmountInvalid });
+        return await CheckTerminationRefundProofAsync(contract, draft, plan.Act, plan.Proof, refund, ct);
+    }
+
+    private async Task<(OffsetPlan? Target, ActionResult? Error)> ValidateTerminationCreditDestinationAsync(Contract contract,
+        ContractTerminationProcess draft, ReconciliationPreviewSource financial, TerminationEvidence consent, decimal amount,
+        int? targetContractId, int? targetInvoicePaymentId, CancellationToken ct)
+    {
+        if (await ReadWorkDisputeCaseAsync(contract, draft, consent.CaseId, financial.ClientId, financial.LegalEntityId, ct) is null)
+            return (null, Conflict(new { message = targetContractId.HasValue ? TerminationOffsetConsentRequired : TerminationConsentRequired }));
+        if (targetContractId is not int other || targetInvoicePaymentId is not int invoice) return (null, null);
+        var target = await ReadTerminationOffsetPlanAsync(contract.Id, other, invoice, financial, amount, tracking: false, ct);
+        return target is null ? (null, Conflict(new { message = TerminationOffsetTargetChanged })) : (target, null);
+    }
+
+    private ContractTerminationBalanceCredit SetTerminationBalanceCredit(ContractTerminationBalanceCredit? credit,
+        ContractTerminationProcess draft, RefundPlan plan, TerminationEvidence consent, int assigneeId, decimal amount, OffsetPlan? target)
+    {
+        if (credit is null)
+        {
+            credit = new ContractTerminationBalanceCredit { ProcessId = draft.Id };
+            _db.ContractTerminationBalanceCredits.Add(credit);
+        }
+        credit.ReconciliationVersionId = plan.Act.VersionId;
+        credit.SignatureExceptionId = plan.Act.SignatureExceptionId;
+        credit.ClosingDocumentId = plan.Proof.Id;
+        credit.ClosingDocumentVersion = plan.Proof.Version;
+        credit.ConsentDocumentId = consent.Id;
+        credit.ConsentDocumentVersion = consent.Version;
+        credit.CompanyId = plan.Act.Financial.CompanyId;
+        credit.AssigneeId = assigneeId;
+        credit.AmountMinor = decimal.ToInt64(amount * 100m);
+        credit.TargetContractId = target?.Header.ContractId;
+        credit.TargetInvoicePaymentId = target?.Header.HeaderId;
+        credit.TargetFingerprint = target is null ? null : TerminationOffsetFingerprint(target.Header);
+        return credit;
     }
 
     private IQueryable<ContractTerminationBalanceCredit> ScopedTerminationBalanceCredits(int contractId)

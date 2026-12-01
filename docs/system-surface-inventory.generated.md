@@ -788,8 +788,8 @@
 | DELETE | api/[controller]/{id:int} | ContractsController | Delete | backend/Controllers/ContractsController.cs:1795 | [Authorize] | да | нет |
 | PUT | api/[controller]/{id:int}/seller | ContractsController | SetSeller | backend/Controllers/ContractsController.cs:2109 | [Authorize] | да | нет |
 | GET | {id:int}/termination-balance-credit | ContractsController | GetTerminationBalanceCredit | backend/Controllers/ContractsController.TerminationBalanceCredit.cs:30 | не задано | да | нет |
-| POST | {id:int}/termination-balance-credit | ContractsController | PrepareTerminationBalanceCredit | backend/Controllers/ContractsController.TerminationBalanceCredit.cs:90 | не задано | да | нет |
-| GET | {id:int}/termination-balance-credit/reconciliation.pdf | ContractsController | DownloadTerminationBalanceCreditReconciliation | backend/Controllers/ContractsController.TerminationBalanceCreditClosure.cs:124 | не задано | да | нет |
+| POST | {id:int}/termination-balance-credit | ContractsController | PrepareTerminationBalanceCredit | backend/Controllers/ContractsController.TerminationBalanceCredit.cs:95 | не задано | да | нет |
+| GET | {id:int}/termination-balance-credit/reconciliation.pdf | ContractsController | DownloadTerminationBalanceCreditReconciliation | backend/Controllers/ContractsController.TerminationBalanceCreditClosure.cs:139 | не задано | да | нет |
 | GET | {id:int}/termination-debt | ContractsController | GetTerminationDebt | backend/Controllers/ContractsController.TerminationDebt.cs:24 | не задано | да | нет |
 | POST | {id:int}/termination-debt/keep | ContractsController | KeepTerminationDebt | backend/Controllers/ContractsController.TerminationDebt.cs:105 | не задано | да | нет |
 | GET | {id:int}/termination-package | ContractsController | DownloadTerminationPackage | backend/Controllers/ContractsController.TerminationPackage.cs:31 | не задано | да | нет |
@@ -816,9 +816,9 @@
 | GET | {id:int}/termination-reconciliation/versions | ContractsController | GetTerminationReconciliationVersions | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs:153 | не задано | да | нет |
 | GET | {id:int}/termination-reconciliation/versions/{versionId:guid}/pdf | ContractsController | DownloadTerminationReconciliationVersion | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs:174 | не задано | да | нет |
 | GET | {id:int}/termination-reconciliation/versions/{versionId:guid}/snapshot | ContractsController | GetTerminationReconciliationVersionSnapshot | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs:185 | не задано | да | нет |
-| GET | {id:int}/termination-refund | ContractsController | GetTerminationRefund | backend/Controllers/ContractsController.TerminationRefund.cs:24 | не задано | да | нет |
-| POST | {id:int}/termination-refund | ContractsController | RequestRefundOnTermination | backend/Controllers/ContractsController.TerminationRefund.cs:74 | не задано | да | нет |
-| GET | {id:int}/termination-refund/reconciliation.pdf | ContractsController | DownloadTerminationRefundReconciliation | backend/Controllers/ContractsController.TerminationRefundReconciliation.cs:16 | не задано | да | нет |
+| GET | {id:int}/termination-refund | ContractsController | GetTerminationRefund | backend/Controllers/ContractsController.TerminationRefund.cs:26 | не задано | да | нет |
+| POST | {id:int}/termination-refund | ContractsController | RequestRefundOnTermination | backend/Controllers/ContractsController.TerminationRefund.cs:80 | не задано | да | нет |
+| GET | {id:int}/termination-refund/reconciliation.pdf | ContractsController | DownloadTerminationRefundReconciliation | backend/Controllers/ContractsController.TerminationRefundReconciliation.cs:17 | не задано | да | нет |
 | POST | {id:int}/termination-debt/remainder-invoice | ContractsController | CreateTerminationRemainderInvoice | backend/Controllers/ContractsController.TerminationRemainderInvoice.cs:21 | не задано | да | нет |
 | POST | {id:int}/termination-invoices/{paymentId:int}/reversal | ContractsController | PostTerminationReversal | backend/Controllers/ContractsController.TerminationReversal.cs:21 | не задано | да | нет |
 | POST | {id:int}/termination-debt/replace-schedule | ContractsController | ReplaceTerminationSchedule | backend/Controllers/ContractsController.TerminationScheduleReplacement.cs:20 | не задано | да | нет |

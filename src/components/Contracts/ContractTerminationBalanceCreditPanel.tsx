@@ -6,6 +6,7 @@ import { downloadBlob } from '../../utils/downloadBlob';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { ContractTerminationEvidencePicker } from './ContractTerminationEvidencePicker';
+import { ContractTerminationOffsetPicker } from './ContractTerminationOffsetPicker';
 
 type Props = {
   contractId: number;
@@ -27,7 +28,6 @@ export function ContractTerminationBalanceCreditPanel({ contractId, owner, revis
   const [confirmed, setConfirmed] = useState(false);
   const [assigneeId, setAssigneeId] = useState(0);
   const [targetInvoicePaymentId, setTargetInvoicePaymentId] = useState(0);
-  const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [downloading, setDownloading] = useState(false);
@@ -100,31 +100,10 @@ export function ContractTerminationBalanceCreditPanel({ contractId, owner, revis
       </> : null}
       {offer && onPrepare ? <fieldset disabled={disabled} className="grid gap-2">
         <legend>{isOffset ? 'К зачёту' : 'К зачислению'} {formatCurrencySmart(offer.amount).full}</legend>
-        {isOffset ? <>
-          <label className="grid gap-1">Номер договора или счёта
-            <input className="rounded border border-slate-300 px-2 py-1" value={search} maxLength={120}
-              onChange={event => setSearch(event.target.value)} onKeyDown={event => {
-                if (event.key !== 'Enter') return;
-                event.preventDefault();
-                if (loading || query === search.trim()) return;
-                setLoading(true);
-                setQuery(search.trim());
-              }} />
-          </label>
-          <button type="button" className={action + ' justify-self-start'} disabled={loading || query === search.trim()}
-            onClick={() => { setLoading(true); setQuery(search.trim()); }}>Найти договор или счёт</button>
-          <label className="grid gap-1">Счёт по другому договору
-            <select className="rounded border border-slate-300 px-2 py-1" value={target?.invoicePaymentId ?? ''}
-              disabled={loading} onChange={event => { setTargetInvoicePaymentId(Number(event.target.value)); setConfirmed(false); }}>
-              <option value="">Выберите счёт</option>
-              {offer.offsetTargets?.map(item => <option key={item.invoicePaymentId} value={item.invoicePaymentId}>
-                Договор № {item.contractNumber}, счёт № {item.invoiceNumber}, остаток {formatCurrencySmart(item.outstanding).full}
-              </option>)}
-            </select>
-          </label>
-          {loading ? <p role="status">Ищем счета…</p> : !offer.offsetTargets?.length ? <p>Подходящих счетов пока нет.</p> : null}
-          {offer.hasMoreTargets ? <p>Уточните номер, чтобы найти счёт в длинном списке.</p> : null}
-        </> : null}
+        {isOffset ? <ContractTerminationOffsetPicker targets={offer.offsetTargets ?? []} selectedId={target?.invoicePaymentId}
+          query={query} loading={loading} hasMore={offer.hasMoreTargets}
+          onSearch={term => { setLoading(true); setQuery(term); }}
+          onSelect={id => { setTargetInvoicePaymentId(id); setConfirmed(false); }} /> : null}
         <label className="grid gap-1">Ответственный за итоговый акт
           <select className="rounded border border-slate-300 px-2 py-1" value={assigneeId || ''}
             onChange={event => setAssigneeId(Number(event.target.value))}>

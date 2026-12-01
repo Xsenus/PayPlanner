@@ -21,8 +21,8 @@ type Props = {
   settlementRevision: number;
   owner: DocumentDeliveryRead;
   disabled: boolean;
-  overpaymentChoice: 'refund' | 'balance' | 'offset';
-  onOverpaymentChoice: (choice: 'refund' | 'balance' | 'offset') => void;
+  overpaymentChoice: 'refund' | 'balance' | 'offset' | 'split';
+  onOverpaymentChoice: (choice: 'refund' | 'balance' | 'offset' | 'split') => void;
   onConfirmed: (version: string, step?: SavedContractTerminationDraft['step']) => void;
   onWorkingChanged: (working: boolean) => void;
 };
@@ -352,8 +352,11 @@ export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion
                   aria-pressed={overpaymentChoice === 'balance'} onClick={() => onOverpaymentChoice('balance')}>Зачислить на баланс клиента</button>
                 <button type="button" className="text-blue-700 underline disabled:opacity-50" disabled={locked}
                   aria-pressed={overpaymentChoice === 'offset'} onClick={() => onOverpaymentChoice('offset')}>Зачесть по другому договору</button>
+                <button type="button" className="text-blue-700 underline disabled:opacity-50" disabled={locked}
+                  aria-pressed={overpaymentChoice === 'split'} onClick={() => onOverpaymentChoice('split')}>Вернуть часть переплаты</button>
               </div>
-              {overpaymentChoice === 'refund' ? <ContractTerminationRefundPanel contractId={contractId} owner={owner}
+              {overpaymentChoice === 'refund' || overpaymentChoice === 'split'
+                ? <ContractTerminationRefundPanel key={overpaymentChoice} mode={overpaymentChoice} contractId={contractId} owner={owner}
               revision={draftVersion + ':' + settlementRevision} disabled={locked}
               onRequest={input => void submit('Не удалось назначить возврат.', async (signal, current) => {
                 const refund = await apiService.requestContractTerminationRefund(contractId, { ...input, draftId, draftVersion }, signal);

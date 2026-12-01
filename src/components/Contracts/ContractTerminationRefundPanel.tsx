@@ -7,12 +7,14 @@ import { downloadBlob } from '../../utils/downloadBlob';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { ContractTerminationEvidencePicker } from './ContractTerminationEvidencePicker';
+import { ContractTerminationOffsetPicker } from './ContractTerminationOffsetPicker';
 
 type Props = {
   contractId: number;
   owner: DocumentDeliveryRead;
   revision?: string;
   disabled?: boolean;
+  mode?: 'refund' | 'split';
   onRequest?: (request: Omit<RequestContractTerminationRefund, 'draftId' | 'draftVersion'>) => void;
 };
 
@@ -20,7 +22,14 @@ const field = 'min-w-0 rounded border border-slate-300 px-2 py-1';
 const action = 'font-medium text-blue-700 underline disabled:opacity-50';
 const money = (value: number) => formatCurrencySmart(value).full;
 
-export function ContractTerminationRefundPanel({ contractId, owner, revision, disabled, onRequest }: Props) {
+function splitAmountInKopecks(input: string) {
+  const value = input.replace(/\s/g, '');
+  if (!/^\d+([.,]\d{1,2})?$/.test(value)) return 0;
+  const kopecks = Math.round(Number(value.replace(',', '.')) * 100);
+  return Number.isSafeInteger(kopecks) ? kopecks : 0;
+}
+
+export function ContractTerminationRefundPanel({ contractId, owner, revision, disabled, mode = 'refund', onRequest }: Props) {
   const [refund, setRefund] = useState<ContractTerminationRefund>();
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -32,6 +41,14 @@ export function ContractTerminationRefundPanel({ contractId, owner, revision, di
   const [recipientAccount, setRecipientAccount] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [replaceBalanceCredit, setReplaceBalanceCredit] = useState(false);
+  const [refundAmountInput, setRefundAmountInput] = useState('');
+  const [remainderMode, setRemainderMode] = useState<'balance' | 'offset'>('balance');
+  const [consent, setConsent] = useState<ContractTerminationConfirmation>();
+  const [choosingConsent, setChoosingConsent] = useState(false);
+  const [confirmedConsent, setConfirmedConsent] = useState(false);
+  const [targetPaymentId, setTargetPaymentId] = useState(0);
+  const [offsetQuery, setOffsetQuery] = useState<{ splitRefundAmount: number; targetSearch: string }>();
+  const [loadingTargets, setLoadingTargets] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const download = useRef<AbortController | null>(null);
   const readCases = useCallback((search: string, page: number, signal: AbortSignal) =>
@@ -40,7 +57,10 @@ export function ContractTerminationRefundPanel({ contractId, owner, revision, di
   useEffect(() => {
     const controller = new AbortController();
     const current = () => owner.isCurrent() && !controller.signal.aborted;
-    void apiService.getContractTerminationRefund(contractId, controller.signal).then(result => {
+    const request = offsetQuery
+      ? apiService.getContractTerminationRefund(contractId, controller.signal, offsetQuery)
+      : apiService.getContractTerminationRefund(contractId, controller.signal);
+    void request.then(result => {
       if (!current()) return;
       setRefund(result);
       setError('');
@@ -48,9 +68,11 @@ export function ContractTerminationRefundPanel({ contractId, owner, revision, di
       if (result.receipt) setRecipientAccount('');
     }).catch(failure => {
       if (current()) setError(extractDisplayErrorMessage(failure, 'Не удалось загрузить возврат.'));
+    }).finally(() => {
+      if (current()) setLoadingTargets(false);
     });
     return () => controller.abort();
-  }, [attempt, contractId, owner, revision]);
+  }, [attempt, contractId, offsetQuery, owner, revision]);
 
   useEffect(() => () => download.current?.abort(), [contractId, owner]);
 
@@ -73,27 +95,48 @@ export function ContractTerminationRefundPanel({ contractId, owner, revision, di
 
   const offer = refund?.offer;
   const receipt = refund?.receipt;
+  const isSplit = mode === 'split';
+  const refundKopecks = splitAmountInKopecks(refundAmountInput);
+  const remainderKopecks = Math.round((offer?.amount ?? 0) * 100) - refundKopecks;
+  const validSplit = refundKopecks > 0 && remainderKopecks > 0;
+  const refundAmount = refundKopecks / 100;
+  const targetsAreCurrent = offsetQuery?.splitRefundAmount === refundAmount;
+  const targets = targetsAreCurrent ? offer?.offsetTargets ?? [] : [];
+  const target = targets.find(item => item.invoicePaymentId === targetPaymentId);
+  const split = isSplit && validSplit && consent && confirmedConsent && !loadingTargets && (remainderMode === 'balance' || target)
+    ? {
+      refundAmount,
+      consentDocumentId: consent.id,
+      consentDocumentVersion: consent.version,
+      confirmedConsent,
+      ...(remainderMode === 'offset' && target ? { targetContractId: target.contractId, targetInvoicePaymentId: target.invoicePaymentId } : {}),
+    } : null;
   const canRequest = Boolean(offer && proof && offer.bankAccounts.some(item => item.id === moneyAccountId)
     && offer.accountants.some(item => item.id === assigneeId) && recipientName.trim().length >= 4
     && /^[0-9]{20}$/.test(recipientAccount.replace(/\s/g, '')) && (!dueDate || dueDate >= offer.earliestDueDate)
-    && (!offer.hasBalanceCredit || replaceBalanceCredit));
+    && (!offer.hasBalanceCredit || replaceBalanceCredit) && (!isSplit || split));
   return (
     <section className="space-y-2 border-t border-slate-200 pt-2" aria-label="Возврат переплаты">
       {error ? <p role="alert">{error}</p> : null}
       {refund ? <p role="status">{refund.message}</p> : !error ? <p role="status">Проверяем переплату…</p> : null}
       {receipt ? <>
-        <p>{money(receipt.amount)} · срок {toRuDate(receipt.dueAtUtc)} · счёт получателя •••• {receipt.recipientAccountTail}</p>
+        <p>Возврат {money(receipt.amount)} · срок {toRuDate(receipt.dueAtUtc)} · счёт получателя •••• {receipt.recipientAccountTail}</p>
+        {receipt.remainderAmount != null ? <p>
+          {receipt.remainderIsOffset ? 'Зачёт по другому договору' : 'На баланс клиента'} {money(receipt.remainderAmount)}
+          {receipt.remainderPosted ? ' · проведено' : ' · при закрытии договора'}
+        </p> : null}
         <a href={'/tasks/' + receipt.taskId} target="_blank" rel="noreferrer" className={action}>Задача возврата №{receipt.taskId}</a>
         <p className="select-all whitespace-pre-wrap">Назначение платежа. {receipt.purpose}</p>
         {receipt.finalBalance != null ? <p>Сальдо после возврата {money(receipt.finalBalance)} на {toRuDate(receipt.finalDate)}.</p> : null}
         {receipt.followUpTaskId ? <p>
           <a href={'/tasks/' + receipt.followUpTaskId} target="_blank" rel="noreferrer" className={action}>Задача по итоговому акту</a>
         </p> : null}
-        {receipt.debitOperationId != null ? <button type="button" className={action} disabled={disabled || downloading}
+        {receipt.debitOperationId != null && (receipt.remainderAmount == null || receipt.remainderPosted && receipt.finalBalance != null)
+          ? <button type="button" className={action} disabled={disabled || downloading}
           onClick={() => void downloadFinal()}>Скачать итоговый акт сверки</button> : null}
       </> : null}
       {offer && onRequest ? <fieldset disabled={disabled || Boolean(error)} className="grid gap-2">
-        <legend>К возврату {money(offer.amount)}</legend>
+        <legend>{isSplit ? 'Переплата' : 'К возврату'} {money(offer.amount)}</legend>
         {offer.hasBalanceCredit ? <p>В черновике уже выбрано зачисление на баланс или зачёт по другому договору.</p> : null}
         <label className="grid gap-1">Счёт компании для списания
           <select className={field} value={moneyAccountId || ''} onChange={event => setMoneyAccountId(Number(event.target.value))}>
@@ -128,6 +171,39 @@ export function ContractTerminationRefundPanel({ contractId, owner, revision, di
             onChange={event => setReplaceBalanceCredit(event.target.checked)} />
           Заменить сохранённое распоряжение денежным возвратом
         </label> : null}
+        {isSplit ? <>
+          <label className="grid gap-1">Сумма возврата
+            <input className={field} inputMode="decimal" value={refundAmountInput} maxLength={25}
+              onChange={event => { setRefundAmountInput(event.target.value); setTargetPaymentId(0); setConfirmedConsent(false); }} />
+          </label>
+          {refundAmountInput && !validSplit ? <p>Сумма возврата должна быть больше нуля и меньше всей переплаты.</p> : null}
+          {validSplit ? <p>Остаток {money(remainderKopecks / 100)}</p> : null}
+          <label className="grid gap-1">Что сделать с остатком
+            <select className={field} value={remainderMode} onChange={event => {
+              setRemainderMode(event.target.value === 'offset' ? 'offset' : 'balance');
+              setConfirmedConsent(false);
+            }}>
+              <option value="balance">Зачислить на баланс клиента</option>
+              <option value="offset">Зачесть по другому договору</option>
+            </select>
+          </label>
+          {remainderMode === 'offset' ? <ContractTerminationOffsetPicker targets={targets} selectedId={target?.invoicePaymentId}
+            query={targetsAreCurrent ? offsetQuery?.targetSearch : undefined} loading={loadingTargets} disabled={!validSplit}
+            hasMore={targetsAreCurrent && offer.hasMoreTargets}
+            onSearch={term => { setLoadingTargets(true); setOffsetQuery({ splitRefundAmount: refundAmount, targetSearch: term }); }}
+            onSelect={id => { setTargetPaymentId(id); setConfirmedConsent(false); }} /> : null}
+          {consent ? <p>{consent.fileName}</p> : null}
+          <button type="button" className={action + ' justify-self-start'}
+            onClick={() => setChoosingConsent(value => !value)}>Выбрать письменное согласие на остаток</button>
+          {choosingConsent ? <ContractTerminationEvidencePicker contractId={contractId} owner={owner} readCases={readCases}
+            onSelect={item => { setConsent(item); setChoosingConsent(false); setConfirmedConsent(false); }}
+            onClose={() => setChoosingConsent(false)} /> : null}
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={confirmedConsent} disabled={!consent || !validSplit || remainderMode === 'offset' && !target}
+              onChange={event => setConfirmedConsent(event.target.checked)} />
+            Клиент письменно согласовал выбранное распоряжение остатком
+          </label>
+        </> : null}
         <button type="button" className={action + ' justify-self-start'} disabled={!canRequest} onClick={() => {
           if (!proof || !canRequest) return;
           onRequest({
@@ -142,8 +218,9 @@ export function ContractTerminationRefundPanel({ contractId, owner, revision, di
             recipientAccount,
             dueDate: dueDate || undefined,
             ...(offer.hasBalanceCredit ? { replaceBalanceCredit } : {}),
+            ...(split ? { split } : {}),
           });
-        }}>Назначить возврат бухгалтеру</button>
+        }}>{isSplit ? 'Сохранить разделение переплаты' : 'Назначить возврат бухгалтеру'}</button>
       </fieldset> : null}
       {error || receipt && receipt.finalBalance == null ? <button type="button" className={action} disabled={disabled}
         onClick={() => { setError(''); setRefund(undefined); setAttempt(value => value + 1); }}>Обновить состояние возврата</button> : null}

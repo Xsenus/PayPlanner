@@ -1497,7 +1497,7 @@ public partial class ContractsController : ControllerBase
             if (work?.Result is { Difference: < 0m, ConfirmedAtUtc: not null })
             {
                 dto.HasTerminationBalanceCredit = balanceConsent is not null;
-                dto.HasTerminationRefund = !dto.HasTerminationBalanceCredit;
+                dto.HasTerminationRefund = !dto.HasTerminationBalanceCredit || balancePreparation?.HasRefund == true;
             }
             return Ok(dto);
         }, ct);

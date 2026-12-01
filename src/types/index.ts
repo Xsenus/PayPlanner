@@ -4193,6 +4193,14 @@ export interface RequestContractTerminationRefund {
   recipientAccount: string;
   dueDate?: string;
   replaceBalanceCredit?: boolean;
+  split?: {
+    refundAmount: number;
+    consentDocumentId: number;
+    consentDocumentVersion: number;
+    confirmedConsent: boolean;
+    targetContractId?: number;
+    targetInvoicePaymentId?: number;
+  };
 }
 
 type ContractTerminationRefundOption = { id: number; name: string };
@@ -4210,12 +4218,15 @@ export interface ContractTerminationRefundReceipt {
   finalBalance?: number | null;
   finalDate?: string | null;
   draftVersion?: string | null;
+  remainderAmount?: number | null;
+  remainderPosted?: boolean;
+  remainderIsOffset?: boolean;
 }
 
 export interface ContractTerminationRefund {
   offer?: { amount: number; reconciliationVersionId: string; signatureExceptionId?: string | null; earliestDueDate: string;
     bankAccounts: ContractTerminationRefundOption[]; accountants: ContractTerminationRefundOption[]; version: string;
-    hasBalanceCredit?: boolean } | null;
+    hasBalanceCredit?: boolean; offsetTargets?: ContractTerminationOffsetTarget[]; hasMoreTargets?: boolean } | null;
   receipt?: ContractTerminationRefundReceipt | null;
   message: string;
 }

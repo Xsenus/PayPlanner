@@ -3978,8 +3978,11 @@ export class ApiService {
     });
   }
 
-  async getContractTerminationRefund(id: number, signal: AbortSignal) {
-    return this.request<import('../types').ContractTerminationRefund>('/contracts/' + id + '/termination-refund', {
+  async getContractTerminationRefund(id: number, signal: AbortSignal, options?: { splitRefundAmount: number; targetSearch: string }) {
+    const params = options ? '?' + new URLSearchParams({
+      splitRefundAmount: String(options.splitRefundAmount), targetSearch: options.targetSearch,
+    }) : '';
+    return this.request<import('../types').ContractTerminationRefund>('/contracts/' + id + '/termination-refund' + params, {
       signal, cache: 'no-store',
     });
   }

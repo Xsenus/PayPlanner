@@ -12,6 +12,7 @@ namespace PayPlanner.Api.Controllers;
 public partial class ContractsController
 {
     private const string TerminationRefundDebitRequired = "Ожидаем подтверждённое списание по банковской выписке.";
+    private const string SplitRemainderRequired = "Итоговый акт будет доступен после проведения остатка переплаты при закрытии договора.";
 
     [HttpGet("{id:int}/termination-refund/reconciliation.pdf")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -30,7 +31,8 @@ public partial class ContractsController
             if (money is null) return Forbid();
             var refund = await ScopedTerminationRefunds(id).AsNoTracking().SingleOrDefaultAsync(ct);
             if (refund is null) return NotFound();
-            var read = await ReadTerminationRefundFinalAsync(contract, refund, money, ct);
+            var credit = await ScopedTerminationBalanceCredits(id).AsNoTracking().Include(item => item.BalanceTransaction).SingleOrDefaultAsync(ct);
+            var read = await ReadTerminationRefundFinalAsync(contract, refund, credit, money, ct);
             if (read.Result is null) await lease.CommitAsync(ct);
             return read;
         }, ct);
@@ -56,13 +58,14 @@ public partial class ContractsController
     }
 
     private async Task<ActionResult<ContractTerminationRefundReceiptDto>> DescribeTerminationRefundAsync(Contract contract,
-        ContractTerminationRefund refund, TerminationEvidence details, BankStatementImportAccessContext money, CancellationToken ct)
+        ContractTerminationRefund refund, ContractTerminationBalanceCredit? credit, TerminationEvidence details,
+        BankStatementImportAccessContext money, CancellationToken ct)
     {
         if (refund.RefundTask.Status == "cancelled" || !refund.RefundTask.AssigneeUserId.HasValue)
             return Conflict(new { message = "Проверьте ответственного и состояние задачи возврата." });
-        var receipt = MapTerminationRefund(refund, details);
+        var receipt = MapTerminationRefund(refund, details, credit);
         if (!refund.DebitOperationId.HasValue) return receipt;
-        var result = await ReadTerminationRefundFinalAsync(contract, refund, money, ct);
+        var result = await ReadTerminationRefundFinalAsync(contract, refund, credit, money, ct);
         if (result.Result is ForbidResult forbidden) return forbidden;
         return result.Value is { } source
             ? receipt with { FinalBalance = source.Preview.Balance, FinalDate = source.Preview.Through }
@@ -70,11 +73,17 @@ public partial class ContractsController
     }
 
     private async Task<ActionResult<ReconciliationPreviewSource>> ReadTerminationRefundFinalAsync(Contract contract,
-        ContractTerminationRefund refund, BankStatementImportAccessContext money, CancellationToken ct)
+        ContractTerminationRefund refund, ContractTerminationBalanceCredit? credit, BankStatementImportAccessContext money, CancellationToken ct)
     {
         if (!money.AllowedCompanyIds.Contains(refund.CompanyId)) return Forbid();
         if (refund.DebitOperationId is not int debitId || !refund.ConfirmedAtUtc.HasValue)
             return Conflict(new { message = TerminationRefundDebitRequired });
+        if (credit is not null && (credit.BalanceTransaction is null || contract.TerminationDate is null))
+            return Conflict(new { message = SplitRemainderRequired });
+        if (credit is not null && (credit.ProcessId != refund.ProcessId || credit.ReconciliationVersionId != refund.ReconciliationVersionId
+                || credit.SignatureExceptionId != refund.SignatureExceptionId || credit.ClosingDocumentId != refund.ClosingDocumentId
+                || credit.ClosingDocumentVersion != refund.ClosingDocumentVersion || credit.CompanyId != refund.CompanyId))
+            return Conflict(new { message = RefundProofChanged });
         var debit = await BankStatementImportAccess.ScopeMoneyOperations(_db, _db.MoneyOperations.AsNoTracking(), money)
             .Where(item => item.Id == debitId && item.Source == MoneyOperationSource.Bank
                 && item.AccountingType == MoneyOperationAccountingType.Fact && item.Direction == MoneyOperationDirection.Expense
@@ -91,14 +100,26 @@ public partial class ContractsController
             return Conflict(new { message = "Не удалось подтвердить исходное списание возврата." });
 
         var day = DateOnly.FromDateTime(debit.Date);
-        var calculated = await CalculateTerminationReconciliationAsync(contract, day, ct);
+        var through = day;
+        if (credit?.BalanceTransaction is { } transaction)
+        {
+            var posted = DateOnly.FromDateTime(transaction.CreatedAt);
+            var termination = DateOnly.FromDateTime(contract.TerminationDate!.Value);
+            if (posted > through) through = posted;
+            if (termination > through) through = termination;
+        }
+        var calculated = await CalculateTerminationReconciliationAsync(contract, through, ct);
         if (calculated.Result is { } blocked) return blocked;
         var source = calculated.Value!;
         if (source.CompanyId != refund.CompanyId || source.Preview.Rows.Any(row => row.Kind == "refund" && row.SourceId == debit.Id))
             return Conflict(new { message = RefundProofChanged });
         var row = new ContractTerminationReconciliationRowDto(day, "refund", debit.Id,
             debit.PaymentOrderNumber, debit.Amount, debit.Amount, 0m);
-        return AddTerminationFinalDisposition(source, row);
+        source = AddTerminationFinalDisposition(source, row);
+        if (credit is null) return source;
+        var remainder = await ReadTerminationBalanceTransferAsync(contract.Id, source, credit, ct);
+        if (remainder.Result is { } unavailable) return unavailable;
+        return AddTerminationFinalDisposition(source, remainder.Value!);
     }
 
     private static ReconciliationPreviewSource AddTerminationFinalDisposition(ReconciliationPreviewSource source,

@@ -19,11 +19,14 @@ public partial class ContractsController
     private const string RefundProofChanged = "Переплата или подтверждение изменились. Обновите расчёт возврата.";
     private const string RefundRequired = "Назначьте задачу на возврат подтверждённой переплаты перед закрытием договора.";
     private const string RefundDetailsRequired = "Приложите актуальный документ из дела с подтверждёнными реквизитами получателя.";
+    private const string SplitAmountInvalid = "Введите сумму возврата в рублях и копейках. Она должна быть больше нуля и меньше всей переплаты.";
+    private const string SplitPrepared = "Бухгалтеру назначен частичный возврат. Остаток будет проведён при закрытии договора.";
     private sealed record RefundPlan(decimal Amount, CurrentTerminationAct Act, TerminationEvidence Proof, SavedTerminationWork Work);
 
     [HttpGet("{id:int}/termination-refund")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-    public async Task<ActionResult<ContractTerminationRefundDto>> GetTerminationRefund(int id, CancellationToken ct)
+    public async Task<ActionResult<ContractTerminationRefundDto>> GetTerminationRefund(int id, CancellationToken ct,
+        [FromQuery] decimal? splitRefundAmount = null, [FromQuery] string? targetSearch = null)
     {
         if (await CheckTerminationWriteAccessAsync(id, ct) is { } denied) return denied;
         return await FinancialSourceLease.RunAsync<ContractTerminationRefundDto>(_db, async lease =>
@@ -40,11 +43,11 @@ public partial class ContractsController
                 var details = await ReadTerminationEvidenceAsync(id, existing.DetailsDocumentId, ct);
                 if (details is null || details.Version != existing.DetailsDocumentVersion)
                     return Conflict(new { message = RefundDetailsRequired });
-                var receipt = await DescribeTerminationRefundAsync(contract, existing, details, money, ct);
+                var credit = await ScopedTerminationBalanceCredits(id).AsNoTracking().Include(item => item.BalanceTransaction).SingleOrDefaultAsync(ct);
+                var receipt = await DescribeTerminationRefundAsync(contract, existing, credit, details, money, ct);
                 if (receipt.Result is { } blocked) return blocked;
                 await lease.CommitAsync(ct);
-                return Ok(new ContractTerminationRefundDto(null, receipt.Value!,
-                    existing.DebitOperationId.HasValue ? "Возврат подтверждён банковской выпиской." : "Бухгалтеру назначена задача. Ожидаем списание по выписке."));
+                return Ok(new ContractTerminationRefundDto(null, receipt.Value!, DescribeTerminationRefundStatus(existing, credit)));
             }
             if (IsTerminationClosed(contract)) return NotFound();
             var draft = await ActiveTerminationDrafts(id).AsNoTracking().SingleOrDefaultAsync(ct);
@@ -61,9 +64,12 @@ public partial class ContractsController
                 .Select(item => new ContractTerminationRefundOptionDto(item.Id, item.FullName)).ToArrayAsync(ct);
             var earliest = await ResolveTerminationInvoiceDateAsync(ct);
             var hasBalanceCredit = await ScopedTerminationBalanceCredits(id).AnyAsync(ct);
+            var targets = splitRefundAmount is decimal partial && IsPositiveMinorAmount(partial) && partial < plan.Amount
+                ? await ReadTerminationOffsetTargetsAsync(id, plan with { Amount = plan.Amount - partial }, targetSearch, ct)
+                : (Targets: Array.Empty<ContractTerminationOffsetTargetDto>(), HasMore: false);
             var offer = new ContractTerminationRefundOfferDto(plan.Amount, plan.Act.VersionId,
                 plan.Act.SignatureExceptionId, earliest, accounts, accountants,
-                TerminationWorkProtector().Protect(TerminationRefundToken(draft, plan)), hasBalanceCredit);
+                TerminationWorkProtector().Protect(TerminationRefundToken(draft, plan)), hasBalanceCredit, targets.Targets, targets.HasMore);
             await lease.CommitAsync(ct);
             return Ok(new ContractTerminationRefundDto(offer, null, accounts.Length == 0 || accountants.Length == 0
                 ? "Для возврата нужен доступный банковский счёт компании и бухгалтер с доступом к делу и платежам."
@@ -82,6 +88,19 @@ public partial class ContractsController
         if (!await CanPrepareTerminationRefundAsync(ct)) return Forbid();
         var expected = ReadTerminationWorkToken(request.Version);
         if (expected is null) return Conflict(new { message = RefundProofChanged });
+        var split = request.Split;
+        TerminationEvidence? consent = null;
+        if (split is not null)
+        {
+            if (!IsPositiveMinorAmount(split.RefundAmount)) return BadRequest(new { message = SplitAmountInvalid });
+            if (split.TargetContractId.HasValue != split.TargetInvoicePaymentId.HasValue || split.TargetContractId == id)
+                return BadRequest(new { message = TerminationOffsetTargetChanged });
+            var required = split.TargetContractId.HasValue ? TerminationOffsetConsentRequired : TerminationConsentRequired;
+            if (!split.ConfirmedConsent) return BadRequest(new { message = required });
+            consent = await ReadAvailableTerminationEvidenceAsync(id, split.ConsentDocumentId, ct);
+            if (consent is null || consent.Version != split.ConsentDocumentVersion)
+                return Conflict(new { message = required });
+        }
         var recipient = Normalize(request.RecipientName);
         var accountNumber = BankStatementImportRules.NormalizeBankAccount(request.RecipientAccount);
         if (recipient is not { Length: >= 4 and <= 160 } || recipient.Any(char.IsControl)
@@ -96,8 +115,9 @@ public partial class ContractsController
 
         return await FinancialSourceLease.RunAsync<ContractTerminationRefundReceiptDto>(_db, async lease =>
         {
-            await lease.AcquireContractTerminationAsync(id, ct);
-            await lease.AcquireTerminationEvidenceAsync([proof.CaseId, details.CaseId], [proof.Id, details.Id], ct);
+            await lease.AcquireContractTerminationAsync(id, split?.TargetContractId, ct);
+            await lease.AcquireTerminationEvidenceAsync([proof.CaseId, details.CaseId, consent?.CaseId ?? 0],
+                [proof.Id, details.Id, consent?.Id ?? 0], ct);
             var contract = await LoadEditableContractDetailAsync(id, ct);
             if (contract is null) return NotFound();
             if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct) is { } noEdit)
@@ -105,12 +125,16 @@ public partial class ContractsController
             if (!await CanPrepareTerminationRefundAsync(ct)) return Forbid();
             if (await ReadTerminationEvidenceAsync(id, details.Id, ct) != details)
                 return Conflict(new { message = RefundDetailsRequired });
+            if (consent is not null && await ReadTerminationEvidenceAsync(id, consent.Id, ct) != consent)
+                return Conflict(new { message = split!.TargetContractId.HasValue ? TerminationOffsetConsentRequired : TerminationConsentRequired });
             var money = await ResolveTerminationReconciliationAccessAsync(ct);
             if (money is null) return Forbid();
             var draft = await ActiveTerminationDrafts(id).SingleOrDefaultAsync(ct);
             if (draft is null || draft.Id != request.DraftId || IsTerminationClosed(contract))
                 return Conflict(new { message = TerminationDraftChanged });
 
+            var balanceCredit = await ScopedTerminationBalanceCredits(id).Include(item => item.BalanceTransaction).SingleOrDefaultAsync(ct);
+            if (balanceCredit is not null && !money.AllowedCompanyIds.Contains(balanceCredit.CompanyId)) return Forbid();
             var existing = await ScopedTerminationRefunds(id).Include(item => item.RefundTask).SingleOrDefaultAsync(ct);
             if (existing is not null)
             {
@@ -121,10 +145,11 @@ public partial class ContractsController
                     || existing.DetailsDocumentId != details.Id || existing.DetailsDocumentVersion != details.Version
                     || existing.MoneyAccountId != request.MoneyAccountId || existing.RefundTask.AssigneeUserId != request.AssigneeId
                     || existing.RecipientName != recipient || existing.RecipientAccountKey != BankStatementImportService.RefundCounterpartyAccountKey(existing.CompanyId, accountNumber)
+                    || !MatchesTerminationRefundSplit(existing, balanceCredit, split)
                     || request.DueDate.HasValue
                         && DateOnly.FromDateTime(CalendarTimeZoneHelper.ToUserLocal(existing.RefundTask.DueAt, assigneeZone)) != request.DueDate)
                     return Conflict(new { message = "Задача возврата уже оформлена с другими условиями. Откройте сохранённую задачу." });
-                var result = await DescribeTerminationRefundAsync(contract, existing, details, money, ct);
+                var result = await DescribeTerminationRefundAsync(contract, existing, balanceCredit, details, money, ct);
                 if (result.Result is { } blocked) return blocked;
                 await lease.CommitAsync(ct);
                 return Ok(result.Value! with { DraftVersion = draft.Version });
@@ -147,10 +172,20 @@ public partial class ContractsController
             var accountant = await TerminationRefundPolicy.Accountants(_db, financial.CompanyId)
                 .Where(item => item.Id == request.AssigneeId).Select(item => new { item.Id, item.FullName }).SingleOrDefaultAsync(ct);
             if (accountant is null) return Conflict(new { message = "Бухгалтеру нужен доступ к платежам, счетам и делу." });
-            var balanceCredit = await ScopedTerminationBalanceCredits(id).SingleOrDefaultAsync(ct);
             if (balanceCredit is not null && (!request.ReplaceBalanceCredit || balanceCredit.ProcessId != draft.Id
                     || balanceCredit.BalanceTransactionId.HasValue || balanceCredit.CompanyId != financial.CompanyId))
-                return Conflict(new { message = "Подтвердите замену зачисления на баланс денежным возвратом." });
+                return Conflict(new { message = "Подтвердите замену сохранённого распоряжения переплатой." });
+            var refundAmount = split?.RefundAmount ?? plan.Amount;
+            OffsetPlan? target = null;
+            if (split is not null)
+            {
+                var remainderAmount = plan.Amount - refundAmount;
+                if (!IsPositiveMinorAmount(remainderAmount)) return BadRequest(new { message = SplitAmountInvalid });
+                var destination = await ValidateTerminationCreditDestinationAsync(contract, draft, financial, consent!, remainderAmount,
+                    split.TargetContractId, split.TargetInvoicePaymentId, ct);
+                if (destination.Error is { } targetError) return targetError;
+                target = destination.Target;
+            }
 
             var now = TerminationObjectionTimestamp();
             var zone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, accountant.Id, ct);
@@ -164,7 +199,7 @@ public partial class ContractsController
             var number = contract.Number;
             var terminationDate = draft.TerminationDate!.Value.Date.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture);
             var purpose = $"Возврат излишне уплаченных денежных средств по договору № {number} в связи с расторжением от {terminationDate}. {ContractTerminationRefund.Reference(draft.Id)}";
-            var amount = plan.Amount.ToString("N2", CultureInfo.GetCultureInfo("ru-RU"));
+            var amount = refundAmount.ToString("N2", CultureInfo.GetCultureInfo("ru-RU"));
             var task = new TaskJournalItem
             {
                 Title = $"Вернуть клиенту {amount} ₽ по договору № {number}",
@@ -205,17 +240,24 @@ public partial class ContractsController
                 RecipientAccountKey = BankStatementImportService.RefundCounterpartyAccountKey(financial.CompanyId, accountNumber)!,
                 RecipientAccountTail = accountNumber[^4..],
                 RecipientName = recipient,
-                AmountMinor = decimal.ToInt64(plan.Amount * 100m),
+                AmountMinor = decimal.ToInt64(refundAmount * 100m),
                 Purpose = purpose,
                 RefundTask = task,
                 RequestedAtUtc = now,
             };
             _db.ContractTerminationRefunds.Add(refund);
-            if (balanceCredit is not null)
+            if (split is not null)
+            {
+                balanceCredit = SetTerminationBalanceCredit(balanceCredit, draft, plan, consent!, request.AssigneeId,
+                    plan.Amount - refundAmount, target);
+                RecordTerminationBalanceCredit(id, balanceCredit, "TERM_BALANCE_CREDIT_SELECTED", SplitPrepared, now);
+            }
+            else if (balanceCredit is not null)
             {
                 _db.ContractTerminationBalanceCredits.Remove(balanceCredit);
                 RecordTerminationBalanceCredit(id, balanceCredit, "TERM_BALANCE_CREDIT_REPLACED",
                     "Вместо зачисления на баланс оформлен денежный возврат.", now);
+                balanceCredit = null;
             }
             if (!await AdvanceTerminationOverpaymentDraftAsync(draft, plan.Act, actor, now, ct))
                 return Conflict(new { message = RefundProofChanged });
@@ -225,7 +267,7 @@ public partial class ContractsController
                 ObjectType = "contract",
                 ObjectId = id,
                 Action = "TERM_REFUND_REQUESTED",
-                Description = "Бухгалтеру назначен возврат переплаты по согласованному акту сверки.",
+                Description = split is null ? "Бухгалтеру назначен возврат переплаты по согласованному акту сверки." : SplitPrepared,
                 ActorUserId = actor,
                 ActorUserName = User.GetDisplayName(),
                 CreatedAt = now,
@@ -242,8 +284,25 @@ public partial class ContractsController
             });
             await _db.SaveChangesAsync(ct);
             await lease.CommitAsync(ct);
-            return Ok(MapTerminationRefund(refund, details) with { DraftVersion = draft.Version });
+            return Ok(MapTerminationRefund(refund, details, balanceCredit) with { DraftVersion = draft.Version });
         }, ct);
+    }
+
+    private static bool MatchesTerminationRefundSplit(ContractTerminationRefund refund, ContractTerminationBalanceCredit? credit,
+        RequestTerminationRefundSplit? split)
+        => split is null ? credit is null : credit is not null && refund.AmountMinor / 100m == split.RefundAmount
+            && credit.ProcessId == refund.ProcessId && credit.ConsentDocumentId == split.ConsentDocumentId
+            && credit.ConsentDocumentVersion == split.ConsentDocumentVersion
+            && credit.TargetContractId == split.TargetContractId && credit.TargetInvoicePaymentId == split.TargetInvoicePaymentId;
+
+    private static string DescribeTerminationRefundStatus(ContractTerminationRefund refund, ContractTerminationBalanceCredit? credit)
+    {
+        if (credit is null)
+            return refund.DebitOperationId.HasValue ? "Возврат подтверждён банковской выпиской."
+                : "Бухгалтеру назначена задача. Ожидаем списание по выписке.";
+        if (!credit.BalanceTransactionId.HasValue)
+            return refund.DebitOperationId.HasValue ? "Частичный возврат подтверждён. Остаток будет проведён при закрытии договора." : SplitPrepared;
+        return refund.DebitOperationId.HasValue ? "Возврат подтверждён, остаток переплаты проведён." : "Остаток проведён. Ожидаем списание по выписке.";
     }
 
     private async Task<ActionResult<RefundPlan>> ResolveRefundPlanAsync(Contract contract, ContractTerminationProcess draft,
@@ -295,14 +354,23 @@ public partial class ContractsController
                 ? Conflict(new { message = "Подтвердите объём работ и оформите возврат переплаты по акту сверки." })
                 : null;
         }
-        if (refund is null || refund.ProcessId != draft.Id || refund.RefundTask.Status == "cancelled"
+        if (refund is null) return Conflict(new { message = RefundRequired });
+        var amount = -work.Result.Difference;
+        if (refund.AmountMinor / 100m != amount || !await IsRefundBalanceConfirmedAsync(contract, act, amount, ct))
+            return Conflict(new { message = RefundProofChanged });
+        return await CheckTerminationRefundProofAsync(contract, draft, act, proof, refund, ct);
+    }
+
+    private async Task<ActionResult?> CheckTerminationRefundProofAsync(Contract contract, ContractTerminationProcess draft,
+        CurrentTerminationAct act, TerminationEvidence proof, ContractTerminationRefund refund, CancellationToken ct)
+    {
+        if (refund.ProcessId != draft.Id || refund.RefundTask.Status == "cancelled"
             || refund.RefundTask.AssigneeUserId is not int assignee
             || !await TerminationRefundPolicy.Accountants(_db, refund.CompanyId).AnyAsync(item => item.Id == assignee, ct))
             return Conflict(new { message = RefundRequired });
         if (refund.ReconciliationVersionId != act.VersionId || refund.SignatureExceptionId != act.SignatureExceptionId
             || refund.ClosingDocumentId != proof.Id || refund.ClosingDocumentVersion != proof.Version
-            || refund.CompanyId != act.Financial.CompanyId || refund.AmountMinor / 100m != -work.Result.Difference
-            || !await IsRefundBalanceConfirmedAsync(contract, act, refund.AmountMinor / 100m, ct))
+            || refund.CompanyId != act.Financial.CompanyId || refund.AmountMinor <= 0)
             return Conflict(new { message = RefundProofChanged });
         if (await ReadTerminationEvidenceAsync(contract.Id, refund.DetailsDocumentId, ct) is not { } details
             || details.Version != refund.DetailsDocumentVersion)
@@ -325,9 +393,12 @@ public partial class ContractsController
             && await RequireSectionPermissionAsync(RolePermissionCatalog.Accounts, permission => permission.CanEdit, ct) is null
             && await RequireSectionPermissionAsync(RolePermissionCatalog.Tasks, permission => permission.CanCreate, ct) is null;
 
-    private static ContractTerminationRefundReceiptDto MapTerminationRefund(ContractTerminationRefund refund, TerminationEvidence details)
+    private static ContractTerminationRefundReceiptDto MapTerminationRefund(ContractTerminationRefund refund, TerminationEvidence details,
+        ContractTerminationBalanceCredit? credit = null)
         => new(refund.RefundTaskId, refund.AmountMinor / 100m, refund.Purpose, refund.RecipientAccountTail,
-            details.Id, details.CaseId, refund.RefundTask.DueAt, refund.DebitOperationId, refund.FollowUpTaskId);
+            details.Id, details.CaseId, refund.RefundTask.DueAt, refund.DebitOperationId, credit?.FollowUpTaskId ?? refund.FollowUpTaskId,
+            RemainderAmount: credit?.AmountMinor / 100m, RemainderPosted: credit?.BalanceTransactionId.HasValue == true,
+            RemainderIsOffset: credit?.TargetContractId.HasValue == true);
 
     private static string TerminationRefundToken(ContractTerminationProcess draft, RefundPlan plan)
         => HashTerminationWork(new

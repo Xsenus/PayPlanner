@@ -26,6 +26,10 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
     [InlineData(true, "balance")]
     [InlineData(false, "offset")]
     [InlineData(true, "offset")]
+    [InlineData(false, "split-balance")]
+    [InlineData(true, "split-balance")]
+    [InlineData(false, "split-offset")]
+    [InlineData(true, "split-offset")]
     public async Task ClosedContractOverpaymentPreservesSignedActAndSettlesOnce(bool postgres, string disposition)
     {
         await using var fixture = await BankImportProvenanceModelTests.ModelDatabase.CreateFromModelTemplateAsync(postgres, template);
@@ -134,6 +138,18 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
         Assert.Contains(choice.Accountants, item => item.Id == actor);
         Assert.IsType<ConflictObjectResult>((await controller.GetTerminationReconciliationReadiness(
             contract.Id, draft.Id, version, dateOnly, default)).Result);
+        const string recipientAccount = "40817810000000000022";
+        var money = new MoneyOperationsController(db, NullLogger<MoneyOperationsController>.Instance)
+        {
+            ControllerContext = controller.ControllerContext,
+        };
+        var request = new RequestTerminationRefund(draft.Id, version, choice.ReconciliationVersionId,
+            choice.SignatureExceptionId, choice.Version, bank.Id, actor, details.Id, details.Version, client.Name, recipientAccount, null);
+        if (disposition is "split-balance" or "split-offset")
+        {
+            await SplitAndClose(disposition == "split-offset");
+            return;
+        }
         if (disposition == "offset")
         {
             await OffsetAndClose();
@@ -145,9 +161,6 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
             return;
         }
 
-        const string recipientAccount = "40817810000000000022";
-        var request = new RequestTerminationRefund(draft.Id, version, choice.ReconciliationVersionId,
-            choice.SignatureExceptionId, choice.Version, bank.Id, actor, details.Id, details.Version, client.Name, recipientAccount, null);
         Assert.IsType<ConflictObjectResult>((await controller.RequestRefundOnTermination(contract.Id,
             request with { DetailsDocumentVersion = details.Version + 1 }, default)).Result);
         Assert.IsType<ConflictObjectResult>((await controller.RequestRefundOnTermination(contract.Id,
@@ -173,32 +186,18 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
         termination.ExpectedVersion = Value(await controller.GetTerminationCheck(contract.Id, default)).Version;
         Assert.True(Value(await controller.Terminate(contract.Id, termination, default)).HasTerminationRefund);
 
-        var money = new MoneyOperationsController(db, NullLogger<MoneyOperationsController>.Instance)
-        {
-            ControllerContext = controller.ControllerContext,
-        };
-        var bankDate = DateTime.UtcNow.Date.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture);
-        async Task<BankStatementImportResultDto> Import(decimal amount, string number, string key)
-        {
-            const string header = "Дата;Сумма;Контрагент;Назначение;Номер;Счёт плательщика;Счёт получателя\n";
-            var data = Encoding.UTF8.GetBytes(header + FormattableString.Invariant(
-                $"{bankDate};{-amount};{client.Name};{receipt.Purpose};{number};{bank.BankAccountNumber};{recipientAccount}\n"));
-            using var stream = new MemoryStream(data);
-            return Value(await money.ImportBankStatement(new FormFile(stream, 0, data.Length, "file", key + ".csv"),
-                default, company.Id, bank.Id));
-        }
-        var wrong = await Import(29_999m, "900", "test-before-confirm");
+        var wrong = await Import(receipt.Purpose, 29_999m, "900", "test-before-confirm");
         Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, Assert.Single(wrong.Operations).MatchStatus);
         Assert.Null(Value(await controller.GetTerminationRefund(contract.Id, default)).Receipt?.DebitOperationId);
 
-        var debit = await Import(30_000m, "901", "test-confirm");
+        var debit = await Import(receipt.Purpose, 30_000m, "901", "test-confirm");
         var matched = Assert.Single(debit.Operations);
         var importedDebit = await db.MoneyOperations.AsNoTracking().SingleAsync(item => item.Id == matched.Id);
         Assert.True(matched.MatchStatus == MoneyOperationMatchStatus.Matched, importedDebit.MatchComment);
         Assert.Equal("Возврат по расторжению подтверждён банковской выпиской.", importedDebit.MatchComment);
         var bookedRefund = await db.ContractTerminationRefunds.AsNoTracking().SingleAsync();
         Assert.Equal(matched.Id, bookedRefund.DebitOperationId);
-        var duplicate = await Import(30_000m, "901", "test-confirm");
+        var duplicate = await Import(receipt.Purpose, 30_000m, "901", "test-confirm");
         Assert.Equal(debit.BatchId, duplicate.BatchId);
         var rollback = Value(await money.RollbackBankStatementImport(debit.BatchId!.Value, default));
         Assert.Equal(0, rollback.DeletedOperations);
@@ -226,6 +225,153 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
             contract.Id, termination.ReconciliationVersionId!.Value, draft.Id, default));
         Assert.Equal(-30_000m, archived.Balance);
         Assert.DoesNotContain(archived.Rows, row => row.Kind == "refund");
+
+        async Task<BankStatementImportResultDto> Import(string purpose, decimal amount, string number, string key)
+        {
+            const string header = "Дата;Сумма;Контрагент;Назначение;Номер;Счёт плательщика;Счёт получателя\n";
+            var bankDate = DateTime.UtcNow.Date.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture);
+            var data = Encoding.UTF8.GetBytes(header + FormattableString.Invariant(
+                $"{bankDate};{-amount};{client.Name};{purpose};{number};{bank.BankAccountNumber};{recipientAccount}\n"));
+            using var stream = new MemoryStream(data);
+            return Value(await money.ImportBankStatement(new FormFile(stream, 0, data.Length, "file", key + ".csv"),
+                default, company.Id, bank.Id));
+        }
+
+        async Task SplitAndClose(bool useOffset)
+        {
+            const decimal returned = 12_345.67m;
+            const decimal remainder = 17_654.33m;
+            var consent = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+            consent.ClientCase.ClientId = client.Id;
+            consent.OriginalFileName = "split-consent.pdf";
+            await db.SaveChangesAsync();
+            Contract? target = null;
+            Payment? destination = null;
+            if (useOffset)
+            {
+                target = new Contract
+                {
+                    Number = "ПЕРЕПЛАТА-ЦЕЛЬ",
+                    SellerCompanyId = company.Id,
+                    Status = ContractStatus.Concluded,
+                    Date = date,
+                    ClientContracts = [new ClientContract { ClientId = client.Id }],
+                };
+                destination = new Payment
+                {
+                    Contract = target,
+                    Invoice = new Invoice { Number = "ОСТАТОК-20000", Date = date },
+                    Date = date,
+                    Amount = 20_000m,
+                    ClientId = client.Id,
+                    SellerCompanyId = company.Id,
+                    Type = PaymentType.Income,
+                    DocumentKind = DocumentKind.Invoice,
+                    Status = PaymentStatus.Pending,
+                };
+                db.Add(destination);
+                await db.SaveChangesAsync();
+                var offer = Value(await controller.GetTerminationRefund(contract.Id, default, returned, "20000")).Offer!;
+                Assert.Equal(destination.Id, Assert.Single(offer.OffsetTargets!).InvoicePaymentId);
+            }
+            var split = new RequestTerminationRefundSplit(returned, consent.Id, consent.Version, true, target?.Id, destination?.Id);
+            foreach (var invalid in new[] { split with { ConfirmedConsent = false }, split with { RefundAmount = 30_000m },
+                         split with { RefundAmount = returned + 0.001m } })
+                Assert.IsType<BadRequestObjectResult>((await controller.RequestRefundOnTermination(contract.Id,
+                    request with { Split = invalid }, default)).Result);
+            Assert.IsType<ConflictObjectResult>((await controller.RequestRefundOnTermination(contract.Id,
+                request with { Split = split with { ConsentDocumentVersion = consent.Version + 1 } }, default)).Result);
+            Assert.Empty(await db.ContractTerminationRefunds.ToArrayAsync());
+            Assert.Empty(await db.ContractTerminationBalanceCredits.ToArrayAsync());
+
+            var selected = Value(await controller.RequestRefundOnTermination(contract.Id, request with { Split = split }, default));
+            Assert.Equal(returned, selected.Amount);
+            Assert.Equal(remainder, selected.RemainderAmount);
+            Assert.False(selected.RemainderPosted);
+            Assert.Equal(selected, Value(await controller.RequestRefundOnTermination(contract.Id, request with { Split = split }, default)));
+            Assert.IsType<ConflictObjectResult>((await controller.RequestRefundOnTermination(contract.Id,
+                request with { Split = split with { RefundAmount = returned + 1m } }, default)).Result);
+            Assert.Empty(await db.ClientBalanceTransactions.ToArrayAsync());
+            var unexpected = await Import(selected.Purpose, 30_000m, "903", "split-wrong-amount");
+            Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, Assert.Single(unexpected.Operations).MatchStatus);
+            var pdf = new TestPdf();
+            BankStatementImportResultDto? debit = null;
+            if (!useOffset)
+            {
+                debit = await Import(selected.Purpose, returned, "904", "split-refund");
+                var pending = Value(await controller.GetTerminationRefund(contract.Id, default)).Receipt!;
+                Assert.NotNull(pending.DebitOperationId);
+                Assert.Null(pending.FollowUpTaskId);
+                Assert.Null(pending.FinalBalance);
+                Assert.IsType<ConflictObjectResult>(await controller.DownloadTerminationRefundReconciliation(contract.Id, pdf, default));
+
+                // Stale consent must block closing, but must not trap a real booked refund.
+                await db.ClientCaseDocuments.Where(item => item.Id == consent.Id)
+                    .ExecuteUpdateAsync(set => set.SetProperty(item => item.Version, consent.Version + 1));
+                Assert.IsType<ConflictObjectResult>((await controller.GetTerminationReconciliationReadiness(contract.Id,
+                    draft.Id, selected.DraftVersion!.Value, dateOnly, default)).Result);
+                var remainingPlan = Value(await controller.GetTerminationBalanceCredit(contract.Id, default)).Offer!;
+                Assert.Equal(remainder, remainingPlan.Amount);
+                var updated = Value(await controller.PrepareTerminationBalanceCredit(contract.Id,
+                    new(draft.Id, selected.DraftVersion.Value, remainingPlan.ReconciliationVersionId,
+                        remainingPlan.SignatureExceptionId, remainingPlan.Version, consent.Id, consent.Version + 1, actor, true), default));
+                selected = selected with { DraftVersion = updated.DraftVersion };
+            }
+            else
+            {
+                await db.Payments.Where(item => item.Id == destination!.Id)
+                    .ExecuteUpdateAsync(set => set.SetProperty(item => item.Amount, remainder - 1m));
+                Assert.IsType<ConflictObjectResult>((await controller.GetTerminationReconciliationReadiness(contract.Id,
+                    draft.Id, selected.DraftVersion!.Value, dateOnly, default)).Result);
+                await db.Payments.Where(item => item.Id == destination!.Id)
+                    .ExecuteUpdateAsync(set => set.SetProperty(item => item.Amount, 20_000m));
+            }
+            Assert.Empty(await db.ClientBalanceTransactions.ToArrayAsync());
+            Assert.Equal(termination.ReconciliationVersionId, Value(await controller.GetTerminationReconciliationReadiness(
+                contract.Id, draft.Id, selected.DraftVersion!.Value, dateOnly, default)).VersionId);
+            termination.DraftVersion = selected.DraftVersion;
+            termination.ExpectedVersion = Value(await controller.GetTerminationCheck(contract.Id, default)).Version;
+            var closed = Value(await controller.Terminate(contract.Id, termination, default));
+            Assert.True(closed.HasTerminationRefund);
+            Assert.True(closed.HasTerminationBalanceCredit);
+            if (useOffset)
+            {
+                var pending = Value(await controller.GetTerminationRefund(contract.Id, default)).Receipt!;
+                Assert.True(pending.RemainderPosted);
+                Assert.Null(pending.DebitOperationId);
+                Assert.Null(pending.FinalBalance);
+                Assert.IsType<ConflictObjectResult>(await controller.DownloadTerminationBalanceCreditReconciliation(contract.Id, pdf, default));
+                debit = await Import(selected.Purpose, returned, "904", "split-refund");
+                Assert.Equal(remainder, await db.Payments.Where(item => item.Id == destination!.Id)
+                    .Select(item => item.PaidAmount).SingleAsync());
+            }
+            Assert.Equal(MoneyOperationMatchStatus.Matched, Assert.Single(debit!.Operations).MatchStatus);
+            var shown = Value(await controller.GetTerminationRefund(contract.Id, default)).Receipt!;
+            Assert.Equal(0m, shown.FinalBalance);
+            Assert.Equal(remainder, shown.RemainderAmount);
+            Assert.True(shown.RemainderPosted);
+            Assert.Equal(useOffset, shown.RemainderIsOffset);
+            Assert.Equal(debit.BatchId, (await Import(selected.Purpose, returned, "904", "split-refund")).BatchId);
+            Assert.IsType<FileContentResult>(await controller.DownloadTerminationRefundReconciliation(contract.Id, pdf, default));
+            Assert.Contains("Возврат по выписке", pdf.Html);
+            Assert.Contains(useOffset ? "Зачёт переплаты по другому договору" : "Перенос на баланс клиента", pdf.Html);
+            Assert.Contains("Расчёты завершены", pdf.Html);
+            var otherPdf = new TestPdf();
+            Assert.IsType<FileContentResult>(await controller.DownloadTerminationBalanceCreditReconciliation(contract.Id, otherPdf, default));
+            Assert.Equal(pdf.Html, otherPdf.Html);
+            var credit = await db.ContractTerminationBalanceCredits.AsNoTracking().SingleAsync();
+            var bankRefund = await db.ContractTerminationRefunds.AsNoTracking().SingleAsync();
+            Assert.Equal(credit.FollowUpTaskId, shown.FollowUpTaskId);
+            Assert.NotNull(credit.FollowUpTaskId);
+            Assert.Null(bankRefund.FollowUpTaskId);
+            Assert.Single(await db.TaskJournalItems.Where(task => task.Title.Contains("итоговый акт сверки")).ToArrayAsync());
+            Assert.Equal("done", await db.TaskJournalItems.Where(task => task.Id == selected.TaskId).Select(task => task.Status).SingleAsync());
+            Assert.Equal(remainder, (await db.ClientBalanceTransactions.AsNoTracking().SingleAsync(
+                row => row.Id == credit.BalanceTransactionId)).Amount);
+            var archived = Value(await controller.GetTerminationReconciliationVersionSnapshot(
+                contract.Id, termination.ReconciliationVersionId!.Value, draft.Id, default));
+            Assert.Equal(-30_000m, archived.Balance);
+        }
 
         async Task OffsetAndClose()
         {
