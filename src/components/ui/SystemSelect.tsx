@@ -230,7 +230,13 @@ export const SystemSelect = forwardRef<HTMLSelectElement, SystemSelectProps>(fun
     setQuery('');
     setMenuPosition(null);
     if (restoreFocus) {
-      window.requestAnimationFrame(() => buttonRef.current?.focus());
+      const focusedAtClose = document.activeElement;
+      window.requestAnimationFrame(() => {
+        // Removing the listbox can return focus to body. Keep any newer focus.
+        if (document.activeElement === focusedAtClose || document.activeElement === document.body) {
+          buttonRef.current?.focus();
+        }
+      });
     }
   }, []);
 
