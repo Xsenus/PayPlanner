@@ -5689,6 +5689,14 @@ export class ApiService {
     });
   }
 
+  async previewTaskBilling(payload: TaskJournalBulkUpdatePayload, signal?: AbortSignal) {
+    return this.request<unknown>('/tasks/bulk/billing-preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
+    });
+  }
+
   async bulkDeleteTaskJournalItems(ids: number[]) {
     return this.request<TaskJournalBulkUpdateResult>('/tasks/bulk/delete', {
       method: 'POST',

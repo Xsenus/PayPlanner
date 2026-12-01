@@ -3,9 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaskJournalBulkUpdatePayload, TaskJournalItem } from '../../utils/taskJournalStore';
 import { useTaskBulkBilling } from './useTaskBulkBilling';
 
-const mocks = vi.hoisted(() => ({ confirm: vi.fn(), bulk: vi.fn(), get: vi.fn(), invoice: vi.fn(), settings: vi.fn(), applied: vi.fn() }));
+const mocks = vi.hoisted(() => ({ confirm: vi.fn(), bulk: vi.fn(), preview: vi.fn(), get: vi.fn(), invoice: vi.fn(), settings: vi.fn(), applied: vi.fn() }));
 vi.mock('../../hooks/useDialog', () => ({ useDialog: () => ({ confirm: mocks.confirm }) }));
-vi.mock('../../services/api', () => ({ apiService: { bulkUpdateTaskJournalItems: mocks.bulk, getTaskJournalItem: mocks.get, getInvoice: mocks.invoice, getTaskJournalSettings: mocks.settings } }));
+vi.mock('../../services/api', () => ({ apiService: { bulkUpdateTaskJournalItems: mocks.bulk, previewTaskBilling: mocks.preview, getTaskJournalItem: mocks.get, getInvoice: mocks.invoice, getTaskJournalSettings: mocks.settings } }));
 const rows = [1, 2].map((id) => ({ id, title: `Выбранная ${id}`, status: 'new', updatedAt: id === 1 ? '2026-10-24T01:02:03.1234567Z' : null })) as TaskJournalItem[];
 function Harness({ tasks = rows, scope = 'company1:page1', actor = '7', canEdit = true, canViewInvoices = false, loading = false }) {
   const action = useTaskBulkBilling({ tasks, scopeKey: scope, scopeLabel: scope, identityKey: actor, canEdit,
@@ -25,6 +25,7 @@ const result = (ids: number[], outcome: 'updated' | 'unchanged' | 'skipped' | 'c
 
 beforeEach(() => {
   vi.clearAllMocks(); mocks.confirm.mockResolvedValue(true);
+  mocks.preview.mockReset();
   mocks.invoice.mockReset();
   mocks.settings.mockReset(); mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'retainContractTasks' });
   mocks.bulk.mockImplementation(async (payload: TaskJournalBulkUpdatePayload) => result(payload.ids));
@@ -32,6 +33,53 @@ beforeEach(() => {
 });
 
 describe('shared safe bulk billing dialog', () => {
+  it('explains fresh server restrictions before applying and clears the preview when parameters change', async () => {
+    mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' });
+    mocks.preview.mockResolvedValue({ requested: 2, items: [
+      { id: 1, outcome: 'eligible', updatedAt: rows[0].updatedAt },
+      { id: 2, outcome: 'skipped', reason: 'contractual', contractBlock: 'reviewRequired' },
+    ] });
+    render(<Harness />); await open();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Также включить договорные задачи/u }));
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить без изменения' }));
+    expect(await screen.findByText(/Проверено 2\. Можно изменить 1\..*С ограничениями 1\./u)).toBeTruthy();
+    expect(screen.getByText('Перед сменой учёта нужна отдельная проверка договора и его связи с задачей.')).toBeTruthy();
+    expect(mocks.preview).toHaveBeenCalledExactlyOnceWith({ ids: [1, 2], billingClassification: 'internal', includeCompleted: false, allowContractClassification: true,
+      expectedUpdatedAtById: { '1': rows[0].updatedAt, '2': null } }, expect.any(AbortSignal));
+    expect(mocks.confirm).not.toHaveBeenCalled(); expect(mocks.bulk).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Также включить выбранные завершённые/u }));
+    expect(screen.queryByText(/Проверено 2\./u)).toBeNull();
+
+    mocks.preview.mockResolvedValueOnce(result([1, 2]));
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить без изменения' }));
+    expect(await screen.findByText('Сервер вернул неполную предварительную проверку.')).toBeTruthy();
+    expect(mocks.bulk).not.toHaveBeenCalled();
+  });
+
+  it('discards a preview whose original page was changed during the read', async () => {
+    let finish!: (value: unknown) => void;
+    mocks.preview.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    const { rerender } = render(<Harness />); await open();
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить без изменения' }));
+    const signal = mocks.preview.mock.calls[0][1] as AbortSignal;
+    rerender(<Harness scope="company1:page2" />);
+    expect(signal.aborted).toBe(true);
+    await act(async () => finish({ requested: 2, items: rows.map(({ id, updatedAt }) => ({ id, outcome: 'eligible', updatedAt })) }));
+    expect(screen.queryByText(/Проверено 2\./u)).toBeNull();
+    expect(mocks.bulk).not.toHaveBeenCalled();
+  });
+
+  it('offers a fresh read after a preview detects a changed row, before any write', async () => {
+    mocks.preview.mockResolvedValue({ requested: 1, items: [result([1], 'conflict').items[0]] });
+    render(<Harness tasks={[rows[0]]} />); await open();
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить без изменения' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Обновить выбранные задачи' }));
+    expect(await screen.findByText(/Готово к отправке после обновления: 1/u)).toBeTruthy();
+    expect(mocks.get).toHaveBeenCalledExactlyOnceWith(1, { cache: 'no-store' });
+    expect(screen.queryByText(/Проверено 1\./u)).toBeNull();
+    expect(mocks.bulk).not.toHaveBeenCalled();
+  });
+
   it('refuses conflicting versions of one selected task before opening or sending', () => {
     const conflicting = [rows[0], { ...rows[0], updatedAt: null as unknown as string }];
     render(<Harness tasks={conflicting} />);

@@ -1,5 +1,5 @@
 import type { ContractTaskBillingMode } from '../../services/api';
-import type { TaskBillingBulkItemResult, TaskBillingBulkReason, TaskBillingBulkResult, TaskJournalItem } from '../../utils/taskJournalStore';
+import type { TaskBillingBulkItemResult, TaskBillingBulkPreview, TaskBillingBulkPreviewItem, TaskBillingBulkReason, TaskBillingBulkResult, TaskJournalItem } from '../../utils/taskJournalStore';
 
 export type BillingTarget = 'billable' | 'internal';
 export type BillingSnapshot = { scopeKey: string; scopeLabel: string; tasks: TaskJournalItem[] };
@@ -85,12 +85,32 @@ export function checkedBillingResult(value: unknown, ids: number[]): TaskBilling
   if (!result || !Array.isArray(result.items) || result.items.length !== ids.length
     || !['requested', 'updated', 'unchanged', 'skipped', 'conflicted'].every((key) => Number.isSafeInteger(result[key as keyof TaskBillingBulkResult])
       && Number(result[key as keyof TaskBillingBulkResult]) >= 0) || result.requested !== ids.length) return invalid();
-  const expected = new Set(ids);
+  const items = checkedBillingRows(result.items, ids, ['updated', 'unchanged', 'skipped', 'conflict'], invalid);
   const counts = { updated: 0, unchanged: 0, skipped: 0, conflict: 0 };
-  const items: TaskBillingBulkItemResult[] = [];
-  for (const item of result.items) {
-    if (!item || !expected.delete(item.id) || typeof item.outcome !== 'string' || !Object.hasOwn(counts, item.outcome)) return invalid();
-    const successful = item.outcome === 'updated' || item.outcome === 'unchanged';
+  for (const item of items) counts[item.outcome] += 1;
+  if (counts.updated !== result.updated || counts.unchanged !== result.unchanged
+    || counts.skipped !== result.skipped || counts.conflict !== result.conflicted) return invalid();
+  return { requested: result.requested, updated: result.updated, unchanged: result.unchanged,
+    skipped: result.skipped, conflicted: result.conflicted, items };
+}
+
+export function checkedBillingPreview(value: unknown, ids: number[]): TaskBillingBulkPreview {
+  const result = value as TaskBillingBulkPreview | null;
+  const invalid = () => { throw new Error('Сервер вернул неполную предварительную проверку.'); };
+  if (!result || !Array.isArray(result.items) || result.requested !== ids.length || result.items.length !== ids.length) return invalid();
+  return { requested: result.requested, items: checkedBillingRows(result.items, ids, ['eligible', 'unchanged', 'skipped', 'conflict'], invalid) };
+}
+
+type BillingOutcome = TaskBillingBulkItemResult['outcome'] | TaskBillingBulkPreviewItem['outcome'];
+type BillingRow<Outcome extends BillingOutcome> = Omit<TaskBillingBulkItemResult, 'outcome'> & { outcome: Outcome };
+
+function checkedBillingRows<Outcome extends BillingOutcome>(
+  rows: BillingRow<Outcome>[], ids: number[], outcomes: readonly Outcome[], invalid: () => never,
+): BillingRow<Outcome>[] {
+  const expected = new Set(ids);
+  const items = rows.map((item) => {
+    if (!item || !expected.delete(item.id) || !outcomes.includes(item.outcome)) return invalid();
+    const successful = item.outcome === 'updated' || item.outcome === 'unchanged' || item.outcome === 'eligible';
     // The API omits nullable JSON properties. Explicit undefined cannot come from JSON and is not omission.
     const reason = Object.hasOwn(item, 'reason') ? item.reason : successful ? null : undefined;
     const updatedAt = Object.hasOwn(item, 'updatedAt') ? item.updatedAt : null;
@@ -103,13 +123,10 @@ export function checkedBillingResult(value: unknown, ids: number[]): TaskBilling
       || (reason === 'notAvailable' && updatedAt !== null)) return invalid();
     const contractBlock = reason === 'contractual' && typeof item.contractBlock === 'string'
       && Object.hasOwn(CONTRACT_BILLING_BLOCKS, item.contractBlock) ? item.contractBlock : undefined;
-    items.push({ id: item.id, outcome: item.outcome, reason, updatedAt, ...(contractBlock ? { contractBlock } : {}) });
-    counts[item.outcome] += 1;
-  }
-  if (expected.size || counts.updated !== result.updated || counts.unchanged !== result.unchanged
-    || counts.skipped !== result.skipped || counts.conflict !== result.conflicted) return invalid();
-  return { requested: result.requested, updated: result.updated, unchanged: result.unchanged,
-    skipped: result.skipped, conflicted: result.conflicted, items };
+    return { id: item.id, outcome: item.outcome, reason, updatedAt, ...(contractBlock ? { contractBlock } : {}) };
+  });
+  if (expected.size) return invalid();
+  return items;
 }
 
 function isBillingUtcToken(value: unknown): value is string {

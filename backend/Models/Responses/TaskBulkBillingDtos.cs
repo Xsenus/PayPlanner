@@ -10,6 +10,12 @@ public sealed class TaskBulkBillingResultDto
     public IReadOnlyList<TaskBulkBillingRowResultDto> Items { get; set; } = Array.Empty<TaskBulkBillingRowResultDto>();
 }
 
+public sealed class TaskBulkBillingPreviewDto
+{
+    public int Requested { get; set; }
+    public IReadOnlyList<TaskBulkBillingRowResultDto> Items { get; set; } = Array.Empty<TaskBulkBillingRowResultDto>();
+}
+
 public sealed class TaskBulkBillingRowResultDto
 {
     public int Id { get; set; }

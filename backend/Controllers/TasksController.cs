@@ -5103,10 +5103,18 @@ public class TasksController : ControllerBase
         });
     }
 
+    [HttpPost("bulk/billing-preview")]
+    public async Task<ActionResult<object>> PreviewTaskBilling([FromBody] BulkUpdateTaskJournalItemsRequest request, CancellationToken ct)
+    {
+        var access = await GetTaskAccessAsync(ct);
+        return access is null ? Unauthorized() : await BulkUpdateTaskBillingAsync(request, access, ct, preview: true);
+    }
+
     private async Task<ActionResult<object>> BulkUpdateTaskBillingAsync(
         BulkUpdateTaskJournalItemsRequest request,
         TaskAccess access,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool preview = false)
     {
         if (!access.IsAdmin && access.Permission?.CanEdit != true && access.Permission?.CanEditOthers != true)
         {
@@ -5168,20 +5176,20 @@ public class TasksController : ControllerBase
             Reason = "notAvailable",
         }).ToDictionary(row => row.Id);
         var changedIds = new List<int>();
-        if (_db.ChangeTracker.HasChanges())
+        if (!preview && _db.ChangeTracker.HasChanges())
         {
             throw new InvalidOperationException("Bulk task billing requires a context without unrelated pending changes.");
         }
         try
         {
-            await using var transaction = _db.Database.IsNpgsql()
+            await using var transaction = preview ? null : _db.Database.IsNpgsql()
                 ? await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)
                 : await _db.Database.BeginTransactionAsync(ct);
             var allowContractClassification = false;
             if (request.AllowContractClassification)
             {
-                var lockedPolicyRows = await LockTaskContractBillingPolicyAsync(ct, shared: true);
-                allowContractClassification = lockedPolicyRows == 1 && await _db.SystemSettings.AsNoTracking()
+                allowContractClassification = (preview || await LockTaskContractBillingPolicyAsync(ct, shared: true) == 1)
+                    && await _db.SystemSettings.AsNoTracking()
                     .Where(item => item.Key == ContractTaskBillingModeSettingKey)
                     .Select(item => item.Value).FirstOrDefaultAsync(ct) == AllowFutureContractClassification;
             }
@@ -5191,20 +5199,22 @@ public class TasksController : ControllerBase
             var visibleIds = preliminary.Select(task => task.Id).ToArray();
             var preliminaryContractIds = preliminary.Where(task => task.BillingContractId.HasValue)
                 .Select(task => task.BillingContractId!.Value).Distinct().OrderBy(id => id).ToArray();
-            var contractAccess = allowContractClassification
-                ? await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Contracts, ct) : null;
-            HashSet<int> preliminaryEligible = allowContractClassification
-                ? await GetEligibleContractTaskIdsAsync(visibleIds, preliminaryContractIds, contractAccess?.Visibility, ct) : [];
-            // A historical foreign or hidden contract must never grant a raw financial root lease.
-            var contractRoots = preliminary.Where(task => preliminaryEligible.Contains(task.Id))
-                .Select(task => task.BillingContractId!.Value).Distinct().OrderBy(id => id).ToArray();
-            if (_db.Database.IsNpgsql() && contractRoots.Length > 0)
+            int[] contractRoots = preview && allowContractClassification ? preliminaryContractIds : [];
+            if (!preview && allowContractClassification)
+            {
+                var contractAccess = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Contracts, ct);
+                var preliminaryEligible = await GetEligibleContractTaskIdsAsync(visibleIds, preliminaryContractIds, contractAccess?.Visibility, ct);
+                // A historical foreign or hidden contract must never grant a raw financial root lease.
+                contractRoots = preliminary.Where(task => preliminaryEligible.Contains(task.Id))
+                    .Select(task => task.BillingContractId!.Value).Distinct().OrderBy(id => id).ToArray();
+            }
+            if (!preview && _db.Database.IsNpgsql() && contractRoots.Length > 0)
             {
                 // New opt-in path never waits while holding a root needed by a legacy task-first writer.
                 await _db.Database.SqlQuery<int>($"SELECT \"Id\" FROM \"Contracts\" WHERE \"Id\" = ANY({contractRoots}) ORDER BY \"Id\" FOR UPDATE NOWAIT")
                     .ToListAsync(ct);
             }
-            if (visibleIds.Length > 0)
+            if (!preview && visibleIds.Length > 0)
             {
                 if (_db.Database.IsNpgsql() && contractRoots.Length > 0)
                 {
@@ -5351,6 +5361,13 @@ public class TasksController : ControllerBase
                     continue;
                 }
 
+                if (preview)
+                {
+                    result.Outcome = "eligible";
+                    result.Reason = null;
+                    continue;
+                }
+
                 var previousClassification = entity.ClientBillingClassification;
                 var previousStatus = ResolveTaskBillingStatus(entity);
                 var previousDecisionAt = entity.BillingDecisionAt;
@@ -5384,7 +5401,7 @@ public class TasksController : ControllerBase
                 foreach (var row in persisted)
                     results[row.Id].UpdatedAt = row.UpdatedAt.HasValue ? ToIso(row.UpdatedAt.Value) : null;
             }
-            await transaction.CommitAsync(ct);
+            if (transaction is not null) await transaction.CommitAsync(ct);
         }
         catch (Exception error) when (IsTaskBillingWriteConflict(error))
         {
@@ -5394,6 +5411,14 @@ public class TasksController : ControllerBase
         // A publisher failure cannot turn an already committed change into a claimed rollback.
         if (changedIds.Count > 0) await _realtimePublisher.PublishTaskJournalChangedAsync(ct);
         var items = ids.Select(id => results[id]).ToArray();
+        if (preview)
+        {
+            return Ok(new TaskBulkBillingPreviewDto
+            {
+                Requested = ids.Length,
+                Items = items,
+            });
+        }
         return Ok(new TaskBulkBillingResultDto
         {
             Requested = ids.Length,

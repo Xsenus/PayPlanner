@@ -342,6 +342,15 @@ export interface TaskBillingBulkResult {
   items: TaskBillingBulkItemResult[];
 }
 
+export type TaskBillingBulkPreviewItem = Omit<TaskBillingBulkItemResult, 'outcome'> & {
+  outcome: 'eligible' | 'unchanged' | 'skipped' | 'conflict';
+};
+
+export interface TaskBillingBulkPreview {
+  requested: number;
+  items: TaskBillingBulkPreviewItem[];
+}
+
 export interface TaskJournalBulkUpdateResult {
   requested: number;
   updated: number;

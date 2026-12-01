@@ -20,6 +20,60 @@ namespace PayPlanner.Api.Tests;
 
 public sealed class TaskBulkBillingTests
 {
+    [Fact]
+    public async Task PreviewExplainsTheSelectionOnAReadOnlyConnectionAndSaveRechecksIt()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var contractual = fixture.AddTask();
+        await fixture.AttachContractAsync(contractual, ContractBillingMode.Actual);
+        await fixture.SetContractPolicyAsync("allowFutureClassification");
+        var eligible = fixture.AddTask();
+        var completed = fixture.AddTask("done");
+        var alreadyInternal = fixture.AddTask(classification: TaskClientBillingClassification.Internal);
+        var stale = fixture.AddTask();
+        var needsReview = fixture.AddTask();
+        needsReview.BillingModeSnapshot = ContractBillingMode.Actual;
+        var billed = fixture.AddTask();
+        var invoice = new Payment { Amount = 500m, DocumentKind = DocumentKind.Invoice, Type = PaymentType.Income };
+        fixture.Db.Payments.Add(invoice);
+        billed.BillingInvoice = invoice;
+        await fixture.SaveAsync();
+
+        var request = await fixture.RequestAsync([contractual.Id, eligible.Id, completed.Id, alreadyInternal.Id, stale.Id, needsReview.Id, billed.Id]);
+        request.AllowContractClassification = true;
+        request.ExpectedUpdatedAtById![stale.Id] = Token(DateTime.UtcNow.AddDays(-30));
+        var before = await ReadContractBillingStateAsync(fixture.Db);
+        await fixture.Db.Database.ExecuteSqlRawAsync("PRAGMA query_only = ON");
+        TaskBulkBillingPreviewDto preview;
+        try
+        {
+            preview = Assert.IsType<TaskBulkBillingPreviewDto>(Assert.IsType<OkObjectResult>(
+                (await fixture.Controller().PreviewTaskBilling(request, CancellationToken.None)).Result).Value);
+        }
+        finally
+        {
+            await fixture.Db.Database.ExecuteSqlRawAsync("PRAGMA query_only = OFF");
+        }
+
+        Assert.Equal(7, preview.Requested);
+        var rows = preview.Items.ToDictionary(row => row.Id);
+        Assert.Equal("eligible", rows[eligible.Id].Outcome);
+        Assert.Equal("eligible", rows[contractual.Id].Outcome);
+        Assert.Equal("unchanged", rows[alreadyInternal.Id].Outcome);
+        Assert.Equal("conflict", rows[stale.Id].Outcome);
+        Assert.Equal("completedExcluded", rows[completed.Id].Reason);
+        Assert.Equal("invoiced", rows[billed.Id].Reason);
+        Assert.Equal("reviewRequired", rows[needsReview.Id].ContractBlock);
+        Assert.Equal(before, await ReadContractBillingStateAsync(fixture.Db));
+        Assert.Equal(0, fixture.Realtime.ChangeCount);
+
+        await fixture.Db.TaskJournalItems.Where(task => task.Id == eligible.Id)
+            .ExecuteUpdateAsync(update => update.SetProperty(task => task.BillingInvoiceId, invoice.Id));
+        var written = await fixture.ApplyAsync(request);
+        Assert.Equal("invoiced", written.Items.Single(row => row.Id == eligible.Id).Reason);
+        Assert.Equal("updated", written.Items.Single(row => row.Id == contractual.Id).Outcome);
+    }
+
     [Theory]
     [InlineData("wrongCase")]
     [InlineData("staleTask")]
@@ -583,8 +637,15 @@ public sealed class TaskBulkBillingTests
         if (ownership != "own") task.AuthorUserId = fixture.OtherUserId;
         if (ownership == "other") task.AssigneeUserId = fixture.OtherUserId;
         await fixture.SaveAsync();
-        var result = await fixture.ApplyAsync(await fixture.RequestAsync([task.Id]));
+        var request = await fixture.RequestAsync([task.Id]);
+        var preview = Assert.IsType<TaskBulkBillingPreviewDto>(Assert.IsType<OkObjectResult>(
+            (await fixture.Controller().PreviewTaskBilling(request, CancellationToken.None)).Result).Value);
+        var result = await fixture.ApplyAsync(request);
         Assert.Equal(outcome, Assert.Single(result.Items).Outcome);
+        var checkedRow = Assert.Single(preview.Items);
+        Assert.Equal(outcome == "updated" ? "eligible" : outcome, checkedRow.Outcome);
+        Assert.Equal(Assert.Single(result.Items).Reason, checkedRow.Reason);
+        if (viewScope == "own") Assert.Null(checkedRow.UpdatedAt);
         if (ownership == "executor") Assert.Equal("forbidden", Assert.Single(result.Items).Reason);
         if (viewScope == "own") Assert.Equal("notAvailable", Assert.Single(result.Items).Reason);
     }

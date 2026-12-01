@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiService, type ContractTaskBillingMode } from '../../services/api';
 import { useDialog } from '../../hooks/useDialog';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
-import { type TaskBillingBulkItemResult, type TaskBillingBulkReason, type TaskBillingBulkResult, type TaskJournalItem } from '../../utils/taskJournalStore';
+import { type TaskBillingBulkItemResult, type TaskBillingBulkPreview, type TaskBillingBulkReason, type TaskBillingBulkResult, type TaskJournalItem } from '../../utils/taskJournalStore';
 import { TaskBulkBillingDialog } from './TaskBulkBillingDialog';
-import { billingPayload, checkedBillingResult, freezeBillingSelection, getBillingPreviewReason, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
+import { billingPayload, checkedBillingPreview, checkedBillingResult, freezeBillingSelection, getBillingPreviewReason, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
 
 type Params = {
   tasks: TaskJournalItem[];
@@ -21,6 +21,7 @@ type Params = {
 type ActiveSnapshot = BillingSnapshot & { identityKey: string; operationId: number };
 type ContractPolicy = { operationId: number; authorityRevision: number; status: 'loading' | 'ready' | 'failed'; mode: ContractTaskBillingMode; error: string };
 type FreshRead = { ids: number[]; authorityRevision: number };
+type Inspection = { operationId: number; authorityRevision: number; result: TaskBillingBulkPreview | null; error: string };
 type RetryChange = 'includeContracts' | 'includeCompleted' | 'includeBoth' | 'excludeContracts';
 
 /** The controller survives hiding its dialog and changing the visible page. No financial draft is persisted to storage. */
@@ -39,6 +40,9 @@ export function useTaskBulkBilling(params: Params) {
   const [error, setError] = useState('');
   const [freshRead, setFreshRead] = useState<FreshRead | null>(null);
   const [readErrors, setReadErrors] = useState<Record<number, string>>({});
+  const [inspection, setInspection] = useState<Inspection | null>(null);
+  const [inspecting, setInspecting] = useState(false);
+  const inspectionRequest = useRef<AbortController | null>(null);
   const mounted = useRef(false);
   const saving = useRef(false);
   const live = useRef(params);
@@ -76,7 +80,7 @@ export function useTaskBulkBilling(params: Params) {
   useEffect(() => {
     const owner = snapshotRef.current;
     if (open && owner && params.canEdit && params.identityKey === owner.identityKey && params.scopeKey === owner.scopeKey) void loadPolicy(owner);
-    return () => { policyRequest.current += 1; };
+    return () => { policyRequest.current += 1; inspectionRequest.current?.abort(); };
   }, [open, snapshot?.operationId, params.identityKey, params.scopeKey, params.canEdit, loadPolicy]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
@@ -131,6 +135,9 @@ export function useTaskBulkBilling(params: Params) {
   const currentOrigin = () => Boolean(snapshot && mounted.current && live.current.identityKey === snapshot.identityKey
     && live.current.scopeKey === snapshot.scopeKey && live.current.canEdit);
   const currentScope = () => currentOrigin() && !live.current.loading;
+  const currentInspection = inspection?.operationId === snapshot?.operationId && inspection?.authorityRevision === authorityRef.current.revision ? inspection : null;
+  const canSubmit = Boolean(snapshot && candidates.length && !refreshRequired && currentScope() && policyReady
+    && (!allowContracts || contractMode === 'allowFutureClassification'));
   const startSelection = (selection: BillingSnapshot, identityKey: string) => {
     policyRequest.current += 1;
     setPolicy(null);
@@ -143,6 +150,7 @@ export function useTaskBulkBilling(params: Params) {
     setRefreshRequired(false);
     setFreshRead(null);
     setReadErrors({});
+    setInspection(null);
     setError('');
     setOpen(true);
   };
@@ -167,9 +175,28 @@ export function useTaskBulkBilling(params: Params) {
     } catch (reason) { if (mounted.current) setError(extractDisplayErrorMessage(reason, 'Не удалось заменить выбор.')); }
     finally { saving.current = false; if (mounted.current) setBusy(false); }
   };
+  const inspect = async () => {
+    if (saving.current || !snapshot || !canSubmit) return;
+    saving.current = true; setBusy(true); setInspecting(true); setInspection(null);
+    const controller = new AbortController();
+    inspectionRequest.current = controller;
+    const ownership = { operationId: snapshot.operationId, authorityRevision: authorityRef.current.revision };
+    const isCurrent = () => !controller.signal.aborted && currentScope() && snapshotRef.current?.operationId === ownership.operationId
+      && authorityRef.current.revision === ownership.authorityRevision;
+    try {
+      const payload = billingPayload(candidates, target, includeCompleted, allowContracts);
+      const response = await apiService.previewTaskBilling(payload, controller.signal);
+      if (isCurrent()) setInspection({ ...ownership, result: checkedBillingPreview(response, payload.ids), error: '' });
+    } catch (reason) {
+      if (isCurrent()) setInspection({ ...ownership, result: null, error: extractDisplayErrorMessage(reason, 'Не удалось выполнить предварительную проверку.') });
+    } finally {
+      if (inspectionRequest.current === controller) inspectionRequest.current = null;
+      saving.current = false;
+      if (mounted.current) { setBusy(false); setInspecting(false); }
+    }
+  };
   const apply = async () => {
-    if (saving.current || !snapshot || !candidates.length || refreshRequired || !currentScope() || !policyReady
-      || (allowContracts && policy?.mode !== 'allowFutureClassification')) return;
+    if (saving.current || !snapshot || !canSubmit) return;
     saving.current = true; setBusy(true); setError('');
     const fixed = candidates.map((task) => ({ ...task }));
     const owner = snapshot; const revision = authorityRef.current.revision;
@@ -184,6 +211,7 @@ export function useTaskBulkBilling(params: Params) {
       if (fixedAllowContracts && freshPolicy.mode !== 'allowFutureClassification') {
         setError('Включение договорных задач отключено в настройках. Запрос не отправлен; выбор и параметры сохранены.'); return;
       }
+      setInspection(null);
       setAttempted(true);
       const result = checkedBillingResult(await apiService.bulkUpdateTaskJournalItems(billingPayload(fixed, fixedTarget, fixedCompleted, fixedAllowContracts)), fixed.map((task) => task.id));
       if (!mounted.current) return;
@@ -216,7 +244,7 @@ export function useTaskBulkBilling(params: Params) {
       || (change === 'includeCompleted' && !canIncludeCompletedInRetry)
       || (change === 'includeBoth' && !canIncludeBoth)
       || (change === 'excludeContracts' && !canContinueWithoutContracts)) return;
-    saving.current = true; setBusy(true); setError('');
+    saving.current = true; setBusy(true); setError(''); setInspection(null);
     setRefreshRequired(true);
     const owner = snapshot!; const revision = authorityRef.current.revision;
     const ids = remaining.map((task) => task.id);
@@ -266,6 +294,7 @@ export function useTaskBulkBilling(params: Params) {
     if (saving.current || !canIncludeBoth || !currentScope()) return;
     if (attempted) { void refresh('includeBoth'); return; }
     if (refreshRequired) return;
+    setInspection(null);
     setAllowContracts(true);
     setIncludeCompleted(true);
   };
@@ -277,21 +306,25 @@ export function useTaskBulkBilling(params: Params) {
     dialog: snapshot && open ? <TaskBulkBillingDialog
       snapshot={visibleIdentity ? snapshot : null} outcomes={visibleIdentity ? outcomes : []} target={target} includeCompleted={includeCompleted}
       policyReady={policyReady} policyLoading={policy?.status === 'loading'} policyError={policy?.error ?? ''}
-      contractMode={contractMode} allowContracts={allowContracts} onAllowContracts={setAllowContracts}
+      contractMode={contractMode} allowContracts={allowContracts} onAllowContracts={(value) => { setInspection(null); setAllowContracts(value); }}
       onPolicyRetry={() => { if (!saving.current && snapshot && currentScope()) void loadPolicy(snapshot); }}
       busy={busy} attempted={attempted} error={visibleIdentity ? error : snapshot.identityKey !== params.identityKey
         ? 'Сотрудник изменился. Исходный набор недоступен в этой сессии.' : 'Право редактирования отозвано. Исходный набор сохранён, отправка заблокирована.'}
       scopeCurrent={currentScope()} refreshRequired={refreshRequired} remaining={remaining.length} readyCount={candidates.length} readErrors={freshReadExpired ? {} : readErrors}
       refreshedTaskIds={retryIds} retryBlocks={retryBlocks} confirmedInvoiceCount={confirmedInvoiceCount} invoiceAccessKey={params.invoiceAccessKey}
       canReplace={params.canEdit && !params.loading && params.tasks.length > 0}
-      onTarget={setTarget} onIncludeCompleted={setIncludeCompleted} onApply={() => void apply()} onRefresh={() => void refresh()}
+      onTarget={(value) => { setInspection(null); setTarget(value); }}
+      onIncludeCompleted={(value) => { setInspection(null); setIncludeCompleted(value); }}
+      inspection={visibleIdentity ? currentInspection?.result ?? null : null}
+      inspectionError={visibleIdentity ? currentInspection?.error ?? '' : ''} inspecting={inspecting}
+      onInspect={canSubmit ? () => void inspect() : undefined} onApply={() => void apply()} onRefresh={() => void refresh()}
       onIncludeContractsInRetry={canIncludeContractsInRetry ? () => void refresh('includeContracts') : undefined}
       onIncludeCompletedInRetry={canIncludeCompletedInRetry ? () => void refresh('includeCompleted') : undefined}
       onIncludeBoth={canIncludeBoth ? includeBoth : undefined}
       onContinueWithoutContracts={canContinueWithoutContracts ? () => void refresh('excludeContracts') : undefined}
       onReplace={() => void replace()} onClose={() => {
         if (saving.current) return;
-        policyRequest.current += 1; setPolicy(null); setOpen(false);
+        policyRequest.current += 1; setPolicy(null); setOpen(false); setInspection(null);
         if (params.resetOnClose) setSnapshot(null);
       }} /> : null,
     error: !open && visibleIdentity ? error : '',
