@@ -17,6 +17,7 @@ const { dialogConfirmMock, dialogPromptMock, rolePermissionsResult, authState, d
     legalEntities: { canView: true, canCreate: false, canEdit: false, canDelete: false },
     accounts: { canView: true, canCreate: false, canEdit: false, canDelete: false },
     acts: { canView: true, canCreate: false, canEdit: false, canDelete: false, canExport: false },
+    cases: { canView: true, canEdit: false },
     payments: { canView: true, canCreate: false, canEdit: false, canDelete: false },
     contracts: { canView: true, canCreate: false, canEdit: false, canDelete: false, canExport: true, viewScope: 'all' },
   },
@@ -126,6 +127,10 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getContractTerminationCheck: vi.fn(),
     getContractTerminationReconciliation: vi.fn(),
     getContractTerminationReconciliationVersions: vi.fn(),
+    getContractTerminationReconciliationSignatureCases: vi.fn(),
+    recordContractTerminationReconciliationSignature: vi.fn(),
+    getContractTerminationReconciliationSignature: vi.fn(),
+    downloadCaseDocument: vi.fn(),
     getContractTerminationReconciliationEmailPreview: vi.fn(),
     sendContractTerminationReconciliationEmail: vi.fn(),
     saveContractTerminationReconciliationVersion: vi.fn(),
@@ -192,6 +197,7 @@ describe('ContractDetailPage integration', () => {
     rolePermissionsResult.contracts.canEdit = false;
     rolePermissionsResult.contracts.canExport = true;
     rolePermissionsResult.acts.canExport = false;
+    Object.assign(rolePermissionsResult.cases, { canView: true, canEdit: false });
     rolePermissionsResult.contracts.viewScope = 'all';
     Object.assign(rolePermissionsResult.clients, { canView: true, canCreate: false, canEdit: false, canDelete: false });
     Object.assign(rolePermissionsResult.legalEntities, { canView: true, canCreate: false, canEdit: false, canDelete: false });
@@ -209,6 +215,10 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getContractTerminationReconciliationVersions).mockReset().mockResolvedValue({ items: [], hasMore: false });
     vi.mocked(apiService.getContractTerminationReconciliationEmailPreview).mockReset();
     vi.mocked(apiService.sendContractTerminationReconciliationEmail).mockReset();
+    vi.mocked(apiService.getContractTerminationReconciliationSignatureCases).mockReset();
+    vi.mocked(apiService.recordContractTerminationReconciliationSignature).mockReset();
+    vi.mocked(apiService.getContractTerminationReconciliationSignature).mockReset();
+    vi.mocked(apiService.downloadCaseDocument).mockReset();
     vi.mocked(apiService.saveContractTerminationReconciliationVersion).mockReset();
     vi.mocked(apiService.downloadContractTerminationReconciliationVersion).mockReset();
     vi.mocked(apiService.saveContractTerminationDraft).mockReset();
@@ -1264,6 +1274,62 @@ describe('ContractDetailPage integration', () => {
     expect(await form.findByText(/Письмо принято почтовым сервером/)).toBeTruthy();
     expect(versions).toHaveBeenCalledTimes(2);
     expect(apiService.sendContractTerminationReconciliationEmail).not.toHaveBeenCalled();
+  });
+
+  it('records the exact signed version from a contract case and downloads it after reopening', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.acts.canEdit = true;
+    rolePermissionsResult.acts.canExport = true;
+    rolePermissionsResult.cases.canEdit = true;
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
+      hasUnpaidInvoices: false, version: 'reviewed-invoices',
+      draft: { id: 'draft-1', version: 'draft-v1', step: 'Conditions', needsReview: false,
+        terminationDate: '2026-05-23', updatedAtUtc: '2026-05-20T10:00:00Z' },
+    });
+    const archived = { id: '11111111-2222-3333-4444-555555555555', periodFrom: '2026-02-01', periodTo: '2026-05-23',
+      preparedAtUtc: '2026-05-20T11:15:00Z' };
+    const recordedAtUtc = '2026-05-20T16:10:00Z';
+    const signedEvidence = { ...evidence, fileName: 'client-signed.pdf' };
+    const signedDocument = { ...evidenceDocument, originalFileName: signedEvidence.fileName };
+    const signedPdf = new Blob(['%PDF-signed'], { type: 'application/pdf' });
+    vi.mocked(apiService.getContractTerminationReconciliationVersions)
+      .mockResolvedValueOnce({ items: [archived], hasMore: false })
+      .mockResolvedValue({ items: [{ ...archived, signatureRecordedAtUtc: recordedAtUtc }], hasMore: false });
+    const cases = vi.mocked(apiService.getContractTerminationReconciliationSignatureCases);
+    cases.mockResolvedValue({ items: [{ id: 55, title: evidence.caseTitle, canUpload: true }], hasMore: false });
+    vi.mocked(apiService.getCaseDocuments).mockResolvedValue([signedDocument]);
+    const record = vi.mocked(apiService.recordContractTerminationReconciliationSignature);
+    record.mockResolvedValue({ recordedAtUtc });
+    vi.mocked(apiService.getContractTerminationReconciliationSignature).mockResolvedValue(signedEvidence);
+    vi.mocked(apiService.downloadCaseDocument).mockResolvedValue({ blob: signedPdf, fileName: signedEvidence.fileName });
+
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    fireEvent.click(await form.findByRole('button', { name: 'Приложить подписанный акт' }));
+    expect(cases).toHaveBeenCalledWith(77, 'draft-1', archived.id, '', 1, expect.any(AbortSignal));
+    fireEvent.change(await form.findByLabelText('Дело'), { target: { value: '55' } });
+    fireEvent.change(await form.findByLabelText('Документ дела'), { target: { value: '171' } });
+    fireEvent.click(form.getByRole('button', { name: 'Приложить выбранный документ' }));
+    expect(form.getByText(/client-signed.pdf/)).toBeTruthy();
+    const save = form.getByRole('button', { name: 'Сохранить подписанный экземпляр' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    expect(record).not.toHaveBeenCalled();
+    fireEvent.click(form.getByRole('checkbox', { name: /клиент подписал эту версию акта без разногласий/ }));
+    fireEvent.click(save);
+    expect(record).toHaveBeenCalledWith(77, archived.id, {
+      draftId: 'draft-1', draftVersion: 'draft-v1', caseId: 55, documentId: 171, documentVersion: 3,
+    });
+    expect(await form.findByText(/Подписанный экземпляр приложен/)).toBeTruthy();
+    expect(form.queryByRole('button', { name: 'Отправить акт по почте' })).toBeNull();
+
+    fireEvent.click(form.getByRole('button', { name: 'Закрыть' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Продолжить расторжение' }));
+    const reopened = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    fireEvent.click(await reopened.findByRole('button', { name: 'Скачать подписанный акт' }));
+    expect(apiService.getContractTerminationReconciliationSignature).toHaveBeenCalledWith(77, 'draft-1', archived.id, expect.any(AbortSignal));
+    await waitFor(() => expect(apiService.downloadCaseDocument).toHaveBeenCalledWith(55, 171, { signal: expect.any(AbortSignal) }));
+    await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(signedPdf));
   });
 
   it('checks unpaid invoices before terminating a contract', async () => {

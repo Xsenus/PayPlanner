@@ -35,6 +35,8 @@ public partial class ContractsController
             var result = await FindTerminationEmailVersionAsync(id, draftId, versionId, ct);
             if (result.Result is { } error) return error;
             var version = result.Value!;
+            if (await HasTerminationReconciliationSignatureAsync(versionId, ct))
+                return Conflict(new { message = "Подписанный экземпляр этой версии уже приложен." });
             var previous = await _db.ContractTerminationReconciliationEmails.AsNoTracking().SingleOrDefaultAsync(item => item.VersionId == versionId, ct);
             if (previous is not null && previous.State != ContractTerminationReconciliationEmail.Unavailable)
                 return Conflict(new { message = "Для этой версии уже есть попытка отправки. Проверьте её статус." });
@@ -71,6 +73,8 @@ public partial class ContractsController
                 await lease.CommitAsync(ct);
                 return Ok(MapTerminationReconciliationEmail(current));
             }
+            if (await HasTerminationReconciliationSignatureAsync(versionId, ct))
+                return Conflict(new { message = "Подписанный экземпляр этой версии уже приложен." });
             if (current?.AttemptId != request.PreviousAttemptId) return Conflict(new { message = ReconciliationEmailChanged });
 
             var version = result.Value!;
@@ -176,7 +180,7 @@ public partial class ContractsController
                 return Conflict(new { message = ReconciliationEmailChanged });
             var bytes = await _db.ContractTerminationReconciliationEmails.AsNoTracking()
                 .Where(item => item.VersionId == versionId && item.AttemptId == request.AttemptId
-                    && item.State == ContractTerminationReconciliationEmail.Sending)
+                    && item.State == ContractTerminationReconciliationEmail.Sending && item.Version.Signature == null)
                 .Select(item => item.Version.Pdf).SingleOrDefaultAsync(ct);
             if (bytes is null) return NotFound();
             await lease.CommitAsync(ct);

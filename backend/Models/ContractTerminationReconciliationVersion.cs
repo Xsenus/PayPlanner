@@ -16,4 +16,5 @@ public sealed class ContractTerminationReconciliationVersion
     public int PreparedByUserId { get; set; }
     public DateTime PreparedAtUtc { get; set; }
     public ContractTerminationReconciliationEmail? EmailDelivery { get; set; }
+    public ContractTerminationReconciliationSignature? Signature { get; set; }
 }

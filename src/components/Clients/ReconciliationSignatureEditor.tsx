@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { useDocumentDeliveryOwner, type DocumentDeliveryRead } from "../../hooks/useDocumentDeliveryOwner";
 import { apiService } from "../../services/api";
-import type { ClientReconciliationSignature, ContractTerminationConfirmation } from "../../types";
+import type { ClientReconciliationSignature, ContractTerminationCase, ContractTerminationConfirmation } from "../../types";
 import { extractDisplayErrorMessage } from "../../utils/errorUtils";
 import { ContractTerminationEvidencePicker } from "../Contracts/ContractTerminationEvidencePicker";
 import { SystemCheckbox } from "../ui/SystemCheckbox";
@@ -16,11 +16,29 @@ type Props = {
 };
 
 export function ReconciliationSignatureEditor({ clientId, companyId, contractId, versionId, onSaved, onClose }: Props) {
-  const { capture, begin, busy } = useDocumentDeliveryOwner(`reconciliation-signature:${clientId}:${companyId}:${contractId}:${versionId}`);
-  const owner = useMemo(() => capture(), [capture]);
   const readCases = useCallback((search: string, page: number, signal: AbortSignal) =>
     apiService.getReconciliationSignatureCases(clientId, companyId, contractId, versionId, search, page, signal),
   [clientId, companyId, contractId, versionId]);
+  return <SignedReconciliationEvidenceEditor contractId={contractId}
+    scope={`reconciliation-signature:${clientId}:${companyId}:${contractId}:${versionId}`} readCases={readCases}
+    saveSignature={proof => apiService.recordReconciliationSignature(clientId, companyId, contractId, versionId, proof.caseId, proof.id, proof.version)}
+    onSaved={onSaved} onClose={onClose} />;
+}
+
+type SignedEvidenceProps<T> = {
+  contractId: number;
+  scope: string;
+  readCases: (search: string, page: number, signal: AbortSignal) => Promise<{ items: ContractTerminationCase[]; hasMore: boolean }>;
+  saveSignature: (proof: ContractTerminationConfirmation) => Promise<T>;
+  onSaved: (signature: T) => void;
+  onClose: () => void;
+};
+
+export function SignedReconciliationEvidenceEditor<T>({
+  contractId, scope, readCases, saveSignature, onSaved, onClose,
+}: SignedEvidenceProps<T>) {
+  const { capture, begin, busy } = useDocumentDeliveryOwner(scope);
+  const owner = useMemo(() => capture(), [capture]);
   const [selected, setSelected] = useState<{ proof: ContractTerminationConfirmation; owner: DocumentDeliveryRead } | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [error, setError] = useState("");
@@ -32,8 +50,7 @@ export function ReconciliationSignatureEditor({ clientId, companyId, contractId,
     if (!operation) return;
     setError("");
     try {
-      const saved = await apiService.recordReconciliationSignature(clientId, companyId, contractId,
-        versionId, proof.caseId, proof.id, proof.version);
+      const saved = await saveSignature(proof);
       if (operation.isCurrent()) onSaved(saved);
     } catch (failure) {
       if (operation.isCurrent()) setError(extractDisplayErrorMessage(failure, "Не удалось приложить подписанный акт."));

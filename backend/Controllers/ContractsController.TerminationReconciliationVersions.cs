@@ -21,7 +21,8 @@ public partial class ContractsController
     private static readonly Expression<Func<ContractTerminationReconciliationVersion, ContractTerminationReconciliationVersionDto>>
         TerminationReconciliationVersionProjection = version => new(version.Id, version.PeriodFrom, version.PeriodTo, version.PreparedAtUtc,
             version.EmailDelivery == null ? null : new ClientReconciliationEmailDeliveryDto(version.EmailDelivery.State, version.EmailDelivery.Recipient,
-                version.EmailDelivery.RequestedAtUtc, version.EmailDelivery.CheckedAtUtc));
+                version.EmailDelivery.RequestedAtUtc, version.EmailDelivery.CheckedAtUtc),
+            version.Signature != null ? version.Signature.RecordedAtUtc : null);
 
     private sealed record ReconciliationVersionPreparation(
         ReconciliationPreviewSource Source, ContractTerminationReconciliationVersionDto? Existing);
@@ -194,5 +195,6 @@ public partial class ContractsController
         {
             PreparedAtUtc = DateTime.SpecifyKind(value.PreparedAtUtc, DateTimeKind.Utc),
             EmailDelivery = value.EmailDelivery is { } delivery ? NormalizeTerminationReconciliationEmail(delivery) : null,
+            SignatureRecordedAtUtc = value.SignatureRecordedAtUtc is DateTime signedAt ? DateTime.SpecifyKind(signedAt, DateTimeKind.Utc) : null,
         };
 }

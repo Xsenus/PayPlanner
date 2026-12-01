@@ -275,6 +275,7 @@ public class PaymentContext : DbContext
     public DbSet<ClientReconciliationVersion> ClientReconciliationVersions => Set<ClientReconciliationVersion>();
     public DbSet<ContractTerminationReconciliationVersion> ContractTerminationReconciliationVersions => Set<ContractTerminationReconciliationVersion>();
     public DbSet<ContractTerminationReconciliationEmail> ContractTerminationReconciliationEmails => Set<ContractTerminationReconciliationEmail>();
+    public DbSet<ContractTerminationReconciliationSignature> ContractTerminationReconciliationSignatures => Set<ContractTerminationReconciliationSignature>();
     public DbSet<ClientReconciliationEmailDelivery> ClientReconciliationEmailDeliveries => Set<ClientReconciliationEmailDelivery>();
     public DbSet<ClientReconciliationSignature> ClientReconciliationSignatures => Set<ClientReconciliationSignature>();
     public DbSet<MoneyAccount> MoneyAccounts => Set<MoneyAccount>();
@@ -503,6 +504,17 @@ public class PaymentContext : DbContext
             entity.Property(delivery => delivery.State).HasMaxLength(16).IsRequired();
             entity.HasOne(delivery => delivery.Version).WithOne(version => version.EmailDelivery)
                 .HasForeignKey<ContractTerminationReconciliationEmail>(delivery => delivery.VersionId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ContractTerminationReconciliationSignature>(entity =>
+        {
+            entity.HasKey(signature => signature.VersionId);
+            entity.Property(signature => signature.VersionId).ValueGeneratedNever();
+            entity.HasOne(signature => signature.Version).WithOne(version => version.Signature)
+                .HasForeignKey<ContractTerminationReconciliationSignature>(signature => signature.VersionId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(signature => signature.SignedDocument).WithMany()
+                .HasForeignKey(signature => signature.SignedDocumentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(signature => signature.SignedDocumentId).IsUnique();
         });
 
         modelBuilder.Entity<ContractTerminationConfirmationRequest>(entity =>

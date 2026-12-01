@@ -11,7 +11,9 @@ public sealed record ContractTerminationReconciliationDto(string CompanyName, st
 }
 
 public sealed record ContractTerminationReconciliationVersionDto(Guid Id, DateOnly PeriodFrom, DateOnly PeriodTo, DateTime PreparedAtUtc,
-    ClientReconciliationEmailDeliveryDto? EmailDelivery = null);
+    ClientReconciliationEmailDeliveryDto? EmailDelivery = null, DateTime? SignatureRecordedAtUtc = null);
 
 public sealed record ContractTerminationReconciliationVersionsDto(
     IReadOnlyList<ContractTerminationReconciliationVersionDto> Items, bool HasMore);
+
+public sealed record ContractTerminationReconciliationSignatureDto(DateTime RecordedAtUtc);

@@ -4068,6 +4068,7 @@ export interface ContractTerminationReconciliationVersion {
   periodTo: string;
   preparedAtUtc: string;
   emailDelivery?: ClientReconciliationEmailDelivery | null;
+  signatureRecordedAtUtc?: string | null;
 }
 
 export interface ContractTerminationClosingAct {

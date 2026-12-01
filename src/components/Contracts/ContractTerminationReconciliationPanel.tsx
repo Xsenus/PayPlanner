@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import { ApiHttpFailure, apiService } from '../../services/api';
 import type {
@@ -12,6 +12,7 @@ import { downloadBlob } from '../../utils/downloadBlob';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { formatDateTimeWithSecondsInTimeZone } from '../../utils/timeZoneDate';
+import { SignedReconciliationEvidenceEditor } from '../Clients/ReconciliationSignatureEditor';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 
 const rowLabels: Record<ContractTerminationReconciliationRow['kind'], string> = {
@@ -28,7 +29,15 @@ const rowLabels: Record<ContractTerminationReconciliationRow['kind'], string> = 
   creditApplied: 'Оплата с баланса клиента',
 };
 
-type Props = { contractId: number; date: string; savedDraft?: SavedContractTerminationDraft; canSend: boolean; owner: DocumentDeliveryRead };
+type Props = {
+  contractId: number;
+  date: string;
+  savedDraft?: SavedContractTerminationDraft;
+  canSend: boolean;
+  canReadSignature: boolean;
+  canRecordSignature: boolean;
+  owner: DocumentDeliveryRead;
+};
 const money = (amount: number) => formatCurrencySmart(amount).full;
 const emailStatus: Record<ClientReconciliationEmailDelivery['state'], string> = {
   Sending: 'Отправка началась',
@@ -37,7 +46,9 @@ const emailStatus: Record<ClientReconciliationEmailDelivery['state'], string> = 
   Uncertain: 'Результат отправки не подтверждён',
 };
 
-export function ContractTerminationReconciliationPanel({ contractId, date, savedDraft, canSend, owner }: Props) {
+export function ContractTerminationReconciliationPanel({
+  contractId, date, savedDraft, canSend, canReadSignature, canRecordSignature, owner,
+}: Props) {
   const request = useRef<AbortController | null>(null);
   const [preview, setPreview] = useState<ContractTerminationReconciliation | null>(null);
   const [reviewed, setReviewed] = useState(false);
@@ -50,8 +61,14 @@ export function ContractTerminationReconciliationPanel({ contractId, date, saved
   const [loadingPage, setLoadingPage] = useState(false);
   const [page, setPage] = useState(1);
   const [archiveAttempt, setArchiveAttempt] = useState(0);
+  const [signatureVersionId, setSignatureVersionId] = useState<string | null>(null);
   const draftId = savedDraft?.id;
   const canSave = savedDraft && toDateInputValue(savedDraft.terminationDate) === date;
+  const readSignatureCases = useCallback((search: string, page: number, signal: AbortSignal) =>
+    draftId && signatureVersionId
+      ? apiService.getContractTerminationReconciliationSignatureCases(contractId, draftId, signatureVersionId, search, page, signal)
+      : Promise.resolve({ items: [], hasMore: false }),
+  [contractId, draftId, signatureVersionId]);
 
   useEffect(() => () => request.current?.abort(), []);
 
@@ -125,6 +142,16 @@ export function ContractTerminationReconciliationPanel({ contractId, date, saved
     });
   };
 
+  const downloadSigned = (versionId: string) => {
+    if (!draftId || !canReadSignature) return;
+    return run('download', 'Не удалось открыть подписанный экземпляр.', async (signal, isCurrent) => {
+      const proof = await apiService.getContractTerminationReconciliationSignature(contractId, draftId, versionId, signal);
+      if (!isCurrent()) return;
+      const file = await apiService.downloadCaseDocument(proof.caseId, proof.id, { signal });
+      if (isCurrent()) downloadBlob(file.blob, file.fileName || proof.fileName);
+    });
+  };
+
   const previewEmail = (versionId: string) => {
     if (!canSend || !canSave || !savedDraft) return;
     return run('previewEmail', 'Не удалось проверить адрес контрагента.', async (signal, isCurrent) => {
@@ -156,6 +183,7 @@ export function ContractTerminationReconciliationPanel({ contractId, date, saved
   };
 
   const movePage = (direction: number) => {
+    setSignatureVersionId(null);
     setEmailPreview(null);
     setLoadingPage(true);
     setPage(value => value + direction);
@@ -245,6 +273,9 @@ export function ContractTerminationReconciliationPanel({ contractId, date, saved
               <li key={version.id} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
                 <div>
                   <p>С {toRuDate(version.periodFrom)} по {toRuDate(version.periodTo)} · сохранён {formatDateTimeWithSecondsInTimeZone(version.preparedAtUtc)}</p>
+                  {version.signatureRecordedAtUtc ? (
+                    <p role="status" className="text-xs text-emerald-700">Подписанный экземпляр приложен {toRuDate(version.signatureRecordedAtUtc)}</p>
+                  ) : null}
                   {version.emailDelivery ? (
                     <p role="status" className="text-xs text-slate-600">{emailStatus[version.emailDelivery.state]} · {version.emailDelivery.recipient}</p>
                   ) : null}
@@ -252,7 +283,17 @@ export function ContractTerminationReconciliationPanel({ contractId, date, saved
                 <div className="flex flex-wrap gap-3">
                   <button type="button" disabled={busy !== null} onClick={() => void download(version.id)}
                     className="font-medium text-blue-700 underline disabled:opacity-50">Скачать PDF</button>
-                  {canSend && canSave && version.periodTo === date && (!version.emailDelivery || version.emailDelivery.state === 'Unavailable') ? (
+                  {version.signatureRecordedAtUtc && canReadSignature ? (
+                    <button type="button" disabled={busy !== null} onClick={() => void downloadSigned(version.id)}
+                      className="text-blue-700 underline disabled:opacity-50">Скачать подписанный акт</button>
+                  ) : null}
+                  {!version.signatureRecordedAtUtc && canRecordSignature && canSave ? (
+                    <button type="button" disabled={busy !== null || loadingPage}
+                      onClick={() => { setEmailPreview(null); setSignatureVersionId(version.id); }}
+                      className="text-blue-700 underline disabled:opacity-50">Приложить подписанный акт</button>
+                  ) : null}
+                  {canSend && canSave && !version.signatureRecordedAtUtc && version.periodTo === date
+                    && (!version.emailDelivery || version.emailDelivery.state === 'Unavailable') ? (
                     <button type="button" disabled={busy !== null || loadingPage} onClick={() => void previewEmail(version.id)}
                       className="font-medium text-blue-700 underline disabled:opacity-50">
                       {version.emailDelivery ? 'Повторить отправку акта' : 'Отправить акт по почте'}
@@ -264,6 +305,24 @@ export function ContractTerminationReconciliationPanel({ contractId, date, saved
                       className="text-blue-700 underline disabled:opacity-50">Обновить статус акта</button>
                   ) : null}
                 </div>
+                {signatureVersionId === version.id && !version.signatureRecordedAtUtc && canRecordSignature && canSave && savedDraft ? (
+                  <div className="basis-full">
+                    <SignedReconciliationEvidenceEditor key={`${savedDraft.id}:${savedDraft.version}:${version.id}`}
+                      contractId={contractId} scope={`termination-reconciliation-signature:${contractId}:${savedDraft.id}:${version.id}`}
+                      readCases={readSignatureCases}
+                      saveSignature={proof => apiService.recordContractTerminationReconciliationSignature(contractId, version.id, {
+                        draftId: savedDraft.id, draftVersion: savedDraft.version,
+                        caseId: proof.caseId, documentId: proof.id, documentVersion: proof.version,
+                      })}
+                      onClose={() => setSignatureVersionId(null)}
+                      onSaved={signed => {
+                        if (!owner.isCurrent()) return;
+                        setArchive(previous => previous && { ...previous, items: previous.items.map(item =>
+                          item.id === version.id ? { ...item, signatureRecordedAtUtc: signed.recordedAtUtc } : item) });
+                        setSignatureVersionId(null);
+                      }} />
+                  </div>
+                ) : null}
               </li>
             ))}
           </ul>

@@ -30,6 +30,8 @@ type Props = {
   requiresReason: boolean;
   canViewInvoices: boolean;
   canSendReconciliation: boolean;
+  canReadReconciliationSignature: boolean;
+  canRecordReconciliationSignature: boolean;
   owner: DocumentDeliveryRead;
   onClose: (hasDraft: boolean, saved?: boolean) => void;
   onWaitingChange: (waiting: boolean) => void;
@@ -71,7 +73,8 @@ const checkInvoices = async (id: number, signal: AbortSignal) => {
 };
 
 export function ContractTerminationDialog({
-  contractId, number, requiresReason, canViewInvoices, canSendReconciliation, owner, onClose, onSubmit, onWaitingChange,
+  contractId, number, requiresReason, canViewInvoices, canSendReconciliation, canReadReconciliationSignature,
+  canRecordReconciliationSignature, owner, onClose, onSubmit, onWaitingChange,
 }: Props) {
   const { confirm } = useDialog();
   const headingId = useId();
@@ -354,7 +357,8 @@ export function ContractTerminationDialog({
             ) : null}
             {canViewInvoices && summary && !draftChanged && draft.date ? (
               <ContractTerminationReconciliationPanel key={`${contractId}:${draft.date}:${summary.version}`}
-                contractId={contractId} date={draft.date} savedDraft={baseDraft} canSend={canSendReconciliation} owner={owner} />
+                contractId={contractId} date={draft.date} savedDraft={baseDraft} canSend={canSendReconciliation}
+                canReadSignature={canReadReconciliationSignature} canRecordSignature={canRecordReconciliationSignature} owner={owner} />
             ) : null}
             {!draftChanged && (reviewChanged || baseDraft?.needsReview)
               ? <p role="alert" className="text-sm text-amber-800">Сверьте обновлённые сведения по договору и подтвердите расторжение.</p> : null}

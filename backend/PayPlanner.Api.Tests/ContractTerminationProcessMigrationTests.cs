@@ -356,6 +356,92 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         Assert.Equal("Sent", retained.EmailDelivery?.State);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TerminationReconciliationSignatureUpgradePreservesExistingActAndRetainsSignedEvidence(bool postgres)
+    {
+        await using var database = postgres ? await template.CreateDatabaseAsync("pp_term_sig_migration_") : null;
+        await using var sqlite = postgres ? null : new SqliteConnection("Data Source=:memory:");
+        if (sqlite is not null) await sqlite.OpenAsync();
+        await using PaymentContext db = postgres
+            ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database!.ConnectionString).Options)
+            : new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(sqlite!).UsePayPlannerSqliteMigrations().Options);
+        var previous = postgres ? "20261201035012_SaveTerminationReconciliationEmailPostgres" : "20261201035004_SaveTerminationReconciliationEmail";
+        await db.Database.MigrateAsync(previous);
+
+        var contract = new Contract { Number = "ТЕСТ-ПОДПИСАННЫЙ-АКТ", Date = new DateTime(2026, 5, 1) };
+        db.Add(contract);
+        await db.SaveChangesAsync();
+        var draft = Draft(contract.Id, "Черновик до появления подписей");
+        var version = new ContractTerminationReconciliationVersion
+        {
+            Id = Guid.NewGuid(),
+            Process = draft,
+            CompanyId = 1,
+            ClientId = 2,
+            PeriodFrom = new DateOnly(2026, 5, 1),
+            PeriodTo = new DateOnly(2026, 5, 31),
+            ContentSha256 = new string('E', 64),
+            SnapshotJson = "{}",
+            Pdf = "%PDF-1.4 before signature"u8.ToArray(),
+            PreparedByUserId = 3,
+            PreparedAtUtc = DateTime.UnixEpoch,
+        };
+        db.AddRange(draft, version, new ContractTerminationReconciliationEmail
+        {
+            Version = version,
+            AttemptId = Guid.NewGuid(),
+            Recipient = "signature-migration@example.test",
+            State = ContractTerminationReconciliationEmail.Sent,
+            RequestedByUserId = 3,
+            RequestedAtUtc = DateTime.UnixEpoch,
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        await db.Database.MigrateAsync();
+        Assert.False(db.Database.HasPendingModelChanges());
+        var unchanged = await db.ContractTerminationReconciliationVersions.AsNoTracking().Include(item => item.Signature)
+            .Include(item => item.EmailDelivery).SingleAsync(item => item.Id == version.Id);
+        Assert.Equal(version.Pdf, unchanged.Pdf);
+        Assert.Equal("Sent", unchanged.EmailDelivery?.State);
+        Assert.Null(unchanged.Signature);
+
+        var file = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+        var recorded = new ContractTerminationReconciliationSignature
+        {
+            VersionId = version.Id,
+            CaseId = file.ClientCaseId,
+            SignedDocumentId = file.Id,
+            SignedDocumentVersion = file.Version,
+            RecordedByUserId = 3,
+            RecordedAtUtc = DateTime.UnixEpoch,
+        };
+        db.Add(recorded);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => db.ClientCaseDocuments
+            .Where(item => item.Id == file.Id).ExecuteDeleteAsync());
+        if (postgres)
+        {
+            var blocked = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(previous));
+            Assert.Equal(PostgresErrorCodes.CheckViolation, blocked.SqlState);
+        }
+        else
+        {
+            var blocked = await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(previous));
+            Assert.Equal(19, blocked.SqliteErrorCode);
+        }
+        var retained = await db.ContractTerminationReconciliationVersions.AsNoTracking().Include(item => item.Signature)
+            .ThenInclude(item => item!.SignedDocument).Include(item => item.EmailDelivery).SingleAsync(item => item.Id == version.Id);
+        Assert.Equal(version.Pdf, retained.Pdf);
+        Assert.Equal("Sent", retained.EmailDelivery?.State);
+        Assert.Equal(file.Version, retained.Signature?.SignedDocumentVersion);
+        Assert.Equal(file.Id, retained.Signature?.SignedDocument.Id);
+    }
+
     private static ContractTerminationProcess Draft(int contractId, string terms)
         => new()
         {
