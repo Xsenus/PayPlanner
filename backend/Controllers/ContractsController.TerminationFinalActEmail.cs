@@ -17,7 +17,7 @@ namespace PayPlanner.Api.Controllers;
 public partial class ContractsController
 {
     private const string FinalActChanged = "Данные итогового акта или адрес клиента изменились. Откройте отправку заново.";
-    private sealed record FinalActSource(Guid ProcessId, ReconciliationPreviewSource Reconciliation);
+    private sealed record FinalActSource(Guid ProcessId, ReconciliationPreviewSource Reconciliation, int? FollowUpTaskId);
     private sealed record FinalActConfirmation(Guid ProcessId, string Recipient, string ContentSha256, Guid? PreviousAttemptId);
     private sealed record FinalActPreparation(FinalActSource Source, ContractTerminationFinalActDelivery? Existing);
 
@@ -35,6 +35,8 @@ public partial class ContractsController
             var result = await ReadFinalActSourceAsync(lease, id, ct);
             if (result.Result is { } blocked) return blocked;
             var source = result.Value!;
+            if (await _db.ContractTerminationFinalActSignatures.AnyAsync(item => item.ProcessId == source.ProcessId, ct))
+                return Conflict(new { message = "Подписанный итоговый акт уже приложен." });
             var previous = await _db.ContractTerminationFinalActDeliveries.AsNoTracking()
                 .Where(item => item.ProcessId == source.ProcessId)
                 .Select(item => new
@@ -157,14 +159,14 @@ public partial class ContractsController
         var money = await ResolveTerminationReconciliationAccessAsync(ct);
         if (money is null) return Forbid();
         if (!IsTerminationClosed(contract) || contract.TerminationDate is not DateTime date)
-            return Conflict(new { message = "Итоговый акт можно отправить после завершения расторжения." });
+            return Conflict(new { message = "Итоговый акт доступен после завершения расторжения." });
         var refund = await ScopedTerminationRefunds(id).AsNoTracking().SingleOrDefaultAsync(ct);
         var credit = await ScopedTerminationBalanceCredits(id).AsNoTracking().Include(item => item.BalanceTransaction).SingleOrDefaultAsync(ct);
         if (refund is null && credit is null) return NotFound();
         var processId = refund?.ProcessId ?? credit!.ProcessId;
         if (!await _db.ContractTerminationProcesses.AsNoTracking()
                 .AnyAsync(item => item.Id == processId && item.ContractId == id && item.CompletedAtUtc.HasValue, ct))
-            return Conflict(new { message = "Итоговый акт можно отправить после завершения расторжения." });
+            return Conflict(new { message = "Итоговый акт доступен после завершения расторжения." });
 
         ActionResult<ReconciliationPreviewSource> calculation;
         if (refund is not null)
@@ -172,7 +174,8 @@ public partial class ContractsController
         else if (credit?.BalanceTransaction is { } posted)
             calculation = await ReadTerminationBalanceFinalAsync(contract, credit, posted, date, ct);
         else return Conflict(new { message = "Сначала проведите распоряжение переплатой." });
-        return calculation.Result is { } blocked ? blocked : new FinalActSource(processId, calculation.Value!);
+        return calculation.Result is { } blocked ? blocked
+            : new FinalActSource(processId, calculation.Value!, credit?.FollowUpTaskId ?? refund?.FollowUpTaskId);
     }
 
     private async Task<ActionResult<FinalActPreparation>> PrepareFinalActEmailAsync(FinancialSourceLease lease, int id,
@@ -189,6 +192,8 @@ public partial class ContractsController
         if (IsFinalActReplay(existing, attemptId))
             return existing!.ContentSha256 == confirmation.ContentSha256
                 ? new FinalActPreparation(source, existing) : Conflict(new { message = FinalActChanged });
+        if (await _db.ContractTerminationFinalActSignatures.AnyAsync(item => item.ProcessId == source.ProcessId, ct))
+            return Conflict(new { message = "Подписанный итоговый акт уже приложен." });
         if (existing?.AttemptId != confirmation.PreviousAttemptId
             || await ResolveReconciliationPartyEmailAsync(source.Reconciliation.ClientId, source.Reconciliation.LegalEntityId, ct) != confirmation.Recipient)
             return Conflict(new { message = FinalActChanged });

@@ -90,6 +90,7 @@ public partial class ClientsController
             }
             if (await _db.ClientReconciliationSignatures.AsNoTracking().AnyAsync(item => item.SignedDocumentId == request.DocumentId, ct)
                 || await _db.ContractTerminationReconciliationSignatures.AsNoTracking().AnyAsync(item => item.SignedDocumentId == request.DocumentId, ct)
+                || await _db.ContractTerminationFinalActSignatures.AsNoTracking().AnyAsync(item => item.SignedDocumentId == request.DocumentId, ct)
                 || await _db.ContractTerminationReconciliationDisputeProtocols.AsNoTracking().AnyAsync(item =>
                     item.SignedDocumentId == request.DocumentId || item.ProtocolDocumentId == request.DocumentId, ct))
                 return Conflict(new { message = "Этот экземпляр уже приложен к другой версии акта сверки." });

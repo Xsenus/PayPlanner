@@ -3624,6 +3624,16 @@ export interface ContractTerminationFinalActEmail {
   delivery?: ClientReconciliationEmailDelivery | null;
 }
 
+export interface ContractTerminationFinalActSignature {
+  reviewVersion?: string | null;
+  periodFrom?: string | null;
+  periodTo?: string | null;
+  signedAtUtc?: string | null;
+  document?: ContractTerminationConfirmation | null;
+  managerAssigned?: boolean;
+  reviewTaskId?: number | null;
+}
+
 export interface SaveClientReconciliationVersion {
   companyId: number;
   contractId: number;

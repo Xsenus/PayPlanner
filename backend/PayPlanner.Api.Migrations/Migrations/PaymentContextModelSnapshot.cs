@@ -5050,6 +5050,54 @@ namespace PayPlanner.Api.Migrations
                     b.ToTable("ContractTerminationFinalActDeliveries");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationFinalActSignature", b =>
+                {
+                    b.Property<Guid>("ProcessId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("CaseId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("ClientId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("CompanyId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ContentSha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("LegalEntityId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("RecordedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("RecordedByUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("ReviewTaskId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("SignedDocumentId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("SignedDocumentVersion")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("ProcessId");
+
+                    b.HasIndex("ReviewTaskId")
+                        .IsUnique();
+
+                    b.HasIndex("SignedDocumentId")
+                        .IsUnique();
+
+                    b.ToTable("ContractTerminationFinalActSignatures");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationProcess", b =>
                 {
                     b.Property<Guid>("Id")
@@ -16106,6 +16154,32 @@ namespace PayPlanner.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("Process");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationFinalActSignature", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationProcess", "Process")
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationFinalActSignature", "ProcessId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.TaskJournalItem", "ReviewTask")
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationFinalActSignature", "ReviewTaskId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("PayPlanner.Api.Models.ClientCaseDocument", "SignedDocument")
+                        .WithMany()
+                        .HasForeignKey("SignedDocumentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Process");
+
+                    b.Navigation("ReviewTask");
+
+                    b.Navigation("SignedDocument");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationProcess", b =>

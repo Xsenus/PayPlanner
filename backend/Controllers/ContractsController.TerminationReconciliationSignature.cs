@@ -85,6 +85,7 @@ public partial class ContractsController
                 return Ok(new ContractTerminationReconciliationSignatureDto(DateTime.SpecifyKind(existing.RecordedAtUtc, DateTimeKind.Utc)));
             }
             if (await _db.ContractTerminationReconciliationSignatures.AsNoTracking().AnyAsync(item => item.SignedDocumentId == proof.Id, ct)
+                || await _db.ContractTerminationFinalActSignatures.AsNoTracking().AnyAsync(item => item.SignedDocumentId == proof.Id, ct)
                 || await _db.ClientReconciliationSignatures.AsNoTracking().AnyAsync(item => item.SignedDocumentId == proof.Id, ct)
                 || await _db.ContractTerminationReconciliationDisputeProtocols.AsNoTracking().AnyAsync(item =>
                     item.SignedDocumentId == proof.Id || item.ProtocolDocumentId == proof.Id, ct))

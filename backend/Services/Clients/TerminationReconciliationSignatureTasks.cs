@@ -169,6 +169,28 @@ public static class TerminationReconciliationSignatureTasks
     internal static Task CompleteWorkDisputeAsync(PaymentContext db, int taskId, DateTime now, CancellationToken ct)
         => FinishTasksAsync(db, taskId, null, "done", "Разногласия по объёму работ урегулированы.", now, ct);
 
+    internal static async Task<TaskJournalItem?> RecordFinalActSignatureAsync(PaymentContext db, Contract contract,
+        ContractTerminationFinalActSignature signature, int? followUpTaskId, DateTime now, CancellationToken ct)
+    {
+        var ownerId = followUpTaskId is int taskId
+            ? await db.TaskJournalItems.AsNoTracking().Where(item => item.Id == taskId)
+                .Select(item => item.AssigneeUserId).SingleOrDefaultAsync(ct)
+            : null;
+        await FinishTasksAsync(db, followUpTaskId, null, "done", "Приложен подписанный итоговый акт сверки.", now, ct);
+        var routes = await ReadDepartmentRoutesAsync(db, ct);
+        var managerId = await ReadManagerIdAsync(db, ownerId ?? signature.RecordedByUserId, routes, ct);
+        if (!managerId.HasValue || managerId == signature.RecordedByUserId) return null;
+        var subject = new Subject(contract.Id, contract.Number, signature.CompanyId, signature.ClientId,
+            signature.LegalEntityId, signature.RecordedByUserId, signature.CaseId);
+        var manager = await ReadAssigneeAsync(db, subject, managerId, null, canRecordResponse: false, ct);
+        if (manager?.Id != managerId || !manager.CaseId.HasValue) return null;
+        var dueAt = await WorkingDayDeadline.CalculateAsync(db, now, manager.Id, days: 1, ct);
+        var task = BuildTask(subject, manager, dueAt, now, escalation: true);
+        task.Title = "Проверить подписанный итоговый акт сверки";
+        task.Description = "Откройте итоговый акт в карточке расторгнутого договора и проверьте подписанный экземпляр.";
+        return task;
+    }
+
     internal static Task<bool> CanDecideObjectionAcceptanceAsync(PaymentContext db, int ownerId, int requesterId, int actorId, CancellationToken ct)
         => actorId == requesterId ? Task.FromResult(false) : CanOverseeTerminationResponseAsync(db, ownerId, actorId, ct);
 

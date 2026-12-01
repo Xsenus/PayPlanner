@@ -7,12 +7,15 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Controllers;
+using PayPlanner.Api.Controllers.V1;
+using PayPlanner.Api.Controllers.V2;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Invoices;
+using PayPlanner.Api.Services.Notifications;
 using Xunit;
 using RecordingMail = PayPlanner.Api.Tests.ContractTerminationReconciliationEmailTests.RecordingMail;
 
@@ -25,6 +28,8 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
     [InlineData(true, "refund")]
     [InlineData(false, "balance")]
     [InlineData(true, "balance")]
+    [InlineData(false, "balance-manual")]
+    [InlineData(true, "balance-manual")]
     [InlineData(false, "offset")]
     [InlineData(true, "offset")]
     [InlineData(false, "split-balance")]
@@ -158,7 +163,7 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
             await OffsetAndClose();
             return;
         }
-        if (disposition == "balance")
+        if (disposition is "balance" or "balance-manual")
         {
             await CreditBalanceAndClose();
             return;
@@ -230,6 +235,120 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
         Assert.Equal(-30_000m, archived.Balance);
         Assert.DoesNotContain(archived.Rows, row => row.Kind == "refund");
         await VerifyFinalActEmailAsync(pdf.Html, "Возврат по выписке");
+        await VerifyFinalSignatureAsync(final.FollowUpTaskId!.Value);
+
+        async Task VerifyFinalSignatureAsync(int followUpTaskId, bool manual = false)
+        {
+            int? managerId = null;
+            if (manual)
+            {
+                var department = new DepartmentDictionaryItem { Name = "Синтетический отдел итоговых актов", IsActive = true };
+                db.Add(department);
+                await db.SaveChangesAsync();
+                await db.Users.Where(user => user.Id == actor).ExecuteUpdateAsync(set => set.SetProperty(user => user.DepartmentId, department.Id));
+                var role = new Role { Name = "final-act-manager" };
+                foreach (var section in new[] { RolePermissionCatalog.Tasks, RolePermissionCatalog.Contracts, RolePermissionCatalog.Acts,
+                    RolePermissionCatalog.Cases, RolePermissionCatalog.Clients, RolePermissionCatalog.Accounts, RolePermissionCatalog.Payments })
+                    role.Permissions.Add(new() { Section = section, CanView = true, CanEdit = section == RolePermissionCatalog.Tasks, ViewScope = DataVisibilityScope.All });
+                var manager = new User
+                {
+                    Email = "termination-final-reviewer@example.test",
+                    FullName = "Руководитель сверки",
+                    PasswordHash = "test",
+                    IsActive = true,
+                    IsApproved = true,
+                    IsEmployee = true,
+                    Role = role,
+                    DepartmentId = department.Id,
+                };
+                db.Add(manager);
+                await db.SaveChangesAsync();
+                managerId = manager.Id;
+                db.AddRange(new UserCompanyAccess { UserId = manager.Id, LegalEntityId = company.Id }, new SystemSetting
+                {
+                    Key = ContractExpirationRecipientSettings.SettingKey,
+                    Value = ContractExpirationRecipientSettings.Serialize(new()
+                    {
+                        DepartmentManagersEnabled = true,
+                        DepartmentManagers = [new() { DepartmentId = department.Id, ManagerUserId = manager.Id }],
+                    }),
+                });
+                await db.SaveChangesAsync();
+            }
+            var review = Value(await controller.GetTerminationFinalActSignature(contract.Id, default));
+            Assert.NotNull(review.ReviewVersion);
+            Assert.Null(review.SignedAtUtc);
+            var preliminary = await db.ContractTerminationReconciliationSignatures.AsNoTracking().SingleAsync();
+            var duplicate = new RecordContractTerminationFinalActSignature(review.ReviewVersion!, preliminary.CaseId,
+                preliminary.SignedDocumentId, preliminary.SignedDocumentVersion, true);
+            var usedFile = Assert.IsType<ConflictObjectResult>((await controller.RecordTerminationFinalActSignature(contract.Id, duplicate, default)).Result);
+            Assert.Contains("уже приложен к другому акту", JsonSerializer.SerializeToElement(usedFile.Value).GetProperty("message").GetString());
+            var proof = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+            Assert.IsType<ConflictObjectResult>((await controller.RecordTerminationFinalActSignature(contract.Id,
+                duplicate with { CaseId = proof.ClientCaseId, DocumentId = proof.Id, DocumentVersion = proof.Version }, default)).Result);
+            proof.ClientCase.ClientId = client.Id;
+            proof.OriginalFileName = "signed-final-act.pdf";
+            await db.SaveChangesAsync();
+            var cases = Value(await controller.GetTerminationFinalActSignatureCases(contract.Id, review.ReviewVersion!, null, default));
+            Assert.Contains(cases.Items, item => item.Id == proof.ClientCaseId);
+            var input = duplicate with { CaseId = proof.ClientCaseId, DocumentId = proof.Id, DocumentVersion = proof.Version };
+            Assert.IsType<BadRequestObjectResult>((await controller.RecordTerminationFinalActSignature(contract.Id,
+                input with { ConfirmedSigned = false }, default)).Result);
+            Assert.IsType<ConflictObjectResult>((await controller.RecordTerminationFinalActSignature(contract.Id,
+                input with { DocumentVersion = proof.Version + 1 }, default)).Result);
+            var title = contract.Number;
+            await db.Contracts.Where(item => item.Id == contract.Id).ExecuteUpdateAsync(set => set.SetProperty(item => item.Number, title + "-changed"));
+            Assert.IsType<ConflictObjectResult>((await controller.RecordTerminationFinalActSignature(contract.Id, input, default)).Result);
+            await db.Contracts.Where(item => item.Id == contract.Id).ExecuteUpdateAsync(set => set.SetProperty(item => item.Number, title));
+            var signed = Value(await controller.RecordTerminationFinalActSignature(contract.Id, input, default));
+            Assert.NotNull(signed.SignedAtUtc);
+            Assert.Null(signed.ReviewVersion);
+            Assert.Equal(proof.Id, signed.Document?.Id);
+            Assert.Equal(signed, Value(await controller.RecordTerminationFinalActSignature(contract.Id, input, default)));
+            Assert.IsType<ConflictObjectResult>((await controller.GetTerminationFinalActEmailPreview(contract.Id, default)).Result);
+
+            Assert.Equal("done", await db.TaskJournalItems.Where(item => item.Id == followUpTaskId).Select(item => item.Status).SingleAsync());
+            var recorded = await db.ContractTerminationFinalActSignatures.AsNoTracking().SingleAsync();
+            Assert.Equal(draft.Id, recorded.ProcessId);
+            Assert.Equal(managerId.HasValue, signed.ManagerAssigned);
+            if (managerId.HasValue)
+            {
+                var assigned = await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == recorded.ReviewTaskId);
+                Assert.Equal(managerId, assigned.AssigneeUserId);
+                Assert.Equal(proof.ClientCaseId, assigned.ClientCaseId);
+                var manager = new ContractsController(db, new FormRequirementsService(db), caseDocumentStorage: TerminationEvidenceTestData.Storage)
+                {
+                    ControllerContext = new ControllerContext
+                    {
+                        HttpContext = new DefaultHttpContext
+                        {
+                            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, managerId.Value.ToString())], "test")),
+                        }
+                    },
+                };
+                var managerView = Value(await manager.GetTerminationFinalActSignature(contract.Id, default));
+                Assert.Equal(proof.Id, managerView.Document?.Id);
+                Assert.Equal(assigned.Id, managerView.ReviewTaskId);
+                Assert.IsType<ForbidResult>((await manager.RecordTerminationFinalActSignature(contract.Id, input, default)).Result);
+            }
+            Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "TERM_FINAL_ACT_SIGNED").ToArrayAsync());
+            Assert.Equal(preliminary.SignedDocumentId, await db.ContractTerminationReconciliationSignatures.Select(item => item.SignedDocumentId).SingleAsync());
+            var casesV2 = new CasesV2Controller(db, caseDocumentStorage: TerminationEvidenceTestData.Storage)
+            {
+                ControllerContext = controller.ControllerContext,
+            };
+            var casesV1 = new CasesV1Controller(db) { ControllerContext = controller.ControllerContext };
+            var legacyCases = new CasesController(db) { ControllerContext = controller.ControllerContext };
+            Assert.IsType<ConflictObjectResult>(await casesV2.DeleteDocument(proof.ClientCaseId, proof.Id, default));
+            Assert.IsType<ConflictObjectResult>(await casesV2.Delete(proof.ClientCaseId, default));
+            Assert.IsType<ConflictObjectResult>(await casesV1.Delete(proof.ClientCaseId, default));
+            Assert.IsType<ConflictObjectResult>(await legacyCases.Delete(proof.ClientCaseId, default));
+            await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() =>
+                db.ClientCaseDocuments.Where(item => item.Id == proof.Id).ExecuteDeleteAsync());
+            await db.Contracts.Where(item => item.Id == contract.Id).ExecuteUpdateAsync(set => set.SetProperty(item => item.Number, title + "-later"));
+            Assert.Equal(proof.Id, Value(await controller.GetTerminationFinalActSignature(contract.Id, default)).Document?.Id);
+            await db.Contracts.Where(item => item.Id == contract.Id).ExecuteUpdateAsync(set => set.SetProperty(item => item.Number, title));
+        }
 
         async Task VerifyFinalActEmailAsync(string expectedHtml, params string[] expectedLines)
         {
@@ -457,6 +576,7 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
             Assert.Equal(-30_000m, archived.Balance);
             await VerifyFinalActEmailAsync(pdf.Html, "Возврат по выписке",
                 useOffset ? "Зачёт переплаты по другому договору" : "Перенос на баланс клиента");
+            await VerifyFinalSignatureAsync(shown.FollowUpTaskId!.Value);
         }
 
         async Task OffsetAndClose()
@@ -626,7 +746,10 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
                 contract.Id, termination.ReconciliationVersionId!.Value, draft.Id, default));
             Assert.Equal(-30_000m, archive.Balance);
             Assert.DoesNotContain(archive.Rows, row => row.Kind == "creditTransfer");
-            await VerifyFinalActEmailAsync(pdf.Html, "Перенос на баланс клиента");
+            if (disposition == "balance-manual")
+                await VerifyFinalSignatureAsync(final.FollowUpTaskId!.Value, manual: true);
+            else
+                await VerifyFinalActEmailAsync(pdf.Html, "Перенос на баланс клиента");
 
             var anotherCompany = new LegalEntity { ShortName = "Вторая синтетическая компания" };
             db.Add(anotherCompany);

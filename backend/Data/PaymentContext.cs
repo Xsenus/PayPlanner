@@ -276,6 +276,7 @@ public class PaymentContext : DbContext
     public DbSet<ContractTerminationReconciliationVersion> ContractTerminationReconciliationVersions => Set<ContractTerminationReconciliationVersion>();
     public DbSet<ContractTerminationReconciliationEmail> ContractTerminationReconciliationEmails => Set<ContractTerminationReconciliationEmail>();
     public DbSet<ContractTerminationFinalActDelivery> ContractTerminationFinalActDeliveries => Set<ContractTerminationFinalActDelivery>();
+    public DbSet<ContractTerminationFinalActSignature> ContractTerminationFinalActSignatures => Set<ContractTerminationFinalActSignature>();
     public DbSet<ContractTerminationReconciliationSignature> ContractTerminationReconciliationSignatures => Set<ContractTerminationReconciliationSignature>();
     public DbSet<ContractTerminationReconciliationSignatureException> ContractTerminationReconciliationSignatureExceptions => Set<ContractTerminationReconciliationSignatureException>();
     public DbSet<ContractTerminationReconciliationObjection> ContractTerminationReconciliationObjections => Set<ContractTerminationReconciliationObjection>();
@@ -500,6 +501,19 @@ public class PaymentContext : DbContext
             entity.HasOne(version => version.Process).WithMany().HasForeignKey(version => version.ProcessId).OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(version => new { version.ProcessId, version.ContentSha256 }).IsUnique();
             entity.HasIndex(version => new { version.ProcessId, version.PreparedAtUtc });
+        });
+
+        modelBuilder.Entity<ContractTerminationFinalActSignature>(entity =>
+        {
+            entity.HasKey(item => item.ProcessId);
+            entity.Property(item => item.ProcessId).ValueGeneratedNever();
+            entity.Property(item => item.ContentSha256).HasMaxLength(64);
+            entity.HasOne(item => item.Process).WithOne().HasForeignKey<ContractTerminationFinalActSignature>(item => item.ProcessId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.SignedDocument).WithMany().HasForeignKey(item => item.SignedDocumentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.ReviewTask).WithOne().HasForeignKey<ContractTerminationFinalActSignature>(item => item.ReviewTaskId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.HasIndex(item => item.SignedDocumentId).IsUnique();
         });
 
         modelBuilder.Entity<ContractTerminationFinalActDelivery>(entity =>

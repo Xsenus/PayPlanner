@@ -4009,6 +4009,25 @@ export class ApiService {
       });
   }
 
+  async getContractTerminationFinalActSignature(id: number, signal: AbortSignal) {
+    return this.request<import('../types').ContractTerminationFinalActSignature>(
+      '/contracts/' + id + '/termination-final-act/signature', { signal, cache: 'no-store' });
+  }
+
+  async getContractTerminationFinalActSignatureCases(id: number, reviewVersion: string, search: string, page: number, signal: AbortSignal) {
+    return this.request<{ items: import('../types').ContractTerminationCase[]; hasMore: boolean }>(
+      '/contracts/' + id + '/termination-final-act/signature-cases' + buildQuery({ reviewVersion, search, page }),
+      { signal, cache: 'no-store' });
+  }
+
+  async recordContractTerminationFinalActSignature(id: number, reviewVersion: string, proof: import('../types').ContractTerminationConfirmation) {
+    return this.request<import('../types').ContractTerminationFinalActSignature>('/contracts/' + id + '/termination-final-act/signature', {
+      method: 'POST', cache: 'no-store', body: JSON.stringify({
+        reviewVersion, caseId: proof.caseId, documentId: proof.id, documentVersion: proof.version, confirmedSigned: true,
+      }),
+    });
+  }
+
   async getContractTerminationBalanceCredit(id: number, signal: AbortSignal, targetSearch?: string) {
     const params = targetSearch === undefined ? '' : '?' + new URLSearchParams({ offsetTargets: 'true', targetSearch });
     return this.request<import('../types').ContractTerminationBalanceCredit>('/contracts/' + id + '/termination-balance-credit' + params, {

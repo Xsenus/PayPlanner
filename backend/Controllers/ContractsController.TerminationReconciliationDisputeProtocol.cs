@@ -74,6 +74,7 @@ public partial class ContractsController
             if (await _db.ContractTerminationReconciliationDisputeProtocols.AsNoTracking().AnyAsync(item =>
                     documentIds.Contains(item.SignedDocumentId) || documentIds.Contains(item.ProtocolDocumentId), ct)
                 || await _db.ContractTerminationReconciliationSignatures.AsNoTracking().AnyAsync(item => documentIds.Contains(item.SignedDocumentId), ct)
+                || await _db.ContractTerminationFinalActSignatures.AsNoTracking().AnyAsync(item => documentIds.Contains(item.SignedDocumentId), ct)
                 || await _db.ClientReconciliationSignatures.AsNoTracking().AnyAsync(item =>
                     item.SignedDocumentId.HasValue && documentIds.Contains(item.SignedDocumentId.Value), ct))
                 return Conflict(new { message = "Один из файлов уже приложен как подтверждение подписи или разногласий по акту сверки." });

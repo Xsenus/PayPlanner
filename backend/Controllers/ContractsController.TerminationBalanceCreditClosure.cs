@@ -98,7 +98,7 @@ public partial class ContractsController
             Description = (pendingRefund ? "Остаток переплаты проведён. Дождитесь подтверждения частичного возврата по выписке."
                 : refund is not null ? "Частичный возврат подтверждён и остаток переплаты проведён."
                 : target is null ? "Переплата зачислена на баланс." : "Переплата зачтена по другому договору.")
-                + " Отправьте итоговый акт из карточки договора или скачайте PDF для передачи клиенту.",
+                + " Передайте итоговый акт клиенту и приложите подписанный экземпляр в карточке договора.",
             ClientId = financial.ClientId,
             LegalEntityId = financial.LegalEntityId,
             ClientCaseId = consent.CaseId,

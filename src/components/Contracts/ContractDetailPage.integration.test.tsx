@@ -136,6 +136,9 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getContractTerminationRefund: vi.fn(),
     getContractTerminationFinalActEmailPreview: vi.fn(),
     sendContractTerminationFinalActEmail: vi.fn(),
+    getContractTerminationFinalActSignature: vi.fn(),
+    getContractTerminationFinalActSignatureCases: vi.fn(),
+    recordContractTerminationFinalActSignature: vi.fn(),
     requestContractTerminationRefund: vi.fn(),
     getContractTerminationBalanceCredit: vi.fn(),
     prepareContractTerminationBalanceCredit: vi.fn(),
@@ -263,6 +266,9 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.sendContractTerminationReconciliationEmail).mockReset();
     vi.mocked(apiService.getContractTerminationFinalActEmailPreview).mockReset();
     vi.mocked(apiService.sendContractTerminationFinalActEmail).mockReset();
+    vi.mocked(apiService.getContractTerminationFinalActSignature).mockReset().mockResolvedValue({});
+    vi.mocked(apiService.getContractTerminationFinalActSignatureCases).mockReset();
+    vi.mocked(apiService.recordContractTerminationFinalActSignature).mockReset();
     vi.mocked(apiService.getContractTerminationReconciliationSignatureCases).mockReset();
     vi.mocked(apiService.recordContractTerminationReconciliationSignature).mockReset();
     vi.mocked(apiService.getContractTerminationReconciliationSignature).mockReset();
@@ -1643,6 +1649,66 @@ describe('ContractDetailPage integration', () => {
       expect(screen.queryByRole('button', { name })).toBeNull();
     },
   );
+
+  it('records a signed final act only after choosing a matching file and confirming the signature', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.acts.canEdit = true;
+    rolePermissionsResult.cases.canEdit = true;
+    vi.mocked(apiService.getContract).mockResolvedValue({
+      ...contractFixture, status: 'Terminated', terminationDate: '2026-05-21', hasTerminationBalanceCredit: true,
+    });
+    vi.mocked(apiService.getContractTerminationBalanceCredit).mockResolvedValue({
+      message: 'Переплата зачислена.', receipt: { amount: 30000, assigneeId: 46, balanceTransactionId: 60, draftVersion: 'closed' },
+    });
+    const signedEvidence = { ...evidence, fileName: 'signed-final.pdf' };
+    vi.mocked(apiService.getContractTerminationFinalActSignature).mockResolvedValue({
+      reviewVersion: 'final-review', periodFrom: '2026-04-10', periodTo: '2026-05-30',
+    });
+    vi.mocked(apiService.getContractTerminationFinalActSignatureCases).mockResolvedValue({
+      items: [{ id: 55, title: evidence.caseTitle, canUpload: true }], hasMore: false,
+    });
+    vi.mocked(apiService.getCaseDocuments).mockResolvedValue([{ ...evidenceDocument, originalFileName: signedEvidence.fileName }]);
+    const record = vi.mocked(apiService.recordContractTerminationFinalActSignature);
+    record.mockResolvedValue({
+      signedAtUtc: '2026-05-30T12:00:00Z', document: signedEvidence, managerAssigned: true, reviewTaskId: 509,
+    });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Состояние переплаты' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Приложить подписанный итоговый акт' }));
+    expect(apiService.getContractTerminationFinalActSignatureCases).toHaveBeenCalledWith(77, 'final-review', '', 1, expect.any(AbortSignal));
+    fireEvent.change(await screen.findByLabelText('Дело'), { target: { value: '55' } });
+    fireEvent.change(await screen.findByLabelText('Документ дела'), { target: { value: '171' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Приложить выбранный документ' }));
+    const save = screen.getByRole('button', { name: 'Сохранить подписанный экземпляр' });
+    expect(save).toHaveProperty('disabled', true);
+    expect(record).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('checkbox', { name: /клиент подписал эту версию акта/ }));
+    fireEvent.click(save);
+    expect(record).toHaveBeenCalledWith(77, 'final-review', expect.objectContaining({ caseId: 55, id: 171, version: 3 }));
+    expect(await screen.findByText(/Подписанный итоговый акт приложен/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Задача руководителю по итоговому акту' }).getAttribute('href')).toBe('/tasks/509');
+    expect(screen.getByRole('button', { name: 'Скачать подписанный итоговый акт' })).toBeTruthy();
+  });
+
+  it('shows signed evidence to a reader without enabling recording or sending', async () => {
+    vi.mocked(apiService.getContract).mockResolvedValue({
+      ...contractFixture, status: 'Terminated', terminationDate: '2026-05-21', hasTerminationRefund: true,
+    });
+    vi.mocked(apiService.getContractTerminationFinalActSignature).mockResolvedValue({
+      signedAtUtc: '2026-05-30T12:00:00Z', document: evidence, managerAssigned: true, reviewTaskId: 509,
+    });
+    const pdf = new Blob(['%PDF-signed-final'], { type: 'application/pdf' });
+    vi.mocked(apiService.downloadCaseDocument).mockResolvedValue({ blob: pdf, fileName: 'signed-final.pdf' });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Итоговый акт сверки' }));
+    expect(await screen.findByText(/Подписанный итоговый акт приложен/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Задача руководителю по итоговому акту' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Приложить подписанный итоговый акт' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Отправить итоговый акт по email' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Скачать подписанный итоговый акт' }));
+    await waitFor(() => expect(apiService.downloadCaseDocument).toHaveBeenCalledWith(55, 171, { signal: expect.any(AbortSignal) }));
+    await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(pdf));
+  });
 
   async function submitReadyTermination(form: ReturnType<typeof within>) {
     await form.findByText('Подписанный акт соответствует текущему расчёту.');

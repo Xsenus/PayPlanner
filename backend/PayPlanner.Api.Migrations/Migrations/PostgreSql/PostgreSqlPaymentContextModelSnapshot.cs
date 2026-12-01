@@ -5147,6 +5147,54 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.ToTable("ContractTerminationFinalActDeliveries");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationFinalActSignature", b =>
+                {
+                    b.Property<Guid>("ProcessId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("CaseId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("ClientId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("CompanyId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ContentSha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<int?>("LegalEntityId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("RecordedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<int>("RecordedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("ReviewTaskId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("SignedDocumentId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("SignedDocumentVersion")
+                        .HasColumnType("integer");
+
+                    b.HasKey("ProcessId");
+
+                    b.HasIndex("ReviewTaskId")
+                        .IsUnique();
+
+                    b.HasIndex("SignedDocumentId")
+                        .IsUnique();
+
+                    b.ToTable("ContractTerminationFinalActSignatures");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationProcess", b =>
                 {
                     b.Property<Guid>("Id")
@@ -16418,6 +16466,32 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .IsRequired();
 
                     b.Navigation("Process");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationFinalActSignature", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationProcess", "Process")
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationFinalActSignature", "ProcessId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.TaskJournalItem", "ReviewTask")
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationFinalActSignature", "ReviewTaskId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("PayPlanner.Api.Models.ClientCaseDocument", "SignedDocument")
+                        .WithMany()
+                        .HasForeignKey("SignedDocumentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Process");
+
+                    b.Navigation("ReviewTask");
+
+                    b.Navigation("SignedDocument");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationProcess", b =>

@@ -6061,6 +6061,8 @@ public partial class CasesV2Controller : ControllerBase
             return Conflict(new { message = "Документ приложен как подписанный экземпляр итогового акта сверки." });
         if (await _db.ContractTerminationReconciliationSignatures.AsNoTracking().AnyAsync(signature => signature.SignedDocumentId == documentId, ct))
             return Conflict(new { message = "Документ приложен как подписанный экземпляр акта сверки при расторжении." });
+        if (await _db.ContractTerminationFinalActSignatures.AsNoTracking().AnyAsync(signature => signature.SignedDocumentId == documentId, ct))
+            return Conflict(new { message = "Документ приложен как подписанный итоговый акт сверки при расторжении." });
         if (await _db.ContractTerminationReconciliationSignatureExceptions.AsNoTracking().AnyAsync(approval => approval.DocumentId == documentId, ct))
             return Conflict(new { message = "Документ приложен как переписка к решению о расторжении договора." });
         if (await _db.ContractTerminationReconciliationDisputeProtocols.AsNoTracking().AnyAsync(protocol =>

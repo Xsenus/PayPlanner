@@ -44,6 +44,9 @@ public partial class ContractsController
         IInvoiceDocumentPdfService pdf, string filePrefix, CancellationToken ct)
     {
         var fingerprint = HashReconciliationPreview(source);
+        if (await _db.ContractTerminationFinalActSignatures.AsNoTracking().AnyAsync(
+                item => item.Process.ContractId == id && item.ContentSha256 != fingerprint, ct))
+            return Conflict(new { message = "Расчёт изменился после подписания. Подписанный экземпляр доступен в карточке договора." });
         var bytes = await _db.ContractTerminationFinalActDeliveries.AsNoTracking()
             .Where(item => item.Process.ContractId == id && item.State == ContractTerminationReconciliationEmail.Sent
                 && item.ContentSha256 == fingerprint).Select(item => item.Pdf).SingleOrDefaultAsync(ct)

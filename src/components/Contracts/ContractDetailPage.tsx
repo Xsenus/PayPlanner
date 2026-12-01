@@ -7,6 +7,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useDocumentDeliveryOwner, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import { ContractTerminationRefundPanel } from './ContractTerminationRefundPanel';
 import { ContractTerminationBalanceCreditPanel } from './ContractTerminationBalanceCreditPanel';
+import { ContractTerminationFinalActActions } from './ContractTerminationFinalActActions';
 import { useDialog } from '../../hooks/useDialog';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
 import { DocumentSellerPicker } from '../Documents/DocumentSellerPicker';
@@ -191,6 +192,7 @@ export function ContractDetailPage({
   const canViewActs = rolePermissions.acts.canView;
   const canSendFinalAct = canViewActs && rolePermissions.acts.canExport && rolePermissions.accounts.canExport;
   const canViewPayments = rolePermissions.payments.canView;
+  const canReadFinalSignature = canView && canViewInvoices && canViewActs && canViewPayments && rolePermissions.cases.canView;
   const allowedCounterpartyScopes = useMemo<CounterpartyKind[]>(() => {
     const scopes: CounterpartyKind[] = [];
     if (canViewClients) scopes.push('client');
@@ -225,9 +227,10 @@ export function ContractDetailPage({
   const [workflowSaving, setWorkflowSaving] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const canTerminate = canView && (isAdmin || rolePermissions.contracts.canEdit);
+  const canRecordFinalSignature = canTerminate && rolePermissions.acts.canEdit && rolePermissions.cases.canEdit;
   const terminationOwner = useDocumentDeliveryOwner(JSON.stringify([
     detailScope, user?.companyIds, user?.departmentId, rolePermissions.contracts, rolePermissions.cases, canTerminate, canViewInvoices,
-    requiresFinancialActionReason, contract?.status, editMode,
+    rolePermissions.acts, rolePermissions.payments, rolePermissions.accounts, requiresFinancialActionReason, contract?.status, editMode,
   ]));
   const [terminationDraft, setTerminationDraft] = useState<{
     scope: string; owner: DocumentDeliveryRead; open: boolean; resumable: boolean;
@@ -1507,7 +1510,8 @@ export function ContractDetailPage({
             {contract.terminationTerms ? ` · ${contract.terminationTerms}` : ''}
             {contract.cancelledReason ? ` · ${contract.cancelledReason}` : ''}
           </div>
-          {(contract.hasTerminationRefund || contract.hasTerminationBalanceCredit) && canTerminate && canViewPayments && canViewInvoices && rolePermissions.cases.canView ? (
+          {(contract.hasTerminationRefund || contract.hasTerminationBalanceCredit) && canViewPayments && canViewInvoices
+            && rolePermissions.cases.canView && (canTerminate || canReadFinalSignature) ? (
             <div className="mt-2 space-y-2 text-sm">
               <button type="button" className="text-blue-700 underline" aria-expanded={refundViewer?.scope === terminationOwner.scope}
                 onClick={() => {
@@ -1516,11 +1520,14 @@ export function ContractDetailPage({
                     const owner = terminationOwner.capture();
                     if (owner) setRefundViewer({ scope: terminationOwner.scope, owner });
                   }
-                }}>{contract.hasTerminationBalanceCredit ? 'Состояние переплаты' : 'Состояние возврата'}</button>
+                }}>{!canTerminate ? 'Итоговый акт сверки' : contract.hasTerminationBalanceCredit ? 'Состояние переплаты' : 'Состояние возврата'}</button>
               {refundViewer?.scope === terminationOwner.scope
-                ? contract.hasTerminationRefund
-                  ? <ContractTerminationRefundPanel contractId={contract.id} owner={refundViewer.owner} canSendFinalAct={canSendFinalAct} />
-                  : <ContractTerminationBalanceCreditPanel contractId={contract.id} owner={refundViewer.owner} canSendFinalAct={canSendFinalAct} />
+                ? !canTerminate ? <ContractTerminationFinalActActions contractId={contract.id} owner={refundViewer.owner} />
+                  : contract.hasTerminationRefund
+                    ? <ContractTerminationRefundPanel contractId={contract.id} owner={refundViewer.owner} canSendFinalAct={canSendFinalAct}
+                      canReadFinalSignature={canReadFinalSignature} canRecordFinalSignature={canRecordFinalSignature} />
+                    : <ContractTerminationBalanceCreditPanel contractId={contract.id} owner={refundViewer.owner} canSendFinalAct={canSendFinalAct}
+                      canReadFinalSignature={canReadFinalSignature} canRecordFinalSignature={canRecordFinalSignature} />
                 : null}
             </div>
           ) : null}

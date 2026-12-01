@@ -6,7 +6,7 @@ import { downloadBlob } from '../../utils/downloadBlob';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { ContractTerminationEvidencePicker } from './ContractTerminationEvidencePicker';
-import { ContractTerminationFinalActEmail } from './ContractTerminationFinalActEmail';
+import { ContractTerminationFinalActActions } from './ContractTerminationFinalActActions';
 import { ContractTerminationOffsetPicker } from './ContractTerminationOffsetPicker';
 
 type Props = {
@@ -15,13 +15,17 @@ type Props = {
   revision?: string;
   disabled?: boolean;
   canSendFinalAct?: boolean;
+  canReadFinalSignature?: boolean;
+  canRecordFinalSignature?: boolean;
   mode?: 'balance' | 'offset';
   onPrepare?: (request: Omit<RequestContractTerminationBalanceCredit, 'draftId' | 'draftVersion'>) => void;
 };
 
 const action = 'font-medium text-blue-700 underline disabled:opacity-50';
 
-export function ContractTerminationBalanceCreditPanel({ contractId, owner, revision, disabled, canSendFinalAct, mode = 'balance', onPrepare }: Props) {
+export function ContractTerminationBalanceCreditPanel({
+  contractId, owner, revision, disabled, canSendFinalAct, canReadFinalSignature, canRecordFinalSignature, mode = 'balance', onPrepare,
+}: Props) {
   const [state, setState] = useState<ContractTerminationBalanceCredit>();
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -99,7 +103,8 @@ export function ContractTerminationBalanceCreditPanel({ contractId, owner, revis
         </a></p> : null}
         <button type="button" className={action} disabled={disabled || downloading}
           onClick={() => void downloadFinal()}>Скачать итоговый акт сверки</button>
-        {canSendFinalAct && <ContractTerminationFinalActEmail contractId={contractId} owner={owner} disabled={disabled} />}
+        {canReadFinalSignature && <ContractTerminationFinalActActions contractId={contractId}
+          owner={owner} disabled={disabled} canSend={canSendFinalAct} canRecord={canRecordFinalSignature} />}
       </> : null}
       {offer && onPrepare ? <fieldset disabled={disabled} className="grid gap-2">
         <legend>{isOffset ? 'К зачёту' : 'К зачислению'} {formatCurrencySmart(offer.amount).full}</legend>
