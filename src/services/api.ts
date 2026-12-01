@@ -3978,6 +3978,26 @@ export class ApiService {
     });
   }
 
+  async getContractTerminationRefund(id: number, signal: AbortSignal) {
+    return this.request<import('../types').ContractTerminationRefund>('/contracts/' + id + '/termination-refund', {
+      signal, cache: 'no-store',
+    });
+  }
+
+  async requestContractTerminationRefund(id: number, input: import('../types').RequestContractTerminationRefund, signal: AbortSignal) {
+    return this.request<import('../types').ContractTerminationRefundReceipt>('/contracts/' + id + '/termination-refund', {
+      method: 'POST', body: JSON.stringify(input), signal, cache: 'no-store',
+    });
+  }
+
+  async downloadContractTerminationRefundReconciliation(id: number, signal: AbortSignal) {
+    const token = getAuthToken();
+    const response = await fetch(API_BASE_URL + '/contracts/' + id + '/termination-refund/reconciliation.pdf',
+      { cache: 'no-store', signal, headers: token ? { Authorization: 'Bearer ' + token } : undefined });
+    if (!response.ok) throw new Error(await extractResponseErrorMessage(response) || 'HTTP ' + response.status);
+    return response.blob();
+  }
+
   async getContractTerminationReconciliationReadiness(
     id: number, draftId: string, draftVersion: string, date: string, signal: AbortSignal,
   ) {

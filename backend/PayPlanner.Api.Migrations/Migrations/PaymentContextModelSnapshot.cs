@@ -5380,6 +5380,100 @@ namespace PayPlanner.Api.Migrations
                         });
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationRefund", b =>
+                {
+                    b.Property<Guid>("ProcessId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("AmountMinor")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ClosingDocumentId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ClosingDocumentVersion")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("CompanyId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime?>("ConfirmedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("DebitOperationId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("DetailsDocumentId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("DetailsDocumentVersion")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("FollowUpTaskId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("MoneyAccountId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Purpose")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RecipientAccountKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RecipientAccountTail")
+                        .IsRequired()
+                        .HasMaxLength(4)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RecipientName")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("ReconciliationVersionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("RefundTaskId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("RequestedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("SignatureExceptionId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ProcessId");
+
+                    b.HasIndex("ClosingDocumentId");
+
+                    b.HasIndex("CompanyId");
+
+                    b.HasIndex("DebitOperationId")
+                        .IsUnique();
+
+                    b.HasIndex("DetailsDocumentId");
+
+                    b.HasIndex("FollowUpTaskId")
+                        .IsUnique();
+
+                    b.HasIndex("MoneyAccountId");
+
+                    b.HasIndex("ReconciliationVersionId");
+
+                    b.HasIndex("RefundTaskId")
+                        .IsUnique();
+
+                    b.ToTable("ContractTerminationRefunds", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ContractTerminationRefunds_Proof", "\"AmountMinor\" > 0 AND \"ClosingDocumentVersion\" > 0 AND \"DetailsDocumentVersion\" > 0\nAND ((\"DebitOperationId\" IS NULL AND \"ConfirmedAtUtc\" IS NULL)\n    OR (\"DebitOperationId\" IS NOT NULL AND \"ConfirmedAtUtc\" IS NOT NULL))");
+                        });
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.CountryDictionaryItem", b =>
                 {
                     b.Property<int>("Id")
@@ -15973,6 +16067,67 @@ namespace PayPlanner.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("Process");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationRefund", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ClientCaseDocument", null)
+                        .WithMany()
+                        .HasForeignKey("ClosingDocumentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.LegalEntity", null)
+                        .WithMany()
+                        .HasForeignKey("CompanyId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.MoneyOperation", "DebitOperation")
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationRefund", "DebitOperationId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PayPlanner.Api.Models.ClientCaseDocument", null)
+                        .WithMany()
+                        .HasForeignKey("DetailsDocumentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.TaskJournalItem", "FollowUpTask")
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationRefund", "FollowUpTaskId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PayPlanner.Api.Models.MoneyAccount", null)
+                        .WithMany()
+                        .HasForeignKey("MoneyAccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationProcess", null)
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationRefund", "ProcessId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationReconciliationVersion", null)
+                        .WithMany()
+                        .HasForeignKey("ReconciliationVersionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.TaskJournalItem", "RefundTask")
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationRefund", "RefundTaskId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("DebitOperation");
+
+                    b.Navigation("FollowUpTask");
+
+                    b.Navigation("RefundTask");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.CourtDocumentSource", b =>

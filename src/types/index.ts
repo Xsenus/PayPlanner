@@ -3945,6 +3945,7 @@ export type ContractStatus =
 export interface Contract {
   id: number;
   waitingForTerminationConfirmation?: boolean;
+  hasTerminationRefund?: boolean;
   sellerCompanyId?: number | null;
   sellerBranchId?: number | null;
   /** Реквизиты стороны договора зафиксированы при выдаче документа. */
@@ -4174,6 +4175,45 @@ export interface ContractTerminationScheduleReceipt {
   dueDate: string;
   retiredPaymentIds: number[];
   draftVersion?: string | null;
+}
+
+export interface RequestContractTerminationRefund {
+  draftId: string;
+  draftVersion: string;
+  reconciliationVersionId: string;
+  signatureExceptionId?: string | null;
+  version: string;
+  moneyAccountId: number;
+  assigneeId: number;
+  detailsDocumentId: number;
+  detailsDocumentVersion: number;
+  recipientName: string;
+  recipientAccount: string;
+  dueDate?: string;
+}
+
+type ContractTerminationRefundOption = { id: number; name: string };
+
+export interface ContractTerminationRefundReceipt {
+  taskId: number;
+  amount: number;
+  purpose: string;
+  recipientAccountTail: string;
+  detailsDocumentId: number;
+  detailsCaseId: number;
+  dueAtUtc: string;
+  debitOperationId?: number | null;
+  followUpTaskId?: number | null;
+  finalBalance?: number | null;
+  finalDate?: string | null;
+  draftVersion?: string | null;
+}
+
+export interface ContractTerminationRefund {
+  offer?: { amount: number; reconciliationVersionId: string; signatureExceptionId?: string | null; earliestDueDate: string;
+    bankAccounts: ContractTerminationRefundOption[]; accountants: ContractTerminationRefundOption[]; version: string } | null;
+  receipt?: ContractTerminationRefundReceipt | null;
+  message: string;
 }
 
 export interface ContractTerminationDebt {

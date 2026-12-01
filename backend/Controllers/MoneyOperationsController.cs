@@ -1214,6 +1214,7 @@ public partial class MoneyOperationsController : ControllerBase
         if (!await CanAccessCustomMoneyOperationAsync(id, moneyAccess!.Visibility, ct)) return NotFound();
 
         if (await HasLateInvoiceReceiptAsync(id, ct)) return BadRequest(LateReceiptReviewMessage);
+        if (await HasTerminationRefundDebitAsync(id, ct)) return Conflict("Списание связано с подтверждённым возвратом при расторжении.");
         if (IsAppliedToInvoice(operation))
         {
             return BadRequest("Связанную со счётом денежную операцию нельзя пометить как игнорируемую без операции сторно.");
@@ -1267,6 +1268,7 @@ public partial class MoneyOperationsController : ControllerBase
             if (!await CanAccessCustomMoneyOperationAsync(id, moneyAccess!.Visibility, ct)) return NotFound();
 
             if (await HasLateInvoiceReceiptAsync(id, ct)) return BadRequest(LateReceiptReviewMessage);
+            if (await HasTerminationRefundDebitAsync(id, ct)) return Conflict("Списание связано с подтверждённым возвратом при расторжении.");
             if (!await CanAccessMoneyInvoiceAsync(operation, request.InvoiceId, forWrite: true, ct)) return Forbid();
 
             if (IsAppliedToInvoice(operation))
@@ -1982,6 +1984,9 @@ public partial class MoneyOperationsController : ControllerBase
             .Where(operation => operationIds.Contains(operation.Id))
             .ToListAsync(ct);
 
+        var terminationRefundDebits = await _db.ContractTerminationRefunds.AsNoTracking()
+            .Where(item => item.DebitOperationId.HasValue && operationIds.Contains(item.DebitOperationId.Value))
+            .Select(item => item.DebitOperationId!.Value).ToHashSetAsync(ct);
         var messages = new List<string>();
         var deleted = 0;
         var skipped = 0;
@@ -2009,6 +2014,7 @@ public partial class MoneyOperationsController : ControllerBase
 
             var rollbackProtection = operation.LateInvoiceReceipt?.BalanceTransactionId.HasValue == true ? "поступление зачислено на баланс клиента"
                 : operation.ConfirmedLateReceiptRefund != null ? "списание подтверждает возврат"
+                : terminationRefundDebits.Contains(operation.Id) ? "списание подтверждает возврат при расторжении"
                 : operation.LateInvoiceReceipt?.RefundTaskId.HasValue == true ? "по поступлению создана задача на возврат"
                 : operation.LinkedInvoiceId.HasValue || operation.MatchStatus == MoneyOperationMatchStatus.Matched
                     ? "операция сверена со счётом" : null;
@@ -2159,6 +2165,7 @@ public partial class MoneyOperationsController : ControllerBase
             if (entity is null) return Conflict("Операция изменена другим запросом. Обновите запись.");
             if (!await CanAccessCustomMoneyOperationAsync(id, moneyAccess!.Visibility, ct)) return NotFound();
             if (await HasLateInvoiceReceiptAsync(id, ct)) return BadRequest(LateReceiptReviewMessage);
+            if (await HasTerminationRefundDebitAsync(id, ct)) return Conflict("Списание связано с подтверждённым возвратом при расторжении.");
             var originalCashAccount = lease.Accounts[entity.MoneyAccountId!.Value];
             if (await _db.CashOrders.AsNoTracking().AnyAsync(order => order.MoneyOperationId == entity.Id
                 && order.Status != CashOrderStatus.Cancelled && (order.MoneyAccountId.HasValue || order.CompanyId.HasValue)

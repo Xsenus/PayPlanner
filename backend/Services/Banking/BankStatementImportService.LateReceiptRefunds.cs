@@ -30,7 +30,7 @@ public sealed partial class BankStatementImportService
         => item.Direction == MoneyOperationDirection.Expense
             && item.Purpose?.Contains(BankLateInvoiceReceipt.RefundReferencePrefix, StringComparison.OrdinalIgnoreCase) == true;
 
-    private static string? RefundCounterpartyAccountKey(int companyId, string? value)
+    internal static string? RefundCounterpartyAccountKey(int companyId, string? value)
     {
         var account = NormalizeBankAccount(value);
         return account.Length is >= 15 and <= 34 && account.All(char.IsAsciiLetterOrDigit)

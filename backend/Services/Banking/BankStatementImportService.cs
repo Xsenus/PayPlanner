@@ -131,6 +131,9 @@ public sealed partial class BankStatementImportService(PaymentContext db)
         var uniqueRefunds = items.Where(item => item.IsBooked && item.ValidationError is null && HasRefundReference(item))
             .Select(item => ReadRefundReceiptId(item.Purpose)).OfType<int>().GroupBy(id => id)
             .Where(group => group.Count() == 1).Select(group => group.Key).ToHashSet();
+        var uniqueTerminationRefunds = items.Where(item => item.IsBooked && item.ValidationError is null && HasTerminationRefundReference(item))
+            .Select(item => ReadTerminationRefundId(item.Purpose)).OfType<Guid>().GroupBy(id => id)
+            .Where(group => group.Count() == 1).Select(group => group.Key).ToHashSet();
         foreach (var sourceChunk in items.Chunk(ChunkSize))
         {
             var chunk = await ValidateSqliteAmountsAsync(sourceChunk, ct);
@@ -152,11 +155,16 @@ public sealed partial class BankStatementImportService(PaymentContext db)
             var refundIds = candidatesToMatch.Where(HasRefundReference).Select(item => ReadRefundReceiptId(item.Purpose))
                 .OfType<int>().Where(uniqueRefunds.Contains).Distinct().ToArray();
             var refunds = await LoadRefundCandidatesAsync(context, refundIds, ct);
-            var candidates = await LoadInvoiceCandidatesAsync(context, candidatesToMatch.Where(item => !HasRefundReference(item)).ToArray(), ct);
+            var terminationRefundIds = candidatesToMatch.Where(HasTerminationRefundReference).Select(item => ReadTerminationRefundId(item.Purpose))
+                .OfType<Guid>().Where(uniqueTerminationRefunds.Contains).Distinct().ToArray();
+            var terminationRefunds = await LoadTerminationRefundCandidatesAsync(context, terminationRefundIds, ct);
+            var candidates = await LoadInvoiceCandidatesAsync(context, candidatesToMatch
+                .Where(item => !HasRefundReference(item) && !HasTerminationRefundReference(item)).ToArray(), ct);
             var reserved = new Dictionary<int, decimal>();
             var created = new List<MoneyOperation>();
             var tentativeMatches = new Dictionary<MoneyOperation, BankStatementImportRow>(ReferenceEqualityComparer.Instance);
             var refundMatches = new List<(BankLateInvoiceReceipt Receipt, MoneyOperation Debit)>();
+            var terminationRefundMatches = new List<(ContractTerminationRefund Refund, MoneyOperation Debit)>();
             foreach (var item in chunk)
             {
                 ct.ThrowIfCancellationRequested();
@@ -297,8 +305,24 @@ public sealed partial class BankStatementImportService(PaymentContext db)
                     Purpose = item.Purpose,
                     MatchStatus = MoneyOperationMatchStatus.ClarificationRequired,
                 };
+                var hasTerminationRefundReference = HasTerminationRefundReference(item);
                 var hasRefundReference = HasRefundReference(item);
-                if (hasRefundReference)
+                if (hasTerminationRefundReference)
+                {
+                    operation.MatchComment = RefundDebitReviewMessage;
+                    if (!hasRefundReference && ReadTerminationRefundId(item.Purpose) is Guid refundId
+                        && terminationRefunds.TryGetValue(refundId, out var refund) && MatchesTerminationRefund(context, refund, item))
+                    {
+                        operation.IncomeTypeId = null;
+                        operation.CategoryName = RefundCategory;
+                        operation.MatchStatus = MoneyOperationMatchStatus.Matched;
+                        operation.MatchedAt = DateTime.UtcNow;
+                        operation.MatchComment = TerminationRefundDebitConfirmed;
+                        terminationRefundMatches.Add((refund, operation));
+                    }
+                    row.Message = operation.MatchComment;
+                }
+                else if (hasRefundReference)
                 {
                     operation.MatchComment = RefundDebitReviewMessage;
                     if (ReadRefundReceiptId(item.Purpose) is int receiptId && refunds.TryGetValue(receiptId, out var refund)
@@ -315,7 +339,7 @@ public sealed partial class BankStatementImportService(PaymentContext db)
                 }
                 var referencesPostedReversal = false;
                 int? reversedInvoiceId = null;
-                var match = !hasRefundReference && string.Equals(operation.Currency, "RUB", StringComparison.OrdinalIgnoreCase)
+                var match = !hasRefundReference && !hasTerminationRefundReference && string.Equals(operation.Currency, "RUB", StringComparison.OrdinalIgnoreCase)
                     ? TryResolveBankStatementInvoiceMatch(item, candidates, reserved, out referencesPostedReversal, out reversedInvoiceId) : null;
                 if (match is not null)
                 {
@@ -349,6 +373,7 @@ public sealed partial class BankStatementImportService(PaymentContext db)
             }
             await db.SaveChangesAsync(ct);
             await CompleteRefundDebitsAsync(context, refundMatches, ct);
+            await CompleteTerminationRefundsAsync(context, terminationRefundMatches, ct);
             foreach (var pair in previousRows)
             {
                 var old = oldStates.GetValueOrDefault(pair.Key);

@@ -871,6 +871,85 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         Assert.Equal(100m, await db.Payments.Where(item => item.Id == retired.Id).Select(item => item.Amount).SingleAsync());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TerminationRefundMigrationProtectsRecordedRequestsOnRollback(bool postgres)
+    {
+        await using var database = postgres ? await template.CreateDatabaseAsync("pp_term_refund_migration_") : null;
+        await using var sqlite = postgres ? null : new SqliteConnection("Data Source=:memory:");
+        if (sqlite is not null) await sqlite.OpenAsync();
+        await using PaymentContext db = postgres
+            ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database!.ConnectionString).Options)
+            : new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(sqlite!).UsePayPlannerSqliteMigrations().Options);
+        var previous = postgres ? "20261201174839_RecordTerminationScheduleReplacementPostgres" : "20261201174832_RecordTerminationScheduleReplacement";
+        await db.Database.MigrateAsync(previous);
+        var date = new DateTime(2026, 6, 1);
+        var contract = new Contract { Number = "СИН-ВОЗВРАТ", Date = date };
+        var company = new LegalEntity { ShortName = "Синтетическая фирма" };
+        var account = new MoneyAccount { Company = company, Name = "Синтетический счёт", Source = MoneyOperationSource.Bank };
+        var task = new TaskJournalItem { Title = "Вернуть переплату", ObjectName = contract.Number, DueAt = DateTime.UnixEpoch.AddDays(5) };
+        db.AddRange(contract, account, task);
+        await db.SaveChangesAsync();
+        var draft = Draft(contract.Id, "Возврат");
+        await SeedPreviousDraftAsync(db, draft);
+        var proof = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+        var version = new ContractTerminationReconciliationVersion
+        {
+            Id = Guid.NewGuid(),
+            ProcessId = draft.Id,
+            CompanyId = company.Id,
+            ClientId = proof.ClientCase.ClientId,
+            PeriodFrom = DateOnly.FromDateTime(date),
+            PeriodTo = DateOnly.FromDateTime(date),
+            ContentSha256 = new string('A', 64),
+            SnapshotJson = "{}",
+            Pdf = "%PDF-1.7"u8.ToArray(),
+            PreparedByUserId = 3,
+            PreparedAtUtc = DateTime.UnixEpoch,
+        };
+        db.Add(version);
+        await db.SaveChangesAsync();
+        await db.Database.MigrateAsync();
+        Assert.False(db.Database.HasPendingModelChanges());
+        Assert.Empty(await db.ContractTerminationRefunds.ToArrayAsync());
+        await db.Database.MigrateAsync(previous);
+        await db.Database.MigrateAsync();
+        db.ContractTerminationRefunds.Add(new()
+        {
+            ProcessId = draft.Id,
+            ReconciliationVersionId = version.Id,
+            ClosingDocumentId = proof.Id,
+            ClosingDocumentVersion = proof.Version,
+            DetailsDocumentId = proof.Id,
+            DetailsDocumentVersion = proof.Version,
+            CompanyId = company.Id,
+            MoneyAccountId = account.Id,
+            RecipientAccountKey = new string('F', 64),
+            RecipientAccountTail = "0001",
+            RecipientName = "Тестовый получатель",
+            AmountMinor = 3_000_000,
+            Purpose = ContractTerminationRefund.Reference(draft.Id),
+            RefundTaskId = task.Id,
+            RequestedAtUtc = DateTime.UnixEpoch,
+        });
+        await db.SaveChangesAsync();
+
+        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => db.ContractTerminationRefunds
+            .ExecuteUpdateAsync(update => update.SetProperty(item => item.ConfirmedAtUtc, (DateTime?)DateTime.UnixEpoch)));
+        if (postgres)
+        {
+            var error = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(previous));
+            Assert.Equal(PostgresErrorCodes.CheckViolation, error.SqlState);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(previous));
+            Assert.Equal(19, error.SqliteErrorCode);
+        }
+        Assert.Equal(task.Id, (await db.ContractTerminationRefunds.AsNoTracking().SingleAsync()).RefundTaskId);
+    }
+
     private static Task SeedPreviousDraftAsync(PaymentContext db, ContractTerminationProcess draft) =>
         db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO "ContractTerminationProcesses"

@@ -5,6 +5,7 @@ import { AlertTriangle, ArrowLeft, Ban, Check, ChevronDown, Download, FileText, 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useDocumentDeliveryOwner, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
+import { ContractTerminationRefundPanel } from './ContractTerminationRefundPanel';
 import { useDialog } from '../../hooks/useDialog';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
 import { DocumentSellerPicker } from '../Documents/DocumentSellerPicker';
@@ -232,6 +233,7 @@ export function ContractDetailPage({
   useEffect(() => {
     setTerminationDraft(draft => draft?.scope === terminationOwner.scope ? draft : null);
   }, [terminationOwner.scope]);
+  const [refundViewer, setRefundViewer] = useState<{ scope: string; owner: DocumentDeliveryRead } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [messengerDeliveryOpen, setMessengerDeliveryOpen] = useState<string | null>(null);
   const [electronicSignatureOpen, setElectronicSignatureOpen] = useState<string | null>(null);
@@ -1503,6 +1505,20 @@ export function ContractDetailPage({
             {contract.terminationTerms ? ` · ${contract.terminationTerms}` : ''}
             {contract.cancelledReason ? ` · ${contract.cancelledReason}` : ''}
           </div>
+          {contract.hasTerminationRefund && canTerminate && canViewPayments && canViewInvoices && rolePermissions.cases.canView ? (
+            <div className="mt-2 space-y-2 text-sm">
+              <button type="button" className="text-blue-700 underline" aria-expanded={refundViewer?.scope === terminationOwner.scope}
+                onClick={() => {
+                  if (refundViewer?.scope === terminationOwner.scope) setRefundViewer(null);
+                  else {
+                    const owner = terminationOwner.capture();
+                    if (owner) setRefundViewer({ scope: terminationOwner.scope, owner });
+                  }
+                }}>Состояние возврата</button>
+              {refundViewer?.scope === terminationOwner.scope
+                ? <ContractTerminationRefundPanel contractId={contract.id} owner={refundViewer.owner} /> : null}
+            </div>
+          ) : null}
           <div className="mt-2 text-sm">
             <DocumentSellerPicker
               kind="contract"

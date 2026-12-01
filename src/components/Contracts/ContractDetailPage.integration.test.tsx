@@ -133,6 +133,8 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getContractTerminationDebt: vi.fn(),
     createContractTerminationRemainderInvoice: vi.fn(),
     replaceContractTerminationSchedule: vi.fn(),
+    getContractTerminationRefund: vi.fn(),
+    requestContractTerminationRefund: vi.fn(),
     keepContractTerminationDebt: vi.fn(),
     recordContractTerminationWorkDispute: vi.fn(),
     sendContractTerminationWorkDetails: vi.fn(),
@@ -1445,6 +1447,61 @@ describe('ContractDetailPage integration', () => {
     expect(replace).toHaveBeenCalledWith(77, {
       draftId: draft.id, draftVersion: draft.version, reconciliationVersionId: closingVersionId,
       signatureExceptionId: undefined, version: 'schedule-v1', dueDate: '2026-05-27',
+    }, expect.any(AbortSignal));
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
+  });
+
+  it('assigns a refund only after choosing a bank account, accountant and a case document', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.tasks.canView = true;
+    const draft = { ...closingDraft, terms: 'Клиенту вернуть переплату' };
+    const check = { hasUnpaidInvoices: false, version: 'verified-refund', draft };
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue(check);
+    vi.mocked(apiService.getContractTerminationWork).mockResolvedValue({
+      date: draft.terminationDate, version: 'work-v1', paidTotal: 100000, needsReview: false, tasks: [], tariffs: [],
+      saved: { workTotal: 70000, paidTotal: 100000, difference: -30000, settlement: 'overpayment', mode: 'selected',
+        confirmedAtUtc: '2026-05-21T10:00:00Z', lines: [{ description: 'Работы', unit: 'шт', rate: 70000, quantity: 1, amount: 70000 }] },
+    });
+    vi.mocked(apiService.getContractTerminationCases).mockResolvedValue({
+      items: [{ id: 55, title: evidence.caseTitle, canUpload: true }], hasMore: false,
+    });
+    vi.mocked(apiService.getCaseDocuments).mockResolvedValue([evidenceDocument]);
+    const read = vi.mocked(apiService.getContractTerminationRefund);
+    read.mockReset().mockResolvedValue({
+      message: 'Назначьте бухгалтера',
+      offer: { amount: 30000, reconciliationVersionId: closingVersionId, earliestDueDate: '2026-05-25',
+        bankAccounts: [{ id: 71, name: 'Счёт компании' }], accountants: [{ id: 46, name: 'Бухгалтер' }], version: 'refund-v1' },
+    });
+    const request = vi.mocked(apiService.requestContractTerminationRefund);
+    request.mockReset().mockImplementationOnce(async () => {
+      const receipt = { taskId: 240, amount: 30000, purpose: 'Возврат переплаты', recipientAccountTail: '0022',
+        detailsDocumentId: 171, detailsCaseId: 55, dueAtUtc: '2026-06-10T12:00:00Z', draftVersion: 'refund-v2' };
+      read.mockResolvedValue({ message: 'Бухгалтеру назначена задача.', receipt });
+      vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({ ...check, draft: { ...draft, version: 'refund-v2' } });
+      return receipt;
+    });
+
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    fireEvent.click(await form.findByRole('button', { name: 'Рассчитать фактически оказанные услуги' }));
+    const submit = await form.findByRole('button', { name: 'Назначить возврат бухгалтеру' }) as HTMLButtonElement;
+    fireEvent.change(form.getByLabelText('Счёт компании для списания'), { target: { value: '71' } });
+    fireEvent.change(form.getByLabelText('Ответственный бухгалтер'), { target: { value: '46' } });
+    fireEvent.change(form.getByLabelText('Получатель по документу'), { target: { value: 'Синтетический клиент' } });
+    fireEvent.change(form.getByLabelText('Расчётный счёт получателя'), { target: { value: '40817810000000000022' } });
+    expect(submit.disabled).toBe(true);
+    fireEvent.click(form.getByRole('button', { name: 'Выбрать документ с реквизитами' }));
+    fireEvent.change(await form.findByLabelText('Дело'), { target: { value: '55' } });
+    fireEvent.change(await form.findByLabelText('Документ дела'), { target: { value: '171' } });
+    fireEvent.click(form.getByRole('button', { name: 'Приложить выбранный документ' }));
+    fireEvent.click(submit);
+    expect((await form.findByRole('link', { name: 'Задача возврата №240' })).getAttribute('href')).toBe('/tasks/240');
+    expect(request).toHaveBeenCalledWith(77, {
+      draftId: draft.id, draftVersion: draft.version, reconciliationVersionId: closingVersionId,
+      signatureExceptionId: undefined, version: 'refund-v1', moneyAccountId: 71, assigneeId: 46,
+      detailsDocumentId: 171, detailsDocumentVersion: 3, recipientName: 'Синтетический клиент',
+      recipientAccount: '40817810000000000022', dueDate: undefined,
     }, expect.any(AbortSignal));
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });

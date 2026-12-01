@@ -130,6 +130,9 @@ public partial class MoneyOperationsController
             && await _db.HasApprovedUserSectionPermissionAsync(User, RolePermissionCatalog.Tasks,
                 static permission => permission.CanView && permission.CanCreate, ct);
 
+    private Task<bool> HasTerminationRefundDebitAsync(int operationId, CancellationToken ct)
+        => _db.ContractTerminationRefunds.AsNoTracking().AnyAsync(item => item.DebitOperationId == operationId, ct);
+
     private Task<bool> HasLateInvoiceReceiptAsync(int operationId, CancellationToken ct)
         => _db.BankLateInvoiceReceipts.AnyAsync(receipt => receipt.MoneyOperationId == operationId
             || receipt.RefundBankOperationId == operationId, ct);

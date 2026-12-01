@@ -11,6 +11,7 @@ import { formatCurrencySmart } from '../../utils/formatters';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { ContractTerminationWorkDisputePanel } from './ContractTerminationWorkDisputePanel';
 import { ContractTerminationDebtPanel } from './ContractTerminationDebtPanel';
+import { ContractTerminationRefundPanel } from './ContractTerminationRefundPanel';
 
 type Props = {
   contractId: number;
@@ -338,6 +339,16 @@ export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion
         {source.saved || source.dispute ? <ContractTerminationWorkDisputePanel contractId={contractId} draftId={draftId}
           draftVersion={draftVersion} owner={owner} dispute={source.dispute} canReview={Boolean(source.saved?.confirmedAtUtc && !source.needsReview && !preview)}
           disabled={locked} onRefresh={() => setAttempt(value => value + 1)} submit={changeDispute} /> : null}
+        {source.saved?.settlement === 'overpayment' && !preview && !source.needsReview && (!source.dispute || source.dispute.resolvedAtUtc)
+          ? <ContractTerminationRefundPanel contractId={contractId} owner={owner}
+              revision={draftVersion + ':' + settlementRevision} disabled={locked}
+              onRequest={input => void submit('Не удалось назначить возврат.', async (signal, current) => {
+                const refund = await apiService.requestContractTerminationRefund(contractId, { ...input, draftId, draftVersion }, signal);
+                if (!current()) return;
+                if (!refund.draftVersion || refund.taskId <= 0) throw new Error('CRM не подтвердила задачу возврата.');
+                onConfirmed(refund.draftVersion);
+              })} />
+          : null}
         {source.saved?.settlement === 'debt' && !preview && !source.needsReview && (!source.dispute || source.dispute.resolvedAtUtc)
           ? <ContractTerminationDebtPanel key={debtReload} contractId={contractId} draftId={draftId} draftVersion={draftVersion}
             settlementRevision={settlementRevision} owner={owner} disabled={locked} onKeep={debt => void keepDebt(debt)}

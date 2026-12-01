@@ -73,6 +73,8 @@ public partial class ContractsController
                     await ReadTerminationReversalsAsync(contract, ct), ct) is { } debtError)
                 return debtError;
 
+            if (await CheckTerminationRefundAsync(contract, draft, work, act, proof, ct) is { } refundError)
+                return refundError;
             await lease.CommitAsync(ct);
             return new TerminationReadinessProof(act.VersionId, act.Fingerprint, proof, act.SignatureExceptionId);
         }, ct);
