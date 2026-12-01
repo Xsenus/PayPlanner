@@ -5095,6 +5095,9 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .IsConcurrencyToken()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("WorkReviewJson")
+                        .HasColumnType("text");
+
                     b.HasKey("Id");
 
                     b.HasIndex("ConfirmationCaseId");

@@ -3909,6 +3909,18 @@ export class ApiService {
     return this.request<ContractTerminationCheck>(`/contracts/${id}/termination-check`, { signal, cache: 'no-store' });
   }
 
+  async getContractTerminationWork(id: number, draftId: string, draftVersion: string, signal: AbortSignal) {
+    return this.request<ContractTerminationWorkReview>(
+      `/contracts/${id}/termination-work${buildQuery({ draftId, draftVersion })}`, { signal, cache: 'no-store' },
+    );
+  }
+
+  async calculateContractTerminationWork(id: number, input: ContractTerminationWorkCalculation, signal: AbortSignal) {
+    return this.request<{ result: ContractTerminationWorkResult; resultVersion: string; draftVersion?: string | null }>(
+      `/contracts/${id}/termination-work`, { method: 'POST', body: JSON.stringify(input), signal, cache: 'no-store' },
+    );
+  }
+
   async getContractTerminationReconciliationReadiness(
     id: number, draftId: string, draftVersion: string, date: string, signal: AbortSignal,
   ) {
@@ -10392,6 +10404,9 @@ import type {
   ContractTerminationReconciliationObjection,
   ContractTerminationReconciliationAcceptance,
   ContractTerminationReconciliationSignatureException,
+  ContractTerminationWorkCalculation,
+  ContractTerminationWorkResult,
+  ContractTerminationWorkReview,
   ContractTerminationReconciliationDisputeFiles,
   ContractTerminationDisputeProtocolInput,
   ContractTerminationReconciliationRejection,

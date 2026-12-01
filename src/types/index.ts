@@ -4112,6 +4112,51 @@ export interface ContractTerminationReconciliationRejection {
   recordedAtUtc: string;
 }
 
+export type ContractTerminationWorkMode = 'all' | 'selected' | 'none';
+
+export interface ContractTerminationWorkLineInput {
+  taskId?: number;
+  description?: string;
+  unit?: string;
+  quantity: number;
+  rate: number;
+  useRecordedTime: boolean;
+  serviceId?: number;
+}
+
+export interface ContractTerminationWorkCalculation {
+  draftId: string;
+  draftVersion: string;
+  version: string;
+  mode: ContractTerminationWorkMode;
+  decisionNote: string;
+  lines: ContractTerminationWorkLineInput[];
+  resultVersion?: string;
+}
+
+export interface ContractTerminationWorkResult {
+  workTotal: number;
+  paidTotal: number;
+  difference: number;
+  settlement: 'debt' | 'overpayment' | 'balanced';
+  mode: ContractTerminationWorkMode;
+  decisionNote?: string | null;
+  confirmedAtUtc?: string | null;
+  lines: Array<{ taskId?: number | null; description: string; unit: string; quantity: number; rate: number;
+    amount: number; workSeconds?: number | null; serviceId?: number | null }>;
+}
+
+export interface ContractTerminationWorkReview {
+  date: string;
+  version: string;
+  paidTotal: number;
+  tasks: Array<{ id: number; title: string; caseTitle?: string | null; status: string; canInclude: boolean;
+    completedOn?: string | null; workSeconds: number; hasCompleteTime: boolean; reviewNote?: string | null }>;
+  tariffs: Array<{ id: number; name: string; unit: string; price: number }>;
+  saved?: ContractTerminationWorkResult | null;
+  needsReview: boolean;
+}
+
 export interface ContractTerminationReconciliationSignatureException {
   eligibleAfterUtc?: string | null;
   canApprove: boolean;

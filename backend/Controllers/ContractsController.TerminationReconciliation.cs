@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -43,7 +44,11 @@ public partial class ContractsController
     }
 
     private sealed record ReconciliationPreviewSource(int CompanyId, int? ClientId, int? LegalEntityId, int? BranchId,
-        string ContractNumber, ContractTerminationReconciliationDto Preview);
+        string ContractNumber, ContractTerminationReconciliationDto Preview)
+    {
+        [JsonIgnore]
+        public decimal NetPaidThroughDate { get; init; }
+    }
 
     private async Task<ActionResult<ReconciliationPreviewSource>> CalculateTerminationReconciliationAsync(
         Contract contract, DateOnly date, CancellationToken ct)
@@ -141,8 +146,9 @@ public partial class ContractsController
         var reversals = await ReadTerminationReversalsAsync(contract, ct);
         var (rows, issue) = BuildTerminationReconciliationRows(invoices, payments, acts, movements, balanceRows, reversals, date);
         if (issue is not null) return Conflict(new { message = issue });
-        var opening = rows!.Where(row => row.Date < from).Sum(row => row.Debit - row.Credit);
-        var period = rows!.Where(row => row.Date >= from).OrderBy(row => row.Date).ThenBy(row => row.Kind, StringComparer.Ordinal)
+        var financialRows = rows!;
+        var opening = financialRows.Where(row => row.Date < from).Sum(row => row.Debit - row.Credit);
+        var period = financialRows.Where(row => row.Date >= from).OrderBy(row => row.Date).ThenBy(row => row.Kind, StringComparer.Ordinal)
             .ThenBy(row => row.SourceId).ToArray();
         var preview = new ContractTerminationReconciliationDto(company, party!.Name, from, date, opening,
             period.Where(row => row.Kind is "invoice" or "act" or "accrual").Sum(row => row.Debit),
@@ -150,7 +156,11 @@ public partial class ContractsController
             period.Sum(row => row.Credit),
             period.Where(row => row.Kind is "refund" or "creditTransfer").Sum(row => row.Debit),
             opening + period.Sum(row => row.Debit - row.Credit), period);
-        return new ReconciliationPreviewSource(companyId.Value, party.ClientId, party.LegalEntityId, contract.SellerBranchId, contract.Number, preview);
+        var netPaid = financialRows.Sum(row => row.Kind is "refund" or "creditTransfer" ? -row.Debit : row.Credit);
+        return new ReconciliationPreviewSource(companyId.Value, party.ClientId, party.LegalEntityId, contract.SellerBranchId, contract.Number, preview)
+        {
+            NetPaidThroughDate = netPaid,
+        };
     }
 
     private async Task<BankStatementImportAccessContext?> ResolveTerminationReconciliationAccessAsync(CancellationToken ct)

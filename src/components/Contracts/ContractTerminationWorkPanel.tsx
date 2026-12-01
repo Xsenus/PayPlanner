@@ -1,0 +1,269 @@
+import { useEffect, useRef, useState } from 'react';
+import type { DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
+import { apiService } from '../../services/api';
+import type {
+  ContractTerminationWorkCalculation, ContractTerminationWorkMode, ContractTerminationWorkResult, ContractTerminationWorkReview,
+} from '../../types';
+import { toRuDate } from '../../utils/dateUtils';
+import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { formatCurrencySmart } from '../../utils/formatters';
+import { SystemCheckbox } from '../ui/SystemCheckbox';
+
+type Props = {
+  contractId: number;
+  draftId: string;
+  draftVersion: string;
+  owner: DocumentDeliveryRead;
+  disabled: boolean;
+  onConfirmed: (version: string) => void;
+  onWorkingChanged: (working: boolean) => void;
+};
+type Row = {
+  key: number;
+  taskId?: number;
+  description: string;
+  quantity: string;
+  unit: string;
+  rate: string;
+  hourly: boolean;
+  selected: boolean;
+  serviceId?: number;
+};
+
+const fieldStyle = 'min-w-0 rounded border border-slate-300 px-2 py-1 text-sm disabled:opacity-60';
+const blankRow = (key: number): Row => ({ key, description: '', quantity: '1', unit: 'шт', rate: '', hourly: false, selected: true });
+const money = (value: number) => formatCurrencySmart(value).full;
+const parseNumber = (value: string) => Number(value.trim().replace(',', '.'));
+const hourlyUnit = (unit: string) => ['час', 'ч', 'ч.'].includes(unit.trim().toLowerCase());
+const modes: Array<{ value: ContractTerminationWorkMode; label: string }> = [
+  { value: 'all', label: 'Все подтверждённые задачи' },
+  { value: 'selected', label: 'Изменить перечень' },
+  { value: 'none', label: 'Работ не было' },
+];
+
+function workState(source: ContractTerminationWorkReview) {
+  const savedByTask = new Map(source.saved?.lines.filter(line => line.taskId != null).map(line => [line.taskId, line]));
+  const rows = source.tasks.filter(task => task.canInclude).map(task => {
+    const saved = savedByTask.get(task.id);
+    return {
+      ...blankRow(task.id), taskId: task.id, description: task.title, rate: saved ? String(saved.rate) : '',
+      quantity: saved && saved.workSeconds == null ? String(saved.quantity) : '1',
+      unit: saved?.unit ?? 'шт', hourly: task.hasCompleteTime && saved?.workSeconds != null,
+      selected: !source.saved || source.saved.mode === 'all' || Boolean(saved),
+      serviceId: saved?.serviceId ?? undefined,
+    };
+  });
+  const manual = source.saved?.lines.filter(line => line.taskId == null) ?? [];
+  return [...rows, ...manual.map((line, index) => ({
+    ...blankRow(-1 - index), description: line.description, rate: String(line.rate), unit: line.unit,
+    quantity: String(line.quantity), serviceId: line.serviceId ?? undefined,
+  }))];
+}
+
+export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion, owner, disabled, onConfirmed, onWorkingChanged }: Props) {
+  const [source, setSource] = useState<ContractTerminationWorkReview>();
+  const [rows, setRows] = useState<Row[]>([]);
+  const [mode, setMode] = useState<ContractTerminationWorkMode>('all');
+  const [note, setNote] = useState('');
+  const [rateFor, setRateFor] = useState<number>();
+  const [preview, setPreview] = useState<{ result: ContractTerminationWorkResult; request: ContractTerminationWorkCalculation }>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const pending = useRef<AbortController | null>(null);
+  const manualKey = useRef(-1);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const current = () => !controller.signal.aborted && owner.isCurrent();
+    void apiService.getContractTerminationWork(contractId, draftId, draftVersion, controller.signal).then(result => {
+      if (!current()) return;
+      const nextRows = workState(result);
+      setRows(nextRows);
+      manualKey.current = Math.min(0, ...nextRows.map(row => row.key)) - 1;
+      setMode(result.saved?.mode ?? 'all');
+      setNote(result.saved?.decisionNote ?? '');
+      setSource(result);
+      setError('');
+    }).catch(failure => {
+      if (current()) setError(extractDisplayErrorMessage(failure, 'Не удалось загрузить работы по договору.'));
+    });
+    return () => controller.abort();
+  }, [attempt, contractId, draftId, draftVersion, owner]);
+  useEffect(() => () => {
+    pending.current?.abort();
+    onWorkingChanged(false);
+  }, [onWorkingChanged]);
+
+  const selectedRows = rows.filter(row => mode === 'all' ? row.taskId !== undefined : row.selected);
+  const entered = mode === 'none' || selectedRows.length > 0 && selectedRows.every(row =>
+    Number.isFinite(parseNumber(row.rate)) && parseNumber(row.rate) > 0
+    && (row.hourly || Number.isFinite(parseNumber(row.quantity)) && parseNumber(row.quantity) > 0)
+    && (row.taskId || row.description.trim()));
+  const canEstimate = Boolean(entered && (mode === 'all' || note.trim()));
+
+  const edit = (key: number, change: Partial<Row>) => {
+    setRows(previous => previous.map(row => row.key === key ? { ...row, ...change } : row));
+    setPreview(undefined);
+  };
+
+  const calculate = async (confirm: boolean) => {
+    if (!source || pending.current || disabled || !owner.isCurrent() || (confirm ? !preview : !canEstimate)) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true);
+    onWorkingChanged(true);
+    setError('');
+    const request: ContractTerminationWorkCalculation = confirm && preview ? preview.request : {
+      draftId, draftVersion, version: source.version, mode, decisionNote: note.trim(),
+      lines: mode === 'none' ? [] : selectedRows.map(row => ({
+        taskId: row.taskId, description: row.taskId ? undefined : row.description.trim(), unit: row.unit,
+        quantity: row.hourly ? 1 : parseNumber(row.quantity), rate: parseNumber(row.rate),
+        useRecordedTime: row.hourly, serviceId: row.serviceId,
+      })),
+    };
+    try {
+      const response = await apiService.calculateContractTerminationWork(contractId, request, controller.signal);
+      if (controller.signal.aborted || !owner.isCurrent()) return;
+      if (confirm) {
+        if (!response.draftVersion || response.draftVersion === draftVersion || !response.result.confirmedAtUtc)
+          throw new Error('CRM не подтвердила сохранение расчёта.');
+        onConfirmed(response.draftVersion);
+      } else {
+        if (!response.resultVersion) throw new Error('CRM не вернула подтверждаемый итог расчёта.');
+        setPreview({ result: response.result, request: { ...request, resultVersion: response.resultVersion } });
+      }
+    } catch (failure) {
+      if (!controller.signal.aborted && owner.isCurrent())
+        setError(extractDisplayErrorMessage(failure, 'Не удалось рассчитать работы.'));
+    } finally {
+      if (pending.current === controller) pending.current = null;
+      if (!controller.signal.aborted && owner.isCurrent()) {
+        setBusy(false);
+        onWorkingChanged(false);
+      }
+    }
+  };
+
+  const locked = disabled || busy;
+  const display = preview?.result ?? source?.saved;
+  const taskById = new Map(source?.tasks.map(task => [task.id, task]));
+
+  return (
+    <section aria-label="Расчёт фактически оказанных услуг" className="space-y-2 rounded border border-slate-200 p-2 text-sm">
+      {error ? <div className="space-y-1">
+        <p role="alert" className="text-red-700">{error}</p>
+        <button type="button" disabled={locked} className="text-blue-700 underline"
+          onClick={() => { setError(''); setPreview(undefined); setSource(undefined); setAttempt(value => value + 1); }}>
+          Обновить список работ
+        </button>
+      </div> : null}
+      {!source && !error ? <p role="status">Загружаем задачи и оплаты…</p> : null}
+      {source ? <>
+        <p>На {toRuDate(source.date)} оплачено с учётом возвратов и зачётов {money(source.paidTotal)}.</p>
+        {source.tasks.length ? <details>
+          <summary className="cursor-pointer text-blue-700">Задачи по договору</summary>
+          <ul className="max-h-48 space-y-1 overflow-auto py-1">
+            {source.tasks.map(task => <li key={task.id} className="border-b border-slate-100 py-1">
+              <span className="font-medium">{task.title}</span> {' · '}
+              <span>{task.canInclude ? 'Выполнена на дату расчёта' : task.reviewNote ?? (task.status === 'cancelled' ? 'Отменена' : 'Не завершена')}</span>
+              {task.completedOn ? <span> {' · '}{toRuDate(task.completedOn)}</span> : null}
+              {task.caseTitle ? <span> {' · '}{task.caseTitle}</span> : null}
+            </li>)}
+          </ul>
+        </details> : <p>По договору нет доступных задач на выбранную дату.</p>}
+        <label className="grid gap-1">Как определить объём работ
+          <select className={fieldStyle} value={mode} disabled={locked}
+            onChange={event => { setMode(event.target.value as ContractTerminationWorkMode); setPreview(undefined); }}>
+            {modes.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </select>
+        </label>
+        {mode !== 'all' ? <label className="grid gap-1">Основание расчёта
+          <textarea className={fieldStyle} value={note} rows={2} maxLength={1000} disabled={locked}
+            onChange={event => { setNote(event.target.value); setPreview(undefined); }} />
+        </label> : null}
+        {mode !== 'none' ? <div className="space-y-2">
+          <p>Проверьте цены по договору и прайсу. Для почасовой работы выберите фактическое время задачи.</p>
+          {rows.filter(row => mode !== 'all' || row.taskId !== undefined).map(row => {
+            const task = row.taskId ? taskById.get(row.taskId) : undefined;
+            const editable = !locked && (mode === 'all' || row.selected);
+            return <div key={row.key} className="space-y-1 rounded border border-slate-200 p-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {task ? <label className="flex items-center gap-2">
+                  {mode === 'selected' ? <SystemCheckbox checked={row.selected} disabled={locked}
+                    onChange={event => edit(row.key, { selected: event.target.checked })} /> : null}
+                  <span className="font-medium">{task.title}</span>
+                </label> : <>
+                  <input aria-label="Название работы" placeholder="Название работы" maxLength={500} value={row.description}
+                    disabled={!editable} className={fieldStyle} onChange={event => edit(row.key, { description: event.target.value })} />
+                  <button type="button" className="text-slate-700 underline" disabled={locked} onClick={() => {
+                    setRows(previous => previous.filter(item => item.key !== row.key));
+                    setPreview(undefined);
+                  }}>Убрать работу</button>
+                </>}
+              </div>
+              <div className="flex flex-wrap items-end gap-2">
+                {task?.hasCompleteTime ? <label className="flex items-center gap-1">
+                  <SystemCheckbox checked={row.hourly} disabled={!editable}
+                    onChange={event => edit(row.key, { hourly: event.target.checked, serviceId: undefined })} />
+                  По времени ({(task.workSeconds / 3600).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} ч)
+                </label> : null}
+                {!row.hourly ? <>
+                  <label className="grid gap-1">Количество
+                    <input inputMode="decimal" value={row.quantity} className={`${fieldStyle} w-20`} disabled={!editable}
+                      onChange={event => edit(row.key, { quantity: event.target.value })} />
+                  </label>
+                  <label className="grid gap-1">Единица
+                    <input value={row.unit} maxLength={32} className={`${fieldStyle} w-24`} disabled={!editable}
+                      onChange={event => edit(row.key, { unit: event.target.value, serviceId: undefined })} />
+                  </label>
+                </> : null}
+                <label className="grid gap-1">{row.hourly ? 'Ставка за час, ₽' : 'Цена за единицу, ₽'}
+                  <input inputMode="decimal" value={row.rate} className={`${fieldStyle} w-32`} disabled={!editable}
+                    onChange={event => edit(row.key, { rate: event.target.value, serviceId: undefined })} />
+                </label>
+                {source.tariffs.length ? <button type="button" disabled={!editable} className="pb-1 text-blue-700 underline"
+                  onClick={() => setRateFor(current => current === row.key ? undefined : row.key)}>Выбрать тариф</button> : null}
+              </div>
+              {rateFor === row.key ? <label className="grid gap-1">Тариф из прайса
+                <select className={fieldStyle} value={row.serviceId ?? ''} disabled={!editable} onChange={event => {
+                  const service = source.tariffs.find(tariff => tariff.id === Number(event.target.value));
+                  if (!service) return;
+                  edit(row.key, { serviceId: service.id, rate: String(service.price), unit: service.unit,
+                    hourly: Boolean(task?.hasCompleteTime && hourlyUnit(service.unit)) });
+                  setRateFor(undefined);
+                }}>
+                  <option value="">Выберите услугу</option>
+                  {source.tariffs.map(tariff => <option key={tariff.id} value={tariff.id}>
+                    {tariff.name} · {money(tariff.price)} / {tariff.unit}
+                  </option>)}
+                </select>
+              </label> : null}
+            </div>;
+          })}
+          {mode === 'selected' ? <button type="button" disabled={locked} className="text-blue-700 underline"
+            onClick={() => {
+              const key = manualKey.current--;
+              setRows(previous => [...previous, blankRow(key)]);
+              setPreview(undefined);
+            }}>
+            Добавить работу вручную
+          </button> : null}
+        </div> : null}
+        <button type="button" className="rounded border px-2 py-1 disabled:opacity-50" disabled={locked || !canEstimate}
+          onClick={() => void calculate(false)}>{busy ? 'Проверяем данные…' : 'Рассчитать стоимость работ'}</button>
+        {display ? <div className="space-y-2 border-t border-slate-200 pt-2" aria-label="Итог расчёта работ">
+          <p className="font-medium">{preview ? 'Расчёт к подтверждению' : source.needsReview ? 'Сохранённый расчёт требует проверки' : 'Расчёт подтверждён'}</p>
+          {display.lines.length ? <ul className="max-h-48 space-y-1 overflow-auto">
+            {display.lines.map((line, index) => <li key={line.taskId ?? -index - 1}>{line.description} · {money(line.amount)}</li>)}
+          </ul> : null}
+          <p>Стоимость работ {money(display.workTotal)}. Оплачено {money(display.paidTotal)}.</p>
+          <p>{display.settlement === 'balanced' ? 'Расчёты сходятся.'
+            : `${display.settlement === 'debt' ? 'Долг клиента' : 'Переплата клиента'} ${money(Math.abs(display.difference))}.`}</p>
+          {preview ? <button type="button" disabled={locked} className="font-medium text-blue-700 underline"
+            onClick={() => void calculate(true)}>Подтвердить расчёт</button> : null}
+        </div> : null}
+      </> : null}
+    </section>
+  );
+}

@@ -18,6 +18,7 @@ const { dialogConfirmMock, dialogPromptMock, rolePermissionsResult, authState, d
     accounts: { canView: true, canCreate: false, canEdit: false, canDelete: false },
     acts: { canView: true, canCreate: false, canEdit: false, canDelete: false, canExport: false },
     cases: { canView: true, canEdit: false },
+    tasks: { canView: false, viewScope: 'all' },
     payments: { canView: true, canCreate: false, canEdit: false, canDelete: false },
     contracts: { canView: true, canCreate: false, canEdit: false, canDelete: false, canExport: true, viewScope: 'all' },
   },
@@ -125,6 +126,8 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getPaymentsV2: vi.fn(),
     getClientsV2: vi.fn(),
     getContractTerminationCheck: vi.fn(),
+    getContractTerminationWork: vi.fn(),
+    calculateContractTerminationWork: vi.fn(),
     getContractTerminationReconciliationReadiness: vi.fn(),
     getContractTerminationReconciliationSignatureException: vi.fn(),
     approveContractTerminationReconciliationSignatureException: vi.fn(),
@@ -226,6 +229,9 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getPaymentsV2).mockReset();
     vi.mocked(apiService.getClientsV2).mockReset();
     vi.mocked(apiService.getContractTerminationCheck).mockReset();
+    vi.mocked(apiService.getContractTerminationWork).mockReset();
+    vi.mocked(apiService.calculateContractTerminationWork).mockReset();
+    rolePermissionsResult.tasks.canView = false;
     vi.mocked(apiService.getContractTerminationReconciliation).mockReset();
     vi.mocked(apiService.getContractTerminationReconciliationVersions).mockReset().mockResolvedValue({ items: [], hasMore: false });
     vi.mocked(apiService.getContractTerminationReconciliationVersionSnapshot).mockReset();
@@ -1184,6 +1190,48 @@ describe('ContractDetailPage integration', () => {
     id: 'closing-draft', version: 'closing-draft-v1', step: 'Conditions' as const,
     terminationDate: '2026-05-22', needsReview: false, updatedAtUtc: '2026-05-21T12:00:00Z',
   };
+
+  it('reviews recorded work with a server-confirmed price before storing the calculation', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.tasks.canView = true;
+    const draft = { ...closingDraft, terms: 'Проверить стоимость работ' };
+    const check = { hasUnpaidInvoices: false, version: 'reviewed-invoices', draft };
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue(check);
+    const source = {
+      date: draft.terminationDate, version: 'source-version', paidTotal: 600, needsReview: false,
+      tasks: [{ id: 801, title: 'Подготовка документов', status: 'done', canInclude: true, workSeconds: 4500, hasCompleteTime: true }],
+      tariffs: [{ id: 77, name: 'Подготовка документов по часам', unit: 'час', price: 800 }],
+    };
+    vi.mocked(apiService.getContractTerminationWork).mockResolvedValue(source);
+    const result = { workTotal: 1000, paidTotal: 600, difference: 400, settlement: 'debt' as const, mode: 'all' as const,
+      lines: [{ taskId: 801, description: 'Подготовка документов', unit: 'час', quantity: 1.25, rate: 800, amount: 1000, workSeconds: 4500 }] };
+    const calculate = vi.mocked(apiService.calculateContractTerminationWork);
+    calculate.mockResolvedValueOnce({ result, resultVersion: 'calculated-version' }).mockImplementationOnce(async () => {
+      const saved = { ...result, confirmedAtUtc: '2026-05-21T10:00:00Z' };
+      vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({ ...check, draft: { ...draft, version: 'work-saved-v2' } });
+      vi.mocked(apiService.getContractTerminationWork).mockResolvedValue({ ...source, saved });
+      return { result: saved, resultVersion: '', draftVersion: 'work-saved-v2' };
+    });
+
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    fireEvent.click(await form.findByRole('button', { name: 'Рассчитать фактически оказанные услуги' }));
+    fireEvent.click(await form.findByRole('button', { name: 'Выбрать тариф' }));
+    fireEvent.change(form.getByLabelText('Тариф из прайса'), { target: { value: '77' } });
+    fireEvent.click(form.getByRole('button', { name: 'Рассчитать стоимость работ' }));
+    expect(await form.findByText(/Долг клиента/)).toBeTruthy();
+    const request = {
+      draftId: draft.id, draftVersion: draft.version, version: source.version, mode: 'all', decisionNote: '',
+      lines: [{ taskId: 801, description: undefined, unit: 'час', rate: 800, quantity: 1, useRecordedTime: true, serviceId: 77 }],
+    };
+    expect(calculate).toHaveBeenNthCalledWith(1, 77, request, expect.any(AbortSignal));
+    fireEvent.click(form.getByRole('button', { name: 'Подтвердить расчёт' }));
+    expect(await form.findByText('Расчёт подтверждён')).toBeTruthy();
+    expect(calculate).toHaveBeenNthCalledWith(2, 77, { ...request, resultVersion: 'calculated-version' }, expect.any(AbortSignal));
+    expect(apiService.getContractTerminationWork).toHaveBeenCalledWith(77, draft.id, 'work-saved-v2', expect.any(AbortSignal));
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
+  });
 
   async function submitReadyTermination(form: ReturnType<typeof within>) {
     await form.findByText('Подписанный акт соответствует текущему расчёту.');

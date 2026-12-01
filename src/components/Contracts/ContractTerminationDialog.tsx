@@ -12,6 +12,7 @@ import { ContractTerminationEvidencePicker } from './ContractTerminationEvidence
 import { ContractTerminationInvoiceReview } from './ContractTerminationInvoiceReview';
 import { ContractTerminationRequestPanel } from './ContractTerminationRequestPanel';
 import { ContractTerminationReconciliationPanel } from './ContractTerminationReconciliationPanel';
+import { ContractTerminationWorkPanel } from './ContractTerminationWorkPanel';
 import { todayYMD, toDateInputValue, toRuDate } from '../../utils/dateUtils';
 import { hasOpenTerminationInstallments } from '../../utils/contracts';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -29,6 +30,7 @@ type Props = {
   number: string;
   requiresReason: boolean;
   canViewInvoices: boolean;
+  canReviewWork: boolean;
   canSendReconciliation: boolean;
   canReadReconciliationSignature: boolean;
   canRecordReconciliationSignature: boolean;
@@ -74,7 +76,7 @@ const checkInvoices = async (id: number, signal: AbortSignal) => {
 };
 
 export function ContractTerminationDialog({
-  contractId, number, requiresReason, canViewInvoices, canSendReconciliation, canReadReconciliationSignature,
+  contractId, number, requiresReason, canViewInvoices, canReviewWork, canSendReconciliation, canReadReconciliationSignature,
   canRecordReconciliationSignature, owner, onClose, onSubmit, onWaitingChange, onDownloadPackage,
 }: Props) {
   const { confirm } = useDialog();
@@ -97,6 +99,8 @@ export function ContractTerminationDialog({
   const [reviewChanged, setReviewChanged] = useState(false);
   const [checkAttempt, setCheckAttempt] = useState(0);
   const [busy, setBusy] = useState<'save' | 'finish' | 'request' | 'suspension' | 'reversal' | 'package' | null>(null);
+  const [workOpen, setWorkOpen] = useState(false);
+  const [workPending, setWorkPending] = useState(false);
   const [postedReversal, setPostedReversal] = useState('');
   const [readinessAttempt, setReadinessAttempt] = useState(0);
   const [readiness, setReadiness] = useState<{ key: string; versionId?: string; signatureExceptionId?: string; message?: string }>();
@@ -169,7 +173,7 @@ export function ContractTerminationDialog({
     && draft.terms.trim() === (baseDraft?.terms ?? '') && draft.reason.trim() === (baseDraft?.reason ?? '')
     && draft.financialTerms.trim() === (baseDraft?.financialTerms ?? '');
   const downloadPackage = async () => {
-    if (submission.current || !owner.isCurrent() || !onDownloadPackage || !baseDraft || !packageReady) return;
+    if (submission.current || workPending || !owner.isCurrent() || !onDownloadPackage || !baseDraft || !packageReady) return;
     const controller = new AbortController();
     submission.current = controller;
     setBusy('package');
@@ -189,7 +193,7 @@ export function ContractTerminationDialog({
   };
 
   const submit = async (action: 'save' | 'finish') => {
-    if (submission.current || !owner.isCurrent() || !summary || draftChanged || choosingConfirmation || askingConfirmation) return;
+    if (submission.current || workPending || !owner.isCurrent() || !summary || draftChanged || choosingConfirmation || askingConfirmation) return;
     if (action === 'finish' && (!validDraft || !confirmation || !baseDraft || !reconciliationVersionId
       || hasOpenInstallments || hasSuspendedInstallments)) return;
     const controller = new AbortController();
@@ -407,6 +411,24 @@ export function ContractTerminationDialog({
             {hasOpenInstallments ? (
               <p className="text-sm text-slate-600">Выбор сохранится в черновике. Для оформления расторжения завершите сверку оставшихся взносов в разделе «Счета».</p>
             ) : null}
+            {canReviewWork ? <div className="space-y-2">
+              <button type="button" className="font-medium text-blue-700 underline disabled:opacity-50"
+                disabled={!savedDateMatches || draftChanged || busy !== null || workPending}
+                aria-expanded={workOpen} onClick={() => setWorkOpen(value => !value)}>
+                {workOpen ? 'Скрыть расчёт работ' : 'Рассчитать фактически оказанные услуги'}
+              </button>
+              {!savedDateMatches ? <p className="text-sm text-slate-600">Для расчёта работ сохраните черновик с датой расторжения.</p> : null}
+              {workOpen && baseDraft && savedDateMatches && !draftChanged ? (
+                <ContractTerminationWorkPanel key={baseDraft.version} contractId={contractId} draftId={baseDraft.id}
+                  draftVersion={baseDraft.version} owner={owner} disabled={busy !== null}
+                  onWorkingChanged={setWorkPending}
+                  onConfirmed={version => {
+                    setBaseDraft(previous => previous ? { ...previous, version } : previous);
+                    setSummary(previous => previous?.draft ? { ...previous, draft: { ...previous.draft, version } } : previous);
+                    setCheckAttempt(value => value + 1);
+                  }} />
+              ) : null}
+            </div> : null}
             {canViewInvoices && summary && !draftChanged && draft.date ? (
               <ContractTerminationReconciliationPanel key={`${contractId}:${draft.date}:${summary.version}`}
                 contractId={contractId} date={draft.date} savedDraft={baseDraft} canSend={canSendReconciliation}
@@ -507,7 +529,7 @@ export function ContractTerminationDialog({
           ) : null}
           <div className="flex flex-wrap justify-end gap-2">
             {onDownloadPackage && baseDraft ? (
-              <button type="button" disabled={busy !== null || !packageReady} onClick={() => void downloadPackage()}
+              <button type="button" disabled={busy !== null || workPending || !packageReady} onClick={() => void downloadPackage()}
                 title={packageReady ? undefined : 'Сохраните условия, приложите подтверждение и проверьте акт сверки'}
                 className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">
                 {busy === 'package' ? 'Готовим комплект…' : 'Скачать комплект'}
@@ -515,11 +537,11 @@ export function ContractTerminationDialog({
             ) : null}
             <button type="button" disabled={busy !== null} onClick={close}
               className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">Закрыть</button>
-            <button type="button" disabled={busy !== null || !summary || draftChanged || choosingConfirmation || askingConfirmation} onClick={() => void submit('save')}
+            <button type="button" disabled={busy !== null || workPending || !summary || draftChanged || choosingConfirmation || askingConfirmation} onClick={() => void submit('save')}
               className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">
               {busy === 'save' ? 'Сохраняем черновик…' : 'Сохранить черновик'}
             </button>
-            <button type="submit" disabled={busy !== null || !summary || draftChanged || choosingConfirmation || askingConfirmation || !validDraft || !confirmation || !reconciliationVersionId
+            <button type="submit" disabled={busy !== null || workPending || !summary || draftChanged || choosingConfirmation || askingConfirmation || !validDraft || !confirmation || !reconciliationVersionId
               || hasOpenInstallments || hasSuspendedInstallments} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
               {busy === 'finish' ? 'Проверяем расторжение…' : 'Оформить расторжение'}
             </button>

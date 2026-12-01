@@ -163,6 +163,9 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
         await LockAsync(Root.ClientCaseDocuments, Ids(documentIds), ct);
     }
 
+    public Task AcquireTerminationWorkTasksAsync(IEnumerable<int> taskIds, CancellationToken ct)
+        => LockAsync(Root.Tasks, Ids(taskIds), ct);
+
     private static void RequireCleanTracker(PaymentContext db)
     {
         db.ChangeTracker.DetectChanges();
@@ -286,6 +289,7 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
             Root.Contracts => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Contracts\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
             Root.Clients => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Clients\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
             Root.LegalEntities => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"LegalEntities\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
+            Root.Tasks => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"TaskJournalItems\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
             _ => throw new ArgumentOutOfRangeException(nameof(root)),
         };
         await query.ToArrayAsync(ct);
@@ -331,7 +335,7 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
         }
     }
 
-    private enum Root { Invoices, Payments, Acts, Contracts, Clients, LegalEntities, ClientCases, ClientCaseDocuments }
+    private enum Root { Invoices, Payments, Acts, Contracts, Clients, LegalEntities, ClientCases, ClientCaseDocuments, Tasks }
     private sealed class SourceChangedException : Exception { }
     private sealed class SourceGraphTooLargeException : Exception { }
     private sealed record ActRoot(int Id, int? InvoiceId, int? ClientId, int? LegalEntityId);

@@ -2389,6 +2389,7 @@ export function ContractDetailPage({
         && canTerminate && !isTerminated && !isCancelled && !editMode ? (
           <ContractTerminationDialog contractId={contract.id} number={contract.number || String(contract.id)}
             requiresReason={requiresFinancialActionReason} canViewInvoices={canViewInvoices}
+            canReviewWork={canViewInvoices && Boolean(rolePermissions.tasks?.canView) && rolePermissions.cases.canView}
             canSendReconciliation={rolePermissions.acts.canView && rolePermissions.acts.canExport}
             canReadReconciliationSignature={rolePermissions.cases.canView}
             canRecordReconciliationSignature={rolePermissions.acts.canView && rolePermissions.acts.canEdit

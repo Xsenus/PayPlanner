@@ -67,6 +67,7 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
             Assert.Equal(19, error.SqliteErrorCode);
         }
         db.ChangeTracker.Clear();
+        await db.Database.MigrateAsync();
         Assert.False(db.Database.HasPendingModelChanges());
         var rows = await db.ContractTerminationProcesses.AsNoTracking().ToArrayAsync();
         Assert.Equal(2, rows.Length);
@@ -136,6 +137,7 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
             var revert = await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(previous));
             Assert.Equal(19, revert.SqliteErrorCode);
         }
+        await db.Database.MigrateAsync();
         Assert.False(db.Database.HasPendingModelChanges());
         var retained = await db.ContractTerminationProcesses.AsNoTracking().SingleAsync();
         Assert.Equal(evidence.Id, retained.ConfirmationDocumentId);
@@ -240,8 +242,7 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         db.Add(contract);
         await db.SaveChangesAsync();
         var draft = Draft(contract.Id, "Условия до обновления");
-        db.Add(draft);
-        await db.SaveChangesAsync();
+        await SeedPreviousDraftAsync(db, draft);
         db.ChangeTracker.Clear();
 
         await db.Database.MigrateAsync();
@@ -298,11 +299,11 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         db.Add(contract);
         await db.SaveChangesAsync();
         var draft = Draft(contract.Id, "Условия до добавления почты");
-        db.Add(draft);
+        await SeedPreviousDraftAsync(db, draft);
         var version = new ContractTerminationReconciliationVersion
         {
             Id = Guid.NewGuid(),
-            Process = draft,
+            ProcessId = draft.Id,
             CompanyId = 1,
             ClientId = 2,
             PeriodFrom = new DateOnly(2026, 5, 1),
@@ -376,10 +377,11 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         db.Add(contract);
         await db.SaveChangesAsync();
         var draft = Draft(contract.Id, "Черновик до появления подписей");
+        await SeedPreviousDraftAsync(db, draft);
         var version = new ContractTerminationReconciliationVersion
         {
             Id = Guid.NewGuid(),
-            Process = draft,
+            ProcessId = draft.Id,
             CompanyId = 1,
             ClientId = 2,
             PeriodFrom = new DateOnly(2026, 5, 1),
@@ -390,7 +392,7 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
             PreparedByUserId = 3,
             PreparedAtUtc = DateTime.UnixEpoch,
         };
-        db.AddRange(draft, version);
+        db.Add(version);
         await db.SaveChangesAsync();
         await SeedUntrackedDeliveryAsync(db, version.Id, "signature-migration@example.test");
         db.ChangeTracker.Clear();
@@ -457,10 +459,11 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         db.Add(contract);
         await db.SaveChangesAsync();
         var draft = Draft(contract.Id, "Черновик до появления разногласий");
+        await SeedPreviousDraftAsync(db, draft);
         var version = new ContractTerminationReconciliationVersion
         {
             Id = Guid.NewGuid(),
-            Process = draft,
+            ProcessId = draft.Id,
             CompanyId = 1,
             ClientId = 2,
             PeriodFrom = new DateOnly(2026, 5, 1),
@@ -481,7 +484,7 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
             RecordedByUserId = 3,
             RecordedAtUtc = DateTime.UnixEpoch.AddDays(2),
         };
-        db.AddRange(draft, version, signature);
+        db.AddRange(version, signature);
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
 
@@ -614,6 +617,20 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         Assert.Equal(correspondence.Id, await db.ContractTerminationReconciliationSignatureExceptions.AsNoTracking()
             .Where(item => item.Id == approvalId).Select(item => item.DocumentId).SingleAsync());
 
+        await db.Database.MigrateAsync();
+        var reviewedDraft = await db.ContractTerminationProcesses.SingleAsync(item => item.Id == version.ProcessId);
+        Assert.Null(reviewedDraft.WorkReviewJson);
+        const string workReview = "{\"Result\":{\"WorkTotal\":0,\"Mode\":\"none\"}}";
+        reviewedDraft.WorkReviewJson = workReview;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var beforeWorkReview = postgres
+            ? "20261201133514_ContractTerminationSignatureExceptionPostgres"
+            : "20261201133506_ContractTerminationSignatureException";
+        await AssertRollbackBlocked(beforeWorkReview);
+        Assert.Equal(workReview, await db.ContractTerminationProcesses.AsNoTracking()
+            .Where(item => item.Id == version.ProcessId).Select(item => item.WorkReviewJson).SingleAsync());
+
         async Task AssertRollbackBlocked(string target)
         {
             if (postgres)
@@ -646,10 +663,11 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         db.Add(contract);
         await db.SaveChangesAsync();
         var draft = Draft(contract.Id, "До постановки задачи");
+        await SeedPreviousDraftAsync(db, draft);
         var version = new ContractTerminationReconciliationVersion
         {
             Id = Guid.NewGuid(),
-            Process = draft,
+            ProcessId = draft.Id,
             CompanyId = 1,
             ClientId = 2,
             PeriodFrom = new DateOnly(2026, 5, 1),
@@ -660,7 +678,7 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
             PreparedByUserId = 3,
             PreparedAtUtc = DateTime.UnixEpoch,
         };
-        db.AddRange(draft, version);
+        db.Add(version);
         await db.SaveChangesAsync();
         await SeedUntrackedDeliveryAsync(db, version.Id, "tracking-migration@example.test");
         db.ChangeTracker.Clear();
@@ -700,6 +718,14 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         Assert.Equal(task.DueAt, await db.ContractTerminationReconciliationEmails.Where(item => item.VersionId == version.Id)
             .Select(item => item.SignatureDueAtUtc).SingleAsync());
     }
+
+    private static Task SeedPreviousDraftAsync(PaymentContext db, ContractTerminationProcess draft) =>
+        db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "ContractTerminationProcesses"
+                ("Id", "ContractId", "Version", "Step", "Terms", "SourceSnapshotJson", "CreatedAtUtc", "UpdatedAtUtc")
+            VALUES ({draft.Id}, {draft.ContractId}, {draft.Version}, {draft.Step}, {draft.Terms},
+                {draft.SourceSnapshotJson}, {draft.CreatedAtUtc}, {draft.UpdatedAtUtc})
+            """);
 
     private static Task SeedUntrackedDeliveryAsync(PaymentContext db, Guid versionId, string recipient) =>
         db.Database.ExecuteSqlInterpolatedAsync($"""
