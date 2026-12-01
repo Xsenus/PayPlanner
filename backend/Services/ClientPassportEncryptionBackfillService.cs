@@ -1,3 +1,4 @@
+using System.Data;
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
@@ -26,6 +27,7 @@ public sealed class ClientPassportEncryptionBackfillService : IClientPassportEnc
 {
     private const string CheckpointKey = "field-encryption.client-passport.backfill.checkpoint";
     private const string MetricsKey = "field-encryption.client-passport.backfill.metrics";
+    private const int BackfillLockNamespace = 831036;
     private readonly PaymentContext _db;
     private readonly IFieldEncryptor _encryptor;
     private readonly IConfiguration _configuration;
@@ -53,57 +55,95 @@ public sealed class ClientPassportEncryptionBackfillService : IClientPassportEnc
             _configuration.GetValue("FieldEncryption:ClientPassportBackfillBatchSize", 50),
             1,
             200);
-        var checkpoint = await ReadCheckpointAsync(ct);
-        var passports = await _db.ClientPassports
-            .Where(item => item.Id > checkpoint)
-            .OrderBy(item => item.Id)
-            .Take(batchSize)
-            .ToListAsync(ct);
 
-        if (passports.Count == 0)
+        if (_db.Database.CurrentTransaction is not null || _db.ChangeTracker.HasChanges())
+            throw new InvalidOperationException("Перенос паспортных данных требует отдельной транзакции и контекста без несохранённых изменений.");
+        var postgres = _db.Database.IsNpgsql();
+        if (!postgres && !_db.Database.IsSqlite())
+            throw new NotSupportedException("Перенос паспортных данных поддерживает SQLite и PostgreSQL.");
+
+        var trackedBefore = _db.ChangeTracker.Entries().Select(entry => entry.Entity)
+            .ToHashSet(ReferenceEqualityComparer.Instance);
+        // SQLite takes its write lock at BEGIN IMMEDIATE. PostgreSQL needs
+        // a separate checkpoint lock, including when its settings do not exist yet.
+        await using var transaction = await _db.Database.BeginTransactionAsync(
+            postgres ? IsolationLevel.ReadCommitted : IsolationLevel.Serializable, ct);
+        try
         {
-            await using var completionTransaction = await _db.Database.BeginTransactionAsync(ct);
-            await WriteStateAsync(0, new BackfillMetrics(0, 0, 0, true, DateTime.UtcNow), ct);
+            if (postgres)
+                await _db.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock({BackfillLockNamespace}, hashtext({CheckpointKey}))", ct);
+
+            var checkpoint = await ReadCheckpointAsync(ct);
+            // Lock the bounded source before reading clear values. The row
+            // locks exclude passport writers until both cipher and checkpoint commit.
+            var batchQuery = postgres
+                ? _db.ClientPassports.FromSqlInterpolated($"""
+                    SELECT *
+                    FROM "ClientPassports"
+                    WHERE "Id" > {checkpoint}
+                    ORDER BY "Id"
+                    LIMIT {batchSize}
+                    FOR UPDATE
+                    """).OrderBy(item => item.Id)
+                : _db.ClientPassports.Where(item => item.Id > checkpoint)
+                    .OrderBy(item => item.Id).Take(batchSize);
+            var passports = await batchQuery.AsNoTracking().ToListAsync(ct);
+            var passportIds = passports.Select(item => item.Id).ToHashSet();
+            foreach (var entry in _db.ChangeTracker.Entries<ClientPassport>()
+                .Where(entry => passportIds.Contains(entry.Entity.Id)).ToArray())
+                entry.State = EntityState.Detached;
+            foreach (var entry in _db.ChangeTracker.Entries<SystemSetting>()
+                .Where(entry => entry.Entity.Key is CheckpointKey or MetricsKey).ToArray())
+                entry.State = EntityState.Detached;
+
+            _db.AttachRange(passports);
+            var updated = 0;
+            foreach (var passport in passports)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (await ProtectPassportAsync(passport, ct)) updated++;
+            }
+
+            var completed = passports.Count == 0;
+            var lastProcessedId = completed ? 0 : passports[^1].Id;
+            await WriteStateAsync(lastProcessedId,
+                new BackfillMetrics(passports.Count, updated, lastProcessedId, completed, DateTime.UtcNow), ct);
             await _db.SaveChangesAsync(ct);
-            await completionTransaction.CommitAsync(ct);
-            return new ClientPassportEncryptionBackfillResult(true, 0, 0, 0, true);
+            await transaction.CommitAsync(ct);
+            return new ClientPassportEncryptionBackfillResult(true, passports.Count, updated, lastProcessedId, completed);
         }
-
-        await using var transaction = await _db.Database.BeginTransactionAsync(ct);
-        var updated = 0;
-        foreach (var passport in passports)
+        catch
         {
-            ct.ThrowIfCancellationRequested();
-            var changed = false;
-            changed |= await ProtectStringAsync(passport.Id, "Series", passport.Series,
-                () => passport.SeriesEncrypted, value => passport.SeriesEncrypted = value,
-                () => passport.SeriesBlindIndex, value => passport.SeriesBlindIndex = value, ct);
-            changed |= await ProtectStringAsync(passport.Id, "Number", passport.Number,
-                () => passport.NumberEncrypted, value => passport.NumberEncrypted = value,
-                () => passport.NumberBlindIndex, value => passport.NumberBlindIndex = value, ct);
-            changed |= await ProtectStringAsync(passport.Id, "IssuedBy", passport.IssuedBy,
-                () => passport.IssuedByEncrypted, value => passport.IssuedByEncrypted = value, null, null, ct);
-            changed |= await ProtectStringAsync(passport.Id, "IssuedAt",
-                passport.IssuedAt?.ToString("O", CultureInfo.InvariantCulture),
-                () => passport.IssuedAtEncrypted, value => passport.IssuedAtEncrypted = value, null, null, ct);
-            changed |= await ProtectStringAsync(passport.Id, "DepartmentCode", passport.DepartmentCode,
-                () => passport.DepartmentCodeEncrypted, value => passport.DepartmentCodeEncrypted = value, null, null, ct);
-            changed |= await ProtectStringAsync(passport.Id, "BirthPlacePassport", passport.BirthPlacePassport,
-                () => passport.BirthPlacePassportEncrypted, value => passport.BirthPlacePassportEncrypted = value, null, null, ct);
-            changed |= await ProtectStringAsync(passport.Id, "BirthPlaceFias", passport.BirthPlaceFias,
-                () => passport.BirthPlaceFiasEncrypted, value => passport.BirthPlaceFiasEncrypted = value, null, null, ct);
-            if (changed) updated++;
+            // A failed batch must not leave pending ciphertext or checkpoints
+            // that could be written by a later SaveChanges on this context.
+            foreach (var entry in _db.ChangeTracker.Entries()
+                .Where(entry => !trackedBefore.Contains(entry.Entity)).ToArray())
+                entry.State = EntityState.Detached;
+            throw;
         }
+    }
 
-        var lastProcessedId = passports[^1].Id;
-        await WriteStateAsync(
-            lastProcessedId,
-            new BackfillMetrics(passports.Count, updated, lastProcessedId, false, DateTime.UtcNow),
-            ct);
-        await _db.SaveChangesAsync(ct);
-        await transaction.CommitAsync(ct);
-
-        return new ClientPassportEncryptionBackfillResult(true, passports.Count, updated, lastProcessedId, false);
+    private async Task<bool> ProtectPassportAsync(ClientPassport passport, CancellationToken ct)
+    {
+        var changed = await ProtectStringAsync(passport.Id, "Series", passport.Series,
+            () => passport.SeriesEncrypted, value => passport.SeriesEncrypted = value,
+            () => passport.SeriesBlindIndex, value => passport.SeriesBlindIndex = value, ct);
+        changed |= await ProtectStringAsync(passport.Id, "Number", passport.Number,
+            () => passport.NumberEncrypted, value => passport.NumberEncrypted = value,
+            () => passport.NumberBlindIndex, value => passport.NumberBlindIndex = value, ct);
+        changed |= await ProtectStringAsync(passport.Id, "IssuedBy", passport.IssuedBy,
+            () => passport.IssuedByEncrypted, value => passport.IssuedByEncrypted = value, null, null, ct);
+        changed |= await ProtectStringAsync(passport.Id, "IssuedAt",
+            passport.IssuedAt?.ToString("O", CultureInfo.InvariantCulture),
+            () => passport.IssuedAtEncrypted, value => passport.IssuedAtEncrypted = value, null, null, ct);
+        changed |= await ProtectStringAsync(passport.Id, "DepartmentCode", passport.DepartmentCode,
+            () => passport.DepartmentCodeEncrypted, value => passport.DepartmentCodeEncrypted = value, null, null, ct);
+        changed |= await ProtectStringAsync(passport.Id, "BirthPlacePassport", passport.BirthPlacePassport,
+            () => passport.BirthPlacePassportEncrypted, value => passport.BirthPlacePassportEncrypted = value, null, null, ct);
+        changed |= await ProtectStringAsync(passport.Id, "BirthPlaceFias", passport.BirthPlaceFias,
+            () => passport.BirthPlaceFiasEncrypted, value => passport.BirthPlaceFiasEncrypted = value, null, null, ct);
+        return changed;
     }
 
     private async Task<bool> ProtectStringAsync(
