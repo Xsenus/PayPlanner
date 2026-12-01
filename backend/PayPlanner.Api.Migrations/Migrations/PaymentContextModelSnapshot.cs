@@ -1980,7 +1980,7 @@ namespace PayPlanner.Api.Migrations
 
                     b.ToTable("ClientBalanceTransactions", t =>
                         {
-                            t.HasCheckConstraint("CK_ClientBalanceTransactions_LateReceiptCompany", "(\"Type\" NOT IN ('LateReceiptCredit', 'TerminationCredit') OR (\"SellerCompanyId\" IS NOT NULL AND \"Direction\" = 'Credit')) AND (\"SellerCompanyId\" IS NULL OR \"Type\" IN ('LateReceiptCredit', 'TerminationCredit', 'CreditApplied'))");
+                            t.HasCheckConstraint("CK_ClientBalanceTransactions_LateReceiptCompany", "(\"Type\" NOT IN ('LateReceiptCredit', 'TerminationCredit') OR (\"SellerCompanyId\" IS NOT NULL AND \"Direction\" = 'Credit'))\nAND (\"SellerCompanyId\" IS NULL OR \"Type\" IN ('LateReceiptCredit', 'TerminationCredit', 'CreditApplied')\n    OR (\"Type\" = 'AdvanceFromCancelledInvoice' AND \"Direction\" = 'Credit'))");
 
                             t.HasCheckConstraint("CK_ClientBalanceTransactions_Owner", "(\"ClientId\" IS NOT NULL AND \"LegalEntityId\" IS NULL) OR (\"ClientId\" IS NULL AND \"LegalEntityId\" IS NOT NULL)");
                         });

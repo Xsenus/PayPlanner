@@ -16,6 +16,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Banking;
 using PayPlanner.Api.Services.Companies;
 using PayPlanner.Api.Services.Documents;
 using PayPlanner.Api.Services.Invoices;
@@ -29,7 +30,7 @@ namespace PayPlanner.Api.Controllers;
 [Route("api/[controller]")]
 [Authorize]
 [DocumentSellerExceptionFilter]
-public class InvoicesController : ControllerBase
+public partial class InvoicesController : ControllerBase
 {
     private const string InvoiceNumberStartSettingKey = "invoices.numbering.startNumber";
     private const string InvoiceNumberStrategySettingKey = "invoices.numbering.strategy";
@@ -1111,6 +1112,10 @@ public class InvoicesController : ControllerBase
             return BadRequest("Оплата счёта не совпадает с оплатой связанных платежей. Сначала сверьте платежи, затем повторите аннулирование.");
         var receivedAmount = NormalizeMoneyAmount(Math.Max(representativePaidAmount, relatedPaidAmount));
         var hasReceivedMoney = receivedPaymentSources.Any(HasReceivedMoney);
+        var scopedCredit = await ReadScopedCancellationCreditAsync(payment, invoiceEntityId.Value, receivedPaymentSources, ct);
+        if (scopedCredit is null || scopedCredit > receivedAmount)
+            return Conflict(new { message = "Зачтённая переплата расходится с оплатой счёта. Проверьте историю расчётов." });
+        var cashAmount = receivedAmount - scopedCredit.Value;
 
         if (hasReceivedMoney)
         {
@@ -1161,6 +1166,13 @@ public class InvoicesController : ControllerBase
             {
                 return BadRequest("Зачесть оплату можно только на счёт того же контрагента.");
             }
+            if (scopedCredit > 0m)
+            {
+                var bankAccess = await BankStatementImportAccess.ResolveAsync(_db, User, ct);
+                if (payment.SellerCompanyId is not int sellerId || reallocationTarget.SellerCompanyId != sellerId
+                    || bankAccess?.AllowedCompanyIds.Contains(sellerId) != true)
+                    return BadRequest(new { message = "Зачтённую переплату можно перенести только на счёт той же компании. Можно также вернуть её на баланс этой компании." });
+            }
 
             if (reallocationTarget.Status == PaymentStatus.Cancelled)
             {
@@ -1201,12 +1213,16 @@ public class InvoicesController : ControllerBase
 
         await CancelLinkedActsAsync(payment, reason, now, actorId, ct);
 
-        if (hasReceivedMoney && request.ReceivedMoneyAction is InvoiceCancellationMoneyAction.LeaveAsAdvance or InvoiceCancellationMoneyAction.Reallocate)
+        if (scopedCredit > 0m && !await ClientBalanceService.TryCreateCancelledInvoiceAdvanceAsync(
+                _db, payment, scopedCredit.Value, reason, now, HttpContext, ct, sellerCompanyId: payment.SellerCompanyId))
+            return Conflict(new { message = ExistingCancellationCompensationMessage });
+
+        if (cashAmount > 0m && request.ReceivedMoneyAction is InvoiceCancellationMoneyAction.LeaveAsAdvance or InvoiceCancellationMoneyAction.Reallocate)
         {
             if (!await ClientBalanceService.TryCreateCancelledInvoiceAdvanceAsync(
                 _db,
                 payment,
-                receivedAmount,
+                cashAmount,
                 reason,
                 now,
                 HttpContext,
@@ -1214,13 +1230,13 @@ public class InvoicesController : ControllerBase
         }
 
         MoneyOperation? refundOperation = null;
-        if (hasReceivedMoney && request.ReceivedMoneyAction == InvoiceCancellationMoneyAction.Refund)
+        if (cashAmount > 0m && request.ReceivedMoneyAction == InvoiceCancellationMoneyAction.Refund)
         {
             refundOperation = await CreateInvoiceRefundOperationAsync(
                 payment,
                 receivedPaymentSources,
                 invoiceEntityId.Value,
-                receivedAmount,
+                cashAmount,
                 reason,
                 request,
                 now,
@@ -1243,7 +1259,8 @@ public class InvoicesController : ControllerBase
                 HttpContext,
                 ct,
                 description: reallocationDescription,
-                externalKey: ClientBalanceService.BuildCancelledInvoiceReallocationKey(payment.Id, reallocationTarget.Id));
+                externalKey: ClientBalanceService.BuildCancelledInvoiceReallocationKey(payment.Id, reallocationTarget.Id),
+                allowCompanyCredit: scopedCredit > 0m, companyCreditLimit: scopedCredit);
 
             if (!reallocationResult.Success)
             {
@@ -1286,17 +1303,21 @@ public class InvoicesController : ControllerBase
 
         await ReleaseCancelledInvoiceBillingTasksAsync(payment, reason, now, actorId, actor, ct);
 
+        var restoredCreditNote = scopedCredit > 0m && reallocationTarget is null
+            ? $" Зачтённая переплата возвращена на баланс клиента у той же компании: {scopedCredit.Value:N2}."
+            : string.Empty;
         var advanceNote = refundOperation is not null
-            ? $" Полученная оплата возвращена клиенту денежной операцией #{refundOperation.Id}: {receivedAmount:N2}."
+            ? $" Полученная оплата возвращена клиенту денежной операцией #{refundOperation.Id}: {refundOperation.Amount:N2}."
             : hasReceivedMoney && reallocatedAmount > 0m
             ? $" Полученная оплата зачтена на счёт #{reallocationTarget!.Id}: {reallocatedAmount:N2}. Остаток в авансе: {Math.Max(receivedAmount - reallocatedAmount, 0m):N2}."
-            : hasReceivedMoney
-                ? $" Полученная оплата перенесена в аванс контрагента: {receivedAmount:N2}."
+            : cashAmount > 0m
+                ? $" Полученная оплата перенесена в аванс контрагента: {cashAmount:N2}."
                 : string.Empty;
-        PaymentDomainService.AppendSystemNote(payment, $"Счёт аннулирован. Причина: {reason}{advanceNote}", now, actor, invoiceTimeZone);
+        PaymentDomainService.AppendSystemNote(payment, $"Счёт аннулирован. Причина: {reason}{advanceNote}{restoredCreditNote}", now, actor, invoiceTimeZone);
         await AppendInvoiceCancellationCaseEventsAsync(
             payment,
-            BuildInvoiceCancellationCaseEvent(payment, reason, receivedAmount, hasReceivedMoney, request.ReceivedMoneyAction, refundOperation, reallocationTarget, reallocatedAmount, actor),
+            BuildInvoiceCancellationCaseEvent(payment, reason, cashAmount, hasReceivedMoney, request.ReceivedMoneyAction,
+                refundOperation, reallocationTarget, reallocatedAmount, actor, restoredCreditNote),
             now,
             invoiceTimeZone,
             ct);
@@ -1306,6 +1327,20 @@ public class InvoicesController : ControllerBase
         ApplyPersistedPaymentState(dto, payment);
         scope.AfterCommit = () => NotifyInvoiceChangedAsync(payment, BuildInvoiceStatusChangeLabels(originalStatus, payment.Status, originalWorkflowStatus, payment.InvoiceWorkflowStatus), ct);
         return Ok(dto);
+    }
+
+    private async Task<decimal?> ReadScopedCancellationCreditAsync(Payment payment, int invoiceId,
+        IReadOnlyList<Payment> sources, CancellationToken ct)
+    {
+        var ids = sources.Select(item => item.Id).ToArray();
+        var debit = _db.ClientBalanceTransactions.AsNoTracking().Where(item => item.SellerCompanyId.HasValue
+            && item.Direction == ClientBalanceDirection.Debit && item.Type == ClientBalanceTransactionType.CreditApplied
+            && (item.InvoiceId == invoiceId || item.PaymentId.HasValue && ids.Contains(item.PaymentId.Value)));
+        if (await debit.AnyAsync(item => item.SellerCompanyId != payment.SellerCompanyId
+                || item.ClientId != payment.ClientId || item.LegalEntityId != payment.LegalEntityId || !item.PaymentId.HasValue
+                || !ids.Contains(item.PaymentId.Value), ct))
+            return null;
+        return await debit.SumAsync(item => item.Amount, ct);
     }
 
     private Task LockInvoiceCancellationAggregateAsync(int invoiceId, CancellationToken ct)
@@ -1447,22 +1482,23 @@ public class InvoicesController : ControllerBase
         MoneyOperation? refundOperation,
         Payment? reallocationTarget,
         decimal reallocatedAmount,
-        string actor)
+        string actor,
+        string restoredCreditNote = "")
     {
         var moneyText = hasReceivedMoney
             ? moneyAction switch
             {
                 InvoiceCancellationMoneyAction.Refund when refundOperation is not null
-                    => $" Полученная оплата возвращена клиенту денежной операцией #{refundOperation.Id}: {receivedAmount:N2}.",
+                    => $" Полученная оплата возвращена клиенту денежной операцией #{refundOperation.Id}: {refundOperation.Amount:N2}.",
                 InvoiceCancellationMoneyAction.Reallocate when reallocationTarget is not null
                     => $" Полученная оплата зачтена в счёт {BuildInvoicePaymentReference(reallocationTarget)}: {reallocatedAmount:N2}.",
-                InvoiceCancellationMoneyAction.LeaveAsAdvance
+                InvoiceCancellationMoneyAction.LeaveAsAdvance when receivedAmount > 0m
                     => $" Полученная оплата перенесена в аванс контрагента: {receivedAmount:N2}.",
                 _ => string.Empty,
             }
             : string.Empty;
 
-        return $"Счёт {BuildInvoicePaymentReference(payment)} аннулирован. Причина: {reason}.{moneyText} Инициатор: {actor}.";
+        return $"Счёт {BuildInvoicePaymentReference(payment)} аннулирован. Причина: {reason}.{moneyText}{restoredCreditNote} Инициатор: {actor}.";
     }
 
     private static void AppendCaseEvent(ClientCase clientCase, string eventText, DateTime localNow)
@@ -1479,7 +1515,13 @@ public class InvoicesController : ControllerBase
     }
 
     [HttpPost]
-    public async Task<ActionResult<InvoiceDto>> Create([FromBody] UpsertInvoiceRequest request, CancellationToken ct)
+    public Task<ActionResult<InvoiceDto>> Create([FromBody] UpsertInvoiceRequest request, CancellationToken ct)
+        => request.CreationCredit is { } credit
+            ? CreateWithCreditAsync(request, credit, ct)
+            : CreateInvoiceAsync(request, null, null, ct);
+
+    private async Task<ActionResult<InvoiceDto>> CreateInvoiceAsync(UpsertInvoiceRequest request,
+        InvoiceCreditSource? creditSource, BalanceApplicationLease? creditLease, CancellationToken ct)
     {
         if (await RequireAccountsPermissionAsync(permission => permission.CanCreate, ct) is { } forbidden)
         {
@@ -1566,7 +1608,9 @@ public class InvoicesController : ControllerBase
             .Where(id => id > 0)
             .Distinct()
             .ToList();
-        await using var createTransaction = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await using var createTransaction = creditLease is null
+            ? await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)
+            : null;
         if (_db.Database.IsNpgsql() && billingTaskIds.Count > 0)
         {
             // Both task edits and other billing operations must finish before eligibility is read.
@@ -1619,7 +1663,7 @@ public class InvoicesController : ControllerBase
 
         var payment = new Payment
         {
-            SellerCompanyId = request.SellerCompanyId,
+            SellerCompanyId = creditSource?.CompanyId ?? request.SellerCompanyId,
             SellerBranchId = request.SellerBranchId,
             Account = number,
             DocumentKind = DocumentKind.Invoice,
@@ -1708,7 +1752,15 @@ public class InvoicesController : ControllerBase
             return installmentSyncError;
         }
         await _db.SaveChangesAsync(ct);
-        await createTransaction.CommitAsync(ct);
+        if (creditSource is not null)
+        {
+            if (await PostInvoiceCreationCreditAsync(payment, creditSource, ct) is { } rejected) return rejected;
+            await creditLease!.CommitAsync(ct);
+        }
+        else
+        {
+            await createTransaction!.CommitAsync(ct);
+        }
 
         var dto = await LoadInvoiceDtoAsync(payment.Id, ct);
         ApplyPersistedPaymentState(dto, payment);
@@ -1729,6 +1781,8 @@ public class InvoicesController : ControllerBase
         {
             return forbidden;
         }
+        if (request.CreationCredit is not null)
+            return BadRequest(new { message = "Зачёт при создании применяется только к новому счёту. Для сохранённого счёта используйте оплату с баланса." });
 
         var missingUpdate = await _formRequirements.GetMissingFieldsAsync("contract-invoices", request, ct);
         if (missingUpdate.Count > 0) return BadRequest(new { message = "Не заполнены обязательные поля", missingFields = missingUpdate });

@@ -54,6 +54,11 @@ public static class ClientBalanceService
         return totals.Count <= 1 ? totals.Sum(item => item.Amount) : totals.Sum(item => Math.Max(0m, item.Amount));
     }
 
+    internal static Task<decimal> GetSellerBalanceAsync(PaymentContext db, int? clientId, int? legalEntityId, int companyId, CancellationToken ct)
+        => db.ClientBalanceTransactions.AsNoTracking()
+            .Where(item => item.ClientId == clientId && item.LegalEntityId == legalEntityId && item.SellerCompanyId == companyId)
+            .SumAsync(item => item.Direction == ClientBalanceDirection.Credit ? item.Amount : -item.Amount, ct);
+
     public static Task<decimal> GetAppliedCreditAmountAsync(PaymentContext db, int paymentId, CancellationToken ct = default)
         => db.ClientBalanceTransactions
             .AsNoTracking()
@@ -171,7 +176,8 @@ public static class ClientBalanceService
         string? description = null,
         int? sourcePaymentId = null,
         string? externalKey = null,
-        bool allowCompanyCredit = false)
+        bool allowCompanyCredit = false,
+        decimal? companyCreditLimit = null)
     {
         if (!HasSingleOwner(clientId, legalEntityId))
         {
@@ -215,6 +221,7 @@ public static class ClientBalanceService
             var visible = await ReadableBalanceRowsAsync(db, httpContext?.User, clientId, legalEntityId, paymentId, ct);
             companyBalance = await visible.Where(item => item.SellerCompanyId == sellerId)
                 .SumAsync(item => item.Direction == ClientBalanceDirection.Credit ? item.Amount : -item.Amount, ct);
+            if (companyCreditLimit.HasValue) companyBalance = Math.Min(companyBalance, companyCreditLimit.Value);
             if (companyBalance > AmountEpsilon) fundingCompanyId = sellerId;
         }
 
@@ -318,26 +325,35 @@ public static class ClientBalanceService
         return (true, null, applied);
     }
 
-    internal static async Task<bool> ApplyTerminationCreditAsync(PaymentContext db, Guid processId,
+    internal static Task<bool> ApplyTerminationCreditAsync(PaymentContext db, Guid processId,
         ClientBalanceTransaction credit, IReadOnlyList<Payment> targets, int invoiceId, string sourceContractNumber,
         DateTime utcNow, HttpContext context, CancellationToken ct)
     {
-        if (db.Database.CurrentTransaction is null || credit.Id <= 0 || credit.Direction != ClientBalanceDirection.Credit
-            || credit.Type != ClientBalanceTransactionType.TerminationCredit || credit.SellerCompanyId is null
-            || credit.ExternalKey != ContractTerminationBalanceCredit.LedgerKey(processId) || credit.Amount <= 0m
-            || !HasSingleOwner(credit.ClientId, credit.LegalEntityId) || targets.Count == 0
+        if (credit.Id <= 0 || credit.Direction != ClientBalanceDirection.Credit
+            || credit.Type != ClientBalanceTransactionType.TerminationCredit || credit.SellerCompanyId is not int companyId
+            || credit.ExternalKey != ContractTerminationBalanceCredit.LedgerKey(processId))
+            return Task.FromResult(false);
+
+        return ApplySellerCreditToInvoiceAsync(db, credit.ClientId, credit.LegalEntityId, companyId, invoiceId, targets,
+            credit.Amount, $"Зачёт переплаты по расторгнутому договору № {sourceContractNumber}",
+            ContractTerminationBalanceCredit.ApplicationKeyPrefix(processId), utcNow, context, ct);
+    }
+
+    internal static async Task<bool> ApplySellerCreditToInvoiceAsync(PaymentContext db, int? clientId, int? legalEntityId,
+        int companyId, int invoiceId, IReadOnlyList<Payment> targets, decimal amount, string reason, string keyPrefix,
+        DateTime utcNow, HttpContext context, CancellationToken ct)
+    {
+        if (db.Database.CurrentTransaction is null || amount <= 0m || !HasSingleOwner(clientId, legalEntityId) || targets.Count == 0
             || targets.Any(payment => payment.InvoiceId != invoiceId || payment.Type != PaymentType.Income
-                || payment.SellerCompanyId != credit.SellerCompanyId || payment.ClientId != credit.ClientId
-                || payment.LegalEntityId != credit.LegalEntityId))
+                || payment.SellerCompanyId != companyId || payment.ClientId != clientId || payment.LegalEntityId != legalEntityId))
             return false;
 
         var actorId = context.User.GetUserId();
         var actor = context.User.GetDisplayName();
         var zone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(db, actorId, ct);
         var today = PaymentDomainService.ResolveLocalToday(utcNow, zone);
-        var description = NormalizeDescription($"Зачёт переплаты по расторгнутому договору № {sourceContractNumber}");
-        var remaining = credit.Amount;
-        var key = ContractTerminationBalanceCredit.ApplicationKeyPrefix(processId);
+        var description = NormalizeDescription(reason);
+        var remaining = amount;
         foreach (var payment in targets)
         {
             if (remaining == 0m) break;
@@ -349,15 +365,15 @@ public static class ClientBalanceService
             ApplyPaidAmount(payment, part, utcNow, today, zone);
             db.ClientBalanceTransactions.Add(new ClientBalanceTransaction
             {
-                ClientId = credit.ClientId,
-                LegalEntityId = credit.LegalEntityId,
-                SellerCompanyId = credit.SellerCompanyId,
+                ClientId = clientId,
+                LegalEntityId = legalEntityId,
+                SellerCompanyId = companyId,
                 InvoiceId = invoiceId,
                 PaymentId = payment.Id,
                 Direction = ClientBalanceDirection.Debit,
                 Type = ClientBalanceTransactionType.CreditApplied,
                 Amount = part,
-                ExternalKey = key + payment.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ExternalKey = keyPrefix + payment.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 Description = description,
                 CreatedAt = utcNow,
                 CreatedByUserId = actorId,
@@ -385,9 +401,11 @@ public static class ClientBalanceService
         string reason,
         DateTime utcNow,
         HttpContext? httpContext,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        int? sellerCompanyId = null)
     {
-        if (!HasValidCounterpartyOwner(payment) || payment.Type != PaymentType.Income)
+        if (!HasValidCounterpartyOwner(payment) || payment.Type != PaymentType.Income
+            || sellerCompanyId.HasValue && sellerCompanyId != payment.SellerCompanyId)
         {
             return false;
         }
@@ -398,7 +416,7 @@ public static class ClientBalanceService
             return false;
         }
 
-        var externalKey = BuildCancelledInvoiceAdvanceKey(payment.Id);
+        var externalKey = BuildCancelledInvoiceAdvanceKey(payment.Id) + (sellerCompanyId.HasValue ? ":seller" : string.Empty);
         if (await db.ClientBalanceTransactions.AnyAsync(item => item.ExternalKey == externalKey, ct)) return false;
 
         var actor = httpContext?.User.GetDisplayName();
@@ -409,6 +427,7 @@ public static class ClientBalanceService
         {
             ClientId = payment.ClientId,
             LegalEntityId = payment.LegalEntityId,
+            SellerCompanyId = sellerCompanyId,
             InvoiceId = payment.InvoiceId,
             PaymentId = payment.Id,
             Amount = amount,

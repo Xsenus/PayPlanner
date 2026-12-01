@@ -5,6 +5,8 @@ namespace PayPlanner.Api.Models.Requests;
 
 public class UpsertInvoiceRequest
 {
+    public InvoiceCreationCreditRequest? CreationCredit { get; set; }
+
     /// <summary>Used only when creating a new invoice; existing seller selection has its own guarded endpoint.</summary>
     [Range(1, int.MaxValue)]
     public int? SellerCompanyId { get; set; }
@@ -95,6 +97,8 @@ public class UpsertInvoiceRequest
     [MaxLength(500)]
     public string? ActionReason { get; set; }
 }
+
+public sealed record InvoiceCreationCreditRequest(Guid RequestId, int SellerCompanyId, decimal Amount);
 
 public class InvoiceLineItemRequest
 {

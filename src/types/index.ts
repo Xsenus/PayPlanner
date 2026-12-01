@@ -4785,6 +4785,7 @@ export interface InvoiceLineItem {
 }
 
 export interface InvoiceInput extends DocumentSellerCreateSelection {
+  creationCredit?: { requestId: string; sellerCompanyId: number; amount: number };
   number: string;
   date: string;
   dueDate?: string | null;
@@ -4818,6 +4819,13 @@ export interface InvoiceInput extends DocumentSellerCreateSelection {
   replaceInstallmentPlan?: boolean;
   installmentPlan?: InstallmentPlanInput | null;
   actionReason?: string | null;
+}
+
+export interface InvoiceCreationCreditQuote {
+  clientId?: number | null;
+  legalEntityId?: number | null;
+  sellerCompanyId?: number | null;
+  balance: number;
 }
 
 export type ClientRole = 'counterparty' | 'expenseClient';

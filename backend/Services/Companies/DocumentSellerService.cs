@@ -506,6 +506,11 @@ public sealed class DocumentSellerService : IDocumentSellerService
             if (!await canStillEdit(ct)) throw new SellerSnapshotConflictException();
             if (rows.Any(row => !string.IsNullOrWhiteSpace(row.SellerSnapshotJson))) throw new SellerSnapshotConflictException();
             lease.AdmitCleanTracker();
+            if (document is Payment { InvoiceId: int invoiceId }
+                && await _db.ClientBalanceTransactions.AsNoTracking().AnyAsync(item => item.InvoiceId == invoiceId
+                    && item.Direction == ClientBalanceDirection.Debit && item.Type == ClientBalanceTransactionType.CreditApplied
+                    && item.SellerCompanyId.HasValue && item.SellerCompanyId != companyId, ct))
+                throw new SellerSelectionException("Продавца нельзя сменить после зачёта переплаты с баланса этой компании.");
             var registry = await OwnCompanyRegistry.ReadStateAsync(_db, ct);
             if (await ValidateSelectionCoreAsync(companyId, branchId, registry.OwnIds(), ct) is { } error)
                 throw new SellerSelectionException(error);

@@ -44,6 +44,7 @@ import { awaitOwnedUiResult, StaleUiOperationError } from '../../utils/StaleUiOp
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { useInvoiceReferenceDictionaries } from '../../hooks/useInvoiceReferenceDictionaries';
 import { useInvoiceFinancialReads } from '../../hooks/useInvoiceFinancialReads';
+import { useInvoiceCreationCredit } from '../../hooks/useInvoiceCreationCredit';
 import { moneyBalanceCurrencyLabel } from '../../utils/moneyBalanceIdentity';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { apiService } from '../../services/api';
@@ -54,7 +55,7 @@ import type { InvoiceEditorDraftState } from '../../utils/invoiceEditorBridge';
 import { storeInvoiceEditorDraft } from '../../utils/invoiceEditorBridge';
 import { useDialog } from '../../hooks/useDialog';
 import { useToast } from '../../hooks/useToast';
-import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { CaseModal } from '../Clients/CaseModal';
 import { ContractModal } from '../Contracts/ContractModal';
 import { InvoiceLineItemLookupDialog } from './InvoiceLineItemLookupDialog';
@@ -1015,6 +1016,7 @@ export function InvoiceModal({
   const [lineItemLookupQuery, setLineItemLookupQuery] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
   const [sellerSelection, setSellerSelection] = useState<{ companyId: number | null; branchId: number | null }>({ companyId: null, branchId: null });
+  const [creditRetry, setCreditRetry] = useState<{ owner: DocumentDeliveryRead; payload: InvoiceInput } | null>(null);
   const [clientPickerOpen, setClientPickerOpen] = useState(false);
   const [clientPickerMode, setClientPickerMode] = useState<InvoiceCounterpartyPickerMode>('main');
   const canSelectCounterparty = allowedCounterpartyScopes === undefined || allowedCounterpartyScopes.length > 0;
@@ -1622,9 +1624,20 @@ export function InvoiceModal({
   const canReadFinancialContext = isAdmin || (mode === 'edit' ? permissions.accounts.canView : permissions.accounts.canCreate);
   const canReadCounterpartyBalance = isAdmin || permissions.payments.viewScope === 'all'
     && (form.legalEntityId ? permissions.legalEntities.canView : permissions.clients.canView);
+  const creationCredit = useInvoiceCreationCredit({
+    owner: editorDraftOwner,
+    enabled: open && mode === 'create' && isIncome && canViewPayments && canReadCounterpartyBalance
+      && (isAdmin || permissions.accounts.canView && permissions.accounts.canCreate && permissions.payments.canEdit)
+      && (form.status === 'Pending' || form.status === 'Overdue') && !form.paidDate,
+    clientId: form.clientId ? Number(form.clientId) : null,
+    legalEntityId: form.legalEntityId ? Number(form.legalEntityId) : null,
+    sellerCompanyId: sellerSelection.companyId, sellerBranchId: sellerSelection.branchId,
+    invoiceAmount: parseMoneyInput(form.amount),
+  });
+  const pendingCredit = creditRetry?.owner.isCurrent() ? creditRetry.payload : null;
   const financialReads = useInvoiceFinancialReads({
     owner: { scope: JSON.stringify([editorDraftOwner.scope, invoice?.auditUpdatedAt, permissions.clients, permissions.legalEntities]), capture: editorDraftOwner.capture },
-    balanceEnabled: open && canReadFinancialContext && canViewPayments && canReadCounterpartyBalance && !pageViewMode && isIncome,
+    balanceEnabled: open && mode === 'edit' && canReadFinancialContext && canViewPayments && canReadCounterpartyBalance && !pageViewMode && isIncome,
     movementsEnabled: open && canReadFinancialContext && canViewPayments && mode === 'edit' && !pageViewMode,
     clientId: form.clientId ? Number(form.clientId) : null, legalEntityId: form.legalEntityId ? Number(form.legalEntityId) : null,
     invoiceId: invoice?.invoiceEntityId ?? invoice?.id ?? null,
@@ -3173,6 +3186,17 @@ export function InvoiceModal({
       const sourceAtSubmit = editorSourceKey; const planAtSubmit = serverPlanKey;
       const stillCurrentDraft = () => write.isCurrent() && draftOwner?.isCurrent() && latestEditorDraft.current.ready && !latestEditorDraft.current.conflict
         && latestEditorDraft.current.source === sourceAtSubmit && latestEditorDraft.current.plan === planAtSubmit;
+      if (pendingCredit) {
+        try {
+          await onSubmit(pendingCredit);
+          if (stillCurrentDraft()) setCreditRetry(null);
+        } catch (err) {
+          if (stillCurrentDraft() && !(err instanceof StaleUiOperationError)) {
+            setLocalError(extractDisplayErrorMessage(err, 'Сохранение пока не подтверждено. Повторите исходную попытку.'));
+          }
+        }
+        return;
+      }
       if (paymentsReadBlocked) {
         setLocalError('Сначала дождитесь загрузки платежей по счёту или повторите её после ошибки.');
         return;
@@ -3195,6 +3219,10 @@ export function InvoiceModal({
       const parsedAmount = parseMoneyInput(form.amount);
       if (Number.isNaN(parsedAmount) || parsedAmount < 0) {
         setLocalError(t('invoiceAmount') ?? 'Введите корректную сумму');
+        return;
+      }
+      if (creationCredit.selected && !creationCredit.command) {
+        setLocalError('Проверьте сумму зачёта. Она должна укладываться в остаток на балансе и сумму счёта.');
         return;
       }
 
@@ -3271,6 +3299,7 @@ export function InvoiceModal({
       try {
         const payload = buildInvoicePayload({ dueDateOverride: dueDateResolution.dueDateOverride });
         payload.number = number;
+        if (mode === 'create' && creationCredit.command) payload.creationCredit = creationCredit.command;
 
         if (
           mode === 'edit'
@@ -3288,7 +3317,18 @@ export function InvoiceModal({
         }
 
         if (!stillCurrentDraft()) return;
-        await onSubmit(payload);
+        try {
+          await onSubmit(payload);
+        } catch (err) {
+          if (payload.creationCredit && draftOwner && stillCurrentDraft() && !(err instanceof StaleUiOperationError)) {
+            if (![400, 401, 403, 404, 409, 422].some(status => isHttpErrorStatus(err, status))) {
+              setCreditRetry({ owner: draftOwner, payload });
+            } else if (isHttpErrorStatus(err, 409)) {
+              void creationCredit.refresh();
+            }
+          }
+          throw err;
+        }
       } catch (err) {
         if (!stillCurrentDraft() || err instanceof StaleUiOperationError) return;
         if (!errorMessage) {
@@ -4679,7 +4719,15 @@ export function InvoiceModal({
         </div>
       ) : (
       <form id="invoice-edit-form" onSubmit={handleSubmit} className={`${isPageMode ? 'px-6 py-5' : 'max-h-[75vh] overflow-y-auto px-6 py-5'} space-y-6`}>
-        <fieldset disabled={submitting || invoiceWriteBusy} className="contents">
+        {pendingCredit && (
+          <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+            <p role="status">Сохранение счёта №{pendingCredit.number} с зачётом {formatCurrencySmart(pendingCredit.creationCredit!.amount).full} пока не подтверждено.</p>
+            <button type="submit" disabled={submitting || invoiceWriteBusy} className="rounded border border-amber-300 px-2 py-1 font-medium disabled:opacity-60">
+              Повторить сохранение счёта
+            </button>
+          </div>
+        )}
+        <fieldset disabled={submitting || invoiceWriteBusy || Boolean(pendingCredit)} className="contents">
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_420px] xl:items-start">
             <div className="space-y-6">
               <section className="rounded-2xl border border-slate-200 bg-slate-50/50 p-4 sm:p-5">
@@ -4868,6 +4916,38 @@ export function InvoiceModal({
                                   companyId={sellerSelection.companyId} branchId={sellerSelection.branchId} onChanged={setSellerSelection} />
                               </div>
                             ) : null}
+
+                            {mode === 'create' && (creationCredit.available > 0 || creationCredit.selected || creationCredit.error) && (
+                              <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm">
+                                {creationCredit.error ? (
+                                  <div className="space-y-1">
+                                    <p role="alert">{extractDisplayErrorMessage(creationCredit.error, 'Не удалось проверить переплату.')}</p>
+                                    <button type="button" onClick={() => void creationCredit.refresh()} className="font-medium text-blue-700 underline">
+                                      Повторить проверку переплаты
+                                    </button>
+                                  </div>
+                                ) : !creationCredit.loading && <p>Доступная переплата у продавца счёта {formatCurrencySmart(creationCredit.available).full}.</p>}
+                                <label className="flex items-center gap-2 font-medium">
+                                  <SystemCheckbox type="checkbox" checked={creationCredit.selected}
+                                    disabled={!creationCredit.selected && creationCredit.maximum === 0}
+                                    onChange={event => {
+                                      try { creationCredit.select(event.target.checked); }
+                                      catch (err) { setLocalError(extractDisplayErrorMessage(err, 'Не удалось подготовить зачёт.')); }
+                                    }} />
+                                  Использовать переплату с баланса
+                                </label>
+                                {creationCredit.selected && (
+                                  <div className="space-y-1">
+                                    <label className="flex items-center gap-2">
+                                      Сумма зачёта
+                                      <input inputMode="decimal" value={creationCredit.amount} onChange={event => creationCredit.setAmount(event.target.value)}
+                                        className="w-36 rounded border border-slate-300 px-2 py-1" />
+                                    </label>
+                                    {creationCredit.remaining !== null && <p>Останется оплатить {formatCurrencySmart(creationCredit.remaining).full}.</p>}
+                                  </div>
+                                )}
+                              </div>
+                            )}
 
                             <label className="flex flex-col gap-1 text-sm">
                               <span className="font-medium text-slate-700">Комментарий для клиента</span>

@@ -169,6 +169,7 @@ vi.mock('../../services/api', () => ({
     getLegalEntities: vi.fn().mockResolvedValue([]),
     getLegalEntitiesPaged: vi.fn().mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 25 }),
     getClientBalance: vi.fn().mockResolvedValue({ clientId: 1, balance: 0 }),
+    getInvoiceCreationCredit: vi.fn(),
     getLegalEntityBalance: vi.fn().mockResolvedValue({ clientId: null, legalEntityId: 1, balance: 0 }),
     getNextInvoiceNumber: vi.fn().mockImplementation(async (date?: string) => ({
       year: Number(date?.slice(0, 4) || new Date().getFullYear()),
@@ -886,6 +887,9 @@ describe('InvoiceModal integration', () => {
   beforeEach(() => {
     configureDocumentDeliveryTestApi('invoice', 0, 0, false);
     vi.mocked(apiService.getDocumentStatuses).mockReset().mockResolvedValue([]);
+    vi.mocked(apiService.getInvoiceCreationCredit).mockReset().mockImplementation(async query => ({
+      clientId: query.clientId, legalEntityId: query.legalEntityId, sellerCompanyId: null, balance: 0,
+    }));
     vi.mocked(apiService.getNextInvoiceNumber).mockReset().mockImplementation(async (date) => ({
       year: Number(date?.slice(0, 4) || new Date().getFullYear()),
       nextNumber: '24',
@@ -1276,8 +1280,8 @@ describe('InvoiceModal integration', () => {
     expect(screen.getByText(/Для аннулирования используйте действие «Отмена счёта»/)).toBeTruthy();
   });
 
-  it('shows available client balance in the invoice form', async () => {
-    vi.mocked(apiService.getClientBalance).mockResolvedValue({ clientId: 69, balance: 7_100 });
+  it('shows the selected seller’s available balance in the new invoice form', async () => {
+    vi.mocked(apiService.getInvoiceCreationCredit).mockResolvedValue({ clientId: 69, sellerCompanyId: 41, balance: 7_100 });
 
     render(
       <InvoiceModal
@@ -1296,9 +1300,11 @@ describe('InvoiceModal integration', () => {
       />,
     );
 
-    expect(await screen.findByText('Доступно на балансе клиента')).toBeTruthy();
-    expect(await screen.findByText('7 100,00')).toBeTruthy();
-    expect(apiService.getClientBalance).toHaveBeenCalledWith(69, { signal: expect.any(AbortSignal) });
+    expect(await screen.findByText(/Доступная переплата у продавца счёта/)).toBeTruthy();
+    expect(apiService.getInvoiceCreationCredit).toHaveBeenCalledWith(
+      { clientId: 69, legalEntityId: null, sellerCompanyId: null, sellerBranchId: null }, expect.any(AbortSignal),
+    );
+    expect(apiService.getClientBalance).not.toHaveBeenCalled();
   });
 
   it('keeps the linked contract selected after invoice data is reopened and contracts finish loading', async () => {
@@ -4225,6 +4231,59 @@ describe('InvoiceModal integration', () => {
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
     expect(onSubmit.mock.calls[0][0]).toMatchObject({ number: 'INV-SELLER-1', type: 'Income', sellerCompanyId: 41, sellerBranchId: 42 });
+  });
+
+  it.each([false, true])('applies the explicitly chosen balance amount and reuses the attempt after a lost response (%s)', async retry => {
+    vi.mocked(apiService.getInvoiceCreationCredit).mockResolvedValue({
+      clientId: 1, sellerCompanyId: 41, balance: 40000,
+    });
+    const props = { ...referenceProps(), defaultClientId: 1, clients: [createTestClient(1, 'Клиент с переплатой')] };
+    if (retry) props.onSubmit.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    render(<InvoiceModal {...props} />);
+    fireEvent.change(await screen.findByLabelText('Номер счёта'), { target: { value: 'СЧ-ЗАЧЁТ' } });
+    fireEvent.change(screen.getByLabelText('Цена'), { target: { value: '50000' } });
+    const checkbox = await screen.findByRole('checkbox', { name: 'Использовать переплату с баланса' });
+    await waitFor(() => expect(checkbox).toHaveProperty('disabled', false));
+    fireEvent.click(checkbox);
+    expect(screen.getByLabelText('Сумма зачёта')).toHaveProperty('value', '40000,00');
+    fireEvent.change(screen.getByLabelText('Сумма зачёта'), { target: { value: '40000,01' } });
+    fireEvent.submit(document.getElementById('invoice-edit-form')!);
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(expect.stringMatching(/Она должна укладываться в остаток/), expect.any(String)));
+    expect(props.onSubmit).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Сумма зачёта'), { target: { value: '12345,67' } });
+    fireEvent.submit(document.getElementById('invoice-edit-form')!);
+    await waitFor(() => expect(props.onSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      number: 'СЧ-ЗАЧЁТ', amount: 50000, creationCredit: { requestId: expect.any(String), sellerCompanyId: 41, amount: 12345.67 },
+    })));
+    expect(apiService.getClientBalance).not.toHaveBeenCalled();
+    if (retry) {
+      fireEvent.click(await screen.findByRole('button', { name: 'Повторить сохранение счёта' }));
+      await waitFor(() => expect(props.onSubmit).toHaveBeenCalledTimes(2));
+      expect(props.onSubmit.mock.calls[1][0]).toEqual(props.onSubmit.mock.calls[0][0]);
+    }
+  });
+
+  it('discards selected credit when the invoice seller changes', async () => {
+    vi.mocked(apiService.getOwnCompanyOptions).mockResolvedValueOnce([
+      { id: 41, shortName: 'Продавец А', isDefault: true, branches: [] },
+      { id: 51, shortName: 'Продавец Б', isDefault: false, branches: [] },
+    ]);
+    vi.mocked(apiService.getInvoiceCreationCredit).mockImplementation(async query => ({
+      clientId: query.clientId, legalEntityId: query.legalEntityId,
+      sellerCompanyId: query.sellerCompanyId ?? 41, balance: query.sellerCompanyId === 51 ? 0 : 40000,
+    }));
+    const props = { ...referenceProps(), defaultClientId: 1, clients: [createTestClient(1, 'Клиент с переплатой')] };
+    render(<InvoiceModal {...props} />);
+    fireEvent.change(await screen.findByLabelText('Номер счёта'), { target: { value: 'СЧ-ДРУГОЙ' } });
+    fireEvent.change(screen.getByLabelText('Цена'), { target: { value: '50000' } });
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Использовать переплату с баланса' }));
+    expect(screen.getByLabelText('Сумма зачёта')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Компания-продавец'), { target: { value: '51' } });
+    await waitFor(() => expect(screen.queryByLabelText('Сумма зачёта')).toBeNull());
+    fireEvent.submit(document.getElementById('invoice-edit-form')!);
+    await waitFor(() => expect(props.onSubmit).toHaveBeenCalledOnce());
+    expect(props.onSubmit.mock.calls[0][0]).toMatchObject({ number: 'СЧ-ДРУГОЙ', sellerCompanyId: 51 });
+    expect(props.onSubmit.mock.calls[0][0]).not.toHaveProperty('creationCredit');
   });
 
   it('submits an expense invoice without an expense counterparty', async () => {

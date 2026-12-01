@@ -1607,7 +1607,11 @@ public class PaymentContext : DbContext
                 t.HasCheckConstraint("CK_ClientBalanceTransactions_Owner",
                     "(\"ClientId\" IS NOT NULL AND \"LegalEntityId\" IS NULL) OR (\"ClientId\" IS NULL AND \"LegalEntityId\" IS NOT NULL)");
                 t.HasCheckConstraint("CK_ClientBalanceTransactions_LateReceiptCompany",
-                    "(\"Type\" NOT IN ('LateReceiptCredit', 'TerminationCredit') OR (\"SellerCompanyId\" IS NOT NULL AND \"Direction\" = 'Credit')) AND (\"SellerCompanyId\" IS NULL OR \"Type\" IN ('LateReceiptCredit', 'TerminationCredit', 'CreditApplied'))");
+                    """
+                    ("Type" NOT IN ('LateReceiptCredit', 'TerminationCredit') OR ("SellerCompanyId" IS NOT NULL AND "Direction" = 'Credit'))
+                    AND ("SellerCompanyId" IS NULL OR "Type" IN ('LateReceiptCredit', 'TerminationCredit', 'CreditApplied')
+                        OR ("Type" = 'AdvanceFromCancelledInvoice' AND "Direction" = 'Credit'))
+                    """);
             });
         });
 

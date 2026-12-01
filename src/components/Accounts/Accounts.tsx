@@ -1485,6 +1485,7 @@ export function Accounts({
     } catch (err) {
       const message = extractDisplayErrorMessage(err, 'Не удалось сохранить счет.');
       setModalError(message);
+      if (payload.creationCredit) throw err;
     } finally {
       setSubmitting(false);
     }

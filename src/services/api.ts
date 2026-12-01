@@ -5178,7 +5178,20 @@ export class ApiService {
   }
 
   async createInvoice(payload: InvoiceInput) {
-    return this.request<Invoice>('/invoices', { method: 'POST', body: JSON.stringify(payload) });
+    const invoice = await this.request<Invoice>('/invoices', {
+      method: 'POST', body: JSON.stringify(payload), expectedStatus: payload.creationCredit ? 201 : undefined,
+    });
+    if (payload.creationCredit && (!invoice || !Number.isSafeInteger(invoice.id) || invoice.id <= 0
+      || invoice.sellerCompanyId !== payload.creationCredit.sellerCompanyId)) {
+      throw new Error('Ответ сервера не подтвердил сохранение счёта с зачётом.');
+    }
+    return invoice;
+  }
+
+  async getInvoiceCreationCredit(options: { clientId: number | null; legalEntityId: number | null;
+    sellerCompanyId: number | null; sellerBranchId: number | null }, signal: AbortSignal) {
+    return this.request<import('../types').InvoiceCreationCreditQuote>(
+      '/invoices/creation-credit' + buildQuery(options), { signal, cache: 'no-store', expectedStatus: 200 });
   }
 
   async updateInvoice(id: number, payload: InvoiceInput) {
