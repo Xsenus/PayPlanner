@@ -146,10 +146,10 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
         RefreshCleanTracker();
     }
 
-    public async Task AcquireTerminationDeliveryAsync(int contractId, int caseId, CancellationToken ct)
+    public async Task AcquireTerminationDeliveryAsync(int contractId, int? caseId, CancellationToken ct)
     {
         await LockAsync(Root.Contracts, Ids([contractId]), ct);
-        await LockAsync(Root.ClientCases, Ids([caseId]), ct);
+        await LockAsync(Root.ClientCases, Ids([caseId ?? 0]), ct);
         RefreshCleanTracker();
     }
 

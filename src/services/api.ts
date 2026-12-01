@@ -6598,6 +6598,22 @@ export class ApiService {
     );
   }
 
+  async getReconciliationSignatureCases(clientId: number, companyId: number, contractId: number, versionId: string,
+    search: string, page: number, signal: AbortSignal) {
+    return this.request<{ items: ContractTerminationCase[]; hasMore: boolean }>(
+      `/clients/${clientId}/reconciliation/versions/${encodeURIComponent(versionId)}/signature-cases${buildQuery({ companyId, contractId, search, page })}`,
+      { signal, cache: 'no-store' },
+    );
+  }
+
+  async recordReconciliationSignature(clientId: number, companyId: number, contractId: number, versionId: string,
+    caseId: number, documentId: number, documentVersion: number) {
+    return this.request<import('../types').ClientReconciliationSignature>(
+      `/clients/${clientId}/reconciliation/versions/${encodeURIComponent(versionId)}/signature`,
+      { method: 'POST', body: JSON.stringify({ companyId, contractId, caseId, documentId, documentVersion, confirmedSigned: true }) },
+    );
+  }
+
   async downloadClientReconciliationVersion(clientId: number, companyId: number, contractId: number, versionId: string) {
     const token = getAuthToken();
     const response = await fetch(`${API_BASE_URL}/clients/${clientId}/reconciliation/versions/${encodeURIComponent(versionId)}/pdf${buildQuery({ companyId, contractId })}`, {

@@ -2348,8 +2348,10 @@ public partial class NotificationServiceTests
         Assert.EndsWith(":20260604", delivery.EventKey, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task NotifyTaskReminderAsync_AllowsSameReminderAfterDueAtChanges()
+    [Theory]
+    [InlineData("atDue", true)]
+    [InlineData("reconciliation-signature-5d", false)]
+    public async Task NotifyTaskReminderAsync_DueAtChangeOnlyReissuesDateBasedReminders(string reminder, bool reissued)
     {
         await using var db = await CreateContextAsync();
         await SeedEmailSettingsAsync(db);
@@ -2362,7 +2364,7 @@ public partial class NotificationServiceTests
             AssigneeUserId = user.Id,
             AssigneeName = user.FullName,
             DueAt = firstDueAt,
-            RemindersJson = "[\"atDue\"]",
+            RemindersJson = System.Text.Json.JsonSerializer.Serialize(new[] { reminder }),
             ChannelsJson = "[\"email\"]",
             Status = "new"
         };
@@ -2372,23 +2374,30 @@ public partial class NotificationServiceTests
         var emailService = new RecordingEmailService();
         var service = CreateService(db, emailService, new RecordingTelegramService());
 
-        var firstDeliveries = await service.NotifyTaskReminderAsync(task, "atDue", firstDueAt);
+        var firstDeliveries = await service.NotifyTaskReminderAsync(task, reminder, firstDueAt);
         task.DueAt = firstDueAt.AddDays(1);
-        Assert.Empty(await service.NotifyTaskReminderAsync(task, "atDue", task.DueAt));
+        Assert.Empty(await service.NotifyTaskReminderAsync(task, reminder, task.DueAt));
         Assert.Single(emailService.Messages);
         await db.SaveChangesAsync();
-        var secondDeliveries = await service.NotifyTaskReminderAsync(task, "atDue", task.DueAt);
+        var secondDeliveries = await service.NotifyTaskReminderAsync(task, reminder, task.DueAt);
 
         Assert.Single(firstDeliveries);
-        Assert.Single(secondDeliveries);
-        Assert.Equal(2, emailService.Messages.Count);
+        Assert.Equal(reissued ? 1 : 0, secondDeliveries.Count);
+        Assert.Equal(reissued ? 2 : 1, emailService.Messages.Count);
         var eventKeys = await db.NotificationDeliveries
             .OrderBy(item => item.Id)
             .Select(item => item.EventKey)
             .ToListAsync();
-        Assert.Equal(2, eventKeys.Distinct(StringComparer.Ordinal).Count());
-        Assert.Contains(":20260604100000", eventKeys[0], StringComparison.Ordinal);
-        Assert.Contains(":20260605100000", eventKeys[1], StringComparison.Ordinal);
+        if (reissued)
+        {
+            Assert.Equal(2, eventKeys.Distinct(StringComparer.Ordinal).Count());
+            Assert.Contains(":20260604100000", eventKeys[0], StringComparison.Ordinal);
+            Assert.Contains(":20260605100000", eventKeys[1], StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal($"task:{task.Id}:reminder:{reminder}", Assert.Single(eventKeys));
+        }
     }
 
     [Fact]

@@ -22,6 +22,10 @@ vi.mock("../../services/api", () => ({
     downloadClientReconciliationVersion: vi.fn(),
     getClientReconciliationEmailPreview: vi.fn(),
     sendClientReconciliationEmail: vi.fn(),
+    getReconciliationSignatureCases: vi.fn(),
+    getCaseDocuments: vi.fn(),
+    recordReconciliationSignature: vi.fn(),
+    downloadCaseDocument: vi.fn(),
   },
 }));
 
@@ -597,7 +601,7 @@ describe("ClientReconciliationAct", () => {
     expect(apiMock.getClientReconciliationLateReceipts).toHaveBeenCalledWith(1, 101, 1, expect.any(AbortSignal));
   });
 
-  it("saves the reviewed statement, sends it after confirmation and restores the PDF and status", async () => {
+  it("saves, sends and attaches the signed copy to the same archived version", async () => {
     window.localStorage.setItem("pp.client_reconciliation_act.1.v1", JSON.stringify({
       companyId: 100, contractId: "5", periodFrom: "2026-01-01", periodTo: "2026-02-28",
     }));
@@ -623,19 +627,35 @@ describe("ClientReconciliationAct", () => {
     const delivery = {
       state: "Sent" as const, recipient: "client@example.test", requestedAtUtc: "2026-02-04T12:01:00Z",
     };
-    apiMock.getClientReconciliationVersions.mockResolvedValueOnce([]).mockResolvedValue([{ ...version, emailDelivery: delivery }]);
+    const signature = {
+      documentId: 42, documentVersion: 2, documentCaseId: 7, recordedAtUtc: "2026-02-10T12:00:00Z", taskId: 51,
+    };
+    apiMock.getClientReconciliationVersions.mockResolvedValueOnce([]).mockResolvedValue([{ ...version, emailDelivery: delivery, signature }]);
     apiMock.saveClientReconciliationVersion.mockResolvedValue(version);
     apiMock.getClientReconciliationEmailPreview.mockResolvedValue({
       recipient: delivery.recipient, periodFrom: version.periodFrom, periodTo: version.periodTo,
     });
     apiMock.sendClientReconciliationEmail.mockResolvedValue(delivery);
+    apiMock.getReconciliationSignatureCases.mockResolvedValue({
+      items: [{ id: 7, title: "Дело клиента", canUpload: true }], hasMore: false,
+    });
+    apiMock.getCaseDocuments.mockResolvedValue([{
+      id: 42, clientCaseId: 7, version: 2, documentKey: "signed", documentType: "Подписанный акт сверки", status: "Получен",
+      originalFileName: "signed.pdf", contentType: "application/pdf", sizeBytes: 100, uploadedAt: "2026-02-10T11:50:00Z",
+    } as import("../../types").ClientCaseDocument]);
+    apiMock.recordReconciliationSignature.mockResolvedValue(signature);
     const file = new Blob(["%PDF-test"], { type: "application/pdf" });
+    const signedFile = new Blob(["%PDF-signed-test"], { type: "application/pdf" });
     apiMock.downloadClientReconciliationVersion.mockResolvedValue(file);
+    apiMock.downloadCaseDocument.mockResolvedValue({ blob: signedFile, fileName: "signed.pdf" });
     const createObjectUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:final-act");
     vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
 
-    const props = { clientId: 1, clientName: "ООО Ромашка", client: null, canViewVersions: true, canSaveVersion: true, canSendVersion: true };
+    const props = {
+      clientId: 1, clientName: "ООО Ромашка", client: null, canViewVersions: true,
+      canSaveVersion: true, canSendVersion: true, canRecordSignature: true, canReadSignature: true,
+    };
     const { unmount } = render(<ClientReconciliationAct {...props} />);
     const save = await screen.findByRole("button", { name: "Сохранить итоговый PDF" }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
@@ -663,12 +683,28 @@ describe("ClientReconciliationAct", () => {
     expect(apiMock.sendClientReconciliationEmail).toHaveBeenCalledWith(1, 100, 5, version.id, expect.any(String), delivery.recipient, undefined);
     expect(screen.queryByRole("button", { name: "Отправить по email" })).toBeNull();
 
+    fireEvent.click(screen.getByRole("button", { name: "Приложить подписанный акт" }));
+    const signedCase = await screen.findByRole("option", { name: "Дело клиента" });
+    fireEvent.change(signedCase.closest("select")!, { target: { value: "7" } });
+    const signedDocument = await screen.findByRole("option", { name: "signed.pdf (версия 2)" });
+    fireEvent.change(signedDocument.closest("select")!, { target: { value: "42" } });
+    fireEvent.click(screen.getByRole("button", { name: "Приложить выбранный документ" }));
+    const saveSigned = await screen.findByRole("button", { name: "Сохранить подписанный экземпляр" }) as HTMLButtonElement;
+    expect(saveSigned.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox", { name: /клиент подписал эту версию акта без разногласий/ }));
+    fireEvent.click(saveSigned);
+    await screen.findByText(/Подписанный экземпляр приложен/);
+    expect(apiMock.recordReconciliationSignature).toHaveBeenCalledWith(1, 100, 5, version.id, 7, 42, 2);
+
     unmount();
-    render(<ClientReconciliationAct {...props} canSaveVersion={false} canSendVersion={false} />);
+    render(<ClientReconciliationAct {...props} canSaveVersion={false} canSendVersion={false} canRecordSignature={false} />);
     fireEvent.click(await screen.findByRole("button", { name: "Скачать PDF" }));
     await waitFor(() => expect(createObjectUrl).toHaveBeenCalledWith(file));
     expect(apiMock.downloadClientReconciliationVersion).toHaveBeenCalledWith(1, 100, 5, version.id);
     expect(screen.getByText(/Письмо принято почтовым сервером/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Скачать подписанный экземпляр" }));
+    await waitFor(() => expect(createObjectUrl).toHaveBeenCalledWith(signedFile));
+    expect(apiMock.downloadCaseDocument).toHaveBeenCalledWith(7, 42);
     expect(screen.queryByRole("button", { name: "Сохранить итоговый PDF" })).toBeNull();
   });
 

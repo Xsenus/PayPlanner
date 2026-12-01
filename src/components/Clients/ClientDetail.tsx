@@ -10775,6 +10775,8 @@ function ClientDetailScreen({
                     && [actPermissions, accountPermissions, paymentPermissions].every(item => item.canView && item.viewScope === "all"))}
                   canSaveVersion={userIsAdmin || (clientPermissions.canEdit && actPermissions.canEdit)}
                   canSendVersion={userIsAdmin || (clientPermissions.canEdit && actPermissions.canEdit && actPermissions.canExport)}
+                  canRecordSignature={userIsAdmin || (clientPermissions.canEdit && actPermissions.canEdit && casePermissions.canView && casePermissions.canEdit)}
+                  canReadSignature={userIsAdmin || casePermissions.canView}
                 />
               ) : (
                 null

@@ -20,7 +20,12 @@ public partial class ClientsController
             version.PeriodFrom, version.PeriodTo, version.PreparedAtUtc,
             version.EmailDelivery == null ? null : new ClientReconciliationEmailDeliveryDto(
                 version.EmailDelivery.State, version.EmailDelivery.Recipient,
-                version.EmailDelivery.RequestedAtUtc, version.EmailDelivery.CheckedAtUtc));
+                version.EmailDelivery.RequestedAtUtc, version.EmailDelivery.CheckedAtUtc),
+            version.Signature == null ? null : new ClientReconciliationSignatureDto(
+                version.Signature.TaskId, version.Signature.Task != null ? version.Signature.Task.DueAt : null,
+                version.Signature.SignedDocumentId, version.Signature.SignedDocumentVersion,
+                version.Signature.SignedDocument != null ? version.Signature.SignedDocument.ClientCaseId : null,
+                version.Signature.RecordedAtUtc));
 
     private async Task<(ReconciliationScope? Scope, ActionResult? Error)> FindReconciliationVersionScopeAsync(
         int id, int companyId, int contractId, bool write, CancellationToken ct, bool send = false)
@@ -61,6 +66,7 @@ public partial class ClientsController
         return Ok(versions.Select(version => version with
         {
             EmailDelivery = version.EmailDelivery is { } delivery ? NormalizeReconciliationEmailState(delivery) : null,
+            Signature = version.Signature is { } signature ? NormalizeReconciliationSignature(signature) : null,
         }).ToArray());
     }
 

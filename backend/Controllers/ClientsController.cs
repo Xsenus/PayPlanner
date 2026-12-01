@@ -14,6 +14,7 @@ using PayPlanner.Api.Services.Cases;
 using PayPlanner.Api.Services.Clients;
 using PayPlanner.Api.Services.Invoices;
 using PayPlanner.Api.Services.LegalEntities;
+using PayPlanner.Api.Services.Storage;
 
 namespace PayPlanner.Api.Controllers;
 
@@ -83,6 +84,19 @@ public partial class ClientsController : ControllerBase
     public Task<ActionResult<ClientReconciliationEmailDeliveryDto>> SendReconciliationEmail(
         int id, Guid versionId, [FromBody] SendClientReconciliationEmail request, [FromServices] IEmailService email, CancellationToken ct)
         => SendReconciliationEmailAsync(id, versionId, request, email, ct);
+
+    [HttpGet("{id:int}/reconciliation/versions/{versionId:guid}/signature-cases")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public Task<ActionResult<ContractTerminationCasesDto>> GetReconciliationSignatureCases(
+        int id, Guid versionId, [FromQuery] int companyId, [FromQuery] int contractId, [FromQuery] string? search,
+        [FromQuery] int page = 1, CancellationToken ct = default)
+        => ReadReconciliationSignatureCasesAsync(id, versionId, companyId, contractId, search, page, ct);
+
+    [HttpPost("{id:int}/reconciliation/versions/{versionId:guid}/signature")]
+    public Task<ActionResult<ClientReconciliationSignatureDto>> RecordReconciliationSignature(
+        int id, Guid versionId, [FromBody] RecordClientReconciliationSignature request,
+        [FromServices] ICaseDocumentStorage localStorage, [FromServices] IProductStorageReader productStorage, CancellationToken ct)
+        => RecordReconciliationSignatureAsync(id, versionId, request, localStorage, productStorage, ct);
 
     private IQueryable<Client> BuildVisibleClientsQuery(DataVisibilityAccess? access)
         => _db.Clients.ApplyClientVisibility(access);

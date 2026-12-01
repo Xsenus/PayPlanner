@@ -274,6 +274,7 @@ public class PaymentContext : DbContext
     public DbSet<BankLateInvoiceReceipt> BankLateInvoiceReceipts => Set<BankLateInvoiceReceipt>();
     public DbSet<ClientReconciliationVersion> ClientReconciliationVersions => Set<ClientReconciliationVersion>();
     public DbSet<ClientReconciliationEmailDelivery> ClientReconciliationEmailDeliveries => Set<ClientReconciliationEmailDelivery>();
+    public DbSet<ClientReconciliationSignature> ClientReconciliationSignatures => Set<ClientReconciliationSignature>();
     public DbSet<MoneyAccount> MoneyAccounts => Set<MoneyAccount>();
     public DbSet<CashOrder> CashOrders => Set<CashOrder>();
     public DbSet<CashInventory> CashInventories => Set<CashInventory>();
@@ -1498,6 +1499,18 @@ public class PaymentContext : DbContext
             entity.Property(delivery => delivery.State).HasMaxLength(16);
             entity.HasOne(delivery => delivery.Version).WithOne(version => version.EmailDelivery)
                 .HasForeignKey<ClientReconciliationEmailDelivery>(delivery => delivery.VersionId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ClientReconciliationSignature>(entity =>
+        {
+            entity.HasKey(signature => signature.VersionId);
+            entity.HasOne(signature => signature.Version).WithOne(version => version.Signature)
+                .HasForeignKey<ClientReconciliationSignature>(signature => signature.VersionId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(signature => signature.Task).WithMany().HasForeignKey(signature => signature.TaskId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne(signature => signature.SignedDocument).WithMany()
+                .HasForeignKey(signature => signature.SignedDocumentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(signature => signature.TaskId).IsUnique();
+            entity.HasIndex(signature => signature.SignedDocumentId).IsUnique();
         });
 
         modelBuilder.Entity<BankLateInvoiceReceipt>(entity =>

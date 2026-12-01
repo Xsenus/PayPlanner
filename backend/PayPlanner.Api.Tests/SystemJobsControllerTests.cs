@@ -2270,6 +2270,101 @@ public partial class SystemJobsControllerTests
             notifications.Reminders);
     }
 
+    [Theory]
+    [InlineData(2, 0, false)]
+    [InlineData(3, 1, false)]
+    [InlineData(5, 2, false)]
+    [InlineData(7, 3, false)]
+    [InlineData(8, 0, true)]
+    public async Task TaskReminderService_ReconciliationSignatureFollowsSendingDateUntilProofArrives(int days, int expected, bool attached)
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var now = DateTime.UtcNow;
+        var user = new User
+        {
+            Email = "reconciliation-reminder@example.test",
+            FullName = "Synthetic assignee",
+            PasswordHash = "test",
+            Role = new Role { Name = "reconciliation-reminder" },
+            IsApproved = true,
+            IsActive = true,
+        };
+        var contract = new Contract { Number = "SYN-RECONCILIATION", Date = new DateTime(2026, 5, 1) };
+        var receipt = new MoneyOperation
+        {
+            Source = MoneyOperationSource.Bank,
+            Direction = MoneyOperationDirection.Income,
+            Amount = 100m,
+            Date = now.AddDays(-14).Date,
+            LateInvoiceReceipt = new BankLateInvoiceReceipt()
+        };
+        var debit = new MoneyOperation
+        {
+            Source = MoneyOperationSource.Bank,
+            Direction = MoneyOperationDirection.Expense,
+            Amount = 100m,
+            Date = now.AddDays(-13).Date
+        };
+        scope.Db.AddRange(user, contract, receipt, debit);
+        await scope.Db.SaveChangesAsync();
+        var document = await TerminationEvidenceTestData.AddDocumentAsync(scope.Db, contract.Id);
+        var task = new TaskJournalItem
+        {
+            ObjectName = "SYN-RECONCILIATION",
+            Title = "Получить подписанный акт сверки",
+            AssigneeUserId = user.Id,
+            AssigneeName = user.FullName,
+            DueAt = now.AddDays(1),
+            ChannelsJson = """["inApp"]""",
+            Status = "new",
+        };
+        var sentAt = now.AddDays(-days).AddHours(-2);
+        var archive = new ClientReconciliationVersion
+        {
+            Id = Guid.NewGuid(),
+            ClientId = document.ClientCase.ClientId!.Value,
+            CompanyId = 1,
+            ContractId = contract.Id,
+            ReceiptId = receipt.Id,
+            RefundId = debit.Id,
+            PeriodFrom = DateOnly.FromDateTime(contract.Date),
+            PeriodTo = DateOnly.FromDateTime(now),
+            ContentSha256 = new string('A', 64),
+            Pdf = [1],
+            PreparedByUserId = user.Id,
+            PreparedAtUtc = sentAt,
+            EmailDelivery = new ClientReconciliationEmailDelivery
+            {
+                AttemptId = Guid.NewGuid(),
+                Recipient = "client@example.test",
+                State = ClientReconciliationEmailDelivery.Sent,
+                RequestedAtUtc = now.AddDays(-12),
+                CheckedAtUtc = sentAt,
+                RequestedByUserId = user.Id,
+            },
+            Signature = new ClientReconciliationSignature
+            {
+                Task = task,
+                SignedDocumentId = attached ? document.Id : null,
+                SignedDocumentVersion = attached ? document.Version : null,
+                RecordedAtUtc = attached ? now : null,
+            },
+        };
+        scope.Db.Add(archive);
+        await scope.Db.SaveChangesAsync();
+        var notifications = new RecordingTaskReminderNotificationService();
+        var services = new ServiceCollection();
+        services.AddScoped(_ => new PaymentContext(scope.Options, useObjectAuditModel: false));
+        services.AddSingleton<INotificationService>(notifications);
+        await using var provider = services.BuildServiceProvider();
+        var service = new TaskJournalReminderNotificationService(provider.GetRequiredService<IServiceScopeFactory>(),
+            new ConfigurationBuilder().Build(), NullLogger<TaskJournalReminderNotificationService>.Instance);
+
+        Assert.Equal(expected, await service.RunOnceAsync());
+        Assert.Equal(new[] { 3, 5, 7 }.Take(expected).Select(day => (task.Id, $"reconciliation-signature-{day}d")),
+            notifications.Reminders);
+    }
+
     [Fact]
     public async Task TaskReminderService_UsesAssigneeLocalDateForDailyOverdue()
     {
@@ -2839,7 +2934,7 @@ public partial class SystemJobsControllerTests
         }
     }
 
-    private sealed class RecordingTaskReminderNotificationService : INotificationService
+    internal sealed class RecordingTaskReminderNotificationService : INotificationService
     {
         private int _activeReminderCalls;
         private int _activeRetryCalls;

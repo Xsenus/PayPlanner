@@ -6,6 +6,7 @@ import { toRuDate } from "../../utils/dateUtils";
 import { downloadBlob } from "../../utils/downloadBlob";
 import { SystemCheckbox } from "../ui/SystemCheckbox";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { ReconciliationSignatureEditor } from "./ReconciliationSignatureEditor";
 
 type Props = {
   clientId: number;
@@ -13,6 +14,8 @@ type Props = {
   contractId: number;
   canSave: boolean;
   canSend: boolean;
+  canRecordSignature: boolean;
+  canReadSignature: boolean;
   statement: Omit<SaveClientReconciliationVersion, "reviewed"> | null;
 };
 
@@ -24,7 +27,9 @@ const emailStateLabels: Record<ClientReconciliationEmailDelivery["state"], strin
   Uncertain: "Результат отправки не подтверждён",
 };
 
-export function ClientReconciliationVersions({ clientId, companyId, contractId, canSave, canSend, statement }: Props) {
+export function ClientReconciliationVersions({
+  clientId, companyId, contractId, canSave, canSend, canRecordSignature, canReadSignature, statement,
+}: Props) {
   const [versions, setVersions] = useState<ClientReconciliationVersion[]>([]);
   const [reviewedStatement, setReviewedStatement] = useState<Props["statement"]>(null);
   const [pending, setPending] = useState(false);
@@ -32,6 +37,7 @@ export function ClientReconciliationVersions({ clientId, companyId, contractId, 
   const [loading, setLoading] = useState(true);
   const [emailPreview, setEmailPreview] = useState<(ClientReconciliationEmailPreview & { versionId: string }) | null>(null);
   const [emailPending, setEmailPending] = useState(false);
+  const [signatureVersionId, setSignatureVersionId] = useState<string | null>(null);
 
   useEffect(() => {
     const request = new AbortController();
@@ -66,6 +72,16 @@ export function ClientReconciliationVersions({ clientId, companyId, contractId, 
       downloadBlob(file, `Акт-сверки-${version.periodTo}-${version.id.slice(0, 8)}.pdf`);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Не удалось открыть сохранённый PDF.");
+    }
+  };
+
+  const downloadSigned = async (caseId: number, documentId: number) => {
+    setError("");
+    try {
+      const file = await apiService.downloadCaseDocument(caseId, documentId);
+      downloadBlob(file.blob, file.fileName || "Подписанный-акт-сверки");
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Не удалось открыть подписанный экземпляр.");
     }
   };
 
@@ -134,7 +150,10 @@ export function ClientReconciliationVersions({ clientId, companyId, contractId, 
       ) : null}
       {versions.length > 0 ? (
         <ul className="divide-y divide-slate-100">
-          {versions.map(version => (
+          {versions.map(version => {
+            const signedCaseId = version.signature?.documentCaseId;
+            const signedDocumentId = version.signature?.documentId;
+            return (
             <li key={version.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
               <div>
                 <span>{toRuDate(version.periodFrom)} – {toRuDate(version.periodTo)} · сохранён {toRuDate(version.preparedAtUtc)}</span>
@@ -143,10 +162,23 @@ export function ClientReconciliationVersions({ clientId, companyId, contractId, 
                     {emailStateLabels[version.emailDelivery.state]} · {version.emailDelivery.recipient}
                   </p>
                 ) : null}
+                {version.signature?.recordedAtUtc ? (
+                  <p role="status" className="text-xs text-emerald-700">Подписанный экземпляр приложен {toRuDate(version.signature.recordedAtUtc)}</p>
+                ) : version.signature?.dueAtUtc ? (
+                  <p className="text-xs text-slate-600">Подпись ожидается до {toRuDate(version.signature.dueAtUtc)}</p>
+                ) : null}
               </div>
               <div className="flex flex-wrap gap-2">
                 <button type="button" className={buttonClass} onClick={() => void download(version)}>Скачать PDF</button>
-                {canSend && (!version.emailDelivery || version.emailDelivery.state === "Unavailable") ? (
+                {signedCaseId && signedDocumentId && canReadSignature ? (
+                  <button type="button" className={buttonClass}
+                    onClick={() => void downloadSigned(signedCaseId, signedDocumentId)}>
+                    Скачать подписанный экземпляр
+                  </button>
+                ) : canRecordSignature && !version.signature?.documentId ? (
+                  <button type="button" className={buttonClass} onClick={() => setSignatureVersionId(version.id)}>Приложить подписанный акт</button>
+                ) : null}
+                {canSend && !signedDocumentId && (!version.emailDelivery || version.emailDelivery.state === "Unavailable") ? (
                   <button type="button" className={buttonClass} disabled={emailPending} onClick={() => void previewEmail(version.id)}>
                     {version.emailDelivery ? "Повторить отправку" : "Отправить по email"}
                   </button>
@@ -157,8 +189,19 @@ export function ClientReconciliationVersions({ clientId, companyId, contractId, 
                   </button>
                 ) : null}
               </div>
+              {signatureVersionId === version.id && canRecordSignature ? (
+                <div className="basis-full">
+                  <ReconciliationSignatureEditor clientId={clientId} companyId={companyId} contractId={contractId}
+                    versionId={version.id} onClose={() => setSignatureVersionId(null)}
+                    onSaved={signature => {
+                      setVersions(previous => previous.map(item => item.id === version.id ? { ...item, signature } : item));
+                      setSignatureVersionId(null);
+                    }} />
+                </div>
+              ) : null}
             </li>
-          ))}
+            );
+          })}
         </ul>
       ) : null}
       {error ? <p role="alert" className="text-sm text-rose-700">{error}</p> : null}

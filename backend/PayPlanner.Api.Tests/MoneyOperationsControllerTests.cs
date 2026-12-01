@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -11,6 +12,7 @@ using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Invoices;
+using PayPlanner.Api.Services.Notifications;
 using System.Reflection;
 using System.Security.Claims;
 using System.Text;
@@ -3816,6 +3818,8 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         db.AddRange(client, contract);
         await db.SaveChangesAsync();
         var document = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+        document.ClientCase.ClientId = client.Id;
+        await db.SaveChangesAsync();
         var draft = new ContractTerminationProcess
         {
             Id = Guid.NewGuid(),
@@ -4068,6 +4072,7 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Single(await db.ClientReconciliationVersions.AsNoTracking().ToArrayAsync());
         Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "RECONCILIATION_VERSION_SAVED").ToArrayAsync());
         await VerifyReconciliationEmailAsync(db, clients, client.Id, actor.RoleId, archived, reviewed, pdf);
+        await VerifyReconciliationSignatureAsync(db, clients, client.Id, actor.Id, companyId, archived, document);
 
         var otherReceiptBatch = await ImportFileAsync("second-receipt.csv",
             $"01.05.2026;8200;Синтетический плательщик;Оплата по счету №32;109;{payerAccount};{ownAccount}\n");
@@ -4095,7 +4100,7 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "LATE_RECEIPT_REFUND_CONFIRMED").ToArrayAsync());
         Assert.Null((await db.BankLateInvoiceReceipts.AsNoTracking().SingleAsync(item => item.MoneyOperationId == otherReceiptId)).RefundBankOperationId);
         Assert.Null((await db.BankLateInvoiceReceipts.AsNoTracking().SingleAsync(item => item.MoneyOperationId == freshReceiptId)).RefundBankOperationId);
-        Assert.Equal(4, await db.TaskJournalItems.CountAsync());
+        Assert.Equal(5, await db.TaskJournalItems.CountAsync());
         var suspendedOwnerReceipt = await ImportFileAsync("fourth-receipt.csv",
             $"03.05.2026;8400;Синтетический плательщик;Оплата по счету №32;115;{payerAccount};{ownAccount}\n");
         var suspendedOwnerReceiptId = Assert.Single(suspendedOwnerReceipt.Operations).Id;
@@ -4108,7 +4113,7 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         var suspendedOwnerConfirmation = await db.ObjectAuditEvents.SingleAsync(
             item => item.Action == "LATE_RECEIPT_REFUND_CONFIRMED" && item.ObjectId == suspendedOwnerReceiptId);
         Assert.Contains("нет ответственного с доступом", suspendedOwnerConfirmation.Description);
-        Assert.Equal(5, await db.TaskJournalItems.CountAsync());
+        Assert.Equal(6, await db.TaskJournalItems.CountAsync());
         Assert.Equal(4_000m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == closed.Id)).PaidAmount);
         Assert.Empty(await db.ClientBalanceTransactions.ToArrayAsync());
 
@@ -4251,6 +4256,109 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         public Task SendAdminNewRegistrationNotificationAsync(string adminEmail, string newUserFullName, string newUserEmail) => throw new InvalidOperationException();
         public Task SendEmailWithAttachmentAsync(string toEmail, string subject, string body, string attachmentFileName,
             byte[] attachmentBytes, string attachmentContentType) => throw new InvalidOperationException();
+    }
+
+    private sealed class TaskReminderTestLogger : ILogger<TaskJournalReminderNotificationService>
+    {
+        public Exception? Error { get; private set; }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Error;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (IsEnabled(logLevel)) Error = exception;
+        }
+    }
+
+    private static async Task VerifyReconciliationSignatureAsync(PaymentContext db, ClientsController clients, int clientId, int actorId,
+        int companyId, ClientReconciliationVersionDto archived, ClientCaseDocument originalBasis)
+    {
+        var contractId = archived.ContractId;
+        var caseId = originalBasis.ClientCaseId;
+        Assert.IsType<ForbidResult>((await clients.GetReconciliationSignatureCases(clientId, archived.Id, companyId, contractId, null)).Result);
+        await TerminationEvidenceTestData.EnableCaseAccessAsync(db, actorId);
+        var foreignBasis = await TerminationEvidenceTestData.AddDocumentAsync(db, contractId);
+        var choices = await clients.GetReconciliationSignatureCases(clientId, archived.Id, companyId, contractId, null);
+        Assert.Equal(caseId, Assert.Single(Assert.IsType<ContractTerminationCasesDto>(
+            Assert.IsType<OkObjectResult>(choices.Result).Value).Items).Id);
+
+        var available = MakeDocument("synthetic/present.pdf");
+        var missing = MakeDocument("synthetic/missing.pdf");
+        db.ClientCaseDocuments.AddRange(available, missing);
+        await db.SaveChangesAsync();
+        var services = new ServiceCollection();
+        services.AddSingleton(db);
+        services.AddSingleton<INotificationService>(new SystemJobsControllerTests.RecordingTaskReminderNotificationService());
+        await using var provider = services.BuildServiceProvider();
+        var logger = new TaskReminderTestLogger();
+        using var reminders = new TaskJournalReminderNotificationService(provider.GetRequiredService<IServiceScopeFactory>(),
+            new ConfigurationBuilder().Build(), logger);
+        await RunReminderCheckAsync();
+        await RunReminderCheckAsync();
+        Assert.Equal(1, await db.ObjectAuditEvents.CountAsync(item => item.Action == "RECONCILIATION_SIGN_TASK"));
+        var control = await db.ClientReconciliationSignatures.AsNoTracking().Include(item => item.Task).SingleAsync();
+        var task = Assert.IsType<TaskJournalItem>(control.Task);
+        Assert.Equal(archived.Id, control.VersionId);
+        Assert.Equal(actorId, task.AssigneeUserId);
+        Assert.Equal(TaskClientBillingClassification.Internal, task.ClientBillingClassification);
+        var delivery = await db.ClientReconciliationEmailDeliveries.AsNoTracking().SingleAsync(item => item.VersionId == archived.Id);
+        Assert.InRange(task.DueAt, delivery.CheckedAtUtc!.Value.AddDays(4.9), delivery.CheckedAtUtc.Value.AddDays(8));
+
+        var request = new RecordClientReconciliationSignature(companyId, contractId, caseId, available.Id, available.Version, true);
+        Assert.IsType<BadRequestObjectResult>((await AttachAsync(archived.Id, request with { ConfirmedSigned = false })).Result);
+        Assert.IsType<ConflictObjectResult>((await AttachAsync(archived.Id, request with { DocumentVersion = available.Version + 1 })).Result);
+        Assert.IsType<ConflictObjectResult>((await AttachAsync(archived.Id,
+            request with { DocumentId = originalBasis.Id, DocumentVersion = originalBasis.Version })).Result);
+        Assert.IsType<ConflictObjectResult>((await AttachAsync(archived.Id,
+            request with { CaseId = foreignBasis.ClientCaseId, DocumentId = foreignBasis.Id, DocumentVersion = foreignBasis.Version })).Result);
+        Assert.IsType<ConflictObjectResult>((await AttachAsync(archived.Id, request with { DocumentId = missing.Id })).Result);
+
+        var signed = Assert.IsType<ClientReconciliationSignatureDto>(Assert.IsType<OkObjectResult>((await AttachAsync(archived.Id, request)).Result).Value);
+        Assert.Equal(available.Id, signed.DocumentId);
+        Assert.Equal(available.Version, signed.DocumentVersion);
+        Assert.Equal(caseId, signed.DocumentCaseId);
+        Assert.NotNull(signed.RecordedAtUtc);
+        var finished = await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == task.Id);
+        Assert.Equal("done", finished.Status);
+        Assert.Equal("Подписанный экземпляр итогового акта сверки приложен.", finished.Result);
+        Assert.NotEqual(task.StatusTransitionToken, finished.StatusTransitionToken);
+        var replay = Assert.IsType<ClientReconciliationSignatureDto>(Assert.IsType<OkObjectResult>((await AttachAsync(archived.Id, request)).Result).Value);
+        Assert.Equal(signed.DocumentId, replay.DocumentId);
+        Assert.Equal(signed.TaskId, replay.TaskId);
+        Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "RECONCILIATION_SIGNED").ToListAsync());
+        var otherArchive = await db.ClientReconciliationVersions.AsNoTracking().SingleAsync(item => item.Id != archived.Id);
+        Assert.IsType<ConflictObjectResult>((await AttachAsync(otherArchive.Id, request)).Result);
+        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() =>
+            db.ClientCaseDocuments.Where(item => item.Id == available.Id).ExecuteDeleteAsync());
+        await RunReminderCheckAsync();
+
+        var versions = await clients.GetReconciliationVersions(clientId, companyId, contractId, default);
+        var list = Assert.IsAssignableFrom<IReadOnlyList<ClientReconciliationVersionDto>>(Assert.IsType<OkObjectResult>(versions.Result).Value);
+        Assert.Equal(signed.DocumentId, Assert.Single(list, item => item.Id == archived.Id).Signature!.DocumentId);
+
+        async Task RunReminderCheckAsync()
+        {
+            var sent = await reminders.RunOnceAsync();
+            Assert.True(sent == 0, logger.Error?.ToString() ?? $"Expected zero reminder notifications; sent {sent}.");
+        }
+
+        Task<ActionResult<ClientReconciliationSignatureDto>> AttachAsync(Guid versionId, RecordClientReconciliationSignature selection)
+            => clients.RecordReconciliationSignature(clientId, versionId, selection, TerminationEvidenceTestData.Storage, null!, default);
+
+        ClientCaseDocument MakeDocument(string path) => new()
+        {
+            ClientCaseId = caseId,
+            DocumentKey = $"manual:{Guid.NewGuid():N}",
+            DocumentType = "Подписанный акт сверки",
+            Status = "Получен",
+            OriginalFileName = "signed.pdf",
+            StoredFileName = "signed.pdf",
+            StoragePath = path,
+            ContentType = "application/pdf",
+            SizeBytes = 250,
+        };
     }
 
     [Fact]

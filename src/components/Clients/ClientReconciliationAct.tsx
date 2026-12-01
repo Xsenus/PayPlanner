@@ -643,6 +643,8 @@ export function ClientReconciliationAct({
   canViewVersions = false,
   canSaveVersion = false,
   canSendVersion = false,
+  canRecordSignature = false,
+  canReadSignature = false,
 }: {
   clientId: number;
   client: Client | null;
@@ -650,6 +652,8 @@ export function ClientReconciliationAct({
   canViewVersions?: boolean;
   canSaveVersion?: boolean;
   canSendVersion?: boolean;
+  canRecordSignature?: boolean;
+  canReadSignature?: boolean;
 }) {
   const [draft, setDraft] = useState<ReconciliationDraft>(() => {
     const fallback = createDefaultDraft(clientId);
@@ -1165,6 +1169,8 @@ export function ClientReconciliationAct({
           contractId={selectedContract.id}
           canSave={canSaveVersion}
           canSend={canSendVersion}
+          canRecordSignature={canRecordSignature}
+          canReadSignature={canReadSignature}
           statement={statement}
         />
       ) : null}

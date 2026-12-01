@@ -4,6 +4,7 @@ using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Cases;
+using PayPlanner.Api.Services.Clients;
 
 namespace PayPlanner.Api.Services.Notifications;
 
@@ -102,7 +103,15 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
             using var scope = _scopeFactory.CreateScope();
             var context = scope.ServiceProvider.GetRequiredService<PaymentContext>();
             var nowUtc = DateTime.UtcNow;
-            var taskJournalChanged = await SyncUpcomingCaseDeadlineTasksAsync(context, nowUtc, cancellationToken);
+            var taskJournalChanged = false;
+            // Keep automatic writes behind the installer's startup data check.
+            var validationMarker = _configuration["Deployment:ValidationMarkerPath"]
+                ?? Path.Combine(AppContext.BaseDirectory, "..", ".deploy-validation-pending");
+            if (!File.Exists(validationMarker))
+            {
+                taskJournalChanged = await SyncUpcomingCaseDeadlineTasksAsync(context, nowUtc, cancellationToken);
+                taskJournalChanged |= await ReconciliationSignatureTasks.SyncAsync(context, cancellationToken);
+            }
             if (taskJournalChanged)
             {
                 var realtimePublisher = scope.ServiceProvider.GetService<IRealtimeNotificationPublisher>()
@@ -173,6 +182,12 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
                     && context.Contracts.Any(contract => contract.Id == item.Process.ContractId
                         && contract.Status != ContractStatus.Cancelled && contract.Status != ContractStatus.Terminated))
                 .ToDictionaryAsync(item => item.TaskId!.Value, item => item.RequestedAtUtc, cancellationToken);
+            var waitingSignatures = await context.ClientReconciliationSignatures.AsNoTracking()
+                .Where(item => item.TaskId.HasValue && taskIds.Contains(item.TaskId.Value) && item.SignedDocumentId == null
+                    && item.Version.EmailDelivery != null && item.Version.EmailDelivery.State == ClientReconciliationEmailDelivery.Sent
+                    && item.Version.EmailDelivery.CheckedAtUtc.HasValue)
+                .Select(item => new { TaskId = item.TaskId!.Value, SentAt = item.Version.EmailDelivery!.CheckedAtUtc!.Value })
+                .ToDictionaryAsync(item => item.TaskId, item => item.SentAt, cancellationToken);
             var assigneeTimeZones = assigneeUserIds.ToDictionary(
                 userId => userId,
                 userId => assigneeTimeZoneIds.TryGetValue(userId, out var timeZoneId)
@@ -210,6 +225,16 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
                         sent += deliveries.Count;
                     }
                 }
+                if (waitingSignatures.TryGetValue(task.Id, out var sentAt))
+                {
+                    foreach (var days in new[] { 3, 5, 7 })
+                    {
+                        if (nowUtc < sentAt.AddDays(days)) continue;
+                        var deliveries = await notificationService.NotifyTaskReminderAsync(task,
+                            $"{ReconciliationSignatureTasks.ReminderPrefix}{days}d", nowUtc, cancellationToken);
+                        sent += deliveries.Count;
+                    }
+                }
             }
 
             _lastReminderDueAt = tasks[^1].DueAt;
@@ -239,14 +264,6 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
         DateTime nowUtc,
         CancellationToken cancellationToken)
     {
-        // Keep the installer's exact startup data check ahead of automatic task updates.
-        var validationMarker = _configuration["Deployment:ValidationMarkerPath"]
-            ?? Path.Combine(AppContext.BaseDirectory, "..", ".deploy-validation-pending");
-        if (File.Exists(validationMarker))
-        {
-            return false;
-        }
-
         var lookAheadDays = Math.Clamp(
             _configuration.GetValue("Notifications:TaskReminders:DeadlineSyncLookAheadDays", DefaultDeadlineSyncLookAheadDays),
             1,

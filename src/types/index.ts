@@ -3588,6 +3588,16 @@ export interface ClientReconciliationVersion {
   periodTo: string;
   preparedAtUtc: string;
   emailDelivery?: ClientReconciliationEmailDelivery | null;
+  signature?: ClientReconciliationSignature | null;
+}
+
+export interface ClientReconciliationSignature {
+  taskId?: number | null;
+  dueAtUtc?: string | null;
+  documentId?: number | null;
+  documentVersion?: number | null;
+  documentCaseId?: number | null;
+  recordedAtUtc?: string | null;
 }
 
 export interface ClientReconciliationEmailDelivery {

@@ -32,9 +32,11 @@ public partial class ClientsController
             {
                 item.PeriodFrom,
                 item.PeriodTo,
+                Signed = item.Signature != null && item.Signature.SignedDocumentId.HasValue,
                 PreviousAttemptId = item.EmailDelivery != null ? (Guid?)item.EmailDelivery.AttemptId : null,
             }).SingleOrDefaultAsync(ct);
         if (version is null) return NotFound();
+        if (version.Signed) return Conflict(new { message = "Подписанный экземпляр уже приложен к этой версии." });
         var recipient = await GetReconciliationRecipientAsync(id, ct);
         if (recipient is null) return BadRequest(new { message = "Добавьте корректный email в карточке клиента и откройте отправку снова." });
         return Ok(new ClientReconciliationEmailPreviewDto(recipient, version.PeriodFrom, version.PeriodTo, version.PreviousAttemptId));
@@ -48,12 +50,19 @@ public partial class ClientsController
         var (scope, error) = await FindReconciliationVersionScopeAsync(id, request.CompanyId, request.ContractId, write: true, ct, send: true);
         if (error is not null) return error;
         var version = await QueryReconciliationVersions(id, request.CompanyId, request.ContractId, scope!).Where(item => item.Id == versionId)
-            .Select(item => new { item.ReceiptId, item.PeriodFrom, item.PeriodTo }).SingleOrDefaultAsync(ct);
+            .Select(item => new
+            {
+                item.ReceiptId,
+                item.PeriodFrom,
+                item.PeriodTo,
+                Signed = item.Signature != null && item.Signature.SignedDocumentId.HasValue
+            }).SingleOrDefaultAsync(ct);
         if (version is null) return NotFound();
         var deliveries = _db.ClientReconciliationEmailDeliveries.Where(item => item.VersionId == versionId);
         var current = await deliveries.AsNoTracking().SingleOrDefaultAsync(ct);
         if (current is not null && (current.AttemptId == request.AttemptId || current.State != ClientReconciliationEmailDelivery.Unavailable))
             return Ok(ToReconciliationEmailDto(current));
+        if (version.Signed) return Conflict(new { message = "Подписанный экземпляр уже приложен к этой версии." });
         if (current?.AttemptId != request.PreviousAttemptId)
             return Conflict(new { message = "Статус отправки изменился. Откройте отправку снова." });
         var recipient = await GetReconciliationRecipientAsync(id, ct);
@@ -107,7 +116,8 @@ public partial class ClientsController
             if (accessChanged is null)
             {
                 var bytes = await QueryReconciliationVersions(id, request.CompanyId, request.ContractId, currentScope!)
-                    .Where(item => item.Id == versionId).Select(item => item.Pdf).SingleOrDefaultAsync(sending.Token);
+                    .Where(item => item.Id == versionId && (item.Signature == null || item.Signature.SignedDocumentId == null))
+                    .Select(item => item.Pdf).SingleOrDefaultAsync(sending.Token);
                 if (bytes is { Length: > 0 } && await GetReconciliationRecipientAsync(id, sending.Token) == recipient)
                 {
                     var from = version.PeriodFrom.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture);

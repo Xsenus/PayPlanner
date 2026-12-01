@@ -38,6 +38,7 @@ public partial class ClientsController
         public int InvoiceId { get; init; }
         public required string InvoiceNumber { get; init; }
         public int ContractId { get; init; }
+        public int BasisDocumentId { get; init; }
         public int? CaseId { get; init; }
         public DateTime ReceiptDate { get; init; }
         public decimal Amount { get; init; }
@@ -105,6 +106,7 @@ public partial class ClientsController
                 InvoiceId = posting.InvoiceId,
                 InvoiceNumber = header.Invoice!.Number,
                 ContractId = process.ContractId,
+                BasisDocumentId = posting.BasisDocumentId,
                 CaseId = process.ConfirmationCaseId ?? header.ClientCaseId,
                 ReceiptDate = income.Date,
                 Amount = income.Amount,

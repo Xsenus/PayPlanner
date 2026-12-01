@@ -681,6 +681,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             var eventKey = reminderKey == "dailyOverdue"
                 ? $"task:{task.Id}:reminder:{reminderKey}:{CalendarTimeZoneHelper.ToUserLocal(nowUtc, recipientTimeZone):yyyyMMdd}"
                 : reminderKey.StartsWith("termination-confirmation-", StringComparison.Ordinal)
+                    || reminderKey.StartsWith(PayPlanner.Api.Services.Clients.ReconciliationSignatureTasks.ReminderPrefix, StringComparison.Ordinal)
                     ? $"task:{task.Id}:reminder:{reminderKey}"
                     : $"task:{task.Id}:reminder:{reminderKey}:{dueAtKey}";
             var reminderSubject = BuildTaskReminderSubject(task, reminderKey, nowUtc);
@@ -6456,6 +6457,9 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             "termination-confirmation-3d" => "Прошло 3 дня с запроса подтверждения расторжения.",
             "termination-confirmation-5d" => "Прошло 5 дней с запроса подтверждения расторжения.",
             "termination-confirmation-7d" => "Прошло 7 дней с запроса подтверждения расторжения.",
+            "reconciliation-signature-3d" => "Прошло 3 дня с отправки итогового акта сверки. Проверьте, вернул ли клиент подписанный экземпляр.",
+            "reconciliation-signature-5d" => "Прошло 5 дней с отправки итогового акта сверки. Если экземпляр получен, приложите его к отправленной версии.",
+            "reconciliation-signature-7d" => "Прошло 7 дней с отправки итогового акта сверки. Проверьте, получена ли подпись клиента.",
             _ => "Напоминание о задаче."
         };
 

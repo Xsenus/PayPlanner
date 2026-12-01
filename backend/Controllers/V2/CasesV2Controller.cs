@@ -6057,6 +6057,8 @@ public partial class CasesV2Controller : ControllerBase
             return Conflict(new { message = "Документ приложен к расторжению договора. Его нужно сохранить." });
         if (await _db.BankLateInvoiceReceipts.AsNoTracking().AnyAsync(receipt => receipt.ConsentDocumentId == documentId, ct))
             return Conflict(new { message = "Документ подтверждает зачисление на баланс клиента. Его нужно сохранить." });
+        if (await _db.ClientReconciliationSignatures.AsNoTracking().AnyAsync(signature => signature.SignedDocumentId == documentId, ct))
+            return Conflict(new { message = "Документ приложен как подписанный экземпляр итогового акта сверки." });
         var deletion = _productStorageDeletion is null ? "legacy" : await _productStorageDeletion.DeleteAsync(
             LegacyStorageSources.CaseDocuments, document.Id, document.OriginalFileName, document.ContentType,
             _caseDocumentStorage.ResolvePath(storagePath), User.GetUserId(), ct);

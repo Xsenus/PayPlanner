@@ -15,4 +15,5 @@ public sealed class ClientReconciliationVersion
     public int PreparedByUserId { get; set; }
     public DateTime PreparedAtUtc { get; set; }
     public ClientReconciliationEmailDelivery? EmailDelivery { get; set; }
+    public ClientReconciliationSignature? Signature { get; set; }
 }
