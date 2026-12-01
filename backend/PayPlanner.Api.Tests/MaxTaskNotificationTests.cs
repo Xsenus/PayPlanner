@@ -87,6 +87,84 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
+    [InlineData("waiting-for-bank")]
+    [InlineData("sent")]
+    [InlineData("signed")]
+    public async Task FinalActReminder_EmitsOnlyTheCurrentStageInMax(string state)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture, "Задача по итоговому акту");
+        task.DueAt = fixture.Now.AddDays(-1);
+        var user = await fixture.Db.Users.Include(item => item.Role).SingleAsync();
+        user.Role!.Name = "admin";
+        var refund = await TerminationRefundTestData.PrepareAsync(fixture.Db, new TaskJournalItem
+        {
+            Title = "Проверить возврат",
+            DueAt = fixture.Now.AddDays(-8),
+        });
+        refund.FollowUpTaskId = task.Id;
+        var process = await fixture.Db.ContractTerminationProcesses.SingleAsync();
+        var contract = await fixture.Db.Contracts.SingleAsync(item => item.Id == process.ContractId);
+        contract.TerminationDate = fixture.Now.AddDays(-8);
+        fixture.Db.Add(refund);
+        if (state != "waiting-for-bank")
+        {
+            refund.DebitOperation = new MoneyOperation
+            {
+                Source = MoneyOperationSource.Bank,
+                Direction = MoneyOperationDirection.Expense,
+                AccountingType = MoneyOperationAccountingType.Fact,
+                Amount = refund.AmountMinor / 100m,
+                Date = fixture.Now.AddDays(-9),
+                MoneyAccountId = refund.MoneyAccountId,
+            };
+            refund.ConfirmedAtUtc = refund.DebitOperation.Date;
+            process.FinalActSendDueAtUtc = fixture.Now.AddDays(-8);
+            fixture.Db.Add(new ContractTerminationFinalActDelivery
+            {
+                ProcessId = refund.ProcessId,
+                AttemptId = Guid.NewGuid(),
+                State = ContractTerminationReconciliationEmail.Sent,
+                RequestedAtUtc = fixture.Now.AddDays(-6),
+                CheckedAtUtc = fixture.Now.AddDays(-6),
+                SignatureDueAtUtc = task.DueAt,
+            });
+        }
+        if (state == "signed")
+        {
+            var statement = await fixture.Db.ClientCaseDocuments.SingleAsync(item => item.Id == refund.ClosingDocumentId);
+            fixture.Db.ContractTerminationFinalActSignatures.Add(new ContractTerminationFinalActSignature
+            {
+                ProcessId = refund.ProcessId,
+                CompanyId = refund.CompanyId,
+                CaseId = statement.ClientCaseId,
+                SignedDocumentId = statement.Id,
+                SignedDocumentVersion = statement.Version,
+                RecordedByUserId = user.Id,
+                RecordedAtUtc = fixture.Now.AddDays(-2),
+            });
+        }
+        await fixture.Db.SaveChangesAsync();
+        var dueKey = FormattableString.Invariant($"task:{task.Id}:reminder:atDue:{task.DueAt:yyyyMMddHHmmss}");
+        var signatureKey = FormattableString.Invariant($"task:{task.Id}:reminder:{TerminationFinalActTasks.SignatureReminderPrefix}5d");
+        var old = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, UserNotificationTypes.TaskReminder) with { EventKey = dueKey }, default);
+        var signature = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, UserNotificationTypes.TaskReminder) with { EventKey = signatureKey }, default);
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+        Assert.Equal("final-act-reminder-no-longer-current", old.LastErrorCode);
+        if (state == "sent")
+        {
+            Assert.Contains("подпись ещё не приложена", Assert.Single(api.Messages).Text);
+            Assert.Equal(MaxOutboxStatuses.Sent, signature.Status);
+        }
+        else
+        {
+            Assert.Empty(api.Messages);
+            Assert.Equal("final-act-reminder-no-longer-current", signature.LastErrorCode);
+        }
+    }
+
+    [Theory]
     [InlineData(UserNotificationTypes.TaskAssigned, " — ВЫСОКИЙ", "Задача назначена исполнителю.", "Ознакомиться с задачей и сроком выполнения")]
     [InlineData(UserNotificationTypes.TaskReminder, " — СРОЧНО", "Напоминание о выполнении задачи.", "Проверить выполнение задачи и действующий срок")]
     [InlineData(UserNotificationTypes.TaskChanged, "", "Изменены данные задачи.", "Проверить изменения в карточке задачи")]

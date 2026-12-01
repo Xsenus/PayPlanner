@@ -47,6 +47,7 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
         var db = fixture.Db;
         const int actor = 641;
         await TerminationEvidenceTestData.EnableCaseAccessAsync(db, actor);
+        db.Add(new UserSetting { UserId = actor, Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey, Value = "UTC" });
         var company = new LegalEntity { ShortName = "Синтетическая компания" };
         const string email = "termination-final@example.test";
         var client = new Client { Name = "Синтетический клиент", IsActive = true, Email = email };
@@ -372,6 +373,7 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
             Assert.IsType<ConflictObjectResult>((await controller.GetTerminationFinalActEmailPreview(contract.Id, default)).Result);
 
             Assert.Equal("done", await db.TaskJournalItems.Where(item => item.Id == followUpTaskId).Select(item => item.Status).SingleAsync());
+            Assert.False(await TerminationFinalActTasks.CanNotifySignatureAsync(db, followUpTaskId, actor, 7, DateTime.UtcNow.AddDays(8), default));
             var recorded = await db.ContractTerminationFinalActSignatures.AsNoTracking().SingleAsync();
             Assert.Equal(draft.Id, recorded.ProcessId);
             Assert.Equal(managerId.HasValue, signed.ManagerAssigned);
@@ -450,6 +452,22 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
 
         async Task VerifyFinalActEmailAsync(string expectedHtml, params string[] expectedLines)
         {
+            var pending = await ReadFinalActTaskAsync();
+            var process = await db.ContractTerminationProcesses.AsNoTracking().SingleAsync(item => item.Id == draft.Id);
+            var refundTime = await db.ContractTerminationRefunds.Where(item => item.ProcessId == draft.Id)
+                .Select(item => item.ConfirmedAtUtc).SingleOrDefaultAsync();
+            var creditTime = await db.ContractTerminationBalanceCredits.Where(item => item.ProcessId == draft.Id)
+                .Select(item => (DateTime?)item.BalanceTransaction!.CreatedAt).SingleOrDefaultAsync();
+            Assert.Equal(!process.FinalActSendDueAtUtc.HasValue,
+                (await TerminationFinalActTasks.SyncAsync(db, DateTime.UtcNow, 0, default)).Changed);
+            var sendingTask = await ReadFinalActTaskAsync();
+            Assert.Equal(pending.Id, sendingTask.Id);
+            Assert.Equal("new", sendingTask.Status);
+            Assert.Contains("atDue", sendingTask.RemindersJson);
+            var settlement = new[] { process.CompletedAtUtc!.Value, refundTime ?? DateTime.MinValue, creditTime ?? DateTime.MinValue }.Max();
+            Assert.Equal(AddWeekdays(settlement, 1), sendingTask.DueAt);
+            Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "TERM_FINAL_ACT_SEND_ACTIVATED").ToArrayAsync());
+
             var mail = new RecordingMail();
             var outgoingPdf = new TestPdf();
             var preview = Value(await controller.GetTerminationFinalActEmailPreview(contract.Id, default));
@@ -480,6 +498,9 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
                 Assert.Equal("Unavailable", unavailable.State);
                 Assert.Equal(unavailable, Value(await Send(request)));
                 Assert.IsType<ConflictObjectResult>((await Send(request with { AttemptId = Guid.NewGuid() })).Result);
+                Assert.False((await TerminationFinalActTasks.SyncAsync(db, DateTime.UtcNow, 0, default)).Changed);
+                Assert.Equal(sendingTask.Title, (await ReadFinalActTaskAsync()).Title);
+                Assert.Equal(sendingTask.DueAt, (await ReadFinalActTaskAsync()).DueAt);
                 await VerifyPackageAsync(sentPdf: null);
                 var retry = Value(await controller.GetTerminationFinalActEmailPreview(contract.Id, default));
                 Assert.Equal(unavailable, retry.Delivery);
@@ -513,6 +534,47 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
             Assert.Equal(attachment.Bytes, saved.Pdf);
             Assert.Equal(request.AttemptId, saved.AttemptId);
             Assert.Equal(mail.Deliveries.Count, await db.ObjectAuditEvents.CountAsync(item => item.Action == "TERM_FINAL_ACT_EMAIL_OUTCOME"));
+            Assert.Equal(!uncertain, (await TerminationFinalActTasks.SyncAsync(db, DateTime.UtcNow, 0, default)).Changed);
+            var current = await ReadFinalActTaskAsync();
+            Assert.Equal(sendingTask.Id, current.Id);
+            Assert.Equal(sendingTask.AssigneeUserId, current.AssigneeUserId);
+            var checkedAt = saved.CheckedAtUtc!.Value;
+            if (uncertain)
+            {
+                Assert.Equal(sendingTask.Title, current.Title);
+                Assert.Equal(sendingTask.DueAt, current.DueAt);
+                Assert.False(await TerminationFinalActTasks.CanNotifySignatureAsync(db, current.Id, actor, 3, checkedAt.AddDays(4), default));
+            }
+            else
+            {
+                Assert.Equal("Получить подписанный итоговый акт сверки", current.Title);
+                Assert.Equal("waiting", current.Status);
+                Assert.Equal("[]", current.RemindersJson);
+                Assert.Equal(AddWeekdays(checkedAt, 5), current.DueAt);
+                Assert.Equal(current.DueAt, await db.ContractTerminationFinalActDeliveries.Select(item => item.SignatureDueAtUtc).SingleAsync());
+                Assert.False((await TerminationFinalActTasks.SyncAsync(db, DateTime.UtcNow, 0, default)).Changed);
+                Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "TERM_FINAL_ACT_SIGNATURE_WAITING").ToArrayAsync());
+                foreach (var days in new[] { 3, 5, 7 })
+                {
+                    Assert.False(await TerminationFinalActTasks.CanNotifySignatureAsync(db, current.Id, actor,
+                        days, checkedAt.AddDays(days).AddSeconds(-1), default));
+                    Assert.True(await TerminationFinalActTasks.CanNotifySignatureAsync(db, current.Id, actor,
+                        days, checkedAt.AddDays(days).AddSeconds(1), default));
+                }
+                if (disposition == "refund")
+                {
+                    var oldDeliveryDate = checkedAt.AddDays(-8);
+                    await db.ContractTerminationFinalActDeliveries.Where(item => item.ProcessId == draft.Id)
+                        .ExecuteUpdateAsync(set => set.SetProperty(item => item.CheckedAtUtc, oldDeliveryDate));
+                    var calls = await ReadReminderCallsAsync();
+                    Assert.Contains((current.Id, TerminationFinalActTasks.SignatureReminderPrefix + "3d"), calls);
+                    Assert.Contains((current.Id, TerminationFinalActTasks.SignatureReminderPrefix + "5d"), calls);
+                    Assert.Contains((current.Id, TerminationFinalActTasks.SignatureReminderPrefix + "7d"), calls);
+                    Assert.DoesNotContain((current.Id, "atDue"), calls);
+                    await db.ContractTerminationFinalActDeliveries.Where(item => item.ProcessId == draft.Id)
+                        .ExecuteUpdateAsync(set => set.SetProperty(item => item.CheckedAtUtc, checkedAt));
+                }
+            }
             if (!uncertain)
             {
                 var untouchedRenderer = new TestPdf();
@@ -527,6 +589,42 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
 
             Task<ActionResult<ClientReconciliationEmailDeliveryDto>> Send(SendContractTerminationFinalAct input)
                 => controller.SendTerminationFinalActEmail(contract.Id, input, outgoingPdf, mail, default);
+        }
+
+        async Task<TaskJournalItem> ReadFinalActTaskAsync()
+        {
+            var refundId = await db.ContractTerminationRefunds.Where(item => item.ProcessId == draft.Id)
+                .Select(item => item.FollowUpTaskId).SingleOrDefaultAsync();
+            var creditId = await db.ContractTerminationBalanceCredits.Where(item => item.ProcessId == draft.Id)
+                .Select(item => item.FollowUpTaskId).SingleOrDefaultAsync();
+            return await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == (creditId ?? refundId));
+        }
+
+        async Task<IReadOnlyList<(int TaskId, string ReminderKey)>> ReadReminderCallsAsync()
+        {
+            var recorder = new SystemJobsControllerTests.RecordingTaskReminderNotificationService();
+            var serviceCollection = new ServiceCollection();
+            serviceCollection.AddSingleton(db);
+            serviceCollection.AddSingleton<INotificationService>(recorder);
+            await using var scopedProvider = serviceCollection.BuildServiceProvider();
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Deployment:ValidationMarkerPath"] = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")),
+            }).Build();
+            using var worker = new TaskJournalReminderNotificationService(scopedProvider.GetRequiredService<IServiceScopeFactory>(),
+                configuration, NullLogger<TaskJournalReminderNotificationService>.Instance);
+            Assert.True(await worker.RunOnceAsync() >= 0);
+            return recorder.Reminders;
+        }
+
+        static DateTime AddWeekdays(DateTime start, int count)
+        {
+            while (count > 0)
+            {
+                start = start.AddDays(1);
+                if (start.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday)) count--;
+            }
+            return start;
         }
 
         async Task<PackageStorage> VerifyPackageAsync(byte[]? sentPdf, ClientCaseDocument? signedFile = null)
@@ -682,6 +780,15 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
                 Assert.Null(pending.DebitOperationId);
                 Assert.Null(pending.FinalBalance);
                 Assert.IsType<ConflictObjectResult>(await controller.DownloadTerminationBalanceCreditReconciliation(contract.Id, pdf, default));
+                var waiting = await ReadFinalActTaskAsync();
+                Assert.Equal("waiting", waiting.Status);
+                Assert.Equal("[]", waiting.RemindersJson);
+                var outdatedDeadline = DateTime.UtcNow.AddDays(-1);
+                await db.TaskJournalItems.Where(item => item.Id == waiting.Id).ExecuteUpdateAsync(set => set
+                    .SetProperty(item => item.DueAt, outdatedDeadline)
+                    .SetProperty(item => item.RemindersJson, """["atDue"]"""));
+                Assert.False((await TerminationFinalActTasks.SyncAsync(db, DateTime.UtcNow, 0, default)).Changed);
+                Assert.DoesNotContain((waiting.Id, "atDue"), await ReadReminderCallsAsync());
                 debit = await Import(selected.Purpose, returned, "904", "split-refund");
                 Assert.Equal(remainder, await db.Payments.Where(item => item.Id == destination!.Id)
                     .Select(item => item.PaidAmount).SingleAsync());

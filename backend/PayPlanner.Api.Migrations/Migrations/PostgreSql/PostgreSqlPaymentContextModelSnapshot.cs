@@ -5137,6 +5137,9 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Property<int>("RequestedByUserId")
                         .HasColumnType("integer");
 
+                    b.Property<DateTime?>("SignatureDueAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
                     b.Property<string>("State")
                         .IsRequired()
                         .HasMaxLength(16)
@@ -5216,6 +5219,9 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .HasColumnType("integer");
 
                     b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime?>("FinalActSendDueAtUtc")
                         .HasColumnType("timestamp without time zone");
 
                     b.Property<string>("FinancialTerms")

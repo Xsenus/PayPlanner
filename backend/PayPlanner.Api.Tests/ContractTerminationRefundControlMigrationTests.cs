@@ -26,7 +26,7 @@ public sealed class ContractTerminationRefundControlMigrationTests(PostgreSqlMig
         {
             Title = "Синтетический возврат",
             DueAt = DateTime.UnixEpoch,
-        });
+        }, legacyProcess: true);
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO "ContractTerminationRefunds" (
                 "ProcessId", "ReconciliationVersionId", "ClosingDocumentId", "ClosingDocumentVersion",
@@ -57,7 +57,7 @@ public sealed class ContractTerminationRefundControlMigrationTests(PostgreSqlMig
         else
         {
             var rollback = await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(previous));
-            Assert.Equal(19, rollback.SqliteErrorCode);
+            Assert.True(rollback.SqliteErrorCode == 19, rollback.Message);
         }
         Assert.Equal(control.Id, await db.ContractTerminationRefunds.Select(item => item.EscalationTaskId).SingleAsync());
     }

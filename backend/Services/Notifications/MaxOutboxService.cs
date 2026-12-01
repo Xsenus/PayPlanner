@@ -716,14 +716,27 @@ public sealed class MaxOutboxProcessor(
                                 await CancelAsync(message, "refund-reminder-no-longer-current", ct);
                                 continue;
                             }
+                            var taskReminder = notificationType == UserNotificationTypes.TaskReminder
+                                ? TerminationFinalActTasks.ReadReminderKey(taskId, sourceEventKey) : null;
+                            var finalSignatureDays = taskReminder is not null
+                                ? TerminationFinalActTasks.ReadSignatureReminderDays(taskReminder) : null;
+                            if (taskReminder == "atDue" && await TerminationFinalActTasks.IsSendReminderHeldAsync(db, taskId, ct)
+                                || finalSignatureDays is int days && (sourceEventKey != FormattableString.Invariant($"task:{taskId}:reminder:{taskReminder}")
+                                    || !await TerminationFinalActTasks.CanNotifySignatureAsync(db, taskId, message.RecipientUserId.Value,
+                                        days, timeProvider.GetUtcNow().UtcDateTime, ct)))
+                            {
+                                await CancelAsync(message, "final-act-reminder-no-longer-current", ct);
+                                continue;
+                            }
                             var metadata = taskNotificationMetadata.GetValueOrDefault((message.RecipientUserId.Value, message.EventKey));
                             text = MaxTaskNotificationPresentation.Render(currentTask, notificationType, actionUrl!,
                                 taskRecipientTimeZones[message.RecipientUserId.Value], metadata.TaskId == taskId ? metadata.Json : null,
-                                message.ActionText, refundReminder);
+                                message.ActionText, refundReminder, finalSignatureDays);
                         }
                         else
                         {
-                            if (refundReminder is not null)
+                            if (refundReminder is not null || notificationType == UserNotificationTypes.TaskReminder
+                                && sourceEventKey.Contains($":reminder:{TerminationFinalActTasks.SignatureReminderPrefix}", StringComparison.Ordinal))
                             {
                                 await CancelAsync(message, "task-link-invalid", ct);
                                 continue;

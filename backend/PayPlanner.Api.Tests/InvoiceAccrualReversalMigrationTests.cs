@@ -225,7 +225,8 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
             CreatedAtUtc = now,
             UpdatedAtUtc = now,
         };
-        db.Add(draft);
+        if (upgrade) await TerminationEvidenceTestData.InsertLegacyProcessAsync(db, draft);
+        else db.Add(draft);
         var installmentInvoice = new Invoice { Number = "SYN-INSTALLMENT", Date = date };
         var ordinaryInvoice = new Invoice { Number = "SYN-ORDINARY", Date = date };
         var representative = Source(installmentInvoice, DocumentKind.Invoice, 100_000m, 35_000m);

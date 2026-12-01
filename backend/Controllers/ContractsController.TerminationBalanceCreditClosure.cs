@@ -98,7 +98,7 @@ public partial class ContractsController
             Description = (pendingRefund ? "Остаток переплаты проведён. Дождитесь подтверждения частичного возврата по выписке."
                 : refund is not null ? "Частичный возврат подтверждён и остаток переплаты проведён."
                 : target is null ? "Переплата зачислена на баланс." : "Переплата зачтена по другому договору.")
-                + " Передайте итоговый акт клиенту и приложите подписанный экземпляр в карточке договора.",
+                + (pendingRefund ? "" : " Передайте итоговый акт клиенту из карточки договора."),
             ClientId = financial.ClientId,
             LegalEntityId = financial.LegalEntityId,
             ClientCaseId = consent.CaseId,
@@ -107,11 +107,12 @@ public partial class ContractsController
             AuthorUserId = actor,
             AuthorName = User.GetDisplayName(),
             DueAt = await WorkingDayDeadline.CalculateAsync(_db, followUpStart, accountant.Id, days: 1, ct),
+            Status = pendingRefund ? "waiting" : "new",
             Type = "control",
             ClientBillingClassification = TaskClientBillingClassification.Internal,
             BillingDecisionAt = now,
             ChannelsJson = """["inApp","max"]""",
-            RemindersJson = """["atDue"]""",
+            RemindersJson = pendingRefund ? "[]" : """["atDue"]""",
             CreatedAt = now,
             UpdatedAt = now,
         };

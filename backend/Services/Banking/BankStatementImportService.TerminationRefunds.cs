@@ -72,6 +72,9 @@ public sealed partial class BankStatementImportService
         var processes = matches.Select(match => match.Refund.ProcessId).ToArray();
         var splitProcesses = await db.ContractTerminationBalanceCredits.AsNoTracking()
             .Where(item => processes.Contains(item.ProcessId)).Select(item => item.ProcessId).ToHashSetAsync(ct);
+        var closedProcesses = await db.ContractTerminationProcesses.AsNoTracking()
+            .Where(item => processes.Contains(item.Id) && item.CompletedAtUtc.HasValue)
+            .Select(item => item.Id).ToHashSetAsync(ct);
         var followUps = new Dictionary<Guid, TaskJournalItem>();
         foreach (var (refund, debit) in matches)
         {
@@ -90,11 +93,13 @@ public sealed partial class BankStatementImportService
             }
             // The closing transaction owns the combined reconciliation task.
             if (splitProcesses.Contains(refund.ProcessId)) continue;
+            var closed = closedProcesses.Contains(refund.ProcessId);
             var followUp = new TaskJournalItem
             {
                 Title = RefundFollowUpTitle,
                 ObjectName = task.ObjectName,
-                Description = $"Возврат подтверждён списанием № {debit.Id}. Передайте итоговый акт клиенту и приложите подписанный экземпляр в карточке договора.",
+                Description = $"Возврат подтверждён списанием № {debit.Id}."
+                    + (closed ? " Передайте итоговый акт клиенту из карточки договора." : " Завершите расторжение договора."),
                 ClientId = task.ClientId,
                 LegalEntityId = task.LegalEntityId,
                 ClientCaseId = task.ClientCaseId,
@@ -103,11 +108,12 @@ public sealed partial class BankStatementImportService
                 AuthorUserId = ownerId,
                 AuthorName = task.AssigneeName,
                 DueAt = await WorkingDayDeadline.CalculateAsync(db, now, ownerId, days: 1, ct),
+                Status = closed ? "new" : "waiting",
                 Type = "control",
                 ClientBillingClassification = TaskClientBillingClassification.Internal,
                 BillingDecisionAt = now,
                 ChannelsJson = """["inApp","max"]""",
-                RemindersJson = """["atDue"]""",
+                RemindersJson = closed ? """["atDue"]""" : "[]",
                 CreatedAt = now,
                 UpdatedAt = now,
             };

@@ -25,4 +25,5 @@ public sealed class ContractTerminationProcess
     public DateTime CreatedAtUtc { get; set; }
     public DateTime UpdatedAtUtc { get; set; }
     public DateTime? CompletedAtUtc { get; set; }
+    public DateTime? FinalActSendDueAtUtc { get; set; }
 }

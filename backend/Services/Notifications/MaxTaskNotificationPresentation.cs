@@ -34,7 +34,7 @@ internal static class MaxTaskNotificationPresentation
     }
 
     internal static string Render(TaskData task, string notificationType, Uri uri, TimeZoneInfo timeZone,
-        string? metadataJson = null, string? actionText = "Открыть задачу", string? refundReminder = null)
+        string? metadataJson = null, string? actionText = "Открыть задачу", string? refundReminder = null, int? finalSignatureDays = null)
     {
         var definition = UserNotificationTypes.Find(notificationType)
             ?? throw new ArgumentException("Неизвестный тип уведомления задачи.", nameof(notificationType));
@@ -68,6 +68,8 @@ internal static class MaxTaskNotificationPresentation
                 ("Списание не подтверждено спустя три дня после срока возврата.", "Проверить платёж и банковскую выписку"),
             UserNotificationTypes.TaskReminder when refundReminder == TerminationRefundControl.EscalationReminder =>
                 ("Списание по просроченному возврату не подтверждено. Есть риск претензий клиента.", "Проверить платёж и уточнить статус для клиента"),
+            UserNotificationTypes.TaskReminder when finalSignatureDays.HasValue =>
+                ($"Прошло {finalSignatureDays} дн. с отправки итогового акта, подпись ещё не приложена.", "Получить подпись клиента и приложить экземпляр в карточке договора"),
             UserNotificationTypes.TaskReminder => ("Напоминание о выполнении задачи.", "Проверить выполнение задачи и действующий срок"),
             UserNotificationTypes.TaskChanged => ("Изменены данные задачи.", "Проверить изменения в карточке задачи"),
             UserNotificationTypes.TaskComment => ("В задаче появился новый комментарий.", "Прочитать комментарий в карточке задачи"),

@@ -12,4 +12,5 @@ public sealed class ContractTerminationFinalActDelivery
     public int RequestedByUserId { get; set; }
     public DateTime RequestedAtUtc { get; set; }
     public DateTime? CheckedAtUtc { get; set; }
+    public DateTime? SignatureDueAtUtc { get; set; }
 }

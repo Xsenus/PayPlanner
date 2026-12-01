@@ -5,7 +5,7 @@ namespace PayPlanner.Api.Tests;
 
 internal static class TerminationRefundTestData
 {
-    internal static async Task<ContractTerminationRefund> PrepareAsync(PaymentContext db, TaskJournalItem task)
+    internal static async Task<ContractTerminationRefund> PrepareAsync(PaymentContext db, TaskJournalItem task, bool legacyProcess = false)
     {
         var company = new LegalEntity { ShortName = "Синтетический продавец" };
         var client = new Client { Name = "Синтетический получатель" };
@@ -27,7 +27,7 @@ internal static class TerminationRefundTestData
         var version = new ContractTerminationReconciliationVersion
         {
             Id = Guid.NewGuid(),
-            Process = process,
+            ProcessId = process.Id,
             CompanyId = company.Id,
             ClientId = client.Id,
             ContentSha256 = new string('A', 64),
@@ -35,6 +35,8 @@ internal static class TerminationRefundTestData
             PeriodTo = new DateOnly(1970, 1, 1),
             PreparedAtUtc = DateTime.UnixEpoch,
         };
+        if (legacyProcess) await TerminationEvidenceTestData.InsertLegacyProcessAsync(db, process);
+        else version.Process = process;
         db.AddRange(bank, version);
         await db.SaveChangesAsync();
         return new ContractTerminationRefund

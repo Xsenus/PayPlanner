@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using NpgsqlTypes;
 using PayPlanner.Api.Controllers;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
@@ -15,6 +17,27 @@ namespace PayPlanner.Api.Tests;
 internal sealed class TerminationEvidenceTestData : ICaseDocumentStorage
 {
     internal static readonly ICaseDocumentStorage Storage = new TerminationEvidenceTestData();
+
+    internal static Task<int> InsertLegacyProcessAsync(PaymentContext db, ContractTerminationProcess draft)
+        => db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "ContractTerminationProcesses" ("Id", "ContractId", "Version", "Step", "Terms",
+                "TerminationDate", "SourceSnapshotJson", "CreatedAtUtc", "UpdatedAtUtc", "CompletedAtUtc",
+                "ConfirmationDocumentId", "ConfirmationDocumentVersion", "ConfirmationCaseId")
+            VALUES ({draft.Id}, {draft.ContractId}, {draft.Version}, {draft.Step}, {draft.Terms},
+                {(draft.TerminationDate.HasValue ? DateOnly.FromDateTime(draft.TerminationDate.Value) : (DateOnly?)null)},
+                {draft.SourceSnapshotJson}, {LegacyUtcTimestamp(db, draft.CreatedAtUtc)}, {LegacyUtcTimestamp(db, draft.UpdatedAtUtc)},
+                {LegacyUtcTimestamp(db, draft.CompletedAtUtc)},
+                {draft.ConfirmationDocumentId}, {draft.ConfirmationDocumentVersion}, {draft.ConfirmationCaseId})
+            """);
+
+    internal static object? LegacyUtcTimestamp(PaymentContext db, DateTime? value)
+        => db.Database.IsNpgsql()
+            ? new NpgsqlParameter
+            {
+                NpgsqlDbType = NpgsqlDbType.Timestamp,
+                Value = value is DateTime timestamp ? DateTime.SpecifyKind(timestamp, DateTimeKind.Unspecified) : DBNull.Value,
+            }
+            : value;
 
     internal static async Task EnableCaseAccessAsync(PaymentContext db, int actorId)
     {

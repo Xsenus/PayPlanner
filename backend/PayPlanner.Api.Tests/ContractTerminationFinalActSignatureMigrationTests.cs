@@ -36,8 +36,7 @@ public sealed class ContractTerminationFinalActSignatureMigrationTests(PostgreSq
             CreatedAtUtc = DateTime.UnixEpoch,
             UpdatedAtUtc = DateTime.UnixEpoch,
         };
-        db.Add(process);
-        await db.SaveChangesAsync();
+        await TerminationEvidenceTestData.InsertLegacyProcessAsync(db, process);
         var proof = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
         await db.Database.MigrateAsync();
         Assert.False(db.Database.HasPendingModelChanges());
@@ -64,7 +63,7 @@ public sealed class ContractTerminationFinalActSignatureMigrationTests(PostgreSq
         else
         {
             var rollback = await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(previous));
-            Assert.Equal(19, rollback.SqliteErrorCode);
+            Assert.True(rollback.SqliteErrorCode == 19, rollback.Message);
         }
         Assert.Equal(proof.Id, await db.ContractTerminationFinalActSignatures.Select(item => item.SignedDocumentId).SingleAsync());
     }

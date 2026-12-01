@@ -5040,6 +5040,9 @@ namespace PayPlanner.Api.Migrations
                     b.Property<int>("RequestedByUserId")
                         .HasColumnType("INTEGER");
 
+                    b.Property<DateTime?>("SignatureDueAtUtc")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("State")
                         .IsRequired()
                         .HasMaxLength(16)
@@ -5119,6 +5122,9 @@ namespace PayPlanner.Api.Migrations
                         .HasColumnType("INTEGER");
 
                     b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("FinalActSendDueAtUtc")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("FinancialTerms")

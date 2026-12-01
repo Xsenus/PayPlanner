@@ -12,6 +12,55 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task FinalActDeadlineUpgradeAndRollbackRetainArchivedDelivery(bool postgres)
+    {
+        await using var database = postgres ? await template.CreateDatabaseAsync("pp_term_final_deadline_") : null;
+        await using var sqlite = postgres ? null : new SqliteConnection("Data Source=:memory:");
+        if (sqlite is not null) await sqlite.OpenAsync();
+        await using PaymentContext db = postgres
+            ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database!.ConnectionString).Options)
+            : new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(sqlite!).UsePayPlannerSqliteMigrations().Options);
+        var previous = postgres ? "20261201214502_TrackTerminationRefundEscalationPostgres" : "20261201214455_TrackTerminationRefundEscalation";
+        await db.Database.MigrateAsync(previous);
+        var contract = new Contract { Number = "SYN-TERM-FINAL-DEADLINE", Date = DateTime.UnixEpoch, Status = ContractStatus.Terminated };
+        db.Add(contract);
+        await db.SaveChangesAsync();
+        var draft = Draft(contract.Id, "Синтетическое закрытие");
+        draft.CompletedAtUtc = DateTime.UnixEpoch.AddDays(1);
+        await TerminationEvidenceTestData.InsertLegacyProcessAsync(db, draft);
+        var attemptId = Guid.NewGuid();
+        var pdf = "%PDF-1.4 synthetic"u8.ToArray();
+        var sentAt = DateTime.UnixEpoch.AddDays(2);
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "ContractTerminationFinalActDeliveries"
+                ("ProcessId", "AttemptId", "Recipient", "State", "ContentSha256", "Pdf", "RequestedByUserId", "RequestedAtUtc", "CheckedAtUtc")
+            VALUES ({draft.Id}, {attemptId}, {"synthetic@example.test"}, {ContractTerminationReconciliationEmail.Sent},
+                {new string('A', 64)}, {pdf}, {1}, {TerminationEvidenceTestData.LegacyUtcTimestamp(db, sentAt)},
+                {TerminationEvidenceTestData.LegacyUtcTimestamp(db, sentAt)})
+            """);
+        await db.Database.MigrateAsync();
+        Assert.False(db.Database.HasPendingModelChanges());
+        var current = await db.ContractTerminationFinalActDeliveries.SingleAsync();
+        Assert.Equal(attemptId, current.AttemptId);
+        Assert.Equal(pdf, current.Pdf);
+        Assert.Null(current.SignatureDueAtUtc);
+        Assert.Null(await db.ContractTerminationProcesses.Select(item => item.FinalActSendDueAtUtc).SingleAsync());
+        current.SignatureDueAtUtc = sentAt.AddDays(7);
+        (await db.ContractTerminationProcesses.SingleAsync()).FinalActSendDueAtUtc = sentAt.AddDays(1);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        await db.Database.MigrateAsync(previous);
+        await db.Database.MigrateAsync();
+        var restored = await db.ContractTerminationFinalActDeliveries.SingleAsync();
+        Assert.Equal(attemptId, restored.AttemptId);
+        Assert.Equal(pdf, restored.Pdf);
+        Assert.Equal(sentAt, restored.CheckedAtUtc);
+        Assert.Null(restored.SignatureDueAtUtc);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task FinalActDeliveryUpgradeRetainsClosedDraftAndPreventsLossOfSentPdf(bool postgres)
     {
         await using var database = postgres ? await template.CreateDatabaseAsync("pp_term_final_delivery_") : null;
@@ -27,8 +76,7 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         await db.SaveChangesAsync();
         var draft = Draft(contract.Id, "Синтетическое закрытие");
         draft.CompletedAtUtc = DateTime.UnixEpoch.AddDays(1);
-        db.Add(draft);
-        await db.SaveChangesAsync();
+        await TerminationEvidenceTestData.InsertLegacyProcessAsync(db, draft);
         await db.Database.MigrateAsync();
         Assert.False(db.Database.HasPendingModelChanges());
         Assert.Equal(draft.Id, await db.ContractTerminationProcesses.Select(item => item.Id).SingleAsync());
@@ -1008,7 +1056,11 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
             var error = await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(previous));
             Assert.Equal(19, error.SqliteErrorCode);
         }
-        Assert.Equal(task.Id, (await db.ContractTerminationRefunds.AsNoTracking().SingleAsync()).RefundTaskId);
+        var retained = await db.ContractTerminationRefunds.AsNoTracking()
+            .Select(item => new { item.ProcessId, item.RefundTaskId, item.AmountMinor }).SingleAsync();
+        Assert.Equal(draft.Id, retained.ProcessId);
+        Assert.Equal(task.Id, retained.RefundTaskId);
+        Assert.Equal(3_000_000L, retained.AmountMinor);
 
         async Task TestBalanceCreditMigrationAsync()
         {
