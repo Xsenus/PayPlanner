@@ -605,7 +605,9 @@ public partial class InvoiceDocumentTemplateTests
     {
         await using var db = await CreateContextAsync();
         var paymentId = await CreateInvoiceDocumentFixtureAsync(db);
-        var controller = CreateController(db, isAdmin: true);
+        var reader = await CreateAccountsUserAsync(db, "invoice-passport-reader", canExport: true);
+        await AddInvoicePassportPermissionAsync(db, reader, canView: true, viewScope: DataVisibilityScope.All);
+        var controller = CreateController(db, isAdmin: false, userId: reader.Id);
 
         var result = await controller.GetDocument(paymentId, "html", null, null, CancellationToken.None);
 
@@ -647,7 +649,9 @@ public partial class InvoiceDocumentTemplateTests
     {
         await using var db = await CreateContextAsync();
         var paymentId = await CreateInvoiceDocumentFixtureAsync(db);
-        var controller = CreateController(db, isAdmin: true);
+        var reader = await CreateAccountsUserAsync(db, "invoice-passport-reader", canExport: true);
+        await AddInvoicePassportPermissionAsync(db, reader, canView: true, viewScope: DataVisibilityScope.All);
+        var controller = CreateController(db, isAdmin: false, userId: reader.Id);
 
         var result = await controller.GetDocument(paymentId, "html", null, null, CancellationToken.None);
 
@@ -1206,7 +1210,9 @@ public partial class InvoiceDocumentTemplateTests
     {
         await using var db = await CreateContextAsync();
         var paymentId = await CreateInvoiceDocumentFixtureAsync(db, createNormalizedPassport: false);
-        var controller = CreateController(db, isAdmin: true);
+        var reader = await CreateAccountsUserAsync(db, "invoice-passport-reader", canExport: true);
+        await AddInvoicePassportPermissionAsync(db, reader, canView: true, viewScope: DataVisibilityScope.All);
+        var controller = CreateController(db, isAdmin: false, userId: reader.Id);
 
         var result = await controller.GetDocument(paymentId, "html", null, null, CancellationToken.None);
 
