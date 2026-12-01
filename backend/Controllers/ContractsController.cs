@@ -888,7 +888,8 @@ public partial class ContractsController : ControllerBase
     [HttpGet("{id:int}/termination-cases")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<ActionResult<ContractTerminationCasesDto>> GetTerminationCases(
-        int id, [FromQuery] string? search, [FromQuery] int page = 1, CancellationToken ct = default)
+        int id, [FromQuery] string? search, [FromQuery] int page = 1, CancellationToken ct = default,
+        [FromQuery] bool linkedForWorkDispute = false, [FromQuery] int? workDisputeCaseId = null)
     {
         if (await CheckTerminationWriteAccessAsync(id, ct) is { } denied) return denied;
         var access = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Cases, ct);
@@ -896,6 +897,13 @@ public partial class ContractsController : ControllerBase
 
         const int pageSize = 30;
         var cases = EligibleTerminationCases(id, access.Visibility);
+        if (linkedForWorkDispute || workDisputeCaseId.HasValue)
+        {
+            var confirmationCaseId = await ActiveTerminationDrafts(id).AsNoTracking()
+                .Select(item => item.ConfirmationCaseId).SingleOrDefaultAsync(ct);
+            cases = cases.Where(item => (item.Id == confirmationCaseId || item.ClientCaseContracts.Any(link => link.ContractId == id))
+                && (!workDisputeCaseId.HasValue || item.Id == workDisputeCaseId.Value));
+        }
         var query = Normalize(search);
         if (query?.Length > 200) return BadRequest("Уточните поиск по делу.");
         if (query is not null)

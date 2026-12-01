@@ -13,13 +13,14 @@ type Props = {
   signedReconciliation?: boolean;
   disputeProtocol?: boolean;
   reconciliationCorrespondence?: boolean;
+  workDisputeProof?: boolean;
   onClose: () => void;
 };
 
 const signedFileTypes = ["application/pdf", "image/png", "image/jpeg", "image/tiff"];
 
 export function ContractTerminationEvidencePicker({
-  contractId, owner, onSelect, onSelectCase, readCases, signedReconciliation, disputeProtocol, reconciliationCorrespondence, onClose,
+  contractId, owner, onSelect, onSelectCase, readCases, signedReconciliation, disputeProtocol, reconciliationCorrespondence, workDisputeProof, onClose,
 }: Props) {
   const [query, setQuery] = useState('');
   const [search, setSearch] = useState('');
@@ -83,7 +84,8 @@ export function ContractTerminationEvidencePicker({
       const saved = await apiService.uploadCaseDocument(selectedCase.id, file, {
         documentType: reconciliationCorrespondence ? 'Переписка по акту сверки'
           : disputeProtocol ? 'Протокол разногласий по акту сверки'
-            : signedReconciliation ? 'Подписанный акт сверки' : 'Письменное подтверждение расторжения',
+            : signedReconciliation ? 'Подписанный акт сверки'
+              : workDisputeProof ? 'Согласование объёма работ' : 'Письменное подтверждение расторжения',
         status: 'Получен',
       });
       attach(selectedCase, saved);

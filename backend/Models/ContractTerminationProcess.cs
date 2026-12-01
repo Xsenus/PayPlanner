@@ -3,6 +3,7 @@ namespace PayPlanner.Api.Models;
 public sealed class ContractTerminationProcess
 {
     public const string ConditionsStep = "Conditions";
+    public const string WorkDisputeStep = "WorkDispute";
 
     public Guid Id { get; set; }
     public int ContractId { get; set; }

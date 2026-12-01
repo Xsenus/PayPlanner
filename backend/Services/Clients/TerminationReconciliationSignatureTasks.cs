@@ -150,6 +150,25 @@ public static class TerminationReconciliationSignatureTasks
     internal static Task CompleteObjectionEscalationAsync(PaymentContext db, int? taskId, DateTime now, CancellationToken ct)
         => FinishTasksAsync(db, taskId, null, "done", "Разногласия по акту сверки урегулированы.", now, ct);
 
+    internal static async Task<TaskJournalItem?> CreateWorkDisputeEscalationTaskAsync(PaymentContext db,
+        Contract contract, int companyId, int? clientId, int? legalEntityId, int caseId, int actorId, DateTime now, CancellationToken ct)
+    {
+        var subject = new Subject(contract.Id, contract.Number, companyId, clientId, legalEntityId, actorId, caseId);
+        var routes = await ReadDepartmentRoutesAsync(db, ct);
+        var managerId = await ReadManagerIdAsync(db, actorId, routes, ct);
+        var manager = await ReadAssigneeAsync(db, subject, managerId, null, canRecordResponse: true, ct,
+            excludedUserId: actorId, requireCompleteWorkAccess: true);
+        if (manager is null) return null;
+        var task = BuildTask(subject, manager, now, now, escalation: true);
+        task.Title = "Урегулировать спор об объёме работ";
+        task.Description = "В черновике расторжения зафиксированы возражения клиента. Сверьте перечень работ и зафиксируйте решение.";
+        task.ChannelsJson = """["inApp","max"]""";
+        return task;
+    }
+
+    internal static Task CompleteWorkDisputeAsync(PaymentContext db, int taskId, DateTime now, CancellationToken ct)
+        => FinishTasksAsync(db, taskId, null, "done", "Разногласия по объёму работ урегулированы.", now, ct);
+
     internal static Task<bool> CanDecideObjectionAcceptanceAsync(PaymentContext db, int ownerId, int requesterId, int actorId, CancellationToken ct)
         => actorId == requesterId ? Task.FromResult(false) : CanOverseeTerminationResponseAsync(db, ownerId, actorId, ct);
 
@@ -188,7 +207,7 @@ public static class TerminationReconciliationSignatureTasks
             .SingleAsync(ct);
 
     private static async Task<Assignee?> ReadAssigneeAsync(PaymentContext db, Subject subject, int? preferredId, int? fallbackId,
-        bool canRecordResponse, CancellationToken ct, int? excludedUserId = null)
+        bool canRecordResponse, CancellationToken ct, int? excludedUserId = null, bool requireCompleteWorkAccess = false)
     {
         var partySection = subject.ClientId.HasValue ? RolePermissionCatalog.Clients : RolePermissionCatalog.LegalEntities;
         var candidates = await db.Users.AsNoTracking().Where(user => user.IsActive && user.IsApproved && user.Role != null
@@ -218,6 +237,12 @@ public static class TerminationReconciliationSignatureTasks
             if (!canSeeParty) continue;
             var cases = await db.ResolveSectionAccessAsync(principal, RolePermissionCatalog.Cases, ct, requireApprovedUser: true);
             if (canRecordResponse && cases?.Permission is not { CanView: true, CanEdit: true }) continue;
+            if (requireCompleteWorkAccess)
+            {
+                var tasks = await db.ResolveSectionAccessAsync(principal, RolePermissionCatalog.Tasks, ct, requireApprovedUser: true);
+                if (cases?.Visibility.SeesAll != true || tasks?.Visibility.SeesAll != true || tasks.Permission?.CanView != true)
+                    continue;
+            }
             var caseId = subject.CaseId is int linkedCaseId && cases?.Permission?.CanView == true
                 && await db.ClientCases.AsNoTracking().ApplyClientCaseVisibility(cases.Visibility).AnyAsync(item => item.Id == linkedCaseId, ct)
                     ? subject.CaseId : null;

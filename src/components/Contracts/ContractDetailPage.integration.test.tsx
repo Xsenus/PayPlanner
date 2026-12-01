@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ClientReconciliationEmailDelivery, Contract, ContractTerminationReconciliation } from '../../types';
+import type { ClientReconciliationEmailDelivery, Contract, ContractTerminationReconciliation,
+  ContractTerminationWorkDispute, ContractTerminationWorkReview } from '../../types';
 import { ContractDetailPage } from './ContractDetailPage';
 import { configureDocumentDeliveryTestApi } from '../../test/documentDeliveryFixtures';
 import { documentCopyTestSession } from '../../test/documentCopySession';
@@ -129,6 +130,9 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getContractTerminationWork: vi.fn(),
     calculateContractTerminationWork: vi.fn(),
     createContractTerminationServiceAct: vi.fn(),
+    recordContractTerminationWorkDispute: vi.fn(),
+    sendContractTerminationWorkDetails: vi.fn(),
+    resolveContractTerminationWorkDispute: vi.fn(),
     getContractTerminationReconciliationReadiness: vi.fn(),
     getContractTerminationReconciliationSignatureException: vi.fn(),
     approveContractTerminationReconciliationSignatureException: vi.fn(),
@@ -233,6 +237,9 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getContractTerminationWork).mockReset();
     vi.mocked(apiService.calculateContractTerminationWork).mockReset();
     vi.mocked(apiService.createContractTerminationServiceAct).mockReset();
+    vi.mocked(apiService.recordContractTerminationWorkDispute).mockReset();
+    vi.mocked(apiService.sendContractTerminationWorkDetails).mockReset();
+    vi.mocked(apiService.resolveContractTerminationWorkDispute).mockReset();
     rolePermissionsResult.tasks.canView = false;
     vi.mocked(apiService.getContractTerminationReconciliation).mockReset();
     vi.mocked(apiService.getContractTerminationReconciliationVersions).mockReset().mockResolvedValue({ items: [], hasMore: false });
@@ -1239,6 +1246,84 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(form.getByRole('button', { name: 'Подготовить акт оказанных услуг' }));
     expect(createAct).toHaveBeenCalledWith(77, draft.id, 'work-saved-v2', 'act-preview-version', expect.any(AbortSignal));
     expect((await form.findByRole('link', { name: 'Открыть акт №31' })).getAttribute('href')).toBe('/acts/255');
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
+  });
+
+  it('keeps a work dispute in the draft until the approved letter and client proof are recorded', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.tasks.canView = true;
+    const draft = { ...closingDraft, terms: 'Согласовать условия' };
+    const check = { hasUnpaidInvoices: false, version: 'reviewed-invoices', draft };
+    const work: ContractTerminationWorkReview = {
+      date: draft.terminationDate, version: 'work-v1', paidTotal: 0, needsReview: false, tasks: [], tariffs: [],
+      saved: { workTotal: 240, paidTotal: 0, difference: 240, settlement: 'debt', mode: 'selected',
+        confirmedAtUtc: '2026-05-21T10:00:00Z',
+        lines: [{ description: 'Подготовка документов', unit: 'шт', rate: 240, quantity: 1, amount: 240 }] },
+    };
+    const opened: ContractTerminationWorkDispute = {
+      id: 'work-disputed', action: 'details', details: 'Оспаривается этап', caseId: 55, caseTitle: evidence.caseTitle,
+      openedAtUtc: '2026-05-21T11:00:00Z', taskId: 228,
+      letter: { recipient: 'client@example.test', subject: 'Детализация', body: 'Подготовка документов', version: 'reviewed-letter' },
+    };
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue(check);
+    vi.mocked(apiService.getContractTerminationWork).mockResolvedValue(work);
+    vi.mocked(apiService.getContractTerminationCases).mockResolvedValue({
+      items: [{ id: 55, title: evidence.caseTitle, canUpload: true }], hasMore: false,
+    });
+    vi.mocked(apiService.getCaseDocuments).mockResolvedValue([evidenceDocument]);
+    vi.mocked(apiService.recordContractTerminationWorkDispute).mockImplementationOnce(async () => {
+      vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
+        ...check, draft: { ...draft, version: 'paused-v2', step: 'WorkDispute' },
+      });
+      vi.mocked(apiService.getContractTerminationWork).mockResolvedValue({ ...work, dispute: opened });
+      return { draftVersion: 'paused-v2', dispute: opened };
+    });
+    vi.mocked(apiService.sendContractTerminationWorkDetails).mockResolvedValue({
+      draftVersion: 'paused-v2', dispute: { ...opened, letter: null, deliveryState: 'Sent' },
+    });
+    vi.mocked(apiService.resolveContractTerminationWorkDispute).mockImplementationOnce(async () => {
+      const resolved = { ...opened, letter: null, resolvedAtUtc: '2026-05-21T13:00:00Z',
+        resolutionNote: 'Этап согласован', evidence };
+      vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({ ...check, draft: { ...draft, version: 'resolved-v3' } });
+      vi.mocked(apiService.getContractTerminationWork).mockResolvedValue({ ...work, dispute: resolved });
+      return { draftVersion: 'resolved-v3', dispute: resolved };
+    });
+
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    fireEvent.click(await form.findByRole('button', { name: 'Рассчитать фактически оказанные услуги' }));
+    fireEvent.click(await form.findByRole('button', { name: 'Клиент оспаривает объём работ' }));
+    fireEvent.change(form.getByLabelText('Какие работы оспаривает клиент'), { target: { value: 'Оспаривается этап' } });
+    fireEvent.click(form.getByRole('button', { name: 'Выбрать дело для спора' }));
+    fireEvent.change(await form.findByLabelText('Дело'), { target: { value: '55' } });
+    fireEvent.click(form.getByRole('button', { name: 'Использовать выбранное дело' }));
+    fireEvent.click(form.getByRole('button', { name: 'Зафиксировать спор' }));
+    expect(await form.findByText('Расторжение приостановлено до урегулирования спора.')).toBeTruthy();
+    expect(apiService.recordContractTerminationWorkDispute).toHaveBeenCalledWith(77, {
+      draftId: draft.id, draftVersion: draft.version, caseId: 55, action: 'details', details: 'Оспаривается этап',
+    }, expect.any(AbortSignal));
+    expect(apiService.sendContractTerminationWorkDetails).not.toHaveBeenCalled();
+    fireEvent.click(form.getByRole('button', { name: 'Посмотреть письмо клиенту' }));
+    expect(form.getByText('Получатель client@example.test')).toBeTruthy();
+    fireEvent.click(form.getByRole('button', { name: 'Отправить детализацию клиенту' }));
+    expect(await form.findByText(/Письмо с детализацией отправлено/)).toBeTruthy();
+    expect(apiService.sendContractTerminationWorkDetails).toHaveBeenCalledWith(77, {
+      draftId: draft.id, draftVersion: 'paused-v2', caseId: 55, disputeId: opened.id, version: 'reviewed-letter',
+    }, expect.any(AbortSignal));
+    fireEvent.click(form.getByRole('button', { name: 'Зафиксировать решение' }));
+    fireEvent.change(form.getByLabelText('Что согласовали с клиентом'), { target: { value: 'Этап согласован' } });
+    fireEvent.click(form.getByRole('button', { name: 'Выбрать подтверждение клиента' }));
+    fireEvent.change(await form.findByLabelText('Дело'), { target: { value: '55' } });
+    fireEvent.change(await form.findByLabelText('Документ дела'), { target: { value: '171' } });
+    fireEvent.click(form.getByRole('button', { name: 'Приложить выбранный документ' }));
+    fireEvent.click(form.getByLabelText('Клиент согласовал актуальный расчёт'));
+    fireEvent.click(form.getByRole('button', { name: 'Возобновить расторжение' }));
+    expect(await form.findByText('Спор урегулирован')).toBeTruthy();
+    expect(apiService.resolveContractTerminationWorkDispute).toHaveBeenCalledWith(77, {
+      draftId: draft.id, draftVersion: 'paused-v2', disputeId: opened.id, documentId: 171, documentVersion: 3,
+      note: 'Этап согласован', confirmed: true,
+    }, expect.any(AbortSignal));
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
 

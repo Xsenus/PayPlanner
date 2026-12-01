@@ -3927,6 +3927,27 @@ export class ApiService {
     });
   }
 
+  async recordContractTerminationWorkDispute(id: number, input: { draftId: string; draftVersion: string; caseId: number;
+    action: ContractTerminationWorkDisputeAction; details: string }, signal: AbortSignal) {
+    return this.request<ContractTerminationWorkDisputeMutation>('/contracts/' + id + '/termination-work/dispute', {
+      method: 'POST', body: JSON.stringify(input), signal, cache: 'no-store',
+    });
+  }
+
+  async sendContractTerminationWorkDetails(id: number, input: { draftId: string; draftVersion: string; caseId: number;
+    disputeId: string; version: string }, signal: AbortSignal) {
+    return this.request<ContractTerminationWorkDisputeMutation>('/contracts/' + id + '/termination-work/dispute/send-details', {
+      method: 'POST', body: JSON.stringify(input), signal, cache: 'no-store',
+    });
+  }
+
+  async resolveContractTerminationWorkDispute(id: number, input: { draftId: string; draftVersion: string;
+    disputeId: string; documentId: number; documentVersion: number; note: string; confirmed: boolean }, signal: AbortSignal) {
+    return this.request<ContractTerminationWorkDisputeMutation>('/contracts/' + id + '/termination-work/dispute/resolve', {
+      method: 'POST', body: JSON.stringify(input), signal, cache: 'no-store',
+    });
+  }
+
   async getContractTerminationReconciliationReadiness(
     id: number, draftId: string, draftVersion: string, date: string, signal: AbortSignal,
   ) {
@@ -4112,8 +4133,9 @@ export class ApiService {
     });
   }
 
-  async getContractTerminationCases(id: number, search: string, page: number, signal: AbortSignal) {
-    const query = buildQuery({ search, page });
+  async getContractTerminationCases(id: number, search: string, page: number, signal: AbortSignal,
+    workDispute?: { linkedForWorkDispute: boolean; workDisputeCaseId?: number }) {
+    const query = buildQuery({ search, page, ...workDispute });
     return this.request<{ items: ContractTerminationCase[]; hasMore: boolean }>(`/contracts/${id}/termination-cases${query}`,
       { signal, cache: 'no-store' });
   }
@@ -10414,6 +10436,8 @@ import type {
   ContractTerminationWorkResult,
   ContractTerminationWorkReview,
   ContractTerminationServiceAct,
+  ContractTerminationWorkDisputeAction,
+  ContractTerminationWorkDisputeMutation,
   ContractTerminationReconciliationDisputeFiles,
   ContractTerminationDisputeProtocolInput,
   ContractTerminationReconciliationRejection,

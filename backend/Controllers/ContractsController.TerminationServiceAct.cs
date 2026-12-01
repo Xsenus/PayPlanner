@@ -149,6 +149,7 @@ public partial class ContractsController
     private async Task<TerminationServiceActPlan> ReadTerminationServiceActAsync(Contract contract, ContractTerminationProcess draft,
         TerminationWorkSource source, ContractTerminationWorkResultDto work, CancellationToken ct)
     {
+        if (HasActiveWorkDispute(draft)) return new(new("review", ActiveWorkDispute));
         var financial = source.Financial;
         var facts = financial.Facts!;
         var accounts = facts.InvoiceAccruals.Where(item => item.Value != 0m).ToArray();
@@ -216,10 +217,13 @@ public partial class ContractsController
     private async Task<ActionResult?> RequireTerminationServiceActAsync(Contract contract, ContractTerminationProcess draft,
         FinancialSourceLease lease, CancellationToken ct)
     {
+        if (HasActiveWorkDispute(draft)) return Conflict(new { message = ActiveWorkDispute });
         if (draft.WorkReviewJson is null) return null;
         var saved = ReadTerminationPackageJson<SavedTerminationWork>(draft.WorkReviewJson);
         if (saved?.Result.ConfirmedAtUtc is null)
             return Conflict(new { message = "Снова подтвердите расчёт выполненных работ." });
+        if (await CheckWorkDisputeResolutionAsync(contract.Id, saved, lease, ct) is { } resolutionError)
+            return resolutionError;
         var read = await ReadTerminationWorkSourceAsync(contract, draft, ct);
         if (read.Result is { } blocked) return blocked;
         await lease.AcquireTerminationServiceActsAsync(read.Value!.Financial.Facts!.Acts.Select(act => act.Id), ct);

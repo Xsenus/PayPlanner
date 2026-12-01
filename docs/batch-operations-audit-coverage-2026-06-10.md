@@ -1,12 +1,12 @@
 ## Дополнение к инвентаризации ветки расторжения от 1 декабря 2026
 
-В ветке 183 массовые операции. Повторная отправка актов и запись результата обновляют только текущую попытку по её ключу и состоянию. Задачи по подписи завершаются при получении подписанного экземпляра, разногласий или при закрытии договора по решению руководителя с приложенной перепиской. При записи протокола ссылки на файлы и событие аудита сохраняются в одной транзакции. Письменный отказ фиксируется со своим событием аудита.
+В ветке 183 массовые операции. Повторная отправка актов и запись результата обновляют только текущую попытку по её ключу и состоянию. Задачи по подписи завершаются при получении подписанного экземпляра, разногласий или при закрытии договора по решению руководителя с приложенной перепиской. При подтверждении согласованного объёма работ закрывается открытая задача по этому спору в той же транзакции, что и решение с версией файла и записью в журнале. При записи протокола ссылки на файлы и событие аудита сохраняются в одной транзакции. Письменный отказ фиксируется со своим событием аудита.
 
 Технические обновления в денежном журнале и банковском импорте удерживают существующие строки без изменения значений. Удаляются только старые адреса перед заменой адресов юридического лица. Обновления таймера останавливают интервалы удалённых сотрудников и закрытых задач. Очередь просрочек освобождает своё намерение доставки. У документа дела сохраняется отметка публикации после технической блокировки строки дела. Остальные позиции ниже отражают сдвиги строк ранее описанных операций.
 
 - `backend/Controllers/ClientsController.ReconciliationEmail.cs:98`
 - `backend/Controllers/ClientsController.ReconciliationEmail.cs:144`
-- `backend/Controllers/ContractsController.TerminationReconciliationEmail.cs:202`
+- `backend/Controllers/ContractsController.TerminationReconciliationEmail.cs:203`
 - `backend/Controllers/LegalEntitiesController.cs:1064`
 - `backend/Controllers/MoneyOperationsController.cs:1952`
 - `backend/Controllers/MoneyOperationsController.LateReceiptCredits.cs:71`
@@ -21,7 +21,7 @@
 - `backend/Services/Banking/BankStatementImportService.cs:629`
 - `backend/Services/Banking/BankStatementImportService.cs:635`
 - `backend/Services/Clients/ReconciliationSignatureTasks.cs:208`
-- `backend/Services/Clients/TerminationReconciliationSignatureTasks.cs:174`
+- `backend/Services/Clients/TerminationReconciliationSignatureTasks.cs:193`
 - `backend/Services/MoneyOperationInvoiceAllocationService.cs:54`
 - `backend/Services/Notifications/PaymentOverdueNotificationDispatchProcessor.cs:106`
 

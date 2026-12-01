@@ -136,7 +136,8 @@ export function ContractTerminationDialog({
   const savedDateMatches = baseDraft && draft.date === toDateInputValue(baseDraft.terminationDate);
   const savedDraftId = baseDraft?.id;
   const savedDraftVersion = baseDraft?.version;
-  const readinessKey = savedDateMatches && !draftChanged
+  const workDisputed = baseDraft?.step === 'WorkDispute';
+  const readinessKey = savedDateMatches && !draftChanged && !workDisputed
     ? JSON.stringify([savedDraftId, savedDraftVersion, draft.date, readinessAttempt]) : '';
   const currentReadiness = readiness?.key === readinessKey ? readiness : undefined;
   const reconciliationVersionId = currentReadiness?.versionId;
@@ -412,6 +413,7 @@ export function ContractTerminationDialog({
               <p className="text-sm text-slate-600">Выбор сохранится в черновике. Для оформления расторжения завершите сверку оставшихся взносов в разделе «Счета».</p>
             ) : null}
             {canReviewWork ? <div className="space-y-2">
+              {workDisputed && !workOpen ? <p role="status" className="text-sm text-amber-800">Расторжение приостановлено из-за спора по объёму работ.</p> : null}
               <button type="button" className="font-medium text-blue-700 underline disabled:opacity-50"
                 disabled={!savedDateMatches || draftChanged || busy !== null || workPending}
                 aria-expanded={workOpen} onClick={() => setWorkOpen(value => !value)}>
@@ -422,14 +424,15 @@ export function ContractTerminationDialog({
                 <ContractTerminationWorkPanel key={baseDraft.version} contractId={contractId} draftId={baseDraft.id}
                   draftVersion={baseDraft.version} owner={owner} disabled={busy !== null}
                   onWorkingChanged={setWorkPending}
-                  onConfirmed={version => {
-                    setBaseDraft(previous => previous ? { ...previous, version } : previous);
-                    setSummary(previous => previous?.draft ? { ...previous, draft: { ...previous.draft, version } } : previous);
+                  onConfirmed={(version, step) => {
+                    setBaseDraft(previous => previous ? { ...previous, version, step: step ?? previous.step } : previous);
+                    setSummary(previous => previous?.draft
+                      ? { ...previous, draft: { ...previous.draft, version, step: step ?? previous.draft.step } } : previous);
                     setCheckAttempt(value => value + 1);
                   }} />
               ) : null}
             </div> : null}
-            {canViewInvoices && summary && !draftChanged && draft.date ? (
+            {canViewInvoices && summary && !draftChanged && draft.date && !workDisputed ? (
               <ContractTerminationReconciliationPanel key={`${contractId}:${draft.date}:${summary.version}`}
                 contractId={contractId} date={draft.date} savedDraft={baseDraft} canSend={canSendReconciliation}
                 canReadSignature={canReadReconciliationSignature} canRecordSignature={canRecordReconciliationSignature}

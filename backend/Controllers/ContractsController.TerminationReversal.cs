@@ -133,6 +133,7 @@ public partial class ContractsController
         ContractTerminationInvoiceDto review, ContractTerminationReversalPreviewDto calculation,
         IReadOnlyList<ContractTerminationClosingActDto>? acts, bool actsNeedReview, CancellationToken ct)
     {
+        if (HasActiveWorkDispute(draft)) return ActiveWorkDispute;
         if (draft?.TerminationDate is not DateTime effectiveDate || draft.ConfirmationDocumentId is null)
             return "Сохраните в черновике дату расторжения и письменное подтверждение клиента.";
         var today = CalendarTimeZoneHelper.ToUserLocal(DateTime.UtcNow, CalendarTimeZoneHelper.ResolveTimeZone(null)).Date;

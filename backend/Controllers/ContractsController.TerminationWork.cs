@@ -21,7 +21,8 @@ public partial class ContractsController
 
     private sealed record TerminationWorkSource(DateOnly Date, decimal PaidTotal, string Fingerprint,
         ContractTerminationWorkTaskDto[] Tasks, ContractTerminationTariffDto[] Tariffs, ReconciliationPreviewSource Financial);
-    private sealed record SavedTerminationWork(string SourceFingerprint, ContractTerminationWorkResultDto Result);
+    private sealed record SavedTerminationWork(string SourceFingerprint, ContractTerminationWorkResultDto Result,
+        TerminationWorkDispute? Dispute = null);
 
     [HttpGet("{id:int}/termination-work")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -46,9 +47,10 @@ public partial class ContractsController
             var serviceAct = saved is not null && !needsReview
                 ? await ReadTerminationServiceActAsync(contract, draft, source, saved.Result, ct)
                 : null;
+            var dispute = saved?.Dispute is not null ? await MapTerminationWorkDisputeAsync(contract, draft, saved, source, ct) : null;
             await lease.CommitAsync(ct);
             return Ok(new ContractTerminationWorkReviewDto(source.Date, TerminationWorkProtector().Protect(source.Fingerprint),
-                source.PaidTotal, source.Tasks, source.Tariffs, saved?.Result, needsReview, serviceAct?.View));
+                source.PaidTotal, source.Tasks, source.Tariffs, saved?.Result, needsReview, serviceAct?.View, dispute));
         }, ct);
     }
 
@@ -90,9 +92,13 @@ public partial class ContractsController
             {
                 if (ReadTerminationWorkToken(request.ResultVersion) != resultFingerprint)
                     return Conflict(new { message = "Проверьте итог расчёта перед подтверждением." });
+                var previous = ReadTerminationPackageJson<SavedTerminationWork>(draft.WorkReviewJson);
+                if (previous?.Dispute is { } currentDispute
+                    && ReadWorkDisputeDeliveryState(currentDispute) == ContractTerminationConfirmationRequest.Sending)
+                    return Conflict(new { message = "Дождитесь результата отправки детализации." });
                 var now = DateTime.UtcNow;
                 result = result with { ConfirmedAtUtc = now };
-                draft.WorkReviewJson = JsonSerializer.Serialize(new SavedTerminationWork(source.Fingerprint, result));
+                draft.WorkReviewJson = JsonSerializer.Serialize(new SavedTerminationWork(source.Fingerprint, result, previous?.Dispute));
                 draft.Version = Guid.NewGuid();
                 draft.UpdatedAtUtc = now;
                 draft.UpdatedByUserId = User.GetUserId();

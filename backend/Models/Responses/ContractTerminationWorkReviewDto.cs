@@ -14,7 +14,16 @@ public sealed record ContractTerminationWorkResultDto(decimal WorkTotal, decimal
 
 public sealed record ContractTerminationWorkReviewDto(DateOnly Date, string Version, decimal PaidTotal,
     IReadOnlyList<ContractTerminationWorkTaskDto> Tasks, IReadOnlyList<ContractTerminationTariffDto> Tariffs,
-    ContractTerminationWorkResultDto? Saved, bool NeedsReview, ContractTerminationServiceActDto? ServiceAct = null);
+    ContractTerminationWorkResultDto? Saved, bool NeedsReview, ContractTerminationServiceActDto? ServiceAct = null,
+    ContractTerminationWorkDisputeDto? Dispute = null);
+
+public sealed record ContractTerminationWorkDisputeDto(Guid Id, string Action, string Details, int CaseId,
+    string CaseTitle, int TaskId, DateTime OpenedAtUtc, string? DeliveryState, DateTime? ResolvedAtUtc,
+    string? ResolutionNote, ContractTerminationConfirmationDto? Evidence = null, ContractTerminationWorkDetailsDto? Letter = null);
+
+public sealed record ContractTerminationWorkDetailsDto(string Recipient, string Subject, string Body, string Version);
+
+public sealed record ContractTerminationWorkDisputeMutationDto(Guid DraftVersion, ContractTerminationWorkDisputeDto Dispute);
 
 public sealed record ContractTerminationServiceActDto(string State, string Message, int? ActId = null,
     string? Number = null, string? InvoiceNumber = null, string? Version = null);

@@ -134,6 +134,7 @@ public partial class ContractsController
         if (contract is null) return NotFound();
         if (IsTerminationClosed(contract)) return Conflict(new { message = "Договор уже закрыт." });
         var draft = await ActiveTerminationDrafts(id).AsNoTracking().SingleOrDefaultAsync(ct);
+        if (HasActiveWorkDispute(draft)) return Conflict(new { message = ActiveWorkDispute });
         if (!MatchesTerminationDraft(draft, request.DraftId, request.DraftVersion)
             || draft?.TerminationDate is not DateTime date || DateOnly.FromDateTime(date) != request.Date)
             return Conflict(new { message = "Сохраните черновик с выбранной датой расторжения и пересчитайте акт." });

@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import type { DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import { apiService } from '../../services/api';
 import type {
-  ContractTerminationWorkCalculation, ContractTerminationWorkMode, ContractTerminationWorkResult, ContractTerminationWorkReview,
+  ContractTerminationWorkCalculation, ContractTerminationWorkDisputeMutation, ContractTerminationWorkMode,
+  ContractTerminationWorkResult, ContractTerminationWorkReview, SavedContractTerminationDraft,
 } from '../../types';
 import { toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
+import { ContractTerminationWorkDisputePanel } from './ContractTerminationWorkDisputePanel';
 
 type Props = {
   contractId: number;
@@ -15,7 +17,7 @@ type Props = {
   draftVersion: string;
   owner: DocumentDeliveryRead;
   disabled: boolean;
-  onConfirmed: (version: string) => void;
+  onConfirmed: (version: string, step?: SavedContractTerminationDraft['step']) => void;
   onWorkingChanged: (working: boolean) => void;
 };
 type Row = {
@@ -157,6 +159,14 @@ export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion
     if (current()) setSource(previous => previous ? { ...previous, serviceAct } : previous);
   });
 
+  const changeDispute = (message: string, action: (signal: AbortSignal) => Promise<ContractTerminationWorkDisputeMutation>) =>
+    submit(message, async (signal, current) => {
+      const result = await action(signal);
+      if (!current()) return;
+      if (result.draftVersion !== draftVersion) onConfirmed(result.draftVersion, result.dispute.resolvedAtUtc ? 'Conditions' : 'WorkDispute');
+      else setSource(previous => previous ? { ...previous, dispute: result.dispute } : previous);
+    });
+
   const locked = disabled || busy;
   const display = preview?.result ?? source?.saved;
   const taskById = new Map(source?.tasks.map(task => [task.id, task]));
@@ -275,7 +285,8 @@ export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion
           {preview ? <button type="button" disabled={locked} className="font-medium text-blue-700 underline"
             onClick={() => void calculate(true)}>Подтвердить расчёт</button> : null}
         </div> : null}
-        {!preview && !source.needsReview && source.serviceAct ? <div className="space-y-1 border-t border-slate-200 pt-2">
+        {!preview && !source.needsReview && source.serviceAct && (!source.dispute || source.dispute.resolvedAtUtc)
+          ? <div className="space-y-1 border-t border-slate-200 pt-2">
           <p>{source.serviceAct.message}</p>
           {source.serviceAct.state === 'available' && source.serviceAct.invoiceNumber
             ? <p>Акт будет связан со счётом №{source.serviceAct.invoiceNumber}.</p> : null}
@@ -286,6 +297,9 @@ export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion
           {source.serviceAct.actId ? <a href={`/acts/${source.serviceAct.actId}`} target="_blank" rel="noreferrer"
             className="font-medium text-blue-700 underline">Открыть акт №{source.serviceAct.number}</a> : null}
         </div> : null}
+        {source.saved || source.dispute ? <ContractTerminationWorkDisputePanel contractId={contractId} draftId={draftId}
+          draftVersion={draftVersion} owner={owner} dispute={source.dispute} canReview={Boolean(source.saved?.confirmedAtUtc && !source.needsReview && !preview)}
+          disabled={locked} onRefresh={() => setAttempt(value => value + 1)} submit={changeDispute} /> : null}
       </> : null}
     </section>
   );

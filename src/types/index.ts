@@ -4156,6 +4156,29 @@ export interface ContractTerminationWorkReview {
   saved?: ContractTerminationWorkResult | null;
   needsReview: boolean;
   serviceAct?: ContractTerminationServiceAct | null;
+  dispute?: ContractTerminationWorkDispute | null;
+}
+
+export type ContractTerminationWorkDisputeAction = 'details' | 'meeting' | 'manager';
+
+export interface ContractTerminationWorkDispute {
+  id: string;
+  action: ContractTerminationWorkDisputeAction;
+  details: string;
+  caseId: number;
+  caseTitle: string;
+  taskId: number;
+  openedAtUtc: string;
+  deliveryState?: 'Sending' | 'Sent' | 'Unavailable' | 'Uncertain' | null;
+  resolvedAtUtc?: string | null;
+  resolutionNote?: string | null;
+  evidence?: ContractTerminationConfirmation | null;
+  letter?: { recipient: string; subject: string; body: string; version: string } | null;
+}
+
+export interface ContractTerminationWorkDisputeMutation {
+  draftVersion: string;
+  dispute: ContractTerminationWorkDispute;
 }
 
 export interface ContractTerminationServiceAct {
@@ -4233,7 +4256,7 @@ export interface ContractTerminationInstallmentDecision {
 export interface SavedContractTerminationDraft {
   id: string;
   version: string;
-  step: 'Conditions';
+  step: 'Conditions' | 'WorkDispute';
   terminationDate?: string | null;
   terms?: string | null;
   reason?: string | null;

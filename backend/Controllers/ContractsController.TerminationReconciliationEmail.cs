@@ -20,7 +20,7 @@ public partial class ContractsController
     private const string ReconciliationArchiveOutdated = "Данные акта изменились. Пересчитайте и сохраните актуальную версию перед отправкой.";
 
     private sealed record TerminationEmailVersion(Guid DraftVersion, DateTime? TerminationDate,
-        DateTime? CompletedAtUtc, int? ClientId, int? LegalEntityId, DateOnly From, DateOnly Through, string Fingerprint);
+        DateTime? CompletedAtUtc, int? ClientId, int? LegalEntityId, DateOnly From, DateOnly Through, string Fingerprint, string Step);
 
     [HttpGet("{id:int}/termination-reconciliation/versions/{versionId:guid}/email-preview")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -136,7 +136,7 @@ public partial class ContractsController
         if (error is not null) return error;
         var version = await scope!.Where(item => item.Id == versionId)
             .Select(item => new TerminationEmailVersion(item.Process.Version, item.Process.TerminationDate, item.Process.CompletedAtUtc,
-                item.ClientId, item.LegalEntityId, item.PeriodFrom, item.PeriodTo, item.ContentSha256)).SingleOrDefaultAsync(ct);
+                item.ClientId, item.LegalEntityId, item.PeriodFrom, item.PeriodTo, item.ContentSha256, item.Process.Step)).SingleOrDefaultAsync(ct);
         if (version is null) return NotFound();
         return version;
     }
@@ -144,6 +144,7 @@ public partial class ContractsController
     private async Task<ActionResult?> CheckCurrentTerminationEmailVersionAsync(
         int id, TerminationEmailVersion version, Guid draftVersion, CancellationToken ct)
     {
+        if (version.Step == ContractTerminationProcess.WorkDisputeStep) return Conflict(new { message = ActiveWorkDispute });
         if (version.CompletedAtUtc.HasValue || version.DraftVersion != draftVersion
             || version.TerminationDate is not DateTime date || DateOnly.FromDateTime(date) != version.Through)
             return Conflict(new { message = ReconciliationArchiveOutdated });
