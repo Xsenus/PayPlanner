@@ -275,6 +275,7 @@ public class PaymentContext : DbContext
     public DbSet<ClientReconciliationVersion> ClientReconciliationVersions => Set<ClientReconciliationVersion>();
     public DbSet<ContractTerminationReconciliationVersion> ContractTerminationReconciliationVersions => Set<ContractTerminationReconciliationVersion>();
     public DbSet<ContractTerminationReconciliationEmail> ContractTerminationReconciliationEmails => Set<ContractTerminationReconciliationEmail>();
+    public DbSet<ContractTerminationFinalActDelivery> ContractTerminationFinalActDeliveries => Set<ContractTerminationFinalActDelivery>();
     public DbSet<ContractTerminationReconciliationSignature> ContractTerminationReconciliationSignatures => Set<ContractTerminationReconciliationSignature>();
     public DbSet<ContractTerminationReconciliationSignatureException> ContractTerminationReconciliationSignatureExceptions => Set<ContractTerminationReconciliationSignatureException>();
     public DbSet<ContractTerminationReconciliationObjection> ContractTerminationReconciliationObjections => Set<ContractTerminationReconciliationObjection>();
@@ -499,6 +500,17 @@ public class PaymentContext : DbContext
             entity.HasOne(version => version.Process).WithMany().HasForeignKey(version => version.ProcessId).OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(version => new { version.ProcessId, version.ContentSha256 }).IsUnique();
             entity.HasIndex(version => new { version.ProcessId, version.PreparedAtUtc });
+        });
+
+        modelBuilder.Entity<ContractTerminationFinalActDelivery>(entity =>
+        {
+            entity.HasKey(item => item.ProcessId);
+            entity.Property(item => item.ProcessId).ValueGeneratedNever();
+            entity.Property(item => item.Recipient).HasMaxLength(320);
+            entity.Property(item => item.State).HasMaxLength(16);
+            entity.Property(item => item.ContentSha256).HasMaxLength(64);
+            entity.HasOne(item => item.Process).WithOne().HasForeignKey<ContractTerminationFinalActDelivery>(item => item.ProcessId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<ContractTerminationReconciliationEmail>(entity =>

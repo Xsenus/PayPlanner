@@ -3997,6 +3997,18 @@ export class ApiService {
     return this.downloadContractTerminationDispositionReconciliation(id, 'termination-refund', signal);
   }
 
+  async getContractTerminationFinalActEmailPreview(id: number, signal: AbortSignal) {
+    return this.request<import('../types').ContractTerminationFinalActEmail>(
+      '/contracts/' + id + '/termination-final-act/email-preview', { signal, cache: 'no-store' });
+  }
+
+  async sendContractTerminationFinalActEmail(id: number, confirmation: string, attemptId: string, signal: AbortSignal) {
+    return this.request<import('../types').ClientReconciliationEmailDelivery>(
+      '/contracts/' + id + '/termination-final-act/email', {
+        method: 'POST', body: JSON.stringify({ confirmation, attemptId }), signal, cache: 'no-store',
+      });
+  }
+
   async getContractTerminationBalanceCredit(id: number, signal: AbortSignal, targetSearch?: string) {
     const params = targetSearch === undefined ? '' : '?' + new URLSearchParams({ offsetTargets: 'true', targetSearch });
     return this.request<import('../types').ContractTerminationBalanceCredit>('/contracts/' + id + '/termination-balance-credit' + params, {

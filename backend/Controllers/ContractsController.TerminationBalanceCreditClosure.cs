@@ -95,11 +95,10 @@ public partial class ContractsController
                 : target is null ? "Подготовить итоговый акт сверки после зачисления переплаты"
                 : "Подготовить итоговый акт сверки после зачёта переплаты",
             ObjectName = $"Договор № {contract.Number}",
-            Description = pendingRefund ? "Остаток переплаты проведён. Дождитесь подтверждения частичного возврата по выписке, затем скачайте итоговый акт из карточки договора и передайте клиенту."
-                : refund is not null ? "Частичный возврат подтверждён и остаток переплаты проведён. Скачайте итоговый акт из карточки договора и передайте клиенту."
-                : target is null
-                ? "Переплата зачислена на баланс. Скачайте итоговый акт сверки из карточки договора и передайте его клиенту."
-                : "Переплата зачтена по другому договору. Скачайте итоговый акт сверки из карточки договора и передайте его клиенту.",
+            Description = (pendingRefund ? "Остаток переплаты проведён. Дождитесь подтверждения частичного возврата по выписке."
+                : refund is not null ? "Частичный возврат подтверждён и остаток переплаты проведён."
+                : target is null ? "Переплата зачислена на баланс." : "Переплата зачтена по другому договору.")
+                + " Отправьте итоговый акт из карточки договора или скачайте PDF для передачи клиенту.",
             ClientId = financial.ClientId,
             LegalEntityId = financial.LegalEntityId,
             ClientCaseId = consent.CaseId,
@@ -163,18 +162,25 @@ public partial class ContractsController
                 if (combined.Result is null) await lease.CommitAsync(ct);
                 return combined;
             }
-            var posted = DateOnly.FromDateTime(transaction.CreatedAt);
-            var termination = DateOnly.FromDateTime(date);
-            var calculated = await CalculateTerminationReconciliationAsync(contract, posted > termination ? posted : termination, ct);
-            if (calculated.Result is { } blocked) return blocked;
-            var source = calculated.Value!;
-            var transfer = await ReadTerminationBalanceTransferAsync(id, source, credit, ct);
-            if (transfer.Result is { } unavailable) return unavailable;
-            await lease.CommitAsync(ct);
-            return AddTerminationFinalDisposition(source, transfer.Value!);
+            var final = await ReadTerminationBalanceFinalAsync(contract, credit, transaction, date, ct);
+            if (final.Result is null) await lease.CommitAsync(ct);
+            return final;
         }, ct);
         return result.Result is { } error ? error
             : await RenderTerminationFinalReconciliationAsync(id, result.Value!, pdf, "balance-credit-reconciliation", ct);
+    }
+
+    private async Task<ActionResult<ReconciliationPreviewSource>> ReadTerminationBalanceFinalAsync(Contract contract,
+        ContractTerminationBalanceCredit credit, ClientBalanceTransaction transaction, DateTime date, CancellationToken ct)
+    {
+        var posted = DateOnly.FromDateTime(transaction.CreatedAt);
+        var termination = DateOnly.FromDateTime(date);
+        var calculated = await CalculateTerminationReconciliationAsync(contract, posted > termination ? posted : termination, ct);
+        if (calculated.Result is { } blocked) return blocked;
+        var source = calculated.Value!;
+        var transfer = await ReadTerminationBalanceTransferAsync(contract.Id, source, credit, ct);
+        if (transfer.Result is { } unavailable) return unavailable;
+        return AddTerminationFinalDisposition(source, transfer.Value!);
     }
 
     private async Task<ActionResult<ContractTerminationReconciliationRowDto>> ReadTerminationBalanceTransferAsync(int contractId,

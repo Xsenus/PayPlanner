@@ -41,7 +41,7 @@ public partial class ContractsController
             if (previous is not null && previous.State != ContractTerminationReconciliationEmail.Unavailable)
                 return Conflict(new { message = "Для этой версии уже есть попытка отправки. Проверьте её статус." });
             if (await CheckCurrentTerminationEmailVersionAsync(id, version, version.DraftVersion, ct) is { } outdated) return outdated;
-            var recipient = await ResolveTerminationReconciliationEmailAsync(version, ct);
+            var recipient = await ResolveReconciliationPartyEmailAsync(version.ClientId, version.LegalEntityId, ct);
             if (recipient is null) return BadRequest(new { message = "Добавьте корректный email в карточке контрагента." });
             await lease.CommitAsync(ct);
             return Ok(new ClientReconciliationEmailPreviewDto(recipient, version.From, version.Through, previous?.AttemptId));
@@ -79,7 +79,7 @@ public partial class ContractsController
 
             var version = result.Value!;
             if (await CheckCurrentTerminationEmailVersionAsync(id, version, request.DraftVersion, ct) is { } outdated) return outdated;
-            if (await ResolveTerminationReconciliationEmailAsync(version, ct) != request.Recipient)
+            if (await ResolveReconciliationPartyEmailAsync(version.ClientId, version.LegalEntityId, ct) != request.Recipient)
                 return Conflict(new { message = ReconciliationEmailChanged });
 
             var attempt = current ?? new ContractTerminationReconciliationEmail { VersionId = versionId };
@@ -158,11 +158,11 @@ public partial class ContractsController
         return null;
     }
 
-    private async Task<string?> ResolveTerminationReconciliationEmailAsync(TerminationEmailVersion version, CancellationToken ct)
+    private async Task<string?> ResolveReconciliationPartyEmailAsync(int? person, int? organization, CancellationToken ct)
     {
-        var address = version.ClientId is int clientId
+        var address = person is int clientId
             ? await _db.Clients.AsNoTracking().Where(item => item.Id == clientId).Select(item => item.Email).SingleOrDefaultAsync(ct)
-            : await _db.LegalEntities.AsNoTracking().Where(item => item.Id == version.LegalEntityId).Select(item => item.Email).SingleOrDefaultAsync(ct);
+            : await _db.LegalEntities.AsNoTracking().Where(item => item.Id == organization).Select(item => item.Email).SingleOrDefaultAsync(ct);
         return MailAddress.TryCreate(address?.Trim(), out var parsed) && parsed.Address.Length <= 320 ? parsed.Address : null;
     }
 
@@ -177,7 +177,7 @@ public partial class ContractsController
             if (result.Result is { } error) return error;
             var version = result.Value!;
             if (await CheckCurrentTerminationEmailVersionAsync(id, version, request.DraftVersion, ct) is { } outdated) return outdated;
-            if (await ResolveTerminationReconciliationEmailAsync(version, ct) != request.Recipient)
+            if (await ResolveReconciliationPartyEmailAsync(version.ClientId, version.LegalEntityId, ct) != request.Recipient)
                 return Conflict(new { message = ReconciliationEmailChanged });
             var bytes = await _db.ContractTerminationReconciliationEmails.AsNoTracking()
                 .Where(item => item.VersionId == versionId && item.AttemptId == request.AttemptId

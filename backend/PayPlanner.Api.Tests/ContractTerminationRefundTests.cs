@@ -14,6 +14,7 @@ using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Invoices;
 using Xunit;
+using RecordingMail = PayPlanner.Api.Tests.ContractTerminationReconciliationEmailTests.RecordingMail;
 
 namespace PayPlanner.Api.Tests;
 
@@ -37,7 +38,8 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
         const int actor = 641;
         await TerminationEvidenceTestData.EnableCaseAccessAsync(db, actor);
         var company = new LegalEntity { ShortName = "Синтетическая компания" };
-        var client = new Client { Name = "Синтетический клиент", IsActive = true };
+        const string email = "termination-final@example.test";
+        var client = new Client { Name = "Синтетический клиент", IsActive = true, Email = email };
         db.AddRange(company, client);
         await db.SaveChangesAsync();
         db.Add(new SystemSetting { Key = "legalEntities.mainCompanyId", Value = company.Id.ToString() });
@@ -96,6 +98,7 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = principal } },
         };
 
+        Assert.IsType<ConflictObjectResult>((await controller.GetTerminationFinalActEmailPreview(contract.Id, default)).Result);
         var check = Value(await controller.GetTerminationCheck(contract.Id, default));
         var draft = Value(await controller.SaveTerminationDraft(contract.Id, new SaveContractTerminationDraftRequest
         {
@@ -185,6 +188,7 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
         termination.DraftVersion = receipt.DraftVersion;
         termination.ExpectedVersion = Value(await controller.GetTerminationCheck(contract.Id, default)).Version;
         Assert.True(Value(await controller.Terminate(contract.Id, termination, default)).HasTerminationRefund);
+        Assert.IsType<ConflictObjectResult>((await controller.GetTerminationFinalActEmailPreview(contract.Id, default)).Result);
 
         var wrong = await Import(receipt.Purpose, 29_999m, "900", "test-before-confirm");
         Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, Assert.Single(wrong.Operations).MatchStatus);
@@ -225,6 +229,86 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
             contract.Id, termination.ReconciliationVersionId!.Value, draft.Id, default));
         Assert.Equal(-30_000m, archived.Balance);
         Assert.DoesNotContain(archived.Rows, row => row.Kind == "refund");
+        await VerifyFinalActEmailAsync(pdf.Html, "Возврат по выписке");
+
+        async Task VerifyFinalActEmailAsync(string expectedHtml, params string[] expectedLines)
+        {
+            var mail = new RecordingMail();
+            var outgoingPdf = new TestPdf();
+            var preview = Value(await controller.GetTerminationFinalActEmailPreview(contract.Id, default));
+            Assert.Equal(email, preview.Recipient);
+            Assert.Null(preview.Delivery);
+            var request = new SendContractTerminationFinalAct(Guid.NewGuid(), preview.Confirmation!);
+            Assert.IsType<ConflictObjectResult>((await Send(request with { Confirmation = request.Confirmation + "x" })).Result);
+            await db.Clients.Where(item => item.Id == client.Id).ExecuteUpdateAsync(set => set.SetProperty(item => item.Email, "changed@example.test"));
+            Assert.IsType<ConflictObjectResult>((await Send(request)).Result);
+            await db.Clients.Where(item => item.Id == client.Id).ExecuteUpdateAsync(set => set.SetProperty(item => item.Email, email));
+            Assert.Empty(mail.Deliveries);
+            if (disposition == "refund")
+            {
+                var oldNumber = contract.Number;
+                await db.Contracts.Where(item => item.Id == contract.Id)
+                    .ExecuteUpdateAsync(set => set.SetProperty(item => item.Number, oldNumber + "-changed"));
+                Assert.IsType<ConflictObjectResult>((await Send(request)).Result);
+                await db.Contracts.Where(item => item.Id == contract.Id)
+                    .ExecuteUpdateAsync(set => set.SetProperty(item => item.Number, oldNumber));
+                Assert.Empty(mail.Deliveries);
+                Assert.Empty(await db.ContractTerminationFinalActDeliveries.ToArrayAsync());
+            }
+
+            if (disposition == "refund")
+            {
+                mail.Submit = _ => Task.FromResult(false);
+                var unavailable = Value(await Send(request));
+                Assert.Equal("Unavailable", unavailable.State);
+                Assert.Equal(unavailable, Value(await Send(request)));
+                Assert.IsType<ConflictObjectResult>((await Send(request with { AttemptId = Guid.NewGuid() })).Result);
+                var retry = Value(await controller.GetTerminationFinalActEmailPreview(contract.Id, default));
+                Assert.Equal(unavailable, retry.Delivery);
+                request = new(Guid.NewGuid(), retry.Confirmation!);
+            }
+            var uncertain = disposition == "split-balance";
+            mail.Submit = async _ =>
+            {
+                var sending = Value(await controller.GetTerminationFinalActEmailPreview(contract.Id, default));
+                Assert.Equal("Sending", sending.Delivery?.State);
+                Assert.Null(sending.Confirmation);
+                Assert.Equal("Sending", Value(await Send(request with { AttemptId = Guid.NewGuid() })).State);
+                return true;
+            };
+            if (uncertain) mail.Submit = _ => throw new System.Net.Mail.SmtpException("Synthetic transport interruption");
+            var delivered = Value(await Send(request));
+            Assert.Equal(uncertain ? "Uncertain" : "Sent", delivered.State);
+            Assert.Equal(delivered, Value(await Send(request with { AttemptId = Guid.NewGuid() })));
+            var after = Value(await controller.GetTerminationFinalActEmailPreview(contract.Id, default));
+            Assert.Equal(delivered, after.Delivery);
+            Assert.Null(after.Confirmation);
+            Assert.Equal(disposition == "refund" ? 2 : 1, mail.Deliveries.Count);
+            var attachment = mail.Deliveries.Last();
+            Assert.Equal(email, attachment.Recipient);
+            Assert.Equal("application/pdf", attachment.ContentType);
+            Assert.Contains("подпишите акт", attachment.Body);
+            Assert.Equal(expectedHtml, outgoingPdf.Html);
+            Assert.All(expectedLines, line => Assert.Contains(line, outgoingPdf.Html));
+            var saved = await db.ContractTerminationFinalActDeliveries.AsNoTracking().SingleAsync();
+            Assert.Equal(draft.Id, saved.ProcessId);
+            Assert.Equal(attachment.Bytes, saved.Pdf);
+            Assert.Equal(request.AttemptId, saved.AttemptId);
+            Assert.Equal(mail.Deliveries.Count, await db.ObjectAuditEvents.CountAsync(item => item.Action == "TERM_FINAL_ACT_EMAIL_OUTCOME"));
+            if (!uncertain)
+            {
+                var untouchedRenderer = new TestPdf();
+                var file = disposition == "refund" || disposition.StartsWith("split-", StringComparison.Ordinal)
+                    ? await controller.DownloadTerminationRefundReconciliation(contract.Id, untouchedRenderer, default)
+                    : await controller.DownloadTerminationBalanceCreditReconciliation(contract.Id, untouchedRenderer, default);
+                Assert.Equal(attachment.Bytes, Assert.IsType<FileContentResult>(file).FileContents);
+                Assert.Empty(untouchedRenderer.Html);
+            }
+            Assert.Empty(await db.ContractTerminationReconciliationEmails.ToArrayAsync());
+
+            Task<ActionResult<ClientReconciliationEmailDeliveryDto>> Send(SendContractTerminationFinalAct input)
+                => controller.SendTerminationFinalActEmail(contract.Id, input, outgoingPdf, mail, default);
+        }
 
         async Task<BankStatementImportResultDto> Import(string purpose, decimal amount, string number, string key)
         {
@@ -371,6 +455,8 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
             var archived = Value(await controller.GetTerminationReconciliationVersionSnapshot(
                 contract.Id, termination.ReconciliationVersionId!.Value, draft.Id, default));
             Assert.Equal(-30_000m, archived.Balance);
+            await VerifyFinalActEmailAsync(pdf.Html, "Возврат по выписке",
+                useOffset ? "Зачёт переплаты по другому договору" : "Перенос на баланс клиента");
         }
 
         async Task OffsetAndClose()
@@ -454,6 +540,7 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
                 contract.Id, termination.ReconciliationVersionId!.Value, draft.Id, default));
             Assert.Equal(-30_000m, archive.Balance);
             Assert.DoesNotContain(archive.Rows, item => item.Kind == "offsetTransfer");
+            await VerifyFinalActEmailAsync(pdf.Html, "Зачёт переплаты по другому договору");
 
             Payment NewPayment(decimal amount, DateTime planned, DocumentKind kind) => new()
             {
@@ -539,6 +626,7 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
                 contract.Id, termination.ReconciliationVersionId!.Value, draft.Id, default));
             Assert.Equal(-30_000m, archive.Balance);
             Assert.DoesNotContain(archive.Rows, row => row.Kind == "creditTransfer");
+            await VerifyFinalActEmailAsync(pdf.Html, "Перенос на баланс клиента");
 
             var anotherCompany = new LegalEntity { ShortName = "Вторая синтетическая компания" };
             db.Add(anotherCompany);

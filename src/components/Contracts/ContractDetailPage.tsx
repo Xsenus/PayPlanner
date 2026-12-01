@@ -189,6 +189,7 @@ export function ContractDetailPage({
   const canViewLegalEntities = rolePermissions.legalEntities.canView;
   const canViewInvoices = rolePermissions.accounts.canView;
   const canViewActs = rolePermissions.acts.canView;
+  const canSendFinalAct = canViewActs && rolePermissions.acts.canExport && rolePermissions.accounts.canExport;
   const canViewPayments = rolePermissions.payments.canView;
   const allowedCounterpartyScopes = useMemo<CounterpartyKind[]>(() => {
     const scopes: CounterpartyKind[] = [];
@@ -1518,8 +1519,8 @@ export function ContractDetailPage({
                 }}>{contract.hasTerminationBalanceCredit ? 'Состояние переплаты' : 'Состояние возврата'}</button>
               {refundViewer?.scope === terminationOwner.scope
                 ? contract.hasTerminationRefund
-                  ? <ContractTerminationRefundPanel contractId={contract.id} owner={refundViewer.owner} />
-                  : <ContractTerminationBalanceCreditPanel contractId={contract.id} owner={refundViewer.owner} />
+                  ? <ContractTerminationRefundPanel contractId={contract.id} owner={refundViewer.owner} canSendFinalAct={canSendFinalAct} />
+                  : <ContractTerminationBalanceCreditPanel contractId={contract.id} owner={refundViewer.owner} canSendFinalAct={canSendFinalAct} />
                 : null}
             </div>
           ) : null}

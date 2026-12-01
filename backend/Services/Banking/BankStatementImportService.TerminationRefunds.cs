@@ -94,7 +94,7 @@ public sealed partial class BankStatementImportService
             {
                 Title = RefundFollowUpTitle,
                 ObjectName = task.ObjectName,
-                Description = $"Возврат подтверждён списанием № {debit.Id}. Сформируйте итоговую сверку по договору и передайте её клиенту.",
+                Description = $"Возврат подтверждён списанием № {debit.Id}. Отправьте итоговый акт из карточки договора или скачайте PDF для передачи клиенту.",
                 ClientId = task.ClientId,
                 LegalEntityId = task.LegalEntityId,
                 ClientCaseId = task.ClientCaseId,

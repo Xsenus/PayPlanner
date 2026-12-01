@@ -117,6 +117,9 @@ public sealed class ContractTerminationReconciliationEmailTests(PostgreSqlModelT
         var staff = Controller(db, employee.Id);
         Assert.IsType<ForbidResult>((await staff.GetTerminationReconciliationEmailPreview(contract.Id, first.Id, draft.Id, default)).Result);
         Assert.IsType<ForbidResult>((await staff.SendTerminationReconciliationEmail(contract.Id, first.Id, request, mail, default)).Result);
+        Assert.IsType<ForbidResult>((await staff.GetTerminationFinalActEmailPreview(contract.Id, default)).Result);
+        Assert.IsType<ForbidResult>((await staff.SendTerminationFinalActEmail(contract.Id,
+            new(Guid.NewGuid(), "preview"), pdf, mail, default)).Result);
 
         await ChangeAmount(150m);
         Assert.IsType<ConflictObjectResult>((await Send(first.Id, request)).Result);
@@ -230,9 +233,9 @@ public sealed class ContractTerminationReconciliationEmailTests(PostgreSqlModelT
             => Task.FromResult(System.Text.Encoding.UTF8.GetBytes("%PDF-1.4 " + html));
     }
 
-    private sealed record Delivery(string Recipient, byte[] Bytes, string ContentType, string FileName, string Body);
+    internal sealed record Delivery(string Recipient, byte[] Bytes, string ContentType, string FileName, string Body);
 
-    private sealed class RecordingMail : IEmailService
+    internal sealed class RecordingMail : IEmailService
     {
         public List<Delivery> Deliveries { get; } = [];
         public Func<CancellationToken, Task<bool>> Submit { get; set; } = _ => throw new InvalidOperationException("Unexpected email");

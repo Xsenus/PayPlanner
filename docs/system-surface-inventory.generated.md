@@ -6,9 +6,9 @@
 ## Сводка
 
 - Разделов frontend: 55.
-- Backend-контроллеров: 147.
-- HTTP endpoints: 1037; с прямой тестовой связью: 754.
-- HTTP endpoints с точной ссылкой из документации: 282; критичных без такой ссылки: 566.
+- Backend-контроллеров: 148.
+- HTTP endpoints: 1039; с прямой тестовой связью: 756.
+- HTTP endpoints с точной ссылкой из документации: 282; критичных без такой ссылки: 567.
 - Критичных endpoints без прямой тестовой связи: 235.
 - Реальных HTML-форм: 24; с найденной тестовой связью: 19.
 - Фоновых сервисов: 36; с найденной тестовой связью: 29.
@@ -206,6 +206,7 @@
 | ContractsController | backend/Controllers/ContractsController.TerminationBalanceCreditClosure.cs | 1 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationDebt.cs | 2 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationEvidence.cs | 0 | не задано | да |
+| ContractsController | backend/Controllers/ContractsController.TerminationFinalActEmail.cs | 2 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationInstallments.cs | 0 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationInvoices.cs | 0 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationOffsetTargets.cs | 0 | не задано | да |
@@ -789,9 +790,11 @@
 | PUT | api/[controller]/{id:int}/seller | ContractsController | SetSeller | backend/Controllers/ContractsController.cs:2109 | [Authorize] | да | нет |
 | GET | {id:int}/termination-balance-credit | ContractsController | GetTerminationBalanceCredit | backend/Controllers/ContractsController.TerminationBalanceCredit.cs:30 | не задано | да | нет |
 | POST | {id:int}/termination-balance-credit | ContractsController | PrepareTerminationBalanceCredit | backend/Controllers/ContractsController.TerminationBalanceCredit.cs:95 | не задано | да | нет |
-| GET | {id:int}/termination-balance-credit/reconciliation.pdf | ContractsController | DownloadTerminationBalanceCreditReconciliation | backend/Controllers/ContractsController.TerminationBalanceCreditClosure.cs:139 | не задано | да | нет |
+| GET | {id:int}/termination-balance-credit/reconciliation.pdf | ContractsController | DownloadTerminationBalanceCreditReconciliation | backend/Controllers/ContractsController.TerminationBalanceCreditClosure.cs:138 | не задано | да | нет |
 | GET | {id:int}/termination-debt | ContractsController | GetTerminationDebt | backend/Controllers/ContractsController.TerminationDebt.cs:24 | не задано | да | нет |
 | POST | {id:int}/termination-debt/keep | ContractsController | KeepTerminationDebt | backend/Controllers/ContractsController.TerminationDebt.cs:105 | не задано | да | нет |
+| GET | {id:int}/termination-final-act/email-preview | ContractsController | GetTerminationFinalActEmailPreview | backend/Controllers/ContractsController.TerminationFinalActEmail.cs:28 | не задано | да | нет |
+| POST | {id:int}/termination-final-act/email | ContractsController | SendTerminationFinalActEmail | backend/Controllers/ContractsController.TerminationFinalActEmail.cs:68 | не задано | да | нет |
 | GET | {id:int}/termination-package | ContractsController | DownloadTerminationPackage | backend/Controllers/ContractsController.TerminationPackage.cs:31 | не задано | да | нет |
 | GET | {id:int}/termination-reconciliation/preview | ContractsController | GetTerminationReconciliation | backend/Controllers/ContractsController.TerminationReconciliation.cs:23 | не задано | да | нет |
 | GET | {id:int}/termination-reconciliation/versions/{versionId:guid}/objection/acceptance | ContractsController | GetTerminationReconciliationAcceptance | backend/Controllers/ContractsController.TerminationReconciliationAcceptance.cs:19 | не задано | да | нет |

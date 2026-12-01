@@ -7,6 +7,7 @@ import { downloadBlob } from '../../utils/downloadBlob';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { ContractTerminationEvidencePicker } from './ContractTerminationEvidencePicker';
+import { ContractTerminationFinalActEmail } from './ContractTerminationFinalActEmail';
 import { ContractTerminationOffsetPicker } from './ContractTerminationOffsetPicker';
 
 type Props = {
@@ -14,6 +15,7 @@ type Props = {
   owner: DocumentDeliveryRead;
   revision?: string;
   disabled?: boolean;
+  canSendFinalAct?: boolean;
   mode?: 'refund' | 'split';
   onRequest?: (request: Omit<RequestContractTerminationRefund, 'draftId' | 'draftVersion'>) => void;
 };
@@ -29,7 +31,7 @@ function splitAmountInKopecks(input: string) {
   return Number.isSafeInteger(kopecks) ? kopecks : 0;
 }
 
-export function ContractTerminationRefundPanel({ contractId, owner, revision, disabled, mode = 'refund', onRequest }: Props) {
+export function ContractTerminationRefundPanel({ contractId, owner, revision, disabled, canSendFinalAct, mode = 'refund', onRequest }: Props) {
   const [refund, setRefund] = useState<ContractTerminationRefund>();
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -132,8 +134,11 @@ export function ContractTerminationRefundPanel({ contractId, owner, revision, di
           <a href={'/tasks/' + receipt.followUpTaskId} target="_blank" rel="noreferrer" className={action}>Задача по итоговому акту</a>
         </p> : null}
         {receipt.debitOperationId != null && (receipt.remainderAmount == null || receipt.remainderPosted && receipt.finalBalance != null)
-          ? <button type="button" className={action} disabled={disabled || downloading}
-          onClick={() => void downloadFinal()}>Скачать итоговый акт сверки</button> : null}
+          ? <>
+            <button type="button" className={action} disabled={disabled || downloading}
+              onClick={() => void downloadFinal()}>Скачать итоговый акт сверки</button>
+            {canSendFinalAct && receipt.finalBalance === 0 && <ContractTerminationFinalActEmail contractId={contractId} owner={owner} disabled={disabled} />}
+          </> : null}
       </> : null}
       {offer && onRequest ? <fieldset disabled={disabled || Boolean(error)} className="grid gap-2">
         <legend>{isSplit ? 'Переплата' : 'К возврату'} {money(offer.amount)}</legend>

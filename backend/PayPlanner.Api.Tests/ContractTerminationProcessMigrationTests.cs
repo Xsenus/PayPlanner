@@ -10,6 +10,58 @@ namespace PayPlanner.Api.Tests;
 public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedTemplate template) : IClassFixture<PostgreSqlMigratedTemplate>
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FinalActDeliveryUpgradeRetainsClosedDraftAndPreventsLossOfSentPdf(bool postgres)
+    {
+        await using var database = postgres ? await template.CreateDatabaseAsync("pp_term_final_delivery_") : null;
+        await using var sqlite = postgres ? null : new SqliteConnection("Data Source=:memory:");
+        if (sqlite is not null) await sqlite.OpenAsync();
+        await using PaymentContext db = postgres
+            ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database!.ConnectionString).Options)
+            : new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(sqlite!).UsePayPlannerSqliteMigrations().Options);
+        var previous = postgres ? "20261201192539_RecordTerminationContractOffsetPostgres" : "20261201192532_RecordTerminationContractOffset";
+        await db.Database.MigrateAsync(previous);
+        var contract = new Contract { Number = "SYN-TERM-FINAL-EMAIL", Date = new DateTime(2026, 5, 1), Status = ContractStatus.Terminated };
+        db.Add(contract);
+        await db.SaveChangesAsync();
+        var draft = Draft(contract.Id, "Синтетическое закрытие");
+        draft.CompletedAtUtc = DateTime.UnixEpoch.AddDays(1);
+        db.Add(draft);
+        await db.SaveChangesAsync();
+        await db.Database.MigrateAsync();
+        Assert.False(db.Database.HasPendingModelChanges());
+        Assert.Equal(draft.Id, await db.ContractTerminationProcesses.Select(item => item.Id).SingleAsync());
+        Assert.Empty(await db.ContractTerminationFinalActDeliveries.ToArrayAsync());
+
+        var pdf = "%PDF-1.4 synthetic"u8.ToArray();
+        db.Add(new ContractTerminationFinalActDelivery
+        {
+            ProcessId = draft.Id,
+            AttemptId = Guid.NewGuid(),
+            Recipient = "final@example.test",
+            State = ContractTerminationReconciliationEmail.Sent,
+            ContentSha256 = new string('A', 64),
+            Pdf = pdf,
+            RequestedByUserId = 1,
+            RequestedAtUtc = DateTime.UnixEpoch.AddDays(2),
+            CheckedAtUtc = DateTime.UnixEpoch.AddDays(2).AddSeconds(1),
+        });
+        await db.SaveChangesAsync();
+        if (postgres)
+        {
+            var rollback = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(previous));
+            Assert.Equal(PostgresErrorCodes.CheckViolation, rollback.SqlState);
+        }
+        else
+        {
+            var rollback = await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(previous));
+            Assert.Equal(19, rollback.SqliteErrorCode);
+        }
+        Assert.Equal(pdf, await db.ContractTerminationFinalActDeliveries.Select(item => item.Pdf).SingleAsync());
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]

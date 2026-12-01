@@ -3616,6 +3616,14 @@ export interface ClientReconciliationEmailPreview {
   previousAttemptId?: string | null;
 }
 
+export interface ContractTerminationFinalActEmail {
+  recipient?: string | null;
+  periodFrom: string;
+  periodTo: string;
+  confirmation?: string | null;
+  delivery?: ClientReconciliationEmailDelivery | null;
+}
+
 export interface SaveClientReconciliationVersion {
   companyId: number;
   contractId: number;

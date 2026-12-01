@@ -5009,6 +5009,47 @@ namespace PayPlanner.Api.Migrations
                     b.ToTable("ContractTerminationConfirmationRequests");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationFinalActDelivery", b =>
+                {
+                    b.Property<Guid>("ProcessId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("AttemptId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("CheckedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ContentSha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<byte[]>("Pdf")
+                        .IsRequired()
+                        .HasColumnType("BLOB");
+
+                    b.Property<string>("Recipient")
+                        .IsRequired()
+                        .HasMaxLength(320)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("RequestedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("RequestedByUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ProcessId");
+
+                    b.ToTable("ContractTerminationFinalActDeliveries");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationProcess", b =>
                 {
                     b.Property<Guid>("Id")
@@ -16054,6 +16095,17 @@ namespace PayPlanner.Api.Migrations
                     b.Navigation("Process");
 
                     b.Navigation("Task");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationFinalActDelivery", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationProcess", "Process")
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationFinalActDelivery", "ProcessId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Process");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationProcess", b =>

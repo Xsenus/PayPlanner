@@ -43,6 +43,18 @@ public partial class ContractsController
     private async Task<IActionResult> RenderTerminationFinalReconciliationAsync(int id, ReconciliationPreviewSource source,
         IInvoiceDocumentPdfService pdf, string filePrefix, CancellationToken ct)
     {
+        var fingerprint = HashReconciliationPreview(source);
+        var bytes = await _db.ContractTerminationFinalActDeliveries.AsNoTracking()
+            .Where(item => item.Process.ContractId == id && item.State == ContractTerminationReconciliationEmail.Sent
+                && item.ContentSha256 == fingerprint).Select(item => item.Pdf).SingleOrDefaultAsync(ct)
+            ?? await BuildTerminationFinalReconciliationPdfAsync(source, pdf, ct);
+        return bytes is not null ? File(bytes, "application/pdf", $"{filePrefix}-{id}.pdf")
+            : StatusCode(503, new { message = ReconciliationPdfUnavailable });
+    }
+
+    private static async Task<byte[]?> BuildTerminationFinalReconciliationPdfAsync(ReconciliationPreviewSource source,
+        IInvoiceDocumentPdfService pdf, CancellationToken ct)
+    {
         byte[] bytes;
         try
         {
@@ -50,11 +62,9 @@ public partial class ContractsController
         }
         catch (InvalidOperationException) when (!ct.IsCancellationRequested)
         {
-            return StatusCode(503, new { message = ReconciliationPdfUnavailable });
+            return null;
         }
-        if (bytes.Length > ReviewedReconciliationAct.MaxPdfBytes || !bytes.AsSpan().StartsWith("%PDF-"u8))
-            return StatusCode(503, new { message = ReconciliationPdfUnavailable });
-        return File(bytes, "application/pdf", $"{filePrefix}-{id}.pdf");
+        return bytes.Length <= ReviewedReconciliationAct.MaxPdfBytes && bytes.AsSpan().StartsWith("%PDF-"u8) ? bytes : null;
     }
 
     private async Task<ActionResult<ContractTerminationRefundReceiptDto>> DescribeTerminationRefundAsync(Contract contract,

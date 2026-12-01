@@ -16,7 +16,7 @@ const { dialogConfirmMock, dialogPromptMock, rolePermissionsResult, authState, d
     yandexDisk: { canView: true, canCreate: true, viewScope: 'all' },
     clients: { canView: true, canCreate: false, canEdit: false, canDelete: false },
     legalEntities: { canView: true, canCreate: false, canEdit: false, canDelete: false },
-    accounts: { canView: true, canCreate: false, canEdit: false, canDelete: false },
+    accounts: { canView: true, canCreate: false, canEdit: false, canDelete: false, canExport: false },
     acts: { canView: true, canCreate: false, canEdit: false, canDelete: false, canExport: false },
     cases: { canView: true, canEdit: false },
     tasks: { canView: false, viewScope: 'all' },
@@ -134,6 +134,8 @@ vi.mock('../../services/api', async (importOriginal) => ({
     createContractTerminationRemainderInvoice: vi.fn(),
     replaceContractTerminationSchedule: vi.fn(),
     getContractTerminationRefund: vi.fn(),
+    getContractTerminationFinalActEmailPreview: vi.fn(),
+    sendContractTerminationFinalActEmail: vi.fn(),
     requestContractTerminationRefund: vi.fn(),
     getContractTerminationBalanceCredit: vi.fn(),
     prepareContractTerminationBalanceCredit: vi.fn(),
@@ -232,7 +234,7 @@ describe('ContractDetailPage integration', () => {
     rolePermissionsResult.contracts.viewScope = 'all';
     Object.assign(rolePermissionsResult.clients, { canView: true, canCreate: false, canEdit: false, canDelete: false });
     Object.assign(rolePermissionsResult.legalEntities, { canView: true, canCreate: false, canEdit: false, canDelete: false });
-    Object.assign(rolePermissionsResult.accounts, { canView: true, canCreate: false, canEdit: false, canDelete: false });
+    Object.assign(rolePermissionsResult.accounts, { canView: true, canCreate: false, canEdit: false, canDelete: false, canExport: false });
     Object.assign(rolePermissionsResult.acts, { canView: true, canCreate: false, canEdit: false, canDelete: false, canExport: false });
     Object.assign(rolePermissionsResult.payments, { canView: true, canCreate: false, canEdit: false, canDelete: false });
     vi.mocked(apiService.getContract).mockReset();
@@ -259,6 +261,8 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getContractTerminationReconciliationVersionSnapshot).mockReset();
     vi.mocked(apiService.getContractTerminationReconciliationEmailPreview).mockReset();
     vi.mocked(apiService.sendContractTerminationReconciliationEmail).mockReset();
+    vi.mocked(apiService.getContractTerminationFinalActEmailPreview).mockReset();
+    vi.mocked(apiService.sendContractTerminationFinalActEmail).mockReset();
     vi.mocked(apiService.getContractTerminationReconciliationSignatureCases).mockReset();
     vi.mocked(apiService.recordContractTerminationReconciliationSignature).mockReset();
     vi.mocked(apiService.getContractTerminationReconciliationSignature).mockReset();
@@ -1591,6 +1595,54 @@ describe('ContractDetailPage integration', () => {
     }, expect.any(AbortSignal));
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
+
+  it.each(['refund', 'balance', 'awaiting-bank', 'no-export'] as const)(
+    'requires explicit confirmation from a permitted employee to email the final act (%s)', async scenario => {
+      rolePermissionsResult.contracts.canEdit = true;
+      rolePermissionsResult.accounts.canExport = true;
+      rolePermissionsResult.acts.canExport = scenario !== 'no-export';
+      const isBalance = scenario === 'balance';
+      vi.mocked(apiService.getContract).mockResolvedValue({
+        ...contractFixture, status: 'Terminated', terminationDate: '2026-05-21',
+        hasTerminationRefund: !isBalance, hasTerminationBalanceCredit: isBalance,
+      });
+      vi.mocked(apiService.getContractTerminationRefund).mockResolvedValue({
+        message: 'Возврат по договору.',
+        receipt: { taskId: 240, amount: 30000, purpose: 'Возврат переплаты', recipientAccountTail: '0022',
+          detailsDocumentId: 171, detailsCaseId: 55, dueAtUtc: '2026-06-10T12:00:00Z',
+          debitOperationId: scenario === 'awaiting-bank' ? null : 201,
+          finalBalance: scenario === 'awaiting-bank' ? null : 0 },
+      });
+      vi.mocked(apiService.getContractTerminationBalanceCredit).mockResolvedValue({
+        message: 'Переплата зачислена.', receipt: { amount: 30000, assigneeId: 46, balanceTransactionId: 60, draftVersion: 'closed' },
+      });
+      const recipient = 'final@example.test';
+      vi.mocked(apiService.getContractTerminationFinalActEmailPreview).mockResolvedValue({
+        periodFrom: '2026-04-10', periodTo: '2026-05-30', recipient, confirmation: 'confirmation-token',
+      });
+      const send = vi.mocked(apiService.sendContractTerminationFinalActEmail);
+      send.mockResolvedValue({ state: 'Sent', recipient, requestedAtUtc: '2026-05-30T12:00:00Z' });
+
+      render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+      fireEvent.click(await screen.findByRole('button', { name: isBalance ? 'Состояние переплаты' : 'Состояние возврата' }));
+      await screen.findByText(isBalance ? 'Переплата зачислена.' : 'Возврат по договору.');
+      const name = 'Отправить итоговый акт по email';
+      if (scenario === 'no-export' || scenario === 'awaiting-bank') {
+        expect(screen.queryByRole('button', { name })).toBeNull();
+        expect(apiService.getContractTerminationFinalActEmailPreview).not.toHaveBeenCalled();
+        return;
+      }
+      fireEvent.click(await screen.findByRole('button', { name }));
+      expect(await screen.findByText(/Отправить итоговый акт.*final@example.test/)).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Отмена' }));
+      expect(send).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Подтвердить отправку' }));
+      expect(await screen.findByText(/Письмо принято почтовым сервером/)).toBeTruthy();
+      expect(send).toHaveBeenCalledExactlyOnceWith(77, 'confirmation-token', expect.any(String), expect.any(AbortSignal));
+      expect(screen.queryByRole('button', { name })).toBeNull();
+    },
+  );
 
   async function submitReadyTermination(form: ReturnType<typeof within>) {
     await form.findByText('Подписанный акт соответствует текущему расчёту.');
