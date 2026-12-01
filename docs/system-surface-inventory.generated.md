@@ -800,7 +800,7 @@
 | GET | {id:int}/termination-final-act/signature | ContractsController | GetTerminationFinalActSignature | backend/Controllers/ContractsController.TerminationFinalActSignature.cs:30 | не задано | да | нет |
 | GET | {id:int}/termination-final-act/signature-cases | ContractsController | GetTerminationFinalActSignatureCases | backend/Controllers/ContractsController.TerminationFinalActSignature.cs:65 | не задано | да | нет |
 | POST | {id:int}/termination-final-act/signature | ContractsController | RecordTerminationFinalActSignature | backend/Controllers/ContractsController.TerminationFinalActSignature.cs:92 | не задано | да | нет |
-| GET | {id:int}/termination-package | ContractsController | DownloadTerminationPackage | backend/Controllers/ContractsController.TerminationPackage.cs:31 | не задано | да | нет |
+| GET | {id:int}/termination-package | ContractsController | DownloadTerminationPackage | backend/Controllers/ContractsController.TerminationPackage.cs:33 | не задано | да | нет |
 | GET | {id:int}/termination-reconciliation/preview | ContractsController | GetTerminationReconciliation | backend/Controllers/ContractsController.TerminationReconciliation.cs:23 | не задано | да | нет |
 | GET | {id:int}/termination-reconciliation/versions/{versionId:guid}/objection/acceptance | ContractsController | GetTerminationReconciliationAcceptance | backend/Controllers/ContractsController.TerminationReconciliationAcceptance.cs:19 | не задано | да | нет |
 | POST | {id:int}/termination-reconciliation/versions/{versionId:guid}/objection/acceptance | ContractsController | RequestTerminationReconciliationAcceptance | backend/Controllers/ContractsController.TerminationReconciliationAcceptance.cs:41 | не задано | да | нет |

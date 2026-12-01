@@ -22,11 +22,13 @@ public partial class ContractsController
     private const int TerminationPackageActLimit = 100;
     private const string TerminationPackageMissing = "Не удалось найти документы, зафиксированные при закрытии договора.";
     private const string TerminationPackageSourceChanged = "Один из документов комплекта недоступен или отличается от записи при расторжении.";
+    private const string TerminationPackageTooLarge = "Документы договора превышают размер комплекта. Скачайте их по отдельности.";
 
     private sealed record TerminationPackageSnapshot(Guid[]? Reversals, TerminationPackageInvoice[]? Invoices);
     private sealed record TerminationPackageInvoice(TerminationPackagePayment Representative, TerminationPackagePayment[] Payments);
     private sealed record TerminationPackagePayment(int Id);
     private sealed record TerminationPackageBasis(ContractTerminationProcess Draft, TerminationClosingRecord Receipt, TerminationReadinessProof? Preview);
+    private sealed record TerminationPackageFinalAct(byte[]? SentPdf, TerminationEvidence? SignedFile);
 
     [HttpGet("{id:int}/termination-package")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -85,7 +87,19 @@ public partial class ContractsController
             return Conflict(new { message = "В сохранённом акте сверки нет акта оказанных услуг. Проверьте документы, которыми закрывали расчёт." });
         if (actRows.Length > TerminationPackageActLimit || proof.SizeBytes > TerminationPackageByteLimit || confirmation.SizeBytes > TerminationPackageByteLimit
             || proof.SizeBytes + confirmation.SizeBytes + version.Pdf.Length > TerminationPackageByteLimit)
-            return Conflict(new { message = "Документы договора превышают размер комплекта. Скачайте их по отдельности." });
+            return Conflict(new { message = TerminationPackageTooLarge });
+        TerminationPackageFinalAct? finalAct = null;
+        var remaining = TerminationPackageByteLimit - proof.SizeBytes - confirmation.SizeBytes;
+        if (preview is null)
+        {
+            var final = await ReadTerminationPackageFinalActAsync(id, version, cases, ct);
+            if (final.Result is { } error) return error;
+            finalAct = final.Value!;
+            var signedSize = finalAct.SignedFile?.SizeBytes ?? 0;
+            if (signedSize > remaining - version.Pdf.Length - (finalAct.SentPdf?.Length ?? 0))
+                return Conflict(new { message = TerminationPackageTooLarge });
+            remaining -= signedSize;
+        }
 
         var actIds = actRows.Select(row => row.SourceId).Distinct().ToArray();
         var actDocuments = await ActDocumentPrint.IncludeDetails(_db.Acts.AsNoTracking().ApplyActVisibility(acts.Visibility)
@@ -120,7 +134,6 @@ public partial class ContractsController
         try
         {
             using var output = new MemoryStream();
-            var remaining = TerminationPackageByteLimit - proof.SizeBytes - confirmation.SizeBytes;
             using (var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true, Encoding.UTF8))
             {
                 var seller = await ResolveContractSellerAsync(contract, company, freeze: false, ct);
@@ -133,6 +146,10 @@ public partial class ContractsController
                 await CopyTerminationPackageEvidenceAsync(archive, "04-Письменное-подтверждение", confirmation, ct);
                 await AddPdf("05-Реестр-сторно-и-корректировок.pdf", await RenderContractPdfAsync(
                     RenderTerminationRegister(contract.Number, date, reversals, actDocuments, rows), ct));
+                if (finalAct?.SentPdf is { } sentPdf)
+                    await AddPdf("06-Итоговый-акт-сверки.pdf", sentPdf);
+                if (finalAct?.SignedFile is { } signedFile)
+                    await CopyTerminationPackageEvidenceAsync(archive, "07-Подписанный-итоговый-акт-сверки", signedFile, ct);
 
                 if (actDocuments.Length != 0)
                 {
@@ -169,7 +186,7 @@ public partial class ContractsController
         }
         catch (TerminationPackageSizeException)
         {
-            return Conflict(new { message = "Документы договора превышают размер комплекта. Скачайте их по отдельности." });
+            return Conflict(new { message = TerminationPackageTooLarge });
         }
         catch (SellerSelectionException error)
         {
@@ -179,6 +196,29 @@ public partial class ContractsController
         {
             return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Не удалось получить все документы комплекта. Повторите скачивание позже." });
         }
+    }
+
+    private async Task<ActionResult<TerminationPackageFinalAct>> ReadTerminationPackageFinalActAsync(int contractId,
+        ContractTerminationReconciliationVersion closingVersion, DataVisibilityAccess cases, CancellationToken ct)
+    {
+        var signature = await _db.ContractTerminationFinalActSignatures.AsNoTracking()
+            .SingleOrDefaultAsync(item => item.ProcessId == closingVersion.ProcessId, ct);
+        TerminationEvidence? signedFile = null;
+        if (signature is not null)
+        {
+            if (signature.CompanyId != closingVersion.CompanyId || signature.ClientId != closingVersion.ClientId
+                || signature.LegalEntityId != closingVersion.LegalEntityId)
+                return Conflict(new { message = TerminationPackageSourceChanged });
+            signedFile = await ReadArchivedFinalSignatureEvidenceAsync(contractId, signature, cases, ct);
+            if (signedFile is null) return Conflict(new { message = TerminationPackageSourceChanged });
+        }
+        var delivery = await _db.ContractTerminationFinalActDeliveries.AsNoTracking()
+            .Where(item => item.ProcessId == closingVersion.ProcessId && item.State == ContractTerminationReconciliationEmail.Sent)
+            .Select(item => new { item.ContentSha256, item.Pdf }).SingleOrDefaultAsync(ct);
+        if (delivery is not null && (!delivery.Pdf.AsSpan().StartsWith("%PDF-"u8)
+            || signature is not null && delivery.ContentSha256 != signature.ContentSha256))
+            return Conflict(new { message = TerminationPackageSourceChanged });
+        return new TerminationPackageFinalAct(delivery?.Pdf, signedFile);
     }
 
     private async Task<ActionResult<TerminationPackageBasis>> ReadTerminationPackageBasisAsync(Contract contract, Guid? draftId,

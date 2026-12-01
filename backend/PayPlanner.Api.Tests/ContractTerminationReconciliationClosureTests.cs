@@ -686,7 +686,7 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
             => Task.FromResult(Encoding.UTF8.GetBytes(html));
     }
 
-    private sealed class PackageStorage(IReadOnlyDictionary<long, long> sizes) : IProductStorageReader
+    internal sealed class PackageStorage(IReadOnlyDictionary<long, long> sizes) : IProductStorageReader
     {
         public long? MissingId { get; set; }
 

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -17,6 +18,7 @@ using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Invoices;
 using PayPlanner.Api.Services.Notifications;
 using Xunit;
+using PackageStorage = PayPlanner.Api.Tests.ContractTerminationReconciliationClosureTests.PackageStorage;
 using RecordingMail = PayPlanner.Api.Tests.ContractTerminationReconciliationEmailTests.RecordingMail;
 
 namespace PayPlanner.Api.Tests;
@@ -249,7 +251,14 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
                 var role = new Role { Name = "final-act-manager" };
                 foreach (var section in new[] { RolePermissionCatalog.Tasks, RolePermissionCatalog.Contracts, RolePermissionCatalog.Acts,
                     RolePermissionCatalog.Cases, RolePermissionCatalog.Clients, RolePermissionCatalog.Accounts, RolePermissionCatalog.Payments })
-                    role.Permissions.Add(new() { Section = section, CanView = true, CanEdit = section == RolePermissionCatalog.Tasks, ViewScope = DataVisibilityScope.All });
+                    role.Permissions.Add(new()
+                    {
+                        Section = section,
+                        CanView = true,
+                        CanEdit = section == RolePermissionCatalog.Tasks,
+                        CanExport = section is RolePermissionCatalog.Contracts or RolePermissionCatalog.Acts,
+                        ViewScope = DataVisibilityScope.All,
+                    });
                 var manager = new User
                 {
                     Email = "termination-final-reviewer@example.test",
@@ -287,7 +296,8 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
             Assert.IsType<ConflictObjectResult>((await controller.RecordTerminationFinalActSignature(contract.Id,
                 duplicate with { CaseId = proof.ClientCaseId, DocumentId = proof.Id, DocumentVersion = proof.Version }, default)).Result);
             proof.ClientCase.ClientId = client.Id;
-            proof.OriginalFileName = "signed-final-act.pdf";
+            proof.OriginalFileName = manual ? "signed-final-act.png" : "signed-final-act.pdf";
+            proof.ContentType = manual ? "image/png" : "application/pdf";
             await db.SaveChangesAsync();
             var cases = Value(await controller.GetTerminationFinalActSignatureCases(contract.Id, review.ReviewVersion!, null, default));
             Assert.Contains(cases.Items, item => item.Id == proof.ClientCaseId);
@@ -348,6 +358,40 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
             await db.Contracts.Where(item => item.Id == contract.Id).ExecuteUpdateAsync(set => set.SetProperty(item => item.Number, title + "-later"));
             Assert.Equal(proof.Id, Value(await controller.GetTerminationFinalActSignature(contract.Id, default)).Document?.Id);
             await db.Contracts.Where(item => item.Id == contract.Id).ExecuteUpdateAsync(set => set.SetProperty(item => item.Number, title));
+
+            var sentPdf = await db.ContractTerminationFinalActDeliveries.AsNoTracking()
+                .Where(item => item.State == ContractTerminationReconciliationEmail.Sent).Select(item => item.Pdf).SingleOrDefaultAsync();
+            var storage = await VerifyPackageAsync(sentPdf, proof);
+            if (manual)
+            {
+                var managerUser = await db.Users.AsNoTracking().SingleAsync(item => item.Id == managerId);
+                var manager = PackageController(storage,
+                    new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, managerUser.Id.ToString())], "test")));
+                Assert.IsType<FileContentResult>(await manager.DownloadTerminationPackage(contract.Id, default));
+                await db.ClientCases.Where(item => item.Id == confirmation.ClientCaseId || item.Id == preliminary.CaseId)
+                    .ExecuteUpdateAsync(set => set.SetProperty(item => item.ResponsibleUserId, managerUser.Id));
+                await db.RolePermissions.Where(item => item.RoleId == managerUser.RoleId && item.Section == RolePermissionCatalog.Cases)
+                    .ExecuteUpdateAsync(set => set.SetProperty(item => item.ViewScope, DataVisibilityScope.Own));
+                Assert.IsType<ConflictObjectResult>(await manager.DownloadTerminationPackage(contract.Id, default));
+                await db.ClientCases.Where(item => item.Id == proof.ClientCaseId)
+                    .ExecuteUpdateAsync(set => set.SetProperty(item => item.ResponsibleUserId, managerUser.Id));
+                Assert.IsType<FileContentResult>(await manager.DownloadTerminationPackage(contract.Id, default));
+
+                var archive = PackageController(storage, principal);
+                storage.MissingId = proof.Id;
+                Assert.Equal(StatusCodes.Status503ServiceUnavailable,
+                    Assert.IsType<ObjectResult>(await archive.DownloadTerminationPackage(contract.Id, default)).StatusCode);
+                storage.MissingId = null;
+                await db.ClientCaseDocuments.Where(item => item.Id == proof.Id)
+                    .ExecuteUpdateAsync(set => set.SetProperty(item => item.SizeBytes, 32L * 1024 * 1024));
+                Assert.IsType<ConflictObjectResult>(await archive.DownloadTerminationPackage(contract.Id, default));
+                await db.ClientCaseDocuments.Where(item => item.Id == proof.Id)
+                    .ExecuteUpdateAsync(set => set.SetProperty(item => item.SizeBytes, proof.SizeBytes)
+                        .SetProperty(item => item.Version, proof.Version + 1));
+                Assert.IsType<ConflictObjectResult>(await archive.DownloadTerminationPackage(contract.Id, default));
+                await db.ClientCaseDocuments.Where(item => item.Id == proof.Id)
+                    .ExecuteUpdateAsync(set => set.SetProperty(item => item.Version, proof.Version));
+            }
         }
 
         async Task VerifyFinalActEmailAsync(string expectedHtml, params string[] expectedLines)
@@ -382,6 +426,7 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
                 Assert.Equal("Unavailable", unavailable.State);
                 Assert.Equal(unavailable, Value(await Send(request)));
                 Assert.IsType<ConflictObjectResult>((await Send(request with { AttemptId = Guid.NewGuid() })).Result);
+                await VerifyPackageAsync(sentPdf: null);
                 var retry = Value(await controller.GetTerminationFinalActEmailPreview(contract.Id, default));
                 Assert.Equal(unavailable, retry.Delivery);
                 request = new(Guid.NewGuid(), retry.Confirmation!);
@@ -423,11 +468,50 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
                 Assert.Equal(attachment.Bytes, Assert.IsType<FileContentResult>(file).FileContents);
                 Assert.Empty(untouchedRenderer.Html);
             }
+            if (disposition == "refund") await VerifyPackageAsync(attachment.Bytes);
             Assert.Empty(await db.ContractTerminationReconciliationEmails.ToArrayAsync());
 
             Task<ActionResult<ClientReconciliationEmailDeliveryDto>> Send(SendContractTerminationFinalAct input)
                 => controller.SendTerminationFinalActEmail(contract.Id, input, outgoingPdf, mail, default);
         }
+
+        async Task<PackageStorage> VerifyPackageAsync(byte[]? sentPdf, ClientCaseDocument? signedFile = null)
+        {
+            var preliminary = await db.ContractTerminationReconciliationSignatures.AsNoTracking()
+                .Select(item => item.SignedDocument).SingleAsync();
+            var sizes = new Dictionary<long, long> { [preliminary.Id] = preliminary.SizeBytes, [confirmation.Id] = confirmation.SizeBytes };
+            if (signedFile is not null) sizes.Add(signedFile.Id, signedFile.SizeBytes);
+            var storage = new PackageStorage(sizes);
+            var result = Assert.IsType<FileContentResult>(await PackageController(storage, principal).DownloadTerminationPackage(contract.Id, default));
+            Assert.Equal("application/zip", result.ContentType);
+            using var zip = new ZipArchive(new MemoryStream(result.FileContents), ZipArchiveMode.Read);
+            Assert.NotNull(zip.GetEntry("03-Подписанный-акт-сверки.pdf"));
+            var sent = zip.GetEntry("06-Итоговый-акт-сверки.pdf");
+            if (sentPdf is null) Assert.Null(sent);
+            else
+            {
+                await using var entry = Assert.IsType<ZipArchiveEntry>(sent).Open();
+                using var bytes = new MemoryStream();
+                await entry.CopyToAsync(bytes);
+                Assert.Equal(sentPdf, bytes.ToArray());
+            }
+            var signed = zip.Entries.Where(item => item.Name.StartsWith("07-Подписанный-итоговый-акт-сверки", StringComparison.Ordinal));
+            if (signedFile is null) Assert.Empty(signed);
+            else
+            {
+                var entry = Assert.Single(signed);
+                Assert.EndsWith(Path.GetExtension(signedFile.OriginalFileName), entry.Name);
+                using var reader = new StreamReader(entry.Open());
+                Assert.StartsWith(signedFile.OriginalFileName, await reader.ReadToEndAsync());
+            }
+            return storage;
+        }
+
+        ContractsController PackageController(PackageStorage storage, ClaimsPrincipal user)
+            => new(db, new FormRequirementsService(db), new TestPdf(), productStorageReader: storage)
+            {
+                ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = user } },
+            };
 
         async Task<BankStatementImportResultDto> Import(string purpose, decimal amount, string number, string key)
         {

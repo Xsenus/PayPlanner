@@ -223,9 +223,7 @@ public partial class ContractsController
         int id, ContractTerminationFinalActSignature signed, DataVisibilityAccess access, CancellationToken ct)
     {
         if (!await CanReadFinalSignaturePartyAsync(signed.CompanyId, signed.ClientId, signed.LegalEntityId, ct)) return Forbid();
-        var target = new TerminationSignatureTarget(signed.ClientId, signed.LegalEntityId, null, Guid.Empty, null);
-        var proof = await ReadTerminationSignedEvidenceAsync(id, target, access, signed.CaseId, signed.SignedDocumentId,
-            signed.SignedDocumentVersion, ct, requireCurrentLink: false);
+        var proof = await ReadArchivedFinalSignatureEvidenceAsync(id, signed, access, ct);
         var taskAccess = signed.ReviewTaskId is not null
             ? await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Tasks, ct) : null;
         var visibleTaskId = taskAccess is not null && await _db.TaskJournalItems.AsNoTracking().ApplyTaskVisibility(taskAccess, _db)
@@ -233,6 +231,12 @@ public partial class ContractsController
         return new ContractTerminationFinalActSignatureDto(SignedAtUtc: DateTime.SpecifyKind(signed.RecordedAtUtc, DateTimeKind.Utc),
             Document: proof?.ToDto(), ManagerAssigned: signed.ReviewTaskId.HasValue, ReviewTaskId: visibleTaskId);
     }
+
+    private Task<TerminationEvidence?> ReadArchivedFinalSignatureEvidenceAsync(int id,
+        ContractTerminationFinalActSignature signed, DataVisibilityAccess access, CancellationToken ct)
+        => ReadTerminationSignedEvidenceAsync(id,
+            new TerminationSignatureTarget(signed.ClientId, signed.LegalEntityId, null, Guid.Empty, null),
+            access, signed.CaseId, signed.SignedDocumentId, signed.SignedDocumentVersion, ct, requireCurrentLink: false);
 
     private async Task<bool> CanReadFinalSignaturePartyAsync(int companyId, int? clientId, int? legalEntityId, CancellationToken ct)
     {
