@@ -881,6 +881,10 @@ describe('InvoiceModal integration', () => {
     for (const name of ['Скачать', 'Печать', 'Отправить', 'Я.Диск']) {
       expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true);
     }
+    const exportHelp = screen.getByText('Для печати и скачивания счёта нужно право «Экспорт» в разделе «Счета».');
+    for (const name of ['Скачать', 'Печать']) {
+      expect(screen.getByRole('button', { name }).getAttribute('aria-describedby')).toBe(exportHelp.id);
+    }
   });
 
   beforeEach(() => {

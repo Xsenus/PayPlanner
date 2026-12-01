@@ -6,7 +6,7 @@ import { DocumentImagePrintDialog } from '../Documents/DocumentImagePrintDialog'
 import type { DocumentImagePrintOptions } from '../../types/documentImagePrint';
 import { VatRateSelect } from '../Documents/VatRateSelect';
 import { SystemSelect } from '../ui/SystemSelect';
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Ban, Check, ChevronDown, Copy, Download, FileText, Link2, List, Loader2, Pencil, Plus, Printer, Send, Trash2, UploadCloud, UserRoundSearch, X } from 'lucide-react';
 import type {
   Act,
@@ -989,6 +989,7 @@ export function InvoiceModal({
   const canViewPayments = isAdmin || permissions.payments.canView;
   const relatedPayments = canViewPayments ? suppliedRelatedPayments : EMPTY_RELATED_PAYMENTS;
   const canExport = isAdmin || permissions.accounts.canExport;
+  const exportHelpId = useId();
   const { t } = useTranslation();
   const { confirm, prompt } = useDialog();
   const toast = useToast();
@@ -4534,9 +4535,10 @@ export function InvoiceModal({
                   setDownloadMenuOpen(false);
                 }}
                 aria-expanded={printMenuOpen}
+                aria-describedby={canReadPrint && !canExport ? exportHelpId : undefined}
                 ref={printButtonRef}
                 disabled={!canReadPrint || !canExport}
-                className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"
+                className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <Printer className="h-4 w-4" />Печать<ChevronDown className="h-4 w-4" />
               </button>
@@ -4595,8 +4597,10 @@ export function InvoiceModal({
                   setDownloadMenuOpen((prev) => !prev);
                   setPrintMenuOpen(false);
                 }}
+                aria-expanded={downloadMenuOpen}
+                aria-describedby={canReadPrint && !canExport ? exportHelpId : undefined}
                 disabled={!canReadPrint || !canExport}
-                className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"
+                className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <Download className="h-4 w-4" />Скачать<ChevronDown className="h-4 w-4" />
               </button>
@@ -4649,6 +4653,11 @@ export function InvoiceModal({
               <button type="button" onClick={() => void handlePageAction('cancel')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Ban className="h-4 w-4" />Отменен</button>
               <button type="button" onClick={() => void handlePageAction('delete')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canDeleteInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Trash2 className="h-4 w-4" />Удалить</button>
             </div>
+            {canReadPrint && !canExport ? (
+              <p id={exportHelpId} className="basis-full px-1 text-sm text-slate-600">
+                Для печати и скачивания счёта нужно право «Экспорт» в разделе «Счета».
+              </p>
+            ) : null}
           </div>
         </div>
       ) : (
