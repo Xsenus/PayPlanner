@@ -8,6 +8,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Clients;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
@@ -110,7 +111,25 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
         Assert.IsType<NotFoundResult>((await Record(Guid.NewGuid(), report)).Result);
         Assert.IsType<ConflictObjectResult>((await Record(disputedVersion, report with { DraftVersion = Guid.NewGuid() })).Result);
         Assert.IsType<BadRequestObjectResult>((await Record(disputedVersion, report with { Details = " " })).Result);
+        var submittedAt = DateTime.UtcNow.AddDays(-12);
+        db.ContractTerminationReconciliationEmails.Add(new ContractTerminationReconciliationEmail
+        {
+            VersionId = disputedVersion,
+            AttemptId = Guid.NewGuid(),
+            State = ContractTerminationReconciliationEmail.Sent,
+            Recipient = "termination-dispute@example.test",
+            RequestedByUserId = actorId,
+            RequestedAtUtc = submittedAt,
+            CheckedAtUtc = submittedAt,
+        });
+        await db.SaveChangesAsync();
+        Assert.True((await TerminationReconciliationSignatureTasks.SyncAsync(db, DateTime.UtcNow, null, default)).Changed);
         var objection = Value(await Record(disputedVersion, report));
+        var tracked = await db.ContractTerminationReconciliationEmails.AsNoTracking().Include(item => item.SignatureTask)
+            .Include(item => item.EscalationTask).SingleAsync(item => item.VersionId == disputedVersion);
+        Assert.Equal("done", tracked.SignatureTask?.Status);
+        Assert.Equal("done", tracked.EscalationTask?.Status);
+        Assert.False(await TerminationReconciliationSignatureTasks.Waiting(db).AnyAsync());
         Assert.Equal(report.Details!.Trim(), objection.Details);
         Assert.Equal(objection, Value(await Record(disputedVersion, report)));
         Assert.IsType<ConflictObjectResult>((await Record(disputedVersion, report with { Details = "Другая сумма" })).Result);

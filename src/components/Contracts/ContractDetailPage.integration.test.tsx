@@ -1277,7 +1277,11 @@ describe('ContractDetailPage integration', () => {
     const versions = vi.mocked(apiService.getContractTerminationReconciliationVersions);
     versions
       .mockResolvedValueOnce({ items: [{ ...archived, emailDelivery: { ...delivery, state: 'Uncertain' } }], hasMore: false })
-      .mockResolvedValue({ items: [{ ...archived, emailDelivery: { ...delivery, state: 'Sent' } }], hasMore: false });
+      .mockResolvedValueOnce({ items: [{ ...archived, emailDelivery: { ...delivery, state: 'Sent' },
+        signatureFollowUp: { waiting: true, dueAtUtc: '2026-05-27T11:20:00Z' } }], hasMore: false })
+      .mockResolvedValue({ items: [{ ...archived, emailDelivery: { ...delivery, state: 'Sent' },
+        signatureFollowUp: { waiting: true, dueAtUtc: '2026-05-27T11:20:00Z', escalatedAtUtc: '2026-05-28T13:00:00Z' } }],
+      hasMore: false });
 
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
@@ -1286,7 +1290,11 @@ describe('ContractDetailPage integration', () => {
     expect(form.queryByRole('button', { name: /отправить акт|повторить отправку акта/i })).toBeNull();
     fireEvent.click(form.getByRole('button', { name: 'Обновить статус акта' }));
     expect(await form.findByText(/Письмо принято почтовым сервером/)).toBeTruthy();
-    expect(versions).toHaveBeenCalledTimes(2);
+    expect(form.getByText(/Подпись до/)).toBeTruthy();
+    expect(form.queryByText('Просрочка передана руководителю')).toBeNull();
+    fireEvent.click(form.getByRole('button', { name: 'Обновить статус акта' }));
+    expect(await form.findByText('Просрочка передана руководителю')).toBeTruthy();
+    expect(versions).toHaveBeenCalledTimes(3);
     expect(apiService.sendContractTerminationReconciliationEmail).not.toHaveBeenCalled();
   });
 

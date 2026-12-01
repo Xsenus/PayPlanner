@@ -27,6 +27,7 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
     private readonly SemaphoreSlim _runLock = new(1, 1);
     private int _lastCaseDeadlineSyncId;
     private int _lastReconciliationEscalationTaskId;
+    private Guid? _lastTerminationSignatureVersionId;
     private DateTime? _lastReminderDueAt;
     private int _lastReminderTaskId;
 
@@ -116,6 +117,10 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
                     context, nowUtc, _lastReconciliationEscalationTaskId, cancellationToken);
                 taskJournalChanged |= escalation.Changed;
                 _lastReconciliationEscalationTaskId = escalation.LastTaskId;
+                var termination = await TerminationReconciliationSignatureTasks.SyncAsync(
+                    context, nowUtc, _lastTerminationSignatureVersionId, cancellationToken);
+                taskJournalChanged |= termination.Changed;
+                _lastTerminationSignatureVersionId = termination.LastVersionId;
             }
             if (taskJournalChanged)
             {
@@ -126,6 +131,8 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
 
             var reminderBatchSize = Math.Clamp(
                 _configuration.GetValue("Notifications:TaskReminders:BatchSize", 500), 1, 500);
+            var terminationSignatures = TerminationReconciliationSignatureTasks.Waiting(context).AsNoTracking();
+            var firstSignatureReminderBefore = nowUtc.AddDays(-3);
             var eligibleTasks = context.TaskJournalItems
                 .AsNoTracking()
                 .Include(task => task.Participants)
@@ -135,6 +142,8 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
                     && task.Status != "done"
                     && task.Status != "cancelled"
                     && (task.DueAt <= nowUtc.AddDays(7)
+                        || terminationSignatures.Any(delivery => delivery.SignatureTaskId == task.Id
+                            && delivery.CheckedAtUtc <= firstSignatureReminderBefore)
                         || (task.ApprovalDueAt.HasValue
                             && task.ApprovalDueAt <= nowUtc
                             && (task.Status == "onApproval" || task.Status == "overdueApproval"))));
@@ -193,6 +202,9 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
                     && item.Version.EmailDelivery.CheckedAtUtc.HasValue)
                 .Select(item => new { TaskId = item.TaskId!.Value, SentAt = item.Version.EmailDelivery!.CheckedAtUtc!.Value })
                 .ToDictionaryAsync(item => item.TaskId, item => item.SentAt, cancellationToken);
+            var waitingTerminationSignatures = await terminationSignatures
+                .Where(item => item.SignatureTaskId.HasValue && taskIds.Contains(item.SignatureTaskId.Value))
+                .ToDictionaryAsync(item => item.SignatureTaskId!.Value, item => item.CheckedAtUtc!.Value, cancellationToken);
             var assigneeTimeZones = assigneeUserIds.ToDictionary(
                 userId => userId,
                 userId => assigneeTimeZoneIds.TryGetValue(userId, out var timeZoneId)
@@ -230,13 +242,16 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
                         sent += deliveries.Count;
                     }
                 }
-                if (waitingSignatures.TryGetValue(task.Id, out var sentAt))
+                var signatureReminderPrefix = waitingTerminationSignatures.TryGetValue(task.Id, out var sentAt)
+                    ? TerminationReconciliationSignatureTasks.ReminderPrefix
+                    : waitingSignatures.TryGetValue(task.Id, out sentAt) ? ReconciliationSignatureTasks.ReminderPrefix : null;
+                if (signatureReminderPrefix is not null)
                 {
                     foreach (var days in new[] { 3, 5, 7 })
                     {
                         if (nowUtc < sentAt.AddDays(days)) continue;
                         var deliveries = await notificationService.NotifyTaskReminderAsync(task,
-                            $"{ReconciliationSignatureTasks.ReminderPrefix}{days}d", nowUtc, cancellationToken);
+                            $"{signatureReminderPrefix}{days}d", nowUtc, cancellationToken);
                         sent += deliveries.Count;
                     }
                 }

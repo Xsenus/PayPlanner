@@ -505,6 +505,12 @@ public class PaymentContext : DbContext
             entity.Property(delivery => delivery.State).HasMaxLength(16).IsRequired();
             entity.HasOne(delivery => delivery.Version).WithOne(version => version.EmailDelivery)
                 .HasForeignKey<ContractTerminationReconciliationEmail>(delivery => delivery.VersionId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(delivery => delivery.SignatureTask).WithMany().HasForeignKey(delivery => delivery.SignatureTaskId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne(delivery => delivery.EscalationTask).WithMany().HasForeignKey(delivery => delivery.EscalationTaskId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.HasIndex(delivery => delivery.SignatureTaskId).IsUnique();
+            entity.HasIndex(delivery => delivery.EscalationTaskId).IsUnique();
         });
 
         modelBuilder.Entity<ContractTerminationReconciliationSignature>(entity =>

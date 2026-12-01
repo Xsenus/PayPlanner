@@ -10,6 +10,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Clients;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
@@ -96,7 +97,25 @@ public sealed class ContractTerminationReconciliationSignatureTests(PostgreSqlMo
         }
         Assert.Empty(await db.ContractTerminationReconciliationSignatures.AsNoTracking().ToArrayAsync());
 
+        var acceptedAt = DateTime.UtcNow.AddDays(-12);
+        db.ContractTerminationReconciliationEmails.Add(new ContractTerminationReconciliationEmail
+        {
+            VersionId = first.Id,
+            State = ContractTerminationReconciliationEmail.Sent,
+            AttemptId = Guid.NewGuid(),
+            Recipient = "department@example.test",
+            RequestedByUserId = actorId,
+            RequestedAtUtc = acceptedAt,
+            CheckedAtUtc = acceptedAt,
+        });
+        await db.SaveChangesAsync();
+        Assert.True((await TerminationReconciliationSignatureTasks.SyncAsync(db, DateTime.UtcNow, null, default)).Changed);
         var signed = Value(await Save(first.Id, selection));
+        var followUp = await db.ContractTerminationReconciliationEmails.AsNoTracking().Include(item => item.SignatureTask)
+            .Include(item => item.EscalationTask).SingleAsync(item => item.VersionId == first.Id);
+        Assert.Equal("done", followUp.SignatureTask?.Status);
+        Assert.Equal("done", followUp.EscalationTask?.Status);
+        Assert.False(await TerminationReconciliationSignatureTasks.Waiting(db).AnyAsync());
         Assert.Equal(signed, Value(await Save(first.Id, selection)));
         Assert.IsType<ConflictObjectResult>((await Save(first.Id, selection with { DocumentId = replacement.Id, DocumentVersion = replacement.Version })).Result);
         Assert.IsType<ConflictObjectResult>((await Save(second.Id, selection)).Result);
@@ -108,7 +127,9 @@ public sealed class ContractTerminationReconciliationSignatureTests(PostgreSqlMo
         Assert.Equal(matching.Id, download.CaseId);
         Assert.IsType<NotFoundResult>((await controller.GetTerminationReconciliationSignature(contract.Id, second.Id, draft.Id, default)).Result);
         var versions = Value(await controller.GetTerminationReconciliationVersions(contract.Id, draft.Id, default));
-        Assert.Equal(signed.RecordedAtUtc, Assert.Single(versions.Items, item => item.Id == first.Id).SignatureRecordedAtUtc);
+        var signedVersion = Assert.Single(versions.Items, item => item.Id == first.Id);
+        Assert.Equal(signed.RecordedAtUtc, signedVersion.SignatureRecordedAtUtc);
+        Assert.False(signedVersion.SignatureFollowUp?.Waiting);
         Assert.Null(Assert.Single(versions.Items, item => item.Id == second.Id).SignatureRecordedAtUtc);
         Assert.IsType<ConflictObjectResult>((await controller.GetTerminationReconciliationEmailPreview(contract.Id, first.Id, draft.Id, default)).Result);
         var caseController = new CasesV2Controller(db, caseDocumentStorage: TerminationEvidenceTestData.Storage)

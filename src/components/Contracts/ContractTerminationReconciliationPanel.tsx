@@ -300,6 +300,9 @@ export function ContractTerminationReconciliationPanel({
               const editor = objectionEditor?.versionId === version.id && objectionEditor.draftVersion === savedDraft?.version
                 ? objectionEditor : null;
               const objectionOpen = version.objection && !version.objection.resolvedAtUtc;
+              const awaitsReply = version.emailDelivery?.state === 'Sent' && !version.signatureRecordedAtUtc && !version.objection;
+              const followUp = version.signatureFollowUp;
+              const awaitingSignature = awaitsReply && followUp?.waiting !== false;
               return (
                 <li key={version.id} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
                   <div>
@@ -310,8 +313,16 @@ export function ContractTerminationReconciliationPanel({
                     {version.emailDelivery ? (
                       <p role="status" className="text-xs text-slate-600">{emailStatus[version.emailDelivery.state]} · {version.emailDelivery.recipient}</p>
                     ) : null}
-                    {version.emailDelivery?.state === 'Sent' && !version.signatureRecordedAtUtc && !version.objection ? (
-                      <p className="text-xs text-slate-600">Ожидаем подписанный акт</p>
+                    {awaitsReply ? (
+                      <div className="space-y-1 text-xs text-slate-600">
+                        <p>{awaitingSignature ? 'Ожидаем подписанный акт' : 'Ожидание подписи по этой версии завершено'}</p>
+                        {awaitingSignature && followUp?.dueAtUtc ? (
+                          <p>Подпись до {formatDateTimeWithSecondsInTimeZone(followUp.dueAtUtc)}</p>
+                        ) : null}
+                        {awaitingSignature && followUp?.escalatedAtUtc ? (
+                          <p role="status" className="font-medium text-amber-800">Просрочка передана руководителю</p>
+                        ) : null}
+                      </div>
                     ) : null}
                     {version.objection ? (
                       <div className="space-y-1 text-xs">
@@ -353,7 +364,7 @@ export function ContractTerminationReconciliationPanel({
                         {version.emailDelivery ? 'Повторить отправку акта' : 'Отправить акт по почте'}
                       </button>
                     ) : null}
-                    {version.emailDelivery?.state === 'Sending' || version.emailDelivery?.state === 'Uncertain' ? (
+                  {version.emailDelivery?.state === 'Sending' || version.emailDelivery?.state === 'Uncertain' || awaitingSignature ? (
                       <button type="button" disabled={busy !== null || loadingPage}
                         onClick={() => { setLoadingPage(true); setArchiveAttempt(value => value + 1); }}
                         className="text-blue-700 underline disabled:opacity-50">Обновить статус акта</button>

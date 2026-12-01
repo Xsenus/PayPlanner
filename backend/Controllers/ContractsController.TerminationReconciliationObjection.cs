@@ -6,6 +6,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Clients;
 using PayPlanner.Api.Services.Invoices;
 
 namespace PayPlanner.Api.Controllers;
@@ -54,6 +55,7 @@ public partial class ContractsController
             _db.ContractTerminationReconciliationObjections.Add(objection);
             AddTerminationObjectionAudit(id, request.DraftId, actorId, objection, resolving: false);
             await _db.SaveChangesAsync(ct);
+            await TerminationReconciliationSignatureTasks.CompleteAsync(_db, versionId, objection.RecordedAtUtc, signed: false, ct);
             await lease.CommitAsync(ct);
             return Ok(MapTerminationObjection(objection));
         }, ct);

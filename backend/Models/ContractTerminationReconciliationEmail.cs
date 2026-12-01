@@ -15,4 +15,10 @@ public sealed class ContractTerminationReconciliationEmail
     public int RequestedByUserId { get; set; }
     public DateTime RequestedAtUtc { get; set; }
     public DateTime? CheckedAtUtc { get; set; }
+    public DateTime? SignatureDueAtUtc { get; set; }
+    public int? SignatureTaskId { get; set; }
+    public TaskJournalItem? SignatureTask { get; set; }
+    public int? EscalationTaskId { get; set; }
+    public TaskJournalItem? EscalationTask { get; set; }
+    public DateTime? EscalatedAtUtc { get; set; }
 }

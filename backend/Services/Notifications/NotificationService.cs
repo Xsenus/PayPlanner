@@ -674,14 +674,21 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             ? new NotificationTemplateStorage()
             : await LoadTemplateStorageAsync(cancellationToken);
         var deliveries = new List<NotificationDelivery>();
+        var isTerminationSignatureReminder = reminderKey.StartsWith(
+            PayPlanner.Api.Services.Clients.TerminationReconciliationSignatureTasks.ReminderPrefix, StringComparison.Ordinal);
 
         foreach (var recipientUserId in recipientUserIds)
         {
+            if (isTerminationSignatureReminder && (!await IsTaskReminderSnapshotCurrentAsync(task, recipientUserId, cancellationToken)
+                || !await PayPlanner.Api.Services.Clients.TerminationReconciliationSignatureTasks.Waiting(_context)
+                    .AnyAsync(item => item.SignatureTaskId == task.Id, cancellationToken)))
+                continue;
             var recipientTimeZone = recipientTimeZones[recipientUserId];
             var eventKey = reminderKey == "dailyOverdue"
                 ? $"task:{task.Id}:reminder:{reminderKey}:{CalendarTimeZoneHelper.ToUserLocal(nowUtc, recipientTimeZone):yyyyMMdd}"
                 : reminderKey.StartsWith("termination-confirmation-", StringComparison.Ordinal)
                     || reminderKey.StartsWith(PayPlanner.Api.Services.Clients.ReconciliationSignatureTasks.ReminderPrefix, StringComparison.Ordinal)
+                    || isTerminationSignatureReminder
                     ? $"task:{task.Id}:reminder:{reminderKey}"
                     : $"task:{task.Id}:reminder:{reminderKey}:{dueAtKey}";
             var reminderSubject = BuildTaskReminderSubject(task, reminderKey, nowUtc);
@@ -6460,6 +6467,9 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             "reconciliation-signature-3d" => "Прошло 3 дня с отправки итогового акта сверки. Проверьте, вернул ли клиент подписанный экземпляр.",
             "reconciliation-signature-5d" => "Прошло 5 дней с отправки итогового акта сверки. Если экземпляр получен, приложите его к отправленной версии.",
             "reconciliation-signature-7d" => "Прошло 7 дней с отправки итогового акта сверки. Проверьте, получена ли подпись клиента.",
+            "termination-act-signature-3d" => "Прошло 3 дня с отправки акта сверки при расторжении. Проверьте, ответил ли клиент.",
+            "termination-act-signature-5d" => "Прошло 5 дней с отправки акта сверки при расторжении. Приложите полученный акт или запишите разногласия.",
+            "termination-act-signature-7d" => "Прошло 7 дней с отправки акта сверки при расторжении. Уточните, получена ли подпись клиента.",
             _ => "Напоминание о задаче."
         };
 

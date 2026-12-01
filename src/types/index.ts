@@ -4070,6 +4070,11 @@ export interface ContractTerminationReconciliationVersion {
   emailDelivery?: ClientReconciliationEmailDelivery | null;
   signatureRecordedAtUtc?: string | null;
   objection?: ContractTerminationReconciliationObjection | null;
+  signatureFollowUp?: {
+    dueAtUtc?: string | null;
+    escalatedAtUtc?: string | null;
+    waiting: boolean;
+  } | null;
 }
 
 export interface ContractTerminationReconciliationObjection {

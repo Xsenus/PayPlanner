@@ -5122,6 +5122,12 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Property<DateTime?>("CheckedAtUtc")
                         .HasColumnType("timestamp without time zone");
 
+                    b.Property<DateTime?>("EscalatedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<int?>("EscalationTaskId")
+                        .HasColumnType("integer");
+
                     b.Property<string>("Recipient")
                         .IsRequired()
                         .HasMaxLength(320)
@@ -5133,12 +5139,24 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Property<int>("RequestedByUserId")
                         .HasColumnType("integer");
 
+                    b.Property<DateTime?>("SignatureDueAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<int?>("SignatureTaskId")
+                        .HasColumnType("integer");
+
                     b.Property<string>("State")
                         .IsRequired()
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
                     b.HasKey("VersionId");
+
+                    b.HasIndex("EscalationTaskId")
+                        .IsUnique();
+
+                    b.HasIndex("SignatureTaskId")
+                        .IsUnique();
 
                     b.ToTable("ContractTerminationReconciliationEmails");
                 });
@@ -15817,11 +15835,25 @@ namespace PayPlanner.Api.Migrations.PostgreSql
 
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationEmail", b =>
                 {
+                    b.HasOne("PayPlanner.Api.Models.TaskJournalItem", "EscalationTask")
+                        .WithMany()
+                        .HasForeignKey("EscalationTaskId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("PayPlanner.Api.Models.TaskJournalItem", "SignatureTask")
+                        .WithMany()
+                        .HasForeignKey("SignatureTaskId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("PayPlanner.Api.Models.ContractTerminationReconciliationVersion", "Version")
                         .WithOne("EmailDelivery")
                         .HasForeignKey("PayPlanner.Api.Models.ContractTerminationReconciliationEmail", "VersionId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.Navigation("EscalationTask");
+
+                    b.Navigation("SignatureTask");
 
                     b.Navigation("Version");
                 });

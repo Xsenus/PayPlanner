@@ -6,6 +6,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Clients;
 using PayPlanner.Api.Services.Invoices;
 using PayPlanner.Api.Services.Storage;
 
@@ -110,6 +111,7 @@ public partial class ContractsController
                 MetadataJson = JsonSerializer.Serialize(new { VersionId = versionId, request.DraftId, proof.CaseId, DocumentId = proof.Id, DocumentVersion = proof.Version }),
             });
             await _db.SaveChangesAsync(ct);
+            await TerminationReconciliationSignatureTasks.CompleteAsync(_db, versionId, recorded, signed: true, ct);
             await lease.CommitAsync(ct);
             return Ok(new ContractTerminationReconciliationSignatureDto(recorded));
         }, ct);

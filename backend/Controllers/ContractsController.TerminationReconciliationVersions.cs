@@ -24,7 +24,11 @@ public partial class ContractsController
                 version.EmailDelivery.RequestedAtUtc, version.EmailDelivery.CheckedAtUtc),
             version.Signature != null ? version.Signature.RecordedAtUtc : null,
             version.Objection != null ? new ContractTerminationReconciliationObjectionDto(version.Objection.Details, version.Objection.RecordedAtUtc,
-                version.Objection.ResolvedAtUtc, version.Objection.ResolutionVersionId) : null);
+                version.Objection.ResolvedAtUtc, version.Objection.ResolutionVersionId) : null,
+            version.EmailDelivery != null && version.EmailDelivery.State == ContractTerminationReconciliationEmail.Sent
+                && version.EmailDelivery.CheckedAtUtc.HasValue
+                ? new ContractTerminationSignatureFollowUpDto(version.EmailDelivery.SignatureDueAtUtc, version.EmailDelivery.EscalatedAtUtc, false)
+                : null);
 
     private sealed record ReconciliationVersionPreparation(
         ReconciliationPreviewSource Source, ContractTerminationReconciliationVersionDto? Existing);
@@ -155,8 +159,13 @@ public partial class ContractsController
         var rows = await query!.OrderByDescending(item => item.PreparedAtUtc).ThenByDescending(item => item.Id)
             .Skip((Math.Clamp(page, 1, 100_000) - 1) * pageSize).Take(pageSize + 1)
             .Select(TerminationReconciliationVersionProjection).ToArrayAsync(ct);
+        var sentIds = rows.Take(pageSize).Where(item => item.SignatureFollowUp != null && item.SignatureRecordedAtUtc == null && item.Objection == null)
+            .Select(item => item.Id).ToArray();
+        var waiting = sentIds.Length == 0 ? [] : await TerminationReconciliationSignatureTasks.Waiting(_db).AsNoTracking()
+            .Where(item => sentIds.Contains(item.VersionId)).Select(item => item.VersionId).ToHashSetAsync(ct);
         return Ok(new ContractTerminationReconciliationVersionsDto(
-            rows.Take(pageSize).Select(NormalizeTerminationReconciliationVersion).ToArray(), rows.Length > pageSize));
+            rows.Take(pageSize).Select(item => NormalizeTerminationReconciliationVersion(waiting.Contains(item.Id) && item.SignatureFollowUp is { } followUp
+                ? item with { SignatureFollowUp = followUp with { Waiting = true } } : item)).ToArray(), rows.Length > pageSize));
     }
 
     [HttpGet("{id:int}/termination-reconciliation/versions/{versionId:guid}/pdf")]
@@ -199,5 +208,10 @@ public partial class ContractsController
             EmailDelivery = value.EmailDelivery is { } delivery ? NormalizeTerminationReconciliationEmail(delivery) : null,
             SignatureRecordedAtUtc = value.SignatureRecordedAtUtc is DateTime signedAt ? DateTime.SpecifyKind(signedAt, DateTimeKind.Utc) : null,
             Objection = value.Objection is { } objection ? NormalizeTerminationObjection(objection) : null,
+            SignatureFollowUp = value.SignatureFollowUp is { } followUp ? followUp with
+            {
+                DueAtUtc = followUp.DueAtUtc is DateTime dueAt ? DateTime.SpecifyKind(dueAt, DateTimeKind.Utc) : null,
+                EscalatedAtUtc = followUp.EscalatedAtUtc is DateTime escalated ? DateTime.SpecifyKind(escalated, DateTimeKind.Utc) : null,
+            } : null,
         };
 }
