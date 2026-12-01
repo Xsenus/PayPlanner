@@ -1378,6 +1378,8 @@ public partial class ContractsController : ControllerBase
         if (expectedFingerprint is null)
             return Conflict(new { message = "Повторно проверьте счета договора перед расторжением." });
         var evidence = await ReadAvailableTerminationEvidenceAsync(id, request.ConfirmationDocumentId, ct);
+        var signedEvidence = evidence is null ? null
+            : await ReadAvailableTerminationClosingProofAsync(id, request.DraftId, request.ReconciliationVersionId, ct);
 
         return await FinancialSourceLease.RunAsync<ContractDto>(_db, async lease =>
         {
@@ -1413,23 +1415,39 @@ public partial class ContractsController : ControllerBase
                 return Conflict(new { message = InvoiceInstallmentSuspensions.ResumeBeforeClosing });
             if (HasOutstandingTerminationInstallments(contract, reversals))
                 return BadRequest("Сначала завершите сверку по оставшимся взносам в разделе «Счета». До этого расторжение можно сохранить как черновик.");
-            if (!await PinTerminationEvidenceAsync(lease, id, evidence, ct))
+            var normalizedDate = ContractDomainService.NormalizeLocalDate(request.TerminationDate);
+            var terminationDay = DateOnly.FromDateTime(normalizedDate);
+            if (draft is null || request.ReconciliationVersionId is null)
+                return Conflict(new { message = SignedTerminationActRequired });
+            if (signedEvidence is null) return Conflict(new { message = SignedTerminationActUnavailable });
+            await lease.AcquireTerminationEvidenceAsync([evidence.CaseId, signedEvidence.CaseId],
+                [evidence.Id, signedEvidence.Id], ct);
+            if (await ReadTerminationEvidenceAsync(id, evidence.Id, ct) != evidence)
                 return Conflict(new { message = InvalidTerminationConfirmation });
+
+            var currentAct = await ResolveCurrentSignedTerminationActAsync(contract, draft, terminationDay, ct);
+            if (currentAct.Result is { } actError) return actError;
+            var approvedAct = currentAct.Value!;
+            if (approvedAct.VersionId != request.ReconciliationVersionId) return Conflict(new { message = SignedTerminationActChanged });
+            var signatureAccess = await ReadTerminationSignatureCaseAccessAsync(write: false, ct);
+            if (signatureAccess is null || await ReadRecordedTerminationSignedEvidenceAsync(id, approvedAct.VersionId,
+                    approvedAct.Target, signatureAccess, ct) != signedEvidence)
+                return Conflict(new { message = SignedTerminationActUnavailable });
 
             var originalStatus = contract.Status;
             var originalValidUntil = contract.ValidUntil;
             var originalAmount = contract.Amount;
             contract.Status = ContractStatus.Terminated;
-            contract.TerminationDate = ContractDomainService.NormalizeLocalDate(request.TerminationDate);
+            contract.TerminationDate = normalizedDate;
             contract.TerminationReason = terminationReason;
             contract.TerminationTerms = terms;
             contract.TerminationFinancialTerms = financialTerms;
             var now = DateTime.UtcNow;
             contract.UpdatedAt = now;
-            draft ??= StartTerminationProcess(id, now);
-            WriteTerminationProcess(draft, request.TerminationDate, terms, terminationReason, financialTerms, source, expectedFingerprint, now);
+            WriteTerminationProcess(draft, normalizedDate, terms, terminationReason, financialTerms, source, expectedFingerprint, now);
             WriteTerminationEvidence(draft, evidence);
             draft.CompletedAtUtc = now;
+            RecordTerminationClosingAct(id, draft.Id, terminationDay, approvedAct, signedEvidence, now);
             await SyncTerminationConfirmationTaskAsync(draft, now, ct);
             ApplyAuditReason(terminationReason);
 

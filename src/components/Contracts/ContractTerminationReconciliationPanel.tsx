@@ -36,6 +36,7 @@ type Props = {
   canSend: boolean;
   canReadSignature: boolean;
   canRecordSignature: boolean;
+  onReadinessChanged: () => void;
   owner: DocumentDeliveryRead;
 };
 const money = (amount: number) => formatCurrencySmart(amount).full;
@@ -47,7 +48,7 @@ const emailStatus: Record<ClientReconciliationEmailDelivery['state'], string> = 
 };
 
 export function ContractTerminationReconciliationPanel({
-  contractId, date, savedDraft, canSend, canReadSignature, canRecordSignature, owner,
+  contractId, date, savedDraft, canSend, canReadSignature, canRecordSignature, onReadinessChanged, owner,
 }: Props) {
   const request = useRef<AbortController | null>(null);
   const [preview, setPreview] = useState<ContractTerminationReconciliation | null>(null);
@@ -128,6 +129,7 @@ export function ContractTerminationReconciliationPanel({
       if (isCurrent()) {
         setReviewed(false);
         setNotice('Версия акта сохранена. PDF доступен в списке версий.');
+        onReadinessChanged();
         setPage(1);
         setArchiveAttempt(value => value + 1);
       }
@@ -320,6 +322,7 @@ export function ContractTerminationReconciliationPanel({
                         setArchive(previous => previous && { ...previous, items: previous.items.map(item =>
                           item.id === version.id ? { ...item, signatureRecordedAtUtc: signed.recordedAtUtc } : item) });
                         setSignatureVersionId(null);
+                        onReadinessChanged();
                       }} />
                   </div>
                 ) : null}

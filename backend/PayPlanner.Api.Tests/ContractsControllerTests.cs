@@ -699,18 +699,17 @@ public class ContractsControllerTests
         var created = Assert.IsType<CreatedResult>(createResult.Result);
         var createdDto = Assert.IsType<ContractDto>(created.Value);
 
-        var actionResult = await controller.Terminate(
-            createdDto.Id,
-            new TerminateContractRequest
-            {
-                ConfirmationDocumentId = await AddConfirmationAsync(db, createdDto.Id),
-                ExpectedVersion = await ReadTerminationVersionAsync(controller, createdDto.Id),
-                TerminationDate = new DateTime(2026, 5, 2, 21, 30, 0, DateTimeKind.Utc),
-                Reason = "Соглашение сторон",
-                Terms = "Услуги прекращаются с даты расторжения",
-                FinancialTerms = "Без взаимных штрафов",
-            },
-            CancellationToken.None);
+        var request = new TerminateContractRequest
+        {
+            ConfirmationDocumentId = await AddConfirmationAsync(db, createdDto.Id),
+            ExpectedVersion = await ReadTerminationVersionAsync(controller, createdDto.Id),
+            TerminationDate = new DateTime(2026, 5, 2, 21, 30, 0, DateTimeKind.Utc),
+            Reason = "Соглашение сторон",
+            Terms = "Услуги прекращаются с даты расторжения",
+            FinancialTerms = "Без взаимных штрафов",
+        };
+        await TerminationEvidenceTestData.PrepareSignedTerminationActAsync(db, controller, createdDto.Id, request);
+        var actionResult = await controller.Terminate(createdDto.Id, request, CancellationToken.None);
 
         var ok = Assert.IsType<OkObjectResult>(actionResult.Result);
         var dto = Assert.IsType<ContractDto>(ok.Value);
@@ -1402,18 +1401,17 @@ public class ContractsControllerTests
         var created = Assert.IsType<CreatedResult>(createResult.Result);
         var createdDto = Assert.IsType<ContractDto>(created.Value);
 
-        await controller.Terminate(
-            createdDto.Id,
-            new TerminateContractRequest
-            {
-                ConfirmationDocumentId = await AddConfirmationAsync(db, createdDto.Id),
-                ExpectedVersion = await ReadTerminationVersionAsync(controller, createdDto.Id),
-                TerminationDate = new DateTime(2026, 5, 22),
-                Terms = "Стороны прекращают обязательства по соглашению.",
-                Reason = "Соглашение сторон",
-                FinancialTerms = "Возвратов и штрафов нет.",
-            },
-            CancellationToken.None);
+        var request = new TerminateContractRequest
+        {
+            ConfirmationDocumentId = await AddConfirmationAsync(db, createdDto.Id),
+            ExpectedVersion = await ReadTerminationVersionAsync(controller, createdDto.Id),
+            TerminationDate = new DateTime(2026, 5, 22),
+            Terms = "Стороны прекращают обязательства по соглашению.",
+            Reason = "Соглашение сторон",
+            FinancialTerms = "Возвратов и штрафов нет.",
+        };
+        await TerminationEvidenceTestData.PrepareSignedTerminationActAsync(db, controller, createdDto.Id, request);
+        Assert.IsType<OkObjectResult>((await controller.Terminate(createdDto.Id, request, CancellationToken.None)).Result);
 
         var actionResult = await controller.GetTerminationAgreement(createdDto.Id, "html", CancellationToken.None);
 
@@ -1571,7 +1569,14 @@ public class ContractsControllerTests
     public async Task Termination_WrittenEvidenceMustBeReadableFromAnEligibleCaseAndPersistsItsVersion()
     {
         await using var db = await CreateContextAsync();
-        var contract = new Contract { Number = "SYN-EVIDENCE", Date = new DateTime(2026, 6, 1), Status = ContractStatus.Concluded };
+        var party = await CreateClientAsync(db);
+        var contract = new Contract
+        {
+            Number = "SYN-EVIDENCE",
+            Date = new DateTime(2026, 6, 1),
+            Status = ContractStatus.Concluded,
+            ClientContracts = [new ClientContract { ClientId = party.Id }],
+        };
         var other = new Contract { Number = "SYN-OTHER", Date = new DateTime(2026, 6, 1), Status = ContractStatus.Concluded };
         db.AddRange(contract, other);
         await db.SaveChangesAsync();
@@ -1612,6 +1617,7 @@ public class ContractsControllerTests
         var fresh = await ReadTerminationCheckAsync(CreateAdminController(db), contract.Id);
         Assert.Equal(valid.ClientCaseId, fresh.Draft?.Confirmation?.CaseId);
         request.ConfirmationDocumentId = valid.Id;
+        await TerminationEvidenceTestData.PrepareSignedTerminationActAsync(db, controller, contract.Id, request);
         Assert.IsType<OkObjectResult>((await controller.Terminate(contract.Id, request, default)).Result);
         var completed = await db.ContractTerminationProcesses.AsNoTracking().SingleAsync();
         Assert.Equal(valid.Id, completed.ConfirmationDocumentId);
@@ -1627,9 +1633,11 @@ public class ContractsControllerTests
         var initiator = await CreateContractUserAsync(db, "termination-initiator", true, true, true);
         var colleague = await CreateContractUserAsync(db, "termination-colleague", true, true, true);
         var reader = await CreateContractUserAsync(db, "termination-reader", false, false, false);
+        var party = await CreateClientAsync(db);
         var contract = new Contract
         {
             Number = "CT-PERSIST-DRAFT",
+            ClientContracts = [new ClientContract { ClientId = party.Id }],
             Date = new DateTime(2026, 5, 1),
             Status = ContractStatus.Concluded,
         };
@@ -1704,6 +1712,7 @@ public class ContractsControllerTests
         Assert.Equal(ContractStatus.Concluded, (await db.Contracts.AsNoTracking().SingleAsync()).Status);
         finish.DraftVersion = updated.Version;
         finish.ConfirmationDocumentId = await AddConfirmationAsync(db, contract.Id, colleague.Id);
+        await TerminationEvidenceTestData.PrepareSignedTerminationActAsync(db, freshController, contract.Id, finish);
         Assert.IsType<OkObjectResult>((await freshController.Terminate(contract.Id, finish, default)).Result);
         Assert.Equal(ContractStatus.Terminated, (await db.Contracts.AsNoTracking().SingleAsync()).Status);
         var process = await db.ContractTerminationProcesses.AsNoTracking().SingleAsync();
@@ -1795,6 +1804,7 @@ public class ContractsControllerTests
 
         request.ExpectedVersion = current.Version;
         request.ConfirmationDocumentId = await AddConfirmationAsync(db, contract.Id);
+        await TerminationEvidenceTestData.PrepareSignedTerminationActAsync(db, controller, contract.Id, request);
         Assert.IsType<OkObjectResult>((await controller.Terminate(contract.Id, request, default)).Result);
         request.Terms = "Повтор не должен переписать условия";
         Assert.IsType<ConflictObjectResult>((await controller.Terminate(contract.Id, request, default)).Result);
@@ -1931,14 +1941,28 @@ public class ContractsControllerTests
         Assert.Equal(expectedDebt > 0 ? 1 : 0, check.UnpaidInvoiceCount);
         Assert.Equal((decimal)expectedDebt, check.UnpaidInvoiceAmount);
 
-        var termination = await controller.Terminate(contract.Id, new TerminateContractRequest
+        var request = new TerminateContractRequest
         {
             ExpectedVersion = check.Version,
             ConfirmationDocumentId = expectedDebt == 0 ? await AddConfirmationAsync(db, contract.Id, user.Id) : null,
             TerminationDate = new DateTime(2026, 7, 1),
             Terms = "Стороны прекращают обязательства",
             Reason = "Соглашение сторон",
-        }, CancellationToken.None);
+        };
+        if (expectedDebt == 0)
+        {
+            await TerminationEvidenceTestData.PrepareSignedTerminationActAsync(db, controller, contract.Id, request);
+            var cancelledAt = await db.Payments.AsNoTracking().Where(item => item.Id == unpaidInstallment.Id)
+                .Select(item => item.InvoiceCancelledAt).SingleAsync();
+            Assert.NotNull(cancelledAt);
+            var cancellationDay = DateOnly.FromDateTime(cancelledAt.Value);
+            var reconciliation = Assert.IsType<ContractTerminationReconciliationDto>(Assert.IsType<OkObjectResult>(
+                (await controller.GetTerminationReconciliation(contract.Id, cancellationDay, default)).Result).Value);
+            var cancellationRow = Assert.Single(reconciliation.Rows, row => row.Kind == "adjustment");
+            Assert.Equal(cancellationDay, cancellationRow.Date);
+            Assert.Equal(-400m, cancellationRow.Debit);
+        }
+        var termination = await controller.Terminate(contract.Id, request, CancellationToken.None);
         if (expectedDebt == 0)
         {
             Assert.IsType<OkObjectResult>(termination.Result);
@@ -2586,18 +2610,17 @@ public class ContractsControllerTests
         var created = Assert.IsType<CreatedResult>(createResult.Result);
         var createdDto = Assert.IsType<ContractDto>(created.Value);
 
-        var terminateResult = await controller.Terminate(
-            createdDto.Id,
-            new TerminateContractRequest
-            {
-                ConfirmationDocumentId = await AddConfirmationAsync(db, createdDto.Id),
-                ExpectedVersion = await ReadTerminationVersionAsync(controller, createdDto.Id),
-                TerminationDate = new DateTime(2026, 5, 22),
-                Terms = "Стороны прекращают обязательства.",
-                Reason = "Соглашение сторон",
-                FinancialTerms = "Возвратов нет.",
-            },
-            CancellationToken.None);
+        var request = new TerminateContractRequest
+        {
+            ConfirmationDocumentId = await AddConfirmationAsync(db, createdDto.Id),
+            ExpectedVersion = await ReadTerminationVersionAsync(controller, createdDto.Id),
+            TerminationDate = new DateTime(2026, 5, 22),
+            Terms = "Стороны прекращают обязательства.",
+            Reason = "Соглашение сторон",
+            FinancialTerms = "Возвратов нет.",
+        };
+        await TerminationEvidenceTestData.PrepareSignedTerminationActAsync(db, controller, createdDto.Id, request);
+        var terminateResult = await controller.Terminate(createdDto.Id, request, CancellationToken.None);
 
         Assert.IsType<OkObjectResult>(terminateResult.Result);
         Assert.Equal("client@example.com", emailService.ToEmail);
@@ -2628,18 +2651,17 @@ public class ContractsControllerTests
         var created = Assert.IsType<CreatedResult>(createResult.Result);
         var createdDto = Assert.IsType<ContractDto>(created.Value);
 
-        var terminateResult = await controller.Terminate(
-            createdDto.Id,
-            new TerminateContractRequest
-            {
-                ConfirmationDocumentId = await AddConfirmationAsync(db, createdDto.Id),
-                ExpectedVersion = await ReadTerminationVersionAsync(controller, createdDto.Id),
-                TerminationDate = new DateTime(2026, 5, 22),
-                Terms = "Стороны прекращают обязательства.",
-                Reason = "Соглашение сторон",
-                FinancialTerms = "Возвратов нет.",
-            },
-            CancellationToken.None);
+        var request = new TerminateContractRequest
+        {
+            ConfirmationDocumentId = await AddConfirmationAsync(db, createdDto.Id),
+            ExpectedVersion = await ReadTerminationVersionAsync(controller, createdDto.Id),
+            TerminationDate = new DateTime(2026, 5, 22),
+            Terms = "Стороны прекращают обязательства.",
+            Reason = "Соглашение сторон",
+            FinancialTerms = "Возвратов нет.",
+        };
+        await TerminationEvidenceTestData.PrepareSignedTerminationActAsync(db, controller, createdDto.Id, request);
+        var terminateResult = await controller.Terminate(createdDto.Id, request, CancellationToken.None);
 
         Assert.IsType<OkObjectResult>(terminateResult.Result);
         Assert.Null(emailService.ToEmail);

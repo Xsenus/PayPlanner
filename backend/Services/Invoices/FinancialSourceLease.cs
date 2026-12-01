@@ -153,11 +153,14 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
         RefreshCleanTracker();
     }
 
-    public async Task AcquireTerminationEvidenceAsync(int caseId, int documentId, CancellationToken ct)
+    public Task AcquireTerminationEvidenceAsync(int caseId, int documentId, CancellationToken ct)
+        => AcquireTerminationEvidenceAsync([caseId], [documentId], ct);
+
+    public async Task AcquireTerminationEvidenceAsync(int[] caseIds, int[] documentIds, CancellationToken ct)
     {
-        // The ordinary case-document delete path first acquires the same case row.
-        await LockAsync(Root.ClientCases, Ids([caseId]), ct);
-        await LockAsync(Root.ClientCaseDocuments, Ids([documentId]), ct);
+        // Lock all cases before their documents, in the same order as document deletion.
+        await LockAsync(Root.ClientCases, Ids(caseIds), ct);
+        await LockAsync(Root.ClientCaseDocuments, Ids(documentIds), ct);
     }
 
     private static void RequireCleanTracker(PaymentContext db)

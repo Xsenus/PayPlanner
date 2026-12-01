@@ -3909,6 +3909,15 @@ export class ApiService {
     return this.request<ContractTerminationCheck>(`/contracts/${id}/termination-check`, { signal, cache: 'no-store' });
   }
 
+  async getContractTerminationReconciliationReadiness(
+    id: number, draftId: string, draftVersion: string, date: string, signal: AbortSignal,
+  ) {
+    return this.request<{ versionId: string }>(
+      `/contracts/${id}/termination-reconciliation/readiness${buildQuery({ draftId, draftVersion, date })}`,
+      { signal, cache: 'no-store' },
+    );
+  }
+
   async getContractTerminationReconciliation(id: number, date: string, signal: AbortSignal) {
     return this.request<ContractTerminationReconciliation>(
       `/contracts/${id}/termination-reconciliation/preview${buildQuery({ date })}`, { signal, cache: 'no-store' },
@@ -4034,13 +4043,15 @@ export class ApiService {
     reason: string | null,
     financialTerms: string | null,
     expectedVersion: string,
-    draft: Pick<SavedContractTerminationDraft, 'id' | 'version'> | undefined,
+    draft: Pick<SavedContractTerminationDraft, 'id' | 'version'>,
     confirmationDocumentId: number,
+    reconciliationVersionId: string,
   ) {
     return this.request<Contract>(`/contracts/${id}/terminate`, {
       method: 'POST',
       body: JSON.stringify({
-        terminationDate, terms, reason, financialTerms, expectedVersion, draftId: draft?.id, draftVersion: draft?.version, confirmationDocumentId,
+        terminationDate, terms, reason, financialTerms, expectedVersion, draftId: draft.id, draftVersion: draft.version,
+        confirmationDocumentId, reconciliationVersionId,
       }),
     });
   }

@@ -125,11 +125,17 @@ public partial class ContractsController
         if (access is null) return Forbid();
         var (target, error) = await FindTerminationSignatureTargetAsync(id, draftId, versionId, ct);
         if (target is null) return error ?? NotFound();
-        var signature = await _db.ContractTerminationReconciliationSignatures.AsNoTracking().SingleOrDefaultAsync(item => item.VersionId == versionId, ct);
-        if (signature is null) return NotFound();
-        var proof = await ReadTerminationSignedEvidenceAsync(id, target, access, signature.CaseId, signature.SignedDocumentId,
-            signature.SignedDocumentVersion, ct, requireCurrentLink: false);
+        var proof = await ReadRecordedTerminationSignedEvidenceAsync(id, versionId, target, access, ct);
         return proof is null ? NotFound() : Ok(proof.ToDto());
+    }
+
+    private async Task<TerminationEvidence?> ReadRecordedTerminationSignedEvidenceAsync(
+        int id, Guid versionId, TerminationSignatureTarget target, DataVisibilityAccess access, CancellationToken ct)
+    {
+        var signature = await _db.ContractTerminationReconciliationSignatures.AsNoTracking().SingleOrDefaultAsync(item => item.VersionId == versionId, ct);
+        return signature is null ? null
+            : await ReadTerminationSignedEvidenceAsync(id, target, access, signature.CaseId, signature.SignedDocumentId,
+                signature.SignedDocumentVersion, ct, requireCurrentLink: false);
     }
 
     private Task<bool> HasTerminationReconciliationSignatureAsync(Guid versionId, CancellationToken ct)

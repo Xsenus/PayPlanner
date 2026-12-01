@@ -172,6 +172,8 @@ public sealed class ActsSourceAvailabilityConcurrencyTests(PostgreSqlMigratedTem
             ConfirmationDocumentId = evidence.Id,
         };
 
+        await TerminationEvidenceTestData.PrepareSignedTerminationActAsync(writer, controller, contractId, request);
+
         var rowId = table switch
         {
             "Contracts" => contractId,

@@ -1,0 +1,162 @@
+using System.Security.Claims;
+using System.Text.Json;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using PayPlanner.Api.Controllers;
+using PayPlanner.Api.Models;
+using PayPlanner.Api.Models.Requests;
+using PayPlanner.Api.Models.Responses;
+using PayPlanner.Api.Services;
+using Xunit;
+
+namespace PayPlanner.Api.Tests;
+
+public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlModelTemplate template) : IClassFixture<PostgreSqlModelTemplate>
+{
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ClosesOnlyWithCurrentExactSignedActAndAuditsTheUsedProof(bool postgres, bool organization)
+    {
+        await using var fixture = await BankImportProvenanceModelTests.ModelDatabase.CreateFromModelTemplateAsync(postgres, template);
+        var db = fixture.Db;
+        const int actorId = 501;
+        await TerminationEvidenceTestData.EnableCaseAccessAsync(db, actorId);
+        var company = new LegalEntity { ShortName = "Фирма для завершения сверки" };
+        var client = new Client { Name = "Физическое лицо", IsActive = true };
+        var entity = new LegalEntity { ShortName = "Контрагент-организация" };
+        db.AddRange(company, client, entity);
+        await db.SaveChangesAsync();
+        db.Add(new SystemSetting { Key = "legalEntities.mainCompanyId", Value = company.Id.ToString() });
+
+        var contract = new Contract
+        {
+            Number = "ТЕСТ-ЗАКРЫТИЕ-СВЕРКИ",
+            Date = new DateTime(2026, 5, 1),
+            Status = ContractStatus.Concluded,
+            SellerCompanyId = company.Id,
+        };
+        if (organization) contract.LegalEntityContracts.Add(new() { LegalEntityId = entity.Id });
+        else contract.ClientContracts.Add(new() { ClientId = client.Id });
+        db.Add(contract);
+        await db.SaveChangesAsync();
+
+        var act = new Act
+        {
+            Number = "СИН-АКТ-1",
+            Date = new DateTime(2026, 5, 17),
+            Amount = 120m,
+            Status = ActStatus.Signed,
+            ClientId = organization ? null : client.Id,
+            LegalEntityId = organization ? entity.Id : null,
+            SellerCompanyId = company.Id,
+        };
+        db.Add(act);
+        await db.SaveChangesAsync();
+        db.ContractActs.Add(new ContractAct { ContractId = contract.Id, ActId = act.Id });
+        await db.SaveChangesAsync();
+
+        var confirmation = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+        var controller = new ContractsController(db, new FormRequirementsService(db), caseDocumentStorage: TerminationEvidenceTestData.Storage)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, actorId.ToString())], "test")),
+                },
+            },
+        };
+        var request = new TerminateContractRequest
+        {
+            TerminationDate = new DateTime(2026, 5, 28),
+            Terms = "Условия закрытия",
+            ExpectedVersion = (await Check()).Version,
+            ConfirmationDocumentId = confirmation.Id,
+        };
+
+        Assert.IsType<ConflictObjectResult>((await controller.Terminate(contract.Id, request, default)).Result);
+        Assert.Empty(await db.ContractTerminationProcesses.AsNoTracking().ToArrayAsync());
+        await AssertStillOpen();
+
+        await PrepareAct();
+        var first = request.ReconciliationVersionId!.Value;
+        Assert.Equal(first, Value(await Readiness()).VersionId);
+        Assert.IsType<ConflictObjectResult>((await Readiness(new DateOnly(2026, 5, 29))).Result);
+        request.TerminationDate = request.TerminationDate.AddDays(1);
+        Assert.IsType<ConflictObjectResult>((await controller.Terminate(contract.Id, request, default)).Result);
+        request.TerminationDate = request.TerminationDate.AddDays(-1);
+
+        var currentAct = await db.Acts.FindAsync(act.Id);
+        currentAct!.Amount = 170m;
+        await db.SaveChangesAsync();
+        request.ExpectedVersion = (await Check()).Version;
+        var noLongerCurrent = Assert.IsType<ConflictObjectResult>((await Readiness()).Result);
+        Assert.Contains("Акт сверки изменился", JsonSerializer.Serialize(noLongerCurrent.Value, new JsonSerializerOptions
+        {
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        }));
+        Assert.IsType<ConflictObjectResult>((await controller.Terminate(contract.Id, request, default)).Result);
+        await AssertStillOpen();
+
+        await PrepareAct();
+        var latest = request.ReconciliationVersionId!.Value;
+        Assert.NotEqual(first, latest);
+        Assert.Equal(latest, Value(await Readiness()).VersionId);
+        request.ReconciliationVersionId = first;
+        Assert.IsType<ConflictObjectResult>((await controller.Terminate(contract.Id, request, default)).Result);
+        request.ReconciliationVersionId = latest;
+
+        var proof = await db.ContractTerminationReconciliationSignatures.AsNoTracking().SingleAsync(item => item.VersionId == latest);
+        var signedFile = await db.ClientCaseDocuments.FindAsync(proof.SignedDocumentId);
+        signedFile!.StoragePath = "synthetic/missing.pdf";
+        await db.SaveChangesAsync();
+        Assert.IsType<ConflictObjectResult>((await Readiness()).Result);
+        Assert.IsType<ConflictObjectResult>((await controller.Terminate(contract.Id, request, default)).Result);
+        await AssertStillOpen();
+
+        signedFile = await db.ClientCaseDocuments.FindAsync(proof.SignedDocumentId);
+        signedFile!.StoragePath = "synthetic/present.pdf";
+        await db.SaveChangesAsync();
+        var closed = Value(await controller.Terminate(contract.Id, request, default));
+        Assert.Equal(ContractStatus.Terminated, closed.Status);
+        Assert.Equal(request.TerminationDate, closed.TerminationDate);
+
+        var draft = await db.ContractTerminationProcesses.AsNoTracking().SingleAsync(item => item.Id == request.DraftId);
+        Assert.NotNull(draft.CompletedAtUtc);
+        Assert.Equal(confirmation.Id, draft.ConfirmationDocumentId);
+        Assert.IsType<ConflictObjectResult>((await controller.Terminate(contract.Id, request, default)).Result);
+        var record = await db.ObjectAuditEvents.AsNoTracking().SingleAsync(item => item.Action == "TERMINATION_CLOSED_WITH_ACT");
+        using var details = JsonDocument.Parse(record.MetadataJson!);
+        Assert.Equal(latest, details.RootElement.GetProperty("ReconciliationVersionId").GetGuid());
+        Assert.Equal(proof.SignedDocumentId, details.RootElement.GetProperty("DocumentId").GetInt32());
+        Assert.Equal(proof.SignedDocumentVersion, details.RootElement.GetProperty("DocumentVersion").GetInt32());
+        Assert.Equal(request.DraftId!.Value, details.RootElement.GetProperty("DraftId").GetGuid());
+        Assert.Equal(2, await db.ContractTerminationReconciliationSignatures.CountAsync());
+        Assert.IsType<ConflictObjectResult>((await Readiness()).Result);
+
+        Task PrepareAct() => TerminationEvidenceTestData.PrepareSignedTerminationActAsync(db, controller, contract.Id, request);
+
+        async Task<ContractTerminationCheckDto> Check()
+            => Value(await controller.GetTerminationCheck(contract.Id, default));
+
+        Task<ActionResult<ContractTerminationReconciliationReadinessDto>> Readiness(DateOnly? date = null)
+            => controller.GetTerminationReconciliationReadiness(contract.Id, request.DraftId!.Value, request.DraftVersion!.Value,
+                date ?? DateOnly.FromDateTime(request.TerminationDate), default);
+
+        async Task AssertStillOpen()
+        {
+            var unchanged = await db.Contracts.AsNoTracking().SingleAsync(item => item.Id == contract.Id);
+            Assert.Equal(ContractStatus.Concluded, unchanged.Status);
+            Assert.Null(unchanged.TerminationDate);
+            Assert.False(await db.ContractTerminationProcesses.AnyAsync(item => item.CompletedAtUtc.HasValue));
+            Assert.False(await db.ObjectAuditEvents.AnyAsync(item => item.Action == "TERMINATION_CLOSED_WITH_ACT"));
+        }
+    }
+
+    private static T Value<T>(ActionResult<T> result)
+        => Assert.IsType<T>(Assert.IsType<OkObjectResult>(result.Result).Value);
+}

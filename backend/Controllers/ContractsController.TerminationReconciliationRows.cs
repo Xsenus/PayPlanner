@@ -46,10 +46,25 @@ public partial class ContractsController
                 Add(cancelledAt, "adjustment", invoice.Id, number, invoice.Amount, -invoice.Amount, 0);
             }
 
-            var ambiguousCancellation = !cancelled && DateOnly.FromDateTime(invoiceDate) <= through
-                && related.Any(item => InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(item)
-                    && item.Status == PaymentStatus.Cancelled && (reversal is null || !reversal.Adjustments.ContainsKey(item.Id)));
-            if (ambiguousCancellation) return (null, ReviewReconciliationDates);
+            if (!cancelled && DateOnly.FromDateTime(invoiceDate) <= through)
+            {
+                var cancelledInstallments = related.Where(item => InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(item)
+                    && item.Status == PaymentStatus.Cancelled && (reversal is null || !reversal.Adjustments.ContainsKey(item.Id))).ToArray();
+                if (cancelledInstallments.Any(item => item.InvoiceCancelledAt is not DateTime cancelledAt
+                        || cancelledAt.Date < invoiceDate.Date || item.Amount <= 0 || item.PaidAmount != 0m || item.IsPaid
+                        || item.PaidDate.HasValue || item.LastPaymentDate.HasValue))
+                    return (null, ReviewReconciliationDates);
+
+                var removedByDate = cancelledInstallments.GroupBy(item => DateOnly.FromDateTime(item.InvoiceCancelledAt!.Value))
+                    .Where(group => group.Key <= through).OrderBy(group => group.Key)
+                    .Select(group => (Date: group.Key, Amount: group.Sum(item => item.Amount))).ToArray();
+                var adjusted = reversal is not null && DateOnly.FromDateTime(reversal.EffectiveDate) <= through
+                    ? reversal.Adjustments.Values.Sum() : 0m;
+                if (removedByDate.Sum(item => item.Amount) - adjusted > invoice.Amount)
+                    return (null, ReviewReconciliationLinks);
+                foreach (var removal in removedByDate)
+                    Add(removal.Date.ToDateTime(TimeOnly.MinValue), "adjustment", invoice.Id, number, removal.Amount, -removal.Amount, 0);
+            }
 
             var sources = InvoicePaymentStateService.SelectStatusSourcePayments(related, invoice.Id, invoice.Amount);
             var receipts = operationsByInvoice[invoice.InvoiceId ?? 0].Where(item => !item.LateReceipt && !item.Refund).ToArray();

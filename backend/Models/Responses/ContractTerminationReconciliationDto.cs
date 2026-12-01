@@ -17,3 +17,5 @@ public sealed record ContractTerminationReconciliationVersionsDto(
     IReadOnlyList<ContractTerminationReconciliationVersionDto> Items, bool HasMore);
 
 public sealed record ContractTerminationReconciliationSignatureDto(DateTime RecordedAtUtc);
+
+public sealed record ContractTerminationReconciliationReadinessDto(Guid VersionId);

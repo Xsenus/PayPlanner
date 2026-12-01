@@ -1,7 +1,14 @@
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using PayPlanner.Api.Controllers;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Models.Requests;
+using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Companies;
+using PayPlanner.Api.Services.Invoices;
+using Xunit;
 
 namespace PayPlanner.Api.Tests;
 
@@ -66,6 +73,113 @@ internal sealed class TerminationEvidenceTestData : ICaseDocumentStorage
         db.Add(document);
         await db.SaveChangesAsync();
         return document;
+    }
+
+    internal static async Task PrepareSignedTerminationActAsync(
+        PaymentContext db, ContractsController controller, int contractId, TerminateContractRequest request)
+    {
+        var contract = await db.Contracts.AsNoTracking().Include(item => item.ClientContracts).Include(item => item.LegalEntityContracts)
+            .SingleAsync(item => item.Id == contractId);
+        var clientId = contract.ClientContracts.SingleOrDefault()?.ClientId;
+        var entityId = contract.LegalEntityContracts.SingleOrDefault()?.LegalEntityId;
+        Assert.True(clientId.HasValue ^ entityId.HasValue);
+        var own = await OwnCompanyRegistry.LoadIdsAsync(db, default);
+        var companyId = contract.SellerCompanyId ?? own.SingleOrDefault();
+        if (companyId == 0)
+        {
+            var company = new LegalEntity { ShortName = "Synthetic closing company" };
+            db.Add(company);
+            await db.SaveChangesAsync();
+            companyId = company.Id;
+            db.Add(new SystemSetting { Key = "legalEntities.mainCompanyId", Value = FormattableString.Invariant($"{companyId}") });
+            await db.SaveChangesAsync();
+        }
+
+        var actorId = int.Parse(controller.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value,
+            System.Globalization.CultureInfo.InvariantCulture);
+        var actor = await db.Users.Include(item => item.Role).ThenInclude(role => role!.Permissions).SingleAsync(item => item.Id == actorId);
+        if (actor.Role is { Name: not "admin" } role)
+        {
+            foreach (var section in new[] { RolePermissionCatalog.Accounts, RolePermissionCatalog.Acts, RolePermissionCatalog.Payments,
+                         RolePermissionCatalog.Clients, RolePermissionCatalog.LegalEntities })
+            {
+                var permission = role.Permissions.SingleOrDefault(item => item.Section == section);
+                if (permission is null)
+                {
+                    permission = new RolePermission { Section = section };
+                    role.Permissions.Add(permission);
+                }
+                permission.CanView = true;
+                permission.ViewScope = DataVisibilityScope.All;
+                if (section == RolePermissionCatalog.Acts) permission.CanEdit = true;
+            }
+            actor.IsEmployee = true;
+            if (!await db.UserCompanyAccesses.AnyAsync(item => item.UserId == actorId && item.LegalEntityId == companyId))
+                db.Add(new UserCompanyAccess { UserId = actorId, LegalEntityId = companyId });
+            await db.SaveChangesAsync();
+        }
+
+        var date = DateOnly.FromDateTime(request.TerminationDate);
+        var draft = await db.ContractTerminationProcesses.AsNoTracking()
+            .SingleOrDefaultAsync(item => item.ContractId == contractId && item.CompletedAtUtc == null);
+        if (draft?.TerminationDate is not DateTime savedDate || DateOnly.FromDateTime(savedDate) != date)
+        {
+            var saved = Value(await controller.SaveTerminationDraft(contractId, new SaveContractTerminationDraftRequest
+            {
+                DraftId = draft?.Id,
+                DraftVersion = draft?.Version,
+                ReviewedVersion = request.ExpectedVersion,
+                TerminationDate = request.TerminationDate,
+                Reason = request.Reason,
+                Terms = request.Terms,
+                FinancialTerms = request.FinancialTerms,
+                ConfirmationDocumentId = request.ConfirmationDocumentId,
+            }, default));
+            request.DraftId = saved.Id;
+            request.DraftVersion = saved.Version;
+        }
+        else
+        {
+            request.DraftId = draft.Id;
+            request.DraftVersion = draft.Version;
+        }
+
+        var calculated = Value(await controller.GetTerminationReconciliation(contractId, date, default));
+        var version = Value(await controller.SaveTerminationReconciliationVersion(contractId,
+            new(request.DraftId!.Value, request.DraftVersion!.Value, date, calculated.ReviewVersion, true), new TestPdf(), default));
+        var document = new ClientCaseDocument
+        {
+            ClientCase = new ClientCase
+            {
+                Title = "Synthetic signed reconciliation case",
+                ClientId = clientId,
+                LegalEntityId = entityId,
+                ClientCaseContracts = { new ClientCaseContract { ContractId = contractId } },
+            },
+            OriginalFileName = "signed-reconciliation.pdf",
+            StoredFileName = "signed-reconciliation.pdf",
+            StoragePath = "synthetic/present.pdf",
+            ContentType = "application/pdf",
+            SizeBytes = 70,
+            DocumentKey = $"manual:{Guid.NewGuid():N}",
+            DocumentType = "Подписанный акт сверки",
+            Status = "Получен",
+            Version = 1,
+        };
+        db.Add(document);
+        await db.SaveChangesAsync();
+        Value(await controller.RecordTerminationReconciliationSignature(contractId, version.Id,
+            new(request.DraftId.Value, request.DraftVersion.Value, document.ClientCaseId, document.Id, document.Version, true), default));
+        request.ReconciliationVersionId = version.Id;
+    }
+
+    private static T Value<T>(ActionResult<T> result)
+        => Assert.IsType<T>(Assert.IsType<OkObjectResult>(result.Result).Value);
+
+    private sealed class TestPdf : IInvoiceDocumentPdfService
+    {
+        public Task<byte[]> RenderAsync(string html, CancellationToken ct = default)
+            => Task.FromResult("%PDF-1.7 synthetic reconciliation"u8.ToArray());
     }
 
     public bool Exists(string storagePath) => storagePath == "synthetic/present.pdf";

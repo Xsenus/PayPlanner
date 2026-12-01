@@ -5556,6 +5556,7 @@ public class InvoicesController : ControllerBase
             payment.IsPaid = false;
             payment.PaidDate = null;
             payment.LastPaymentDate = null;
+            payment.InvoiceCancelledAt = now;
             PaymentDomainService.AppendSystemNote(payment, $"Неоплаченный платёж рассрочки отменён. Причина: {reason}", now, actor, invoiceTimeZone);
             PaymentDomainService.Normalize(payment);
         }
