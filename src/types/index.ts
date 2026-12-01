@@ -4069,6 +4069,14 @@ export interface ContractTerminationReconciliationVersion {
   preparedAtUtc: string;
   emailDelivery?: ClientReconciliationEmailDelivery | null;
   signatureRecordedAtUtc?: string | null;
+  objection?: ContractTerminationReconciliationObjection | null;
+}
+
+export interface ContractTerminationReconciliationObjection {
+  details: string;
+  recordedAtUtc: string;
+  resolvedAtUtc?: string | null;
+  resolutionVersionId?: string | null;
 }
 
 export interface ContractTerminationClosingAct {

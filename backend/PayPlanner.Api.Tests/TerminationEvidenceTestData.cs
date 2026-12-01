@@ -76,7 +76,7 @@ internal sealed class TerminationEvidenceTestData : ICaseDocumentStorage
     }
 
     internal static async Task PrepareSignedTerminationActAsync(
-        PaymentContext db, ContractsController controller, int contractId, TerminateContractRequest request)
+        PaymentContext db, ContractsController controller, int contractId, TerminateContractRequest request, bool sign = true)
     {
         var contract = await db.Contracts.AsNoTracking().Include(item => item.ClientContracts).Include(item => item.LegalEntityContracts)
             .SingleAsync(item => item.Id == contractId);
@@ -147,6 +147,8 @@ internal sealed class TerminationEvidenceTestData : ICaseDocumentStorage
         var calculated = Value(await controller.GetTerminationReconciliation(contractId, date, default));
         var version = Value(await controller.SaveTerminationReconciliationVersion(contractId,
             new(request.DraftId!.Value, request.DraftVersion!.Value, date, calculated.ReviewVersion, true), new TestPdf(), default));
+        request.ReconciliationVersionId = version.Id;
+        if (!sign) return;
         var document = new ClientCaseDocument
         {
             ClientCase = new ClientCase
@@ -170,7 +172,6 @@ internal sealed class TerminationEvidenceTestData : ICaseDocumentStorage
         await db.SaveChangesAsync();
         Value(await controller.RecordTerminationReconciliationSignature(contractId, version.Id,
             new(request.DraftId.Value, request.DraftVersion.Value, document.ClientCaseId, document.Id, document.Version, true), default));
-        request.ReconciliationVersionId = version.Id;
     }
 
     private static T Value<T>(ActionResult<T> result)

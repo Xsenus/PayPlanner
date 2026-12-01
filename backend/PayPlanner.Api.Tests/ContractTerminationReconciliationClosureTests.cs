@@ -102,16 +102,58 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
         Assert.IsType<ConflictObjectResult>((await controller.Terminate(contract.Id, request, default)).Result);
         await AssertStillOpen();
 
+        await TerminationEvidenceTestData.PrepareSignedTerminationActAsync(db, controller, contract.Id, request, sign: false);
+        var disputedVersion = request.ReconciliationVersionId!.Value;
+        var report = new ContractTerminationReconciliationObjectionRequest(request.DraftId!.Value, request.DraftVersion!.Value, "  Клиент оспаривает сумму по акту.  ");
+        var agreement = new ResolveContractTerminationReconciliationObjectionRequest(report.DraftId, report.DraftVersion, true);
+        Assert.IsType<ConflictObjectResult>((await Record(first, report)).Result);
+        Assert.IsType<NotFoundResult>((await Record(Guid.NewGuid(), report)).Result);
+        Assert.IsType<ConflictObjectResult>((await Record(disputedVersion, report with { DraftVersion = Guid.NewGuid() })).Result);
+        Assert.IsType<BadRequestObjectResult>((await Record(disputedVersion, report with { Details = " " })).Result);
+        var objection = Value(await Record(disputedVersion, report));
+        Assert.Equal(report.Details!.Trim(), objection.Details);
+        Assert.Equal(objection, Value(await Record(disputedVersion, report)));
+        Assert.IsType<ConflictObjectResult>((await Record(disputedVersion, report with { Details = "Другая сумма" })).Result);
+        Assert.Equal(objection, await ListObjection());
+        await AssertOpenObjectionBlocksClosure();
+
+        // An older signature for a calculation that becomes current again cannot settle a later objection.
+        await SetActAmount(120m);
+        request.ReconciliationVersionId = first;
+        await AssertOpenObjectionBlocksClosure();
+        Assert.IsType<ConflictObjectResult>((await Resolve(agreement)).Result);
+        await SetActAmount(175m);
         await PrepareAct();
         var latest = request.ReconciliationVersionId!.Value;
         Assert.NotEqual(first, latest);
+        Assert.NotEqual(disputedVersion, latest);
+        await AssertOpenObjectionBlocksClosure();
+        Assert.IsType<BadRequestObjectResult>((await Resolve(agreement with { Confirmed = false })).Result);
+        Assert.IsType<ConflictObjectResult>((await Resolve(agreement with { DraftVersion = Guid.NewGuid() })).Result);
+
+        var proof = await db.ContractTerminationReconciliationSignatures.AsNoTracking().SingleAsync(item => item.VersionId == latest);
+        var signedFile = await db.ClientCaseDocuments.FindAsync(proof.SignedDocumentId);
+        signedFile!.StoragePath = "synthetic/missing.pdf";
+        await db.SaveChangesAsync();
+        Assert.IsType<ConflictObjectResult>((await Resolve(agreement)).Result);
+        Assert.Null((await ListObjection()).ResolvedAtUtc);
+        signedFile.StoragePath = "synthetic/present.pdf";
+        await db.SaveChangesAsync();
+        var resolved = Value(await Resolve(agreement));
+        Assert.NotNull(resolved.ResolvedAtUtc);
+        Assert.Equal(latest, resolved.ResolutionVersionId);
+        Assert.Equal(resolved, Value(await Resolve(agreement)));
+        Assert.Equal(resolved, await ListObjection());
+        var history = await db.ObjectAuditEvents.AsNoTracking().Where(item => item.Action == "TERMINATION_ACT_DISPUTED"
+            || item.Action == "TERMINATION_ACT_DISPUTE_RESOLVED").ToArrayAsync();
+        Assert.Equal(2, history.Length);
+        Assert.All(history, item => Assert.Equal(actorId, item.ActorUserId));
         Assert.Equal(latest, Value(await Readiness()).VersionId);
         request.ReconciliationVersionId = first;
         Assert.IsType<ConflictObjectResult>((await controller.Terminate(contract.Id, request, default)).Result);
         request.ReconciliationVersionId = latest;
 
-        var proof = await db.ContractTerminationReconciliationSignatures.AsNoTracking().SingleAsync(item => item.VersionId == latest);
-        var signedFile = await db.ClientCaseDocuments.FindAsync(proof.SignedDocumentId);
+        signedFile = await db.ClientCaseDocuments.FindAsync(proof.SignedDocumentId);
         signedFile!.StoragePath = "synthetic/missing.pdf";
         await db.SaveChangesAsync();
         Assert.IsType<ConflictObjectResult>((await Readiness()).Result);
@@ -139,6 +181,37 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
         Assert.IsType<ConflictObjectResult>((await Readiness()).Result);
 
         Task PrepareAct() => TerminationEvidenceTestData.PrepareSignedTerminationActAsync(db, controller, contract.Id, request);
+
+        Task<ActionResult<ContractTerminationReconciliationObjectionDto>> Record(Guid version, ContractTerminationReconciliationObjectionRequest input)
+            => controller.RecordTerminationReconciliationObjection(contract.Id, version, input, default);
+
+        Task<ActionResult<ContractTerminationReconciliationObjectionDto>> Resolve(ResolveContractTerminationReconciliationObjectionRequest input)
+            => controller.ResolveTerminationReconciliationObjection(contract.Id, disputedVersion, input, default);
+
+        async Task<ContractTerminationReconciliationObjectionDto> ListObjection()
+        {
+            var archive = Value(await controller.GetTerminationReconciliationVersions(contract.Id, report.DraftId, default));
+            return Assert.Single(archive.Items, item => item.Id == disputedVersion).Objection!;
+        }
+
+        async Task AssertOpenObjectionBlocksClosure()
+        {
+            var readiness = Assert.IsType<ConflictObjectResult>((await Readiness()).Result);
+            Assert.Contains("открытые разногласия", JsonSerializer.Serialize(readiness.Value, new JsonSerializerOptions
+            {
+                Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+            }));
+            Assert.IsType<ConflictObjectResult>((await controller.Terminate(contract.Id, request, default)).Result);
+            await AssertStillOpen();
+        }
+
+        async Task SetActAmount(decimal amount)
+        {
+            var item = await db.Acts.FindAsync(act.Id);
+            item!.Amount = amount;
+            await db.SaveChangesAsync();
+            request.ExpectedVersion = (await Check()).Version;
+        }
 
         async Task<ContractTerminationCheckDto> Check()
             => Value(await controller.GetTerminationCheck(contract.Id, default));

@@ -3987,6 +3987,22 @@ export class ApiService {
     );
   }
 
+  async recordContractTerminationReconciliationObjection(id: number, versionId: string,
+    input: { draftId: string; draftVersion: string; details: string }, signal: AbortSignal) {
+    return this.request<ContractTerminationReconciliationObjection>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/objection`,
+      { method: 'POST', body: JSON.stringify(input), signal },
+    );
+  }
+
+  async resolveContractTerminationReconciliationObjection(id: number, versionId: string,
+    input: { draftId: string; draftVersion: string }, signal: AbortSignal) {
+    return this.request<ContractTerminationReconciliationObjection>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/objection/resolve`,
+      { method: 'POST', body: JSON.stringify({ ...input, confirmed: true }), signal },
+    );
+  }
+
   async updateContractStatus(id: number, status: ContractStatus, reason?: string | null) {
     return this.request<Contract>(`/contracts/${id}/status`, {
       method: 'POST',
@@ -10271,6 +10287,7 @@ import type {
   ContractTerminationSettlementPreview,
   ContractTerminationReconciliation,
   ContractTerminationReconciliationVersion,
+  ContractTerminationReconciliationObjection,
   InvoiceAccrualReversal,
   ContractTerminationConfirmation,
   ContractTerminationConfirmationPreview,

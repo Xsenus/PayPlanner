@@ -56,10 +56,13 @@ public partial class ContractsController
     private sealed record TerminationReadinessProof(Guid VersionId, TerminationEvidence Proof);
 
     private async Task<ActionResult<CurrentTerminationAct>> ResolveCurrentSignedTerminationActAsync(
-        Contract contract, ContractTerminationProcess draft, DateOnly date, CancellationToken ct)
+        Contract contract, ContractTerminationProcess draft, DateOnly date, CancellationToken ct, bool forObjectionResolution = false)
     {
         if (draft.TerminationDate is not DateTime savedDate || DateOnly.FromDateTime(savedDate) != date)
             return Conflict(new { message = "Сохраните черновик с выбранной датой расторжения и проверьте акт сверки." });
+        if (!forObjectionResolution && await _db.ContractTerminationReconciliationObjections.AsNoTracking()
+            .AnyAsync(item => item.Version.ProcessId == draft.Id && item.ResolvedAtUtc == null, ct))
+            return Conflict(new { message = "По акту сверки есть открытые разногласия. Зафиксируйте их урегулирование перед закрытием договора." });
         var signed = _db.ContractTerminationReconciliationVersions.AsNoTracking()
             .Where(item => item.ProcessId == draft.Id && item.PeriodTo == date && item.Signature != null);
         if (!await signed.AnyAsync(ct)) return Conflict(new { message = SignedTerminationActRequired });

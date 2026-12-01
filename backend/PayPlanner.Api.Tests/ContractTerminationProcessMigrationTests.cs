@@ -442,6 +442,91 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         Assert.Equal(file.Id, retained.Signature?.SignedDocument.Id);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TerminationReconciliationObjectionUpgradePreservesExistingActAndResolutionHistory(bool postgres)
+    {
+        await using var database = postgres ? await template.CreateDatabaseAsync("pp_term_obj_migration_") : null;
+        await using var sqlite = postgres ? null : new SqliteConnection("Data Source=:memory:");
+        if (sqlite is not null) await sqlite.OpenAsync();
+        await using PaymentContext db = postgres
+            ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database!.ConnectionString).Options)
+            : new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(sqlite!).UsePayPlannerSqliteMigrations().Options);
+        var previous = postgres ? "20261201041602_RecordTerminationReconciliationSignaturePostgres" : "20261201041552_RecordTerminationReconciliationSignature";
+        await db.Database.MigrateAsync(previous);
+
+        var contract = new Contract { Number = "ТЕСТ-РАЗНОГЛАСИЯ", Date = new DateTime(2026, 5, 1) };
+        db.Add(contract);
+        await db.SaveChangesAsync();
+        var draft = Draft(contract.Id, "Черновик до появления разногласий");
+        var version = new ContractTerminationReconciliationVersion
+        {
+            Id = Guid.NewGuid(),
+            Process = draft,
+            CompanyId = 1,
+            ClientId = 2,
+            PeriodFrom = new DateOnly(2026, 5, 1),
+            PeriodTo = new DateOnly(2026, 5, 31),
+            ContentSha256 = new string('F', 64),
+            SnapshotJson = "{}",
+            Pdf = "%PDF-1.4 before objections"u8.ToArray(),
+            PreparedByUserId = 3,
+            PreparedAtUtc = DateTime.UnixEpoch,
+        };
+        var file = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+        var signature = new ContractTerminationReconciliationSignature
+        {
+            Version = version,
+            CaseId = file.ClientCaseId,
+            SignedDocumentId = file.Id,
+            SignedDocumentVersion = file.Version,
+            RecordedByUserId = 3,
+            RecordedAtUtc = DateTime.UnixEpoch.AddDays(2),
+        };
+        db.AddRange(draft, version, signature);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        await db.Database.MigrateAsync();
+        Assert.False(db.Database.HasPendingModelChanges());
+        Assert.Empty(await db.ContractTerminationReconciliationObjections.ToArrayAsync());
+        db.Add(new ContractTerminationReconciliationObjection
+        {
+            VersionId = version.Id,
+            Details = "Спорная строка сверки",
+            RecordedByUserId = 4,
+            RecordedAtUtc = DateTime.UnixEpoch.AddDays(1),
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => db.ContractTerminationReconciliationObjections
+            .Where(item => item.VersionId == version.Id).ExecuteUpdateAsync(setters => setters.SetProperty(item => item.ResolutionVersionId, version.Id)));
+        await db.ContractTerminationReconciliationObjections.Where(item => item.VersionId == version.Id).ExecuteUpdateAsync(setters => setters
+            .SetProperty(item => item.ResolvedAtUtc, DateTime.UnixEpoch.AddDays(3))
+            .SetProperty(item => item.ResolvedByUserId, 5)
+            .SetProperty(item => item.ResolutionVersionId, version.Id));
+        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => db.ContractTerminationReconciliationSignatures
+            .Where(item => item.VersionId == version.Id).ExecuteDeleteAsync());
+        if (postgres)
+        {
+            var blocked = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(previous));
+            Assert.Equal(PostgresErrorCodes.CheckViolation, blocked.SqlState);
+        }
+        else
+        {
+            var blocked = await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(previous));
+            Assert.Equal(19, blocked.SqliteErrorCode);
+        }
+        var retained = await db.ContractTerminationReconciliationVersions.AsNoTracking().Include(item => item.Objection)
+            .ThenInclude(item => item!.ResolutionSignature).SingleAsync(item => item.Id == version.Id);
+        Assert.Equal(version.Pdf, retained.Pdf);
+        Assert.Equal("Спорная строка сверки", retained.Objection?.Details);
+        Assert.Equal(5, retained.Objection?.ResolvedByUserId);
+        Assert.Equal(file.Id, retained.Objection?.ResolutionSignature?.SignedDocumentId);
+    }
+
     private static ContractTerminationProcess Draft(int contractId, string terms)
         => new()
         {

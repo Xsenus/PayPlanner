@@ -276,6 +276,7 @@ public class PaymentContext : DbContext
     public DbSet<ContractTerminationReconciliationVersion> ContractTerminationReconciliationVersions => Set<ContractTerminationReconciliationVersion>();
     public DbSet<ContractTerminationReconciliationEmail> ContractTerminationReconciliationEmails => Set<ContractTerminationReconciliationEmail>();
     public DbSet<ContractTerminationReconciliationSignature> ContractTerminationReconciliationSignatures => Set<ContractTerminationReconciliationSignature>();
+    public DbSet<ContractTerminationReconciliationObjection> ContractTerminationReconciliationObjections => Set<ContractTerminationReconciliationObjection>();
     public DbSet<ClientReconciliationEmailDelivery> ClientReconciliationEmailDeliveries => Set<ClientReconciliationEmailDelivery>();
     public DbSet<ClientReconciliationSignature> ClientReconciliationSignatures => Set<ClientReconciliationSignature>();
     public DbSet<MoneyAccount> MoneyAccounts => Set<MoneyAccount>();
@@ -515,6 +516,19 @@ public class PaymentContext : DbContext
             entity.HasOne(signature => signature.SignedDocument).WithMany()
                 .HasForeignKey(signature => signature.SignedDocumentId).OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(signature => signature.SignedDocumentId).IsUnique();
+        });
+
+        modelBuilder.Entity<ContractTerminationReconciliationObjection>(entity =>
+        {
+            entity.ToTable(table => table.HasCheckConstraint("CK_TerminationReconciliationObjections_Resolution",
+                """ ("ResolvedAtUtc" IS NULL AND "ResolvedByUserId" IS NULL AND "ResolutionVersionId" IS NULL) OR ("ResolvedAtUtc" IS NOT NULL AND "ResolvedByUserId" IS NOT NULL AND "ResolutionVersionId" IS NOT NULL) """));
+            entity.HasKey(objection => objection.VersionId);
+            entity.Property(objection => objection.VersionId).ValueGeneratedNever();
+            entity.Property(objection => objection.Details).HasMaxLength(2000).IsRequired();
+            entity.HasOne(objection => objection.Version).WithOne(version => version.Objection)
+                .HasForeignKey<ContractTerminationReconciliationObjection>(objection => objection.VersionId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(objection => objection.ResolutionSignature).WithMany()
+                .HasForeignKey(objection => objection.ResolutionVersionId).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<ContractTerminationConfirmationRequest>(entity =>

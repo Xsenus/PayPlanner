@@ -55,7 +55,7 @@ export function ContractTerminationReconciliationPanel({
   const [reviewed, setReviewed] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [busy, setBusy] = useState<'calculate' | 'save' | 'download' | 'previewEmail' | 'sendEmail' | null>(null);
+  const [busy, setBusy] = useState<'calculate' | 'save' | 'download' | 'previewEmail' | 'sendEmail' | 'objection' | null>(null);
   const [emailPreview, setEmailPreview] = useState<(ClientReconciliationEmailPreview & { versionId: string; draftVersion: string }) | null>(null);
   const [archive, setArchive] = useState<{ items: ContractTerminationReconciliationVersion[]; hasMore: boolean }>();
   const [archiveError, setArchiveError] = useState('');
@@ -63,6 +63,9 @@ export function ContractTerminationReconciliationPanel({
   const [page, setPage] = useState(1);
   const [archiveAttempt, setArchiveAttempt] = useState(0);
   const [signatureVersionId, setSignatureVersionId] = useState<string | null>(null);
+  const [objectionEditor, setObjectionEditor] = useState<
+    { versionId: string; draftVersion: string; details: string } | { versionId: string; draftVersion: string; confirm: boolean } | null
+  >(null);
   const draftId = savedDraft?.id;
   const canSave = savedDraft && toDateInputValue(savedDraft.terminationDate) === date;
   const readSignatureCases = useCallback((search: string, page: number, signal: AbortSignal) =>
@@ -104,7 +107,7 @@ export function ContractTerminationReconciliationPanel({
         setPreview(null);
         setReviewed(false);
       }
-      setError(failure instanceof ApiHttpFailure && failure.status === 403
+      setError(action !== 'objection' && failure instanceof ApiHttpFailure && failure.status === 403
         ? 'Для акта нужен полный доступ к счетам, актам и платежам этой компании.' : extractDisplayErrorMessage(failure, fallback));
     } finally {
       request.current = null;
@@ -156,6 +159,8 @@ export function ContractTerminationReconciliationPanel({
 
   const previewEmail = (versionId: string) => {
     if (!canSend || !canSave || !savedDraft) return;
+    setSignatureVersionId(null);
+    setObjectionEditor(null);
     return run('previewEmail', 'Не удалось проверить адрес контрагента.', async (signal, isCurrent) => {
       setEmailPreview(null);
       const result = await apiService.getContractTerminationReconciliationEmailPreview(contractId, savedDraft.id, versionId, signal);
@@ -184,9 +189,29 @@ export function ContractTerminationReconciliationPanel({
     });
   };
 
+  const submitObjection = () => {
+    if (!canRecordSignature || !canSave || !savedDraft || !objectionEditor || objectionEditor.draftVersion !== savedDraft.version) return;
+    const editor = objectionEditor;
+    const input = { draftId: savedDraft.id, draftVersion: savedDraft.version };
+    const resolving = 'confirm' in editor;
+    if (resolving ? !editor.confirm : !editor.details.trim()) return;
+    return run('objection', 'Не удалось сохранить ответ клиента по акту сверки.', async (signal, isCurrent) => {
+      const objection = resolving
+        ? await apiService.resolveContractTerminationReconciliationObjection(contractId, editor.versionId, input, signal)
+        : await apiService.recordContractTerminationReconciliationObjection(contractId, editor.versionId, { ...input, details: editor.details.trim() }, signal);
+      if (!isCurrent()) return;
+      setArchive(previous => previous && {
+        ...previous, items: previous.items.map(item => item.id === editor.versionId ? { ...item, objection } : item),
+      });
+      setObjectionEditor(null);
+      onReadinessChanged();
+    });
+  };
+
   const movePage = (direction: number) => {
     setSignatureVersionId(null);
     setEmailPreview(null);
+    setObjectionEditor(null);
     setLoadingPage(true);
     setPage(value => value + direction);
   };
@@ -271,63 +296,117 @@ export function ContractTerminationReconciliationPanel({
         <div className="space-y-1 border-t border-slate-100 pt-2">
           <h4 className="font-medium">Сохранённые версии</h4>
           <ul className="divide-y divide-slate-100">
-            {archive.items.map(version => (
-              <li key={version.id} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
-                <div>
-                  <p>С {toRuDate(version.periodFrom)} по {toRuDate(version.periodTo)} · сохранён {formatDateTimeWithSecondsInTimeZone(version.preparedAtUtc)}</p>
-                  {version.signatureRecordedAtUtc ? (
-                    <p role="status" className="text-xs text-emerald-700">Подписанный экземпляр приложен {toRuDate(version.signatureRecordedAtUtc)}</p>
-                  ) : null}
-                  {version.emailDelivery ? (
-                    <p role="status" className="text-xs text-slate-600">{emailStatus[version.emailDelivery.state]} · {version.emailDelivery.recipient}</p>
-                  ) : null}
-                </div>
-                <div className="flex flex-wrap gap-3">
-                  <button type="button" disabled={busy !== null} onClick={() => void download(version.id)}
-                    className="font-medium text-blue-700 underline disabled:opacity-50">Скачать PDF</button>
-                  {version.signatureRecordedAtUtc && canReadSignature ? (
-                    <button type="button" disabled={busy !== null} onClick={() => void downloadSigned(version.id)}
-                      className="text-blue-700 underline disabled:opacity-50">Скачать подписанный акт</button>
-                  ) : null}
-                  {!version.signatureRecordedAtUtc && canRecordSignature && canSave ? (
-                    <button type="button" disabled={busy !== null || loadingPage}
-                      onClick={() => { setEmailPreview(null); setSignatureVersionId(version.id); }}
-                      className="text-blue-700 underline disabled:opacity-50">Приложить подписанный акт</button>
-                  ) : null}
-                  {canSend && canSave && !version.signatureRecordedAtUtc && version.periodTo === date
-                    && (!version.emailDelivery || version.emailDelivery.state === 'Unavailable') ? (
-                    <button type="button" disabled={busy !== null || loadingPage} onClick={() => void previewEmail(version.id)}
-                      className="font-medium text-blue-700 underline disabled:opacity-50">
-                      {version.emailDelivery ? 'Повторить отправку акта' : 'Отправить акт по почте'}
-                    </button>
-                  ) : null}
-                  {version.emailDelivery?.state === 'Sending' || version.emailDelivery?.state === 'Uncertain' ? (
-                    <button type="button" disabled={busy !== null || loadingPage}
-                      onClick={() => { setLoadingPage(true); setArchiveAttempt(value => value + 1); }}
-                      className="text-blue-700 underline disabled:opacity-50">Обновить статус акта</button>
-                  ) : null}
-                </div>
-                {signatureVersionId === version.id && !version.signatureRecordedAtUtc && canRecordSignature && canSave && savedDraft ? (
-                  <div className="basis-full">
-                    <SignedReconciliationEvidenceEditor key={`${savedDraft.id}:${savedDraft.version}:${version.id}`}
-                      contractId={contractId} scope={`termination-reconciliation-signature:${contractId}:${savedDraft.id}:${version.id}`}
-                      readCases={readSignatureCases}
-                      saveSignature={proof => apiService.recordContractTerminationReconciliationSignature(contractId, version.id, {
-                        draftId: savedDraft.id, draftVersion: savedDraft.version,
-                        caseId: proof.caseId, documentId: proof.id, documentVersion: proof.version,
-                      })}
-                      onClose={() => setSignatureVersionId(null)}
-                      onSaved={signed => {
-                        if (!owner.isCurrent()) return;
-                        setArchive(previous => previous && { ...previous, items: previous.items.map(item =>
-                          item.id === version.id ? { ...item, signatureRecordedAtUtc: signed.recordedAtUtc } : item) });
-                        setSignatureVersionId(null);
-                        onReadinessChanged();
-                      }} />
+            {archive.items.map(version => {
+              const editor = objectionEditor?.versionId === version.id && objectionEditor.draftVersion === savedDraft?.version
+                ? objectionEditor : null;
+              const objectionOpen = version.objection && !version.objection.resolvedAtUtc;
+              return (
+                <li key={version.id} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
+                  <div>
+                    <p>С {toRuDate(version.periodFrom)} по {toRuDate(version.periodTo)} · сохранён {formatDateTimeWithSecondsInTimeZone(version.preparedAtUtc)}</p>
+                    {version.signatureRecordedAtUtc ? (
+                      <p role="status" className="text-xs text-emerald-700">Подписанный экземпляр приложен {toRuDate(version.signatureRecordedAtUtc)}</p>
+                    ) : null}
+                    {version.emailDelivery ? (
+                      <p role="status" className="text-xs text-slate-600">{emailStatus[version.emailDelivery.state]} · {version.emailDelivery.recipient}</p>
+                    ) : null}
+                    {version.emailDelivery?.state === 'Sent' && !version.signatureRecordedAtUtc && !version.objection ? (
+                      <p className="text-xs text-slate-600">Ожидаем подписанный акт</p>
+                    ) : null}
+                    {version.objection ? (
+                      <div className="space-y-1 text-xs">
+                        <p role="status" className={objectionOpen ? 'font-medium text-amber-800' : 'text-emerald-700'}>
+                          {objectionOpen ? 'Есть разногласия' : 'Разногласия урегулированы'}
+                        </p>
+                        <p className="whitespace-pre-wrap break-words text-slate-700">{version.objection.details}</p>
+                      </div>
+                    ) : null}
                   </div>
-                ) : null}
-              </li>
-            ))}
+                  <div className="flex flex-wrap gap-3">
+                    <button type="button" disabled={busy !== null} onClick={() => void download(version.id)}
+                      className="font-medium text-blue-700 underline disabled:opacity-50">Скачать PDF</button>
+                    {version.signatureRecordedAtUtc && canReadSignature ? (
+                      <button type="button" disabled={busy !== null} onClick={() => void downloadSigned(version.id)}
+                        className="text-blue-700 underline disabled:opacity-50">Скачать подписанный акт</button>
+                    ) : null}
+                    {!version.signatureRecordedAtUtc && canRecordSignature && canSave ? (
+                      <button type="button" disabled={busy !== null || loadingPage}
+                        onClick={() => { setEmailPreview(null); setObjectionEditor(null); setSignatureVersionId(version.id); }}
+                        className="text-blue-700 underline disabled:opacity-50">Приложить подписанный акт</button>
+                    ) : null}
+                    {canRecordSignature && canSave && savedDraft && (objectionOpen || !version.objection && !version.signatureRecordedAtUtc) ? (
+                      <button type="button" disabled={busy !== null || loadingPage}
+                        onClick={() => {
+                          setEmailPreview(null);
+                          setSignatureVersionId(null);
+                          const target = { versionId: version.id, draftVersion: savedDraft.version };
+                          setObjectionEditor(objectionOpen ? { ...target, confirm: false } : { ...target, details: '' });
+                        }}
+                        className="text-blue-700 underline disabled:opacity-50">
+                        {objectionOpen ? 'Зафиксировать урегулирование' : 'Записать разногласия'}
+                      </button>
+                    ) : null}
+                    {canSend && canSave && !version.signatureRecordedAtUtc && version.periodTo === date
+                      && (!version.emailDelivery || version.emailDelivery.state === 'Unavailable') ? (
+                      <button type="button" disabled={busy !== null || loadingPage} onClick={() => void previewEmail(version.id)}
+                        className="font-medium text-blue-700 underline disabled:opacity-50">
+                        {version.emailDelivery ? 'Повторить отправку акта' : 'Отправить акт по почте'}
+                      </button>
+                    ) : null}
+                    {version.emailDelivery?.state === 'Sending' || version.emailDelivery?.state === 'Uncertain' ? (
+                      <button type="button" disabled={busy !== null || loadingPage}
+                        onClick={() => { setLoadingPage(true); setArchiveAttempt(value => value + 1); }}
+                        className="text-blue-700 underline disabled:opacity-50">Обновить статус акта</button>
+                    ) : null}
+                  </div>
+                  {editor && canRecordSignature && canSave ? (
+                    <div className="basis-full space-y-2 rounded border border-slate-200 p-2">
+                      {'details' in editor ? (
+                        <label className="block space-y-1">
+                          <span>С чем не согласен клиент</span>
+                          <textarea className="w-full rounded border border-slate-300 px-2 py-1" rows={3} maxLength={2000}
+                            disabled={busy !== null} value={editor.details}
+                            onChange={event => setObjectionEditor({ ...editor, details: event.target.value })} />
+                        </label>
+                      ) : (
+                        <label className="flex items-start gap-2">
+                          <SystemCheckbox disabled={busy !== null} checked={editor.confirm}
+                            onChange={event => setObjectionEditor({ ...editor, confirm: event.target.checked })} />
+                          Клиент снял разногласия и подписал актуальный акт. Подписанный экземпляр приложен.
+                        </label>
+                      )}
+                      <div className="flex gap-3">
+                        <button type="button" className="font-medium text-blue-700 underline disabled:opacity-50"
+                          disabled={busy !== null || ('details' in editor ? !editor.details.trim() : !editor.confirm)}
+                          onClick={() => void submitObjection()}>
+                          {'details' in editor ? 'Сохранить разногласия' : 'Подтвердить урегулирование'}
+                        </button>
+                        <button type="button" disabled={busy !== null} onClick={() => setObjectionEditor(null)}>Отмена</button>
+                      </div>
+                    </div>
+                  ) : null}
+                  {signatureVersionId === version.id && !version.signatureRecordedAtUtc && canRecordSignature && canSave && savedDraft ? (
+                    <div className="basis-full">
+                      <SignedReconciliationEvidenceEditor key={`${savedDraft.id}:${savedDraft.version}:${version.id}`}
+                        contractId={contractId} scope={`termination-reconciliation-signature:${contractId}:${savedDraft.id}:${version.id}`}
+                        readCases={readSignatureCases}
+                        saveSignature={proof => apiService.recordContractTerminationReconciliationSignature(contractId, version.id, {
+                          draftId: savedDraft.id, draftVersion: savedDraft.version,
+                          caseId: proof.caseId, documentId: proof.id, documentVersion: proof.version,
+                        })}
+                        onClose={() => setSignatureVersionId(null)}
+                        onSaved={signed => {
+                          if (!owner.isCurrent()) return;
+                          setArchive(previous => previous && { ...previous, items: previous.items.map(item =>
+                            item.id === version.id ? { ...item, signatureRecordedAtUtc: signed.recordedAtUtc } : item) });
+                          setSignatureVersionId(null);
+                          onReadinessChanged();
+                        }} />
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
           </ul>
           {page > 1 || archive.hasMore ? (
             <div className="flex gap-3">

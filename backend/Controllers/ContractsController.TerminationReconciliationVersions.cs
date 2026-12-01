@@ -22,7 +22,9 @@ public partial class ContractsController
         TerminationReconciliationVersionProjection = version => new(version.Id, version.PeriodFrom, version.PeriodTo, version.PreparedAtUtc,
             version.EmailDelivery == null ? null : new ClientReconciliationEmailDeliveryDto(version.EmailDelivery.State, version.EmailDelivery.Recipient,
                 version.EmailDelivery.RequestedAtUtc, version.EmailDelivery.CheckedAtUtc),
-            version.Signature != null ? version.Signature.RecordedAtUtc : null);
+            version.Signature != null ? version.Signature.RecordedAtUtc : null,
+            version.Objection != null ? new ContractTerminationReconciliationObjectionDto(version.Objection.Details, version.Objection.RecordedAtUtc,
+                version.Objection.ResolvedAtUtc, version.Objection.ResolutionVersionId) : null);
 
     private sealed record ReconciliationVersionPreparation(
         ReconciliationPreviewSource Source, ContractTerminationReconciliationVersionDto? Existing);
@@ -196,5 +198,6 @@ public partial class ContractsController
             PreparedAtUtc = DateTime.SpecifyKind(value.PreparedAtUtc, DateTimeKind.Utc),
             EmailDelivery = value.EmailDelivery is { } delivery ? NormalizeTerminationReconciliationEmail(delivery) : null,
             SignatureRecordedAtUtc = value.SignatureRecordedAtUtc is DateTime signedAt ? DateTime.SpecifyKind(signedAt, DateTimeKind.Utc) : null,
+            Objection = value.Objection is { } objection ? NormalizeTerminationObjection(objection) : null,
         };
 }

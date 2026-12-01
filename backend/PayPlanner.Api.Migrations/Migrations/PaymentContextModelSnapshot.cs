@@ -5046,6 +5046,41 @@ namespace PayPlanner.Api.Migrations
                     b.ToTable("ContractTerminationReconciliationEmails");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationObjection", b =>
+                {
+                    b.Property<Guid>("VersionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Details")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("RecordedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("RecordedByUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid?>("ResolutionVersionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("ResolvedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("ResolvedByUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("VersionId");
+
+                    b.HasIndex("ResolutionVersionId");
+
+                    b.ToTable("ContractTerminationReconciliationObjections", t =>
+                        {
+                            t.HasCheckConstraint("CK_TerminationReconciliationObjections_Resolution", " (\"ResolvedAtUtc\" IS NULL AND \"ResolvedByUserId\" IS NULL AND \"ResolutionVersionId\" IS NULL) OR (\"ResolvedAtUtc\" IS NOT NULL AND \"ResolvedByUserId\" IS NOT NULL AND \"ResolutionVersionId\" IS NOT NULL) ");
+                        });
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationSignature", b =>
                 {
                     b.Property<Guid>("VersionId")
@@ -15479,6 +15514,24 @@ namespace PayPlanner.Api.Migrations
                     b.Navigation("Version");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationObjection", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationReconciliationSignature", "ResolutionSignature")
+                        .WithMany()
+                        .HasForeignKey("ResolutionVersionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationReconciliationVersion", "Version")
+                        .WithOne("Objection")
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationReconciliationObjection", "VersionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("ResolutionSignature");
+
+                    b.Navigation("Version");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationSignature", b =>
                 {
                     b.HasOne("PayPlanner.Api.Models.ClientCaseDocument", "SignedDocument")
@@ -17283,6 +17336,8 @@ namespace PayPlanner.Api.Migrations
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationVersion", b =>
                 {
                     b.Navigation("EmailDelivery");
+
+                    b.Navigation("Objection");
 
                     b.Navigation("Signature");
                 });
