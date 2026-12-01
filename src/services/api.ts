@@ -3915,6 +3915,30 @@ export class ApiService {
     );
   }
 
+  async getContractTerminationReconciliationVersions(id: number, draftId: string, page: number, signal: AbortSignal) {
+    return this.request<{ items: ContractTerminationReconciliationVersion[]; hasMore: boolean }>(
+      `/contracts/${id}/termination-reconciliation/versions${buildQuery({ draftId, page })}`, { signal, cache: 'no-store' },
+    );
+  }
+
+  async saveContractTerminationReconciliationVersion(id: number, input: {
+    draftId: string; draftVersion: string; date: string; reviewVersion: string;
+  }, signal: AbortSignal) {
+    return this.request<ContractTerminationReconciliationVersion>(`/contracts/${id}/termination-reconciliation/versions`, {
+      method: 'POST', body: JSON.stringify({ ...input, reviewed: true }), signal,
+    });
+  }
+
+  async downloadContractTerminationReconciliationVersion(id: number, draftId: string, versionId: string, signal: AbortSignal) {
+    const token = getAuthToken();
+    const response = await fetch(
+      `${API_BASE_URL}/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/pdf${buildQuery({ draftId })}`,
+      { cache: 'no-store', signal, headers: token ? { Authorization: `Bearer ${token}` } : undefined },
+    );
+    if (!response.ok) throw new Error(await extractResponseErrorMessage(response) || `HTTP ${response.status}`);
+    return response.blob();
+  }
+
   async updateContractStatus(id: number, status: ContractStatus, reason?: string | null) {
     return this.request<Contract>(`/contracts/${id}/status`, {
       method: 'POST',
@@ -10196,6 +10220,7 @@ import type {
   ContractTerminationScheduleState,
   ContractTerminationSettlementPreview,
   ContractTerminationReconciliation,
+  ContractTerminationReconciliationVersion,
   InvoiceAccrualReversal,
   ContractTerminationConfirmationPreview,
   ContractTerminationConfirmationRequest,

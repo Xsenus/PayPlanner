@@ -4048,6 +4048,7 @@ export interface ContractTerminationReconciliation {
   returnedOrCredited: number;
   balance: number;
   rows: ContractTerminationReconciliationRow[];
+  reviewVersion?: string | null;
 }
 
 export interface ContractTerminationReconciliationRow {
@@ -4059,6 +4060,13 @@ export interface ContractTerminationReconciliationRow {
   amount: number;
   debit: number;
   credit: number;
+}
+
+export interface ContractTerminationReconciliationVersion {
+  id: string;
+  periodFrom: string;
+  periodTo: string;
+  preparedAtUtc: string;
 }
 
 export interface ContractTerminationClosingAct {

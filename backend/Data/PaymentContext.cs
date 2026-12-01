@@ -273,6 +273,7 @@ public class PaymentContext : DbContext
     public DbSet<MoneyOperation> MoneyOperations => Set<MoneyOperation>();
     public DbSet<BankLateInvoiceReceipt> BankLateInvoiceReceipts => Set<BankLateInvoiceReceipt>();
     public DbSet<ClientReconciliationVersion> ClientReconciliationVersions => Set<ClientReconciliationVersion>();
+    public DbSet<ContractTerminationReconciliationVersion> ContractTerminationReconciliationVersions => Set<ContractTerminationReconciliationVersion>();
     public DbSet<ClientReconciliationEmailDelivery> ClientReconciliationEmailDeliveries => Set<ClientReconciliationEmailDelivery>();
     public DbSet<ClientReconciliationSignature> ClientReconciliationSignatures => Set<ClientReconciliationSignature>();
     public DbSet<MoneyAccount> MoneyAccounts => Set<MoneyAccount>();
@@ -479,6 +480,18 @@ public class PaymentContext : DbContext
                 .HasFilter("\"CompletedAtUtc\" IS NULL")
                 .HasDatabaseName("IX_ContractTerminationProcesses_ActiveContract");
             entity.HasIndex(process => new { process.ContractId, process.CompletedAtUtc });
+        });
+
+        modelBuilder.Entity<ContractTerminationReconciliationVersion>(entity =>
+        {
+            entity.ToTable(table => table.HasCheckConstraint("CK_ContractTerminationReconciliationVersions_Party",
+                """ "CompanyId" > 0 AND ("ClientId" > 0 AND "LegalEntityId" IS NULL OR "ClientId" IS NULL AND "LegalEntityId" > 0) AND ("ClientId" IS NOT NULL OR "LegalEntityId" IS NOT NULL) """));
+            entity.HasKey(version => version.Id);
+            entity.Property(version => version.Id).ValueGeneratedNever();
+            entity.Property(version => version.ContentSha256).HasMaxLength(64);
+            entity.HasOne(version => version.Process).WithMany().HasForeignKey(version => version.ProcessId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(version => new { version.ProcessId, version.ContentSha256 }).IsUnique();
+            entity.HasIndex(version => new { version.ProcessId, version.PreparedAtUtc });
         });
 
         modelBuilder.Entity<ContractTerminationConfirmationRequest>(entity =>

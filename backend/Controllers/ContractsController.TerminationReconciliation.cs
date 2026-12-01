@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Extensions;
@@ -33,112 +34,132 @@ public partial class ContractsController
             if (contract is null) return NotFound();
             if (IsTerminationClosed(contract)) return Conflict(new { message = "Договор уже закрыт." });
 
-            var accounts = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Accounts, ct, requireApprovedUser: true);
-            var actsAccess = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Acts, ct, requireApprovedUser: true);
-            var money = await BankStatementImportAccess.ResolveAsync(_db, User, ct);
-            if (!HasCompleteSection(accounts) || !HasCompleteSection(actsAccess)
-                || money is not { Section.Permission.CanView: true, Visibility.SeesAll: true }) return Forbid();
-
-            var (party, partyError) = await ResolveTerminationReconciliationPartyAsync(contract, ct);
-            if (partyError is not null) return partyError;
-            var from = DateOnly.FromDateTime(contract.StartDate ?? contract.Date);
-            if (date < from) return BadRequest(new { message = "Дата расторжения раньше даты начала договора." });
-            var companyId = contract.SellerCompanyId;
-            if (companyId is null && money.OwnCompanyIds.Length == 1) companyId = money.OwnCompanyIds[0];
-            if (companyId is null)
-                return Conflict(new { message = "Укажите собственную компанию в карточке договора для расчёта акта сверки." });
-            if (!money.AllowedCompanyIds.Contains(companyId.Value)) return Forbid();
-            var company = await _db.LegalEntities.AsNoTracking().Where(item => item.Id == companyId)
-                .Select(item => item.FullName ?? item.ShortName).SingleOrDefaultAsync(ct);
-            if (string.IsNullOrWhiteSpace(company)) return Conflict(new { message = ReviewReconciliationLinks });
-            if (contract.SellerBranchId is int branchId && !await BankStatementImportAccess.UndeletedCompanyBranches(_db)
-                .AnyAsync(branch => branch.Id == branchId && branch.LegalEntityId == companyId, ct))
-                return Conflict(new { message = ReviewReconciliationLinks });
-
-            var invoices = GetContractInvoicePayments(contract)
-                .Where(item => item.Type == PaymentType.Income).ToArray();
-            var invoiceIds = invoices.Where(item => item.InvoiceId.HasValue).Select(item => item.InvoiceId!.Value).ToArray();
-            var payments = contract.Payments.Concat(contract.ContractPayments.Select(link => link.Payment))
-                .Concat(invoices).Concat(invoices.SelectMany(invoice => invoice.Invoice?.Payments ?? []))
-                .DistinctBy(item => item.Id)
-                .Where(item => item.Type == PaymentType.Income || item.InvoiceId.HasValue && invoiceIds.Contains(item.InvoiceId.Value)).ToArray();
-            var paymentIds = payments.Select(item => item.Id).ToArray();
-            if (payments.Length > ReconciliationSourceLimit || invoices.Length > ReconciliationSourceLimit)
-                return Conflict(new { message = "В договоре слишком много связанных документов для одного расчёта акта сверки." });
-            if (invoiceIds.Distinct().Count() != invoiceIds.Length
-                || invoices.Any(invoice => invoice.InvoiceId.HasValue && invoice.Invoice?.Payments.All(item => item.Id != invoice.Id) != false)
-                || payments.Any(item => item.Type != PaymentType.Income || item.ContractId.HasValue && item.ContractId != id
-                    || item.ClientId.HasValue && item.ClientId != party!.ClientId
-                    || item.LegalEntityId.HasValue && item.LegalEntityId != party!.LegalEntityId
-                    || item.SellerCompanyId.HasValue && item.SellerCompanyId != companyId
-                    || item.SellerBranchId.HasValue && item.SellerBranchId != contract.SellerBranchId
-                    || item.DocumentKind == DocumentKind.Invoice && invoices.All(invoice => invoice.Id != item.Id)
-                    || item.InvoiceId.HasValue && !invoiceIds.Contains(item.InvoiceId.Value)))
-                return Conflict(new { message = ReviewReconciliationLinks });
-
-            var directActIds = contract.ContractActs.Select(link => link.ActId).ToArray();
-            var through = date.ToDateTime(TimeOnly.MaxValue);
-            var acts = await _db.Acts.AsNoTracking().Where(item => item.Date <= through
-                    && (directActIds.Contains(item.Id) || item.InvoiceId.HasValue && paymentIds.Contains(item.InvoiceId.Value)
-                        || item.OriginalAct != null && (directActIds.Contains(item.OriginalAct.Id)
-                            || item.OriginalAct.InvoiceId.HasValue && paymentIds.Contains(item.OriginalAct.InvoiceId.Value))))
-                .OrderBy(item => item.Id).Take(ReconciliationSourceLimit + 1).ToArrayAsync(ct);
-            if (acts.Length > ReconciliationSourceLimit)
-                return Conflict(new { message = "В договоре слишком много актов для одного расчёта." });
-            if (acts.Any(item => item.ClientId.HasValue && item.ClientId != party!.ClientId
-                    || item.LegalEntityId.HasValue && item.LegalEntityId != party!.LegalEntityId
-                    || item.SellerCompanyId.HasValue && item.SellerCompanyId != companyId
-                    || item.SellerBranchId.HasValue && item.SellerBranchId != contract.SellerBranchId
-                    || item.InvoiceId.HasValue && !paymentIds.Contains(item.InvoiceId.Value)))
-                return Conflict(new { message = ReviewReconciliationLinks });
-
-            // Ordinary allocated receipts, late receipts and their confirmed refunds share one cash history.
-            var facts = _db.MoneyOperations.AsNoTracking().Where(item => item.AccountingType == MoneyOperationAccountingType.Fact
-                && (item.LinkedInvoiceId.HasValue && invoiceIds.Contains(item.LinkedInvoiceId.Value)
-                    || item.LateInvoiceReceipt != null && item.LateInvoiceReceipt.InvoiceId.HasValue
-                        && invoiceIds.Contains(item.LateInvoiceReceipt.InvoiceId.Value)
-                    || item.ConfirmedLateReceiptRefund != null && item.ConfirmedLateReceiptRefund.InvoiceId.HasValue
-                        && invoiceIds.Contains(item.ConfirmedLateReceiptRefund.InvoiceId.Value)));
-            var movements = await facts.OrderBy(item => item.Id).Take(ReconciliationSourceLimit + 1)
-                .Select(item => new ReconciliationMovement(item.Id,
-                    (item.LinkedInvoiceId ?? item.LateInvoiceReceipt!.InvoiceId ?? item.ConfirmedLateReceiptRefund!.InvoiceId)!.Value,
-                    item.MoneyAccount != null ? item.MoneyAccount.CompanyId : null, item.Date, item.PaymentOrderNumber,
-                    item.Amount, item.Currency, item.MatchStatus, item.Direction, item.LateInvoiceReceipt != null,
-                    item.ConfirmedLateReceiptRefund != null, item.Source == MoneyOperationSource.Bank && item.SourceMovementKey != null
-                        && item.BankStatementImportBatch != null && item.BankStatementImportBatch.CompanyId == companyId
-                        && item.BankStatementImportBatch.MoneyAccountId == item.MoneyAccountId,
-                    item.LateInvoiceReceipt!.BalanceTransactionId)).ToArrayAsync(ct);
-            if (movements.Length > ReconciliationSourceLimit)
-                return Conflict(new { message = "В договоре слишком много денежных операций для одного расчёта." });
-            if (movements.Any(item => item.CompanyId != companyId))
-                return Conflict(new { message = ReviewReconciliationLinks });
-            var permittedCount = await BankStatementImportAccess.ScopeMoneyOperations(_db, facts, money).CountAsync(ct);
-            if (permittedCount != movements.Length) return Forbid();
-
-            var balanceRows = await _db.ClientBalanceTransactions.AsNoTracking()
-                .Where(item => (item.InvoiceId.HasValue && invoiceIds.Contains(item.InvoiceId.Value)
-                        || item.PaymentId.HasValue && paymentIds.Contains(item.PaymentId.Value)))
-                .OrderBy(item => item.Id).Take(ReconciliationSourceLimit + 1).ToArrayAsync(ct);
-            if (balanceRows.Length > ReconciliationSourceLimit || balanceRows.Any(item =>
-                item.SellerCompanyId.HasValue && item.SellerCompanyId != companyId
-                || item.ClientId.HasValue && item.ClientId != party!.ClientId
-                || item.LegalEntityId.HasValue && item.LegalEntityId != party!.LegalEntityId))
-                return Conflict(new { message = ReviewReconciliationLinks });
-
-            var reversals = await ReadTerminationReversalsAsync(contract, ct);
-            var (rows, issue) = BuildTerminationReconciliationRows(invoices, payments, acts, movements, balanceRows, reversals, date);
-            if (issue is not null) return Conflict(new { message = issue });
+            var result = await CalculateTerminationReconciliationAsync(contract, date, ct);
+            if (result.Result is { } error) return error;
+            var source = result.Value!;
             await lease.CommitAsync(ct);
-            var opening = rows!.Where(row => row.Date < from).Sum(row => row.Debit - row.Credit);
-            var period = rows!.Where(row => row.Date >= from).OrderBy(row => row.Date).ThenBy(row => row.Kind, StringComparer.Ordinal)
-                .ThenBy(row => row.SourceId).ToArray();
-            return Ok(new ContractTerminationReconciliationDto(company, party!.Name, from, date, opening,
-                period.Where(row => row.Kind is "invoice" or "act" or "accrual").Sum(row => row.Debit),
-                period.Where(row => row.Kind == "adjustment").Sum(row => row.Debit),
-                period.Sum(row => row.Credit),
-                period.Where(row => row.Kind is "refund" or "creditTransfer").Sum(row => row.Debit),
-                opening + period.Sum(row => row.Debit - row.Credit), period));
+            return Ok(source.Preview with { ReviewVersion = ReconciliationPreviewProtector().Protect(HashReconciliationPreview(source)) });
         }, ct);
+    }
+
+    private sealed record ReconciliationPreviewSource(int CompanyId, int? ClientId, int? LegalEntityId, int? BranchId,
+        string ContractNumber, ContractTerminationReconciliationDto Preview);
+
+    private async Task<ActionResult<ReconciliationPreviewSource>> CalculateTerminationReconciliationAsync(
+        Contract contract, DateOnly date, CancellationToken ct)
+    {
+        var id = contract.Id;
+        var money = await ResolveTerminationReconciliationAccessAsync(ct);
+        if (money is null) return Forbid();
+
+        var (party, partyError) = await ResolveTerminationReconciliationPartyAsync(contract, ct);
+        if (partyError is not null) return partyError;
+        var from = DateOnly.FromDateTime(contract.StartDate ?? contract.Date);
+        if (date < from) return BadRequest(new { message = "Дата расторжения раньше даты начала договора." });
+        var companyId = contract.SellerCompanyId;
+        if (companyId is null && money.OwnCompanyIds.Length == 1) companyId = money.OwnCompanyIds[0];
+        if (companyId is null)
+            return Conflict(new { message = "Укажите собственную компанию в карточке договора для расчёта акта сверки." });
+        if (!money.AllowedCompanyIds.Contains(companyId.Value)) return Forbid();
+        var company = await _db.LegalEntities.AsNoTracking().Where(item => item.Id == companyId)
+            .Select(item => item.FullName ?? item.ShortName).SingleOrDefaultAsync(ct);
+        if (string.IsNullOrWhiteSpace(company)) return Conflict(new { message = ReviewReconciliationLinks });
+        if (contract.SellerBranchId is int branchId && !await BankStatementImportAccess.UndeletedCompanyBranches(_db)
+            .AnyAsync(branch => branch.Id == branchId && branch.LegalEntityId == companyId, ct))
+            return Conflict(new { message = ReviewReconciliationLinks });
+
+        var invoices = GetContractInvoicePayments(contract)
+            .Where(item => item.Type == PaymentType.Income).ToArray();
+        var invoiceIds = invoices.Where(item => item.InvoiceId.HasValue).Select(item => item.InvoiceId!.Value).ToArray();
+        var payments = contract.Payments.Concat(contract.ContractPayments.Select(link => link.Payment))
+            .Concat(invoices).Concat(invoices.SelectMany(invoice => invoice.Invoice?.Payments ?? []))
+            .DistinctBy(item => item.Id)
+            .Where(item => item.Type == PaymentType.Income || item.InvoiceId.HasValue && invoiceIds.Contains(item.InvoiceId.Value)).ToArray();
+        var paymentIds = payments.Select(item => item.Id).ToArray();
+        if (payments.Length > ReconciliationSourceLimit || invoices.Length > ReconciliationSourceLimit)
+            return Conflict(new { message = "В договоре слишком много связанных документов для одного расчёта акта сверки." });
+        if (invoiceIds.Distinct().Count() != invoiceIds.Length
+            || invoices.Any(invoice => invoice.InvoiceId.HasValue && invoice.Invoice?.Payments.All(item => item.Id != invoice.Id) != false)
+            || payments.Any(item => item.Type != PaymentType.Income || item.ContractId.HasValue && item.ContractId != id
+                || item.ClientId.HasValue && item.ClientId != party!.ClientId
+                || item.LegalEntityId.HasValue && item.LegalEntityId != party!.LegalEntityId
+                || item.SellerCompanyId.HasValue && item.SellerCompanyId != companyId
+                || item.SellerBranchId.HasValue && item.SellerBranchId != contract.SellerBranchId
+                || item.DocumentKind == DocumentKind.Invoice && invoices.All(invoice => invoice.Id != item.Id)
+                || item.InvoiceId.HasValue && !invoiceIds.Contains(item.InvoiceId.Value)))
+            return Conflict(new { message = ReviewReconciliationLinks });
+
+        var directActIds = contract.ContractActs.Select(link => link.ActId).ToArray();
+        var through = date.ToDateTime(TimeOnly.MaxValue);
+        var acts = await _db.Acts.AsNoTracking().Where(item => item.Date <= through
+                && (directActIds.Contains(item.Id) || item.InvoiceId.HasValue && paymentIds.Contains(item.InvoiceId.Value)
+                    || item.OriginalAct != null && (directActIds.Contains(item.OriginalAct.Id)
+                        || item.OriginalAct.InvoiceId.HasValue && paymentIds.Contains(item.OriginalAct.InvoiceId.Value))))
+            .OrderBy(item => item.Id).Take(ReconciliationSourceLimit + 1).ToArrayAsync(ct);
+        if (acts.Length > ReconciliationSourceLimit)
+            return Conflict(new { message = "В договоре слишком много актов для одного расчёта." });
+        if (acts.Any(item => item.ClientId.HasValue && item.ClientId != party!.ClientId
+                || item.LegalEntityId.HasValue && item.LegalEntityId != party!.LegalEntityId
+                || item.SellerCompanyId.HasValue && item.SellerCompanyId != companyId
+                || item.SellerBranchId.HasValue && item.SellerBranchId != contract.SellerBranchId
+                || item.InvoiceId.HasValue && !paymentIds.Contains(item.InvoiceId.Value)))
+            return Conflict(new { message = ReviewReconciliationLinks });
+
+        // Ordinary allocated receipts, late receipts and their confirmed refunds share one cash history.
+        var facts = _db.MoneyOperations.AsNoTracking().Where(item => item.AccountingType == MoneyOperationAccountingType.Fact
+            && (item.LinkedInvoiceId.HasValue && invoiceIds.Contains(item.LinkedInvoiceId.Value)
+                || item.LateInvoiceReceipt != null && item.LateInvoiceReceipt.InvoiceId.HasValue
+                    && invoiceIds.Contains(item.LateInvoiceReceipt.InvoiceId.Value)
+                || item.ConfirmedLateReceiptRefund != null && item.ConfirmedLateReceiptRefund.InvoiceId.HasValue
+                    && invoiceIds.Contains(item.ConfirmedLateReceiptRefund.InvoiceId.Value)));
+        var movements = await facts.OrderBy(item => item.Id).Take(ReconciliationSourceLimit + 1)
+            .Select(item => new ReconciliationMovement(item.Id,
+                (item.LinkedInvoiceId ?? item.LateInvoiceReceipt!.InvoiceId ?? item.ConfirmedLateReceiptRefund!.InvoiceId)!.Value,
+                item.MoneyAccount != null ? item.MoneyAccount.CompanyId : null, item.Date, item.PaymentOrderNumber,
+                item.Amount, item.Currency, item.MatchStatus, item.Direction, item.LateInvoiceReceipt != null,
+                item.ConfirmedLateReceiptRefund != null, item.Source == MoneyOperationSource.Bank && item.SourceMovementKey != null
+                    && item.BankStatementImportBatch != null && item.BankStatementImportBatch.CompanyId == companyId
+                    && item.BankStatementImportBatch.MoneyAccountId == item.MoneyAccountId,
+                item.LateInvoiceReceipt!.BalanceTransactionId)).ToArrayAsync(ct);
+        if (movements.Length > ReconciliationSourceLimit)
+            return Conflict(new { message = "В договоре слишком много денежных операций для одного расчёта." });
+        if (movements.Any(item => item.CompanyId != companyId))
+            return Conflict(new { message = ReviewReconciliationLinks });
+        var permittedCount = await BankStatementImportAccess.ScopeMoneyOperations(_db, facts, money).CountAsync(ct);
+        if (permittedCount != movements.Length) return Forbid();
+
+        var balanceRows = await _db.ClientBalanceTransactions.AsNoTracking()
+            .Where(item => (item.InvoiceId.HasValue && invoiceIds.Contains(item.InvoiceId.Value)
+                    || item.PaymentId.HasValue && paymentIds.Contains(item.PaymentId.Value)))
+            .OrderBy(item => item.Id).Take(ReconciliationSourceLimit + 1).ToArrayAsync(ct);
+        if (balanceRows.Length > ReconciliationSourceLimit || balanceRows.Any(item =>
+            item.SellerCompanyId.HasValue && item.SellerCompanyId != companyId
+            || item.ClientId.HasValue && item.ClientId != party!.ClientId
+            || item.LegalEntityId.HasValue && item.LegalEntityId != party!.LegalEntityId))
+            return Conflict(new { message = ReviewReconciliationLinks });
+
+        var reversals = await ReadTerminationReversalsAsync(contract, ct);
+        var (rows, issue) = BuildTerminationReconciliationRows(invoices, payments, acts, movements, balanceRows, reversals, date);
+        if (issue is not null) return Conflict(new { message = issue });
+        var opening = rows!.Where(row => row.Date < from).Sum(row => row.Debit - row.Credit);
+        var period = rows!.Where(row => row.Date >= from).OrderBy(row => row.Date).ThenBy(row => row.Kind, StringComparer.Ordinal)
+            .ThenBy(row => row.SourceId).ToArray();
+        var preview = new ContractTerminationReconciliationDto(company, party!.Name, from, date, opening,
+            period.Where(row => row.Kind is "invoice" or "act" or "accrual").Sum(row => row.Debit),
+            period.Where(row => row.Kind == "adjustment").Sum(row => row.Debit),
+            period.Sum(row => row.Credit),
+            period.Where(row => row.Kind is "refund" or "creditTransfer").Sum(row => row.Debit),
+            opening + period.Sum(row => row.Debit - row.Credit), period);
+        return new ReconciliationPreviewSource(companyId.Value, party.ClientId, party.LegalEntityId, contract.SellerBranchId, contract.Number, preview);
+    }
+
+    private async Task<BankStatementImportAccessContext?> ResolveTerminationReconciliationAccessAsync(CancellationToken ct)
+    {
+        var accounts = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Accounts, ct, requireApprovedUser: true);
+        var acts = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Acts, ct, requireApprovedUser: true);
+        if (!HasCompleteSection(accounts) || !HasCompleteSection(acts)) return null;
+        var money = await BankStatementImportAccess.ResolveAsync(_db, User, ct);
+        return money is { Section.Permission.CanView: true, Visibility.SeesAll: true } ? money : null;
     }
 
     private static bool HasCompleteSection(SectionAccessContext? access)

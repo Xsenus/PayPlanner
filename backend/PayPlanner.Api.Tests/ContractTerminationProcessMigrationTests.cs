@@ -223,6 +223,63 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         Assert.Equal(stamp, (await db.ClientReconciliationSignatures.AsNoTracking().SingleAsync()).EscalatedAtUtc);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TerminationReconciliationArchiveUpgradeRetainsDraftAndProtectsSavedPdf(bool postgres)
+    {
+        await using var database = postgres ? await template.CreateDatabaseAsync("pp_term_archive_migration_") : null;
+        await using var sqlite = postgres ? null : new SqliteConnection("Data Source=:memory:");
+        if (sqlite is not null) await sqlite.OpenAsync();
+        await using PaymentContext db = postgres
+            ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database!.ConnectionString).Options)
+            : new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(sqlite!).UsePayPlannerSqliteMigrations().Options);
+        var previous = postgres ? "20261201022156_EscalateClientReconciliationSignaturePostgres" : "20261201022148_EscalateClientReconciliationSignature";
+        await db.Database.MigrateAsync(previous);
+        var contract = new Contract { Number = "ТЕСТ-АРХИВ-МИГРАЦИЯ", Date = new DateTime(2026, 5, 1) };
+        db.Add(contract);
+        await db.SaveChangesAsync();
+        var draft = Draft(contract.Id, "Условия до обновления");
+        db.Add(draft);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        await db.Database.MigrateAsync();
+        Assert.False(db.Database.HasPendingModelChanges());
+        Assert.Equal(draft.Terms, (await db.ContractTerminationProcesses.AsNoTracking().SingleAsync(item => item.Id == draft.Id)).Terms);
+        var version = new ContractTerminationReconciliationVersion
+        {
+            Id = Guid.NewGuid(),
+            ProcessId = draft.Id,
+            CompanyId = 1,
+            ClientId = 2,
+            PeriodFrom = new DateOnly(2026, 5, 1),
+            PeriodTo = new DateOnly(2026, 5, 31),
+            ContentSha256 = new string('A', 64),
+            SnapshotJson = "{}",
+            Pdf = "%PDF-1.4 test"u8.ToArray(),
+            PreparedByUserId = 3,
+            PreparedAtUtc = DateTime.UnixEpoch,
+        };
+        db.Add(version);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => db.ContractTerminationProcesses
+            .Where(item => item.Id == draft.Id).ExecuteDeleteAsync());
+        if (postgres)
+        {
+            var blocked = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(previous));
+            Assert.Equal(PostgresErrorCodes.CheckViolation, blocked.SqlState);
+        }
+        else
+        {
+            var blocked = await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(previous));
+            Assert.Equal(19, blocked.SqliteErrorCode);
+        }
+        Assert.Equal(version.Pdf, (await db.ContractTerminationReconciliationVersions.AsNoTracking()
+            .SingleAsync(item => item.Id == version.Id)).Pdf);
+    }
+
     private static ContractTerminationProcess Draft(int contractId, string terms)
         => new()
         {

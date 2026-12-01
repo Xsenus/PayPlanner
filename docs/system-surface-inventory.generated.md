@@ -6,9 +6,9 @@
 ## Сводка
 
 - Разделов frontend: 55.
-- Backend-контроллеров: 125.
-- HTTP endpoints: 998; с прямой тестовой связью: 712.
-- HTTP endpoints с точной ссылкой из документации: 282; критичных без такой ссылки: 542.
+- Backend-контроллеров: 126.
+- HTTP endpoints: 1001; с прямой тестовой связью: 715.
+- HTTP endpoints с точной ссылкой из документации: 282; критичных без такой ссылки: 543.
 - Критичных endpoints без прямой тестовой связи: 238.
 - Реальных HTML-форм: 24; с найденной тестовой связью: 19.
 - Фоновых сервисов: 36; с найденной тестовой связью: 29.
@@ -207,6 +207,7 @@
 | ContractsController | backend/Controllers/ContractsController.TerminationInvoices.cs | 0 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationReconciliation.cs | 1 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationReconciliationRows.cs | 0 | не задано | да |
+| ContractsController | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs | 3 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationRequest.cs | 0 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationReversal.cs | 1 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationSettlementPreview.cs | 0 | не задано | да |
@@ -768,7 +769,10 @@
 | PUT | api/[controller]/{id:int} | ContractsController | Update | backend/Controllers/ContractsController.cs:1628 | [Authorize] | да | нет |
 | DELETE | api/[controller]/{id:int} | ContractsController | Delete | backend/Controllers/ContractsController.cs:1716 | [Authorize] | да | нет |
 | PUT | api/[controller]/{id:int}/seller | ContractsController | SetSeller | backend/Controllers/ContractsController.cs:2022 | [Authorize] | да | нет |
-| GET | {id:int}/termination-reconciliation/preview | ContractsController | GetTerminationReconciliation | backend/Controllers/ContractsController.TerminationReconciliation.cs:21 | не задано | да | нет |
+| GET | {id:int}/termination-reconciliation/preview | ContractsController | GetTerminationReconciliation | backend/Controllers/ContractsController.TerminationReconciliation.cs:22 | не задано | да | нет |
+| POST | {id:int}/termination-reconciliation/versions | ContractsController | SaveTerminationReconciliationVersion | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs:32 | не задано | да | нет |
+| GET | {id:int}/termination-reconciliation/versions | ContractsController | GetTerminationReconciliationVersions | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs:141 | не задано | да | нет |
+| GET | {id:int}/termination-reconciliation/versions/{versionId:guid}/pdf | ContractsController | DownloadTerminationReconciliationVersion | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs:157 | не задано | да | нет |
 | POST | {id:int}/termination-invoices/{paymentId:int}/reversal | ContractsController | PostTerminationReversal | backend/Controllers/ContractsController.TerminationReversal.cs:21 | не задано | да | нет |
 | GET | api/integrations/dadata/settings | DadataIntegrationSettingsController | Get | backend/Controllers/DadataIntegrationSettingsController.cs:26 | [Authorize] | да | нет |
 | PUT | api/integrations/dadata/settings | DadataIntegrationSettingsController | Update | backend/Controllers/DadataIntegrationSettingsController.cs:61 | [Authorize] | да | нет |

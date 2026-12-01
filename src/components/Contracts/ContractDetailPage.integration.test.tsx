@@ -125,6 +125,9 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getClientsV2: vi.fn(),
     getContractTerminationCheck: vi.fn(),
     getContractTerminationReconciliation: vi.fn(),
+    getContractTerminationReconciliationVersions: vi.fn(),
+    saveContractTerminationReconciliationVersion: vi.fn(),
+    downloadContractTerminationReconciliationVersion: vi.fn(),
     getContractTerminationCases: vi.fn(),
     getContractTerminationConfirmationPreview: vi.fn(),
     requestContractTerminationConfirmation: vi.fn(),
@@ -200,6 +203,9 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getClientsV2).mockReset();
     vi.mocked(apiService.getContractTerminationCheck).mockReset();
     vi.mocked(apiService.getContractTerminationReconciliation).mockReset();
+    vi.mocked(apiService.getContractTerminationReconciliationVersions).mockReset().mockResolvedValue({ items: [], hasMore: false });
+    vi.mocked(apiService.saveContractTerminationReconciliationVersion).mockReset();
+    vi.mocked(apiService.downloadContractTerminationReconciliationVersion).mockReset();
     vi.mocked(apiService.saveContractTerminationDraft).mockReset();
     vi.mocked(apiService.changeContractTerminationInstallmentSuspension).mockReset();
     vi.mocked(apiService.getContractTerminationSettlementPreview).mockReset();
@@ -1142,6 +1148,48 @@ describe('ContractDetailPage integration', () => {
     expect(form.getByText('Задолженность клиента')).toBeTruthy();
     await act(async () => finishFirst({ ...preview, through: '2026-05-22', companyName: 'Устаревший расчёт' }));
     expect(form.queryByText(/Устаревший расчёт/)).toBeNull();
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
+  });
+
+  it('saves the reviewed reconciliation to the active draft and downloads the same version after reopening', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
+      hasUnpaidInvoices: false, version: 'reviewed-invoices',
+      draft: { id: 'draft-1', version: 'draft-v1', step: 'Conditions', needsReview: false,
+        terminationDate: '2026-05-23', updatedAtUtc: '2026-05-20T10:00:00Z' },
+    });
+    vi.mocked(apiService.getContractTerminationReconciliation).mockResolvedValue({
+      companyName: 'Организация из сверки', counterpartyName: 'Контрагент из сверки',
+      from: '2026-02-01', through: '2026-05-23', openingBalance: 0, charged: 110, adjustments: 0,
+      paid: 0, returnedOrCredited: 0, balance: 110, rows: [], reviewVersion: 'reviewed-reconciliation',
+    });
+    const archived = { id: '11111111-2222-3333-4444-555555555555', periodFrom: '2026-02-01', periodTo: '2026-05-23',
+      preparedAtUtc: '2026-05-20T11:15:00Z' };
+    const versions = vi.mocked(apiService.getContractTerminationReconciliationVersions);
+    versions.mockResolvedValueOnce({ items: [], hasMore: false }).mockResolvedValue({ items: [archived], hasMore: false });
+    vi.mocked(apiService.saveContractTerminationReconciliationVersion).mockResolvedValue(archived);
+    const pdf = new Blob(['%PDF-archived'], { type: 'application/pdf' });
+    vi.mocked(apiService.downloadContractTerminationReconciliationVersion).mockResolvedValue(pdf);
+
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    fireEvent.click(await form.findByRole('button', { name: 'Рассчитать акт сверки' }));
+    const save = await form.findByRole('button', { name: 'Сохранить PDF акта' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.click(form.getByRole('checkbox', { name: 'Проверил суммы и операции за выбранный период' }));
+    fireEvent.click(save);
+    expect(apiService.saveContractTerminationReconciliationVersion).toHaveBeenCalledWith(77, {
+      draftId: 'draft-1', draftVersion: 'draft-v1', date: '2026-05-23', reviewVersion: 'reviewed-reconciliation',
+    }, expect.any(AbortSignal));
+    expect(await form.findByText(/Версия акта сохранена/)).toBeTruthy();
+    await form.findByRole('button', { name: 'Скачать PDF' });
+    fireEvent.click(form.getByRole('button', { name: 'Закрыть' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Продолжить расторжение' }));
+    const reopened = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    fireEvent.click(await reopened.findByRole('button', { name: 'Скачать PDF' }));
+    expect(apiService.downloadContractTerminationReconciliationVersion).toHaveBeenCalledWith(77, 'draft-1', archived.id, expect.any(AbortSignal));
+    await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(pdf));
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
 

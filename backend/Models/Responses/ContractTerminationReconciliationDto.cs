@@ -5,4 +5,12 @@ public sealed record ContractTerminationReconciliationRowDto(DateOnly Date, stri
 
 public sealed record ContractTerminationReconciliationDto(string CompanyName, string CounterpartyName, DateOnly From, DateOnly Through,
     decimal OpeningBalance, decimal Charged, decimal Adjustments, decimal Paid, decimal ReturnedOrCredited, decimal Balance,
-    IReadOnlyList<ContractTerminationReconciliationRowDto> Rows);
+    IReadOnlyList<ContractTerminationReconciliationRowDto> Rows)
+{
+    public string? ReviewVersion { get; init; }
+}
+
+public sealed record ContractTerminationReconciliationVersionDto(Guid Id, DateOnly PeriodFrom, DateOnly PeriodTo, DateTime PreparedAtUtc);
+
+public sealed record ContractTerminationReconciliationVersionsDto(
+    IReadOnlyList<ContractTerminationReconciliationVersionDto> Items, bool HasMore);

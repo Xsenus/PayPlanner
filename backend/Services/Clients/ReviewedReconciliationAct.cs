@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Text;
 using PayPlanner.Api.Models.Requests;
+using PayPlanner.Api.Models.Responses;
 
 namespace PayPlanner.Api.Services.Clients;
 
@@ -75,6 +76,55 @@ internal static class ReviewedReconciliationAct
         html.Append($"<p>Дебет за период: {Money(request.Rows.Sum(row => row.Debit))}. Кредит за период: {Money(request.Rows.Sum(row => row.Credit))}.</p>");
         html.Append($"<p>Конечное сальдо по акту: {Money(balance)}. Расчёты завершены.</p>");
         html.Append($"<div class=signature><p>{Encode(issuer)} ____________________</p><p>{Encode(client)} ____________________</p></div></html>");
+        return html.ToString();
+    }
+
+    public static string RenderTermination(ContractTerminationReconciliationDto act, string contract)
+    {
+        var html = new StringBuilder("""
+            <!doctype html><html lang="ru"><meta charset="utf-8"><title>Акт сверки при расторжении</title>
+            <style>
+            @page { size: A4; margin: 14mm; }
+            body { font: 11pt Arial,sans-serif; color: #182134; }
+            h1 { font-size: 16pt; } table { border-collapse: collapse; width: 100%; }
+            th,td { border: 1px solid #9da8b8; padding: 5px; overflow-wrap: anywhere; }
+            th { background: #edf1f6; text-align: left; } .date,.money { white-space: nowrap; }
+            .money { text-align: right; } tr,.signature { break-inside: avoid; } .signature { margin-top: 24px; }
+            </style><h1>Акт сверки взаимных расчётов при расторжении договора</h1>
+            """);
+        html.Append($"<p>{Encode(act.CompanyName)} и {Encode(act.CounterpartyName)}<br>Договор № {Encode(contract)}<br>");
+        html.Append($"Период с {Date(act.From)} по {Date(act.Through)}. Валюта расчётов: рубли.</p>");
+        html.Append($"<p>Начальное сальдо: {Money(act.OpeningBalance)}</p>");
+        html.Append("<table><thead><tr><th>Дата</th><th>Документ и операция</th><th>Сумма</th><th>Дебет</th><th>Кредит</th><th>Сальдо</th></tr></thead><tbody>");
+        var balance = act.OpeningBalance;
+        foreach (var row in act.Rows)
+        {
+            balance += row.Debit - row.Credit;
+            var label = row.Kind switch
+            {
+                "invoice" => "Счёт",
+                "act" => "Начисление по акту",
+                "linkedAct" => "Акт учтён в счёте",
+                "accrual" => "Начисление",
+                "adjustment" => "Изменение начисления",
+                "receipt" => "Поступление по счёту",
+                "payment" => "Оплата",
+                "lateReceipt" => "Поступление после сторно",
+                "refund" => "Возврат по выписке",
+                "creditTransfer" => "Перенос на баланс клиента",
+                "creditApplied" => "Оплата с баланса клиента",
+                _ => throw new InvalidOperationException("Unknown termination reconciliation entry."),
+            };
+            var number = string.IsNullOrWhiteSpace(row.Number) ? string.Empty : $" № {Encode(row.Number)}";
+            html.Append($"<tr><td class=date>{Date(row.Date)}</td><td>{label}{number}</td><td class=money>{Money(row.Amount)}</td>");
+            html.Append($"<td class=money>{Money(row.Debit)}</td><td class=money>{Money(row.Credit)}</td><td class=money>{Money(balance)}</td></tr>");
+        }
+        html.Append("</tbody></table>");
+        html.Append($"<p>Начислено: {Money(act.Charged)}. Изменение начислений: {Money(act.Adjustments)}.<br>");
+        html.Append($"Оплачено и зачтено: {Money(act.Paid)}. Возвращено или перенесено на баланс: {Money(act.ReturnedOrCredited)}.</p>");
+        var result = act.Balance > 0 ? "Задолженность клиента" : act.Balance < 0 ? "Переплата клиента" : "Конечное сальдо";
+        html.Append($"<p>{result} на {Date(act.Through)}: {Money(Math.Abs(act.Balance))}.</p>");
+        html.Append($"<div class=signature><p>{Encode(act.CompanyName)} ____________________</p><p>{Encode(act.CounterpartyName)} ____________________</p></div></html>");
         return html.ToString();
     }
 

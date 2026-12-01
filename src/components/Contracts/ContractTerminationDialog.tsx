@@ -351,7 +351,7 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
             ) : null}
             {canViewInvoices && summary && !draftChanged && draft.date ? (
               <ContractTerminationReconciliationPanel key={`${contractId}:${draft.date}:${summary.version}`}
-                contractId={contractId} date={draft.date} owner={owner} />
+                contractId={contractId} date={draft.date} savedDraft={baseDraft} owner={owner} />
             ) : null}
             {!draftChanged && (reviewChanged || baseDraft?.needsReview)
               ? <p role="alert" className="text-sm text-amber-800">Сверьте обновлённые сведения по договору и подтвердите расторжение.</p> : null}

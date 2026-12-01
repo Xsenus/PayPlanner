@@ -5014,6 +5014,61 @@ namespace PayPlanner.Api.Migrations
                     b.ToTable("ContractTerminationProcesses");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationVersion", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("ClientId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("CompanyId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ContentSha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("LegalEntityId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<byte[]>("Pdf")
+                        .IsRequired()
+                        .HasColumnType("BLOB");
+
+                    b.Property<DateOnly>("PeriodFrom")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateOnly>("PeriodTo")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("PreparedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("PreparedByUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("ProcessId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SnapshotJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProcessId", "ContentSha256")
+                        .IsUnique();
+
+                    b.HasIndex("ProcessId", "PreparedAtUtc");
+
+                    b.ToTable("ContractTerminationReconciliationVersions", t =>
+                        {
+                            t.HasCheckConstraint("CK_ContractTerminationReconciliationVersions_Party", " \"CompanyId\" > 0 AND (\"ClientId\" > 0 AND \"LegalEntityId\" IS NULL OR \"ClientId\" IS NULL AND \"LegalEntityId\" > 0) AND (\"ClientId\" IS NOT NULL OR \"LegalEntityId\" IS NOT NULL) ");
+                        });
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.CountryDictionaryItem", b =>
                 {
                     b.Property<int>("Id")
@@ -15351,6 +15406,17 @@ namespace PayPlanner.Api.Migrations
                         .HasForeignKey("ContractId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationVersion", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationProcess", "Process")
+                        .WithMany()
+                        .HasForeignKey("ProcessId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Process");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.CourtDocumentSource", b =>

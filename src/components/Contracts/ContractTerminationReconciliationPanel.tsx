@@ -1,10 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import { ApiHttpFailure, apiService } from '../../services/api';
-import type { ContractTerminationReconciliation, ContractTerminationReconciliationRow } from '../../types';
-import { toRuDate } from '../../utils/dateUtils';
+import type {
+  ContractTerminationReconciliation, ContractTerminationReconciliationRow, ContractTerminationReconciliationVersion,
+  SavedContractTerminationDraft,
+} from '../../types';
+import { toDateInputValue, toRuDate } from '../../utils/dateUtils';
+import { downloadBlob } from '../../utils/downloadBlob';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
+import { formatDateTimeWithSecondsInTimeZone } from '../../utils/timeZoneDate';
+import { SystemCheckbox } from '../ui/SystemCheckbox';
 
 const rowLabels: Record<ContractTerminationReconciliationRow['kind'], string> = {
   invoice: 'Счёт',
@@ -20,36 +26,99 @@ const rowLabels: Record<ContractTerminationReconciliationRow['kind'], string> = 
   creditApplied: 'Оплата с баланса клиента',
 };
 
-type Props = { contractId: number; date: string; owner: DocumentDeliveryRead };
+type Props = { contractId: number; date: string; savedDraft?: SavedContractTerminationDraft; owner: DocumentDeliveryRead };
 const money = (amount: number) => formatCurrencySmart(amount).full;
 
-export function ContractTerminationReconciliationPanel({ contractId, date, owner }: Props) {
+export function ContractTerminationReconciliationPanel({ contractId, date, savedDraft, owner }: Props) {
   const request = useRef<AbortController | null>(null);
   const [preview, setPreview] = useState<ContractTerminationReconciliation | null>(null);
+  const [reviewed, setReviewed] = useState(false);
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState<'calculate' | 'save' | 'download' | null>(null);
+  const [archive, setArchive] = useState<{ items: ContractTerminationReconciliationVersion[]; hasMore: boolean }>();
+  const [archiveError, setArchiveError] = useState('');
+  const [loadingPage, setLoadingPage] = useState(false);
+  const [page, setPage] = useState(1);
+  const [archiveAttempt, setArchiveAttempt] = useState(0);
+  const draftId = savedDraft?.id;
+  const canSave = savedDraft && toDateInputValue(savedDraft.terminationDate) === date;
 
   useEffect(() => () => request.current?.abort(), []);
 
-  const calculate = async () => {
+  useEffect(() => {
+    if (!draftId) return;
+    const controller = new AbortController();
+    const isCurrent = () => !controller.signal.aborted && owner.isCurrent();
+    void apiService.getContractTerminationReconciliationVersions(contractId, draftId, page, controller.signal).then(result => {
+      if (isCurrent()) { setArchive(result); setArchiveError(''); }
+    }).catch(failure => {
+      if (isCurrent()) setArchiveError(extractDisplayErrorMessage(failure, 'Не удалось загрузить сохранённые акты.'));
+    }).finally(() => {
+      if (isCurrent()) setLoadingPage(false);
+    });
+    return () => controller.abort();
+  }, [archiveAttempt, contractId, draftId, owner, page]);
+
+  const run = async (action: NonNullable<typeof busy>, fallback: string,
+    perform: (signal: AbortSignal, isCurrent: () => boolean) => Promise<void>) => {
     if (request.current || !owner.isCurrent()) return;
     const controller = new AbortController();
     request.current = controller;
-    setPreview(null);
     setError('');
-    setBusy(true);
+    setNotice('');
+    setBusy(action);
     const isCurrent = () => !controller.signal.aborted && owner.isCurrent();
     try {
-      const result = await apiService.getContractTerminationReconciliation(contractId, date, controller.signal);
-      if (isCurrent()) setPreview(result);
+      await perform(controller.signal, isCurrent);
     } catch (failure) {
-      if (isCurrent()) setError(failure instanceof ApiHttpFailure && failure.status === 403
-        ? 'Для акта нужен полный доступ к счетам, актам и платежам этой компании.'
-        : extractDisplayErrorMessage(failure, 'Не удалось рассчитать акт сверки.'));
+      if (!isCurrent()) return;
+      if (action === 'save' && failure instanceof ApiHttpFailure && failure.status === 409) {
+        setPreview(null);
+        setReviewed(false);
+      }
+      setError(failure instanceof ApiHttpFailure && failure.status === 403
+        ? 'Для акта нужен полный доступ к счетам, актам и платежам этой компании.' : extractDisplayErrorMessage(failure, fallback));
     } finally {
       request.current = null;
-      if (isCurrent()) setBusy(false);
+      if (isCurrent()) setBusy(null);
     }
+  };
+
+  const calculate = () => run('calculate', 'Не удалось рассчитать акт сверки.', async (signal, isCurrent) => {
+    setPreview(null);
+    setReviewed(false);
+    const result = await apiService.getContractTerminationReconciliation(contractId, date, signal);
+    if (isCurrent()) setPreview(result);
+  });
+
+  const save = () => {
+    if (!canSave || !savedDraft || !preview?.reviewVersion || !reviewed) return;
+    const reviewVersion = preview.reviewVersion;
+    return run('save', 'Не удалось сохранить PDF акта сверки.', async (signal, isCurrent) => {
+      await apiService.saveContractTerminationReconciliationVersion(contractId, {
+        draftId: savedDraft.id, draftVersion: savedDraft.version, date, reviewVersion,
+      }, signal);
+      if (isCurrent()) {
+        setReviewed(false);
+        setNotice('Версия акта сохранена. PDF доступен в списке версий.');
+        setPage(1);
+        setArchiveAttempt(value => value + 1);
+      }
+    });
+  };
+
+  const download = (versionId: string) => {
+    if (!draftId) return;
+    return run('download', 'Не удалось скачать PDF акта сверки.', async (signal, isCurrent) => {
+      const file = await apiService.downloadContractTerminationReconciliationVersion(contractId, draftId, versionId, signal);
+      if (isCurrent()) downloadBlob(file, `Акт-сверки-при-расторжении-${versionId.replaceAll('-', '')}.pdf`);
+    });
+  };
+
+  const movePage = (direction: number) => {
+    setLoadingPage(true);
+    setPage(value => value + direction);
   };
 
   const amounts = preview ? [
@@ -64,12 +133,13 @@ export function ContractTerminationReconciliationPanel({ contractId, date, owner
     <section className="space-y-2 rounded-lg border border-slate-200 p-3 text-sm" aria-label="Предварительный акт сверки">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-medium">Предварительный акт сверки</h3>
-        <button type="button" disabled={busy} className="font-medium text-blue-700 underline disabled:opacity-50"
+        <button type="button" disabled={busy !== null} className="font-medium text-blue-700 underline disabled:opacity-50"
           onClick={() => void calculate()}>
-          {busy ? 'Рассчитываем…' : preview ? 'Пересчитать акт сверки' : 'Рассчитать акт сверки'}
+          {busy === 'calculate' ? 'Рассчитываем…' : preview ? 'Пересчитать акт сверки' : 'Рассчитать акт сверки'}
         </button>
       </div>
       {error ? <p role="alert" className="text-red-700">{error}</p> : null}
+      {notice ? <p role="status" className="text-emerald-700">{notice}</p> : null}
       {preview ? (
         <>
           <p>{preview.companyName} и {preview.counterpartyName}</p>
@@ -112,8 +182,41 @@ export function ContractTerminationReconciliationPanel({ contractId, date, owner
               </table>
             </div>
           ) : <p className="text-slate-600">За выбранный период операций нет.</p>}
+          {canSave && preview.reviewVersion ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-2">
+                <SystemCheckbox checked={reviewed} onChange={event => setReviewed(event.target.checked)} />
+                Проверил суммы и операции за выбранный период
+              </label>
+              <button type="button" disabled={!reviewed || busy !== null} onClick={() => void save()}
+                className="rounded-lg border border-slate-200 px-3 py-1.5 font-medium disabled:opacity-50">
+                {busy === 'save' ? 'Сохраняем PDF…' : 'Сохранить PDF акта'}
+              </button>
+            </div>
+          ) : !canSave ? <p className="text-slate-600">Сохраните черновик с выбранной датой, чтобы записать версию акта.</p> : null}
         </>
       ) : null}
+      {archive && (archive.items.length > 0 || page > 1) ? (
+        <div className="space-y-1 border-t border-slate-100 pt-2">
+          <h4 className="font-medium">Сохранённые версии</h4>
+          <ul className="divide-y divide-slate-100">
+            {archive.items.map(version => (
+              <li key={version.id} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
+                <span>С {toRuDate(version.periodFrom)} по {toRuDate(version.periodTo)} · сохранён {formatDateTimeWithSecondsInTimeZone(version.preparedAtUtc)}</span>
+                <button type="button" disabled={busy !== null} onClick={() => void download(version.id)}
+                  className="font-medium text-blue-700 underline disabled:opacity-50">Скачать PDF</button>
+              </li>
+            ))}
+          </ul>
+          {page > 1 || archive.hasMore ? (
+            <div className="flex gap-3">
+              {page > 1 ? <button type="button" disabled={loadingPage} onClick={() => movePage(-1)} className="text-blue-700 underline disabled:opacity-50">Предыдущие</button> : null}
+              {archive.hasMore ? <button type="button" disabled={loadingPage} onClick={() => movePage(1)} className="text-blue-700 underline disabled:opacity-50">Следующие</button> : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {archiveError ? <p role="alert" className="text-red-700">{archiveError}</p> : null}
     </section>
   );
 }
