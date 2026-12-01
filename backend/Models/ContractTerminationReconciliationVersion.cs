@@ -15,4 +15,5 @@ public sealed class ContractTerminationReconciliationVersion
     public byte[] Pdf { get; set; } = [];
     public int PreparedByUserId { get; set; }
     public DateTime PreparedAtUtc { get; set; }
+    public ContractTerminationReconciliationEmail? EmailDelivery { get; set; }
 }

@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import type { DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import { ApiHttpFailure, apiService } from '../../services/api';
 import type {
-  ContractTerminationReconciliation, ContractTerminationReconciliationRow, ContractTerminationReconciliationVersion,
+  ClientReconciliationEmailDelivery, ClientReconciliationEmailPreview, ContractTerminationReconciliation,
+  ContractTerminationReconciliationRow, ContractTerminationReconciliationVersion,
   SavedContractTerminationDraft,
 } from '../../types';
+import { createClientRequestId } from '../../utils/clientRequestId';
 import { toDateInputValue, toRuDate } from '../../utils/dateUtils';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -26,16 +28,23 @@ const rowLabels: Record<ContractTerminationReconciliationRow['kind'], string> = 
   creditApplied: 'Оплата с баланса клиента',
 };
 
-type Props = { contractId: number; date: string; savedDraft?: SavedContractTerminationDraft; owner: DocumentDeliveryRead };
+type Props = { contractId: number; date: string; savedDraft?: SavedContractTerminationDraft; canSend: boolean; owner: DocumentDeliveryRead };
 const money = (amount: number) => formatCurrencySmart(amount).full;
+const emailStatus: Record<ClientReconciliationEmailDelivery['state'], string> = {
+  Sending: 'Отправка началась',
+  Sent: 'Письмо принято почтовым сервером',
+  Unavailable: 'Отправка не состоялась',
+  Uncertain: 'Результат отправки не подтверждён',
+};
 
-export function ContractTerminationReconciliationPanel({ contractId, date, savedDraft, owner }: Props) {
+export function ContractTerminationReconciliationPanel({ contractId, date, savedDraft, canSend, owner }: Props) {
   const request = useRef<AbortController | null>(null);
   const [preview, setPreview] = useState<ContractTerminationReconciliation | null>(null);
   const [reviewed, setReviewed] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [busy, setBusy] = useState<'calculate' | 'save' | 'download' | null>(null);
+  const [busy, setBusy] = useState<'calculate' | 'save' | 'download' | 'previewEmail' | 'sendEmail' | null>(null);
+  const [emailPreview, setEmailPreview] = useState<(ClientReconciliationEmailPreview & { versionId: string; draftVersion: string }) | null>(null);
   const [archive, setArchive] = useState<{ items: ContractTerminationReconciliationVersion[]; hasMore: boolean }>();
   const [archiveError, setArchiveError] = useState('');
   const [loadingPage, setLoadingPage] = useState(false);
@@ -116,7 +125,38 @@ export function ContractTerminationReconciliationPanel({ contractId, date, saved
     });
   };
 
+  const previewEmail = (versionId: string) => {
+    if (!canSend || !canSave || !savedDraft) return;
+    return run('previewEmail', 'Не удалось проверить адрес контрагента.', async (signal, isCurrent) => {
+      setEmailPreview(null);
+      const result = await apiService.getContractTerminationReconciliationEmailPreview(contractId, savedDraft.id, versionId, signal);
+      if (isCurrent()) setEmailPreview({ ...result, versionId, draftVersion: savedDraft.version });
+    });
+  };
+
+  const sendEmail = () => {
+    if (!canSend || !canSave || !savedDraft || !emailPreview || emailPreview.draftVersion !== savedDraft.version) return;
+    const { versionId, draftVersion, recipient, previousAttemptId } = emailPreview;
+    return run('sendEmail', 'Не удалось проверить результат отправки.', async (signal, isCurrent) => {
+      setEmailPreview(null);
+      try {
+        const delivery = await apiService.sendContractTerminationReconciliationEmail(contractId, versionId, {
+          draftId: savedDraft.id, draftVersion, recipient, previousAttemptId, attemptId: createClientRequestId(),
+        }, signal);
+        if (isCurrent()) {
+          setArchive(previous => previous && {
+            ...previous, items: previous.items.map(item => item.id === versionId ? { ...item, emailDelivery: delivery } : item),
+          });
+        }
+      } catch (failure) {
+        if (isCurrent()) setArchiveAttempt(value => value + 1);
+        throw failure;
+      }
+    });
+  };
+
   const movePage = (direction: number) => {
+    setEmailPreview(null);
     setLoadingPage(true);
     setPage(value => value + direction);
   };
@@ -140,6 +180,7 @@ export function ContractTerminationReconciliationPanel({ contractId, date, saved
       </div>
       {error ? <p role="alert" className="text-red-700">{error}</p> : null}
       {notice ? <p role="status" className="text-emerald-700">{notice}</p> : null}
+      {busy === 'sendEmail' ? <p role="status" className="text-slate-700">Отправляем акт сверки…</p> : null}
       {preview ? (
         <>
           <p>{preview.companyName} и {preview.counterpartyName}</p>
@@ -202,9 +243,27 @@ export function ContractTerminationReconciliationPanel({ contractId, date, saved
           <ul className="divide-y divide-slate-100">
             {archive.items.map(version => (
               <li key={version.id} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
-                <span>С {toRuDate(version.periodFrom)} по {toRuDate(version.periodTo)} · сохранён {formatDateTimeWithSecondsInTimeZone(version.preparedAtUtc)}</span>
-                <button type="button" disabled={busy !== null} onClick={() => void download(version.id)}
-                  className="font-medium text-blue-700 underline disabled:opacity-50">Скачать PDF</button>
+                <div>
+                  <p>С {toRuDate(version.periodFrom)} по {toRuDate(version.periodTo)} · сохранён {formatDateTimeWithSecondsInTimeZone(version.preparedAtUtc)}</p>
+                  {version.emailDelivery ? (
+                    <p role="status" className="text-xs text-slate-600">{emailStatus[version.emailDelivery.state]} · {version.emailDelivery.recipient}</p>
+                  ) : null}
+                </div>
+                <div className="flex flex-wrap gap-3">
+                  <button type="button" disabled={busy !== null} onClick={() => void download(version.id)}
+                    className="font-medium text-blue-700 underline disabled:opacity-50">Скачать PDF</button>
+                  {canSend && canSave && version.periodTo === date && (!version.emailDelivery || version.emailDelivery.state === 'Unavailable') ? (
+                    <button type="button" disabled={busy !== null || loadingPage} onClick={() => void previewEmail(version.id)}
+                      className="font-medium text-blue-700 underline disabled:opacity-50">
+                      {version.emailDelivery ? 'Повторить отправку акта' : 'Отправить акт по почте'}
+                    </button>
+                  ) : null}
+                  {version.emailDelivery?.state === 'Sending' || version.emailDelivery?.state === 'Uncertain' ? (
+                    <button type="button" disabled={busy !== null || loadingPage}
+                      onClick={() => { setLoadingPage(true); setArchiveAttempt(value => value + 1); }}
+                      className="text-blue-700 underline disabled:opacity-50">Обновить статус акта</button>
+                  ) : null}
+                </div>
               </li>
             ))}
           </ul>
@@ -214,6 +273,16 @@ export function ContractTerminationReconciliationPanel({ contractId, date, saved
               {archive.hasMore ? <button type="button" disabled={loadingPage} onClick={() => movePage(1)} className="text-blue-700 underline disabled:opacity-50">Следующие</button> : null}
             </div>
           ) : null}
+        </div>
+      ) : null}
+      {emailPreview && canSend && canSave && emailPreview.draftVersion === savedDraft?.version ? (
+        <div className="space-y-2 rounded border border-slate-200 bg-slate-50 p-2" aria-label="Подтверждение отправки акта">
+          <p>PDF за период с {toRuDate(emailPreview.periodFrom)} по {toRuDate(emailPreview.periodTo)} будет отправлен на {emailPreview.recipient}.</p>
+          <div className="flex gap-3">
+            <button type="button" disabled={busy !== null} onClick={() => void sendEmail()}
+              className="rounded bg-blue-700 px-3 py-1.5 font-medium text-white disabled:opacity-50">Отправить PDF</button>
+            <button type="button" onClick={() => setEmailPreview(null)} className="text-slate-700 underline">Отмена отправки</button>
+          </div>
         </div>
       ) : null}
       {archiveError ? <p role="alert" className="text-red-700">{archiveError}</p> : null}

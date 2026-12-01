@@ -4067,6 +4067,7 @@ export interface ContractTerminationReconciliationVersion {
   periodFrom: string;
   periodTo: string;
   preparedAtUtc: string;
+  emailDelivery?: ClientReconciliationEmailDelivery | null;
 }
 
 export interface ContractTerminationClosingAct {

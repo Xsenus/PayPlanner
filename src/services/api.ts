@@ -3939,6 +3939,22 @@ export class ApiService {
     return response.blob();
   }
 
+  async getContractTerminationReconciliationEmailPreview(id: number, draftId: string, versionId: string, signal: AbortSignal) {
+    return this.request<import('../types').ClientReconciliationEmailPreview>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/email-preview${buildQuery({ draftId })}`,
+      { signal, cache: 'no-store' },
+    );
+  }
+
+  async sendContractTerminationReconciliationEmail(id: number, versionId: string, input: {
+    draftId: string; draftVersion: string; attemptId: string; recipient: string; previousAttemptId?: string | null;
+  }, signal: AbortSignal) {
+    return this.request<import('../types').ClientReconciliationEmailDelivery>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/email`,
+      { method: 'POST', body: JSON.stringify(input), signal },
+    );
+  }
+
   async updateContractStatus(id: number, status: ContractStatus, reason?: string | null) {
     return this.request<Contract>(`/contracts/${id}/status`, {
       method: 'POST',

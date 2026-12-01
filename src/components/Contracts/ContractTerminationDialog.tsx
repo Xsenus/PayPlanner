@@ -29,6 +29,7 @@ type Props = {
   number: string;
   requiresReason: boolean;
   canViewInvoices: boolean;
+  canSendReconciliation: boolean;
   owner: DocumentDeliveryRead;
   onClose: (hasDraft: boolean, saved?: boolean) => void;
   onWaitingChange: (waiting: boolean) => void;
@@ -69,7 +70,9 @@ const checkInvoices = async (id: number, signal: AbortSignal) => {
   return data;
 };
 
-export function ContractTerminationDialog({ contractId, number, requiresReason, canViewInvoices, owner, onClose, onSubmit, onWaitingChange }: Props) {
+export function ContractTerminationDialog({
+  contractId, number, requiresReason, canViewInvoices, canSendReconciliation, owner, onClose, onSubmit, onWaitingChange,
+}: Props) {
   const { confirm } = useDialog();
   const headingId = useId();
   const container = useRef<HTMLDivElement>(null);
@@ -351,7 +354,7 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
             ) : null}
             {canViewInvoices && summary && !draftChanged && draft.date ? (
               <ContractTerminationReconciliationPanel key={`${contractId}:${draft.date}:${summary.version}`}
-                contractId={contractId} date={draft.date} savedDraft={baseDraft} owner={owner} />
+                contractId={contractId} date={draft.date} savedDraft={baseDraft} canSend={canSendReconciliation} owner={owner} />
             ) : null}
             {!draftChanged && (reviewChanged || baseDraft?.needsReview)
               ? <p role="alert" className="text-sm text-amber-800">Сверьте обновлённые сведения по договору и подтвердите расторжение.</p> : null}

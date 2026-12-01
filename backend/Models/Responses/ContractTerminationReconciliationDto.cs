@@ -10,7 +10,8 @@ public sealed record ContractTerminationReconciliationDto(string CompanyName, st
     public string? ReviewVersion { get; init; }
 }
 
-public sealed record ContractTerminationReconciliationVersionDto(Guid Id, DateOnly PeriodFrom, DateOnly PeriodTo, DateTime PreparedAtUtc);
+public sealed record ContractTerminationReconciliationVersionDto(Guid Id, DateOnly PeriodFrom, DateOnly PeriodTo, DateTime PreparedAtUtc,
+    ClientReconciliationEmailDeliveryDto? EmailDelivery = null);
 
 public sealed record ContractTerminationReconciliationVersionsDto(
     IReadOnlyList<ContractTerminationReconciliationVersionDto> Items, bool HasMore);

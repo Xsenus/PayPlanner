@@ -2366,7 +2366,8 @@ export function ContractDetailPage({
       {terminationDraft?.open && terminationDraft.scope === terminationOwner.scope && terminationDraft.owner.isCurrent()
         && canTerminate && !isTerminated && !isCancelled && !editMode ? (
           <ContractTerminationDialog contractId={contract.id} number={contract.number || String(contract.id)}
-            requiresReason={requiresFinancialActionReason} canViewInvoices={canViewInvoices} owner={terminationDraft.owner}
+            requiresReason={requiresFinancialActionReason} canViewInvoices={canViewInvoices}
+            canSendReconciliation={rolePermissions.acts.canView && rolePermissions.acts.canExport} owner={terminationDraft.owner}
             onClose={(resumable, saved) => {
               if (saved) toast.success('Черновик расторжения сохранён.', 'Договоры');
               setTerminationDraft(previous => previous?.owner === terminationDraft.owner

@@ -5111,6 +5111,38 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.ToTable("ContractTerminationProcesses");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationEmail", b =>
+                {
+                    b.Property<Guid>("VersionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AttemptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("CheckedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("Recipient")
+                        .IsRequired()
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)");
+
+                    b.Property<DateTime>("RequestedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<int>("RequestedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.HasKey("VersionId");
+
+                    b.ToTable("ContractTerminationReconciliationEmails");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationVersion", b =>
                 {
                     b.Property<Guid>("Id")
@@ -15720,6 +15752,17 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationEmail", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationReconciliationVersion", "Version")
+                        .WithOne("EmailDelivery")
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationReconciliationEmail", "VersionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Version");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationVersion", b =>
                 {
                     b.HasOne("PayPlanner.Api.Models.ContractTerminationProcess", "Process")
@@ -17500,6 +17543,11 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Navigation("LegalEntityContracts");
 
                     b.Navigation("Payments");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationVersion", b =>
+                {
+                    b.Navigation("EmailDelivery");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.DatabaseBackupSet", b =>

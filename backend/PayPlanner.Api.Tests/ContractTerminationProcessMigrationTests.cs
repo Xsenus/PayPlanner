@@ -280,6 +280,82 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
             .SingleAsync(item => item.Id == version.Id)).Pdf);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TerminationReconciliationEmailUpgradePreservesArchivedPdfAndPreventsLosingSendHistory(bool postgres)
+    {
+        await using var database = postgres ? await template.CreateDatabaseAsync("pp_term_mail_migration_") : null;
+        await using var sqlite = postgres ? null : new SqliteConnection("Data Source=:memory:");
+        if (sqlite is not null) await sqlite.OpenAsync();
+        await using PaymentContext db = postgres
+            ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database!.ConnectionString).Options)
+            : new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(sqlite!).UsePayPlannerSqliteMigrations().Options);
+
+        var previous = postgres ? "20261201031749_ArchiveContractTerminationReconciliationPostgres" : "20261201031740_ArchiveContractTerminationReconciliation";
+        await db.Database.MigrateAsync(previous);
+        var contract = new Contract { Number = "ТЕСТ-ПОЧТА-СВЕРКИ", Date = new DateTime(2026, 5, 1) };
+        db.Add(contract);
+        await db.SaveChangesAsync();
+        var draft = Draft(contract.Id, "Условия до добавления почты");
+        db.Add(draft);
+        var version = new ContractTerminationReconciliationVersion
+        {
+            Id = Guid.NewGuid(),
+            Process = draft,
+            CompanyId = 1,
+            ClientId = 2,
+            PeriodFrom = new DateOnly(2026, 5, 1),
+            PeriodTo = new DateOnly(2026, 5, 31),
+            ContentSha256 = new string('B', 64),
+            SnapshotJson = "{}",
+            Pdf = "%PDF-1.4 before email"u8.ToArray(),
+            PreparedByUserId = 3,
+            PreparedAtUtc = DateTime.UnixEpoch,
+        };
+        db.Add(version);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        await db.Database.MigrateAsync();
+        Assert.False(db.Database.HasPendingModelChanges());
+        var existing = await db.ContractTerminationReconciliationVersions.AsNoTracking().Include(item => item.EmailDelivery)
+            .SingleAsync(item => item.Id == version.Id);
+        Assert.Null(existing.EmailDelivery);
+        Assert.Equal(version.Pdf, existing.Pdf);
+        var delivery = new ContractTerminationReconciliationEmail
+        {
+            VersionId = version.Id,
+            AttemptId = Guid.NewGuid(),
+            Recipient = "migration@example.test",
+            State = "Sent",
+            RequestedByUserId = 3,
+            RequestedAtUtc = DateTime.UnixEpoch,
+            CheckedAtUtc = DateTime.UnixEpoch,
+        };
+        db.Add(delivery);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => db.ContractTerminationReconciliationVersions
+            .Where(item => item.Id == version.Id).ExecuteDeleteAsync());
+        if (postgres)
+        {
+            var blocked = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(previous));
+            Assert.Equal(PostgresErrorCodes.CheckViolation, blocked.SqlState);
+        }
+        else
+        {
+            var blocked = await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(previous));
+            Assert.Equal(19, blocked.SqliteErrorCode);
+        }
+        var retained = await db.ContractTerminationReconciliationVersions.AsNoTracking().Include(item => item.EmailDelivery)
+            .SingleAsync(item => item.Id == version.Id);
+        Assert.Equal(version.Pdf, retained.Pdf);
+        Assert.Equal(delivery.AttemptId, retained.EmailDelivery?.AttemptId);
+        Assert.Equal("Sent", retained.EmailDelivery?.State);
+    }
+
     private static ContractTerminationProcess Draft(int contractId, string terms)
         => new()
         {

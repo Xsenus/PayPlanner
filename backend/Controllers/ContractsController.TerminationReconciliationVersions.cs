@@ -19,7 +19,9 @@ public partial class ContractsController
     private const string ReconciliationPdfUnavailable = "Не удалось сформировать PDF акта сверки. Повторите сохранение позже.";
 
     private static readonly Expression<Func<ContractTerminationReconciliationVersion, ContractTerminationReconciliationVersionDto>>
-        TerminationReconciliationVersionProjection = version => new(version.Id, version.PeriodFrom, version.PeriodTo, version.PreparedAtUtc);
+        TerminationReconciliationVersionProjection = version => new(version.Id, version.PeriodFrom, version.PeriodTo, version.PreparedAtUtc,
+            version.EmailDelivery == null ? null : new ClientReconciliationEmailDeliveryDto(version.EmailDelivery.State, version.EmailDelivery.Recipient,
+                version.EmailDelivery.RequestedAtUtc, version.EmailDelivery.CheckedAtUtc));
 
     private sealed record ReconciliationVersionPreparation(
         ReconciliationPreviewSource Source, ContractTerminationReconciliationVersionDto? Existing);
@@ -162,7 +164,7 @@ public partial class ContractsController
         var (query, error) = await ScopeTerminationReconciliationVersionsAsync(id, draftId, ct);
         if (error is not null) return error;
         var bytes = await query!.Where(item => item.Id == versionId).Select(item => item.Pdf).SingleOrDefaultAsync(ct);
-        return bytes is null ? NotFound() : File(bytes, "application/pdf", $"Акт-сверки-при-расторжении-{versionId:N}.pdf");
+        return bytes is null ? NotFound() : File(bytes, "application/pdf", TerminationReconciliationFileName(versionId));
     }
 
     private async Task<(IQueryable<ContractTerminationReconciliationVersion>? Query, ActionResult? Error)>
@@ -188,5 +190,9 @@ public partial class ContractsController
 
     private static ContractTerminationReconciliationVersionDto NormalizeTerminationReconciliationVersion(
         ContractTerminationReconciliationVersionDto value)
-        => value with { PreparedAtUtc = DateTime.SpecifyKind(value.PreparedAtUtc, DateTimeKind.Utc) };
+        => value with
+        {
+            PreparedAtUtc = DateTime.SpecifyKind(value.PreparedAtUtc, DateTimeKind.Utc),
+            EmailDelivery = value.EmailDelivery is { } delivery ? NormalizeTerminationReconciliationEmail(delivery) : null,
+        };
 }

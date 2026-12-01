@@ -5014,6 +5014,38 @@ namespace PayPlanner.Api.Migrations
                     b.ToTable("ContractTerminationProcesses");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationEmail", b =>
+                {
+                    b.Property<Guid>("VersionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("AttemptId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("CheckedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Recipient")
+                        .IsRequired()
+                        .HasMaxLength(320)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("RequestedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("RequestedByUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("VersionId");
+
+                    b.ToTable("ContractTerminationReconciliationEmails");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationVersion", b =>
                 {
                     b.Property<Guid>("Id")
@@ -15408,6 +15440,17 @@ namespace PayPlanner.Api.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationEmail", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationReconciliationVersion", "Version")
+                        .WithOne("EmailDelivery")
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationReconciliationEmail", "VersionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Version");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationVersion", b =>
                 {
                     b.HasOne("PayPlanner.Api.Models.ContractTerminationProcess", "Process")
@@ -17188,6 +17231,11 @@ namespace PayPlanner.Api.Migrations
                     b.Navigation("LegalEntityContracts");
 
                     b.Navigation("Payments");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationVersion", b =>
+                {
+                    b.Navigation("EmailDelivery");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.DatabaseBackupSet", b =>

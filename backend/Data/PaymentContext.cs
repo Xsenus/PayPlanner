@@ -274,6 +274,7 @@ public class PaymentContext : DbContext
     public DbSet<BankLateInvoiceReceipt> BankLateInvoiceReceipts => Set<BankLateInvoiceReceipt>();
     public DbSet<ClientReconciliationVersion> ClientReconciliationVersions => Set<ClientReconciliationVersion>();
     public DbSet<ContractTerminationReconciliationVersion> ContractTerminationReconciliationVersions => Set<ContractTerminationReconciliationVersion>();
+    public DbSet<ContractTerminationReconciliationEmail> ContractTerminationReconciliationEmails => Set<ContractTerminationReconciliationEmail>();
     public DbSet<ClientReconciliationEmailDelivery> ClientReconciliationEmailDeliveries => Set<ClientReconciliationEmailDelivery>();
     public DbSet<ClientReconciliationSignature> ClientReconciliationSignatures => Set<ClientReconciliationSignature>();
     public DbSet<MoneyAccount> MoneyAccounts => Set<MoneyAccount>();
@@ -492,6 +493,16 @@ public class PaymentContext : DbContext
             entity.HasOne(version => version.Process).WithMany().HasForeignKey(version => version.ProcessId).OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(version => new { version.ProcessId, version.ContentSha256 }).IsUnique();
             entity.HasIndex(version => new { version.ProcessId, version.PreparedAtUtc });
+        });
+
+        modelBuilder.Entity<ContractTerminationReconciliationEmail>(entity =>
+        {
+            entity.HasKey(delivery => delivery.VersionId);
+            entity.Property(delivery => delivery.VersionId).ValueGeneratedNever();
+            entity.Property(delivery => delivery.Recipient).HasMaxLength(320).IsRequired();
+            entity.Property(delivery => delivery.State).HasMaxLength(16).IsRequired();
+            entity.HasOne(delivery => delivery.Version).WithOne(version => version.EmailDelivery)
+                .HasForeignKey<ContractTerminationReconciliationEmail>(delivery => delivery.VersionId).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<ContractTerminationConfirmationRequest>(entity =>
