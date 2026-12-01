@@ -2068,6 +2068,57 @@ describe('PaymentModal integration', () => {
     expect(document.querySelector<HTMLInputElement>('input[name="paymentDocumentDate"]')?.value).toBe('2099-01-02');
   });
 
+  it.each(['save', 'print'] as const)('uses the saved invoice binding and cash order date for a transferred remainder (%s)', async (action) => {
+    const payment = doc04Payment({
+      id: 9902, invoiceId: 771, account: 'TEST-771', accountDate: '2030-04-14',
+      date: '2030-05-20', plannedDate: '2030-05-20',
+      clientId: 69, clientCaseId: 501, paymentSourceId: undefined,
+      paymentOrderNumber: undefined, paymentDocumentDate: undefined,
+      systemNotes: '[pp:partial-remainder] {"SourcePaymentId":9901,"SourceOriginalAmount":900,"PaidAmount":800,"RemainderAmount":100,"RemainderDate":"2030-05-20"}',
+    });
+    const onSubmit = vi.fn(async (payload: PaymentPayload) => ({ ...payment, ...payload, outstandingAmount: 0 }));
+    render(
+      <PaymentModal
+        isOpen
+        onClose={vi.fn()}
+        onSubmit={onSubmit}
+        payment={payment}
+        linkedInvoice={{
+          invoiceEntityId: 771, invoiceRecordId: 9900, number: 'TEST-771', date: '2030-04-14',
+          clientId: 69, clientCaseId: 501, type: 'Income',
+        }}
+      />,
+    );
+
+    const isPaid = document.querySelector<HTMLInputElement>('input[name="isPaid"]');
+    expect(isPaid).not.toBeNull();
+    fireEvent.click(isPaid!);
+    doc04Field('paidAmount', '100');
+    doc04Field('paidDate', '2030-05-18');
+    doc04Field('lastPaymentDate', '2030-05-18');
+    doc04Field('paymentSourceId', '6');
+    doc04Field('paymentDocumentDate', '2030-05-18');
+
+    if (action === 'print') {
+      fireEvent.click(screen.getByRole('button', { name: 'Печать' }));
+      expect(getCashOrderPrintHtmlForPaymentMock).not.toHaveBeenCalled();
+      expect(toastErrorMock).toHaveBeenCalledWith('Сначала сохраните оплату и дату ПКО, затем откройте печать.', 'Платежи');
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: 'save' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      id: payment.id, invoiceId: 771, account: 'TEST-771', accountDate: '2030-04-14',
+      plannedDate: '2030-05-20', paidDate: '2030-05-18', lastPaymentDate: '2030-05-18',
+      paymentDocumentDate: '2030-05-18', isPaid: true, paidAmount: 100, paymentSourceId: 6,
+    }));
+    if (action === 'print') {
+      await screen.findByText('Платёж сохранён.');
+      fireEvent.click(screen.getByRole('button', { name: 'Печать' }));
+      await waitFor(() => expect(getCashOrderPrintHtmlForPaymentMock).toHaveBeenCalledExactlyOnceWith(payment.id));
+    }
+  });
+
   it('prints an incoming cash payment as a cash receipt order', async () => {
     render(
       <PaymentModal

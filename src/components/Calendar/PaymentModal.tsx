@@ -2017,6 +2017,12 @@ export function PaymentModal({
         : undefined;
 
       const shouldPersistLegacyAccountFields = Boolean(payment && !formData.invoiceId);
+      // The linked invoice makes these details read-only, but remainder validation
+      // still compares them with the stored payment when confirming the receipt.
+      const savedTransferredPayment = payment?.invoiceId && formData.invoiceId === String(payment.invoiceId)
+        && (isTransferredRemainderPayment(payment) || isPartialRemainderSourcePayment(payment))
+        ? payment
+        : null;
 
       const paymentData: PaymentPayload = {
         date: normalizedDate,
@@ -2054,9 +2060,12 @@ export function PaymentModal({
           : undefined,
         invoiceId: formData.invoiceId ? parseInt(formData.invoiceId, 10) : undefined,
         contractId: formData.contractId ? parseInt(formData.contractId, 10) : undefined,
-        account: shouldPersistLegacyAccountFields ? formData.account?.trim() || undefined : undefined,
-        accountDate:
-          shouldPersistLegacyAccountFields && formData.accountDate
+        account: savedTransferredPayment
+          ? savedTransferredPayment.account ?? undefined
+          : shouldPersistLegacyAccountFields ? formData.account?.trim() || undefined : undefined,
+        accountDate: savedTransferredPayment
+          ? savedTransferredPayment.accountDate ?? undefined
+          : shouldPersistLegacyAccountFields && formData.accountDate
             ? fromInputToApiDate(formData.accountDate)
             : undefined,
         overpaymentHandling:
@@ -2707,6 +2716,21 @@ export function PaymentModal({
 
   const handlePrintPayment = async (format: 'legacy' | 'cashOrder' = 'legacy') => {
     if (sourceRefreshBlocked) return;
+    if (format === 'cashOrder' && payment && isProtectedTransferredRemainder) {
+      const savedOrderDate = toDateInputValue(
+        payment.paymentDocumentDate ?? payment.lastPaymentDate ?? payment.paidDate ?? payment.date,
+      );
+      const draftOrderDate = formData.paymentDocumentDate || formData.lastPaymentDate || formData.paidDate || formData.date;
+      const hasUnsavedReceipt = draftOrderDate !== savedOrderDate
+        || formData.isPaid !== payment.isPaid
+        || Math.abs(parseDecimal(formData.paidAmount) - payment.paidAmount) > 0.009
+        || formData.paymentSourceId !== (payment.paymentSourceId?.toString() ?? '')
+        || formData.paymentOrderNumber.trim() !== (payment.paymentOrderNumber?.trim() ?? '');
+      if (hasUnsavedReceipt) {
+        toast.error('Сначала сохраните оплату и дату ПКО, затем откройте печать.', 'Платежи');
+        return;
+      }
+    }
     let printWindow: Window | null = null;
     try {
       setPrintMenuOpen(false);
