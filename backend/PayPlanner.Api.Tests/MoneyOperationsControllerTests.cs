@@ -4100,7 +4100,7 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "LATE_RECEIPT_REFUND_CONFIRMED").ToArrayAsync());
         Assert.Null((await db.BankLateInvoiceReceipts.AsNoTracking().SingleAsync(item => item.MoneyOperationId == otherReceiptId)).RefundBankOperationId);
         Assert.Null((await db.BankLateInvoiceReceipts.AsNoTracking().SingleAsync(item => item.MoneyOperationId == freshReceiptId)).RefundBankOperationId);
-        Assert.Equal(5, await db.TaskJournalItems.CountAsync());
+        Assert.Equal(6, await db.TaskJournalItems.CountAsync());
         var suspendedOwnerReceipt = await ImportFileAsync("fourth-receipt.csv",
             $"03.05.2026;8400;Синтетический плательщик;Оплата по счету №32;115;{payerAccount};{ownAccount}\n");
         var suspendedOwnerReceiptId = Assert.Single(suspendedOwnerReceipt.Operations).Id;
@@ -4113,7 +4113,7 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         var suspendedOwnerConfirmation = await db.ObjectAuditEvents.SingleAsync(
             item => item.Action == "LATE_RECEIPT_REFUND_CONFIRMED" && item.ObjectId == suspendedOwnerReceiptId);
         Assert.Contains("нет ответственного с доступом", suspendedOwnerConfirmation.Description);
-        Assert.Equal(6, await db.TaskJournalItems.CountAsync());
+        Assert.Equal(7, await db.TaskJournalItems.CountAsync());
         Assert.Equal(4_000m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == closed.Id)).PaidAmount);
         Assert.Empty(await db.ClientBalanceTransactions.ToArrayAsync());
 
@@ -4301,10 +4301,70 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         var control = await db.ClientReconciliationSignatures.AsNoTracking().Include(item => item.Task).SingleAsync();
         var task = Assert.IsType<TaskJournalItem>(control.Task);
         Assert.Equal(archived.Id, control.VersionId);
+        Assert.Null(control.EscalatedAtUtc);
         Assert.Equal(actorId, task.AssigneeUserId);
         Assert.Equal(TaskClientBillingClassification.Internal, task.ClientBillingClassification);
         var delivery = await db.ClientReconciliationEmailDeliveries.AsNoTracking().SingleAsync(item => item.VersionId == archived.Id);
         Assert.InRange(task.DueAt, delivery.CheckedAtUtc!.Value.AddDays(4.9), delivery.CheckedAtUtc.Value.AddDays(8));
+
+        var department = new DepartmentDictionaryItem { Name = "Подразделение для проверки просрочки" };
+        var manager = new User
+        {
+            Email = "signature-manager@example.test",
+            FullName = "Руководитель подразделения",
+            PasswordHash = "test",
+            IsEmployee = true,
+            IsApproved = true,
+            Role = new Role { Name = "signature-manager" },
+        };
+        var adminRole = await db.Roles.SingleOrDefaultAsync(item => item.Name == "admin") ?? new Role { Name = "admin" };
+        var fallback = new User
+        {
+            Email = "signature-admin@example.test",
+            FullName = "Администратор CRM",
+            PasswordHash = "test",
+            IsApproved = true,
+            Role = adminRole,
+        };
+        db.AddRange(department, manager, fallback);
+        await db.SaveChangesAsync();
+        db.RolePermissions.AddRange(new[] { RolePermissionCatalog.Tasks, RolePermissionCatalog.Acts, RolePermissionCatalog.Accounts,
+            RolePermissionCatalog.Payments, RolePermissionCatalog.Clients, RolePermissionCatalog.Contracts }.Select(section => new RolePermission
+            {
+                RoleId = manager.RoleId,
+                Section = section,
+                CanView = true,
+                CanEdit = true,
+                ViewScope = DataVisibilityScope.All,
+            }));
+        // PostgreSQL exercises the fallback when a configured manager has lost access to the company.
+        if (!db.Database.IsNpgsql()) db.Add(new UserCompanyAccess { UserId = manager.Id, LegalEntityId = companyId });
+        db.SystemSettings.Add(new SystemSetting
+        {
+            Key = ContractExpirationRecipientSettings.SettingKey,
+            Value = ContractExpirationRecipientSettings.Serialize(new ContractExpirationRecipientSettings
+            {
+                DepartmentManagersEnabled = true,
+                DepartmentManagers = [new() { DepartmentId = department.Id, ManagerUserId = manager.Id }],
+            }),
+        });
+        await db.SaveChangesAsync();
+        await db.Users.Where(user => user.Id == actorId).ExecuteUpdateAsync(setters => setters.SetProperty(user => user.DepartmentId, department.Id));
+        await RunReminderCheckAsync();
+        Assert.Null((await db.ClientReconciliationSignatures.AsNoTracking().SingleAsync()).EscalatedAtUtc);
+        var overdueAt = DateTime.UtcNow.AddMinutes(-1);
+        await db.TaskJournalItems.Where(item => item.Id == task.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.DueAt, overdueAt));
+        await RunReminderCheckAsync(1);
+        var escalated = await db.ClientReconciliationSignatures.AsNoTracking().Include(item => item.EscalationTask).SingleAsync();
+        var escalationTask = Assert.IsType<TaskJournalItem>(escalated.EscalationTask);
+        Assert.NotNull(escalated.EscalatedAtUtc);
+        Assert.Equal(db.Database.IsNpgsql() ? fallback.Id : manager.Id, escalationTask.AssigneeUserId);
+        Assert.Equal(clientId, escalationTask.ClientId);
+        Assert.Equal("new", (await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == task.Id)).Status);
+        await RunReminderCheckAsync(1);
+        Assert.Equal(escalationTask.Id, (await db.ClientReconciliationSignatures.AsNoTracking().SingleAsync()).EscalationTaskId);
+        Assert.Equal(1, await db.ObjectAuditEvents.CountAsync(item => item.Action == "RECONCILIATION_SIGN_ESCALATED"));
 
         var request = new RecordClientReconciliationSignature(companyId, contractId, caseId, available.Id, available.Version, true);
         Assert.IsType<BadRequestObjectResult>((await AttachAsync(archived.Id, request with { ConfirmedSigned = false })).Result);
@@ -4320,10 +4380,14 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Equal(available.Version, signed.DocumentVersion);
         Assert.Equal(caseId, signed.DocumentCaseId);
         Assert.NotNull(signed.RecordedAtUtc);
+        Assert.NotNull(signed.EscalatedAtUtc);
         var finished = await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == task.Id);
         Assert.Equal("done", finished.Status);
         Assert.Equal("Подписанный экземпляр итогового акта сверки приложен.", finished.Result);
         Assert.NotEqual(task.StatusTransitionToken, finished.StatusTransitionToken);
+        var escalationFinished = await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == escalationTask.Id);
+        Assert.Equal("done", escalationFinished.Status);
+        Assert.Equal(finished.Result, escalationFinished.Result);
         var replay = Assert.IsType<ClientReconciliationSignatureDto>(Assert.IsType<OkObjectResult>((await AttachAsync(archived.Id, request)).Result).Value);
         Assert.Equal(signed.DocumentId, replay.DocumentId);
         Assert.Equal(signed.TaskId, replay.TaskId);
@@ -4338,10 +4402,10 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         var list = Assert.IsAssignableFrom<IReadOnlyList<ClientReconciliationVersionDto>>(Assert.IsType<OkObjectResult>(versions.Result).Value);
         Assert.Equal(signed.DocumentId, Assert.Single(list, item => item.Id == archived.Id).Signature!.DocumentId);
 
-        async Task RunReminderCheckAsync()
+        async Task RunReminderCheckAsync(int expected = 0)
         {
             var sent = await reminders.RunOnceAsync();
-            Assert.True(sent == 0, logger.Error?.ToString() ?? $"Expected zero reminder notifications; sent {sent}.");
+            Assert.True(sent == expected, logger.Error?.ToString() ?? $"Expected {expected} reminder notifications; sent {sent}.");
         }
 
         Task<ActionResult<ClientReconciliationSignatureDto>> AttachAsync(Guid versionId, RecordClientReconciliationSignature selection)

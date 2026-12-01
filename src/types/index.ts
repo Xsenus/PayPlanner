@@ -3598,6 +3598,7 @@ export interface ClientReconciliationSignature {
   documentVersion?: number | null;
   documentCaseId?: number | null;
   recordedAtUtc?: string | null;
+  escalatedAtUtc?: string | null;
 }
 
 export interface ClientReconciliationEmailDelivery {

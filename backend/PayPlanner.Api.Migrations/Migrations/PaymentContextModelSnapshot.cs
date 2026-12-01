@@ -4335,6 +4335,12 @@ namespace PayPlanner.Api.Migrations
                     b.Property<Guid>("VersionId")
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime?>("EscalatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("EscalationTaskId")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime?>("RecordedAtUtc")
                         .HasColumnType("TEXT");
 
@@ -4351,6 +4357,9 @@ namespace PayPlanner.Api.Migrations
                         .HasColumnType("INTEGER");
 
                     b.HasKey("VersionId");
+
+                    b.HasIndex("EscalationTaskId")
+                        .IsUnique();
 
                     b.HasIndex("SignedDocumentId")
                         .IsUnique();
@@ -15174,6 +15183,11 @@ namespace PayPlanner.Api.Migrations
 
             modelBuilder.Entity("PayPlanner.Api.Models.ClientReconciliationSignature", b =>
                 {
+                    b.HasOne("PayPlanner.Api.Models.TaskJournalItem", "EscalationTask")
+                        .WithMany()
+                        .HasForeignKey("EscalationTaskId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("PayPlanner.Api.Models.ClientCaseDocument", "SignedDocument")
                         .WithMany()
                         .HasForeignKey("SignedDocumentId")
@@ -15189,6 +15203,8 @@ namespace PayPlanner.Api.Migrations
                         .HasForeignKey("PayPlanner.Api.Models.ClientReconciliationSignature", "VersionId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.Navigation("EscalationTask");
 
                     b.Navigation("SignedDocument");
 

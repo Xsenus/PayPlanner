@@ -4422,6 +4422,12 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Property<Guid>("VersionId")
                         .HasColumnType("uuid");
 
+                    b.Property<DateTime?>("EscalatedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<int?>("EscalationTaskId")
+                        .HasColumnType("integer");
+
                     b.Property<DateTime?>("RecordedAtUtc")
                         .HasColumnType("timestamp without time zone");
 
@@ -4438,6 +4444,9 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .HasColumnType("integer");
 
                     b.HasKey("VersionId");
+
+                    b.HasIndex("EscalationTaskId")
+                        .IsUnique();
 
                     b.HasIndex("SignedDocumentId")
                         .IsUnique();
@@ -15486,6 +15495,11 @@ namespace PayPlanner.Api.Migrations.PostgreSql
 
             modelBuilder.Entity("PayPlanner.Api.Models.ClientReconciliationSignature", b =>
                 {
+                    b.HasOne("PayPlanner.Api.Models.TaskJournalItem", "EscalationTask")
+                        .WithMany()
+                        .HasForeignKey("EscalationTaskId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("PayPlanner.Api.Models.ClientCaseDocument", "SignedDocument")
                         .WithMany()
                         .HasForeignKey("SignedDocumentId")
@@ -15501,6 +15515,8 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .HasForeignKey("PayPlanner.Api.Models.ClientReconciliationSignature", "VersionId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.Navigation("EscalationTask");
 
                     b.Navigation("SignedDocument");
 

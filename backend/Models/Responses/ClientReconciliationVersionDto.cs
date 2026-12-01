@@ -10,4 +10,4 @@ public sealed record ClientReconciliationEmailDeliveryDto(string State, string R
 public sealed record ClientReconciliationEmailPreviewDto(string Recipient, DateOnly PeriodFrom, DateOnly PeriodTo, Guid? PreviousAttemptId);
 
 public sealed record ClientReconciliationSignatureDto(int? TaskId, DateTime? DueAtUtc,
-    int? DocumentId, int? DocumentVersion, int? DocumentCaseId, DateTime? RecordedAtUtc);
+    int? DocumentId, int? DocumentVersion, int? DocumentCaseId, DateTime? RecordedAtUtc, DateTime? EscalatedAtUtc);

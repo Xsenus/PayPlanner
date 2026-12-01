@@ -143,6 +143,86 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         Assert.Equal(pause.Id, (await db.InvoiceInstallmentSuspensions.AsNoTracking().SingleAsync()).Id);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReconciliationEscalationUpgradePreservesSignatureAndProtectsEscalationHistory(bool postgres)
+    {
+        await using var database = postgres ? await template.CreateDatabaseAsync("pp_term_escalation_migration_") : null;
+        await using var sqlite = postgres ? null : new SqliteConnection("Data Source=:memory:");
+        if (sqlite is not null) await sqlite.OpenAsync();
+        await using PaymentContext db = postgres
+            ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database!.ConnectionString).Options)
+            : new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(sqlite!).UsePayPlannerSqliteMigrations().Options);
+        var previous = postgres ? "20261201014009_TrackClientReconciliationSignaturePostgres" : "20261201014000_TrackClientReconciliationSignature";
+        await db.Database.MigrateAsync(previous);
+        var stamp = DateTime.UnixEpoch.AddDays(3);
+        var receipt = new MoneyOperation
+        {
+            Source = MoneyOperationSource.Bank,
+            Direction = MoneyOperationDirection.Income,
+            Date = stamp,
+            Amount = 100m,
+            LateInvoiceReceipt = new BankLateInvoiceReceipt(),
+        };
+        var refund = new MoneyOperation
+        {
+            Source = MoneyOperationSource.Bank,
+            Direction = MoneyOperationDirection.Expense,
+            Date = stamp,
+            Amount = 100m,
+        };
+        var task = new TaskJournalItem { Title = "Ожидается подпись", ObjectName = "Тестовый акт", DueAt = stamp };
+        db.AddRange(receipt, refund, task);
+        await db.SaveChangesAsync();
+        var archive = new ClientReconciliationVersion
+        {
+            Id = Guid.NewGuid(),
+            ClientId = 1,
+            CompanyId = 1,
+            ContractId = 1,
+            ReceiptId = receipt.Id,
+            RefundId = refund.Id,
+            PeriodFrom = DateOnly.FromDateTime(stamp),
+            PeriodTo = DateOnly.FromDateTime(stamp),
+            ContentSha256 = new string('A', 64),
+            Pdf = [1],
+            PreparedByUserId = 1,
+            PreparedAtUtc = stamp,
+        };
+        db.Add(archive);
+        await db.SaveChangesAsync();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "ClientReconciliationSignatures" ("VersionId", "TaskId") VALUES ({archive.Id}, {task.Id})
+            """);
+
+        await db.Database.MigrateAsync();
+        Assert.False(db.Database.HasPendingModelChanges());
+        var signature = await db.ClientReconciliationSignatures.SingleAsync();
+        Assert.Equal(task.Id, signature.TaskId);
+        Assert.Null(signature.EscalatedAtUtc);
+        Assert.Null(signature.EscalationTaskId);
+        signature.EscalatedAtUtc = stamp;
+        signature.EscalationTask = new TaskJournalItem { Title = "Проверить просрочку", ObjectName = task.ObjectName, DueAt = stamp };
+        await db.SaveChangesAsync();
+        await db.TaskJournalItems.Where(item => item.Id == signature.EscalationTaskId).ExecuteDeleteAsync();
+        db.ChangeTracker.Clear();
+        var retained = await db.ClientReconciliationSignatures.AsNoTracking().SingleAsync();
+        Assert.Null(retained.EscalationTaskId);
+        Assert.Equal(stamp, retained.EscalatedAtUtc);
+        if (postgres)
+        {
+            var revert = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(previous));
+            Assert.Equal(PostgresErrorCodes.CheckViolation, revert.SqlState);
+        }
+        else
+        {
+            var revert = await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(previous));
+            Assert.Equal(19, revert.SqliteErrorCode);
+        }
+        Assert.Equal(stamp, (await db.ClientReconciliationSignatures.AsNoTracking().SingleAsync()).EscalatedAtUtc);
+    }
+
     private static ContractTerminationProcess Draft(int contractId, string terms)
         => new()
         {

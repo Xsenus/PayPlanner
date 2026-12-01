@@ -26,6 +26,7 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
     private readonly ISystemJobRunStateService? _jobRunState;
     private readonly SemaphoreSlim _runLock = new(1, 1);
     private int _lastCaseDeadlineSyncId;
+    private int _lastReconciliationEscalationTaskId;
     private DateTime? _lastReminderDueAt;
     private int _lastReminderTaskId;
 
@@ -111,6 +112,10 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
             {
                 taskJournalChanged = await SyncUpcomingCaseDeadlineTasksAsync(context, nowUtc, cancellationToken);
                 taskJournalChanged |= await ReconciliationSignatureTasks.SyncAsync(context, cancellationToken);
+                var escalation = await ReconciliationSignatureTasks.EscalateOverdueAsync(
+                    context, nowUtc, _lastReconciliationEscalationTaskId, cancellationToken);
+                taskJournalChanged |= escalation.Changed;
+                _lastReconciliationEscalationTaskId = escalation.LastTaskId;
             }
             if (taskJournalChanged)
             {

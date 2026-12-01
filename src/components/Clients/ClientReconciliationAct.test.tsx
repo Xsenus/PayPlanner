@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ClientReconciliationAct } from "./ClientReconciliationAct";
+import { ClientReconciliationVersions } from "./ClientReconciliationVersions";
 import { buildReconciliation } from "./clientReconciliationActUtils";
 import { apiService } from "../../services/api";
 import type { Act, Client, ClientBalanceTransaction, Contract, Invoice, Payment } from "../../types";
@@ -706,6 +707,21 @@ describe("ClientReconciliationAct", () => {
     await waitFor(() => expect(createObjectUrl).toHaveBeenCalledWith(signedFile));
     expect(apiMock.downloadCaseDocument).toHaveBeenCalledWith(7, 42);
     expect(screen.queryByRole("button", { name: "Сохранить итоговый PDF" })).toBeNull();
+  });
+
+  it("shows that an overdue signature is on management review and still accepts the signed copy", async () => {
+    apiMock.getClientReconciliationVersions.mockResolvedValue([{
+      id: "11111111-2222-3333-4444-555555555555", contractId: 5, receiptId: 52, refundId: 53,
+      periodFrom: "2026-01-01", periodTo: "2026-02-28", preparedAtUtc: "2026-02-04T12:00:00Z",
+      emailDelivery: { state: "Sent", recipient: "client@example.test", requestedAtUtc: "2026-02-04T12:01:00Z" },
+      signature: { taskId: 51, dueAtUtc: "2026-02-11T12:00:00Z", escalatedAtUtc: "2026-02-12T12:00:00Z" },
+    }]);
+    render(<ClientReconciliationVersions clientId={1} companyId={100} contractId={5} canSave={false} canSend
+      canRecordSignature canReadSignature statement={null} />);
+
+    expect(await screen.findByText(/Срок подписи истёк. Задача передана на контроль/)).toBeTruthy();
+    expect(screen.queryByText(/Подпись ожидается до/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Приложить подписанный акт" })).toBeTruthy();
   });
 
   it("exports the accounting reconciliation act as Excel HTML", async () => {

@@ -25,7 +25,7 @@ public partial class ClientsController
                 version.Signature.TaskId, version.Signature.Task != null ? version.Signature.Task.DueAt : null,
                 version.Signature.SignedDocumentId, version.Signature.SignedDocumentVersion,
                 version.Signature.SignedDocument != null ? version.Signature.SignedDocument.ClientCaseId : null,
-                version.Signature.RecordedAtUtc));
+                version.Signature.RecordedAtUtc, version.Signature.EscalatedAtUtc));
 
     private async Task<(ReconciliationScope? Scope, ActionResult? Error)> FindReconciliationVersionScopeAsync(
         int id, int companyId, int contractId, bool write, CancellationToken ct, bool send = false)

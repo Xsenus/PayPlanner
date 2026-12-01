@@ -1507,9 +1507,12 @@ public class PaymentContext : DbContext
             entity.HasOne(signature => signature.Version).WithOne(version => version.Signature)
                 .HasForeignKey<ClientReconciliationSignature>(signature => signature.VersionId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(signature => signature.Task).WithMany().HasForeignKey(signature => signature.TaskId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne(signature => signature.EscalationTask).WithMany()
+                .HasForeignKey(signature => signature.EscalationTaskId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne(signature => signature.SignedDocument).WithMany()
                 .HasForeignKey(signature => signature.SignedDocumentId).OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(signature => signature.TaskId).IsUnique();
+            entity.HasIndex(signature => signature.EscalationTaskId).IsUnique();
             entity.HasIndex(signature => signature.SignedDocumentId).IsUnique();
         });
 

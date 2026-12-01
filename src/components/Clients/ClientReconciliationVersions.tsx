@@ -164,6 +164,8 @@ export function ClientReconciliationVersions({
                 ) : null}
                 {version.signature?.recordedAtUtc ? (
                   <p role="status" className="text-xs text-emerald-700">Подписанный экземпляр приложен {toRuDate(version.signature.recordedAtUtc)}</p>
+                ) : version.signature?.escalatedAtUtc ? (
+                  <p role="status" className="text-xs text-amber-800">Срок подписи истёк. Задача передана на контроль {toRuDate(version.signature.escalatedAtUtc)}</p>
                 ) : version.signature?.dueAtUtc ? (
                   <p className="text-xs text-slate-600">Подпись ожидается до {toRuDate(version.signature.dueAtUtc)}</p>
                 ) : null}

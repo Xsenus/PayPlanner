@@ -100,7 +100,7 @@ public partial class ClientsController
             signature.SignedDocumentVersion = evidence.Version;
             signature.RecordedByUserId = currentScope!.Client.Visibility.UserId;
             signature.RecordedAtUtc = now;
-            await ReconciliationSignatureTasks.CloseTaskAsync(_db, signature.TaskId, now, ct);
+            await ReconciliationSignatureTasks.CloseTasksAsync(_db, signature.TaskId, signature.EscalationTaskId, now, ct);
             _db.ObjectAuditEvents.Add(new ObjectAuditEvent
             {
                 ObjectType = "moneyOperation",
@@ -139,12 +139,13 @@ public partial class ClientsController
 
     private static ClientReconciliationSignatureDto ToReconciliationSignatureDto(ClientReconciliationSignature signature, int? caseId)
         => NormalizeReconciliationSignature(new(signature.TaskId, signature.Task?.DueAt, signature.SignedDocumentId,
-            signature.SignedDocumentVersion, caseId, signature.RecordedAtUtc));
+            signature.SignedDocumentVersion, caseId, signature.RecordedAtUtc, signature.EscalatedAtUtc));
 
     private static ClientReconciliationSignatureDto NormalizeReconciliationSignature(ClientReconciliationSignatureDto signature)
         => signature with
         {
             DueAtUtc = signature.DueAtUtc is DateTime due ? DateTime.SpecifyKind(due, DateTimeKind.Utc) : null,
             RecordedAtUtc = signature.RecordedAtUtc is DateTime recorded ? DateTime.SpecifyKind(recorded, DateTimeKind.Utc) : null,
+            EscalatedAtUtc = signature.EscalatedAtUtc is DateTime escalated ? DateTime.SpecifyKind(escalated, DateTimeKind.Utc) : null,
         };
 }

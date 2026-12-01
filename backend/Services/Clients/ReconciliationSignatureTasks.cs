@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services.Invoices;
+using PayPlanner.Api.Services.Notifications;
 
 namespace PayPlanner.Api.Services.Clients;
 
@@ -109,11 +110,101 @@ internal static class ReconciliationSignatureTasks
         return created;
     }
 
-    public static async Task CloseTaskAsync(PaymentContext db, int? taskId, DateTime now, CancellationToken ct)
+    public static async Task<(bool Changed, int LastTaskId)> EscalateOverdueAsync(
+        PaymentContext db, DateTime now, int afterTaskId, CancellationToken ct)
     {
-        if (taskId is null) return;
+        var overdue = db.ClientReconciliationSignatures.Where(signature => signature.EscalatedAtUtc == null
+            && signature.SignedDocumentId == null && signature.Task != null && signature.Task.DueAt < now
+            && signature.Version.EmailDelivery != null && signature.Version.EmailDelivery.State == ClientReconciliationEmailDelivery.Sent
+            && db.Contracts.Any(contract => contract.Id == signature.Version.ContractId));
+        var batch = await overdue.AsNoTracking().Where(signature => signature.TaskId > afterTaskId)
+            .OrderBy(signature => signature.TaskId).Take(BatchSize)
+            .Select(signature => new { signature.VersionId, signature.Version.ContractId, TaskId = signature.TaskId!.Value }).ToListAsync(ct);
+        if (batch.Count == 0) return (false, 0);
+
+        var settings = await ContractExpirationRecipientSettings.LoadAsync(db, ct);
+        var routes = settings.DepartmentManagersEnabled
+            ? await ContractExpirationNotificationPolicy.DepartmentRoutesAsync(db, settings.DepartmentManagers, ct)
+            : [];
+        var changed = false;
+        foreach (var target in batch)
+        {
+            var result = await FinancialSourceLease.RunAsync<bool>(db, async lease =>
+            {
+                await lease.AcquireTerminationDeliveryAsync(target.ContractId, null, ct);
+                var pending = await overdue.Where(signature => signature.VersionId == target.VersionId)
+                    .Select(signature => new
+                    {
+                        Signature = signature,
+                        signature.Version.ClientId,
+                        signature.Version.CompanyId,
+                        signature.Version.ReceiptId,
+                        signature.Task!.AssigneeUserId,
+                        DepartmentId = signature.Task.AssigneeUser != null ? signature.Task.AssigneeUser.DepartmentId : null,
+                        Department = signature.Task.AssigneeUser != null ? signature.Task.AssigneeUser.Department : null,
+                    }).SingleOrDefaultAsync(ct);
+                if (pending is null) return new OkObjectResult(false);
+                var route = routes.FirstOrDefault(item => pending.DepartmentId.HasValue
+                    ? item.DepartmentId == pending.DepartmentId
+                    : item.LegacyNameUnique && string.Equals(item.Name.Trim(), pending.Department?.Trim(), StringComparison.OrdinalIgnoreCase));
+                var managerId = route?.ManagerUserId;
+                var manager = await db.Users.AsNoTracking().Where(user => user.IsActive && user.IsApproved && user.Role != null
+                        && (user.Role.Name.ToLower() == "admin" || user.Id == managerId && user.IsEmployee
+                            && user.CompanyAccesses.Any(access => access.LegalEntityId == pending.CompanyId)
+                            && user.Role.Permissions.Any(permission => permission.Section == RolePermissionCatalog.Tasks && permission.CanView && permission.CanEdit)
+                            && user.Role.Permissions.Count(permission => permission.CanView && permission.ViewScope == DataVisibilityScope.All
+                                && (permission.Section == RolePermissionCatalog.Acts || permission.Section == RolePermissionCatalog.Accounts
+                                    || permission.Section == RolePermissionCatalog.Payments || permission.Section == RolePermissionCatalog.Clients
+                                    || permission.Section == RolePermissionCatalog.Contracts)) == 5))
+                    .OrderByDescending(user => user.Id == managerId).ThenBy(user => user.Id == pending.AssigneeUserId).ThenBy(user => user.Id)
+                    .Select(user => new { user.Id, user.FullName }).FirstOrDefaultAsync(ct);
+                if (manager is null) return new OkObjectResult(false);
+
+                pending.Signature.EscalatedAtUtc = now;
+                pending.Signature.EscalationTask = new TaskJournalItem
+                {
+                    ClientId = pending.ClientId,
+                    Title = "Проверить просроченную подпись акта сверки",
+                    ObjectName = $"Итоговый акт по возврату № {pending.ReceiptId}",
+                    Description = "Срок получения подписанного акта истёк. Откройте акт сверки в карточке клиента и уточните у ответственного, почему подпись ещё не получена.",
+                    AssigneeUserId = manager.Id,
+                    AssigneeName = manager.FullName,
+                    AuthorUserId = manager.Id,
+                    AuthorName = "Система",
+                    DueAt = now,
+                    Type = "control",
+                    Priority = "high",
+                    ClientBillingClassification = TaskClientBillingClassification.Internal,
+                    BillingDecisionAt = now,
+                    RemindersJson = """["atDue"]""",
+                    ChannelsJson = """["inApp"]""",
+                    CreatedAt = now,
+                    UpdatedAt = now,
+                };
+                await db.SaveChangesAsync(ct);
+                db.ObjectAuditEvents.Add(new ObjectAuditEvent
+                {
+                    ObjectType = "moneyOperation",
+                    ObjectId = pending.ReceiptId,
+                    Action = "RECONCILIATION_SIGN_ESCALATED",
+                    Description = "Просрочка подписания акта сверки передана на контроль.",
+                    CreatedAt = now,
+                    MetadataJson = JsonSerializer.Serialize(new { target.VersionId, target.TaskId, pending.Signature.EscalationTaskId, ManagerUserId = manager.Id }),
+                });
+                await db.SaveChangesAsync(ct);
+                await lease.CommitAsync(ct);
+                return new OkObjectResult(true);
+            }, ct);
+            changed |= result.Result is OkObjectResult { Value: true };
+        }
+        return (changed, batch[^1].TaskId);
+    }
+
+    public static async Task CloseTasksAsync(PaymentContext db, int? taskId, int? escalationTaskId, DateTime now, CancellationToken ct)
+    {
+        if (taskId is null && escalationTaskId is null) return;
         var token = Guid.NewGuid().ToString("N");
-        await db.TaskJournalItems.Where(task => task.Id == taskId && task.Status != "done" && task.Status != "cancelled")
+        await db.TaskJournalItems.Where(task => (task.Id == taskId || task.Id == escalationTaskId) && task.Status != "done" && task.Status != "cancelled")
             .ExecuteUpdateAsync(setters => setters.SetProperty(task => task.Status, "done")
                 .SetProperty(task => task.Result, SignedResult)
                 .SetProperty(task => task.StatusTransitionToken, token)
