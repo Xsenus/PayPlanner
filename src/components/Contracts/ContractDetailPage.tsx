@@ -237,7 +237,13 @@ export function ContractDetailPage({
   const [electronicSignatureOpen, setElectronicSignatureOpen] = useState<string | null>(null);
   const printOwner = useDocumentDeliveryOwner(JSON.stringify([detailScope, canExport]));
   const printScope = printOwner.scope;
-  const documentSaving = printOwner.busy;
+  const canExportTerminationPackage = canExport && canViewInvoices && canViewActs && rolePermissions.acts.canExport
+    && canViewPayments && rolePermissions.cases.canView;
+  const packageOwner = useDocumentDeliveryOwner(JSON.stringify([
+    printScope, user?.companyIds, user?.departmentId, contract?.status, contract?.terminationDate,
+    rolePermissions.accounts, rolePermissions.acts, rolePermissions.payments, rolePermissions.cases,
+  ]));
+  const documentSaving = printOwner.busy || packageOwner.busy;
   const printScopeRef = useRef(printScope);
   printScopeRef.current = printScope;
   const canSendToDisk = canView && canExport && (isAdmin || Boolean(rolePermissions.yandexDisk?.canView && rolePermissions.yandexDisk?.canCreate));
@@ -955,8 +961,8 @@ export function ContractDetailPage({
     }
   };
 
-  const saveContractDocumentBlob = (blob: Blob, format: 'word' | 'pdf', fileBase = 'contract') => {
-    const extension = format === 'pdf' ? 'pdf' : 'doc';
+  const saveContractDocumentBlob = (blob: Blob, format: 'word' | 'pdf' | 'zip', fileBase = 'contract') => {
+    const extension = format === 'word' ? 'doc' : format;
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -1013,20 +1019,26 @@ export function ContractDetailPage({
     }
   };
 
-  const downloadTerminationAgreement = async (format: 'word' | 'pdf') => {
+  const downloadTerminationDocument = async (format: 'word' | 'pdf' | 'zip', draft?: SavedContractTerminationDraft, signal?: AbortSignal) => {
     if (!contract || contract.id !== contractId || !canView || !canExport || documentSaving) return;
-    const operation = printOwner.begin('termination');
+    if (format === 'zip' && !canExportTerminationPackage) return;
+    const operation = (format === 'zip' ? packageOwner : printOwner).begin('termination');
     if (!operation) return;
+    const isCurrent = () => !signal?.aborted && operation.isCurrent();
     try {
-      const blob = await apiService.downloadContractTerminationAgreement(contract.id, format);
-      if (!operation.isCurrent()) return;
-      saveContractDocumentBlob(blob, format, 'contract-termination');
+      const blob = format === 'zip'
+        ? await apiService.downloadContractTerminationPackage(contract.id, draft, signal)
+        : await apiService.downloadContractTerminationAgreement(contract.id, format);
+      if (!isCurrent()) return;
+      saveContractDocumentBlob(blob, format, draft ? 'contract-termination-draft' : 'contract-termination');
       toast.success(
-        format === 'pdf' ? 'PDF соглашения о расторжении подготовлен.' : 'Соглашение о расторжении подготовлено.',
+        format === 'zip' ? 'Комплект документов подготовлен.'
+          : format === 'pdf' ? 'PDF соглашения о расторжении подготовлен.' : 'Соглашение о расторжении подготовлено.',
         'Договоры',
       );
     } catch (error) {
-      if (operation.isCurrent()) toast.error(extractDisplayErrorMessage(error, 'Не удалось сформировать соглашение о расторжении'), 'Договоры');
+      if (isCurrent()) toast.error(extractDisplayErrorMessage(error, format === 'zip'
+        ? 'Не удалось сформировать комплект документов' : 'Не удалось сформировать соглашение о расторжении'), 'Договоры');
     } finally {
       operation.finish();
     }
@@ -1151,12 +1163,20 @@ export function ContractDetailPage({
           {canCreateTerminationAgreement && (
             <button
               type="button"
-              onClick={() => void downloadTerminationAgreement('pdf')}
+              onClick={() => void downloadTerminationDocument('pdf')}
               disabled={documentActionBusy || !canView || !canExport || contract.id !== contractId}
               className="inline-flex items-center gap-2 rounded border border-orange-200 px-3 py-2 text-sm text-orange-700 disabled:opacity-60"
             >
               {documentSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
               Соглашение PDF
+            </button>
+          )}
+          {canCreateTerminationAgreement && (
+            <button type="button" onClick={() => void downloadTerminationDocument('zip')}
+              disabled={documentActionBusy || !canView || !canExportTerminationPackage || contract.id !== contractId}
+              className="inline-flex items-center gap-2 rounded border border-orange-200 px-3 py-2 text-sm text-orange-700 disabled:opacity-60">
+              <Download className="h-4 w-4" />
+              Комплект документов
             </button>
           )}
           <button
@@ -2381,6 +2401,7 @@ export function ContractDetailPage({
             }}
             onWaitingChange={waiting => setContract(current => current?.id === contractId
               ? { ...current, waitingForTerminationConfirmation: waiting } : current)}
+            onDownloadPackage={canExportTerminationPackage ? (draft, signal) => downloadTerminationDocument('zip', draft, signal) : undefined}
             onSubmit={(input, version, draft, confirmationDocumentId, reconciliationVersionId, signatureExceptionId) =>
               submitTermination(input, version, draft, confirmationDocumentId, reconciliationVersionId, terminationDraft.owner,
                 signatureExceptionId)} />

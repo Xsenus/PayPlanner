@@ -4231,6 +4231,23 @@ export class ApiService {
     return response.blob();
   }
 
+  async downloadContractTerminationPackage(id: number, draft?: Pick<SavedContractTerminationDraft, 'id' | 'version'>, signal?: AbortSignal) {
+    const token = getAuthToken();
+    const query = draft ? buildQuery({ draftId: draft.id, draftVersion: draft.version }) : '';
+    const response = await fetch(`${API_BASE_URL}/contracts/${id}/termination-package${query}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      cache: 'no-store',
+      signal,
+    });
+    if (!response.ok) {
+      const text = await extractResponseErrorMessage(response);
+      throw new Error(text || `HTTP ${response.status} ${response.statusText}`);
+    }
+    if (response.headers.get('content-type')?.split(';')[0] !== 'application/zip')
+      throw new Error('CRM не вернула архив документов.');
+    return response.blob();
+  }
+
   async sendContractByEmail(
     id: number,
     payload?: { email?: string; subject?: string; message?: string; format?: 'word' | 'pdf' },

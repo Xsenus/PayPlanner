@@ -234,22 +234,28 @@ public static class ContractDocumentTemplateEngine
     }
 
     public static string RenderTerminationAgreementHtml(Contract contract, LegalEntity? mainCompany)
+        => RenderTerminationAgreementHtml(contract, mainCompany, contract.TerminationDate, contract.TerminationReason,
+            contract.TerminationTerms, contract.TerminationFinancialTerms);
+
+    internal static string RenderTerminationAgreementHtml(Contract contract, LegalEntity? mainCompany, DateTime? date,
+        string? reason, string? terms, string? settlement, bool isDraft = false)
     {
         var sellerName = FirstNotEmpty(mainCompany?.FullName, mainCompany?.ShortName, "Исполнитель");
         var sellerRequisites = BuildLegalEntityRequisites(mainCompany, sellerName);
         var customerName = ResolveCustomerName(contract);
         var customerRequisites = ResolveCustomerRequisites(contract);
-        var terminationDate = FormatDate(contract.TerminationDate);
-        var financialTerms = string.IsNullOrWhiteSpace(contract.TerminationFinancialTerms)
+        var terminationDate = FormatDate(date);
+        var financialTerms = string.IsNullOrWhiteSpace(settlement)
             ? "Стороны подтверждают отсутствие дополнительных финансовых условий, если иное не указано в договоре."
-            : contract.TerminationFinancialTerms.Trim();
+            : settlement.Trim();
+        var title = isDraft ? "Проект соглашения о расторжении договора" : "Соглашение о расторжении договора";
 
         return $$"""
 <!doctype html>
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <title>Соглашение о расторжении договора № {{Encode(contract.Number)}}</title>
+  <title>{{title}} № {{Encode(contract.Number)}}</title>
   <style>
     @page { size: A4; margin: 18mm 16mm; }
     * { box-sizing: border-box; }
@@ -268,7 +274,7 @@ public static class ContractDocumentTemplateEngine
   </style>
 </head>
 <body>
-  <h1>Соглашение о расторжении договора № {{Encode(contract.Number)}}</h1>
+  <h1>{{title}} № {{Encode(contract.Number)}}</h1>
   <div class="subtitle">к договору от {{Encode(FormatDate(contract.Date))}}</div>
 
   <table class="parties">
@@ -289,12 +295,12 @@ public static class ContractDocumentTemplateEngine
   <h2>1. Предмет соглашения</h2>
   <div class="section">
     <p>Стороны договорились расторгнуть договор № {{Encode(contract.Number)}} от {{Encode(FormatDate(contract.Date))}} с {{Encode(terminationDate)}}.</p>
-    <p>Основание расторжения: {{Encode(contract.TerminationReason ?? "по соглашению сторон")}}.</p>
+    <p>Основание расторжения: {{Encode(reason ?? "по соглашению сторон")}}.</p>
   </div>
 
   <h2>2. Условия расторжения</h2>
   <div class="section">
-    <p>{{Encode(contract.TerminationTerms ?? "Условия расторжения не заполнены в карточке договора.")}}</p>
+    <p>{{Encode(terms ?? "Условия расторжения не заполнены в карточке договора.")}}</p>
   </div>
 
   <h2>3. Финансовые условия</h2>

@@ -35,6 +35,7 @@ type Props = {
   owner: DocumentDeliveryRead;
   onClose: (hasDraft: boolean, saved?: boolean) => void;
   onWaitingChange: (waiting: boolean) => void;
+  onDownloadPackage?: (draft: SavedContractTerminationDraft, signal: AbortSignal) => Promise<void>;
   onSubmit: (draft: ContractTerminationDraft, expectedVersion: string, savedDraft: SavedContractTerminationDraft,
     confirmationDocumentId: number, reconciliationVersionId: string, signatureExceptionId?: string) => Promise<void>;
 };
@@ -74,7 +75,7 @@ const checkInvoices = async (id: number, signal: AbortSignal) => {
 
 export function ContractTerminationDialog({
   contractId, number, requiresReason, canViewInvoices, canSendReconciliation, canReadReconciliationSignature,
-  canRecordReconciliationSignature, owner, onClose, onSubmit, onWaitingChange,
+  canRecordReconciliationSignature, owner, onClose, onSubmit, onWaitingChange, onDownloadPackage,
 }: Props) {
   const { confirm } = useDialog();
   const headingId = useId();
@@ -95,7 +96,7 @@ export function ContractTerminationDialog({
   const [submitError, setSubmitError] = useState('');
   const [reviewChanged, setReviewChanged] = useState(false);
   const [checkAttempt, setCheckAttempt] = useState(0);
-  const [busy, setBusy] = useState<'save' | 'finish' | 'request' | 'suspension' | 'reversal' | null>(null);
+  const [busy, setBusy] = useState<'save' | 'finish' | 'request' | 'suspension' | 'reversal' | 'package' | null>(null);
   const [postedReversal, setPostedReversal] = useState('');
   const [readinessAttempt, setReadinessAttempt] = useState(0);
   const [readiness, setReadiness] = useState<{ key: string; versionId?: string; signatureExceptionId?: string; message?: string }>();
@@ -164,6 +165,21 @@ export function ContractTerminationDialog({
   const reversalBasisSaved = Boolean(baseDraft && confirmation && !draftChanged && !choosingConfirmation && !askingConfirmation
     && draft.date === toDateInputValue(baseDraft.terminationDate)
     && confirmation.id === baseDraft.confirmation?.id && confirmation.version === baseDraft.confirmation?.version);
+  const packageReady = reversalBasisSaved && reconciliationVersionId && validDraft && !installmentDecisionsEdited
+    && draft.terms.trim() === (baseDraft?.terms ?? '') && draft.reason.trim() === (baseDraft?.reason ?? '')
+    && draft.financialTerms.trim() === (baseDraft?.financialTerms ?? '');
+  const downloadPackage = async () => {
+    if (submission.current || !owner.isCurrent() || !onDownloadPackage || !baseDraft || !packageReady) return;
+    const controller = new AbortController();
+    submission.current = controller;
+    setBusy('package');
+    try {
+      await onDownloadPackage(baseDraft, controller.signal);
+    } finally {
+      if (submission.current === controller) submission.current = null;
+      if (!controller.signal.aborted && owner.isCurrent()) setBusy(null);
+    }
+  };
   const editInstallmentDecision = (paymentId: number, action: ContractTerminationInstallmentDecision['action'] | '') => {
     setInstallmentDecisions(previous => {
       const others = previous.filter(item => item.paymentId !== paymentId);
@@ -490,6 +506,13 @@ export function ContractTerminationDialog({
             </div>
           ) : null}
           <div className="flex flex-wrap justify-end gap-2">
+            {onDownloadPackage && baseDraft ? (
+              <button type="button" disabled={busy !== null || !packageReady} onClick={() => void downloadPackage()}
+                title={packageReady ? undefined : 'Сохраните условия, приложите подтверждение и проверьте акт сверки'}
+                className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">
+                {busy === 'package' ? 'Готовим комплект…' : 'Скачать комплект'}
+              </button>
+            ) : null}
             <button type="button" disabled={busy !== null} onClick={close}
               className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">Закрыть</button>
             <button type="button" disabled={busy !== null || !summary || draftChanged || choosingConfirmation || askingConfirmation} onClick={() => void submit('save')}

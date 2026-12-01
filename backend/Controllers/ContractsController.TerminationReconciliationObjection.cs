@@ -212,7 +212,8 @@ public partial class ContractsController
             .AnyAsync(item => item.VersionId == signed.VersionId && item.RecordedAtUtc >= recordedAt, ct))
             return Conflict(new { message = TerminationObjectionProofRequired });
         var proof = await ReadRecordedTerminationSignedEvidenceAsync(id, signed.VersionId, signed.Target, access, ct);
-        return proof is null ? Conflict(new { message = SignedTerminationActUnavailable }) : new TerminationReadinessProof(signed.VersionId, proof);
+        return proof is null ? Conflict(new { message = SignedTerminationActUnavailable })
+            : new TerminationReadinessProof(signed.VersionId, signed.Fingerprint, proof);
     }
 
     private void AddTerminationObjectionAudit(int id, Guid draftId, int actorId, ContractTerminationReconciliationObjection objection, bool resolving)

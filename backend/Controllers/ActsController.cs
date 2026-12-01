@@ -32,7 +32,7 @@ namespace PayPlanner.Api.Controllers;
 [DocumentSellerExceptionFilter]
 public partial class ActsController : ControllerBase
 {
-    private const string ActDocumentTemplatesSettingKey = "acts.documentTemplates";
+    private const string ActDocumentTemplatesSettingKey = ActDocumentPrint.SettingsKey;
     private const int ActDocumentTemplateHistoryObjectId = 3;
     private const string LegacyMainCompanySettingKey = "legalEntities.mainCompanyId";
     private const string MainCompanyIdsSettingKey = "legalEntities.mainCompanyIds";
@@ -1861,23 +1861,11 @@ public partial class ActsController : ControllerBase
         AuditDeletedByUserName = EF.Property<string?>(act, "DeletedByUserName"),
     };
 
-    private async Task<InvoiceDocumentTemplateSettingsDto> GetActDocumentTemplateSettingsAsync(CancellationToken ct)
-    {
-        var rawJson = await _db.SystemSettings
-            .AsNoTracking()
-            .Where(setting => setting.Key == ActDocumentTemplatesSettingKey)
-            .Select(setting => setting.Value)
-            .FirstOrDefaultAsync(ct);
-        var storage = ActDocumentTemplateEngine.Deserialize(rawJson);
-        return storage is null
-            ? ActDocumentTemplateEngine.CreateDefaultSettings()
-            : ActDocumentTemplateEngine.CreateResponse(storage);
-    }
+    private Task<InvoiceDocumentTemplateSettingsDto> GetActDocumentTemplateSettingsAsync(CancellationToken ct)
+        => ActDocumentPrint.ReadSettingsAsync(_db, ct);
 
     private static InvoiceDocumentTemplateDto SelectActDocumentTemplate(InvoiceDocumentTemplateSettingsDto settings)
-        => settings.Templates.FirstOrDefault(template =>
-               string.Equals(template.Key, settings.ActiveTemplateKey, StringComparison.OrdinalIgnoreCase))
-           ?? settings.Templates[0];
+        => ActDocumentPrint.SelectTemplate(settings);
 
     private static string? ValidateActDocumentTemplateSettings(ActDocumentTemplateEngine.ActDocumentTemplateSettingsStorage storage)
     {
@@ -1902,40 +1890,7 @@ public partial class ActsController : ControllerBase
             return null;
         }
 
-        return await _db.Acts
-            .AsNoTracking()
-            .ApplyActVisibility(visibility)
-            .Include(act => act.Client)
-                .ThenInclude(client => client!.Addresses)
-            .Include(act => act.Client)
-                .ThenInclude(client => client!.Passports)
-            .Include(act => act.LegalEntity)
-                .ThenInclude(entity => entity!.Addresses)
-            .Include(act => act.Responsible)
-            .Include(act => act.LineItems)
-            .Include(act => act.Invoice)
-                .ThenInclude(invoice => invoice!.Client)
-                    .ThenInclude(client => client!.Addresses)
-            .Include(act => act.Invoice)
-                .ThenInclude(invoice => invoice!.Client)
-                    .ThenInclude(client => client!.Passports)
-            .Include(act => act.Invoice)
-                .ThenInclude(invoice => invoice!.ExpenseClient)
-                    .ThenInclude(client => client!.Addresses)
-            .Include(act => act.Invoice)
-                .ThenInclude(invoice => invoice!.ExpenseClient)
-                    .ThenInclude(client => client!.Passports)
-            .Include(act => act.Invoice)
-                .ThenInclude(invoice => invoice!.LegalEntity)
-                    .ThenInclude(entity => entity!.Addresses)
-            .Include(act => act.Invoice)
-                .ThenInclude(invoice => invoice!.ExpenseLegalEntity)
-                    .ThenInclude(entity => entity!.Addresses)
-            .Include(act => act.Invoice)
-                .ThenInclude(invoice => invoice!.ClientCase)
-            .Include(act => act.Invoice)
-                .ThenInclude(invoice => invoice!.InvoiceClientCases)
-                    .ThenInclude(link => link.ClientCase)
+        return await ActDocumentPrint.IncludeDetails(_db.Acts.AsNoTracking().ApplyActVisibility(visibility))
             .FirstOrDefaultAsync(act => act.Id == id, ct);
     }
 

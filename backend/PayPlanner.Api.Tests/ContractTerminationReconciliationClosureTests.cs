@@ -1,4 +1,7 @@
+using System.IO.Compression;
+using System.Net;
 using System.Security.Claims;
+using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -9,7 +12,9 @@ using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Clients;
+using PayPlanner.Api.Services.Invoices;
 using PayPlanner.Api.Services.Notifications;
+using PayPlanner.Api.Services.Storage;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
@@ -76,13 +81,65 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
         db.Add(new UserCompanyAccess { UserId = staffId, LegalEntityId = company.Id });
         await db.SaveChangesAsync();
         var controller = Controller(managerId);
+        var date = new DateTime(2026, 5, 28);
+        var invoice = new Invoice { Number = "СЧЁТ-ДЛЯ-СТОРНО", Date = new DateTime(2026, 5, 5) };
+        var invoiceHead = new Payment
+        {
+            Invoice = invoice,
+            ContractId = contract.Id,
+            ClientId = client.Id,
+            Date = invoice.Date,
+            Amount = 100m,
+            SellerCompanyId = company.Id,
+            Type = PaymentType.Income,
+            DocumentKind = DocumentKind.Invoice,
+            Status = PaymentStatus.Pending,
+        };
+        var started = new ContractTerminationProcess
+        {
+            Id = Guid.NewGuid(),
+            ContractId = contract.Id,
+            Version = Guid.NewGuid(),
+            TerminationDate = date,
+            ConfirmationDocumentId = confirmation.Id,
+            ConfirmationDocumentVersion = confirmation.Version,
+            ConfirmationCaseId = confirmation.ClientCaseId,
+            CreatedAtUtc = DateTime.UtcNow,
+            UpdatedAtUtc = DateTime.UtcNow,
+        };
+        db.AddRange(invoiceHead, started);
+        await db.SaveChangesAsync();
+        db.InvoiceAccrualReversals.Add(new InvoiceAccrualReversal
+        {
+            Id = Guid.NewGuid(),
+            InvoiceId = invoice.Id,
+            InvoicePaymentId = invoiceHead.Id,
+            TerminationProcessId = started.Id,
+            BasisDocumentId = confirmation.Id,
+            BasisDocumentVersion = confirmation.Version,
+            EffectiveDate = date,
+            Reason = "Услуги не оказаны",
+            ActorUserId = managerId,
+            PostedAtUtc = DateTime.UtcNow,
+            Lines = { new InvoiceAccrualReversalLine { SourcePaymentId = invoiceHead.Id, OriginalAccrualMinor = 10000, AdjustmentMinor = -10000 } },
+        });
+        await db.SaveChangesAsync();
         var request = new TerminateContractRequest
         {
-            TerminationDate = new DateTime(2026, 5, 28),
+            TerminationDate = date,
             Terms = "Условия закрытия",
             ExpectedVersion = Value(await controller.GetTerminationCheck(contract.Id, default)).Version,
             ConfirmationDocumentId = confirmation.Id,
         };
+        Value(await controller.SaveTerminationDraft(contract.Id, new SaveContractTerminationDraftRequest
+        {
+            DraftId = started.Id,
+            DraftVersion = started.Version,
+            TerminationDate = date,
+            Terms = request.Terms,
+            ReviewedVersion = request.ExpectedVersion,
+            ConfirmationDocumentId = confirmation.Id,
+        }, default));
         await TerminationEvidenceTestData.PrepareSignedTerminationActAsync(db, controller, contract.Id, request, sign: false);
         var versionId = request.ReconciliationVersionId!.Value;
         var draftId = request.DraftId!.Value;
@@ -114,6 +171,16 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
         Assert.IsType<BadRequestObjectResult>((await Approve(controller, input with { ConfirmedNoReply = false })).Result);
         Assert.IsType<ConflictObjectResult>((await Approve(controller, input with { DocumentVersion = 1 })).Result);
         Assert.True((await TerminationReconciliationSignatureTasks.SyncAsync(db, DateTime.UtcNow, null, default)).Changed);
+        var packageStorage = new PackageStorage(new Dictionary<long, long>
+        {
+            [confirmation.Id] = confirmation.SizeBytes,
+            [correspondence.Id] = correspondence.SizeBytes,
+        });
+        var package = new ContractsController(db, new FormRequirementsService(db), new PackagePdf(), productStorageReader: packageStorage)
+        {
+            ControllerContext = controller.ControllerContext,
+        };
+        Assert.IsType<ConflictObjectResult>(await package.DownloadTerminationPackage(contract.Id, default, draftId, request.DraftVersion));
 
         var approval = Value(await Approve(controller, input));
         Assert.NotNull(approval.ApprovalId);
@@ -124,6 +191,12 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
             DateOnly.FromDateTime(request.TerminationDate), default));
         Assert.Equal(versionId, readiness.VersionId);
         Assert.Equal(approval.ApprovalId, readiness.SignatureExceptionId);
+        var draftDownload = Assert.IsType<FileContentResult>(await package.DownloadTerminationPackage(contract.Id, default, draftId, request.DraftVersion));
+        Assert.EndsWith("-draft.zip", draftDownload.FileDownloadName);
+        using (var zip = ReadPackage(draftDownload))
+            Assert.Contains("Проект соглашения", await ReadPackagePart(zip, "01-Проект-соглашения.pdf"));
+        Assert.False(await db.ContractTerminationProcesses.AnyAsync(item => item.Id == draftId && item.CompletedAtUtc != null));
+        Assert.IsType<ConflictObjectResult>(await package.DownloadTerminationPackage(contract.Id, default, draftId, Guid.NewGuid()));
 
         Assert.IsType<ConflictObjectResult>((await Close()).Result);
         request.SignatureExceptionId = Guid.NewGuid();
@@ -144,6 +217,21 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
         Assert.False(archivedApproval.CanApprove);
         Assert.Equal(approval.ApprovalId, archivedApproval.ApprovalId);
         Assert.Equal(correspondence.Id, archivedApproval.Correspondence!.Id);
+        var packageResult = Assert.IsType<FileContentResult>(await package.DownloadTerminationPackage(contract.Id, default));
+        using (var zip = ReadPackage(packageResult))
+        {
+            Assert.NotNull(zip.GetEntry("03-Переписка-по-акту.pdf"));
+            Assert.Null(zip.GetEntry("03-Подписанный-акт-сверки.pdf"));
+            Assert.Equal(5, zip.Entries.Count);
+            var register = WebUtility.HtmlDecode(await ReadPackagePart(zip, "05-Реестр-сторно-и-корректировок.pdf"));
+            Assert.Contains("СЧЁТ-ДЛЯ-СТОРНО", register);
+            Assert.Contains("-100,00", register);
+            Assert.Contains("Услуги не оказаны", register);
+        }
+        Assert.IsType<ForbidResult>(await new ContractsController(db, new FormRequirementsService(db), new PackagePdf())
+        {
+            ControllerContext = staff.ControllerContext,
+        }.DownloadTerminationPackage(contract.Id, default));
 
         var caseHistory = await db.ClientCases.Where(item => item.Id == correspondence.ClientCaseId).Select(item => item.EventHistory).SingleAsync();
         Assert.Contains("Акт сверки не подписан по вине клиента", caseHistory);
@@ -470,6 +558,37 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
         AssertSameAcceptance(approved,
             Value(await controller.GetTerminationReconciliationAcceptance(contract.Id, disputedVersion, report.DraftId, default)).Current!);
 
+        var archiveStorage = new PackageStorage(new Dictionary<long, long>
+        {
+            [confirmation.Id] = confirmation.SizeBytes,
+            [proof.SignedDocumentId] = signedFile.SizeBytes,
+        });
+        var package = new ContractsController(db, new FormRequirementsService(db), new PackagePdf(), productStorageReader: archiveStorage)
+        {
+            ControllerContext = controller.ControllerContext,
+        };
+        var download = Assert.IsType<FileContentResult>(await package.DownloadTerminationPackage(contract.Id, default));
+        Assert.Equal("application/zip", download.ContentType);
+        Assert.EndsWith(".zip", download.FileDownloadName);
+        using (var zip = ReadPackage(download))
+        {
+            Assert.Equal(6, zip.Entries.Count);
+            Assert.Contains(contract.Number, await ReadPackagePart(zip, "01-Соглашение.pdf"));
+            Assert.Contains("%PDF-1.7 synthetic reconciliation", await ReadPackagePart(zip, "02-Акт-сверки.pdf"));
+            Assert.Contains("signed-reconciliation.pdf", await ReadPackagePart(zip, "03-Подписанный-акт-сверки.pdf"));
+            Assert.Contains("confirmation.pdf", await ReadPackagePart(zip, "04-Письменное-подтверждение.pdf"));
+            Assert.Contains("Реестр сторно и корректировок", await ReadPackagePart(zip, "05-Реестр-сторно-и-корректировок.pdf"));
+            Assert.Contains(act.Number, await ReadPackagePart(zip, $"Акты/Акт-{act.Id}.pdf"));
+        }
+        archiveStorage.MissingId = proof.SignedDocumentId;
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable,
+            Assert.IsType<ObjectResult>(await package.DownloadTerminationPackage(contract.Id, default)).StatusCode);
+        archiveStorage.MissingId = null;
+        var changedAct = await db.Acts.FindAsync(act.Id);
+        changedAct!.Amount = 176m;
+        await db.SaveChangesAsync();
+        Assert.IsType<ConflictObjectResult>(await package.DownloadTerminationPackage(contract.Id, default));
+
         static void AssertSameAcceptance(ContractTerminationReconciliationAcceptanceDto expected, ContractTerminationReconciliationAcceptanceDto actual)
         {
             Assert.Equal<ContractTerminationReconciliationRowDto>(expected.Snapshot.Rows, actual.Snapshot.Rows);
@@ -520,6 +639,7 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
                 Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
             }));
             Assert.IsType<ConflictObjectResult>((await controller.Terminate(contract.Id, request, default)).Result);
+            Assert.IsType<ConflictObjectResult>(await controller.DownloadTerminationPackage(contract.Id, default, request.DraftId, request.DraftVersion));
             await AssertStillOpen();
         }
 
@@ -550,4 +670,36 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
 
     private static T Value<T>(ActionResult<T> result)
         => Assert.IsType<T>(Assert.IsType<OkObjectResult>(result.Result).Value);
+
+    private static ZipArchive ReadPackage(FileContentResult file)
+        => new(new MemoryStream(file.FileContents), ZipArchiveMode.Read);
+
+    private static async Task<string> ReadPackagePart(ZipArchive archive, string name)
+    {
+        using var reader = new StreamReader(Assert.IsType<ZipArchiveEntry>(archive.GetEntry(name)).Open());
+        return await reader.ReadToEndAsync();
+    }
+
+    private sealed class PackagePdf : IInvoiceDocumentPdfService
+    {
+        public Task<byte[]> RenderAsync(string html, CancellationToken ct = default)
+            => Task.FromResult(Encoding.UTF8.GetBytes(html));
+    }
+
+    private sealed class PackageStorage(IReadOnlyDictionary<long, long> sizes) : IProductStorageReader
+    {
+        public long? MissingId { get; set; }
+
+        public Task<ProductStorageReadResult> OpenReadAsync(string source, long fileId, string logicalName,
+            string contentType, CancellationToken cancellationToken)
+        {
+            Assert.Equal(LegacyStorageSources.CaseDocuments, source);
+            if (fileId == MissingId || !sizes.TryGetValue(fileId, out var size))
+                return Task.FromResult(new ProductStorageReadResult(ProductStorageReadStatus.Unavailable));
+            var content = new byte[size];
+            Encoding.UTF8.GetBytes(logicalName).CopyTo(content, 0);
+            var file = new StorageObjectReadResult(Guid.NewGuid(), 1, contentType, logicalName, size, new MemoryStream(content), "fixture");
+            return Task.FromResult(new ProductStorageReadResult(ProductStorageReadStatus.Available, file));
+        }
+    }
 }

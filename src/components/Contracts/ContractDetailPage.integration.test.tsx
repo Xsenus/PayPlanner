@@ -162,6 +162,7 @@ vi.mock('../../services/api', async (importOriginal) => ({
     updateContract: vi.fn(),
     downloadContractDocument: vi.fn(),
     downloadContractTerminationAgreement: vi.fn(),
+    downloadContractTerminationPackage: vi.fn(),
     sendContractByEmail: vi.fn(),
     uploadContractDocumentToYandexDisk: vi.fn(),
   },
@@ -216,7 +217,7 @@ describe('ContractDetailPage integration', () => {
     Object.assign(rolePermissionsResult.clients, { canView: true, canCreate: false, canEdit: false, canDelete: false });
     Object.assign(rolePermissionsResult.legalEntities, { canView: true, canCreate: false, canEdit: false, canDelete: false });
     Object.assign(rolePermissionsResult.accounts, { canView: true, canCreate: false, canEdit: false, canDelete: false });
-    Object.assign(rolePermissionsResult.acts, { canView: true, canCreate: false, canEdit: false, canDelete: false });
+    Object.assign(rolePermissionsResult.acts, { canView: true, canCreate: false, canEdit: false, canDelete: false, canExport: false });
     Object.assign(rolePermissionsResult.payments, { canView: true, canCreate: false, canEdit: false, canDelete: false });
     vi.mocked(apiService.getContract).mockReset();
     vi.mocked(apiService.getContractRulesSettings).mockReset();
@@ -249,6 +250,7 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.prepareDocumentPrint).mockReset().mockResolvedValue(new Blob(['contract print']));
     vi.mocked(apiService.getDocumentImagePrintDefaults).mockReset().mockResolvedValue({ includeLogo: false, includeSeal: false, includeSignature: false });
     vi.mocked(apiService.downloadContractTerminationAgreement).mockReset();
+    vi.mocked(apiService.downloadContractTerminationPackage).mockReset();
     vi.mocked(apiService.sendContractByEmail).mockReset();
     vi.mocked(apiService.uploadContractDocumentToYandexDisk).mockReset();
     dialogConfirmMock.mockReset();
@@ -775,6 +777,44 @@ describe('ContractDetailPage integration', () => {
   describe('termination copy owner', () => {
     const terminated = { ...contractFixture, status: 'Terminated' as const, terminationDate: '2026-04-12', terminationTerms: 'Согласованное прекращение услуг' };
     beforeEach(() => vi.mocked(apiService.getContract).mockResolvedValue(terminated));
+
+    it('downloads the package from the closed contract only once and keeps the standalone agreement available', async () => {
+      rolePermissionsResult.acts.canExport = true;
+      const bundle = new Blob(['archived documents'], { type: 'application/zip' });
+      vi.mocked(apiService.downloadContractTerminationPackage).mockResolvedValue(bundle);
+      const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+      try {
+        render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+        const button = await screen.findByRole('button', { name: 'Комплект документов' });
+        fireEvent.click(button);
+        fireEvent.click(button);
+        expect(apiService.downloadContractTerminationPackage).toHaveBeenCalledExactlyOnceWith(77, undefined, undefined);
+        await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(bundle));
+        expect(click).toHaveBeenCalledOnce();
+        expect(apiService.downloadContractTerminationAgreement).not.toHaveBeenCalled();
+        expect(screen.getByRole('button', { name: 'Соглашение PDF' })).toBeTruthy();
+      } finally { click.mockRestore(); }
+    });
+
+    it('discards an in-flight package if the employee loses permission to export acts', async () => {
+      rolePermissionsResult.acts.canExport = true;
+      let complete!: (archive: Blob) => void;
+      vi.mocked(apiService.downloadContractTerminationPackage).mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
+      const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+      try {
+        const back = vi.fn();
+        const view = render(<ContractDetailPage contractId={77} onBack={back} />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Комплект документов' }));
+        await waitFor(() => expect(apiService.downloadContractTerminationPackage).toHaveBeenCalledOnce());
+        rolePermissionsResult.acts.canExport = false;
+        view.rerender(<ContractDetailPage contractId={77} onBack={back} />);
+        await act(async () => complete(new Blob(['withheld archive'], { type: 'application/zip' })));
+        expect(click).not.toHaveBeenCalled();
+        expect(deliveryToastSuccess).not.toHaveBeenCalled();
+        expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Комплект документов' }).disabled).toBe(true);
+        expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Соглашение PDF' }).disabled).toBe(false);
+      } finally { click.mockRestore(); }
+    });
 
     it.each(['login', 'user', 'scope', 'export', 'back', 'error'] as const)('copy session expansion fences the former termination copy on %s', async change => {
       const session = documentCopyTestSession(); let resolve!: (blob: Blob) => void; let reject!: (error: Error) => void;
@@ -1378,6 +1418,7 @@ describe('ContractDetailPage integration', () => {
   it('uses the manager decision and full correspondence only after the client response deadline', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.acts.canEdit = true;
+    rolePermissionsResult.acts.canExport = true;
     rolePermissionsResult.cases.canEdit = true;
     const draft = { ...closingDraft, terms: 'Условия расторжения', confirmation: evidence };
     vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
@@ -1406,6 +1447,8 @@ describe('ContractDetailPage integration', () => {
         return { ...deadline, canApprove: false, approvalId, correspondence };
       });
     vi.mocked(apiService.terminateContract).mockResolvedValue({ ...contractFixture, status: 'Terminated' });
+    const draftZip = new Blob(['draft package'], { type: 'application/zip' });
+    vi.mocked(apiService.downloadContractTerminationPackage).mockResolvedValue(draftZip);
 
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
@@ -1428,6 +1471,10 @@ describe('ContractDetailPage integration', () => {
       draftId: draft.id, draftVersion: draft.version, caseId: 55, documentId: 172, documentVersion: 3, confirmedNoReply: true,
     }));
     expect(await form.findByText('Руководитель разрешил закрытие по переписке.')).toBeTruthy();
+    fireEvent.click(form.getByRole('button', { name: 'Скачать комплект' }));
+    await waitFor(() => expect(apiService.downloadContractTerminationPackage).toHaveBeenCalledWith(77, draft, expect.any(AbortSignal)));
+    await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(draftZip));
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
     fireEvent.click(form.getByRole('button', { name: 'Оформить расторжение' }));
     await waitFor(() => expect(apiService.terminateContract).toHaveBeenCalledWith(77, draft.terminationDate,
       draft.terms, null, null, 'reviewed-invoices', draft, evidence.id, closingVersionId, approvalId));

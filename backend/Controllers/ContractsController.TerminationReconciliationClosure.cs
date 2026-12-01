@@ -14,8 +14,12 @@ public partial class ContractsController
     private const string SignedTerminationActRequired = "Перед закрытием сохраните расчёт на дату расторжения и приложите подписанный акт сверки.";
     private const string SignedTerminationActChanged = "Акт сверки изменился. Пересчитайте его на дату расторжения и приложите подписанный экземпляр актуальной версии.";
     private const string SignedTerminationActUnavailable = "Подписанный акт сверки недоступен. Проверьте файл и доступ к делу.";
+    private const string TerminationClosedWithAct = "TERMINATION_CLOSED_WITH_ACT";
+    private const string TerminationClosedWithSignatureException = "TERMINATION_CLOSED_WITH_SIGNATURE_EXCEPTION";
 
     private sealed record CurrentTerminationAct(Guid VersionId, string Fingerprint, TerminationSignatureTarget Target, Guid? SignatureExceptionId = null);
+    private sealed record TerminationClosingRecord(Guid DraftId, Guid ReconciliationVersionId, DateOnly Date, string ContentSha256,
+        Guid? SignatureExceptionId, int DocumentId, int DocumentVersion, int CaseId);
 
     [HttpGet("{id:int}/termination-reconciliation/readiness")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -26,7 +30,22 @@ public partial class ContractsController
         if (date == default) return ValidationError(nameof(date), "Укажите дату расторжения.");
         if (await CheckTerminationWriteAccessAsync(id, ct) is { } denied) return denied;
         if (await ReadTerminationSignatureCaseAccessAsync(write: false, ct) is not { } access) return Forbid();
-        var result = await FinancialSourceLease.RunAsync<TerminationReadinessProof>(_db, async lease =>
+        var result = await ReadCurrentTerminationReadinessAsync(id, draftId, draftVersion, date, access, ct);
+        if (result.Result is { } blocked) return blocked;
+        // The file read is deliberately outside the database transaction.
+        var readiness = result.Value!;
+        if (!await IsTerminationClosingFileAvailableAsync(readiness.Proof, ct))
+            return Conflict(new
+            {
+                message = readiness.SignatureExceptionId.HasValue
+                ? SignatureExceptionFileRequired : SignedTerminationActUnavailable
+            });
+        return Ok(new ContractTerminationReconciliationReadinessDto(readiness.VersionId, readiness.SignatureExceptionId));
+    }
+
+    private Task<ActionResult<TerminationReadinessProof>> ReadCurrentTerminationReadinessAsync(int id, Guid draftId, Guid draftVersion,
+        DateOnly date, DataVisibilityAccess access, CancellationToken ct)
+        => FinancialSourceLease.RunAsync<TerminationReadinessProof>(_db, async lease =>
         {
             await lease.AcquireContractTerminationAsync(id, ct);
             var contract = await LoadEditableContractDetailAsync(id, ct);
@@ -54,21 +73,10 @@ public partial class ContractsController
             });
 
             await lease.CommitAsync(ct);
-            return new TerminationReadinessProof(act.VersionId, proof, act.SignatureExceptionId);
+            return new TerminationReadinessProof(act.VersionId, act.Fingerprint, proof, act.SignatureExceptionId);
         }, ct);
-        if (result.Result is { } blocked) return blocked;
-        // The file read is deliberately outside the database transaction.
-        var readiness = result.Value!;
-        if (!await IsTerminationClosingFileAvailableAsync(readiness.Proof, ct))
-            return Conflict(new
-            {
-                message = readiness.SignatureExceptionId.HasValue
-                ? SignatureExceptionFileRequired : SignedTerminationActUnavailable
-            });
-        return Ok(new ContractTerminationReconciliationReadinessDto(readiness.VersionId, readiness.SignatureExceptionId));
-    }
 
-    private sealed record TerminationReadinessProof(Guid VersionId, TerminationEvidence Proof, Guid? SignatureExceptionId = null);
+    private sealed record TerminationReadinessProof(Guid VersionId, string Fingerprint, TerminationEvidence Proof, Guid? SignatureExceptionId = null);
 
     private Task<bool> HasOpenTerminationActObjectionsAsync(Guid draftId, CancellationToken ct)
         => _db.ContractTerminationReconciliationObjections.AsNoTracking()
@@ -126,22 +134,13 @@ public partial class ContractsController
         {
             ObjectType = "contract",
             ObjectId = id,
-            Action = act.SignatureExceptionId.HasValue ? "TERMINATION_CLOSED_WITH_SIGNATURE_EXCEPTION" : "TERMINATION_CLOSED_WITH_ACT",
+            Action = act.SignatureExceptionId.HasValue ? TerminationClosedWithSignatureException : TerminationClosedWithAct,
             Description = act.SignatureExceptionId.HasValue ? "Договор закрыт с актом сверки и перепиской по решению руководителя."
                 : "Договор закрыт с подписанным актом сверки на дату расторжения.",
             ActorUserId = User.GetUserId(),
             ActorUserName = User.GetDisplayName(),
             CreatedAt = now,
-            MetadataJson = JsonSerializer.Serialize(new
-            {
-                DraftId = draftId,
-                ReconciliationVersionId = act.VersionId,
-                Date = date,
-                ContentSha256 = act.Fingerprint,
-                act.SignatureExceptionId,
-                DocumentId = proof.Id,
-                DocumentVersion = proof.Version,
-                proof.CaseId,
-            }),
+            MetadataJson = JsonSerializer.Serialize(new TerminationClosingRecord(draftId, act.VersionId, date,
+                act.Fingerprint, act.SignatureExceptionId, proof.Id, proof.Version, proof.CaseId)),
         });
 }
