@@ -4067,6 +4067,7 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.IsType<ForbidResult>(await clients.DownloadReconciliationVersion(client.Id, archived.Id, companyId + 2000, contract.Id, default));
         Assert.Single(await db.ClientReconciliationVersions.AsNoTracking().ToArrayAsync());
         Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "RECONCILIATION_VERSION_SAVED").ToArrayAsync());
+        await VerifyReconciliationEmailAsync(db, clients, client.Id, actor.RoleId, archived, reviewed, pdf);
 
         var otherReceiptBatch = await ImportFileAsync("second-receipt.csv",
             $"01.05.2026;8200;Синтетический плательщик;Оплата по счету №32;109;{payerAccount};{ownAccount}\n");
@@ -4143,6 +4144,113 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
             Rendered.Add(html);
             return Task.FromResult(Bytes);
         }
+    }
+
+    private static async Task VerifyReconciliationEmailAsync(PaymentContext db, ClientsController clients, int clientId, int roleId,
+        ClientReconciliationVersionDto archived, SaveClientReconciliationVersion reviewed, RecordingReconciliationPdf pdf)
+    {
+        const string oldEmail = "reconciliation-before@example.test";
+        const string currentEmail = "reconciliation-client@example.test";
+        var companyId = reviewed.CompanyId;
+        var contractId = archived.ContractId;
+        var sender = new RecordingReconciliationEmail();
+        var request = new SendClientReconciliationEmail(companyId, contractId, Guid.NewGuid(), oldEmail);
+        Assert.IsType<ForbidResult>((await clients.SendReconciliationEmail(clientId, archived.Id, request, sender, default)).Result);
+        Assert.IsType<ForbidResult>((await clients.GetReconciliationEmailPreview(clientId, archived.Id, companyId, contractId, default)).Result);
+        await db.RolePermissions.Where(item => item.RoleId == roleId && item.Section == RolePermissionCatalog.Acts)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.CanExport, true));
+        Assert.IsType<BadRequestObjectResult>((await clients.GetReconciliationEmailPreview(clientId, archived.Id, companyId, contractId, default)).Result);
+        var client = db.Clients.Where(item => item.Id == clientId);
+        await client.ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Email, oldEmail));
+        var preview = await clients.GetReconciliationEmailPreview(clientId, archived.Id, companyId, contractId, default);
+        Assert.Equal(oldEmail, Assert.IsType<ClientReconciliationEmailPreviewDto>(Assert.IsType<OkObjectResult>(preview.Result).Value).Recipient);
+        await client.ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Email, currentEmail));
+        Assert.IsType<ConflictObjectResult>((await clients.SendReconciliationEmail(clientId, archived.Id, request, sender, default)).Result);
+        Assert.Empty(sender.Calls);
+
+        request = request with { Recipient = currentEmail };
+        var unavailable = await SendAsync(archived.Id, request);
+        Assert.Equal(ClientReconciliationEmailDelivery.Unavailable, unavailable.State);
+        Assert.Equal(unavailable, await SendAsync(archived.Id, request));
+        Assert.Single(sender.Calls);
+        var retryPreview = await clients.GetReconciliationEmailPreview(clientId, archived.Id, companyId, contractId, default);
+        Assert.Equal(request.AttemptId, Assert.IsType<ClientReconciliationEmailPreviewDto>(
+            Assert.IsType<OkObjectResult>(retryPreview.Result).Value).PreviousAttemptId);
+        var secondAttempt = request with { AttemptId = Guid.NewGuid(), PreviousAttemptId = request.AttemptId };
+        Assert.Equal(ClientReconciliationEmailDelivery.Unavailable, (await SendAsync(archived.Id, secondAttempt)).State);
+        Assert.IsType<ConflictObjectResult>((await clients.SendReconciliationEmail(clientId, archived.Id, request, sender, default)).Result);
+        Assert.Equal(2, sender.Calls.Count);
+
+        var accepted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        sender.Send = ct =>
+        {
+            entered.TrySetResult();
+            return accepted.Task.WaitAsync(ct);
+        };
+        var retry = request with { AttemptId = Guid.NewGuid(), PreviousAttemptId = secondAttempt.AttemptId };
+        var inFlight = SendAsync(archived.Id, retry);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.Equal(ClientReconciliationEmailDelivery.Sending,
+                (await SendAsync(archived.Id, retry with { AttemptId = Guid.NewGuid() })).State);
+            Assert.Equal(3, sender.Calls.Count);
+        }
+        finally
+        {
+            accepted.TrySetResult(true);
+        }
+        var sent = await inFlight;
+        Assert.Equal(ClientReconciliationEmailDelivery.Sent, sent.State);
+        Assert.Equal(currentEmail, sent.Recipient);
+        Assert.NotNull(sent.CheckedAtUtc);
+        Assert.Equal(sent, await SendAsync(archived.Id, retry with { AttemptId = Guid.NewGuid() }));
+        var attachment = sender.Calls.Last();
+        Assert.Equal($"Акт-сверки-{archived.Id:N}.pdf", attachment.FileName);
+        Assert.Equal("application/pdf", attachment.ContentType);
+        Assert.Equal(RecordingReconciliationPdf.Bytes, attachment.Bytes);
+        Assert.Single(pdf.Rendered);
+
+        // A different saved version remains independent of the first delivery.
+        var newVersion = Assert.IsType<ClientReconciliationVersionDto>(Assert.IsType<OkObjectResult>(
+            (await clients.SaveReconciliationVersion(clientId, reviewed, pdf, default)).Result).Value);
+        Assert.NotEqual(archived.Id, newVersion.Id);
+        sender.Send = _ => throw new InvalidOperationException("SMTP response was interrupted");
+        var uncertain = await SendAsync(newVersion.Id, request with { AttemptId = Guid.NewGuid() });
+        Assert.Equal(ClientReconciliationEmailDelivery.Uncertain, uncertain.State);
+        Assert.Equal(uncertain, await SendAsync(newVersion.Id, request with { AttemptId = Guid.NewGuid() }));
+        Assert.Equal(4, sender.Calls.Count);
+        Assert.Equal(4, await db.ObjectAuditEvents.CountAsync(item => item.Action == "RECONCILIATION_EMAIL_OUTCOME"));
+
+        var refreshed = await clients.GetReconciliationVersions(clientId, companyId, contractId, default);
+        var list = Assert.IsAssignableFrom<IReadOnlyList<ClientReconciliationVersionDto>>(Assert.IsType<OkObjectResult>(refreshed.Result).Value);
+        Assert.Equal(sent, Assert.Single(list, item => item.Id == archived.Id).EmailDelivery);
+        Assert.Equal(uncertain, Assert.Single(list, item => item.Id == newVersion.Id).EmailDelivery);
+
+        async Task<ClientReconciliationEmailDeliveryDto> SendAsync(Guid versionId, SendClientReconciliationEmail command)
+            => Assert.IsType<ClientReconciliationEmailDeliveryDto>(Assert.IsType<OkObjectResult>(
+                (await clients.SendReconciliationEmail(clientId, versionId, command, sender, default)).Result).Value);
+    }
+
+    private sealed class RecordingReconciliationEmail : IEmailService
+    {
+        public List<(string Recipient, string FileName, string ContentType, byte[] Bytes)> Calls { get; } = [];
+        public Func<CancellationToken, Task<bool>> Send { get; set; } = _ => Task.FromResult(false);
+
+        public Task<bool> SendOperationalAttachmentAsync(string toEmail, string subject, string body, string attachmentFileName,
+            byte[] attachmentBytes, string attachmentContentType, CancellationToken cancellationToken)
+        {
+            Calls.Add((toEmail, attachmentFileName, attachmentContentType, attachmentBytes));
+            return Send(cancellationToken);
+        }
+
+        public Task SendRegistrationPendingEmailAsync(string toEmail, string fullName) => throw new InvalidOperationException();
+        public Task SendRegistrationApprovedEmailAsync(string toEmail, string fullName) => throw new InvalidOperationException();
+        public Task SendRegistrationRejectedEmailAsync(string toEmail, string fullName, string? reason) => throw new InvalidOperationException();
+        public Task SendAdminNewRegistrationNotificationAsync(string adminEmail, string newUserFullName, string newUserEmail) => throw new InvalidOperationException();
+        public Task SendEmailWithAttachmentAsync(string toEmail, string subject, string body, string attachmentFileName,
+            byte[] attachmentBytes, string attachmentContentType) => throw new InvalidOperationException();
     }
 
     [Fact]

@@ -118,6 +118,11 @@ namespace PayPlanner.Api.Services
         public Task<bool> SendOperationalEmailAsync(string toEmail, string subject, string body, CancellationToken cancellationToken)
             => SendEmailCoreAsync(toEmail, subject, body, cancellationToken: cancellationToken, throwOnFailure: true);
 
+        public Task<bool> SendOperationalAttachmentAsync(string toEmail, string subject, string body, string attachmentFileName,
+            byte[] attachmentBytes, string attachmentContentType, CancellationToken cancellationToken)
+            => SendEmailCoreAsync(toEmail, subject, body, configureMessage: AttachFile(attachmentFileName, attachmentBytes, attachmentContentType),
+                cancellationToken: cancellationToken, throwOnFailure: true);
+
         private async Task<SmtpSettings> BuildSmtpSettingsAsync(CancellationToken cancellationToken)
         {
             var keys = new[]
@@ -230,15 +235,16 @@ namespace PayPlanner.Api.Services
             string attachmentFileName,
             byte[] attachmentBytes,
             string attachmentContentType)
-        {
-            return SendEmailCoreAsync(toEmail, subject, body, configureMessage: message =>
+            => SendEmailCoreAsync(toEmail, subject, body, configureMessage: AttachFile(attachmentFileName, attachmentBytes, attachmentContentType));
+
+        private static Action<MailMessage> AttachFile(string attachmentFileName, byte[] attachmentBytes, string attachmentContentType)
+            => message =>
             {
                 if (attachmentBytes.Length == 0) return;
                 var stream = new MemoryStream(attachmentBytes);
                 var attachment = new Attachment(stream, attachmentFileName, attachmentContentType);
                 message.Attachments.Add(attachment);
-            });
-        }
+            };
         public Task SendRegistrationApprovedEmailAsync(string toEmail, string fullName)
         {
             return SendEmailCoreAsync(

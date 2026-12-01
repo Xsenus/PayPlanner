@@ -3587,6 +3587,21 @@ export interface ClientReconciliationVersion {
   periodFrom: string;
   periodTo: string;
   preparedAtUtc: string;
+  emailDelivery?: ClientReconciliationEmailDelivery | null;
+}
+
+export interface ClientReconciliationEmailDelivery {
+  state: 'Sending' | 'Sent' | 'Unavailable' | 'Uncertain';
+  recipient: string;
+  requestedAtUtc: string;
+  checkedAtUtc?: string | null;
+}
+
+export interface ClientReconciliationEmailPreview {
+  recipient: string;
+  periodFrom: string;
+  periodTo: string;
+  previousAttemptId?: string | null;
 }
 
 export interface SaveClientReconciliationVersion {

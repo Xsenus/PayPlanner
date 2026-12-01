@@ -642,12 +642,14 @@ export function ClientReconciliationAct({
   clientName,
   canViewVersions = false,
   canSaveVersion = false,
+  canSendVersion = false,
 }: {
   clientId: number;
   client: Client | null;
   clientName: string;
   canViewVersions?: boolean;
   canSaveVersion?: boolean;
+  canSendVersion?: boolean;
 }) {
   const [draft, setDraft] = useState<ReconciliationDraft>(() => {
     const fallback = createDefaultDraft(clientId);
@@ -1162,6 +1164,7 @@ export function ClientReconciliationAct({
           companyId={companyProfile.id}
           contractId={selectedContract.id}
           canSave={canSaveVersion}
+          canSend={canSendVersion}
           statement={statement}
         />
       ) : null}

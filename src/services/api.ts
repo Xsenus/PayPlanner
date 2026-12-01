@@ -6583,6 +6583,21 @@ export class ApiService {
     });
   }
 
+  async getClientReconciliationEmailPreview(clientId: number, companyId: number, contractId: number, versionId: string) {
+    return this.request<import('../types').ClientReconciliationEmailPreview>(
+      `/clients/${clientId}/reconciliation/versions/${encodeURIComponent(versionId)}/email-preview${buildQuery({ companyId, contractId })}`,
+      { cache: 'no-store' },
+    );
+  }
+
+  async sendClientReconciliationEmail(clientId: number, companyId: number, contractId: number,
+    versionId: string, attemptId: string, recipient: string, previousAttemptId?: string | null) {
+    return this.request<import('../types').ClientReconciliationEmailDelivery>(
+      `/clients/${clientId}/reconciliation/versions/${encodeURIComponent(versionId)}/email`,
+      { method: 'POST', body: JSON.stringify({ companyId, contractId, attemptId, recipient, previousAttemptId }) },
+    );
+  }
+
   async downloadClientReconciliationVersion(clientId: number, companyId: number, contractId: number, versionId: string) {
     const token = getAuthToken();
     const response = await fetch(`${API_BASE_URL}/clients/${clientId}/reconciliation/versions/${encodeURIComponent(versionId)}/pdf${buildQuery({ companyId, contractId })}`, {

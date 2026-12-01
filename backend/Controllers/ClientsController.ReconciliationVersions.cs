@@ -17,10 +17,13 @@ public partial class ClientsController
 {
     private static readonly Expression<Func<ClientReconciliationVersion, ClientReconciliationVersionDto>> ReconciliationVersionProjection =
         version => new(version.Id, version.ContractId, version.ReceiptId, version.RefundId,
-            version.PeriodFrom, version.PeriodTo, version.PreparedAtUtc);
+            version.PeriodFrom, version.PeriodTo, version.PreparedAtUtc,
+            version.EmailDelivery == null ? null : new ClientReconciliationEmailDeliveryDto(
+                version.EmailDelivery.State, version.EmailDelivery.Recipient,
+                version.EmailDelivery.RequestedAtUtc, version.EmailDelivery.CheckedAtUtc));
 
     private async Task<(ReconciliationScope? Scope, ActionResult? Error)> FindReconciliationVersionScopeAsync(
-        int id, int companyId, int contractId, bool write, CancellationToken ct)
+        int id, int companyId, int contractId, bool write, CancellationToken ct, bool send = false)
     {
         if (contractId <= 0) return (null, BadRequest());
         var (scope, error) = await FindReconciliationScopeAsync(id, companyId, ct);
@@ -30,7 +33,8 @@ public partial class ClientsController
         // The archived PDF contains the complete financial statement, not a per-user filtered view.
         if (acts?.Permission?.CanView != true || !acts.Visibility.SeesAll || contracts?.Permission?.CanView != true
             || !scope!.Accounts.Visibility.SeesAll || !scope.Money.Visibility.SeesAll
-            || write && (acts.Permission.CanEdit != true || scope.Client.Permission?.CanEdit != true))
+            || write && (acts.Permission.CanEdit != true || scope.Client.Permission?.CanEdit != true)
+            || send && acts.Permission.CanExport != true)
             return (null, Forbid());
         if (!await _db.Contracts.AsNoTracking().ApplyContractVisibility(contracts.Visibility)
             .AnyAsync(contract => contract.Id == contractId, ct)) return (null, NotFound());
@@ -51,9 +55,13 @@ public partial class ClientsController
     {
         var (scope, error) = await FindReconciliationVersionScopeAsync(id, companyId, contractId, write: false, ct);
         if (error is not null) return error;
-        return Ok(await QueryReconciliationVersions(id, companyId, contractId, scope!)
+        var versions = await QueryReconciliationVersions(id, companyId, contractId, scope!)
             .OrderByDescending(version => version.PreparedAtUtc).ThenBy(version => version.Id)
-            .Select(ReconciliationVersionProjection).Take(100).ToListAsync(ct));
+            .Select(ReconciliationVersionProjection).Take(100).ToListAsync(ct);
+        return Ok(versions.Select(version => version with
+        {
+            EmailDelivery = version.EmailDelivery is { } delivery ? NormalizeReconciliationEmailState(delivery) : null,
+        }).ToArray());
     }
 
     private async Task<IActionResult> DownloadReconciliationVersionAsync(
@@ -64,8 +72,10 @@ public partial class ClientsController
         var bytes = await QueryReconciliationVersions(id, companyId, contractId, scope!).Where(version => version.Id == versionId)
             .Select(version => version.Pdf).SingleOrDefaultAsync(ct);
         if (bytes is null) return NotFound();
-        return File(bytes, "application/pdf", $"Акт-сверки-{versionId:N}.pdf");
+        return File(bytes, "application/pdf", ReconciliationVersionFileName(versionId));
     }
+
+    private static string ReconciliationVersionFileName(Guid versionId) => $"Акт-сверки-{versionId:N}.pdf";
 
     private async Task<ActionResult<ClientReconciliationVersionDto>> SaveReconciliationVersionAsync(
         int id, SaveClientReconciliationVersion request, IInvoiceDocumentPdfService pdf, CancellationToken ct)

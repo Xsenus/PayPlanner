@@ -57,6 +57,7 @@ public partial class ClientsController : ControllerBase
         => ReadReconciliationLateReceiptsAsync(id, companyId, page, pageSize, ct);
 
     [HttpGet("{id:int}/reconciliation/versions")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public Task<ActionResult<IReadOnlyList<ClientReconciliationVersionDto>>> GetReconciliationVersions(
         int id, [FromQuery] int companyId, [FromQuery] int contractId, CancellationToken ct)
         => ReadReconciliationVersionsAsync(id, companyId, contractId, ct);
@@ -71,6 +72,17 @@ public partial class ClientsController : ControllerBase
     public Task<IActionResult> DownloadReconciliationVersion(int id, Guid versionId,
         [FromQuery] int companyId, [FromQuery] int contractId, CancellationToken ct)
         => DownloadReconciliationVersionAsync(id, versionId, companyId, contractId, ct);
+
+    [HttpGet("{id:int}/reconciliation/versions/{versionId:guid}/email-preview")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public Task<ActionResult<ClientReconciliationEmailPreviewDto>> GetReconciliationEmailPreview(
+        int id, Guid versionId, [FromQuery] int companyId, [FromQuery] int contractId, CancellationToken ct)
+        => ReadReconciliationEmailPreviewAsync(id, versionId, companyId, contractId, ct);
+
+    [HttpPost("{id:int}/reconciliation/versions/{versionId:guid}/email")]
+    public Task<ActionResult<ClientReconciliationEmailDeliveryDto>> SendReconciliationEmail(
+        int id, Guid versionId, [FromBody] SendClientReconciliationEmail request, [FromServices] IEmailService email, CancellationToken ct)
+        => SendReconciliationEmailAsync(id, versionId, request, email, ct);
 
     private IQueryable<Client> BuildVisibleClientsQuery(DataVisibilityAccess? access)
         => _db.Clients.ApplyClientVisibility(access);

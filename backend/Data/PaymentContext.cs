@@ -273,6 +273,7 @@ public class PaymentContext : DbContext
     public DbSet<MoneyOperation> MoneyOperations => Set<MoneyOperation>();
     public DbSet<BankLateInvoiceReceipt> BankLateInvoiceReceipts => Set<BankLateInvoiceReceipt>();
     public DbSet<ClientReconciliationVersion> ClientReconciliationVersions => Set<ClientReconciliationVersion>();
+    public DbSet<ClientReconciliationEmailDelivery> ClientReconciliationEmailDeliveries => Set<ClientReconciliationEmailDelivery>();
     public DbSet<MoneyAccount> MoneyAccounts => Set<MoneyAccount>();
     public DbSet<CashOrder> CashOrders => Set<CashOrder>();
     public DbSet<CashInventory> CashInventories => Set<CashInventory>();
@@ -1488,6 +1489,15 @@ public class PaymentContext : DbContext
             entity.HasIndex(version => new { version.ClientId, version.CompanyId, version.ContractId, version.PreparedAtUtc });
             entity.HasOne<BankLateInvoiceReceipt>().WithMany().HasForeignKey(version => version.ReceiptId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<MoneyOperation>().WithMany().HasForeignKey(version => version.RefundId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ClientReconciliationEmailDelivery>(entity =>
+        {
+            entity.HasKey(delivery => delivery.VersionId);
+            entity.Property(delivery => delivery.Recipient).HasMaxLength(320);
+            entity.Property(delivery => delivery.State).HasMaxLength(16);
+            entity.HasOne(delivery => delivery.Version).WithOne(version => version.EmailDelivery)
+                .HasForeignKey<ClientReconciliationEmailDelivery>(delivery => delivery.VersionId).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<BankLateInvoiceReceipt>(entity =>

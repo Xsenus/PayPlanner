@@ -1,26 +1,37 @@
 import { useEffect, useState } from "react";
 import { apiService } from "../../services/api";
-import type { ClientReconciliationVersion, SaveClientReconciliationVersion } from "../../types";
+import type { ClientReconciliationEmailDelivery, ClientReconciliationEmailPreview, ClientReconciliationVersion, SaveClientReconciliationVersion } from "../../types";
+import { createClientRequestId } from "../../utils/clientRequestId";
 import { toRuDate } from "../../utils/dateUtils";
 import { downloadBlob } from "../../utils/downloadBlob";
 import { SystemCheckbox } from "../ui/SystemCheckbox";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 
 type Props = {
   clientId: number;
   companyId: number;
   contractId: number;
   canSave: boolean;
+  canSend: boolean;
   statement: Omit<SaveClientReconciliationVersion, "reviewed"> | null;
 };
 
 const buttonClass = "rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50";
+const emailStateLabels: Record<ClientReconciliationEmailDelivery["state"], string> = {
+  Sending: "Отправка началась",
+  Sent: "Письмо принято почтовым сервером",
+  Unavailable: "Отправка не состоялась",
+  Uncertain: "Результат отправки не подтверждён",
+};
 
-export function ClientReconciliationVersions({ clientId, companyId, contractId, canSave, statement }: Props) {
+export function ClientReconciliationVersions({ clientId, companyId, contractId, canSave, canSend, statement }: Props) {
   const [versions, setVersions] = useState<ClientReconciliationVersion[]>([]);
   const [reviewedStatement, setReviewedStatement] = useState<Props["statement"]>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [emailPreview, setEmailPreview] = useState<(ClientReconciliationEmailPreview & { versionId: string }) | null>(null);
+  const [emailPending, setEmailPending] = useState(false);
 
   useEffect(() => {
     const request = new AbortController();
@@ -58,6 +69,53 @@ export function ClientReconciliationVersions({ clientId, companyId, contractId, 
     }
   };
 
+  const previewEmail = async (versionId: string) => {
+    setEmailPending(true);
+    setError("");
+    try {
+      const preview = await apiService.getClientReconciliationEmailPreview(clientId, companyId, contractId, versionId);
+      setEmailPreview({ ...preview, versionId });
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Не удалось проверить адрес клиента.");
+    } finally {
+      setEmailPending(false);
+    }
+  };
+
+  const refreshVersions = async () => {
+    setVersions(await apiService.getClientReconciliationVersions(clientId, companyId, contractId, new AbortController().signal));
+  };
+
+  const refreshStatus = async () => {
+    setEmailPending(true);
+    setError("");
+    try {
+      await refreshVersions();
+    } catch {
+      setError("Не удалось обновить статус отправки.");
+    } finally {
+      setEmailPending(false);
+    }
+  };
+
+  const sendEmail = async () => {
+    if (!emailPreview || emailPending || !canSend) return;
+    const { versionId, recipient, previousAttemptId } = emailPreview;
+    setEmailPreview(null);
+    setEmailPending(true);
+    setError("");
+    try {
+      const delivery = await apiService.sendClientReconciliationEmail(clientId, companyId, contractId, versionId,
+        createClientRequestId(), recipient, previousAttemptId);
+      setVersions(previous => previous.map(item => item.id === versionId ? { ...item, emailDelivery: delivery } : item));
+    } catch (failure) {
+      await refreshVersions().catch(() => {});
+      setError(failure instanceof Error ? failure.message : "Не удалось проверить результат отправки.");
+    } finally {
+      setEmailPending(false);
+    }
+  };
+
   return (
     <section className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
       <h3 className="text-sm font-semibold text-slate-900">Итоговый акт после возврата</h3>
@@ -78,13 +136,35 @@ export function ClientReconciliationVersions({ clientId, companyId, contractId, 
         <ul className="divide-y divide-slate-100">
           {versions.map(version => (
             <li key={version.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-              <span>{toRuDate(version.periodFrom)} – {toRuDate(version.periodTo)} · сохранён {toRuDate(version.preparedAtUtc)}</span>
-              <button type="button" className={buttonClass} onClick={() => void download(version)}>Скачать PDF</button>
+              <div>
+                <span>{toRuDate(version.periodFrom)} – {toRuDate(version.periodTo)} · сохранён {toRuDate(version.preparedAtUtc)}</span>
+                {version.emailDelivery ? (
+                  <p role="status" className="text-xs text-slate-600">
+                    {emailStateLabels[version.emailDelivery.state]} · {version.emailDelivery.recipient}
+                  </p>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={buttonClass} onClick={() => void download(version)}>Скачать PDF</button>
+                {canSend && (!version.emailDelivery || version.emailDelivery.state === "Unavailable") ? (
+                  <button type="button" className={buttonClass} disabled={emailPending} onClick={() => void previewEmail(version.id)}>
+                    {version.emailDelivery ? "Повторить отправку" : "Отправить по email"}
+                  </button>
+                ) : null}
+                {version.emailDelivery?.state === "Sending" || version.emailDelivery?.state === "Uncertain" ? (
+                  <button type="button" className={buttonClass} disabled={emailPending} onClick={() => void refreshStatus()}>
+                    Обновить статус
+                  </button>
+                ) : null}
+              </div>
             </li>
           ))}
         </ul>
       ) : null}
       {error ? <p role="alert" className="text-sm text-rose-700">{error}</p> : null}
+      <ConfirmDialog open={emailPreview !== null && canSend} title="Отправить итоговый акт"
+        description={emailPreview ? `Сохранённый PDF за период с ${toRuDate(emailPreview.periodFrom)} по ${toRuDate(emailPreview.periodTo)} будет отправлен на ${emailPreview.recipient}.` : undefined}
+        confirmLabel="Отправить" onConfirm={() => void sendEmail()} onCancel={() => setEmailPreview(null)} />
     </section>
   );
 }

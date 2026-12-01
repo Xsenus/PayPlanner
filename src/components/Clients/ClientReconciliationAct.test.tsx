@@ -20,6 +20,8 @@ vi.mock("../../services/api", () => ({
     getClientReconciliationVersions: vi.fn(),
     saveClientReconciliationVersion: vi.fn(),
     downloadClientReconciliationVersion: vi.fn(),
+    getClientReconciliationEmailPreview: vi.fn(),
+    sendClientReconciliationEmail: vi.fn(),
   },
 }));
 
@@ -595,7 +597,7 @@ describe("ClientReconciliationAct", () => {
     expect(apiMock.getClientReconciliationLateReceipts).toHaveBeenCalledWith(1, 101, 1, expect.any(AbortSignal));
   });
 
-  it("saves the reviewed statement and opens the same archived PDF after a remount", async () => {
+  it("saves the reviewed statement, sends it after confirmation and restores the PDF and status", async () => {
     window.localStorage.setItem("pp.client_reconciliation_act.1.v1", JSON.stringify({
       companyId: 100, contractId: "5", periodFrom: "2026-01-01", periodTo: "2026-02-28",
     }));
@@ -618,15 +620,22 @@ describe("ClientReconciliationAct", () => {
       id: "11111111-2222-3333-4444-555555555555", contractId: 5, receiptId: 52, refundId: 53,
       periodFrom: "2026-01-01", periodTo: "2026-02-28", preparedAtUtc: "2026-02-04T12:00:00Z",
     };
-    apiMock.getClientReconciliationVersions.mockResolvedValueOnce([]).mockResolvedValue([version]);
+    const delivery = {
+      state: "Sent" as const, recipient: "client@example.test", requestedAtUtc: "2026-02-04T12:01:00Z",
+    };
+    apiMock.getClientReconciliationVersions.mockResolvedValueOnce([]).mockResolvedValue([{ ...version, emailDelivery: delivery }]);
     apiMock.saveClientReconciliationVersion.mockResolvedValue(version);
+    apiMock.getClientReconciliationEmailPreview.mockResolvedValue({
+      recipient: delivery.recipient, periodFrom: version.periodFrom, periodTo: version.periodTo,
+    });
+    apiMock.sendClientReconciliationEmail.mockResolvedValue(delivery);
     const file = new Blob(["%PDF-test"], { type: "application/pdf" });
     apiMock.downloadClientReconciliationVersion.mockResolvedValue(file);
     const createObjectUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:final-act");
     vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
 
-    const props = { clientId: 1, clientName: "ООО Ромашка", client: null, canViewVersions: true, canSaveVersion: true };
+    const props = { clientId: 1, clientName: "ООО Ромашка", client: null, canViewVersions: true, canSaveVersion: true, canSendVersion: true };
     const { unmount } = render(<ClientReconciliationAct {...props} />);
     const save = await screen.findByRole("button", { name: "Сохранить итоговый PDF" }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
@@ -642,11 +651,24 @@ describe("ClientReconciliationAct", () => {
       ]),
     }));
 
+    fireEvent.click(screen.getByRole("button", { name: "Отправить по email" }));
+    await screen.findByRole("dialog", { name: "Отправить итоговый акт" });
+    expect(screen.getByText(/будет отправлен на client@example.test/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+    expect(apiMock.sendClientReconciliationEmail).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Отправить по email" }));
+    await screen.findByRole("dialog", { name: "Отправить итоговый акт" });
+    fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
+    await screen.findByText(/Письмо принято почтовым сервером/);
+    expect(apiMock.sendClientReconciliationEmail).toHaveBeenCalledWith(1, 100, 5, version.id, expect.any(String), delivery.recipient, undefined);
+    expect(screen.queryByRole("button", { name: "Отправить по email" })).toBeNull();
+
     unmount();
-    render(<ClientReconciliationAct {...props} canSaveVersion={false} />);
+    render(<ClientReconciliationAct {...props} canSaveVersion={false} canSendVersion={false} />);
     fireEvent.click(await screen.findByRole("button", { name: "Скачать PDF" }));
     await waitFor(() => expect(createObjectUrl).toHaveBeenCalledWith(file));
     expect(apiMock.downloadClientReconciliationVersion).toHaveBeenCalledWith(1, 100, 5, version.id);
+    expect(screen.getByText(/Письмо принято почтовым сервером/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Сохранить итоговый PDF" })).toBeNull();
   });
 

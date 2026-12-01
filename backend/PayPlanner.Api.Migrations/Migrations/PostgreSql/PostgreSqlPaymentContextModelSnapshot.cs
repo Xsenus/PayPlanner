@@ -4385,6 +4385,38 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.ToTable("ClientPortalSessions");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ClientReconciliationEmailDelivery", b =>
+                {
+                    b.Property<Guid>("VersionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AttemptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("CheckedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("Recipient")
+                        .IsRequired()
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)");
+
+                    b.Property<DateTime>("RequestedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<int>("RequestedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.HasKey("VersionId");
+
+                    b.ToTable("ClientReconciliationEmailDeliveries");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ClientReconciliationVersion", b =>
                 {
                     b.Property<Guid>("Id")
@@ -15410,6 +15442,17 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Navigation("Account");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ClientReconciliationEmailDelivery", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ClientReconciliationVersion", "Version")
+                        .WithOne("EmailDelivery")
+                        .HasForeignKey("PayPlanner.Api.Models.ClientReconciliationEmailDelivery", "VersionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Version");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ClientReconciliationVersion", b =>
                 {
                     b.HasOne("PayPlanner.Api.Models.BankLateInvoiceReceipt", null)
@@ -17290,6 +17333,11 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Navigation("CaseGrants");
 
                     b.Navigation("Sessions");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ClientReconciliationVersion", b =>
+                {
+                    b.Navigation("EmailDelivery");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.ClientStatusEntity", b =>

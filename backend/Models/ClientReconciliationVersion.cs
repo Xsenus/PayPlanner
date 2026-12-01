@@ -14,4 +14,5 @@ public sealed class ClientReconciliationVersion
     public byte[] Pdf { get; set; } = [];
     public int PreparedByUserId { get; set; }
     public DateTime PreparedAtUtc { get; set; }
+    public ClientReconciliationEmailDelivery? EmailDelivery { get; set; }
 }
