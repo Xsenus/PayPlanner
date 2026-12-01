@@ -179,6 +179,35 @@ public partial class ContractsController
         return bytes is null ? NotFound() : File(bytes, "application/pdf", TerminationReconciliationFileName(versionId));
     }
 
+    [HttpGet("{id:int}/termination-reconciliation/versions/{versionId:guid}/snapshot")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<ContractTerminationReconciliationDto>> GetTerminationReconciliationVersionSnapshot(
+        int id, Guid versionId, [FromQuery] Guid draftId, CancellationToken ct)
+    {
+        if (!ModelState.IsValid) return ValidationProblem(ModelState);
+        var (query, error) = await ScopeTerminationReconciliationVersionsAsync(id, draftId, ct);
+        if (error is not null) return error;
+        var version = await query!.Where(item => item.Id == versionId)
+            .Select(item => new { item.SnapshotJson, item.ContentSha256 }).SingleOrDefaultAsync(ct);
+        if (version is null) return NotFound();
+
+        const string unavailable = "Не удалось прочитать строки сохранённой версии акта сверки.";
+        ReconciliationPreviewSource? snapshot;
+        try
+        {
+            snapshot = JsonSerializer.Deserialize<ReconciliationPreviewSource>(version.SnapshotJson);
+        }
+        catch (JsonException)
+        {
+            return Conflict(new { message = unavailable });
+        }
+        if (snapshot?.Preview?.Rows is null
+            || !string.Equals(HashReconciliationPreview(snapshot), version.ContentSha256, StringComparison.Ordinal))
+            return Conflict(new { message = unavailable });
+
+        return Ok(snapshot.Preview with { ReviewVersion = null });
+    }
+
     private async Task<(IQueryable<ContractTerminationReconciliationVersion>? Query, ActionResult? Error)>
         ScopeTerminationReconciliationVersionsAsync(int id, Guid draftId, CancellationToken ct)
     {

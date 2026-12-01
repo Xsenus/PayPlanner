@@ -128,6 +128,7 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getContractTerminationReconciliationReadiness: vi.fn(),
     getContractTerminationReconciliation: vi.fn(),
     getContractTerminationReconciliationVersions: vi.fn(),
+    getContractTerminationReconciliationVersionSnapshot: vi.fn(),
     getContractTerminationReconciliationSignatureCases: vi.fn(),
     recordContractTerminationReconciliationSignature: vi.fn(),
     getContractTerminationReconciliationSignature: vi.fn(),
@@ -216,6 +217,7 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getContractTerminationCheck).mockReset();
     vi.mocked(apiService.getContractTerminationReconciliation).mockReset();
     vi.mocked(apiService.getContractTerminationReconciliationVersions).mockReset().mockResolvedValue({ items: [], hasMore: false });
+    vi.mocked(apiService.getContractTerminationReconciliationVersionSnapshot).mockReset();
     vi.mocked(apiService.getContractTerminationReconciliationEmailPreview).mockReset();
     vi.mocked(apiService.sendContractTerminationReconciliationEmail).mockReset();
     vi.mocked(apiService.getContractTerminationReconciliationSignatureCases).mockReset();
@@ -1377,6 +1379,14 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getContractTerminationReconciliationVersions)
       .mockResolvedValueOnce({ items: [archived], hasMore: false })
       .mockResolvedValue({ items: [{ ...archived, objection: resolved }], hasMore: false });
+    const readSnapshot = vi.mocked(apiService.getContractTerminationReconciliationVersionSnapshot).mockResolvedValue({
+      companyName: 'Фирма для сверки', counterpartyName: 'Контрагент', from: '2026-02-01', through: '2026-05-23',
+      openingBalance: 0, charged: 120, adjustments: 0, paid: 75, returnedOrCredited: 0, balance: 45,
+      rows: [
+        { date: '2026-05-10', kind: 'invoice', sourceId: 501, number: 'СОХРАНЁННЫЙ-531', amount: 120, debit: 120, credit: 0 },
+        { date: '2026-05-13', kind: 'receipt', sourceId: 617, number: 'СОХРАНЁННЫЙ-14', amount: 75, debit: 0, credit: 75 },
+      ],
+    });
     const record = vi.mocked(apiService.recordContractTerminationReconciliationObjection).mockResolvedValue(objection);
     const resolve = vi.mocked(apiService.resolveContractTerminationReconciliationObjection).mockResolvedValue(resolved);
     vi.mocked(apiService.getContractTerminationReconciliationReadiness)
@@ -1399,6 +1409,16 @@ describe('ContractDetailPage integration', () => {
     expect(form.getByText(objection.details)).toBeTruthy();
     expect(form.getByRole<HTMLButtonElement>('button', { name: 'Оформить расторжение' }).disabled).toBe(true);
     expect(form.queryByText('Ожидаем подписанный акт')).toBeNull();
+
+    expect(readSnapshot).not.toHaveBeenCalled();
+    fireEvent.click(form.getByRole('button', { name: 'Сверить строки акта' }));
+    const snapshot = within(await form.findByRole('region', { name: 'Строки сохранённого акта' }));
+    expect(readSnapshot).toHaveBeenCalledWith(77, 'draft-1', archived.id, expect.any(AbortSignal));
+    expect(snapshot.getByText('Счёт №СОХРАНЁННЫЙ-531')).toBeTruthy();
+    expect(snapshot.getByText('Поступление по счёту №СОХРАНЁННЫЙ-14')).toBeTruthy();
+    expect(form.getByRole<HTMLButtonElement>('button', { name: 'Оформить расторжение' }).disabled).toBe(true);
+    fireEvent.click(form.getByRole('button', { name: 'Скрыть строки акта' }));
+    expect(form.queryByRole('region', { name: 'Строки сохранённого акта' })).toBeNull();
 
     fireEvent.click(form.getByRole('button', { name: 'Зафиксировать урегулирование' }));
     const confirm = form.getByRole<HTMLButtonElement>('button', { name: 'Подтвердить урегулирование' });

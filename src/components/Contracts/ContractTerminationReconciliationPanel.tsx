@@ -40,6 +40,36 @@ type Props = {
   owner: DocumentDeliveryRead;
 };
 const money = (amount: number) => formatCurrencySmart(amount).full;
+function ReconciliationRows({ rows }: { rows: ContractTerminationReconciliationRow[] }) {
+  if (rows.length === 0) return <p className="text-slate-600">За выбранный период операций нет.</p>;
+  return (
+    <div className="max-h-64 overflow-auto rounded border border-slate-100">
+      <table className="w-full text-left text-xs">
+        <thead className="sticky top-0 bg-slate-100">
+          <tr>
+            <th scope="col" className="px-2 py-1">Дата</th>
+            <th scope="col" className="px-2 py-1">Документ</th>
+            <th scope="col" className="px-2 py-1 text-right">Сумма</th>
+            <th scope="col" className="px-2 py-1 text-right">Дебет</th>
+            <th scope="col" className="px-2 py-1 text-right">Кредит</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-100">
+          {rows.map((row, index) => (
+            <tr key={`${row.kind}:${row.sourceId}:${index}`}>
+              <td className="whitespace-nowrap px-2 py-1">{toRuDate(row.date)}</td>
+              <td className="px-2 py-1">{rowLabels[row.kind]}{row.number ? ` №${row.number}` : ''}</td>
+              <td className="whitespace-nowrap px-2 py-1 text-right tabular-nums">{money(row.amount)}</td>
+              <td className="whitespace-nowrap px-2 py-1 text-right tabular-nums">{row.debit ? money(row.debit) : '—'}</td>
+              <td className="whitespace-nowrap px-2 py-1 text-right tabular-nums">{row.credit ? money(row.credit) : '—'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 const emailStatus: Record<ClientReconciliationEmailDelivery['state'], string> = {
   Sending: 'Отправка началась',
   Sent: 'Письмо принято почтовым сервером',
@@ -55,7 +85,10 @@ export function ContractTerminationReconciliationPanel({
   const [reviewed, setReviewed] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [busy, setBusy] = useState<'calculate' | 'save' | 'download' | 'previewEmail' | 'sendEmail' | 'objection' | null>(null);
+  const [busy, setBusy] = useState<'calculate' | 'save' | 'download' | 'previewEmail' | 'sendEmail' | 'objection' | 'readVersion' | null>(null);
+  const [versionReview, setVersionReview] = useState<{
+    draftId: string; versionId: string; snapshot: ContractTerminationReconciliation;
+  } | null>(null);
   const [emailPreview, setEmailPreview] = useState<(ClientReconciliationEmailPreview & { versionId: string; draftVersion: string }) | null>(null);
   const [archive, setArchive] = useState<{ items: ContractTerminationReconciliationVersion[]; hasMore: boolean }>();
   const [archiveError, setArchiveError] = useState('');
@@ -144,6 +177,19 @@ export function ContractTerminationReconciliationPanel({
     return run('download', 'Не удалось скачать PDF акта сверки.', async (signal, isCurrent) => {
       const file = await apiService.downloadContractTerminationReconciliationVersion(contractId, draftId, versionId, signal);
       if (isCurrent()) downloadBlob(file, `Акт-сверки-при-расторжении-${versionId.replaceAll('-', '')}.pdf`);
+    });
+  };
+
+  const reviewVersion = (versionId: string) => {
+    if (!draftId) return;
+    if (versionReview?.draftId === draftId && versionReview?.versionId === versionId) {
+      setVersionReview(null);
+      return;
+    }
+    return run('readVersion', 'Не удалось открыть строки сохранённого акта.', async (signal, isCurrent) => {
+      setVersionReview(null);
+      const snapshot = await apiService.getContractTerminationReconciliationVersionSnapshot(contractId, draftId, versionId, signal);
+      if (isCurrent()) setVersionReview({ draftId, versionId, snapshot });
     });
   };
 
@@ -236,6 +282,7 @@ export function ContractTerminationReconciliationPanel({
       {error ? <p role="alert" className="text-red-700">{error}</p> : null}
       {notice ? <p role="status" className="text-emerald-700">{notice}</p> : null}
       {busy === 'sendEmail' ? <p role="status" className="text-slate-700">Отправляем акт сверки…</p> : null}
+      {busy === 'readVersion' ? <p role="status" className="text-slate-700">Загружаем строки сохранённого акта…</p> : null}
       {preview ? (
         <>
           <p>{preview.companyName} и {preview.counterpartyName}</p>
@@ -252,32 +299,7 @@ export function ContractTerminationReconciliationPanel({
             </dt>
             <dd className="text-right font-semibold tabular-nums">{money(Math.abs(preview.balance))}</dd>
           </dl>
-          {preview.rows.length > 0 ? (
-            <div className="max-h-64 overflow-auto rounded border border-slate-100">
-              <table className="w-full text-left text-xs">
-                <thead className="sticky top-0 bg-slate-100">
-                  <tr>
-                    <th scope="col" className="px-2 py-1">Дата</th>
-                    <th scope="col" className="px-2 py-1">Документ</th>
-                    <th scope="col" className="px-2 py-1 text-right">Сумма</th>
-                    <th scope="col" className="px-2 py-1 text-right">Дебет</th>
-                    <th scope="col" className="px-2 py-1 text-right">Кредит</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {preview.rows.map((row, index) => (
-                    <tr key={`${row.kind}:${row.sourceId}:${index}`}>
-                      <td className="whitespace-nowrap px-2 py-1">{toRuDate(row.date)}</td>
-                      <td className="px-2 py-1">{rowLabels[row.kind]}{row.number ? ` №${row.number}` : ''}</td>
-                      <td className="whitespace-nowrap px-2 py-1 text-right tabular-nums">{money(row.amount)}</td>
-                      <td className="whitespace-nowrap px-2 py-1 text-right tabular-nums">{row.debit ? money(row.debit) : '—'}</td>
-                      <td className="whitespace-nowrap px-2 py-1 text-right tabular-nums">{row.credit ? money(row.credit) : '—'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : <p className="text-slate-600">За выбранный период операций нет.</p>}
+          <ReconciliationRows rows={preview.rows} />
           {canSave && preview.reviewVersion ? (
             <div className="flex flex-wrap items-center gap-3">
               <label className="flex items-center gap-2">
@@ -300,6 +322,8 @@ export function ContractTerminationReconciliationPanel({
               const editor = objectionEditor?.versionId === version.id && objectionEditor.draftVersion === savedDraft?.version
                 ? objectionEditor : null;
               const objectionOpen = version.objection && !version.objection.resolvedAtUtc;
+              const savedSnapshot = versionReview?.draftId === draftId && versionReview?.versionId === version.id
+                ? versionReview.snapshot : undefined;
               const awaitsReply = version.emailDelivery?.state === 'Sent' && !version.signatureRecordedAtUtc && !version.objection;
               const followUp = version.signatureFollowUp;
               const awaitingSignature = awaitsReply && followUp?.waiting !== false;
@@ -336,6 +360,12 @@ export function ContractTerminationReconciliationPanel({
                   <div className="flex flex-wrap gap-3">
                     <button type="button" disabled={busy !== null} onClick={() => void download(version.id)}
                       className="font-medium text-blue-700 underline disabled:opacity-50">Скачать PDF</button>
+                    {version.objection ? (
+                      <button type="button" disabled={busy !== null || loadingPage} aria-expanded={Boolean(savedSnapshot)}
+                        onClick={() => void reviewVersion(version.id)} className="text-blue-700 underline disabled:opacity-50">
+                        {savedSnapshot ? 'Скрыть строки акта' : 'Сверить строки акта'}
+                      </button>
+                    ) : null}
                     {version.signatureRecordedAtUtc && canReadSignature ? (
                       <button type="button" disabled={busy !== null} onClick={() => void downloadSigned(version.id)}
                         className="text-blue-700 underline disabled:opacity-50">Скачать подписанный акт</button>
@@ -370,6 +400,14 @@ export function ContractTerminationReconciliationPanel({
                         className="text-blue-700 underline disabled:opacity-50">Обновить статус акта</button>
                     ) : null}
                   </div>
+                  {savedSnapshot ? (
+                    <section aria-label="Строки сохранённого акта" className="min-w-0 basis-full space-y-2 rounded border border-slate-200 p-2">
+                      <h5 className="font-medium">Строки сохранённого акта</h5>
+                      <p className="text-slate-600">С {toRuDate(savedSnapshot.from)} по {toRuDate(savedSnapshot.through)}
+                        {' · '}Сальдо {money(savedSnapshot.balance)}</p>
+                      <ReconciliationRows rows={savedSnapshot.rows} />
+                    </section>
+                  ) : null}
                   {editor && canRecordSignature && canSave ? (
                     <div className="basis-full space-y-2 rounded border border-slate-200 p-2">
                       {'details' in editor ? (

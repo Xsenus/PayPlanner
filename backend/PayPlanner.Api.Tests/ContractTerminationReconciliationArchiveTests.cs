@@ -114,6 +114,7 @@ public sealed class ContractTerminationReconciliationArchiveTests(PostgreSqlMode
         Assert.Equal(3, renderer.Html.Count);
         Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "TERMINATION_ACT_VERSION_SAVED").ToArrayAsync());
 
+        var originalRows = preview.Rows.ToArray();
         await ChangeInvoice(150m);
         preview = await ReadPreview();
         var second = Assert.IsType<ContractTerminationReconciliationVersionDto>(Assert.IsType<OkObjectResult>(
@@ -131,6 +132,16 @@ public sealed class ContractTerminationReconciliationArchiveTests(PostgreSqlMode
         Assert.Equal(initialBytes, downloaded.FileContents);
         Assert.IsType<NotFoundResult>(await controller.DownloadTerminationReconciliationVersion(anotherContract.Id, first.Id, draft.Id, default));
         Assert.IsType<NotFoundResult>(await controller.DownloadTerminationReconciliationVersion(contract.Id, first.Id, Guid.NewGuid(), default));
+
+        var snapshot = Assert.IsType<ContractTerminationReconciliationDto>(Assert.IsType<OkObjectResult>(
+            (await controller.GetTerminationReconciliationVersionSnapshot(contract.Id, first.Id, draft.Id, default)).Result).Value);
+        Assert.Equal(originalRows, snapshot.Rows.ToArray());
+        Assert.Equal(120m, snapshot.Charged);
+        Assert.Null(snapshot.ReviewVersion);
+        Assert.IsType<NotFoundResult>(
+            (await controller.GetTerminationReconciliationVersionSnapshot(anotherContract.Id, first.Id, draft.Id, default)).Result);
+        Assert.IsType<NotFoundResult>(
+            (await controller.GetTerminationReconciliationVersionSnapshot(contract.Id, first.Id, Guid.NewGuid(), default)).Result);
 
         var reviewerRole = new Role { Name = "archive-reviewer" };
         var staff = new User
@@ -150,15 +161,28 @@ public sealed class ContractTerminationReconciliationArchiveTests(PostgreSqlMode
         await db.SaveChangesAsync();
         var staffController = Controller(staff.Id);
         Assert.IsType<NotFoundResult>(await staffController.DownloadTerminationReconciliationVersion(contract.Id, first.Id, draft.Id, default));
+        Assert.IsType<NotFoundResult>(
+            (await staffController.GetTerminationReconciliationVersionSnapshot(contract.Id, first.Id, draft.Id, default)).Result);
         var access = new UserCompanyAccess { UserId = staff.Id, LegalEntityId = company.Id };
         db.Add(access);
         await db.SaveChangesAsync();
         var permitted = Assert.IsType<FileContentResult>(
             await staffController.DownloadTerminationReconciliationVersion(contract.Id, first.Id, draft.Id, default));
         Assert.Equal(initialBytes, permitted.FileContents);
+        Assert.IsType<OkObjectResult>(
+            (await staffController.GetTerminationReconciliationVersionSnapshot(contract.Id, first.Id, draft.Id, default)).Result);
         db.Remove(access);
         await db.SaveChangesAsync();
         Assert.IsType<NotFoundResult>(await staffController.DownloadTerminationReconciliationVersion(contract.Id, first.Id, draft.Id, default));
+        Assert.IsType<NotFoundResult>(
+            (await staffController.GetTerminationReconciliationVersionSnapshot(contract.Id, first.Id, draft.Id, default)).Result);
+
+        var stored = await db.ContractTerminationReconciliationVersions.SingleAsync(version => version.Id == first.Id);
+        stored.SnapshotJson = await db.ContractTerminationReconciliationVersions.Where(version => version.Id == second.Id)
+            .Select(version => version.SnapshotJson).SingleAsync();
+        await db.SaveChangesAsync();
+        Assert.IsType<ConflictObjectResult>(
+            (await controller.GetTerminationReconciliationVersionSnapshot(contract.Id, first.Id, draft.Id, default)).Result);
 
         async Task ChangeInvoice(decimal amount)
         {

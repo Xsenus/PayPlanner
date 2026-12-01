@@ -3930,6 +3930,13 @@ export class ApiService {
     );
   }
 
+  async getContractTerminationReconciliationVersionSnapshot(id: number, draftId: string, versionId: string, signal: AbortSignal) {
+    return this.request<ContractTerminationReconciliation>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/snapshot${buildQuery({ draftId })}`,
+      { signal, cache: 'no-store' },
+    );
+  }
+
   async saveContractTerminationReconciliationVersion(id: number, input: {
     draftId: string; draftVersion: string; date: string; reviewVersion: string;
   }, signal: AbortSignal) {
