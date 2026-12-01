@@ -34,7 +34,7 @@ internal static class MaxTaskNotificationPresentation
     }
 
     internal static string Render(TaskData task, string notificationType, Uri uri, TimeZoneInfo timeZone,
-        string? metadataJson = null, string? actionText = "Открыть задачу", string? refundReminder = null, int? finalSignatureDays = null)
+        string? metadataJson = null, string? actionText = "Открыть задачу", string? controlReminder = null, int? finalSignatureDays = null)
     {
         var definition = UserNotificationTypes.Find(notificationType)
             ?? throw new ArgumentException("Неизвестный тип уведомления задачи.", nameof(notificationType));
@@ -64,10 +64,14 @@ internal static class MaxTaskNotificationPresentation
         var (summary, action) = notificationType switch
         {
             UserNotificationTypes.TaskAssigned => ("Задача назначена исполнителю.", "Ознакомиться с задачей и сроком выполнения"),
-            UserNotificationTypes.TaskReminder when refundReminder == TerminationRefundControl.RepeatReminder =>
+            UserNotificationTypes.TaskReminder when controlReminder == TerminationRefundControl.RepeatReminder =>
                 ("Списание не подтверждено спустя три дня после срока возврата.", "Проверить платёж и банковскую выписку"),
-            UserNotificationTypes.TaskReminder when refundReminder == TerminationRefundControl.EscalationReminder =>
+            UserNotificationTypes.TaskReminder when controlReminder == TerminationRefundControl.EscalationReminder =>
                 ("Списание по просроченному возврату не подтверждено. Есть риск претензий клиента.", "Проверить платёж и уточнить статус для клиента"),
+            UserNotificationTypes.TaskReminder when controlReminder == TerminationFinalActTasks.SendRepeatReminder =>
+                ("Отправка итогового акта не подтверждена спустя три дня после срока.", "Проверить статус отправки в карточке договора"),
+            UserNotificationTypes.TaskReminder when controlReminder == TerminationFinalActTasks.SendEscalationReminder =>
+                ("Отправка итогового акта не подтверждена спустя семь дней после срока. Есть риск претензий клиента.", "Проверить отправку и сообщить клиенту статус"),
             UserNotificationTypes.TaskReminder when finalSignatureDays.HasValue =>
                 ($"Прошло {finalSignatureDays} дн. с отправки итогового акта, подпись ещё не приложена.", "Получить подпись клиента и приложить экземпляр в карточке договора"),
             UserNotificationTypes.TaskReminder => ("Напоминание о выполнении задачи.", "Проверить выполнение задачи и действующий срок"),

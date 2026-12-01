@@ -30,6 +30,7 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
     private Guid? _lastTerminationSignatureVersionId;
     private int _lastTerminationRefundTaskId;
     private int _lastTerminationFinalActTaskId;
+    private int _lastTerminationFinalActSendControlTaskId;
     private DateTime? _lastReminderDueAt;
     private int _lastReminderTaskId;
 
@@ -132,6 +133,10 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
                     context, nowUtc, _lastTerminationFinalActTaskId, cancellationToken);
                 taskJournalChanged |= finalActs.Changed;
                 _lastTerminationFinalActTaskId = finalActs.LastTaskId;
+                var finalSendControls = await TerminationFinalActTasks.SyncSendEscalationsAsync(
+                    context, nowUtc, _lastTerminationFinalActSendControlTaskId, cancellationToken);
+                taskJournalChanged |= finalSendControls.Changed;
+                _lastTerminationFinalActSendControlTaskId = finalSendControls.LastTaskId;
             }
             if (taskJournalChanged)
             {
@@ -225,6 +230,9 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
             HashSet<int> heldFinalActTasks = taskIds.Length == 0
                 ? []
                 : await TerminationFinalActTasks.ReadHeldTaskIdsAsync(context, taskIds, cancellationToken);
+            HashSet<int> overdueFinalActSendTasks = validationPending || taskIds.Length == 0
+                ? []
+                : await TerminationFinalActTasks.ReadOverdueSendTaskIdsAsync(context, taskIds, nowUtc, cancellationToken);
             var waitingFinalSignatures = validationPending || taskIds.Length == 0
                 ? new Dictionary<int, DateTime>()
                 : await finalSignatures.Where(item => taskIds.Contains(item.TaskId) && item.SentAt <= firstSignatureReminderBefore)
@@ -247,7 +255,8 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
 
                 foreach (var reminder in DeserializeList(task.RemindersJson))
                 {
-                    if (heldFinalActTasks.Contains(task.Id) || validationPending && TerminationRefundControl.IsManagedReminder(reminder)
+                    if (heldFinalActTasks.Contains(task.Id) || validationPending
+                        && (TerminationRefundControl.IsManagedReminder(reminder) || TerminationFinalActTasks.IsSendControlReminder(reminder))
                         || !IsReminderDue(task, reminder, nowUtc, assigneeTimeZone))
                     {
                         continue;
@@ -260,6 +269,12 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
                 {
                     var deliveries = await notificationService.NotifyTaskReminderAsync(
                         task, TerminationRefundControl.RepeatReminder, nowUtc, cancellationToken);
+                    sent += deliveries.Count;
+                }
+                if (overdueFinalActSendTasks.Contains(task.Id))
+                {
+                    var deliveries = await notificationService.NotifyTaskReminderAsync(
+                        task, TerminationFinalActTasks.SendRepeatReminder, nowUtc, cancellationToken);
                     sent += deliveries.Count;
                 }
                 if (waitingFinalSignatures.TryGetValue(task.Id, out var finalSentAt))
@@ -405,7 +420,7 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
             "before1d" => IsInsideReminderWindow(nowUtc, dueAt, TimeSpan.FromDays(1)),
             "before1h" => IsInsideReminderWindow(nowUtc, dueAt, TimeSpan.FromHours(1)),
             "before15m" => IsInsideReminderWindow(nowUtc, dueAt, TimeSpan.FromMinutes(15)),
-            "atDue" or TerminationRefundControl.EscalationReminder => nowUtc >= dueAt,
+            "atDue" or TerminationRefundControl.EscalationReminder or TerminationFinalActTasks.SendEscalationReminder => nowUtc >= dueAt,
             "dailyOverdue" => CalendarTimeZoneHelper.ToUserLocal(nowUtc, assigneeTimeZone).Date >
                               CalendarTimeZoneHelper.ToUserLocal(dueAt, assigneeTimeZone).Date,
             _ => false

@@ -5150,6 +5150,28 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.ToTable("ContractTerminationFinalActDeliveries");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationFinalActSendEscalation", b =>
+                {
+                    b.Property<Guid>("ProcessId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("ReviewTaskId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("SendTaskId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("ProcessId");
+
+                    b.HasIndex("ReviewTaskId")
+                        .IsUnique();
+
+                    b.HasIndex("SendTaskId")
+                        .IsUnique();
+
+                    b.ToTable("ContractTerminationFinalActSendEscalations");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationFinalActSignature", b =>
                 {
                     b.Property<Guid>("ProcessId")
@@ -16478,6 +16500,30 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .IsRequired();
 
                     b.Navigation("Process");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationFinalActSendEscalation", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationProcess", null)
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationFinalActSendEscalation", "ProcessId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.TaskJournalItem", "ReviewTask")
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationFinalActSendEscalation", "ReviewTaskId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.TaskJournalItem", null)
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationFinalActSendEscalation", "SendTaskId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_ContractTerminationFinalActSendEscalations_TaskJournalItem~1");
+
+                    b.Navigation("ReviewTask");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationFinalActSignature", b =>

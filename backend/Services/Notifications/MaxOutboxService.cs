@@ -40,7 +40,12 @@ public static class MaxMessageTemplateCatalog
     internal static string CreateNotificationPayload(string notificationType, string? sourceKey = null)
         => PayloadPrefix + notificationType + (sourceKey is { Length: > 64 }
             && (CaseCourtNotificationDeliveryGuard.IsManaged(sourceKey) || CaseCourtLegacyKey.IsCandidate(sourceKey)
-                || notificationType == UserNotificationTypes.TaskCompleted) ? "\n" + sourceKey : "");
+                || notificationType == UserNotificationTypes.TaskCompleted
+                || notificationType == UserNotificationTypes.TaskReminder && IsSettlementReminderEvent(sourceKey)) ? "\n" + sourceKey : "");
+
+    private static bool IsSettlementReminderEvent(string sourceKey)
+        => TerminationRefundControl.ReadReminderKey(sourceKey) is not null
+            || TerminationFinalActTasks.ReadSendControlReminder(sourceKey) is not null;
 
     internal static bool RequiresCourtSource(string type) => type is UserNotificationTypes.CaseCourtEvent or UserNotificationTypes.CourtHearing
         or UserNotificationTypes.CourtStatusChanged or UserNotificationTypes.CourtDecisionRecorded
@@ -682,6 +687,8 @@ public sealed class MaxOutboxProcessor(
                         var frontend = MaxTaskNotificationPresentation.FrontendUri(configuration);
                         var refundReminder = notificationType == UserNotificationTypes.TaskReminder
                             ? TerminationRefundControl.ReadReminderKey(sourceEventKey) : null;
+                        var finalSendReminder = notificationType == UserNotificationTypes.TaskReminder
+                            ? TerminationFinalActTasks.ReadSendControlReminder(sourceEventKey) : null;
                         if (actionUrl?.AbsolutePath.StartsWith("/tasks", StringComparison.OrdinalIgnoreCase) == true)
                         {
                             if (!MaxTaskNotificationPresentation.TryTaskId(actionUrl, frontend, out var taskId))
@@ -723,7 +730,9 @@ public sealed class MaxOutboxProcessor(
                             if (taskReminder == "atDue" && await TerminationFinalActTasks.IsSendReminderHeldAsync(db, taskId, ct)
                                 || finalSignatureDays is int days && (sourceEventKey != FormattableString.Invariant($"task:{taskId}:reminder:{taskReminder}")
                                     || !await TerminationFinalActTasks.CanNotifySignatureAsync(db, taskId, message.RecipientUserId.Value,
-                                        days, timeProvider.GetUtcNow().UtcDateTime, ct)))
+                                        days, timeProvider.GetUtcNow().UtcDateTime, ct))
+                                || finalSendReminder is not null && !await TerminationFinalActTasks.CanNotifySendControlAsync(db, taskId,
+                                    message.RecipientUserId.Value, finalSendReminder, sourceEventKey, timeProvider.GetUtcNow().UtcDateTime, ct))
                             {
                                 await CancelAsync(message, "final-act-reminder-no-longer-current", ct);
                                 continue;
@@ -731,11 +740,11 @@ public sealed class MaxOutboxProcessor(
                             var metadata = taskNotificationMetadata.GetValueOrDefault((message.RecipientUserId.Value, message.EventKey));
                             text = MaxTaskNotificationPresentation.Render(currentTask, notificationType, actionUrl!,
                                 taskRecipientTimeZones[message.RecipientUserId.Value], metadata.TaskId == taskId ? metadata.Json : null,
-                                message.ActionText, refundReminder, finalSignatureDays);
+                                message.ActionText, refundReminder ?? finalSendReminder, finalSignatureDays);
                         }
                         else
                         {
-                            if (refundReminder is not null || notificationType == UserNotificationTypes.TaskReminder
+                            if (refundReminder is not null || finalSendReminder is not null || notificationType == UserNotificationTypes.TaskReminder
                                 && sourceEventKey.Contains($":reminder:{TerminationFinalActTasks.SignatureReminderPrefix}", StringComparison.Ordinal))
                             {
                                 await CancelAsync(message, "task-link-invalid", ct);

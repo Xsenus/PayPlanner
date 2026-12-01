@@ -276,6 +276,7 @@ public class PaymentContext : DbContext
     public DbSet<ContractTerminationReconciliationVersion> ContractTerminationReconciliationVersions => Set<ContractTerminationReconciliationVersion>();
     public DbSet<ContractTerminationReconciliationEmail> ContractTerminationReconciliationEmails => Set<ContractTerminationReconciliationEmail>();
     public DbSet<ContractTerminationFinalActDelivery> ContractTerminationFinalActDeliveries => Set<ContractTerminationFinalActDelivery>();
+    public DbSet<ContractTerminationFinalActSendEscalation> ContractTerminationFinalActSendEscalations => Set<ContractTerminationFinalActSendEscalation>();
     public DbSet<ContractTerminationFinalActSignature> ContractTerminationFinalActSignatures => Set<ContractTerminationFinalActSignature>();
     public DbSet<ContractTerminationReconciliationSignature> ContractTerminationReconciliationSignatures => Set<ContractTerminationReconciliationSignature>();
     public DbSet<ContractTerminationReconciliationSignatureException> ContractTerminationReconciliationSignatureExceptions => Set<ContractTerminationReconciliationSignatureException>();
@@ -524,6 +525,18 @@ public class PaymentContext : DbContext
             entity.Property(item => item.State).HasMaxLength(16);
             entity.Property(item => item.ContentSha256).HasMaxLength(64);
             entity.HasOne(item => item.Process).WithOne().HasForeignKey<ContractTerminationFinalActDelivery>(item => item.ProcessId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ContractTerminationFinalActSendEscalation>(entity =>
+        {
+            entity.HasKey(item => item.ProcessId);
+            entity.Property(item => item.ProcessId).ValueGeneratedNever();
+            entity.HasOne<ContractTerminationProcess>().WithOne().HasForeignKey<ContractTerminationFinalActSendEscalation>(item => item.ProcessId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<TaskJournalItem>().WithOne().HasForeignKey<ContractTerminationFinalActSendEscalation>(item => item.SendTaskId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.ReviewTask).WithOne().HasForeignKey<ContractTerminationFinalActSendEscalation>(item => item.ReviewTaskId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
 

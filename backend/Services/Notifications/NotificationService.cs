@@ -645,9 +645,10 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
     {
         var isRefundReminder = TerminationRefundControl.IsManagedReminder(reminderKey);
         var finalSignatureDays = TerminationFinalActTasks.ReadSignatureReminderDays(reminderKey);
+        var isFinalSendReminder = TerminationFinalActTasks.IsSendControlReminder(reminderKey);
         if (reminderKey == "atDue" && await TerminationFinalActTasks.IsSendReminderHeldAsync(_context, task.Id, cancellationToken))
             return Array.Empty<NotificationDelivery>();
-        IReadOnlyList<int> recipientUserIds = isRefundReminder || finalSignatureDays.HasValue
+        IReadOnlyList<int> recipientUserIds = isRefundReminder || finalSignatureDays.HasValue || isFinalSendReminder
             ? (task.AssigneeUserId is int owner ? [owner] : [])
             : ResolveTaskAssigneeUserIds(task);
         if (recipientUserIds.Count == 0)
@@ -704,6 +705,10 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 continue;
             if (finalSignatureDays is int days && (!await IsTaskReminderSnapshotCurrentAsync(task, recipientUserId, cancellationToken)
                 || !await TerminationFinalActTasks.CanNotifySignatureAsync(_context, task.Id, recipientUserId, days, nowUtc, cancellationToken)))
+                continue;
+            if (isFinalSendReminder && (!await IsTaskReminderSnapshotCurrentAsync(task, recipientUserId, cancellationToken)
+                || !await TerminationFinalActTasks.CanNotifySendControlAsync(
+                    _context, task.Id, recipientUserId, reminderKey, eventKey, nowUtc, cancellationToken)))
                 continue;
             var reminderSubject = BuildTaskReminderSubject(task, reminderKey, nowUtc);
             var reminderBody = BuildTaskReminderBody(task, reminderKey, nowUtc, recipientTimeZone);
@@ -6460,6 +6465,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             "atDue" => $"Наступил срок задачи: {task.Title}",
             TerminationRefundControl.RepeatReminder => "Повторное напоминание о просроченном возврате",
             TerminationRefundControl.EscalationReminder => "Просроченный возврат требует проверки руководителя",
+            TerminationFinalActTasks.SendRepeatReminder => "Просрочена отправка итогового акта",
+            TerminationFinalActTasks.SendEscalationReminder => "Просрочка отправки итогового акта требует проверки руководителя",
             _ when TerminationFinalActTasks.ReadSignatureReminderDays(reminderKey).HasValue => "Ожидается подписанный итоговый акт сверки",
             _ => $"Напоминание о задаче: {task.Title}"
         };
@@ -6489,6 +6496,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             "termination-act-signature-7d" => "Прошло 7 дней с отправки акта сверки при расторжении. Уточните, получена ли подпись клиента.",
             TerminationRefundControl.RepeatReminder => "По истечении трёх дней после срока возврата списание не подтверждено. Проверьте платёж и банковскую выписку.",
             TerminationRefundControl.EscalationReminder => "Списание по возврату не подтверждено через семь дней после срока. Есть риск претензий клиента.",
+            TerminationFinalActTasks.SendRepeatReminder => "Отправка итогового акта не подтверждена спустя три дня после срока. Проверьте статус отправки в карточке договора.",
+            TerminationFinalActTasks.SendEscalationReminder => "Отправка итогового акта не подтверждена спустя семь дней после срока. Есть риск претензий клиента.",
             _ when TerminationFinalActTasks.ReadSignatureReminderDays(reminderKey) is int days =>
                 $"Прошло {days} дн. с подтверждённой отправки итогового акта. Получите подпись клиента и приложите подписанный экземпляр в карточке договора.",
             _ => "Напоминание о задаче."

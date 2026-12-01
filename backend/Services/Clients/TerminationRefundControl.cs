@@ -51,7 +51,7 @@ public static class TerminationRefundControl
             .Select(refund => new { refund.ReconciliationVersionId, refund.RefundTask.AssigneeUserId, refund.EscalationTask!.DueAt })
             .SingleOrDefaultAsync(ct);
         return escalation is not null && MatchesEvent(taskId, reminder, eventKey, escalation.DueAt)
-            && await TerminationReconciliationSignatureTasks.CanReceiveRefundEscalationAsync(
+            && await TerminationReconciliationSignatureTasks.CanReceiveSettlementEscalationAsync(
                 db, escalation.ReconciliationVersionId, escalation.AssigneeUserId!.Value, userId, ct);
     }
 

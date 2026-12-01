@@ -169,8 +169,20 @@ public static class TerminationReconciliationSignatureTasks
     internal static Task CompleteWorkDisputeAsync(PaymentContext db, int taskId, DateTime now, CancellationToken ct)
         => FinishTasksAsync(db, taskId, null, "done", "Разногласия по объёму работ урегулированы.", now, ct);
 
-    internal static async Task<TaskJournalItem?> CreateRefundEscalationTaskAsync(PaymentContext db, Guid versionId,
+    internal static Task<TaskJournalItem?> CreateRefundEscalationTaskAsync(PaymentContext db, Guid versionId,
         int ownerId, DateTime now, CancellationToken ct)
+        => CreateSettlementEscalationAsync(db, versionId, ownerId, now, "Проверить просроченный возврат",
+            "Списание по возврату не подтверждено через семь дней после срока. Проверьте платёж в банке и уточните статус для клиента. Есть риск претензий клиента.",
+            TerminationRefundControl.EscalationReminder, ct);
+
+    internal static Task<TaskJournalItem?> CreateFinalActSendEscalationAsync(PaymentContext db, Guid versionId,
+        int ownerId, DateTime now, CancellationToken ct)
+        => CreateSettlementEscalationAsync(db, versionId, ownerId, now, "Проверить просрочку отправки итогового акта",
+            "Отправка итогового акта не подтверждена спустя семь дней после срока. Проверьте её статус в карточке договора. Есть риск претензий клиента.",
+            TerminationFinalActTasks.SendEscalationReminder, ct);
+
+    private static async Task<TaskJournalItem?> CreateSettlementEscalationAsync(PaymentContext db, Guid versionId,
+        int ownerId, DateTime now, string title, string description, string reminderKey, CancellationToken ct)
     {
         var subject = await ReadSubjectAsync(db, versionId, ct);
         var routes = await ReadDepartmentRoutesAsync(db, ct);
@@ -179,14 +191,14 @@ public static class TerminationReconciliationSignatureTasks
             excludedUserId: ownerId, requireVisibleCase: true);
         if (manager is null) return null;
         var task = BuildTask(subject, manager, now, now, escalation: true);
-        task.Title = "Проверить просроченный возврат";
-        task.Description = "Списание по возврату не подтверждено через семь дней после срока. Проверьте платёж в банке и уточните статус для клиента. Есть риск претензий клиента.";
+        task.Title = title;
+        task.Description = description;
         task.ChannelsJson = """["inApp","max"]""";
-        task.RemindersJson = JsonSerializer.Serialize(new[] { TerminationRefundControl.EscalationReminder });
+        task.RemindersJson = JsonSerializer.Serialize(new[] { reminderKey });
         return task;
     }
 
-    internal static async Task<bool> CanReceiveRefundEscalationAsync(PaymentContext db, Guid versionId, int ownerId,
+    internal static async Task<bool> CanReceiveSettlementEscalationAsync(PaymentContext db, Guid versionId, int ownerId,
         int recipientId, CancellationToken ct)
     {
         if (ownerId == recipientId || !await CanOverseeTerminationResponseAsync(db, ownerId, recipientId, ct)) return false;

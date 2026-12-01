@@ -290,7 +290,7 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
             contract.Id, termination.ReconciliationVersionId!.Value, draft.Id, default));
         Assert.Equal(-30_000m, archived.Balance);
         Assert.DoesNotContain(archived.Rows, row => row.Kind == "refund");
-        await VerifyFinalActEmailAsync(pdf.Html, "Возврат по выписке");
+        await VerifyFinalActEmailAsync(pdf.Html, refundReviewerId, "Возврат по выписке");
         await VerifyFinalSignatureAsync(final.FollowUpTaskId!.Value, expectedManagerId: refundReviewerId);
 
         async Task<int> ConfigureManagerAsync()
@@ -339,6 +339,11 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
         async Task VerifyFinalSignatureAsync(int followUpTaskId, bool manual = false, int? expectedManagerId = null)
         {
             int? managerId = manual ? await ConfigureManagerAsync() : expectedManagerId;
+            if (manual)
+            {
+                Assert.True((await TerminationFinalActTasks.SyncAsync(db, DateTime.UtcNow, 0, default)).Changed);
+                await VerifySendEscalationAsync(followUpTaskId, managerId!.Value);
+            }
             var review = Value(await controller.GetTerminationFinalActSignature(contract.Id, default));
             Assert.NotNull(review.ReviewVersion);
             Assert.Null(review.SignedAtUtc);
@@ -373,6 +378,11 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
             Assert.IsType<ConflictObjectResult>((await controller.GetTerminationFinalActEmailPreview(contract.Id, default)).Result);
 
             Assert.Equal("done", await db.TaskJournalItems.Where(item => item.Id == followUpTaskId).Select(item => item.Status).SingleAsync());
+            var sendControl = await db.ContractTerminationFinalActSendEscalations.AsNoTracking()
+                .SingleOrDefaultAsync(item => item.ProcessId == draft.Id);
+            if (sendControl is not null)
+                Assert.Equal("done", await db.TaskJournalItems.Where(item => item.Id == sendControl.ReviewTaskId)
+                    .Select(item => item.Status).SingleAsync());
             Assert.False(await TerminationFinalActTasks.CanNotifySignatureAsync(db, followUpTaskId, actor, 7, DateTime.UtcNow.AddDays(8), default));
             var recorded = await db.ContractTerminationFinalActSignatures.AsNoTracking().SingleAsync();
             Assert.Equal(draft.Id, recorded.ProcessId);
@@ -450,7 +460,7 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
             }
         }
 
-        async Task VerifyFinalActEmailAsync(string expectedHtml, params string[] expectedLines)
+        async Task VerifyFinalActEmailAsync(string expectedHtml, int? sendReviewerId, params string[] expectedLines)
         {
             var pending = await ReadFinalActTaskAsync();
             var process = await db.ContractTerminationProcesses.AsNoTracking().SingleAsync(item => item.Id == draft.Id);
@@ -467,6 +477,12 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
             var settlement = new[] { process.CompletedAtUtc!.Value, refundTime ?? DateTime.MinValue, creditTime ?? DateTime.MinValue }.Max();
             Assert.Equal(AddWeekdays(settlement, 1), sendingTask.DueAt);
             Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "TERM_FINAL_ACT_SEND_ACTIVATED").ToArrayAsync());
+            TaskJournalItem? sendControlTask = null;
+            if (sendReviewerId is int reviewer)
+            {
+                sendControlTask = await VerifySendEscalationAsync(sendingTask.Id, reviewer);
+                sendingTask = await ReadFinalActTaskAsync();
+            }
 
             var mail = new RecordingMail();
             var outgoingPdf = new TestPdf();
@@ -501,6 +517,8 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
                 Assert.False((await TerminationFinalActTasks.SyncAsync(db, DateTime.UtcNow, 0, default)).Changed);
                 Assert.Equal(sendingTask.Title, (await ReadFinalActTaskAsync()).Title);
                 Assert.Equal(sendingTask.DueAt, (await ReadFinalActTaskAsync()).DueAt);
+                Assert.NotNull(sendControlTask);
+                Assert.True(await CanNotifySendAsync(sendControlTask!, sendReviewerId!.Value, TerminationFinalActTasks.SendEscalationReminder));
                 await VerifyPackageAsync(sentPdf: null);
                 var retry = Value(await controller.GetTerminationFinalActEmailPreview(contract.Id, default));
                 Assert.Equal(unavailable, retry.Delivery);
@@ -534,7 +552,13 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
             Assert.Equal(attachment.Bytes, saved.Pdf);
             Assert.Equal(request.AttemptId, saved.AttemptId);
             Assert.Equal(mail.Deliveries.Count, await db.ObjectAuditEvents.CountAsync(item => item.Action == "TERM_FINAL_ACT_EMAIL_OUTCOME"));
+            if (sendControlTask is not null)
+                Assert.Equal(uncertain,
+                    await CanNotifySendAsync(sendControlTask, sendReviewerId!.Value, TerminationFinalActTasks.SendEscalationReminder));
             Assert.Equal(!uncertain, (await TerminationFinalActTasks.SyncAsync(db, DateTime.UtcNow, 0, default)).Changed);
+            if (sendControlTask is not null)
+                Assert.Equal(uncertain ? "new" : "done", await db.TaskJournalItems.Where(item => item.Id == sendControlTask.Id)
+                    .Select(item => item.Status).SingleAsync());
             var current = await ReadFinalActTaskAsync();
             Assert.Equal(sendingTask.Id, current.Id);
             Assert.Equal(sendingTask.AssigneeUserId, current.AssigneeUserId);
@@ -589,6 +613,36 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
 
             Task<ActionResult<ClientReconciliationEmailDeliveryDto>> Send(SendContractTerminationFinalAct input)
                 => controller.SendTerminationFinalActEmail(contract.Id, input, outgoingPdf, mail, default);
+        }
+
+        Task<bool> CanNotifySendAsync(TaskJournalItem task, int recipient, string reminderKey)
+            => TerminationFinalActTasks.CanNotifySendControlAsync(db, task.Id, recipient, reminderKey,
+                FormattableString.Invariant($"task:{task.Id}:reminder:{reminderKey}:{task.DueAt:yyyyMMddHHmmss}"), DateTime.UtcNow, default);
+
+        async Task<TaskJournalItem> VerifySendEscalationAsync(int taskId, int reviewerId)
+        {
+            var overdue = DateTime.UtcNow.AddDays(-8);
+            await db.TaskJournalItems.Where(item => item.Id == taskId).ExecuteUpdateAsync(set => set.SetProperty(item => item.DueAt, overdue));
+            var task = await ReadFinalActTaskAsync();
+            var repeatKey = FormattableString.Invariant($"task:{taskId}:reminder:{TerminationFinalActTasks.SendRepeatReminder}:{task.DueAt:yyyyMMddHHmmss}");
+            Assert.False(await TerminationFinalActTasks.CanNotifySendControlAsync(db, taskId, actor, TerminationFinalActTasks.SendRepeatReminder,
+                repeatKey, task.DueAt.AddDays(3).AddSeconds(-1), default));
+            Assert.True(await CanNotifySendAsync(task, actor, TerminationFinalActTasks.SendRepeatReminder));
+            Assert.False(await CanNotifySendAsync(task, reviewerId, TerminationFinalActTasks.SendRepeatReminder));
+            Assert.False((await TerminationFinalActTasks.SyncSendEscalationsAsync(db, task.DueAt.AddDays(7).AddSeconds(-1), 0, default)).Changed);
+            Assert.Empty(await db.ContractTerminationFinalActSendEscalations.ToArrayAsync());
+            var calls = await ReadReminderCallsAsync();
+            Assert.Contains((taskId, TerminationFinalActTasks.SendRepeatReminder), calls);
+            var escalation = await db.ContractTerminationFinalActSendEscalations.AsNoTracking().Include(item => item.ReviewTask).SingleAsync();
+            Assert.Equal(taskId, escalation.SendTaskId);
+            Assert.Equal(reviewerId, escalation.ReviewTask.AssigneeUserId);
+            Assert.Equal(TaskClientBillingClassification.Internal, escalation.ReviewTask.ClientBillingClassification);
+            Assert.Contains("риск претензий", escalation.ReviewTask.Description);
+            Assert.Contains((escalation.ReviewTaskId, TerminationFinalActTasks.SendEscalationReminder), calls);
+            Assert.True(await CanNotifySendAsync(escalation.ReviewTask, reviewerId, TerminationFinalActTasks.SendEscalationReminder));
+            Assert.False((await TerminationFinalActTasks.SyncSendEscalationsAsync(db, DateTime.UtcNow, 0, default)).Changed);
+            Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "TERM_FINAL_ACT_SEND_ESCALATED").ToArrayAsync());
+            return escalation.ReviewTask;
         }
 
         async Task<TaskJournalItem> ReadFinalActTaskAsync()
@@ -819,9 +873,10 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
             var archived = Value(await controller.GetTerminationReconciliationVersionSnapshot(
                 contract.Id, termination.ReconciliationVersionId!.Value, draft.Id, default));
             Assert.Equal(-30_000m, archived.Balance);
-            await VerifyFinalActEmailAsync(pdf.Html, "Возврат по выписке",
+            int? sendReviewerId = useOffset ? null : await ConfigureManagerAsync();
+            await VerifyFinalActEmailAsync(pdf.Html, sendReviewerId, "Возврат по выписке",
                 useOffset ? "Зачёт переплаты по другому договору" : "Перенос на баланс клиента");
-            await VerifyFinalSignatureAsync(shown.FollowUpTaskId!.Value);
+            await VerifyFinalSignatureAsync(shown.FollowUpTaskId!.Value, expectedManagerId: sendReviewerId);
         }
 
         async Task OffsetAndClose()
@@ -905,7 +960,7 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
                 contract.Id, termination.ReconciliationVersionId!.Value, draft.Id, default));
             Assert.Equal(-30_000m, archive.Balance);
             Assert.DoesNotContain(archive.Rows, item => item.Kind == "offsetTransfer");
-            await VerifyFinalActEmailAsync(pdf.Html, "Зачёт переплаты по другому договору");
+            await VerifyFinalActEmailAsync(pdf.Html, null, "Зачёт переплаты по другому договору");
 
             Payment NewPayment(decimal amount, DateTime planned, DocumentKind kind) => new()
             {
@@ -994,7 +1049,7 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
             if (disposition == "balance-manual")
                 await VerifyFinalSignatureAsync(final.FollowUpTaskId!.Value, manual: true);
             else
-                await VerifyFinalActEmailAsync(pdf.Html, "Перенос на баланс клиента");
+                await VerifyFinalActEmailAsync(pdf.Html, null, "Перенос на баланс клиента");
 
             var anotherCompany = new LegalEntity { ShortName = "Вторая синтетическая компания" };
             db.Add(anotherCompany);

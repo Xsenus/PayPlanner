@@ -7,7 +7,7 @@ using PayPlanner.Api.Services.Invoices;
 
 namespace PayPlanner.Api.Services.Clients;
 
-public static class TerminationFinalActTasks
+public static partial class TerminationFinalActTasks
 {
     public const string SignatureReminderPrefix = "termination-final-act-signature-";
     internal static IReadOnlyList<int> SignatureReminderDays { get; } = [3, 5, 7];
@@ -21,6 +21,7 @@ public static class TerminationFinalActTasks
         public Guid ProcessId { get; init; }
         public int TaskId { get; init; }
         public int CompanyId { get; init; }
+        public Guid ReconciliationVersionId { get; init; }
         public bool Ready { get; init; }
     }
 
@@ -51,6 +52,7 @@ public static class TerminationFinalActTasks
                 credit.ProcessId,
                 TaskId = credit.FollowUpTaskId!.Value,
                 credit.CompanyId,
+                credit.ReconciliationVersionId,
                 Ready = credit.BalanceTransactionId.HasValue && closed.Any(process => process.Id == credit.ProcessId)
                     && !db.ContractTerminationRefunds.Any(refund => refund.ProcessId == credit.ProcessId && refund.DebitOperationId == null),
             });
@@ -61,6 +63,7 @@ public static class TerminationFinalActTasks
                 refund.ProcessId,
                 TaskId = refund.FollowUpTaskId!.Value,
                 refund.CompanyId,
+                refund.ReconciliationVersionId,
                 Ready = refund.DebitOperationId.HasValue && closed.Any(process => process.Id == refund.ProcessId),
             });
         return credits.Concat(refunds).Select(item => new FollowUp
@@ -68,6 +71,7 @@ public static class TerminationFinalActTasks
             ProcessId = item.ProcessId,
             TaskId = item.TaskId,
             CompanyId = item.CompanyId,
+            ReconciliationVersionId = item.ReconciliationVersionId,
             Ready = item.Ready,
         });
     }
@@ -214,8 +218,11 @@ public static class TerminationFinalActTasks
                 .SetProperty(task => task.Status, "waiting").SetProperty(task => task.DueAt, due)
                 .SetProperty(task => task.RemindersJson, "[]").SetProperty(task => task.StatusTransitionToken, token)
                 .SetProperty(task => task.UpdatedAt, now), ct);
-            return updated == 1 && await Awaiting(db).Where(delivery => delivery.ProcessId == state.ProcessId && delivery.SignatureDueAtUtc == null)
-                .ExecuteUpdateAsync(set => set.SetProperty(delivery => delivery.SignatureDueAtUtc, due), ct) == 1;
+            if (updated != 1 || await Awaiting(db).Where(delivery => delivery.ProcessId == state.ProcessId && delivery.SignatureDueAtUtc == null)
+                    .ExecuteUpdateAsync(set => set.SetProperty(delivery => delivery.SignatureDueAtUtc, due), ct) != 1)
+                return false;
+            await CompleteSendEscalationAsync(db, state.ProcessId, "Отправка итогового акта подтверждена почтовым сервером.", now, ct);
+            return true;
         }
         var activated = await tasks.Where(task => task.Status != "done").ExecuteUpdateAsync(set => set
             .SetProperty(task => task.Description, task => task.Status == "waiting" ? ReadyToSend : task.Description)

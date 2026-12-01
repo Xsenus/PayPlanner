@@ -162,6 +162,8 @@ public partial class ContractsController
             var contract = await _db.Contracts.AsNoTracking().SingleAsync(item => item.Id == id, ct);
             signed.ReviewTask = await TerminationReconciliationSignatureTasks.RecordFinalActSignatureAsync(
                 _db, contract, signed, final.Value!.FollowUpTaskId, signed.RecordedAtUtc, ct);
+            await TerminationFinalActTasks.CompleteSendEscalationAsync(
+                _db, signed.ProcessId, "Приложен подписанный итоговый акт сверки.", signed.RecordedAtUtc, ct);
             _db.ContractTerminationFinalActSignatures.Add(signed);
             await _db.SaveChangesAsync(ct);
             _db.ObjectAuditEvents.Add(new ObjectAuditEvent
