@@ -131,15 +131,26 @@ export function useTaskBulkBilling(params: Params) {
   const currentOrigin = () => Boolean(snapshot && mounted.current && live.current.identityKey === snapshot.identityKey
     && live.current.scopeKey === snapshot.scopeKey && live.current.canEdit);
   const currentScope = () => currentOrigin() && !live.current.loading;
+  const startSelection = (selection: BillingSnapshot, identityKey: string) => {
+    policyRequest.current += 1;
+    setPolicy(null);
+    setSnapshot({ ...selection, identityKey, operationId: ++operationId.current });
+    setTarget('internal');
+    setIncludeCompleted(false);
+    setAllowContracts(false);
+    setOutcomes([]);
+    setAttempted(false);
+    setRefreshRequired(false);
+    setFreshRead(null);
+    setReadErrors({});
+    setError('');
+    setOpen(true);
+  };
   const begin = () => {
     if (saving.current || !params.canEdit || params.loading) return;
     if (snapshot) { if (!open) { setPolicy(null); setOpen(true); } return; }
     try {
-      setSnapshot({ ...freezeBillingSelection(params.tasks, params.scopeKey, params.scopeLabel), identityKey: params.identityKey, operationId: ++operationId.current });
-      setAllowContracts(false);
-      setTarget('internal'); setIncludeCompleted(false); setOutcomes([]); setAttempted(false);
-      setRefreshRequired(false); setFreshRead(null); setReadErrors({});
-      setOpen(true); setError('');
+      startSelection(freezeBillingSelection(params.tasks, params.scopeKey, params.scopeLabel), params.identityKey);
     } catch (reason) { setError(extractDisplayErrorMessage(reason, 'Не удалось зафиксировать выбор.')); }
   };
   const replace = async () => {
@@ -152,8 +163,7 @@ export function useTaskBulkBilling(params: Params) {
       const selectionKey = (tasks: TaskJournalItem[]) => JSON.stringify(tasks.map((task) => [task.id, task.updatedAt ?? null]));
       if (!mounted.current || revision !== authorityRef.current.revision || live.current.identityKey !== initial.identityKey || live.current.scopeKey !== initial.scopeKey
         || selectionKey(live.current.tasks) !== selectionKey(initial.tasks) || !live.current.canEdit || live.current.loading) return;
-      setSnapshot({ ...next, identityKey: initial.identityKey, operationId: ++operationId.current }); setAllowContracts(false); setOutcomes([]); setRefreshRequired(false);
-      setAttempted(false); setError(''); setFreshRead(null); setReadErrors({});
+      startSelection(next, initial.identityKey);
     } catch (reason) { if (mounted.current) setError(extractDisplayErrorMessage(reason, 'Не удалось заменить выбор.')); }
     finally { saving.current = false; if (mounted.current) setBusy(false); }
   };
@@ -263,6 +273,7 @@ export function useTaskBulkBilling(params: Params) {
   const visibleIdentity = !snapshot || (snapshot.identityKey === params.identityKey && params.canEdit);
   return {
     begin, busy, hasDraft: Boolean(snapshot),
+    beginSelection: () => { if (snapshot) void replace(); else begin(); },
     dialog: snapshot && open ? <TaskBulkBillingDialog
       snapshot={visibleIdentity ? snapshot : null} outcomes={visibleIdentity ? outcomes : []} target={target} includeCompleted={includeCompleted}
       policyReady={policyReady} policyLoading={policy?.status === 'loading'} policyError={policy?.error ?? ''}
@@ -283,6 +294,6 @@ export function useTaskBulkBilling(params: Params) {
         policyRequest.current += 1; setPolicy(null); setOpen(false);
         if (params.resetOnClose) setSnapshot(null);
       }} /> : null,
-    error: !snapshot ? error : '',
+    error: !open && visibleIdentity ? error : '',
   };
 }

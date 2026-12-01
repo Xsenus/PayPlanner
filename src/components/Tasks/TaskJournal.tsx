@@ -7333,7 +7333,7 @@ export function TaskJournal({
             onApply={handleBulkUpdate}
             onDelete={handleBulkDelete}
             onClear={clearBulkSelection}
-            onBilling={bulkBilling.begin}
+            onBilling={bulkBilling.beginSelection}
           />
         ) : null}
 

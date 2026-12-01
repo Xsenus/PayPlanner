@@ -9,9 +9,13 @@ const settings = vi.hoisted(() => vi.fn(async () => ({ contractTaskBillingMode: 
 vi.mock('../../services/api', () => ({ apiService: { bulkUpdateTaskJournalItems: bulk, getTaskJournalItem: vi.fn(), getTaskJournalSettings: settings } }));
 // Deliberate raw legacy DTO: bulk accepts a nullable token while the older store declaration requires string.
 const first = [{ id: 1, title: 'Исходная задача', status: 'new', updatedAt: null }] as unknown as TaskJournalItem[];
-function Harness({ tasks = first }) {
-  const action = useTaskBulkBilling({ tasks, identityKey: '7', scopeKey: 'case:1:page:1', scopeLabel: 'Дело 1', canEdit: true, onApplied: vi.fn() });
-  return <><button onClick={action.begin}>Открыть учёт</button>{action.dialog}</>;
+function Harness({ tasks = first, page = 1 }) {
+  const action = useTaskBulkBilling({ tasks, identityKey: '7', scopeKey: `case:1:page:${page}`, scopeLabel: `Дело 1, страница ${page}`, canEdit: true, onApplied: vi.fn() });
+  return <>
+    <button onClick={action.begin}>Открыть учёт</button>
+    <button onClick={action.beginSelection}>Изменить учёт выбранных</button>
+    {action.dialog}
+  </>;
 }
 
 describe('bulk billing with the real confirmation provider', () => {
@@ -54,5 +58,41 @@ describe('bulk billing with the real confirmation provider', () => {
     fireEvent.click(within(confirmation).getByRole('button', { name: 'Заменить выбор' }));
     await screen.findByText('#2 · Новая задача');
     expect(screen.queryByText('#1 · Исходная задача')).toBeNull(); expect(bulk).not.toHaveBeenCalled();
+  });
+
+  it('opens the next group directly from the selected rows and retains the previous group on cancel', async () => {
+    bulk.mockReset(); bulk.mockResolvedValue({ requested: 1, updated: 1, unchanged: 0, skipped: 0, conflicted: 0,
+      items: [{ id: 2, outcome: 'updated', reason: null, updatedAt: '2026-10-24T02:03:04.7654321Z' }] });
+    const { rerender } = render(<DialogProvider><Harness /></DialogProvider>);
+    fireEvent.click(screen.getByRole('button', { name: 'Изменить учёт выбранных' }));
+    await screen.findByText('#1 · Исходная задача');
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
+
+    rerender(<DialogProvider><Harness page={2} tasks={[{ ...first[0], id: 2, title: 'Новая задача' }]} /></DialogProvider>);
+    fireEvent.click(screen.getByRole('button', { name: 'Изменить учёт выбранных' }));
+    let confirmation = await screen.findByRole('dialog', { name: 'Заменить зафиксированный выбор?' });
+    expect(screen.queryByRole('dialog', { name: 'Массовая смена учёта задач' })).toBeNull();
+    fireEvent.click(within(confirmation).getByRole('button', { name: 'Отмена' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть учёт' }));
+    await screen.findByText('#1 · Исходная задача');
+    expect(screen.queryByText('#2 · Новая задача')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Изменить учёт выбранных' }));
+    confirmation = await screen.findByRole('dialog', { name: 'Заменить зафиксированный выбор?' });
+    fireEvent.click(within(confirmation).getByRole('button', { name: 'Заменить выбор' }));
+    await screen.findByText('#2 · Новая задача');
+    expect(screen.queryByText('#1 · Исходная задача')).toBeNull();
+    expect(screen.getByText(/Дело 1, страница 2/u)).toBeTruthy();
+    expect(bulk).not.toHaveBeenCalled();
+
+    const caller = screen.getByRole('dialog', { name: 'Массовая смена учёта задач' });
+    await waitFor(() => expect(within(caller).getByRole('button', { name: 'Изменить учёт' })).toHaveProperty('disabled', false));
+    fireEvent.click(within(caller).getByRole('button', { name: 'Изменить учёт' }));
+    confirmation = await screen.findByRole('dialog', { name: 'Изменить учёт выбранных задач (1)?' });
+    fireEvent.click(within(confirmation).getByRole('button', { name: 'Изменить учёт' }));
+    await screen.findByText(/Изменено: 1/);
+    expect(bulk).toHaveBeenCalledExactlyOnceWith({ ids: [2], billingClassification: 'internal', includeCompleted: false, expectedUpdatedAtById: { '2': null } });
   });
 });

@@ -124,7 +124,7 @@ export function CaseTaskActions({ tasks, caseId, loading, canEdit, canEditBillin
             onClick={() => { if (canExport && !loading && !saving.current) downloadCaseTaskCsv(`case-${caseId}-selected-tasks.csv`, buildCaseTaskCsv(selectedTasks, statusLabels)); }}>Экспорт выбранных CSV</button> : null}
           <button type="button" disabled={actionsBusy} onClick={() => setSelected(new Set())} className="rounded-lg px-3 py-1.5 text-sm underline disabled:opacity-50">Снять выбор</button>
         </div>
-        {canEditBilling ? <button type="button" disabled={actionsBusy || loading} onClick={billing.begin} className="rounded-lg border px-3 py-1.5 text-sm disabled:opacity-50">Изменить учёт выбранных</button> : null}
+        {canEditBilling ? <button type="button" disabled={actionsBusy || loading} onClick={billing.beginSelection} className="rounded-lg border px-3 py-1.5 text-sm disabled:opacity-50">Изменить учёт выбранных</button> : null}
         {canEdit ? <>
           <div className="flex flex-wrap items-end gap-2">
             <label className="text-sm">Действие<SystemSelect aria-label="Массовое действие" value={action} disabled={actionsBusy} onChange={(event) => { setAction(event.target.value); setError(''); }}>

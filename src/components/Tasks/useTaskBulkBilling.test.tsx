@@ -562,14 +562,18 @@ describe('shared safe bulk billing dialog', () => {
     expect(mocks.bulk).not.toHaveBeenCalled(); expect(mocks.get).not.toHaveBeenCalled();
     expect((screen.getByRole('button', { name: 'Изменить учёт' }) as HTMLButtonElement).disabled).toBe(true);
   });
-  it('resets the contract checkbox only for an explicitly confirmed replacement and reloads its policy', async () => {
+  it('resets the target and both opt-ins for an explicitly confirmed replacement and reloads its policy', async () => {
     mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' });
     const { rerender } = render(<Harness />); await open();
+    fireEvent.change(screen.getByLabelText('Новый тип учёта выбранных задач'), { target: { value: 'billable' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: /Также включить выбранные завершённые/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /Также включить договорные задачи/ }));
     rerender(<Harness tasks={[{ ...rows[0], id: 99 }]} />);
     fireEvent.click(screen.getByRole('button', { name: 'Новый выбор с текущей страницы' }));
     await screen.findByText('#99 · Выбранная 1');
     await waitFor(() => expect(mocks.settings).toHaveBeenCalledTimes(2));
+    expect(screen.getByLabelText('Новый тип учёта выбранных задач')).toHaveProperty('value', 'internal');
+    expect(screen.getByRole('checkbox', { name: /Также включить выбранные завершённые/ })).toHaveProperty('checked', false);
     expect((screen.getByRole('checkbox', { name: /Также включить договорные задачи/ }) as HTMLInputElement).checked).toBe(false);
     expect(mocks.bulk).not.toHaveBeenCalled();
   });
