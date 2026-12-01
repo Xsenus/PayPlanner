@@ -249,6 +249,41 @@ describe('shared safe bulk billing dialog', () => {
     expect(mocks.bulk.mock.calls[1][0]).toEqual({ ids: [1], billingClassification: 'internal', includeCompleted: true,
       allowContractClassification: true, expectedUpdatedAtById: { 1: task.updatedAt } });
   });
+  it('enables both options before submission without sending a write', async () => {
+    const task = { ...rows[0], status: 'done' as const, billingContractId: 301, billingMode: 'Fixed' as const };
+    mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' });
+    render(<Harness tasks={[task]} />); await open();
+    fireEvent.click(screen.getByRole('button', { name: 'Включить договорные и завершённые задачи' }));
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: /Также включить выбранные завершённые/ }).checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: /Также включить договорные/ }).checked).toBe(true);
+    expect(mocks.bulk).not.toHaveBeenCalled();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    submit();
+    await screen.findByText(/Изменено: 1/);
+    expect(mocks.bulk.mock.calls[0][0]).toMatchObject({ ids: [1], includeCompleted: true, allowContractClassification: true });
+  });
+  it('refreshes the same 16 skipped tasks once and excludes confirmed financial links before retry', async () => {
+    const ids = Array.from({ length: 16 }, (_, index) => index + 1);
+    const tasks = ids.map((id): TaskJournalItem => ({ ...rows[0], id, title: `Задача ${id}`,
+      status: id % 2 === 0 ? 'done' : 'new', billingContractId: 301, billingMode: 'Fixed' }));
+    const eligible = ids.slice(2);
+    const updatedAt = '2026-10-24T07:20:05.4567890Z';
+    mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' });
+    mocks.bulk.mockResolvedValueOnce(result(ids, 'skipped')).mockResolvedValueOnce(result(eligible));
+    mocks.get.mockImplementation(async (id: number) => ({ ...tasks[id - 1], updatedAt, billingInvoiceId: id === 1 ? 901 : null,
+      contractorPaymentId: id === 2 ? 902 : null }));
+    render(<Harness tasks={tasks} />); await open(); submit();
+    await screen.findByText(/Пропущено: 16/);
+    fireEvent.click(screen.getByRole('button', { name: 'Включить договорные и завершённые задачи' }));
+    await screen.findByText(/Готово к повтору после свежего чтения: 14\./);
+    expect(mocks.get.mock.calls.map(([id]) => id).sort((left, right) => left - right)).toEqual(ids);
+    expect(mocks.bulk).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Со счётом, вне повтора: 1.')).toBeTruthy();
+    submit();
+    await screen.findByText(/Изменено: 14.*Пропущено: 2/);
+    expect(mocks.bulk.mock.calls[1][0]).toEqual({ ids: eligible, billingClassification: 'internal', includeCompleted: true,
+      allowContractClassification: true, expectedUpdatedAtById: Object.fromEntries(eligible.map((id) => [id, updatedAt])) });
+  });
   it('lets a confirmed retry continue with other tasks after contract permission is revoked', async () => {
     const contract = { ...rows[0], billingContractId: 301, billingMode: 'Actual' as const };
     const tasks = [contract, rows[1]];

@@ -21,7 +21,7 @@ type Params = {
 type ActiveSnapshot = BillingSnapshot & { identityKey: string; operationId: number };
 type ContractPolicy = { operationId: number; authorityRevision: number; status: 'loading' | 'ready' | 'failed'; mode: ContractTaskBillingMode; error: string };
 type FreshRead = { ids: number[]; authorityRevision: number };
-type RetryChange = 'includeContracts' | 'includeCompleted' | 'excludeContracts';
+type RetryChange = 'includeContracts' | 'includeCompleted' | 'includeBoth' | 'excludeContracts';
 
 /** The controller survives hiding its dialog and changing the visible page. No financial draft is persisted to storage. */
 export function useTaskBulkBilling(params: Params) {
@@ -119,6 +119,13 @@ export function useTaskBulkBilling(params: Params) {
   const canIncludeContractsInRetry = policyReady && contractMode === 'allowFutureClassification' && !allowContracts && hasSkippedReason('contractual');
   const canIncludeCompletedInRetry = policyReady && (!allowContracts || contractMode === 'allowFutureClassification')
     && !includeCompleted && hasSkippedReason('completedExcluded');
+  const canIncludeBoth = policyReady && contractMode === 'allowFutureClassification' && !allowContracts && !includeCompleted
+    && remaining.some((task) => {
+      const reason = lastResult.get(task.id)?.reason;
+      return task.status === 'done' && task.billingContractId != null && reason !== 'forbidden'
+        && reason !== 'paid' && reason !== 'contractorPaymentProtected'
+        && getBillingPreviewReason(task, target, true, contractMode) === null;
+    });
   const canContinueWithoutContracts = policyReady && contractMode === 'retainContractTasks' && allowContracts && attempted;
   // A row may legitimately disappear from the filtered page during realtime. Its membership is not an authority check.
   const currentOrigin = () => Boolean(snapshot && mounted.current && live.current.identityKey === snapshot.identityKey
@@ -197,6 +204,7 @@ export function useTaskBulkBilling(params: Params) {
     if (saving.current || !remaining.length || !currentScope()
       || (change === 'includeContracts' && !canIncludeContractsInRetry)
       || (change === 'includeCompleted' && !canIncludeCompletedInRetry)
+      || (change === 'includeBoth' && !canIncludeBoth)
       || (change === 'excludeContracts' && !canContinueWithoutContracts)) return;
     saving.current = true; setBusy(true); setError('');
     setRefreshRequired(true);
@@ -209,7 +217,7 @@ export function useTaskBulkBilling(params: Params) {
     try {
       const freshPolicy = await loadPolicy(owner);
       if (!freshPolicy || !currentScope() || revision !== authorityRef.current.revision) return;
-      const nextAllowContracts = change === 'includeContracts' || (allowContracts && change !== 'excludeContracts');
+      const nextAllowContracts = change === 'includeContracts' || change === 'includeBoth' || (allowContracts && change !== 'excludeContracts');
       if (nextAllowContracts && freshPolicy.mode !== 'allowFutureClassification') {
         setError('Включение договорных задач отключено в настройках. Повтор не отправлен; параметры сохранены.'); return;
       }
@@ -235,13 +243,21 @@ export function useTaskBulkBilling(params: Params) {
       ids.forEach((id) => { if (!fetched.has(id) && !failures[id]) failures[id] = 'Свежие сведения не получены; в повтор не включена.'; });
       setSnapshot((previous) => previous ? { ...previous, tasks: previous.tasks.map((task) => fetched.get(task.id) ? { ...fetched.get(task.id)!, updatedAt: fetched.get(task.id)!.updatedAt ?? null } : task) } : previous);
       setAllowContracts(nextAllowContracts);
-      if (change === 'includeCompleted') setIncludeCompleted(true);
+      if (change === 'includeCompleted' || change === 'includeBoth') setIncludeCompleted(true);
       setFreshRead({ ids: [...fetched.keys()], authorityRevision: revision });
       setReadErrors(failures); setRefreshRequired(fetched.size === 0);
       if (Object.keys(failures).length) setError(`Обновлены сведения ${fetched.size} из ${ids.length} оставшихся задач. Строки, которые не удалось прочитать, сохранены в списке.`);
     } catch (reason) {
       if (mounted.current) setError(`${extractDisplayErrorMessage(reason, 'Не удалось обновить выбранные задачи.')} Повтор не отправлен; набор сохранён.`);
     } finally { saving.current = false; if (mounted.current) setBusy(false); }
+  };
+
+  const includeBoth = () => {
+    if (saving.current || !canIncludeBoth || !currentScope()) return;
+    if (attempted) { void refresh('includeBoth'); return; }
+    if (refreshRequired) return;
+    setAllowContracts(true);
+    setIncludeCompleted(true);
   };
 
   const visibleIdentity = !snapshot || (snapshot.identityKey === params.identityKey && params.canEdit);
@@ -260,6 +276,7 @@ export function useTaskBulkBilling(params: Params) {
       onTarget={setTarget} onIncludeCompleted={setIncludeCompleted} onApply={() => void apply()} onRefresh={() => void refresh()}
       onIncludeContractsInRetry={canIncludeContractsInRetry ? () => void refresh('includeContracts') : undefined}
       onIncludeCompletedInRetry={canIncludeCompletedInRetry ? () => void refresh('includeCompleted') : undefined}
+      onIncludeBoth={canIncludeBoth ? includeBoth : undefined}
       onContinueWithoutContracts={canContinueWithoutContracts ? () => void refresh('excludeContracts') : undefined}
       onReplace={() => void replace()} onClose={() => {
         if (saving.current) return;
