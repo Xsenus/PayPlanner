@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Services.Clients;
 
 namespace PayPlanner.Api.Services.Notifications;
 
@@ -33,7 +34,7 @@ internal static class MaxTaskNotificationPresentation
     }
 
     internal static string Render(TaskData task, string notificationType, Uri uri, TimeZoneInfo timeZone,
-        string? metadataJson = null, string? actionText = "Открыть задачу")
+        string? metadataJson = null, string? actionText = "Открыть задачу", string? refundReminder = null)
     {
         var definition = UserNotificationTypes.Find(notificationType)
             ?? throw new ArgumentException("Неизвестный тип уведомления задачи.", nameof(notificationType));
@@ -63,6 +64,10 @@ internal static class MaxTaskNotificationPresentation
         var (summary, action) = notificationType switch
         {
             UserNotificationTypes.TaskAssigned => ("Задача назначена исполнителю.", "Ознакомиться с задачей и сроком выполнения"),
+            UserNotificationTypes.TaskReminder when refundReminder == TerminationRefundControl.RepeatReminder =>
+                ("Списание не подтверждено спустя три дня после срока возврата.", "Проверить платёж и банковскую выписку"),
+            UserNotificationTypes.TaskReminder when refundReminder == TerminationRefundControl.EscalationReminder =>
+                ("Списание по просроченному возврату не подтверждено. Есть риск претензий клиента.", "Проверить платёж и уточнить статус для клиента"),
             UserNotificationTypes.TaskReminder => ("Напоминание о выполнении задачи.", "Проверить выполнение задачи и действующий срок"),
             UserNotificationTypes.TaskChanged => ("Изменены данные задачи.", "Проверить изменения в карточке задачи"),
             UserNotificationTypes.TaskComment => ("В задаче появился новый комментарий.", "Прочитать комментарий в карточке задачи"),

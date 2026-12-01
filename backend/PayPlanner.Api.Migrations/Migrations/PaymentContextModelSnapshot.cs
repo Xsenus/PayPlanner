@@ -5576,6 +5576,9 @@ namespace PayPlanner.Api.Migrations
                     b.Property<int>("DetailsDocumentVersion")
                         .HasColumnType("INTEGER");
 
+                    b.Property<int?>("EscalationTaskId")
+                        .HasColumnType("INTEGER");
+
                     b.Property<int?>("FollowUpTaskId")
                         .HasColumnType("INTEGER");
 
@@ -5624,6 +5627,9 @@ namespace PayPlanner.Api.Migrations
                         .IsUnique();
 
                     b.HasIndex("DetailsDocumentId");
+
+                    b.HasIndex("EscalationTaskId")
+                        .IsUnique();
 
                     b.HasIndex("FollowUpTaskId")
                         .IsUnique();
@@ -16361,6 +16367,11 @@ namespace PayPlanner.Api.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("PayPlanner.Api.Models.TaskJournalItem", "EscalationTask")
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationRefund", "EscalationTaskId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("PayPlanner.Api.Models.TaskJournalItem", "FollowUpTask")
                         .WithOne()
                         .HasForeignKey("PayPlanner.Api.Models.ContractTerminationRefund", "FollowUpTaskId")
@@ -16391,6 +16402,8 @@ namespace PayPlanner.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("DebitOperation");
+
+                    b.Navigation("EscalationTask");
 
                     b.Navigation("FollowUpTask");
 

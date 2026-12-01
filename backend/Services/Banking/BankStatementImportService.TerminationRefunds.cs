@@ -148,5 +148,6 @@ public sealed partial class BankStatementImportService
             });
             if (followUp is not null) db.Entry(followUp).State = EntityState.Detached;
         }
+        await TerminationRefundControl.CompleteAsync(db, processes, matches.Max(match => match.Debit.MatchedAt!.Value), ct);
     }
 }

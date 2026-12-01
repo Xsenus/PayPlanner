@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Services.Clients;
 using PayPlanner.Api.Services.Notifications;
 using Xunit;
 
@@ -36,6 +37,54 @@ public sealed partial class MaxOutboxServiceTests
 
     private static MaxQueueRequest TaskRequest(Fixture fixture, TaskJournalItem task, string type = UserNotificationTypes.TaskAssigned) =>
         fixture.Request() with { NotificationType = type, ActionUrl = $"https://crm.example.test/tasks/{task.Id}", ActionText = "Открыть задачу" };
+
+    [Theory]
+    [InlineData("current")]
+    [InlineData("postponed")]
+    [InlineData("booked")]
+    [InlineData("permissions")]
+    public async Task RefundReminder_RechecksBankConfirmationDeadlineAndAccountantBeforeMaxDelivery(string state)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture, "Проверить возврат");
+        task.DueAt = fixture.Now.AddDays(-4);
+        var user = await fixture.Db.Users.Include(item => item.Role).SingleAsync();
+        user.Role!.Name = "admin";
+        var refund = await TerminationRefundTestData.PrepareAsync(fixture.Db, task);
+        fixture.Db.Add(refund);
+        await fixture.Db.SaveChangesAsync();
+        var key = FormattableString.Invariant($"task:{task.Id}:reminder:{TerminationRefundControl.RepeatReminder}:{task.DueAt:yyyyMMddHHmmss}");
+        var message = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, UserNotificationTypes.TaskReminder) with { EventKey = key }, default);
+        if (state == "postponed") task.DueAt = fixture.Now.AddDays(-3).AddHours(-1);
+        if (state == "permissions") user.Role.Name = "staff";
+        if (state == "booked")
+        {
+            refund.DebitOperation = new MoneyOperation
+            {
+                Source = MoneyOperationSource.Bank,
+                Direction = MoneyOperationDirection.Expense,
+                AccountingType = MoneyOperationAccountingType.Fact,
+                Amount = refund.AmountMinor / 100m,
+                Date = fixture.Now,
+                MoneyAccountId = refund.MoneyAccountId,
+            };
+            refund.ConfirmedAtUtc = fixture.Now;
+        }
+        await fixture.Db.SaveChangesAsync();
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+        if (state == "current")
+        {
+            Assert.Contains("Списание не подтверждено", Assert.Single(api.Messages).Text);
+            Assert.Equal(MaxOutboxStatuses.Sent, message.Status);
+        }
+        else
+        {
+            Assert.Empty(api.Messages);
+            Assert.Equal(MaxOutboxStatuses.Cancelled, message.Status);
+            Assert.Equal("refund-reminder-no-longer-current", message.LastErrorCode);
+        }
+    }
 
     [Theory]
     [InlineData(UserNotificationTypes.TaskAssigned, " — ВЫСОКИЙ", "Задача назначена исполнителю.", "Ознакомиться с задачей и сроком выполнения")]

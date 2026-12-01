@@ -169,6 +169,32 @@ public static class TerminationReconciliationSignatureTasks
     internal static Task CompleteWorkDisputeAsync(PaymentContext db, int taskId, DateTime now, CancellationToken ct)
         => FinishTasksAsync(db, taskId, null, "done", "Разногласия по объёму работ урегулированы.", now, ct);
 
+    internal static async Task<TaskJournalItem?> CreateRefundEscalationTaskAsync(PaymentContext db, Guid versionId,
+        int ownerId, DateTime now, CancellationToken ct)
+    {
+        var subject = await ReadSubjectAsync(db, versionId, ct);
+        var routes = await ReadDepartmentRoutesAsync(db, ct);
+        var managerId = await ReadManagerIdAsync(db, ownerId, routes, ct);
+        var manager = await ReadAssigneeAsync(db, subject, managerId, null, canRecordResponse: false, ct,
+            excludedUserId: ownerId, requireVisibleCase: true);
+        if (manager is null) return null;
+        var task = BuildTask(subject, manager, now, now, escalation: true);
+        task.Title = "Проверить просроченный возврат";
+        task.Description = "Списание по возврату не подтверждено через семь дней после срока. Проверьте платёж в банке и уточните статус для клиента. Есть риск претензий клиента.";
+        task.ChannelsJson = """["inApp","max"]""";
+        task.RemindersJson = JsonSerializer.Serialize(new[] { TerminationRefundControl.EscalationReminder });
+        return task;
+    }
+
+    internal static async Task<bool> CanReceiveRefundEscalationAsync(PaymentContext db, Guid versionId, int ownerId,
+        int recipientId, CancellationToken ct)
+    {
+        if (ownerId == recipientId || !await CanOverseeTerminationResponseAsync(db, ownerId, recipientId, ct)) return false;
+        var subject = await ReadSubjectAsync(db, versionId, ct);
+        var recipient = await ReadAssigneeAsync(db, subject, recipientId, null, canRecordResponse: false, ct, requireVisibleCase: true);
+        return recipient?.Id == recipientId;
+    }
+
     internal static async Task<TaskJournalItem?> RecordFinalActSignatureAsync(PaymentContext db, Contract contract,
         ContractTerminationFinalActSignature signature, int? followUpTaskId, DateTime now, CancellationToken ct)
     {
@@ -229,7 +255,8 @@ public static class TerminationReconciliationSignatureTasks
             .SingleAsync(ct);
 
     private static async Task<Assignee?> ReadAssigneeAsync(PaymentContext db, Subject subject, int? preferredId, int? fallbackId,
-        bool canRecordResponse, CancellationToken ct, int? excludedUserId = null, bool requireCompleteWorkAccess = false)
+        bool canRecordResponse, CancellationToken ct, int? excludedUserId = null, bool requireCompleteWorkAccess = false,
+        bool requireVisibleCase = false)
     {
         var partySection = subject.ClientId.HasValue ? RolePermissionCatalog.Clients : RolePermissionCatalog.LegalEntities;
         var candidates = await db.Users.AsNoTracking().Where(user => user.IsActive && user.IsApproved && user.Role != null
@@ -268,6 +295,7 @@ public static class TerminationReconciliationSignatureTasks
             var caseId = subject.CaseId is int linkedCaseId && cases?.Permission?.CanView == true
                 && await db.ClientCases.AsNoTracking().ApplyClientCaseVisibility(cases.Visibility).AnyAsync(item => item.Id == linkedCaseId, ct)
                     ? subject.CaseId : null;
+            if (requireVisibleCase && subject.CaseId.HasValue && !caseId.HasValue) continue;
             return new Assignee(candidate.Id, candidate.FullName, caseId);
         }
         return null;

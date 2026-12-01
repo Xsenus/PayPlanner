@@ -5673,6 +5673,9 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Property<int>("DetailsDocumentVersion")
                         .HasColumnType("integer");
 
+                    b.Property<int?>("EscalationTaskId")
+                        .HasColumnType("integer");
+
                     b.Property<int?>("FollowUpTaskId")
                         .HasColumnType("integer");
 
@@ -5721,6 +5724,9 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .IsUnique();
 
                     b.HasIndex("DetailsDocumentId");
+
+                    b.HasIndex("EscalationTaskId")
+                        .IsUnique();
 
                     b.HasIndex("FollowUpTaskId")
                         .IsUnique();
@@ -16675,6 +16681,11 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("PayPlanner.Api.Models.TaskJournalItem", "EscalationTask")
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationRefund", "EscalationTaskId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("PayPlanner.Api.Models.TaskJournalItem", "FollowUpTask")
                         .WithOne()
                         .HasForeignKey("PayPlanner.Api.Models.ContractTerminationRefund", "FollowUpTaskId")
@@ -16705,6 +16716,8 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .IsRequired();
 
                     b.Navigation("DebitOperation");
+
+                    b.Navigation("EscalationTask");
 
                     b.Navigation("FollowUpTask");
 

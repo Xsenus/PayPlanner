@@ -7,6 +7,8 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using PayPlanner.Api.Controllers;
 using PayPlanner.Api.Controllers.V1;
 using PayPlanner.Api.Controllers.V2;
@@ -15,6 +17,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Clients;
 using PayPlanner.Api.Services.Invoices;
 using PayPlanner.Api.Services.Notifications;
 using Xunit;
@@ -197,9 +200,52 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
         Assert.True(Value(await controller.Terminate(contract.Id, termination, default)).HasTerminationRefund);
         Assert.IsType<ConflictObjectResult>((await controller.GetTerminationFinalActEmailPreview(contract.Id, default)).Result);
 
+        var refundReviewerId = await ConfigureManagerAsync();
+        var dueAt = DateTime.UtcNow.AddDays(-8);
+        await db.TaskJournalItems.Where(item => item.Id == receipt.TaskId)
+            .ExecuteUpdateAsync(set => set.SetProperty(item => item.DueAt, dueAt));
+        var repeatKey = FormattableString.Invariant($"task:{receipt.TaskId}:reminder:{TerminationRefundControl.RepeatReminder}:{dueAt:yyyyMMddHHmmss}");
+        Task<bool> CanRepeat(DateTime when, string key, int recipient)
+            => TerminationRefundControl.CanNotifyAsync(db, receipt.TaskId, recipient, TerminationRefundControl.RepeatReminder, key, when, default);
+        Assert.False(await CanRepeat(dueAt.AddDays(3).AddSeconds(-1), repeatKey, actor));
+        Assert.True(await CanRepeat(dueAt.AddDays(3).AddSeconds(1), repeatKey, actor));
+        Assert.False(await CanRepeat(dueAt.AddDays(4), repeatKey, refundReviewerId));
+        Assert.False(await CanRepeat(dueAt.AddDays(4), repeatKey + "0", actor));
+        Assert.False((await TerminationRefundControl.SyncAsync(db, dueAt.AddDays(7).AddSeconds(-1), 0, default)).Changed);
+        Assert.Null(await db.ContractTerminationRefunds.Select(item => item.EscalationTaskId).SingleAsync());
+        var notifications = new SystemJobsControllerTests.RecordingTaskReminderNotificationService();
+        var services = new ServiceCollection();
+        services.AddSingleton(db);
+        services.AddSingleton<INotificationService>(notifications);
+        await using var provider = services.BuildServiceProvider();
+        var settings = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Deployment:ValidationMarkerPath"] = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")),
+        }).Build();
+        using var reminders = new TaskJournalReminderNotificationService(provider.GetRequiredService<IServiceScopeFactory>(),
+            settings, NullLogger<TaskJournalReminderNotificationService>.Instance);
+        Assert.True(await reminders.RunOnceAsync() >= 0);
+        var escalationId = await db.ContractTerminationRefunds.Select(item => item.EscalationTaskId).SingleAsync();
+        Assert.NotNull(escalationId);
+        var escalation = await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == escalationId);
+        Assert.Equal(refundReviewerId, escalation.AssigneeUserId);
+        Assert.Contains("риск претензий", escalation.Description);
+        Assert.Equal(TaskClientBillingClassification.Internal, escalation.ClientBillingClassification);
+        Assert.Contains((receipt.TaskId, "atDue"), notifications.Reminders);
+        Assert.Contains((receipt.TaskId, TerminationRefundControl.RepeatReminder), notifications.Reminders);
+        Assert.Contains((escalation.Id, TerminationRefundControl.EscalationReminder), notifications.Reminders);
+        var escalationKey = FormattableString.Invariant($"task:{escalation.Id}:reminder:{TerminationRefundControl.EscalationReminder}:{escalation.DueAt:yyyyMMddHHmmss}");
+        Task<bool> CanEscalate()
+            => TerminationRefundControl.CanNotifyAsync(db, escalation.Id, refundReviewerId, TerminationRefundControl.EscalationReminder,
+                escalationKey, DateTime.UtcNow, default);
+        Assert.True(await CanEscalate());
+        Assert.False((await TerminationRefundControl.SyncAsync(db, DateTime.UtcNow, 0, default)).Changed);
+        Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "TERM_REFUND_ESCALATED").ToArrayAsync());
+
         var wrong = await Import(receipt.Purpose, 29_999m, "900", "test-before-confirm");
         Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, Assert.Single(wrong.Operations).MatchStatus);
         Assert.Null(Value(await controller.GetTerminationRefund(contract.Id, default)).Receipt?.DebitOperationId);
+        Assert.True(await CanEscalate());
 
         var debit = await Import(receipt.Purpose, 30_000m, "901", "test-confirm");
         var matched = Assert.Single(debit.Operations);
@@ -208,6 +254,13 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
         Assert.Equal("Возврат по расторжению подтверждён банковской выпиской.", importedDebit.MatchComment);
         var bookedRefund = await db.ContractTerminationRefunds.AsNoTracking().SingleAsync();
         Assert.Equal(matched.Id, bookedRefund.DebitOperationId);
+        Assert.Equal(escalation.Id, bookedRefund.EscalationTaskId);
+        Assert.Equal("done", await db.TaskJournalItems.Where(item => item.Id == escalation.Id).Select(item => item.Status).SingleAsync());
+        Assert.False(await CanEscalate());
+        Assert.False(await CanRepeat(DateTime.UtcNow, repeatKey, actor));
+        notifications.Reminders.Clear();
+        Assert.True(await reminders.RunOnceAsync() >= 0);
+        Assert.DoesNotContain(notifications.Reminders, item => item.TaskId == receipt.TaskId || item.TaskId == escalation.Id);
         var duplicate = await Import(receipt.Purpose, 30_000m, "901", "test-confirm");
         Assert.Equal(debit.BatchId, duplicate.BatchId);
         var rollback = Value(await money.RollbackBankStatementImport(debit.BatchId!.Value, default));
@@ -237,53 +290,54 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
         Assert.Equal(-30_000m, archived.Balance);
         Assert.DoesNotContain(archived.Rows, row => row.Kind == "refund");
         await VerifyFinalActEmailAsync(pdf.Html, "Возврат по выписке");
-        await VerifyFinalSignatureAsync(final.FollowUpTaskId!.Value);
+        await VerifyFinalSignatureAsync(final.FollowUpTaskId!.Value, expectedManagerId: refundReviewerId);
 
-        async Task VerifyFinalSignatureAsync(int followUpTaskId, bool manual = false)
+        async Task<int> ConfigureManagerAsync()
         {
-            int? managerId = null;
-            if (manual)
-            {
-                var department = new DepartmentDictionaryItem { Name = "Синтетический отдел итоговых актов", IsActive = true };
-                db.Add(department);
-                await db.SaveChangesAsync();
-                await db.Users.Where(user => user.Id == actor).ExecuteUpdateAsync(set => set.SetProperty(user => user.DepartmentId, department.Id));
-                var role = new Role { Name = "final-act-manager" };
-                foreach (var section in new[] { RolePermissionCatalog.Tasks, RolePermissionCatalog.Contracts, RolePermissionCatalog.Acts,
-                    RolePermissionCatalog.Cases, RolePermissionCatalog.Clients, RolePermissionCatalog.Accounts, RolePermissionCatalog.Payments })
-                    role.Permissions.Add(new()
-                    {
-                        Section = section,
-                        CanView = true,
-                        CanEdit = section == RolePermissionCatalog.Tasks,
-                        CanExport = section is RolePermissionCatalog.Contracts or RolePermissionCatalog.Acts,
-                        ViewScope = DataVisibilityScope.All,
-                    });
-                var manager = new User
+            var department = new DepartmentDictionaryItem { Name = "Синтетический отдел расчётов", IsActive = true };
+            db.Add(department);
+            await db.SaveChangesAsync();
+            await db.Users.Where(user => user.Id == actor).ExecuteUpdateAsync(set => set.SetProperty(user => user.DepartmentId, department.Id));
+            var role = new Role { Name = "termination-calculation-manager" };
+            foreach (var section in new[] { RolePermissionCatalog.Tasks, RolePermissionCatalog.Contracts, RolePermissionCatalog.Acts,
+                RolePermissionCatalog.Cases, RolePermissionCatalog.Clients, RolePermissionCatalog.Accounts, RolePermissionCatalog.Payments })
+                role.Permissions.Add(new()
                 {
-                    Email = "termination-final-reviewer@example.test",
-                    FullName = "Руководитель сверки",
-                    PasswordHash = "test",
-                    IsActive = true,
-                    IsApproved = true,
-                    IsEmployee = true,
-                    Role = role,
-                    DepartmentId = department.Id,
-                };
-                db.Add(manager);
-                await db.SaveChangesAsync();
-                managerId = manager.Id;
-                db.AddRange(new UserCompanyAccess { UserId = manager.Id, LegalEntityId = company.Id }, new SystemSetting
-                {
-                    Key = ContractExpirationRecipientSettings.SettingKey,
-                    Value = ContractExpirationRecipientSettings.Serialize(new()
-                    {
-                        DepartmentManagersEnabled = true,
-                        DepartmentManagers = [new() { DepartmentId = department.Id, ManagerUserId = manager.Id }],
-                    }),
+                    Section = section,
+                    CanView = true,
+                    CanEdit = section == RolePermissionCatalog.Tasks,
+                    CanExport = section is RolePermissionCatalog.Contracts or RolePermissionCatalog.Acts,
+                    ViewScope = DataVisibilityScope.All,
                 });
-                await db.SaveChangesAsync();
-            }
+            var reviewer = new User
+            {
+                Email = "termination-calculation-reviewer@example.test",
+                FullName = "Руководитель расчётов",
+                PasswordHash = "test",
+                IsActive = true,
+                IsApproved = true,
+                IsEmployee = true,
+                Role = role,
+                DepartmentId = department.Id,
+            };
+            db.Add(reviewer);
+            await db.SaveChangesAsync();
+            db.AddRange(new UserCompanyAccess { UserId = reviewer.Id, LegalEntityId = company.Id }, new SystemSetting
+            {
+                Key = ContractExpirationRecipientSettings.SettingKey,
+                Value = ContractExpirationRecipientSettings.Serialize(new()
+                {
+                    DepartmentManagersEnabled = true,
+                    DepartmentManagers = [new() { DepartmentId = department.Id, ManagerUserId = reviewer.Id }],
+                }),
+            });
+            await db.SaveChangesAsync();
+            return reviewer.Id;
+        }
+
+        async Task VerifyFinalSignatureAsync(int followUpTaskId, bool manual = false, int? expectedManagerId = null)
+        {
+            int? managerId = manual ? await ConfigureManagerAsync() : expectedManagerId;
             var review = Value(await controller.GetTerminationFinalActSignature(contract.Id, default));
             Assert.NotNull(review.ReviewVersion);
             Assert.Null(review.SignedAtUtc);

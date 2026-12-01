@@ -10,6 +10,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Clients;
 using PayPlanner.Api.Services.LegalIntegrations;
 using PayPlanner.Api.Services.Tasks;
 
@@ -642,7 +643,10 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         DateTime nowUtc,
         CancellationToken cancellationToken = default)
     {
-        var recipientUserIds = ResolveTaskAssigneeUserIds(task);
+        var isRefundReminder = TerminationRefundControl.IsManagedReminder(reminderKey);
+        IReadOnlyList<int> recipientUserIds = isRefundReminder
+            ? (task.AssigneeUserId is int owner ? [owner] : [])
+            : ResolveTaskAssigneeUserIds(task);
         if (recipientUserIds.Count == 0)
         {
             return Array.Empty<NotificationDelivery>();
@@ -691,6 +695,10 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                     || isTerminationSignatureReminder
                     ? $"task:{task.Id}:reminder:{reminderKey}"
                     : $"task:{task.Id}:reminder:{reminderKey}:{dueAtKey}";
+            if (isRefundReminder && (!await IsTaskReminderSnapshotCurrentAsync(task, recipientUserId, cancellationToken)
+                || !await TerminationRefundControl.CanNotifyAsync(
+                    _context, task.Id, recipientUserId, reminderKey, eventKey, nowUtc, cancellationToken)))
+                continue;
             var reminderSubject = BuildTaskReminderSubject(task, reminderKey, nowUtc);
             var reminderBody = BuildTaskReminderBody(task, reminderKey, nowUtc, recipientTimeZone);
             var message = RenderTemplate(
@@ -6444,6 +6452,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         {
             "dailyOverdue" => $"Просрочена задача: {task.Title}",
             "atDue" => $"Наступил срок задачи: {task.Title}",
+            TerminationRefundControl.RepeatReminder => "Повторное напоминание о просроченном возврате",
+            TerminationRefundControl.EscalationReminder => "Просроченный возврат требует проверки руководителя",
             _ => $"Напоминание о задаче: {task.Title}"
         };
 
@@ -6470,6 +6480,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             "termination-act-signature-3d" => "Прошло 3 дня с отправки акта сверки при расторжении. Проверьте, ответил ли клиент.",
             "termination-act-signature-5d" => "Прошло 5 дней с отправки акта сверки при расторжении. Приложите полученный акт или запишите разногласия.",
             "termination-act-signature-7d" => "Прошло 7 дней с отправки акта сверки при расторжении. Уточните, получена ли подпись клиента.",
+            TerminationRefundControl.RepeatReminder => "По истечении трёх дней после срока возврата списание не подтверждено. Проверьте платёж и банковскую выписку.",
+            TerminationRefundControl.EscalationReminder => "Списание по возврату не подтверждено через семь дней после срока. Есть риск претензий клиента.",
             _ => "Напоминание о задаче."
         };
 

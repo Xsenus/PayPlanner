@@ -8,6 +8,7 @@ using PayPlanner.Api.Data;
 using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Clients;
 using PayPlanner.Api.Services.Invoices;
 
 namespace PayPlanner.Api.Services.Notifications;
@@ -679,6 +680,8 @@ public sealed class MaxOutboxProcessor(
                     if (UserNotificationDomains.Resolve(notificationType) == UserNotificationDomains.Task)
                     {
                         var frontend = MaxTaskNotificationPresentation.FrontendUri(configuration);
+                        var refundReminder = notificationType == UserNotificationTypes.TaskReminder
+                            ? TerminationRefundControl.ReadReminderKey(sourceEventKey) : null;
                         if (actionUrl?.AbsolutePath.StartsWith("/tasks", StringComparison.OrdinalIgnoreCase) == true)
                         {
                             if (!MaxTaskNotificationPresentation.TryTaskId(actionUrl, frontend, out var taskId))
@@ -707,13 +710,24 @@ public sealed class MaxOutboxProcessor(
                                 await CancelAsync(message, "task-no-longer-active", ct);
                                 continue;
                             }
+                            if (refundReminder is not null && !await TerminationRefundControl.CanNotifyAsync(db, taskId,
+                                    message.RecipientUserId.Value, refundReminder, sourceEventKey, timeProvider.GetUtcNow().UtcDateTime, ct))
+                            {
+                                await CancelAsync(message, "refund-reminder-no-longer-current", ct);
+                                continue;
+                            }
                             var metadata = taskNotificationMetadata.GetValueOrDefault((message.RecipientUserId.Value, message.EventKey));
                             text = MaxTaskNotificationPresentation.Render(currentTask, notificationType, actionUrl!,
                                 taskRecipientTimeZones[message.RecipientUserId.Value], metadata.TaskId == taskId ? metadata.Json : null,
-                                message.ActionText);
+                                message.ActionText, refundReminder);
                         }
                         else
                         {
+                            if (refundReminder is not null)
+                            {
+                                await CancelAsync(message, "task-link-invalid", ct);
+                                continue;
+                            }
                             // Короткий контекст даёт нейтральное сообщение и прежний
                             // разрешённый вход в CRM без поиска по всей истории.
                             if (frontend is not null) actionUrl = frontend;

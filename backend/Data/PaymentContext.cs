@@ -743,6 +743,8 @@ public class PaymentContext : DbContext
             entity.HasOne<MoneyAccount>().WithMany().HasForeignKey(item => item.MoneyAccountId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(item => item.RefundTask).WithOne().HasForeignKey<ContractTerminationRefund>(item => item.RefundTaskId)
                 .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.EscalationTask).WithOne().HasForeignKey<ContractTerminationRefund>(item => item.EscalationTaskId)
+                .OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(item => item.DebitOperation).WithOne().HasForeignKey<ContractTerminationRefund>(item => item.DebitOperationId)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(item => item.FollowUpTask).WithOne().HasForeignKey<ContractTerminationRefund>(item => item.FollowUpTaskId)

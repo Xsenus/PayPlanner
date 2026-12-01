@@ -28,6 +28,7 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
     private int _lastCaseDeadlineSyncId;
     private int _lastReconciliationEscalationTaskId;
     private Guid? _lastTerminationSignatureVersionId;
+    private int _lastTerminationRefundTaskId;
     private DateTime? _lastReminderDueAt;
     private int _lastReminderTaskId;
 
@@ -109,7 +110,8 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
             // Keep automatic writes behind the installer's startup data check.
             var validationMarker = _configuration["Deployment:ValidationMarkerPath"]
                 ?? Path.Combine(AppContext.BaseDirectory, "..", ".deploy-validation-pending");
-            if (!File.Exists(validationMarker))
+            var validationPending = File.Exists(validationMarker);
+            if (!validationPending)
             {
                 taskJournalChanged = await SyncUpcomingCaseDeadlineTasksAsync(context, nowUtc, cancellationToken);
                 taskJournalChanged |= await ReconciliationSignatureTasks.SyncAsync(context, cancellationToken);
@@ -121,6 +123,10 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
                     context, nowUtc, _lastTerminationSignatureVersionId, cancellationToken);
                 taskJournalChanged |= termination.Changed;
                 _lastTerminationSignatureVersionId = termination.LastVersionId;
+                var refunds = await TerminationRefundControl.SyncAsync(
+                    context, nowUtc, _lastTerminationRefundTaskId, cancellationToken);
+                taskJournalChanged |= refunds.Changed;
+                _lastTerminationRefundTaskId = refunds.LastTaskId;
             }
             if (taskJournalChanged)
             {
@@ -205,6 +211,10 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
             var waitingTerminationSignatures = await terminationSignatures
                 .Where(item => item.SignatureTaskId.HasValue && taskIds.Contains(item.SignatureTaskId.Value))
                 .ToDictionaryAsync(item => item.SignatureTaskId!.Value, item => item.CheckedAtUtc!.Value, cancellationToken);
+            var refundRepeatDueBefore = nowUtc.AddDays(-TerminationRefundControl.RepeatAfterDays);
+            HashSet<int> refundRepeatTasks = validationPending || taskIds.Length == 0 ? [] : await TerminationRefundControl.Waiting(context)
+                .Where(refund => taskIds.Contains(refund.RefundTaskId) && refund.RefundTask.DueAt <= refundRepeatDueBefore)
+                .Select(refund => refund.RefundTaskId).ToHashSetAsync(cancellationToken);
             var assigneeTimeZones = assigneeUserIds.ToDictionary(
                 userId => userId,
                 userId => assigneeTimeZoneIds.TryGetValue(userId, out var timeZoneId)
@@ -223,12 +233,19 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
 
                 foreach (var reminder in DeserializeList(task.RemindersJson))
                 {
-                    if (!IsReminderDue(task, reminder, nowUtc, assigneeTimeZone))
+                    if (validationPending && TerminationRefundControl.IsManagedReminder(reminder)
+                        || !IsReminderDue(task, reminder, nowUtc, assigneeTimeZone))
                     {
                         continue;
                     }
 
                     var deliveries = await notificationService.NotifyTaskReminderAsync(task, reminder, nowUtc, cancellationToken);
+                    sent += deliveries.Count;
+                }
+                if (refundRepeatTasks.Contains(task.Id))
+                {
+                    var deliveries = await notificationService.NotifyTaskReminderAsync(
+                        task, TerminationRefundControl.RepeatReminder, nowUtc, cancellationToken);
                     sent += deliveries.Count;
                 }
 
@@ -364,7 +381,7 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
             "before1d" => IsInsideReminderWindow(nowUtc, dueAt, TimeSpan.FromDays(1)),
             "before1h" => IsInsideReminderWindow(nowUtc, dueAt, TimeSpan.FromHours(1)),
             "before15m" => IsInsideReminderWindow(nowUtc, dueAt, TimeSpan.FromMinutes(15)),
-            "atDue" => nowUtc >= dueAt,
+            "atDue" or TerminationRefundControl.EscalationReminder => nowUtc >= dueAt,
             "dailyOverdue" => CalendarTimeZoneHelper.ToUserLocal(nowUtc, assigneeTimeZone).Date >
                               CalendarTimeZoneHelper.ToUserLocal(dueAt, assigneeTimeZone).Date,
             _ => false
