@@ -5680,6 +5680,9 @@ namespace PayPlanner.Api.Migrations
                     b.Property<Guid>("ProcessId")
                         .HasColumnType("TEXT");
 
+                    b.Property<int?>("EscalationTaskId")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("Number")
                         .HasMaxLength(32)
                         .HasColumnType("TEXT");
@@ -5697,6 +5700,9 @@ namespace PayPlanner.Api.Migrations
                         .HasColumnType("INTEGER");
 
                     b.HasKey("ProcessId");
+
+                    b.HasIndex("EscalationTaskId")
+                        .IsUnique();
 
                     b.HasIndex("TaskId")
                         .IsUnique();
@@ -16495,6 +16501,11 @@ namespace PayPlanner.Api.Migrations
 
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationRefundOrder", b =>
                 {
+                    b.HasOne("PayPlanner.Api.Models.TaskJournalItem", "EscalationTask")
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationRefundOrder", "EscalationTaskId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("PayPlanner.Api.Models.ContractTerminationRefund", null)
                         .WithOne("PaymentOrder")
                         .HasForeignKey("PayPlanner.Api.Models.ContractTerminationRefundOrder", "ProcessId")
@@ -16506,6 +16517,8 @@ namespace PayPlanner.Api.Migrations
                         .HasForeignKey("PayPlanner.Api.Models.ContractTerminationRefundOrder", "TaskId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.Navigation("EscalationTask");
 
                     b.Navigation("Task");
                 });

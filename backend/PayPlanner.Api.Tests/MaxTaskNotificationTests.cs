@@ -94,6 +94,86 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
+    [InlineData("current")]
+    [InlineData("registered")]
+    [InlineData("postponed")]
+    [InlineData("booked")]
+    public async Task RefundOrderEscalation_RechecksPreparationBeforeSendingTheQueuedMaxReminder(string state)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await SeedLongMaxTaskIdsAsync(fixture);
+        var review = await AddMaxTaskAsync(fixture, "Проверить подготовку платёжного поручения");
+        review.DueAt = fixture.Now;
+        var recipient = await fixture.Db.Users.Include(item => item.Role).SingleAsync();
+        recipient.Role!.Name = "admin";
+        var accountant = new User
+        {
+            Email = "synthetic-order-accountant@example.test",
+            FullName = "Синтетический бухгалтер",
+            PasswordHash = "test",
+            Role = recipient.Role,
+            IsActive = true,
+            IsApproved = true,
+        };
+        fixture.Db.Add(accountant);
+        await fixture.Db.SaveChangesAsync();
+        var refund = await TerminationRefundTestData.PrepareAsync(fixture.Db, new TaskJournalItem
+        {
+            Title = "Синтетический возврат",
+            AssigneeUserId = accountant.Id,
+            DueAt = fixture.Now.AddDays(4),
+        });
+        var order = new ContractTerminationRefundOrder
+        {
+            Task = new TaskJournalItem { Title = "Подготовить поручение", AssigneeUserId = accountant.Id, DueAt = fixture.Now.AddDays(-2) },
+            EscalationTask = review,
+        };
+        refund.PaymentOrder = order;
+        fixture.Db.Add(refund);
+        await fixture.Db.SaveChangesAsync();
+        var key = FormattableString.Invariant($"task:{review.Id}:reminder:{TerminationRefundControl.OrderEscalationReminder}:{review.DueAt:yyyyMMddHHmmss}");
+        Assert.True(key.Length > 64);
+        var message = await fixture.Outbox.QueueAsync(TaskRequest(fixture, review, UserNotificationTypes.TaskReminder) with { EventKey = key }, default);
+        Assert.NotEqual(key, message.EventKey);
+        Assert.Contains(key, fixture.ReadPayload(message), StringComparison.Ordinal);
+        if (state == "postponed") order.Task.DueAt = fixture.Now.AddDays(-1);
+        if (state == "registered")
+        {
+            order.Number = "42";
+            order.OrderDate = DateOnly.FromDateTime(fixture.Now);
+            order.RecordedAtUtc = fixture.Now;
+            order.RecordedByUserId = accountant.Id;
+        }
+        if (state == "booked")
+        {
+            refund.DebitOperation = new MoneyOperation
+            {
+                Source = MoneyOperationSource.Bank,
+                Direction = MoneyOperationDirection.Expense,
+                AccountingType = MoneyOperationAccountingType.Fact,
+                Amount = refund.AmountMinor / 100m,
+                Date = fixture.Now,
+                MoneyAccountId = refund.MoneyAccountId,
+            };
+            refund.ConfirmedAtUtc = fixture.Now;
+        }
+        await fixture.Db.SaveChangesAsync();
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+        if (state == "current")
+        {
+            Assert.Contains("спустя два дня", Assert.Single(api.Messages).Text);
+            Assert.Equal(MaxOutboxStatuses.Sent, message.Status);
+        }
+        else
+        {
+            Assert.Empty(api.Messages);
+            Assert.Equal(MaxOutboxStatuses.Cancelled, message.Status);
+            Assert.Equal("refund-reminder-no-longer-current", message.LastErrorCode);
+        }
+    }
+
+    [Theory]
     [InlineData("waiting-for-bank")]
     [InlineData("sent")]
     [InlineData("signed")]

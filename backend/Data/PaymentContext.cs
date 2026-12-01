@@ -780,6 +780,8 @@ public class PaymentContext : DbContext
                 .HasForeignKey<ContractTerminationRefundOrder>(item => item.ProcessId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(item => item.Task).WithOne().HasForeignKey<ContractTerminationRefundOrder>(item => item.TaskId)
                 .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.EscalationTask).WithOne().HasForeignKey<ContractTerminationRefundOrder>(item => item.EscalationTaskId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<ContractTerminationBalanceCredit>(entity =>

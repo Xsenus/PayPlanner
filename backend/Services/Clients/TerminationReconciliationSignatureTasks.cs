@@ -175,6 +175,12 @@ public static class TerminationReconciliationSignatureTasks
             "Списание по возврату не подтверждено через семь дней после срока. Проверьте платёж в банке и уточните статус для клиента. Есть риск претензий клиента.",
             TerminationRefundControl.EscalationReminder, ct);
 
+    internal static Task<TaskJournalItem?> CreateRefundOrderEscalationTaskAsync(PaymentContext db, Guid versionId,
+        int ownerId, int preparationTaskId, DateTime now, CancellationToken ct)
+        => CreateSettlementEscalationAsync(db, versionId, ownerId, now, "Проверить просрочку подготовки платёжного поручения",
+            $"Платёжное поручение на возврат не зарегистрировано спустя два дня после срока. Проверьте задачу подготовки № {preparationTaskId}.",
+            TerminationRefundControl.OrderEscalationReminder, ct);
+
     internal static Task<TaskJournalItem?> CreateFinalActSendEscalationAsync(PaymentContext db, Guid versionId,
         int ownerId, DateTime now, CancellationToken ct)
         => CreateSettlementEscalationAsync(db, versionId, ownerId, now, "Проверить просрочку отправки итогового акта",

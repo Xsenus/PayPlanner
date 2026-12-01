@@ -68,6 +68,8 @@ internal static class MaxTaskNotificationPresentation
                 ("Списание не подтверждено спустя три дня после срока возврата.", "Проверить платёж и банковскую выписку"),
             UserNotificationTypes.TaskReminder when controlReminder == TerminationRefundControl.EscalationReminder =>
                 ("Списание по просроченному возврату не подтверждено. Есть риск претензий клиента.", "Проверить платёж и уточнить статус для клиента"),
+            UserNotificationTypes.TaskReminder when controlReminder == TerminationRefundControl.OrderEscalationReminder =>
+                ("Поручение на возврат не зарегистрировано спустя два дня после срока подготовки.", "Проверить задачу подготовки поручения"),
             UserNotificationTypes.TaskReminder when controlReminder == TerminationFinalActTasks.SendRepeatReminder =>
                 ("Отправка итогового акта не подтверждена спустя три дня после срока.", "Проверить статус отправки в карточке договора"),
             UserNotificationTypes.TaskReminder when controlReminder == TerminationFinalActTasks.SendEscalationReminder =>

@@ -420,7 +420,8 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
             "before1d" => IsInsideReminderWindow(nowUtc, dueAt, TimeSpan.FromDays(1)),
             "before1h" => IsInsideReminderWindow(nowUtc, dueAt, TimeSpan.FromHours(1)),
             "before15m" => IsInsideReminderWindow(nowUtc, dueAt, TimeSpan.FromMinutes(15)),
-            "atDue" or TerminationRefundControl.EscalationReminder or TerminationFinalActTasks.SendEscalationReminder => nowUtc >= dueAt,
+            "atDue" or TerminationRefundControl.EscalationReminder or TerminationRefundControl.OrderEscalationReminder
+                or TerminationFinalActTasks.SendEscalationReminder => nowUtc >= dueAt,
             "dailyOverdue" => CalendarTimeZoneHelper.ToUserLocal(nowUtc, assigneeTimeZone).Date >
                               CalendarTimeZoneHelper.ToUserLocal(dueAt, assigneeTimeZone).Date,
             _ => false

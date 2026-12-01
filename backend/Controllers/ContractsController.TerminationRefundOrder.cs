@@ -74,6 +74,8 @@ public partial class ContractsController
             order.RecordedAtUtc = now;
             order.RecordedByUserId = actor;
             TerminationRefundOrders.FinishPreparation(order.Task, $"Зарегистрировано платёжное поручение № {number} от {request.OrderDate:dd.MM.yyyy}.", now);
+            if (order.EscalationTaskId is int managerTaskId)
+                await TerminationRefundControl.CompleteOrderEscalationAsync(_db, managerTaskId, now, ct);
             _db.ObjectAuditEvents.Add(new ObjectAuditEvent
             {
                 ObjectType = "contract",

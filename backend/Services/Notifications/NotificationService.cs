@@ -6465,6 +6465,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             "atDue" => $"Наступил срок задачи: {task.Title}",
             TerminationRefundControl.RepeatReminder => "Повторное напоминание о просроченном возврате",
             TerminationRefundControl.EscalationReminder => "Просроченный возврат требует проверки руководителя",
+            TerminationRefundControl.OrderEscalationReminder => "Просрочена подготовка платёжного поручения на возврат",
             TerminationFinalActTasks.SendRepeatReminder => "Просрочена отправка итогового акта",
             TerminationFinalActTasks.SendEscalationReminder => "Просрочка отправки итогового акта требует проверки руководителя",
             _ when TerminationFinalActTasks.ReadSignatureReminderDays(reminderKey).HasValue => "Ожидается подписанный итоговый акт сверки",
@@ -6496,6 +6497,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             "termination-act-signature-7d" => "Прошло 7 дней с отправки акта сверки при расторжении. Уточните, получена ли подпись клиента.",
             TerminationRefundControl.RepeatReminder => "По истечении трёх дней после срока возврата списание не подтверждено. Проверьте платёж и банковскую выписку.",
             TerminationRefundControl.EscalationReminder => "Списание по возврату не подтверждено через семь дней после срока. Есть риск претензий клиента.",
+            TerminationRefundControl.OrderEscalationReminder => "Поручение на возврат не зарегистрировано спустя два дня после срока. Проверьте задачу подготовки поручения.",
             TerminationFinalActTasks.SendRepeatReminder => "Отправка итогового акта не подтверждена спустя три дня после срока. Проверьте статус отправки в карточке договора.",
             TerminationFinalActTasks.SendEscalationReminder => "Отправка итогового акта не подтверждена спустя семь дней после срока. Есть риск претензий клиента.",
             _ when TerminationFinalActTasks.ReadSignatureReminderDays(reminderKey) is int days =>

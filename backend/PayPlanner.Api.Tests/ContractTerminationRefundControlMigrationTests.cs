@@ -60,6 +60,39 @@ public sealed class ContractTerminationRefundControlMigrationTests(PostgreSqlMig
         Assert.Null(order.Number);
         await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => db.ContractTerminationRefundOrders
             .ExecuteUpdateAsync(set => set.SetProperty(item => item.Number, "0001")));
+        var beforeOrderEscalation = postgres ? "20261201230331_PrepareTerminationRefundOrderPostgres" : "20261201230321_PrepareTerminationRefundOrder";
+        await db.Database.MigrateAsync(beforeOrderEscalation);
+        var registeredOn = DateOnly.FromDateTime(now);
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE "ContractTerminationRefundOrders" SET
+                "Number" = '0001', "OrderDate" = {registeredOn}, "RecordedAtUtc" = {now}, "RecordedByUserId" = {actorId}
+            WHERE "ProcessId" = {refund.ProcessId}
+            """);
+        await db.Database.MigrateAsync();
+        db.ChangeTracker.Clear();
+        var savedOrder = await db.ContractTerminationRefundOrders.SingleAsync();
+        Assert.Equal(order.TaskId, savedOrder.TaskId);
+        Assert.Equal("0001", savedOrder.Number);
+        Assert.Equal(registeredOn, savedOrder.OrderDate);
+        Assert.Null(savedOrder.EscalationTaskId);
+        // A completed review retains its association after an order is registered.
+        var preparationReview = new TaskJournalItem { Title = "Синтетическая проверка поручения", DueAt = now, Status = "done" };
+        savedOrder.EscalationTask = preparationReview;
+        await db.SaveChangesAsync();
+        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() =>
+            db.TaskJournalItems.Where(item => item.Id == preparationReview.Id).ExecuteDeleteAsync());
+        if (postgres)
+        {
+            var rollback = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(beforeOrderEscalation));
+            Assert.Equal(PostgresErrorCodes.CheckViolation, rollback.SqlState);
+        }
+        else
+        {
+            var rollback = await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(beforeOrderEscalation));
+            Assert.True(rollback.SqliteErrorCode == 19, rollback.Message);
+        }
+        Assert.Equal(preparationReview.Id, await db.ContractTerminationRefundOrders.Select(item => item.EscalationTaskId).SingleAsync());
+        await db.ContractTerminationRefundOrders.ExecuteUpdateAsync(set => set.SetProperty(item => item.EscalationTaskId, (int?)null));
         var beforeOrder = postgres ? "20261201223912_TrackFinalActSendEscalationPostgres" : "20261201223904_TrackFinalActSendEscalation";
         if (postgres)
         {
