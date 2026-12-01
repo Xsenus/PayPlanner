@@ -76,6 +76,102 @@ class DeliveryAdmissionTests(unittest.TestCase):
     def test_actual_admission_body_accepts_a_complete_synthetic_ci_delivery(self):
         self.assertTrue(self.admission().stdout.startswith(self.revision+'|'))
 
+    def exercise_backup_checkpoint(self, failure, phase='backup'):
+        source = (self.scripts/'deploy-vps.sh').read_text(encoding='utf-8')
+        start = source.index('on_failure() {')
+        end = source.index('CHECKPOINT=stopped-baseline', start)
+        fixture = self.root/f'checkpoint-{failure}'
+        fixture.mkdir()
+        (fixture/'package.tar.gz').write_bytes(b'synthetic package')
+        if phase == 'abort':
+            (fixture/'backup').mkdir()
+        env = {**os.environ, 'TEST_ROOT': fixture.as_posix(), 'TEST_PYTHON': Path(sys.executable).as_posix(),
+               'PHASE': phase, 'SYNTHETIC_FAILURE': failure}
+        harness = r'''
+set -Eeuo pipefail
+STOPPED=false
+SWITCHED=false
+STARTUP_ATTEMPTED=false
+VALIDATION_MARKER_CREATED=false
+CHECKPOINT=phase-entry
+BACKUP="$TEST_ROOT/backup"
+STAGE="$TEST_ROOT/stage"
+ARCHIVE="$TEST_ROOT/package.tar.gz"
+PLAN="$TEST_ROOT/installer-plan.json"
+HERE="$TEST_ROOT"
+SELF="$TEST_ROOT/deploy-vps.sh"
+DB_PROOF="$TEST_ROOT/deploy-db-proof.py"
+HISTORY_PROOF="$TEST_ROOT/deploy-history-source-proof.py"
+STOPPED_PROOF="$TEST_ROOT/deploy-stopped-source-proof.py"
+BE="$TEST_ROOT/app"
+OLD='synthetic-only'
+OLD_API_SHA='test-hash'
+OLD_MIGRATIONS_SHA='test-hash'
+SERVICE='test-service'
+RESERVE=3
+revision_is() { :; }
+file_sha() { printf '%s\n' 'test-hash'; }
+systemctl() {
+  case "$1" in
+    is-active) return 0 ;;
+    show)
+      printf '%s\n' 'FragmentPath=/etc/systemd/system/payplanner.service' 'DropInPaths=' 'EnvironmentFiles=/opt/payplanner/shared/payplanner.env'
+      ;;
+    stop) printf '%s\n' 'SYNTHETIC: service stopped' ;;
+    *) return 104 ;;
+  esac
+}
+service_inactive() {
+  if [[ "$SYNTHETIC_FAILURE" == abort-while-active ]]; then return 47; fi
+}
+package_check() {
+  if [[ "$SYNTHETIC_FAILURE" == bad-package ]]; then return 43; fi
+}
+history_check() {
+  if [[ "$SYNTHETIC_FAILURE" == active-history && "$1" == */history-active.private.json ]]; then return 45; fi
+  if [[ "$SYNTHETIC_FAILURE" == stopped-history && "$1" == */history-stopped.private.json ]]; then return 46; fi
+}
+preserved_tree() { :; }
+db_proof() { :; }
+space_at_least() { :; }
+cp() { :; }
+python3() { "$TEST_PYTHON" "$@"; }
+mkdir() {
+  [[ "$#" -eq 3 && "$1" == -m && "$2" == 700 && "$3" == "$BACKUP" ]] || return 104
+  python3 -c 'from pathlib import Path; import sys; Path(sys.argv[1]).mkdir(mode=0o700)' "$3"
+}
+sudo() { return 104; }
+rsync() { return 104; }
+tar() { return 104; }
+old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
+'''
+        script = fixture/'exercise.sh'
+        script.write_text(harness+source[start:end], encoding='utf-8', newline='\n')
+        bash = 'C:/Program Files/Git/bin/bash.exe' if os.name == 'nt' else 'bash'
+        return subprocess.run([bash, script.as_posix()], env=env, capture_output=True, encoding='utf-8', errors='replace', timeout=15)
+
+    def test_reports_failed_check_before_stopping_without_exposing_the_command(self):
+        for failure, checkpoint, code in [('bad-package', 'archive-integrity', 43), ('active-history', 'active-history-proof', 45)]:
+            with self.subTest(failure=failure):
+                result = self.exercise_backup_checkpoint(failure)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertRegex(result.stderr, fr'phase=backup check={checkpoint} line=[1-9]\d* exit={code} service_marked_stopped=false switch_attempted=false startup_attempted=false')
+                self.assertNotIn('SYNTHETIC:', result.stdout)
+                self.assertNotIn(str(self.root), result.stderr)
+                self.assertNotIn('private.json', result.stderr)
+
+    def test_reports_failed_stopped_proof_and_preserves_guarded_restart(self):
+        result = self.exercise_backup_checkpoint('stopped-history')
+        self.assertEqual(result.returncode, 46, result.stderr)
+        self.assertRegex(result.stderr, r'phase=backup check=stopped-history-proof line=[1-9]\d* exit=46 service_marked_stopped=true switch_attempted=false startup_attempted=false')
+        self.assertEqual(result.stdout.splitlines(), ['SYNTHETIC: service stopped', 'SYNTHETIC: guarded restart aborted'])
+
+    def test_distinguishes_rejected_abort_from_failed_backup(self):
+        result = self.exercise_backup_checkpoint('abort-while-active', phase='abort')
+        self.assertEqual(result.returncode, 47, result.stderr)
+        self.assertRegex(result.stderr, r'phase=abort check=service-inactive line=[1-9]\d* exit=47 service_marked_stopped=false switch_attempted=false startup_attempted=false')
+        self.assertEqual(result.stdout, '')
+
     def use_payment_reconciliation_baseline(self, filename='deployment-baseline-act-annual.json'):
         baseline = json.loads((self.scripts/filename).read_text(encoding='utf-8'))
         self.plan.update(baseline)

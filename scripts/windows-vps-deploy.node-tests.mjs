@@ -203,6 +203,36 @@ test('a failed stopped-backup stream aborts before installation and retains the 
   assert.ok(existsSync(join(evidence, 'stopped-before.json')));
 });
 
+test('keeps the failed backup checkpoint in the receipt separately from a rejected abort', async t => {
+  const { config } = fixture(t);
+  const state = harness(config);
+  const original = state.options.run;
+  state.options.run = (executable, args, options) => {
+    const command = args.at(-1);
+    if (command.includes('--execute backup ')) {
+      throw Object.assign(new Error('synthetic backup failure'), {
+        status: 45, stderr: 'Deployment failure checkpoint: phase=backup check=active-history-proof line=380 exit=45\n'
+          + config.remoteEnv.PAYPLANNER_WEBPUSH_PRIVATE_KEY,
+      });
+    }
+    if (command.includes('--execute abort ')) {
+      throw Object.assign(new Error('synthetic abort failure'), {
+        status: 47, stderr: 'Deployment failure checkpoint: phase=abort check=service-inactive line=430 exit=47',
+      });
+    }
+    return original(executable, args, options);
+  };
+  await assert.rejects(deploy(config, state.options), /phase=backup check=active-history-proof/);
+  assert.ok(!state.calls.some(call => call.args.at(-1).includes('--execute install ')));
+  assert.ok(state.logs.some(line => line.includes('phase=abort check=service-inactive')));
+  const evidence = state.logs.find(line => line.startsWith('Private recovery evidence: ')).slice('Private recovery evidence: '.length);
+  const receipt = JSON.parse(readFileSync(join(evidence, 'delivery-failure.json'), 'utf8'));
+  assert.match(receipt.error, /phase=backup check=active-history-proof/);
+  assert.doesNotMatch(receipt.error, /phase=abort|synthetic-vapid-private-value/);
+  assert.equal(receipt.installAttempted, false);
+  assert.equal(receipt.automaticDatabaseRestore, false);
+});
+
 test('an incomplete gzip stream aborts before the backup can qualify', async t => {
   const { config } = fixture(t);
   const state = harness(config);

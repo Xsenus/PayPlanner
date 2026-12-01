@@ -285,6 +285,7 @@ STOPPED=false
 SWITCHED=false
 STARTUP_ATTEMPTED=false
 VALIDATION_MARKER_CREATED=false
+CHECKPOINT=phase-entry
 service_inactive() {
   [[ "$(systemctl show "$SERVICE" -p ActiveState --value)" == inactive ]] &&
   [[ "$(systemctl show "$SERVICE" -p MainPID --value)" == 0 ]]
@@ -308,6 +309,7 @@ old_restart_if_safe() {
 on_failure() {
   local result="$1"
   local reason="$2"
+  local line="$3"
   # Do not recurse on cleanup errors or a second signal. Every critical action
   # below is explicitly conditional; failed preservation must leave manual work.
   trap - ERR
@@ -317,6 +319,8 @@ on_failure() {
     deployment_validation_marker clear || printf '%s\n' 'Retained validation marker requires recovery review.' >&2
   fi
   printf '%s\n' "FAILED ($reason): evidence retained; no database restore will run." >&2
+  printf 'Deployment failure checkpoint: phase=%s check=%s line=%s exit=%s service_marked_stopped=%s switch_attempted=%s startup_attempted=%s\n' \
+    "$PHASE" "$CHECKPOINT" "$line" "$result" "$STOPPED" "$SWITCHED" "$STARTUP_ATTEMPTED" >&2
   if [[ "$SWITCHED" == true && "$STARTUP_ATTEMPTED" == true ]]; then
     if systemctl stop "$SERVICE" && service_inactive; then
       printf '%s\n' 'Startup attempted: service stopped; retain current code/schema/evidence for manual recovery. No old-code restart or database restore.' >&2
@@ -343,22 +347,30 @@ on_failure() {
   fi
   exit "$result"
 }
-trap 'on_failure "$?" ERR' ERR
-trap 'on_failure 130 INT' INT
-trap 'on_failure 143 TERM' TERM
-trap 'on_failure 129 HUP' HUP
+trap 'on_failure "$?" ERR "$LINENO"' ERR
+trap 'on_failure 130 INT "$LINENO"' INT
+trap 'on_failure 143 TERM "$LINENO"' TERM
+trap 'on_failure 129 HUP "$LINENO"' HUP
 
 if [[ "$PHASE" == backup ]]; then
+  CHECKPOINT=installed-revision
   revision_is "$OLD"
+  CHECKPOINT=installed-binary-hashes
   [[ "$(file_sha "$BE/PayPlanner.Api.dll")" == "$OLD_API_SHA" ]]
   [[ "$(file_sha "$BE/PayPlanner.Api.Migrations.dll")" == "$OLD_MIGRATIONS_SHA" ]]
+  CHECKPOINT=service-active
   systemctl is-active --quiet "$SERVICE"
+  CHECKPOINT=backup-and-archive-paths
   [[ ! -e "$BACKUP" && ! -e "$STAGE" && -f "$ARCHIVE" && ! -L "$ARCHIVE" ]]
+  CHECKPOINT=archive-integrity
   package_check
+  CHECKPOINT=initial-disk-reserve
   space_at_least "$RESERVE"
+  CHECKPOINT=backup-evidence-directory
   mkdir -m 700 "$BACKUP"
   cp -a "$PLAN" "$BACKUP/backup-phase-plan.json"
   cp -a "$SELF" "$DB_PROOF" "$HISTORY_PROOF" "$STOPPED_PROOF" "$HERE/deploy-roadmap-candidate-review.json" "$HERE/deploy-roadmap-candidate-delta.json" "$HERE/history-manifest.json" "$HERE/history-offsite-verified.json" "$HERE/ci-qualification.json" "$BACKUP/"
+  CHECKPOINT=systemd-inputs
   systemctl show "$SERVICE" -p FragmentPath -p DropInPaths -p EnvironmentFiles > "$BACKUP/unit-inputs.private.txt"
   python3 - "$BACKUP/unit-inputs.private.txt" <<'PY'
 import sys
@@ -367,14 +379,21 @@ assert s['FragmentPath']=='/etc/systemd/system/payplanner.service','Review the a
 assert all(n.startswith('/etc/systemd/system/payplanner.service.d/') for n in s['DropInPaths'].split()),'Review an unlisted drop-in backup path'
 assert '/opt/payplanner/shared/payplanner.env' in s['EnvironmentFiles'],'Review the effective production env-file path'
 PY
+  CHECKPOINT=active-history-proof
   history_check "$BACKUP/history-active.private.json"
+  CHECKPOINT=active-database-proof
   db_proof "$BACKUP/database-active.json"
+  CHECKPOINT=stop-service
   systemctl stop "$SERVICE"
   STOPPED=true
   service_inactive
+  CHECKPOINT=stopped-instance-proof
   preserved_tree "$BACKUP/preserved-before.private.json"
+  CHECKPOINT=stopped-database-proof
   db_proof "$BACKUP/database-before.json"
+  CHECKPOINT=stopped-history-proof
   history_check "$BACKUP/history-stopped.private.json"
+  CHECKPOINT=measure-backup-size
   db_bytes="$(sudo -n -u postgres psql -X -q -At -v ON_ERROR_STOP=1 -d payplanner -c "BEGIN READ ONLY; SELECT pg_database_size(current_database()); COMMIT;")"
   [[ "$db_bytes" =~ ^[0-9]+$ ]]
   tree_kib="$(du -sk "$BE" "$FE" "$PUBLIC" "$SHARED" | awk '{n += $1} END {printf "%.0f", n}')"
@@ -390,36 +409,50 @@ PY
 )"
   [[ "$unpacked_bytes" =~ ^[0-9]+$ ]]
   need="$((RESERVE + db_bytes + tree_kib * 1024 + unpacked_bytes * 2))"
+  CHECKPOINT=full-disk-reserve
   space_at_least "$need"
+  CHECKPOINT=copy-application
   cp -a "$BE" "$BACKUP/backend.previous"
   cp -a "$FE" "$BACKUP/frontend.previous"
   cp -a "$PUBLIC" "$BACKUP/public.previous"
   cp -a "$APP/REVISION" "$BACKUP/REVISION.previous"
   cp -a "$APP/.deploy-revision" "$BACKUP/dot-deploy-revision.previous"
+  CHECKPOINT=copy-preserved-instance
   tar --acls --xattrs --anchored --no-wildcards --exclude=opt/payplanner/shared/backups -cpf "$BACKUP/preserved-instance.tar" -C / opt/payplanner/shared
   [[ ! -e /etc/systemd/system/payplanner.service ]] || cp -a /etc/systemd/system/payplanner.service "$BACKUP/systemd-unit.previous"
   [[ ! -e /etc/systemd/system/payplanner.service.d ]] || cp -a /etc/systemd/system/payplanner.service.d "$BACKUP/systemd-drop-in.previous"
+  CHECKPOINT=database-dump
   sudo -n -u postgres pg_dump --format=custom --no-owner --no-acl payplanner > "$BACKUP/database.dump"
+  CHECKPOINT=database-dump-list
   pg_restore --list "$BACKUP/database.dump" > "$BACKUP/database.dump.list"
   [[ -s "$BACKUP/database.dump" && -s "$BACKUP/database.dump.list" ]]
+  CHECKPOINT=post-dump-database-proof
   db_proof "$BACKUP/database-after-dump.json"
   same_db "$BACKUP/database-before.json" "$BACKUP/database-after-dump.json"
+  CHECKPOINT=post-dump-instance-proof
   preserved_tree "$BACKUP/preserved-after-dump.private.json"
   cmp -s "$BACKUP/preserved-before.private.json" "$BACKUP/preserved-after-dump.private.json"
+  CHECKPOINT=post-dump-history-proof
   history_check "$BACKUP/history-after-dump.private.json"
+  CHECKPOINT=backup-checksums
   (cd "$BACKUP" && find . -type f ! -name BACKUP-SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > BACKUP-SHA256SUMS)
+  CHECKPOINT=final-backup-disk-reserve
   space_at_least "$RESERVE"
   trap - ERR INT TERM HUP
   printf '%s\n' 'BACKUP_READY_SERVICE_STOPPED: verify the complete backup off VPS before authorising install.'
   exit 0
 fi
 
+CHECKPOINT=stopped-backup-directory
 [[ -d "$BACKUP" && ! -L "$BACKUP" ]]
+CHECKPOINT=service-inactive
 service_inactive
 STOPPED=true
+CHECKPOINT=stopped-baseline
 revision_is "$OLD"
 [[ "$(file_sha "$BE/PayPlanner.Api.dll")" == "$OLD_API_SHA" ]]
 [[ "$(file_sha "$BE/PayPlanner.Api.Migrations.dll")" == "$OLD_MIGRATIONS_SHA" ]]
+CHECKPOINT=original-backup-plan
 python3 - "$PLAN" "$BACKUP/backup-phase-plan.json" <<'PY'
 import json,sys
 a,b=(json.load(open(n,encoding='utf-8')) for n in sys.argv[1:])
@@ -427,18 +460,23 @@ for p in [a,b]:
     for n in ['phase','offsiteReceipt']:p.pop(n)
 assert a==b,'Only phase/offsite receipt may change after the stopped backup'
 PY
+CHECKPOINT=stopped-backup-checksums
 (cd "$BACKUP" && sha256sum --check --strict --quiet BACKUP-SHA256SUMS)
+CHECKPOINT=pre-switch-database-proof
 db_proof "$BACKUP/database-before-switch.json"
 same_db "$BACKUP/database-before.json" "$BACKUP/database-before-switch.json"
+CHECKPOINT=pre-switch-instance-proof
 preserved_tree "$BACKUP/preserved-before-switch.private.json"
 cmp -s "$BACKUP/preserved-before.private.json" "$BACKUP/preserved-before-switch.private.json"
 if [[ "$PHASE" == abort ]]; then
+  CHECKPOINT=guarded-restart
   old_restart_if_safe explicit-abort
   STOPPED=false
   trap - ERR INT TERM HUP
   printf '%s\n' 'ABORTED_BEFORE_SWITCH: original revision restarted; backup retained.'
   exit 0
 fi
+CHECKPOINT=offsite-receipt
 python3 - "$PLAN" "$HERE" "$BACKUP" <<'PY'
 import hashlib,json,pathlib,re,sys
 c=json.load(open(sys.argv[1],encoding='utf-8'));here=pathlib.Path(sys.argv[2]);backup=pathlib.Path(sys.argv[3])
@@ -455,14 +493,19 @@ assert r['historyManifestSha256']==c['historyManifest']['sha256']==history['curr
 assert r['historyReceiptSchemaVersion']==2
 assert r['offsiteHistoryReceiptSha256']==c['offsiteHistoryReceipt']['sha256']
 PY
+CHECKPOINT=archive-recheck
 package_check
+CHECKPOINT=install-disk-reserve
 space_at_least "$RESERVE"
+CHECKPOINT=staged-archive
 [[ ! -e "$STAGE" ]]
 mkdir -m 700 -p "$(dirname "$STAGE")"
 mkdir -m 700 "$STAGE"
 tar --extract --gzip --file "$ARCHIVE" --directory "$STAGE" --no-same-owner --no-same-permissions
 (cd "$STAGE" && sha256sum --check --strict --quiet SHA256SUMS)
+CHECKPOINT=pre-switch-history-proof
 history_check "$BACKUP/history-before-live-switch.private.json"
+CHECKPOINT=application-switch
 SWITCHED=true
 rsync -a --checksum --delete "$STAGE/be/" "$BE/"
 rsync -a --checksum --delete "$STAGE/fe/" "$FE/"
@@ -481,17 +524,22 @@ printf '%s\n' "$REV" > "$APP/REVISION"
 printf '%s\n' "$REV" > "$APP/.deploy-revision"
 chown payplanner:payplanner "$APP/REVISION" "$APP/.deploy-revision"
 chmod 640 "$APP/REVISION" "$APP/.deploy-revision"
+CHECKPOINT=installed-files-proof
 installed_check
 preserved_tree "$BACKUP/preserved-installed-stopped.private.json"
 cmp -s "$BACKUP/preserved-before.private.json" "$BACKUP/preserved-installed-stopped.private.json"
+CHECKPOINT=installed-database-proof
 db_proof "$BACKUP/database-installed-stopped.json"
 same_db "$BACKUP/database-before.json" "$BACKUP/database-installed-stopped.json"
+CHECKPOINT=startup-validation-marker
 deployment_validation_marker create
 VALIDATION_MARKER_CREATED=true
 START_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+CHECKPOINT=start-service
 STARTUP_ATTEMPTED=true
 systemctl start "$SERVICE"
 STOPPED=false
+CHECKPOINT=local-api-health
 healthy=false
 for attempt in $(seq 1 60); do
   if curl -fsS --max-time 5 http://127.0.0.1:5080/api/health > "$BACKUP/health-local.private.json"; then
@@ -504,12 +552,15 @@ PY
   sleep 2
 done
 [[ "$healthy" == true ]]
+CHECKPOINT=startup-database-proof
 db_proof "$BACKUP/database-started.json"
 same_db "$BACKUP/database-before.json" "$BACKUP/database-started.json" startup
+CHECKPOINT=startup-instance-proof
 preserved_tree "$BACKUP/preserved-started.private.json"
 cmp -s "$BACKUP/preserved-before.private.json" "$BACKUP/preserved-started.private.json"
 installed_check
 revision_is "$REV"
+CHECKPOINT=startup-service-proof
 systemctl show "$SERVICE" -p ActiveState -p SubState -p ExecMainStatus -p NRestarts -p MainPID > "$BACKUP/service.private.txt"
 python3 - "$BACKUP/service.private.txt" "$BE/PayPlanner.Api.dll" <<'PY'
 import pathlib,sys
@@ -517,14 +568,18 @@ s=dict(line.rstrip('\n').split('=',1) for line in open(sys.argv[1],encoding='utf
 assert (s['ActiveState'],s['SubState'],s['ExecMainStatus'],s['NRestarts'])==('active','running','0','0')
 assert sys.argv[2].encode() in (pathlib.Path('/proc')/s['MainPID']/'cmdline').read_bytes()
 PY
+CHECKPOINT=public-readiness
 public_check
+CHECKPOINT=startup-journal
 journalctl -u "$SERVICE" --since "$START_UTC" --no-pager -o short-iso > "$BACKUP/startup-journal.private.log"
 if grep -Eiq 'fail:|crit:|Unhandled exception' "$BACKUP/startup-journal.private.log"; then
   printf '%s\n' 'Startup error detected: halt for review; no database restore.' >&2
   false
 fi
+CHECKPOINT=final-install-disk-reserve
 space_at_least "$RESERVE"
 # Resume ordinary task synchronization only after all startup preservation checks passed.
+CHECKPOINT=clear-startup-validation-marker
 deployment_validation_marker clear
 VALIDATION_MARKER_CREATED=false
 trap - ERR INT TERM HUP
