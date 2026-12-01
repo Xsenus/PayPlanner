@@ -150,7 +150,8 @@ public static class InvoiceDocumentTemplateEngine
         bool includeSignatureAndSeal = true,
         string? installmentScheduleHtml = null)
     {
-        return RenderCore(templateHtml, payment, lineItems, mainCompany, includeSignatureAndSeal, installmentScheduleHtml, null);
+        return RenderForBuyer(templateHtml, payment, lineItems, mainCompany, includeSignatureAndSeal, installmentScheduleHtml, null,
+            includeBuyerPassport: true);
     }
 
     public static string RenderHtml(
@@ -162,15 +163,17 @@ public static class InvoiceDocumentTemplateEngine
         string? installmentScheduleHtml = null)
     {
         ArgumentNullException.ThrowIfNull(imageOptions);
-        return RenderCore(templateHtml, payment, lineItems, mainCompany, false, installmentScheduleHtml, imageOptions);
+        return RenderForBuyer(templateHtml, payment, lineItems, mainCompany, false, installmentScheduleHtml, imageOptions,
+            includeBuyerPassport: true);
     }
 
-    private static string RenderCore(
+    internal static string RenderForBuyer(
         string templateHtml, Payment payment, IReadOnlyCollection<InvoiceLineItemDto> lineItems,
         LegalEntity? mainCompany, bool includeSignatureAndSeal, string? installmentScheduleHtml,
-        DocumentImagePrintOptions? imageOptions)
+        DocumentImagePrintOptions? imageOptions, bool includeBuyerPassport)
     {
-        var model = BuildRenderModel(payment, lineItems, mainCompany, includeSignatureAndSeal, installmentScheduleHtml, imageOptions);
+        var model = BuildRenderModel(payment, lineItems, mainCompany, includeSignatureAndSeal, installmentScheduleHtml,
+            imageOptions, includeBuyerPassport);
         var rendered = RenderLineItems(templateHtml, model.LineItems);
         return ReplaceTokens(rendered, model.Tokens);
     }
@@ -261,7 +264,8 @@ public static class InvoiceDocumentTemplateEngine
         LegalEntity? mainCompany,
         bool includeSignatureAndSeal,
         string? installmentScheduleHtml,
-        DocumentImagePrintOptions? imageOptions)
+        DocumentImagePrintOptions? imageOptions,
+        bool includeBuyerPassport)
     {
         var invoiceDate = PaymentDomainService.NormalizeLocalDate(payment.Invoice?.Date ?? payment.AccountDate ?? payment.Date);
         var dueDate = PaymentDomainService.NormalizeLocalDate(payment.Date);
@@ -283,7 +287,7 @@ public static class InvoiceDocumentTemplateEngine
         var total = vatTotals.HasRates ? vatTotals.Total : normalizedLineItems.Sum(item => item.Quantity * item.Price);
         var sellerLegalEntity = ResolveSellerLegalEntity(payment, mainCompany);
         var seller = BuildSeller(payment, mainCompany);
-        var buyer = BuildBuyer(payment, mainCompany);
+        var buyer = BuildBuyer(payment, mainCompany, includeBuyerPassport);
         var director = ParsePerson(sellerLegalEntity?.DocumentDirectorJson);
         var directorFullName = BuildPersonFullName(director, sellerLegalEntity?.Director);
         var directorShortName = BuildPersonShortName(director, directorFullName);
@@ -611,11 +615,21 @@ public static class InvoiceDocumentTemplateEngine
         };
     }
 
-    private static BuyerInfo BuildBuyer(Payment payment, LegalEntity? mainCompany)
+    internal static int? GetBuyerPassportClientId(Payment payment)
+    {
+        var (client, legalEntity) = ResolveBuyer(payment);
+        return legalEntity is null ? client?.Id : null;
+    }
+
+    private static (Client? Client, LegalEntity? LegalEntity) ResolveBuyer(Payment payment)
+        => payment.Type == PaymentType.Expense
+            ? (payment.ExpenseClient, payment.ExpenseLegalEntity)
+            : (payment.Client, payment.LegalEntity);
+
+    private static BuyerInfo BuildBuyer(Payment payment, LegalEntity? mainCompany, bool includeBuyerPassport)
     {
         var isExpense = payment.Type == PaymentType.Expense;
-        var directClient = isExpense ? payment.ExpenseClient : payment.Client;
-        var directLegalEntity = isExpense ? payment.ExpenseLegalEntity : payment.LegalEntity;
+        var (directClient, directLegalEntity) = ResolveBuyer(payment);
         if (isExpense && directClient is null && directLegalEntity is null)
         {
             directLegalEntity = mainCompany;
@@ -683,11 +697,6 @@ public static class InvoiceDocumentTemplateEngine
             };
         }
         var buyerProfile = ParseBuyerProfile(directClient?.Notes);
-        var primaryPassport = directClient?.Passports
-            .OrderByDescending(passport => passport.IsPrimary)
-            .ThenByDescending(passport => passport.UpdatedAt ?? passport.CreatedAt)
-            .FirstOrDefault();
-
         var profileFullName = BuildBuyerProfileFullName(buyerProfile);
         var name = FirstNotEmpty(
             directClient?.Name,
@@ -698,10 +707,16 @@ public static class InvoiceDocumentTemplateEngine
         var address = FirstNotEmpty(
             ResolveBuyerAddress(directClient),
             ResolveBuyerProfileAddress(buyerProfile));
-        var passport = BuildPassport(primaryPassport);
-        if (string.IsNullOrWhiteSpace(passport))
+        var passport = string.Empty;
+        if (includeBuyerPassport)
         {
-            passport = BuildPassport(ResolvePrimaryPassport(buyerProfile));
+            var primaryPassport = directClient?.Passports
+                .OrderByDescending(item => item.IsPrimary)
+                .ThenByDescending(item => item.UpdatedAt ?? item.CreatedAt)
+                .FirstOrDefault();
+            passport = BuildPassport(primaryPassport);
+            if (string.IsNullOrWhiteSpace(passport))
+                passport = BuildPassport(ResolvePrimaryPassport(buyerProfile));
         }
 
         var inn = buyerProfile?.Inn?.Trim() ?? string.Empty;

@@ -232,7 +232,7 @@ public static class ActDocumentTemplateEngine
         IReadOnlyCollection<ActLineItem> lineItems,
         LegalEntity? mainCompany,
         bool includeSignatureAndSeal)
-        => RenderCustomTemplateHtml(DefaultTemplateHtml, act, lineItems, mainCompany, includeSignatureAndSeal);
+        => RenderHtml(DefaultTemplateHtml, act, lineItems, mainCompany, includeSignatureAndSeal);
 
     public static string RenderHtml(
         string templateHtml,
@@ -240,14 +240,8 @@ public static class ActDocumentTemplateEngine
         IReadOnlyCollection<ActLineItem> lineItems,
         LegalEntity? mainCompany,
         bool includeSignatureAndSeal)
-    {
-        if (string.IsNullOrWhiteSpace(templateHtml) || string.Equals(templateHtml.Trim(), DefaultTemplateHtml, StringComparison.Ordinal))
-        {
-            return RenderCustomTemplateHtml(DefaultTemplateHtml, act, lineItems, mainCompany, includeSignatureAndSeal);
-        }
-
-        return RenderCustomTemplateHtml(templateHtml, act, lineItems, mainCompany, includeSignatureAndSeal);
-    }
+        => RenderForCounterparty(templateHtml, act, lineItems, mainCompany, includeSignatureAndSeal, null,
+            FindCounterpartyPassport(act)?.Text ?? string.Empty);
 
     public static string RenderHtml(
         Act act, IReadOnlyCollection<ActLineItem> lineItems, LegalEntity? mainCompany,
@@ -259,20 +253,32 @@ public static class ActDocumentTemplateEngine
         DocumentImagePrintOptions imageOptions)
     {
         ArgumentNullException.ThrowIfNull(imageOptions);
+        return RenderForCounterparty(templateHtml, act, lineItems, mainCompany, false, imageOptions,
+            FindCounterpartyPassport(act)?.Text ?? string.Empty);
+    }
+
+    internal static string RenderForCounterparty(
+        string templateHtml, Act act, IReadOnlyCollection<ActLineItem> lineItems, LegalEntity? mainCompany,
+        bool includeSignatureAndSeal, DocumentImagePrintOptions? imageOptions, string passport)
+    {
         templateHtml = string.IsNullOrWhiteSpace(templateHtml) ? DefaultTemplateHtml : templateHtml;
         if (string.Equals(templateHtml.Trim(), DefaultTemplateHtml, StringComparison.Ordinal))
         {
-            if (act.Invoice?.Type != PaymentType.Expense && imageOptions.LogoOf(mainCompany) is not null)
-                templateHtml = templateHtml.Replace("<h1>{{document.title}}</h1>",
-                    "<table class=\"document-header\"><tbody><tr><td style=\"width:75%;vertical-align:middle\"><h1>{{document.title}}</h1></td><td style=\"width:25%;text-align:right;vertical-align:middle\">{{seller.logoHtml}}</td></tr></tbody></table>", StringComparison.Ordinal);
-            // Word не применяет CSS с дочерним комбинатором к ячейкам стандартного шаблона.
-            templateHtml = templateHtml.Replace("<td><div class=\"role\">", "<td width=\"48%\" style=\"width:48%;vertical-align:top\"><div class=\"role\">", StringComparison.Ordinal)
-                .Replace("<td class=\"gap\">", "<td class=\"gap\" width=\"4%\" style=\"width:4%\">", StringComparison.Ordinal)
-                .Replace("<table class=\"signatures\"><tbody><tr>",
-                    "<table class=\"signatures\" style=\"page-break-inside:avoid;break-inside:avoid\"><tbody><tr style=\"page-break-inside:avoid;break-inside:avoid\">", StringComparison.Ordinal);
+            if (imageOptions is null)
+                templateHtml = DefaultTemplateHtml;
+            else
+            {
+                if (act.Invoice?.Type != PaymentType.Expense && imageOptions.LogoOf(mainCompany) is not null)
+                    templateHtml = templateHtml.Replace("<h1>{{document.title}}</h1>",
+                        "<table class=\"document-header\"><tbody><tr><td style=\"width:75%;vertical-align:middle\"><h1>{{document.title}}</h1></td><td style=\"width:25%;text-align:right;vertical-align:middle\">{{seller.logoHtml}}</td></tr></tbody></table>", StringComparison.Ordinal);
+                // Word не применяет CSS с дочерним комбинатором к ячейкам стандартного шаблона.
+                templateHtml = templateHtml.Replace("<td><div class=\"role\">", "<td width=\"48%\" style=\"width:48%;vertical-align:top\"><div class=\"role\">", StringComparison.Ordinal)
+                    .Replace("<td class=\"gap\">", "<td class=\"gap\" width=\"4%\" style=\"width:4%\">", StringComparison.Ordinal)
+                    .Replace("<table class=\"signatures\"><tbody><tr>",
+                        "<table class=\"signatures\" style=\"page-break-inside:avoid;break-inside:avoid\"><tbody><tr style=\"page-break-inside:avoid;break-inside:avoid\">", StringComparison.Ordinal);
+            }
         }
-        return RenderCustomTemplateHtml(templateHtml,
-            act, lineItems, mainCompany, false, imageOptions);
+        return RenderCustomTemplateHtml(templateHtml, act, lineItems, mainCompany, includeSignatureAndSeal, imageOptions, passport);
     }
 
     private static string RenderSystemDefaultHtml(
@@ -283,12 +289,13 @@ public static class ActDocumentTemplateEngine
     {
         var companyParty = BuildSeller(mainCompany);
         var isExpenseAct = act.Invoice?.Type == PaymentType.Expense;
+        var passport = FindCounterpartyPassport(act)?.Text ?? string.Empty;
         var seller = isExpenseAct
-            ? BuildExpenseSeller(act)
+            ? BuildExpenseSeller(act, passport)
             : companyParty;
         var buyer = isExpenseAct
             ? BuildCompanyBuyer(companyParty)
-            : BuildBuyer(act);
+            : BuildBuyer(act, passport);
         var effectiveLineItems = BuildEffectiveLineItems(act, lineItems);
         var basis = BuildBasis(act);
         var totalAmount = effectiveLineItems.Sum(item => item.Total);
@@ -673,12 +680,13 @@ public static class ActDocumentTemplateEngine
         IReadOnlyCollection<ActLineItem> lineItems,
         LegalEntity? mainCompany,
         bool includeSignatureAndSeal,
-        DocumentImagePrintOptions? imageOptions = null)
+        DocumentImagePrintOptions? imageOptions,
+        string passport)
     {
         var companyParty = BuildSeller(mainCompany);
         var isExpenseAct = act.Invoice?.Type == PaymentType.Expense;
-        var seller = isExpenseAct ? BuildExpenseSeller(act) : companyParty;
-        var buyer = isExpenseAct ? BuildCompanyBuyer(companyParty) : BuildBuyer(act);
+        var seller = isExpenseAct ? BuildExpenseSeller(act, passport) : companyParty;
+        var buyer = isExpenseAct ? BuildCompanyBuyer(companyParty) : BuildBuyer(act, passport);
         var effectiveLineItems = BuildEffectiveLineItems(act, lineItems);
         var totalAmount = effectiveLineItems.Sum(item => item.Total);
         var documentTitle = $"Акт № {act.Number} от {FormatLongDate(act.Date)}";
@@ -865,9 +873,12 @@ public static class ActDocumentTemplateEngine
         return new SellerInfo(Encode(requisitesText), signaturePartyName, signatoryShortName);
     }
 
-    private static SellerInfo BuildExpenseSeller(Act act)
+    private static Client? ResolveExpenseSupplier(Act act)
+        => act.Invoice?.Client ?? act.Client;
+
+    private static SellerInfo BuildExpenseSeller(Act act, string passport)
     {
-        var supplier = act.Invoice?.Client ?? act.Client;
+        var supplier = ResolveExpenseSupplier(act);
         var supplierLegalEntity = act.Invoice?.LegalEntity ?? act.LegalEntity;
         if (supplier is null && supplierLegalEntity is not null)
         {
@@ -883,7 +894,8 @@ public static class ActDocumentTemplateEngine
 
         var supplierInfo = BuildClientParty(
             supplier is null ? [] : [supplier],
-            FirstNotEmpty(supplier?.Name, act.Invoice?.CounterpartyName, "Исполнитель"));
+            FirstNotEmpty(supplier?.Name, act.Invoice?.CounterpartyName, "Исполнитель"),
+            passport);
 
         return new SellerInfo(
             supplierInfo.RequisitesHtml,
@@ -898,7 +910,7 @@ public static class ActDocumentTemplateEngine
             companyParty.SignaturePartyName,
             companyParty.SignatoryShortName);
 
-    private static BuyerInfo BuildBuyer(Act act)
+    private static BuyerInfo BuildBuyer(Act act, string passport)
     {
         var clients = EnumerateBuyerClients(act).ToList();
         if (clients.Count > 0)
@@ -910,7 +922,8 @@ public static class ActDocumentTemplateEngine
                     act.Invoice?.Client?.Name,
                     act.Invoice?.ExpenseClient?.Name,
                     act.Invoice?.CounterpartyName,
-                    "Заказчик"));
+                    "Заказчик"),
+                passport);
         }
 
         var legalEntity = ResolveIncomeBuyerLegalEntity(act);
@@ -927,7 +940,8 @@ public static class ActDocumentTemplateEngine
 
         return BuildClientParty(
             [],
-            FirstNotEmpty(act.Invoice?.CounterpartyName, "Заказчик"));
+            FirstNotEmpty(act.Invoice?.CounterpartyName, "Заказчик"),
+            passport);
     }
 
     private static LegalEntity? ResolveIncomeBuyerLegalEntity(Act act)
@@ -962,13 +976,11 @@ public static class ActDocumentTemplateEngine
             BuildCompactShortName(FirstNotEmpty(legalEntity?.Director, displayName)));
     }
 
-    private static BuyerInfo BuildClientParty(IReadOnlyCollection<Client> clients, string fallbackName)
+    private static BuyerInfo BuildClientParty(IReadOnlyCollection<Client> clients, string fallbackName, string passport)
     {
         var buyerClients = clients.ToList();
         var buyerClient = buyerClients.FirstOrDefault();
-        var buyerProfiles = buyerClients
-            .Select(client => new BuyerClientData(client, ParseBuyerProfile(client.Notes)))
-            .ToList();
+        var buyerProfiles = buyerClients.Select(client => ParseBuyerProfile(client.Notes)).ToList();
 
         var displayName = FirstNotEmpty(
             buyerClient?.Name,
@@ -987,24 +999,12 @@ public static class ActDocumentTemplateEngine
             .FirstOrDefault(static value => !string.IsNullOrWhiteSpace(value))
             ?? string.Empty;
 
-        var passport = buyerProfiles
-            .Select(item => BuildPassport(item.Client))
-            .FirstOrDefault(static value => !string.IsNullOrWhiteSpace(value))
-            ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(passport))
-        {
-            passport = buyerProfiles
-                .Select(item => BuildPassport(ResolvePrimaryPassport(item.Profile)))
-                .FirstOrDefault(static value => !string.IsNullOrWhiteSpace(value))
-                ?? string.Empty;
-        }
-
         var inn = buyerProfiles
-            .Select(item => item.Profile?.Inn?.Trim())
+            .Select(item => item?.Inn?.Trim())
             .FirstOrDefault(static value => !string.IsNullOrWhiteSpace(value))
             ?? string.Empty;
         var snils = buyerProfiles
-            .Select(item => item.Profile?.Snils?.Trim())
+            .Select(item => item?.Snils?.Trim())
             .FirstOrDefault(static value => !string.IsNullOrWhiteSpace(value))
             ?? string.Empty;
 
@@ -1138,6 +1138,33 @@ public static class ActDocumentTemplateEngine
         return string.IsNullOrWhiteSpace(invoiceDate)
             ? $"{documentName} № {invoiceNumber}"
             : $"{documentName} № {invoiceNumber} от {invoiceDate}";
+    }
+
+    internal static (int ClientId, string Text)? FindCounterpartyPassport(Act act)
+    {
+        Client[] clients;
+        if (act.Invoice?.Type == PaymentType.Expense)
+        {
+            var supplier = ResolveExpenseSupplier(act);
+            clients = supplier is null ? [] : [supplier];
+        }
+        else
+        {
+            clients = EnumerateBuyerClients(act).ToArray();
+        }
+
+        // Keep the existing priority of normalized passports over the legacy profile fallback.
+        foreach (var client in clients)
+        {
+            var passport = BuildPassport(client);
+            if (!string.IsNullOrWhiteSpace(passport)) return (client.Id, passport);
+        }
+        foreach (var client in clients)
+        {
+            var passport = BuildPassport(ResolvePrimaryPassport(ParseBuyerProfile(client.Notes)));
+            if (!string.IsNullOrWhiteSpace(passport)) return (client.Id, passport);
+        }
+        return null;
     }
 
     private static IEnumerable<Client> EnumerateBuyerClients(Act act)
@@ -1533,8 +1560,6 @@ public static class ActDocumentTemplateEngine
         string RequisitesHtml,
         string SignaturePartyName,
         string SignatoryShortName);
-
-    private sealed record BuyerClientData(Client Client, BuyerProfileInfo? Profile);
 
     private sealed class BuyerProfileInfo
     {
