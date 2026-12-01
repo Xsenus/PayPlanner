@@ -118,13 +118,19 @@ public static class TerminationReconciliationSignatureTasks
         return (changed, batch.Length == BatchSize ? batch[^1].VersionId : null);
     }
 
-    public static async Task CompleteAsync(PaymentContext db, Guid versionId, DateTime now, bool signed, CancellationToken ct)
+    public static Task CompleteAsync(PaymentContext db, Guid versionId, DateTime now, bool signed, CancellationToken ct)
+        => CompleteFollowUpAsync(db, versionId, now,
+            signed ? "Приложен подписанный акт сверки." : "Получен ответ клиента с разногласиями по акту сверки.", ct);
+
+    internal static Task CompleteWithoutClientSignatureAsync(PaymentContext db, Guid versionId, DateTime now, CancellationToken ct)
+        => CompleteFollowUpAsync(db, versionId, now, "Расторжение оформлено по решению руководителя. Переписка сохранена.", ct);
+
+    private static async Task CompleteFollowUpAsync(PaymentContext db, Guid versionId, DateTime now, string result, CancellationToken ct)
     {
         var tasks = await db.ContractTerminationReconciliationEmails.AsNoTracking().Where(item => item.VersionId == versionId)
             .Select(item => new { item.SignatureTaskId, item.EscalationTaskId }).SingleOrDefaultAsync(ct);
         if (tasks is not null)
-            await FinishTasksAsync(db, tasks.SignatureTaskId, tasks.EscalationTaskId, "done",
-                signed ? "Приложен подписанный акт сверки." : "Получен ответ клиента с разногласиями по акту сверки.", now, ct);
+            await FinishTasksAsync(db, tasks.SignatureTaskId, tasks.EscalationTaskId, "done", result, now, ct);
     }
 
     internal static async Task<TaskJournalItem?> CreateObjectionEscalationTaskAsync(PaymentContext db,
@@ -144,9 +150,11 @@ public static class TerminationReconciliationSignatureTasks
     internal static Task CompleteObjectionEscalationAsync(PaymentContext db, int? taskId, DateTime now, CancellationToken ct)
         => FinishTasksAsync(db, taskId, null, "done", "Разногласия по акту сверки урегулированы.", now, ct);
 
-    internal static async Task<bool> CanDecideObjectionAcceptanceAsync(PaymentContext db, int ownerId, int requesterId, int actorId, CancellationToken ct)
+    internal static Task<bool> CanDecideObjectionAcceptanceAsync(PaymentContext db, int ownerId, int requesterId, int actorId, CancellationToken ct)
+        => actorId == requesterId ? Task.FromResult(false) : CanOverseeTerminationResponseAsync(db, ownerId, actorId, ct);
+
+    internal static async Task<bool> CanOverseeTerminationResponseAsync(PaymentContext db, int ownerId, int actorId, CancellationToken ct)
     {
-        if (actorId == requesterId) return false;
         var actor = await db.Users.AsNoTracking().Where(user => user.Id == actorId && user.IsActive && user.IsApproved && user.Role != null)
             .Select(user => new { IsAdmin = user.Role!.Name.ToLower() == "admin", user.IsEmployee }).SingleOrDefaultAsync(ct);
         if (actor is null) return false;

@@ -1378,8 +1378,9 @@ public partial class ContractsController : ControllerBase
         if (expectedFingerprint is null)
             return Conflict(new { message = "Повторно проверьте счета договора перед расторжением." });
         var evidence = await ReadAvailableTerminationEvidenceAsync(id, request.ConfirmationDocumentId, ct);
-        var signedEvidence = evidence is null ? null
-            : await ReadAvailableTerminationClosingProofAsync(id, request.DraftId, request.ReconciliationVersionId, ct);
+        var closingEvidence = evidence is null ? null
+            : await ReadAvailableTerminationClosingProofAsync(id, request.DraftId, request.ReconciliationVersionId, request.SignatureExceptionId, ct);
+        var closingEvidenceError = request.SignatureExceptionId.HasValue ? SignatureExceptionFileRequired : SignedTerminationActUnavailable;
 
         return await FinancialSourceLease.RunAsync<ContractDto>(_db, async lease =>
         {
@@ -1419,20 +1420,22 @@ public partial class ContractsController : ControllerBase
             var terminationDay = DateOnly.FromDateTime(normalizedDate);
             if (draft is null || request.ReconciliationVersionId is null)
                 return Conflict(new { message = SignedTerminationActRequired });
-            if (signedEvidence is null) return Conflict(new { message = SignedTerminationActUnavailable });
-            await lease.AcquireTerminationEvidenceAsync([evidence.CaseId, signedEvidence.CaseId],
-                [evidence.Id, signedEvidence.Id], ct);
+            if (closingEvidence is null) return Conflict(new { message = closingEvidenceError });
+            await lease.AcquireTerminationEvidenceAsync([evidence.CaseId, closingEvidence.CaseId],
+                [evidence.Id, closingEvidence.Id], ct);
             if (await ReadTerminationEvidenceAsync(id, evidence.Id, ct) != evidence)
                 return Conflict(new { message = InvalidTerminationConfirmation });
 
-            var currentAct = await ResolveCurrentSignedTerminationActAsync(contract, draft, terminationDay, ct);
+            var currentAct = request.SignatureExceptionId is Guid approvalId
+                ? await ResolveTerminationSignatureExceptionActAsync(contract, draft, terminationDay, approvalId, ct)
+                : await ResolveCurrentSignedTerminationActAsync(contract, draft, terminationDay, ct);
             if (currentAct.Result is { } actError) return actError;
             var approvedAct = currentAct.Value!;
             if (approvedAct.VersionId != request.ReconciliationVersionId) return Conflict(new { message = SignedTerminationActChanged });
             var signatureAccess = await ReadTerminationSignatureCaseAccessAsync(write: false, ct);
-            if (signatureAccess is null || await ReadRecordedTerminationSignedEvidenceAsync(id, approvedAct.VersionId,
-                    approvedAct.Target, signatureAccess, ct) != signedEvidence)
-                return Conflict(new { message = SignedTerminationActUnavailable });
+            if (signatureAccess is null || await ReadRecordedTerminationClosingEvidenceAsync(id, approvedAct.VersionId,
+                    approvedAct.Target, signatureAccess, approvedAct.SignatureExceptionId, ct) != closingEvidence)
+                return Conflict(new { message = closingEvidenceError });
 
             var originalStatus = contract.Status;
             var originalValidUntil = contract.ValidUntil;
@@ -1447,7 +1450,9 @@ public partial class ContractsController : ControllerBase
             WriteTerminationProcess(draft, normalizedDate, terms, terminationReason, financialTerms, source, expectedFingerprint, now);
             WriteTerminationEvidence(draft, evidence);
             draft.CompletedAtUtc = now;
-            RecordTerminationClosingAct(id, draft.Id, terminationDay, approvedAct, signedEvidence, now);
+            RecordTerminationClosingAct(id, draft.Id, terminationDay, approvedAct, closingEvidence, now);
+            if (approvedAct.SignatureExceptionId.HasValue)
+                await CompleteTerminationSignatureExceptionAsync(approvedAct.VersionId, closingEvidence.CaseId, now, ct);
             await SyncTerminationConfirmationTaskAsync(draft, now, ct);
             ApplyAuditReason(terminationReason);
 

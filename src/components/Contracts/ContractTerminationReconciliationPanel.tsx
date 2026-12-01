@@ -17,6 +17,7 @@ import { SignedReconciliationEvidenceEditor } from '../Clients/ReconciliationSig
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { ContractTerminationAcceptancePanel } from './ContractTerminationAcceptancePanel';
 import { ContractTerminationDisputeProtocolEditor } from './ContractTerminationDisputeProtocolEditor';
+import { ContractTerminationSignatureExceptionPanel } from './ContractTerminationSignatureExceptionPanel';
 import { parseDisputedAmount } from './terminationDisputedAmount';
 import { ReconciliationRows } from './ContractTerminationReconciliationRows';
 
@@ -57,6 +58,7 @@ export function ContractTerminationReconciliationPanel({
   const [page, setPage] = useState(1);
   const [archiveAttempt, setArchiveAttempt] = useState(0);
   const [signatureVersionId, setSignatureVersionId] = useState<string | null>(null);
+  const [signatureExceptionVersionId, setSignatureExceptionVersionId] = useState<string | null>(null);
   const [acceptanceVersionId, setAcceptanceVersionId] = useState<string | null>(null);
   const [protocolVersionId, setProtocolVersionId] = useState<string | null>(null);
   const [disputeFiles, setDisputeFiles] = useState<{
@@ -524,12 +526,23 @@ export function ContractTerminationReconciliationPanel({
                         {version.emailDelivery ? 'Повторить отправку акта' : 'Отправить акт по почте'}
                       </button>
                     ) : null}
-                  {version.emailDelivery?.state === 'Sending' || version.emailDelivery?.state === 'Uncertain' || awaitingSignature ? (
+                    {canReadSignature && savedDraft && version.emailDelivery?.state === 'Sent' ? (
+                      <button type="button" disabled={busy !== null || loadingPage}
+                        aria-expanded={signatureExceptionVersionId === version.id}
+                        onClick={() => setSignatureExceptionVersionId(current => current === version.id ? null : version.id)}
+                        className="text-blue-700 underline disabled:opacity-50">Решение при отсутствии ответа</button>
+                    ) : null}
+                    {version.emailDelivery?.state === 'Sending' || version.emailDelivery?.state === 'Uncertain' || awaitingSignature ? (
                       <button type="button" disabled={busy !== null || loadingPage}
                         onClick={() => { setLoadingPage(true); setArchiveAttempt(value => value + 1); }}
                         className="text-blue-700 underline disabled:opacity-50">Обновить статус акта</button>
                     ) : null}
                   </div>
+                  {canReadSignature && savedDraft && signatureExceptionVersionId === version.id && version.emailDelivery?.state === 'Sent' ? (
+                    <ContractTerminationSignatureExceptionPanel key={`${savedDraft.id}:${savedDraft.version}:${version.id}`}
+                      contractId={contractId} versionId={version.id} draft={savedDraft} owner={owner}
+                      canEdit={Boolean(canSave && canRecordSignature)} onChanged={onReadinessChanged} />
+                  ) : null}
                   {savedSnapshot ? (
                     <section aria-label="Строки сохранённого акта" className="min-w-0 basis-full space-y-2 rounded border border-slate-200 p-2">
                       <h5 className="font-medium">Строки сохранённого акта</h5>

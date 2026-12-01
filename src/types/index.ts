@@ -4112,6 +4112,13 @@ export interface ContractTerminationReconciliationRejection {
   recordedAtUtc: string;
 }
 
+export interface ContractTerminationReconciliationSignatureException {
+  eligibleAfterUtc?: string | null;
+  canApprove: boolean;
+  approvalId?: string | null;
+  correspondence?: ContractTerminationConfirmation | null;
+}
+
 export interface ContractTerminationReconciliationAcceptance {
   id: string;
   archivedBalance: number;

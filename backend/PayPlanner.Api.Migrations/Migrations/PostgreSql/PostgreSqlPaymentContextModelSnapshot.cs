@@ -5377,6 +5377,48 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.ToTable("ContractTerminationReconciliationSignatures");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationSignatureException", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("ApprovedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<int>("ApprovedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("CaseId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("DocumentId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("DocumentVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("DraftVersion")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("SentAttemptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("VersionId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CaseId");
+
+                    b.HasIndex("DocumentId");
+
+                    b.HasIndex("VersionId", "DraftVersion", "SentAttemptId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_TerminationReconciliationSignatureException_Approval");
+
+                    b.ToTable("ContractTerminationReconciliationSignatureExceptions");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationVersion", b =>
                 {
                     b.Property<Guid>("Id")
@@ -16100,6 +16142,21 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Navigation("SignedDocument");
 
                     b.Navigation("Version");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationSignatureException", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ClientCaseDocument", null)
+                        .WithMany()
+                        .HasForeignKey("DocumentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationReconciliationVersion", null)
+                        .WithMany()
+                        .HasForeignKey("VersionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationVersion", b =>

@@ -17,6 +17,165 @@ namespace PayPlanner.Api.Tests;
 public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlModelTemplate template) : IClassFixture<PostgreSqlModelTemplate>
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SilenceRequiresAnOverdueSentActManagerApprovalAndSeparateTerminationConfirmation(bool postgres)
+    {
+        await using var fixture = await BankImportProvenanceModelTests.ModelDatabase.CreateFromModelTemplateAsync(postgres, template);
+        var db = fixture.Db;
+        const int managerId = 501;
+        await TerminationEvidenceTestData.EnableCaseAccessAsync(db, managerId);
+        var company = new LegalEntity { ShortName = "Фирма для сверки без ответа" };
+        var client = new Client { Name = "Клиент без ответа по акту", IsActive = true };
+        db.AddRange(company, client);
+        await db.SaveChangesAsync();
+        db.Add(new SystemSetting { Key = "legalEntities.mainCompanyId", Value = company.Id.ToString() });
+        var contract = new Contract
+        {
+            Number = "ТЕСТ-АКТ-БЕЗ-ОТВЕТА",
+            Date = new DateTime(2026, 5, 1),
+            Status = ContractStatus.Concluded,
+            SellerCompanyId = company.Id,
+            ClientContracts = { new() { ClientId = client.Id } },
+        };
+        db.Add(contract);
+        await db.SaveChangesAsync();
+
+        var confirmation = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+        confirmation.ClientCase.ClientId = client.Id;
+        var correspondence = new ClientCaseDocument
+        {
+            ClientCaseId = confirmation.ClientCaseId,
+            DocumentType = "Переписка по акту сверки",
+            Status = "Получен",
+            OriginalFileName = "correspondence.pdf",
+            StoredFileName = "correspondence.pdf",
+            StoragePath = "synthetic/present.pdf",
+            DocumentKey = "manual:synthetic-correspondence",
+            ContentType = "application/pdf",
+            Version = 2,
+            SizeBytes = 110,
+        };
+        db.Add(correspondence);
+        var staffRole = new Role { Name = "case-clerk" };
+        foreach (var section in new[] { RolePermissionCatalog.Contracts, RolePermissionCatalog.Accounts, RolePermissionCatalog.Acts,
+                     RolePermissionCatalog.Payments, RolePermissionCatalog.Clients, RolePermissionCatalog.LegalEntities, RolePermissionCatalog.Cases })
+            staffRole.Permissions.Add(new() { Section = section, CanView = true, CanEdit = true, ViewScope = DataVisibilityScope.All });
+        const int staffId = 503;
+        db.Add(new User
+        {
+            Id = staffId,
+            FullName = "Сотрудник без права согласования",
+            Email = "clerk@example.test",
+            Role = staffRole,
+            PasswordHash = "synthetic",
+            IsEmployee = true,
+            IsActive = true,
+            IsApproved = true,
+        });
+        db.Add(new UserCompanyAccess { UserId = staffId, LegalEntityId = company.Id });
+        await db.SaveChangesAsync();
+        var controller = Controller(managerId);
+        var request = new TerminateContractRequest
+        {
+            TerminationDate = new DateTime(2026, 5, 28),
+            Terms = "Условия закрытия",
+            ExpectedVersion = Value(await controller.GetTerminationCheck(contract.Id, default)).Version,
+            ConfirmationDocumentId = confirmation.Id,
+        };
+        await TerminationEvidenceTestData.PrepareSignedTerminationActAsync(db, controller, contract.Id, request, sign: false);
+        var versionId = request.ReconciliationVersionId!.Value;
+        var draftId = request.DraftId!.Value;
+        var input = new ApproveContractTerminationReconciliationSignatureException(draftId, request.DraftVersion!.Value,
+            correspondence.ClientCaseId, correspondence.Id, correspondence.Version, true);
+        var notice = new ContractTerminationReconciliationEmail
+        {
+            VersionId = versionId,
+            AttemptId = Guid.NewGuid(),
+            State = ContractTerminationReconciliationEmail.Sent,
+            Recipient = "client@example.test",
+            RequestedByUserId = managerId,
+            RequestedAtUtc = DateTime.UtcNow.AddDays(-20),
+            CheckedAtUtc = DateTime.UtcNow.AddDays(-13),
+        };
+        db.Add(notice);
+        await db.SaveChangesAsync();
+        Assert.False(Value(await ReadStatus(controller)).CanApprove);
+        Assert.IsType<ConflictObjectResult>((await Approve(controller, input)).Result);
+        Assert.Empty(await db.ContractTerminationReconciliationSignatureExceptions.AsNoTracking().ToListAsync());
+
+        notice = await db.ContractTerminationReconciliationEmails.SingleAsync(item => item.VersionId == versionId);
+        notice.CheckedAtUtc = DateTime.UtcNow.AddDays(-15);
+        await db.SaveChangesAsync();
+        Assert.True(Value(await ReadStatus(controller)).CanApprove);
+        var staff = Controller(staffId);
+        Assert.False(Value(await ReadStatus(staff)).CanApprove);
+        Assert.IsType<ForbidResult>((await Approve(staff, input)).Result);
+        Assert.IsType<BadRequestObjectResult>((await Approve(controller, input with { ConfirmedNoReply = false })).Result);
+        Assert.IsType<ConflictObjectResult>((await Approve(controller, input with { DocumentVersion = 1 })).Result);
+        Assert.True((await TerminationReconciliationSignatureTasks.SyncAsync(db, DateTime.UtcNow, null, default)).Changed);
+
+        var approval = Value(await Approve(controller, input));
+        Assert.NotNull(approval.ApprovalId);
+        Assert.Equal(correspondence.Id, approval.Correspondence!.Id);
+        Assert.Equal(approval.ApprovalId, Value(await Approve(controller, input)).ApprovalId);
+        Assert.Equal(approval.ApprovalId, Value(await ReadStatus(controller)).ApprovalId);
+        var readiness = Value(await controller.GetTerminationReconciliationReadiness(contract.Id, draftId, request.DraftVersion.Value,
+            DateOnly.FromDateTime(request.TerminationDate), default));
+        Assert.Equal(versionId, readiness.VersionId);
+        Assert.Equal(approval.ApprovalId, readiness.SignatureExceptionId);
+
+        Assert.IsType<ConflictObjectResult>((await Close()).Result);
+        request.SignatureExceptionId = Guid.NewGuid();
+        Assert.IsType<ConflictObjectResult>((await Close()).Result);
+        request.SignatureExceptionId = approval.ApprovalId;
+        request.ConfirmationDocumentId = null;
+        Assert.IsType<BadRequestObjectResult>((await Close()).Result);
+        request.ConfirmationDocumentId = confirmation.Id;
+        correspondence = (await db.ClientCaseDocuments.FindAsync(correspondence.Id))!;
+        correspondence.StoragePath = "synthetic/missing.pdf";
+        await db.SaveChangesAsync();
+        Assert.IsType<ConflictObjectResult>((await Close()).Result);
+        correspondence = (await db.ClientCaseDocuments.FindAsync(correspondence.Id))!;
+        correspondence.StoragePath = "synthetic/present.pdf";
+        await db.SaveChangesAsync();
+        Assert.Equal(ContractStatus.Terminated, Value(await Close()).Status);
+        var archivedApproval = Value(await ReadStatus(controller));
+        Assert.False(archivedApproval.CanApprove);
+        Assert.Equal(approval.ApprovalId, archivedApproval.ApprovalId);
+        Assert.Equal(correspondence.Id, archivedApproval.Correspondence!.Id);
+
+        var caseHistory = await db.ClientCases.Where(item => item.Id == correspondence.ClientCaseId).Select(item => item.EventHistory).SingleAsync();
+        Assert.Contains("Акт сверки не подписан по вине клиента", caseHistory);
+        var audit = await db.ObjectAuditEvents.AsNoTracking().SingleAsync(item => item.Action == "TERMINATION_CLOSED_WITH_SIGNATURE_EXCEPTION");
+        using var metadata = JsonDocument.Parse(audit.MetadataJson!);
+        Assert.Equal(approval.ApprovalId, metadata.RootElement.GetProperty("SignatureExceptionId").GetGuid());
+        Assert.Equal(correspondence.Id, metadata.RootElement.GetProperty("DocumentId").GetInt32());
+        var delivery = await db.ContractTerminationReconciliationEmails.AsNoTracking().Include(item => item.SignatureTask)
+            .SingleAsync(item => item.VersionId == versionId);
+        Assert.Equal("done", delivery.SignatureTask?.Status);
+        Assert.Contains("по решению руководителя", delivery.SignatureTask?.Result);
+        Assert.Empty(await db.ContractTerminationReconciliationSignatures.AsNoTracking().ToListAsync());
+
+        Task<ActionResult<ContractDto>> Close() => controller.Terminate(contract.Id, request, default);
+        Task<ActionResult<ContractTerminationReconciliationSignatureExceptionDto>> ReadStatus(ContractsController actor)
+            => actor.GetTerminationReconciliationSignatureException(contract.Id, versionId, draftId, default);
+        Task<ActionResult<ContractTerminationReconciliationSignatureExceptionDto>> Approve(ContractsController actor,
+            ApproveContractTerminationReconciliationSignatureException application)
+            => actor.ApproveTerminationReconciliationSignatureException(contract.Id, versionId, application, default);
+        ContractsController Controller(int userId) => new(db, new FormRequirementsService(db), caseDocumentStorage: TerminationEvidenceTestData.Storage)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, userId.ToString())], "test")),
+                }
+            },
+        };
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]

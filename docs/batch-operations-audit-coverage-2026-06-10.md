@@ -1,6 +1,6 @@
 ## Дополнение к инвентаризации ветки расторжения от 1 декабря 2026
 
-В ветке 183 массовые операции. Повторная отправка актов и запись результата обновляют только текущую попытку по её ключу и состоянию. Задачи по подписи завершаются при получении подписанного экземпляра или разногласий. При записи протокола ссылки на файлы и событие аудита сохраняются в одной транзакции. Письменный отказ фиксируется со своим событием аудита.
+В ветке 183 массовые операции. Повторная отправка актов и запись результата обновляют только текущую попытку по её ключу и состоянию. Задачи по подписи завершаются при получении подписанного экземпляра, разногласий или при закрытии договора по решению руководителя с приложенной перепиской. При записи протокола ссылки на файлы и событие аудита сохраняются в одной транзакции. Письменный отказ фиксируется со своим событием аудита.
 
 Технические обновления в денежном журнале и банковском импорте удерживают существующие строки без изменения значений. Удаляются только старые адреса перед заменой адресов юридического лица. Обновления таймера останавливают интервалы удалённых сотрудников и закрытых задач. Очередь просрочек освобождает своё намерение доставки. У документа дела сохраняется отметка публикации после технической блокировки строки дела. Остальные позиции ниже отражают сдвиги строк ранее описанных операций.
 
@@ -14,14 +14,14 @@
 - `backend/Controllers/V2/CasesV2Controller.cs:5642`
 - `backend/Controllers/V2/CasesV2Controller.cs:5882`
 - `backend/Controllers/V2/CasesV2Controller.cs:6051`
-- `backend/Data/PaymentContext.cs:5071`
-- `backend/Data/PaymentContext.cs:5074`
-- `backend/Data/PaymentContext.cs:5082`
+- `backend/Data/PaymentContext.cs:5085`
+- `backend/Data/PaymentContext.cs:5088`
+- `backend/Data/PaymentContext.cs:5096`
 - `backend/Services/Banking/BankStatementImportService.cs:610`
 - `backend/Services/Banking/BankStatementImportService.cs:629`
 - `backend/Services/Banking/BankStatementImportService.cs:635`
 - `backend/Services/Clients/ReconciliationSignatureTasks.cs:208`
-- `backend/Services/Clients/TerminationReconciliationSignatureTasks.cs:166`
+- `backend/Services/Clients/TerminationReconciliationSignatureTasks.cs:174`
 - `backend/Services/MoneyOperationInvoiceAllocationService.cs:54`
 - `backend/Services/Notifications/PaymentOverdueNotificationDispatchProcessor.cs:106`
 

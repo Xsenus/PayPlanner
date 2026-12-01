@@ -65,7 +65,7 @@ public partial class ContractsController
                 .Select(item => new { item.SnapshotJson, item.ContentSha256 }).SingleAsync(ct);
             var archivedSource = DecodeTerminationReconciliationSnapshot(archive.SnapshotJson, archive.ContentSha256);
             if (archivedSource is null) return Conflict(new { message = "Сохранённый спорный акт недоступен для сверки." });
-            var calculation = await CalculateCurrentTerminationAcceptanceAsync(id, request.DraftId, request.DraftVersion, ct);
+            var calculation = await CalculateSavedTerminationReconciliationAsync(id, request.DraftId, request.DraftVersion, ct);
             if (calculation.Result is { } error) return error;
             var source = calculation.Value!;
             var checksum = HashReconciliationPreview(source);
@@ -156,7 +156,7 @@ public partial class ContractsController
             }
             if (request.Approve)
             {
-                var calculation = await CalculateCurrentTerminationAcceptanceAsync(id, request.DraftId, request.DraftVersion, ct);
+                var calculation = await CalculateSavedTerminationReconciliationAsync(id, request.DraftId, request.DraftVersion, ct);
                 if (calculation.Result is { } error) return error;
                 if (HashReconciliationPreview(calculation.Value!) != proposal.ContentSha256)
                     return Conflict(new { message = AcceptanceCalculationChanged });
@@ -174,7 +174,7 @@ public partial class ContractsController
         }, ct);
     }
 
-    private async Task<ActionResult<ReconciliationPreviewSource>> CalculateCurrentTerminationAcceptanceAsync(
+    private async Task<ActionResult<ReconciliationPreviewSource>> CalculateSavedTerminationReconciliationAsync(
         int id, Guid draftId, Guid draftVersion, CancellationToken ct)
     {
         var draft = await ActiveTerminationDrafts(id).AsNoTracking().SingleOrDefaultAsync(ct);

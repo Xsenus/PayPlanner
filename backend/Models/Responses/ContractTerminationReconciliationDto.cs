@@ -36,4 +36,7 @@ public sealed record ContractTerminationReconciliationVersionsDto(
 
 public sealed record ContractTerminationReconciliationSignatureDto(DateTime RecordedAtUtc);
 
-public sealed record ContractTerminationReconciliationReadinessDto(Guid VersionId);
+public sealed record ContractTerminationReconciliationReadinessDto(Guid VersionId, Guid? SignatureExceptionId = null);
+
+public sealed record ContractTerminationReconciliationSignatureExceptionDto(
+    DateTime? EligibleAfterUtc, bool CanApprove, Guid? ApprovalId = null, ContractTerminationConfirmationDto? Correspondence = null);

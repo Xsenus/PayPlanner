@@ -126,6 +126,8 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getClientsV2: vi.fn(),
     getContractTerminationCheck: vi.fn(),
     getContractTerminationReconciliationReadiness: vi.fn(),
+    getContractTerminationReconciliationSignatureException: vi.fn(),
+    approveContractTerminationReconciliationSignatureException: vi.fn(),
     getContractTerminationReconciliation: vi.fn(),
     getContractTerminationReconciliationVersions: vi.fn(),
     getContractTerminationReconciliationVersionSnapshot: vi.fn(),
@@ -240,6 +242,8 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.postContractTerminationReversal).mockReset();
     vi.mocked(apiService.terminateContract).mockReset();
     vi.mocked(apiService.getContractTerminationReconciliationReadiness).mockReset().mockResolvedValue({ versionId: closingVersionId });
+    vi.mocked(apiService.getContractTerminationReconciliationSignatureException).mockReset();
+    vi.mocked(apiService.approveContractTerminationReconciliationSignatureException).mockReset();
     vi.mocked(apiService.updateContract).mockReset();
     vi.mocked(apiService.downloadContractDocument).mockReset();
     vi.mocked(apiService.prepareDocumentPrint).mockReset().mockResolvedValue(new Blob(['contract print']));
@@ -1369,6 +1373,65 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.getContractTerminationReconciliationSignature).toHaveBeenCalledWith(77, 'draft-1', archived.id, expect.any(AbortSignal));
     await waitFor(() => expect(apiService.downloadCaseDocument).toHaveBeenCalledWith(55, 171, { signal: expect.any(AbortSignal) }));
     await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(signedPdf));
+  });
+
+  it('uses the manager decision and full correspondence only after the client response deadline', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.acts.canEdit = true;
+    rolePermissionsResult.cases.canEdit = true;
+    const draft = { ...closingDraft, terms: 'Условия расторжения', confirmation: evidence };
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
+      hasUnpaidInvoices: false, version: 'reviewed-invoices', draft,
+    });
+    const archived = {
+      id: closingVersionId, periodFrom: '2026-02-01', periodTo: draft.terminationDate, preparedAtUtc: '2026-05-20T11:15:00Z',
+      emailDelivery: { state: 'Sent' as const, recipient: 'counterparty@example.test', requestedAtUtc: '2026-05-20T11:20:00Z' },
+    };
+    vi.mocked(apiService.getContractTerminationReconciliationVersions).mockResolvedValue({ items: [archived], hasMore: false });
+    const deadline = { eligibleAfterUtc: '2026-06-03T11:20:00Z' };
+    vi.mocked(apiService.getContractTerminationReconciliationSignatureException)
+      .mockResolvedValueOnce({ ...deadline, canApprove: false }).mockResolvedValue({ ...deadline, canApprove: true });
+    vi.mocked(apiService.getContractTerminationReconciliationSignatureCases)
+      .mockResolvedValue({ items: [{ id: 55, title: evidence.caseTitle, canUpload: true }], hasMore: false });
+    const correspondence = { ...evidence, id: 172, fileName: 'correspondence.pdf' };
+    vi.mocked(apiService.getCaseDocuments).mockResolvedValue([{
+      ...evidenceDocument, id: correspondence.id, originalFileName: correspondence.fileName,
+    }]);
+    const approvalId = '33333333-2222-4444-5555-666666666666';
+    const readiness = vi.mocked(apiService.getContractTerminationReconciliationReadiness)
+      .mockRejectedValue(new ApiHttpFailure(409, 'Приложите подписанный акт.'));
+    const approve = vi.mocked(apiService.approveContractTerminationReconciliationSignatureException)
+      .mockImplementation(async () => {
+        readiness.mockResolvedValue({ versionId: closingVersionId, signatureExceptionId: approvalId });
+        return { ...deadline, canApprove: false, approvalId, correspondence };
+      });
+    vi.mocked(apiService.terminateContract).mockResolvedValue({ ...contractFixture, status: 'Terminated' });
+
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    const open = await form.findByRole('button', { name: 'Решение при отсутствии ответа' });
+    fireEvent.click(open);
+    expect(await form.findByText(/Решение может принять руководитель после/)).toBeTruthy();
+    expect(form.queryByRole('button', { name: 'Разрешить закрытие без подписи акта' })).toBeNull();
+    fireEvent.click(open);
+    fireEvent.click(open);
+    fireEvent.click(await form.findByRole('button', { name: 'Выбрать файл переписки' }));
+    fireEvent.change(await form.findByLabelText('Дело'), { target: { value: '55' } });
+    fireEvent.change(await form.findByLabelText('Документ дела'), { target: { value: '172' } });
+    fireEvent.click(form.getByRole('button', { name: 'Приложить выбранный документ' }));
+    const approveButton = form.getByRole<HTMLButtonElement>('button', { name: 'Разрешить закрытие без подписи акта' });
+    expect(approveButton.disabled).toBe(true);
+    fireEvent.click(form.getByRole('checkbox', { name: 'Клиент не ответил, полная переписка приложена.' }));
+    fireEvent.click(approveButton);
+    await waitFor(() => expect(approve).toHaveBeenCalledWith(77, closingVersionId, {
+      draftId: draft.id, draftVersion: draft.version, caseId: 55, documentId: 172, documentVersion: 3, confirmedNoReply: true,
+    }));
+    expect(await form.findByText('Руководитель разрешил закрытие по переписке.')).toBeTruthy();
+    fireEvent.click(form.getByRole('button', { name: 'Оформить расторжение' }));
+    await waitFor(() => expect(apiService.terminateContract).toHaveBeenCalledWith(77, draft.terminationDate,
+      draft.terms, null, null, 'reviewed-invoices', draft, evidence.id, closingVersionId, approvalId));
+    expect(dialogConfirmMock).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringContaining('Переписка уже приложена.') }));
   });
 
   it('stores one combined signed act and dispute protocol and keeps termination blocked', async () => {

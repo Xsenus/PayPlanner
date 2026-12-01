@@ -848,7 +848,8 @@ export function ContractDetailPage({
   };
 
   const submitTermination = async (input: ContractTerminationDraft, expectedVersion: string,
-    draft: SavedContractTerminationDraft, confirmationDocumentId: number, reconciliationVersionId: string, owner: DocumentDeliveryRead) => {
+    draft: SavedContractTerminationDraft, confirmationDocumentId: number, reconciliationVersionId: string, owner: DocumentDeliveryRead,
+    signatureExceptionId?: string) => {
     if (!canTerminate || !owner.isCurrent() || contract?.id !== contractId || workflowSaving || editMode) return;
     const operation = terminationOwner.begin('terminate');
     if (!operation) return;
@@ -866,7 +867,7 @@ export function ContractDetailPage({
       }
       const updated = await apiService.terminateContract(
         contractId, input.date, input.terms, input.reason || null, input.financialTerms || null, expectedVersion, draft,
-        confirmationDocumentId, reconciliationVersionId,
+        confirmationDocumentId, reconciliationVersionId, ...(signatureExceptionId ? [signatureExceptionId] : []),
       );
       if (!operation.isCurrent()) return;
       if (updated?.id !== contractId || updated.status !== 'Terminated') {
@@ -2380,8 +2381,9 @@ export function ContractDetailPage({
             }}
             onWaitingChange={waiting => setContract(current => current?.id === contractId
               ? { ...current, waitingForTerminationConfirmation: waiting } : current)}
-            onSubmit={(input, version, draft, confirmationDocumentId, reconciliationVersionId) =>
-              submitTermination(input, version, draft, confirmationDocumentId, reconciliationVersionId, terminationDraft.owner)} />
+            onSubmit={(input, version, draft, confirmationDocumentId, reconciliationVersionId, signatureExceptionId) =>
+              submitTermination(input, version, draft, confirmationDocumentId, reconciliationVersionId, terminationDraft.owner,
+                signatureExceptionId)} />
         ) : null}
       {imagePrintRequest && canView && canExport && contract.id === contractId && imagePrintRequest.scope === printScope && imagePrintRequest.documentId === contract.id ? (
         <DocumentImagePrintDialog key={`${contract.id}:${imagePrintRequest.generation}`} owner={imagePrintRequest.owner}

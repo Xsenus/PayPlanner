@@ -36,7 +36,7 @@ type Props = {
   onClose: (hasDraft: boolean, saved?: boolean) => void;
   onWaitingChange: (waiting: boolean) => void;
   onSubmit: (draft: ContractTerminationDraft, expectedVersion: string, savedDraft: SavedContractTerminationDraft,
-    confirmationDocumentId: number, reconciliationVersionId: string) => Promise<void>;
+    confirmationDocumentId: number, reconciliationVersionId: string, signatureExceptionId?: string) => Promise<void>;
 };
 
 const initialFields = (draft?: SavedContractTerminationDraft | null): ContractTerminationDraft => ({
@@ -98,7 +98,7 @@ export function ContractTerminationDialog({
   const [busy, setBusy] = useState<'save' | 'finish' | 'request' | 'suspension' | 'reversal' | null>(null);
   const [postedReversal, setPostedReversal] = useState('');
   const [readinessAttempt, setReadinessAttempt] = useState(0);
-  const [readiness, setReadiness] = useState<{ key: string; versionId?: string; message?: string }>();
+  const [readiness, setReadiness] = useState<{ key: string; versionId?: string; signatureExceptionId?: string; message?: string }>();
   const close = () => { if (!submission.current && owner.isCurrent()) onClose(Boolean(summary?.draft ?? baseDraft)); };
   const trapFocus = useModalFocusTrap(container, true, close);
 
@@ -135,6 +135,7 @@ export function ContractTerminationDialog({
     ? JSON.stringify([savedDraftId, savedDraftVersion, draft.date, readinessAttempt]) : '';
   const currentReadiness = readiness?.key === readinessKey ? readiness : undefined;
   const reconciliationVersionId = currentReadiness?.versionId;
+  const signatureExceptionId = currentReadiness?.signatureExceptionId;
 
   useEffect(() => {
     if (!readinessKey || !savedDraftId || !savedDraftVersion) return;
@@ -143,7 +144,8 @@ export function ContractTerminationDialog({
     void apiService.getContractTerminationReconciliationReadiness(contractId, savedDraftId, savedDraftVersion, draft.date, controller.signal)
       .then(result => {
         if (!isCurrent()) return;
-        setReadiness(result?.versionId ? { key: readinessKey, versionId: result.versionId }
+        setReadiness(result?.versionId ? { key: readinessKey, versionId: result.versionId,
+          signatureExceptionId: result.signatureExceptionId ?? undefined }
           : { key: readinessKey, message: 'CRM не подтвердила готовность акта сверки.' });
       }).catch(error => {
         if (!isCurrent()) return;
@@ -207,14 +209,15 @@ export function ContractTerminationDialog({
 
       if (!await confirm({
         title: 'Оформить расторжение договора?',
-        description: `Договор №${number} будет расторгнут с ${toRuDate(input.date)}. Условия сохранятся в карточке договора.`,
+        description: `Договор №${number} будет расторгнут с ${toRuDate(input.date)}. Условия сохранятся в карточке договора.`
+          + (signatureExceptionId ? ' В дело добавится отметка об отсутствии подписи. Переписка уже приложена.' : ''),
         confirmLabel: 'Оформить расторжение',
         cancelLabel: 'Вернуться к условиям',
         variant: 'danger',
       }) || !isCurrent()) return;
 
       if (confirmation && baseDraft && reconciliationVersionId)
-        await onSubmit(input, summary.version, baseDraft, confirmation.id, reconciliationVersionId);
+        await onSubmit(input, summary.version, baseDraft, confirmation.id, reconciliationVersionId, signatureExceptionId);
     } catch (error) {
       if (!isCurrent()) return;
       if (error instanceof ApiHttpFailure && error.status === 409) {
@@ -475,9 +478,10 @@ export function ContractTerminationDialog({
           {summary && !draftChanged ? (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
               <p role="status" className={reconciliationVersionId ? 'text-emerald-700' : 'text-slate-700'}>
-                {reconciliationVersionId ? 'Подписанный акт соответствует текущему расчёту.'
-                  : readinessKey ? currentReadiness?.message ?? 'Проверяем подписанный акт сверки…'
-                    : 'Сохраните черновик с выбранной датой и приложите подписанный акт для закрытия.'}
+                {signatureExceptionId ? 'Руководитель разрешил закрытие по переписке.'
+                  : reconciliationVersionId ? 'Подписанный акт соответствует текущему расчёту.'
+                    : readinessKey ? currentReadiness?.message ?? 'Проверяем акт сверки…'
+                      : 'Сохраните черновик с выбранной датой и приложите подписанный акт для закрытия.'}
               </p>
               {readinessKey && currentReadiness ? (
                 <button type="button" className="font-medium text-blue-700 underline"

@@ -12,6 +12,7 @@ public class TerminateContractRequest
     public Guid? DraftId { get; set; }
     public Guid? DraftVersion { get; set; }
     public Guid? ReconciliationVersionId { get; set; }
+    public Guid? SignatureExceptionId { get; set; }
 
     public int? ConfirmationDocumentId { get; set; }
 

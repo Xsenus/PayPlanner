@@ -276,6 +276,7 @@ public class PaymentContext : DbContext
     public DbSet<ContractTerminationReconciliationVersion> ContractTerminationReconciliationVersions => Set<ContractTerminationReconciliationVersion>();
     public DbSet<ContractTerminationReconciliationEmail> ContractTerminationReconciliationEmails => Set<ContractTerminationReconciliationEmail>();
     public DbSet<ContractTerminationReconciliationSignature> ContractTerminationReconciliationSignatures => Set<ContractTerminationReconciliationSignature>();
+    public DbSet<ContractTerminationReconciliationSignatureException> ContractTerminationReconciliationSignatureExceptions => Set<ContractTerminationReconciliationSignatureException>();
     public DbSet<ContractTerminationReconciliationObjection> ContractTerminationReconciliationObjections => Set<ContractTerminationReconciliationObjection>();
     public DbSet<ContractTerminationReconciliationRejection> ContractTerminationReconciliationRejections => Set<ContractTerminationReconciliationRejection>();
     public DbSet<ContractTerminationReconciliationAcceptance> ContractTerminationReconciliationAcceptances => Set<ContractTerminationReconciliationAcceptance>();
@@ -525,6 +526,19 @@ public class PaymentContext : DbContext
             entity.HasOne(signature => signature.SignedDocument).WithMany()
                 .HasForeignKey(signature => signature.SignedDocumentId).OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(signature => signature.SignedDocumentId).IsUnique();
+        });
+
+        modelBuilder.Entity<ContractTerminationReconciliationSignatureException>(entity =>
+        {
+            entity.HasKey(approval => approval.Id);
+            entity.Property(approval => approval.Id).ValueGeneratedNever();
+            entity.HasOne<ContractTerminationReconciliationVersion>().WithMany()
+                .HasForeignKey(approval => approval.VersionId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ClientCaseDocument>().WithMany()
+                .HasForeignKey(approval => approval.DocumentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(approval => approval.CaseId);
+            entity.HasIndex(approval => new { approval.VersionId, approval.DraftVersion, approval.SentAttemptId }).IsUnique()
+                .HasDatabaseName("IX_TerminationReconciliationSignatureException_Approval");
         });
 
         modelBuilder.Entity<ContractTerminationReconciliationObjection>(entity =>

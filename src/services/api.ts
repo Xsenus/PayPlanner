@@ -3912,9 +3912,25 @@ export class ApiService {
   async getContractTerminationReconciliationReadiness(
     id: number, draftId: string, draftVersion: string, date: string, signal: AbortSignal,
   ) {
-    return this.request<{ versionId: string }>(
+    return this.request<{ versionId: string; signatureExceptionId?: string | null }>(
       `/contracts/${id}/termination-reconciliation/readiness${buildQuery({ draftId, draftVersion, date })}`,
       { signal, cache: 'no-store' },
+    );
+  }
+
+  async getContractTerminationReconciliationSignatureException(id: number, draftId: string, versionId: string, signal?: AbortSignal) {
+    return this.request<ContractTerminationReconciliationSignatureException>(
+      `/contracts/${id}/termination-reconciliation/versions/${versionId}/signature-exception${buildQuery({ draftId })}`,
+      { signal, cache: 'no-store' },
+    );
+  }
+
+  async approveContractTerminationReconciliationSignatureException(id: number, versionId: string, input: {
+    draftId: string; draftVersion: string; caseId: number; documentId: number; documentVersion: number; confirmedNoReply: boolean;
+  }) {
+    return this.request<ContractTerminationReconciliationSignatureException>(
+      `/contracts/${id}/termination-reconciliation/versions/${versionId}/signature-exception`,
+      { method: 'POST', body: JSON.stringify(input), cache: 'no-store' },
     );
   }
 
@@ -4130,12 +4146,13 @@ export class ApiService {
     draft: Pick<SavedContractTerminationDraft, 'id' | 'version'>,
     confirmationDocumentId: number,
     reconciliationVersionId: string,
+    signatureExceptionId?: string,
   ) {
     return this.request<Contract>(`/contracts/${id}/terminate`, {
       method: 'POST',
       body: JSON.stringify({
         terminationDate, terms, reason, financialTerms, expectedVersion, draftId: draft.id, draftVersion: draft.version,
-        confirmationDocumentId, reconciliationVersionId,
+        confirmationDocumentId, reconciliationVersionId, signatureExceptionId,
       }),
     });
   }
@@ -10357,6 +10374,7 @@ import type {
   ContractTerminationReconciliationVersion,
   ContractTerminationReconciliationObjection,
   ContractTerminationReconciliationAcceptance,
+  ContractTerminationReconciliationSignatureException,
   ContractTerminationReconciliationDisputeFiles,
   ContractTerminationDisputeProtocolInput,
   ContractTerminationReconciliationRejection,
