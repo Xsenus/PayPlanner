@@ -188,6 +188,9 @@ try {
 
   phase = 'client-portal-preview';
   recordBrowserPhase('client-portal-preview');
+  await page.locator('summary').filter({ hasText: /^\s*Действия\s*$/ }).click();
+  await page.getByRole('button', { name: 'Управление делом', exact: true }).click();
+  await page.getByRole('heading', { name: 'Клиентский кабинет', exact: true }).waitFor();
   const previewButton = page.getByRole('button', { name: 'Посмотреть как клиент', exact: true });
   await previewButton.waitFor();
   const previewUrl = `${api.origin}/api/portal/admin/cases/${caseId}/preview`;
