@@ -3561,7 +3561,8 @@ export type ClientBalanceTransactionType =
   | 'Refund'
   | 'AdvanceFromCancelledInvoice'
   | 'UnallocatedAdvance'
-  | 'LateReceiptCredit';
+  | 'LateReceiptCredit'
+  | 'TerminationCredit';
 
 export type ClientBalanceDirection = 'Credit' | 'Debit';
 
@@ -3946,6 +3947,7 @@ export interface Contract {
   id: number;
   waitingForTerminationConfirmation?: boolean;
   hasTerminationRefund?: boolean;
+  hasTerminationBalanceCredit?: boolean;
   sellerCompanyId?: number | null;
   sellerBranchId?: number | null;
   /** Реквизиты стороны договора зафиксированы при выдаче документа. */
@@ -4190,6 +4192,7 @@ export interface RequestContractTerminationRefund {
   recipientName: string;
   recipientAccount: string;
   dueDate?: string;
+  replaceBalanceCredit?: boolean;
 }
 
 type ContractTerminationRefundOption = { id: number; name: string };
@@ -4211,8 +4214,37 @@ export interface ContractTerminationRefundReceipt {
 
 export interface ContractTerminationRefund {
   offer?: { amount: number; reconciliationVersionId: string; signatureExceptionId?: string | null; earliestDueDate: string;
-    bankAccounts: ContractTerminationRefundOption[]; accountants: ContractTerminationRefundOption[]; version: string } | null;
+    bankAccounts: ContractTerminationRefundOption[]; accountants: ContractTerminationRefundOption[]; version: string;
+    hasBalanceCredit?: boolean } | null;
   receipt?: ContractTerminationRefundReceipt | null;
+  message: string;
+}
+
+export interface RequestContractTerminationBalanceCredit {
+  draftId: string;
+  draftVersion: string;
+  reconciliationVersionId: string;
+  signatureExceptionId?: string | null;
+  version: string;
+  consentDocumentId: number;
+  consentDocumentVersion: number;
+  assigneeId: number;
+  confirmedConsent: boolean;
+}
+
+export interface ContractTerminationBalanceCreditReceipt {
+  amount: number;
+  assigneeId: number;
+  consent?: ContractTerminationConfirmation | null;
+  balanceTransactionId?: number | null;
+  followUpTaskId?: number | null;
+  draftVersion: string;
+}
+
+export interface ContractTerminationBalanceCredit {
+  offer?: { amount: number; reconciliationVersionId: string; signatureExceptionId?: string | null;
+    accountants: ContractTerminationRefundOption[]; version: string } | null;
+  receipt?: ContractTerminationBalanceCreditReceipt | null;
   message: string;
 }
 

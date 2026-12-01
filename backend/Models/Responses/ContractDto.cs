@@ -21,6 +21,7 @@ public class ContractDto
     public string Status { get; set; } = ContractStatus.Draft;
     public bool WaitingForTerminationConfirmation { get; set; }
     public bool HasTerminationRefund { get; set; }
+    public bool HasTerminationBalanceCredit { get; set; }
     public DateTime? SentForSigningAt { get; set; }
     public DateTime? ConcludedAt { get; set; }
     public bool IsOpenEnded { get; set; }

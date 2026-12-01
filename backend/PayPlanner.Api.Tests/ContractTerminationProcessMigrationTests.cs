@@ -872,9 +872,11 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task TerminationRefundMigrationProtectsRecordedRequestsOnRollback(bool postgres)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task TerminationOverpaymentMigrationProtectsRecordedRequestsOnRollback(bool postgres, bool balanceCredit)
     {
         await using var database = postgres ? await template.CreateDatabaseAsync("pp_term_refund_migration_") : null;
         await using var sqlite = postgres ? null : new SqliteConnection("Data Source=:memory:");
@@ -882,7 +884,9 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         await using PaymentContext db = postgres
             ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database!.ConnectionString).Options)
             : new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(sqlite!).UsePayPlannerSqliteMigrations().Options);
-        var previous = postgres ? "20261201174839_RecordTerminationScheduleReplacementPostgres" : "20261201174832_RecordTerminationScheduleReplacement";
+        var previous = balanceCredit
+            ? postgres ? "20261201181212_RecordContractTerminationRefundPostgres" : "20261201181205_RecordContractTerminationRefund"
+            : postgres ? "20261201174839_RecordTerminationScheduleReplacementPostgres" : "20261201174832_RecordTerminationScheduleReplacement";
         await db.Database.MigrateAsync(previous);
         var date = new DateTime(2026, 6, 1);
         var contract = new Contract { Number = "СИН-ВОЗВРАТ", Date = date };
@@ -910,6 +914,11 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         };
         db.Add(version);
         await db.SaveChangesAsync();
+        if (balanceCredit)
+        {
+            await TestBalanceCreditMigrationAsync();
+            return;
+        }
         await db.Database.MigrateAsync();
         Assert.False(db.Database.HasPendingModelChanges());
         Assert.Empty(await db.ContractTerminationRefunds.ToArrayAsync());
@@ -948,6 +957,46 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
             Assert.Equal(19, error.SqliteErrorCode);
         }
         Assert.Equal(task.Id, (await db.ContractTerminationRefunds.AsNoTracking().SingleAsync()).RefundTaskId);
+
+        async Task TestBalanceCreditMigrationAsync()
+        {
+            const int assignee = 31;
+            await TerminationEvidenceTestData.EnableCaseAccessAsync(db, assignee);
+            var old = new ClientBalanceTransaction
+            {
+                ClientId = proof.ClientCase.ClientId,
+                SellerCompanyId = company.Id,
+                Amount = 500m,
+                Type = ClientBalanceTransactionType.LateReceiptCredit,
+                Direction = ClientBalanceDirection.Credit,
+            };
+            db.Add(old);
+            await db.SaveChangesAsync();
+            await db.Database.MigrateAsync();
+            Assert.False(db.Database.HasPendingModelChanges());
+            await db.Database.MigrateAsync(previous);
+            await db.Database.MigrateAsync();
+            Assert.Equal(500m, (await db.ClientBalanceTransactions.AsNoTracking().SingleAsync()).Amount);
+            var credit = new ContractTerminationBalanceCredit
+            {
+                ProcessId = draft.Id,
+                ReconciliationVersionId = version.Id,
+                ClosingDocumentId = proof.Id,
+                ClosingDocumentVersion = proof.Version,
+                ConsentDocumentId = proof.Id,
+                ConsentDocumentVersion = proof.Version,
+                CompanyId = company.Id,
+                AssigneeId = assignee,
+                AmountMinor = 3_000_000,
+            };
+            db.Add(credit);
+            await db.SaveChangesAsync();
+            await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => db.ContractTerminationBalanceCredits
+                .ExecuteUpdateAsync(update => update.SetProperty(item => item.BalanceTransactionId, old.Id)));
+            await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => db.Database.MigrateAsync(previous));
+            Assert.Equal(credit.AmountMinor, (await db.ContractTerminationBalanceCredits.AsNoTracking().SingleAsync()).AmountMinor);
+            Assert.Equal(500m, (await db.ClientBalanceTransactions.AsNoTracking().SingleAsync()).Amount);
+        }
     }
 
     private static Task SeedPreviousDraftAsync(PaymentContext db, ContractTerminationProcess draft) =>

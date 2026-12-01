@@ -6,6 +6,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useAuth } from '../../contexts/AuthContext';
 import { useDocumentDeliveryOwner, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import { ContractTerminationRefundPanel } from './ContractTerminationRefundPanel';
+import { ContractTerminationBalanceCreditPanel } from './ContractTerminationBalanceCreditPanel';
 import { useDialog } from '../../hooks/useDialog';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
 import { DocumentSellerPicker } from '../Documents/DocumentSellerPicker';
@@ -1505,7 +1506,7 @@ export function ContractDetailPage({
             {contract.terminationTerms ? ` · ${contract.terminationTerms}` : ''}
             {contract.cancelledReason ? ` · ${contract.cancelledReason}` : ''}
           </div>
-          {contract.hasTerminationRefund && canTerminate && canViewPayments && canViewInvoices && rolePermissions.cases.canView ? (
+          {(contract.hasTerminationRefund || contract.hasTerminationBalanceCredit) && canTerminate && canViewPayments && canViewInvoices && rolePermissions.cases.canView ? (
             <div className="mt-2 space-y-2 text-sm">
               <button type="button" className="text-blue-700 underline" aria-expanded={refundViewer?.scope === terminationOwner.scope}
                 onClick={() => {
@@ -1514,9 +1515,12 @@ export function ContractDetailPage({
                     const owner = terminationOwner.capture();
                     if (owner) setRefundViewer({ scope: terminationOwner.scope, owner });
                   }
-                }}>Состояние возврата</button>
+                }}>{contract.hasTerminationBalanceCredit ? 'Зачисление переплаты на баланс' : 'Состояние возврата'}</button>
               {refundViewer?.scope === terminationOwner.scope
-                ? <ContractTerminationRefundPanel contractId={contract.id} owner={refundViewer.owner} /> : null}
+                ? contract.hasTerminationBalanceCredit
+                  ? <ContractTerminationBalanceCreditPanel contractId={contract.id} owner={refundViewer.owner} />
+                  : <ContractTerminationRefundPanel contractId={contract.id} owner={refundViewer.owner} />
+                : null}
             </div>
           ) : null}
           <div className="mt-2 text-sm">

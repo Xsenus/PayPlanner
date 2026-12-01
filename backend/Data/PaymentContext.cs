@@ -723,6 +723,31 @@ public class PaymentContext : DbContext
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
+        modelBuilder.Entity<ContractTerminationBalanceCredit>(entity =>
+        {
+            entity.ToTable("ContractTerminationBalanceCredits", table => table.HasCheckConstraint(
+                "CK_ContractTerminationBalanceCredits_Proof",
+                """
+                "AmountMinor" > 0 AND "ClosingDocumentVersion" > 0 AND "ConsentDocumentVersion" > 0
+                AND (("BalanceTransactionId" IS NULL AND "FollowUpTaskId" IS NULL)
+                    OR ("BalanceTransactionId" IS NOT NULL AND "FollowUpTaskId" IS NOT NULL))
+                """));
+            entity.HasKey(item => item.ProcessId);
+            entity.Property(item => item.ProcessId).ValueGeneratedNever();
+            entity.HasOne<ContractTerminationProcess>().WithOne().HasForeignKey<ContractTerminationBalanceCredit>(item => item.ProcessId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ContractTerminationReconciliationVersion>().WithMany().HasForeignKey(item => item.ReconciliationVersionId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ClientCaseDocument>().WithMany().HasForeignKey(item => item.ClosingDocumentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ClientCaseDocument>().WithMany().HasForeignKey(item => item.ConsentDocumentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<LegalEntity>().WithMany().HasForeignKey(item => item.CompanyId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<User>().WithMany().HasForeignKey(item => item.AssigneeId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.BalanceTransaction).WithOne()
+                .HasForeignKey<ContractTerminationBalanceCredit>(item => item.BalanceTransactionId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.FollowUpTask).WithOne()
+                .HasForeignKey<ContractTerminationBalanceCredit>(item => item.FollowUpTaskId).OnDelete(DeleteBehavior.Restrict);
+        });
+
         // ------------------ Contract ------------------
         modelBuilder.Entity<Contract>(entity =>
         {
@@ -1562,7 +1587,7 @@ public class PaymentContext : DbContext
                 t.HasCheckConstraint("CK_ClientBalanceTransactions_Owner",
                     "(\"ClientId\" IS NOT NULL AND \"LegalEntityId\" IS NULL) OR (\"ClientId\" IS NULL AND \"LegalEntityId\" IS NOT NULL)");
                 t.HasCheckConstraint("CK_ClientBalanceTransactions_LateReceiptCompany",
-                    "(\"Type\" <> 'LateReceiptCredit' OR (\"SellerCompanyId\" IS NOT NULL AND \"Direction\" = 'Credit')) AND (\"SellerCompanyId\" IS NULL OR \"Type\" IN ('LateReceiptCredit', 'CreditApplied'))");
+                    "(\"Type\" NOT IN ('LateReceiptCredit', 'TerminationCredit') OR (\"SellerCompanyId\" IS NOT NULL AND \"Direction\" = 'Credit')) AND (\"SellerCompanyId\" IS NULL OR \"Type\" IN ('LateReceiptCredit', 'TerminationCredit', 'CreditApplied'))");
             });
         });
 
@@ -5779,6 +5804,7 @@ public class PaymentContext : DbContext
     public DbSet<TerminationRemainderInvoice> TerminationRemainderInvoices => Set<TerminationRemainderInvoice>();
     public DbSet<TerminationScheduleReplacement> TerminationScheduleReplacements => Set<TerminationScheduleReplacement>();
     public DbSet<ContractTerminationRefund> ContractTerminationRefunds => Set<ContractTerminationRefund>();
+    public DbSet<ContractTerminationBalanceCredit> ContractTerminationBalanceCredits => Set<ContractTerminationBalanceCredit>();
     public DbSet<TerminationRetiredInstallment> TerminationRetiredInstallments => Set<TerminationRetiredInstallment>();
     public DbSet<InvoiceAccrualReversalLine> InvoiceAccrualReversalLines => Set<InvoiceAccrualReversalLine>();
 

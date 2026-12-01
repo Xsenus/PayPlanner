@@ -60,9 +60,10 @@ public partial class ContractsController
                 .OrderBy(item => item.FullName).ThenBy(item => item.Id)
                 .Select(item => new ContractTerminationRefundOptionDto(item.Id, item.FullName)).ToArrayAsync(ct);
             var earliest = await ResolveTerminationInvoiceDateAsync(ct);
+            var hasBalanceCredit = await ScopedTerminationBalanceCredits(id).AnyAsync(ct);
             var offer = new ContractTerminationRefundOfferDto(plan.Amount, plan.Act.VersionId,
                 plan.Act.SignatureExceptionId, earliest, accounts, accountants,
-                TerminationWorkProtector().Protect(TerminationRefundToken(draft, plan)));
+                TerminationWorkProtector().Protect(TerminationRefundToken(draft, plan)), hasBalanceCredit);
             await lease.CommitAsync(ct);
             return Ok(new ContractTerminationRefundDto(offer, null, accounts.Length == 0 || accountants.Length == 0
                 ? "Для возврата нужен доступный банковский счёт компании и бухгалтер с доступом к делу и платежам."
@@ -146,6 +147,10 @@ public partial class ContractsController
             var accountant = await TerminationRefundPolicy.Accountants(_db, financial.CompanyId)
                 .Where(item => item.Id == request.AssigneeId).Select(item => new { item.Id, item.FullName }).SingleOrDefaultAsync(ct);
             if (accountant is null) return Conflict(new { message = "Бухгалтеру нужен доступ к платежам, счетам и делу." });
+            var balanceCredit = await ScopedTerminationBalanceCredits(id).SingleOrDefaultAsync(ct);
+            if (balanceCredit is not null && (!request.ReplaceBalanceCredit || balanceCredit.ProcessId != draft.Id
+                    || balanceCredit.BalanceTransactionId.HasValue || balanceCredit.CompanyId != financial.CompanyId))
+                return Conflict(new { message = "Подтвердите замену зачисления на баланс денежным возвратом." });
 
             var now = TerminationObjectionTimestamp();
             var zone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, accountant.Id, ct);
@@ -206,9 +211,14 @@ public partial class ContractsController
                 RequestedAtUtc = now,
             };
             _db.ContractTerminationRefunds.Add(refund);
-            draft.Version = Guid.NewGuid();
-            draft.UpdatedAtUtc = now;
-            draft.UpdatedByUserId = actor;
+            if (balanceCredit is not null)
+            {
+                _db.ContractTerminationBalanceCredits.Remove(balanceCredit);
+                RecordTerminationBalanceCredit(id, balanceCredit, "TERM_BALANCE_CREDIT_REPLACED",
+                    "Вместо зачисления на баланс оформлен денежный возврат.", now);
+            }
+            if (!await AdvanceTerminationOverpaymentDraftAsync(draft, plan.Act, actor, now, ct))
+                return Conflict(new { message = RefundProofChanged });
             await _db.SaveChangesAsync(ct);
             _db.ObjectAuditEvents.Add(new ObjectAuditEvent
             {

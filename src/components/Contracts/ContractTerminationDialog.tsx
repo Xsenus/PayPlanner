@@ -100,6 +100,7 @@ export function ContractTerminationDialog({
   const [checkAttempt, setCheckAttempt] = useState(0);
   const [busy, setBusy] = useState<'save' | 'finish' | 'request' | 'suspension' | 'reversal' | 'package' | null>(null);
   const [workOpen, setWorkOpen] = useState(false);
+  const [overpaymentChoice, setOverpaymentChoice] = useState<'refund' | 'balance'>('refund');
   const [workPending, setWorkPending] = useState(false);
   const [postedReversal, setPostedReversal] = useState('');
   const [readinessAttempt, setReadinessAttempt] = useState(0);
@@ -423,6 +424,7 @@ export function ContractTerminationDialog({
               {workOpen && baseDraft && savedDateMatches && !draftChanged ? (
                 <ContractTerminationWorkPanel key={baseDraft.version} contractId={contractId} draftId={baseDraft.id}
                   draftVersion={baseDraft.version} settlementRevision={readinessAttempt} owner={owner} disabled={busy !== null}
+                  overpaymentChoice={overpaymentChoice} onOverpaymentChoice={setOverpaymentChoice}
                   onWorkingChanged={setWorkPending}
                   onConfirmed={(version, step) => {
                     setBaseDraft(previous => previous ? { ...previous, version, step: step ?? previous.step } : previous);

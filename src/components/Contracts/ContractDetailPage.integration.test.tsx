@@ -135,6 +135,8 @@ vi.mock('../../services/api', async (importOriginal) => ({
     replaceContractTerminationSchedule: vi.fn(),
     getContractTerminationRefund: vi.fn(),
     requestContractTerminationRefund: vi.fn(),
+    getContractTerminationBalanceCredit: vi.fn(),
+    prepareContractTerminationBalanceCredit: vi.fn(),
     keepContractTerminationDebt: vi.fn(),
     recordContractTerminationWorkDispute: vi.fn(),
     sendContractTerminationWorkDetails: vi.fn(),
@@ -1451,7 +1453,7 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
 
-  it('assigns a refund only after choosing a bank account, accountant and a case document', async () => {
+  it.each(['refund', 'balance'] as const)('prepares overpayment disposition %s with its required case document', async (mode) => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.tasks.canView = true;
     const draft = { ...closingDraft, terms: 'Клиенту вернуть переплату' };
@@ -1480,11 +1482,45 @@ describe('ContractDetailPage integration', () => {
       vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({ ...check, draft: { ...draft, version: 'refund-v2' } });
       return receipt;
     });
+    const readCredit = vi.mocked(apiService.getContractTerminationBalanceCredit);
+    readCredit.mockReset().mockResolvedValue({
+      message: 'Приложите письменное согласие',
+      offer: { amount: 30000, reconciliationVersionId: closingVersionId,
+        accountants: [{ id: 46, name: 'Бухгалтер' }], version: 'balance-v1' },
+    });
+    const prepareCredit = vi.mocked(apiService.prepareContractTerminationBalanceCredit);
+    prepareCredit.mockReset().mockImplementationOnce(async () => {
+      const receipt = { amount: 30000, assigneeId: 46, consent: evidence, draftVersion: 'balance-v2' };
+      readCredit.mockResolvedValue({ message: 'Выбрано зачисление при закрытии договора.', receipt });
+      vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({ ...check, draft: { ...draft, version: 'balance-v2' } });
+      return receipt;
+    });
 
     render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
     const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
     fireEvent.click(await form.findByRole('button', { name: 'Рассчитать фактически оказанные услуги' }));
+    if (mode === 'balance') {
+      fireEvent.click(await form.findByRole('button', { name: 'Зачислить на баланс клиента' }));
+      const save = await form.findByRole('button', { name: 'Сохранить зачисление при закрытии договора' }) as HTMLButtonElement;
+      fireEvent.change(form.getByLabelText('Ответственный за итоговый акт'), { target: { value: '46' } });
+      expect(save.disabled).toBe(true);
+      fireEvent.click(form.getByRole('button', { name: 'Выбрать письменное согласие клиента' }));
+      fireEvent.change(await form.findByLabelText('Дело'), { target: { value: '55' } });
+      fireEvent.change(await form.findByLabelText('Документ дела'), { target: { value: '171' } });
+      fireEvent.click(form.getByRole('button', { name: 'Приложить выбранный документ' }));
+      expect(save.disabled).toBe(true);
+      fireEvent.click(form.getByRole('checkbox', { name: 'Клиент письменно согласовал зачисление этой суммы на баланс' }));
+      fireEvent.click(save);
+      expect(await form.findByText('Выбрано зачисление при закрытии договора.')).toBeTruthy();
+      expect(prepareCredit).toHaveBeenCalledWith(77, {
+        draftId: draft.id, draftVersion: draft.version, reconciliationVersionId: closingVersionId,
+        signatureExceptionId: undefined, version: 'balance-v1', assigneeId: 46,
+        consentDocumentId: 171, consentDocumentVersion: 3, confirmedConsent: true,
+      }, expect.any(AbortSignal));
+      expect(apiService.terminateContract).not.toHaveBeenCalled();
+      return;
+    }
     const submit = await form.findByRole('button', { name: 'Назначить возврат бухгалтеру' }) as HTMLButtonElement;
     fireEvent.change(form.getByLabelText('Счёт компании для списания'), { target: { value: '71' } });
     fireEvent.change(form.getByLabelText('Ответственный бухгалтер'), { target: { value: '46' } });

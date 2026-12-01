@@ -384,6 +384,9 @@ public partial class ContractsController : ControllerBase
                     HasTerminationRefund = contract.Status == ContractStatus.Terminated
                         && _db.ContractTerminationRefunds.Any(refund => _db.ContractTerminationProcesses
                             .Any(process => process.Id == refund.ProcessId && process.ContractId == contract.Id)),
+                    HasTerminationBalanceCredit = contract.Status == ContractStatus.Terminated
+                        && _db.ContractTerminationBalanceCredits.Any(credit => credit.BalanceTransactionId.HasValue
+                            && _db.ContractTerminationProcesses.Any(process => process.Id == credit.ProcessId && process.ContractId == contract.Id)),
                     WaitingForTerminationConfirmation = contract.Status != ContractStatus.Cancelled
                         && contract.Status != ContractStatus.Terminated
                         && _db.ContractTerminationConfirmationRequests.Any(request => request.Process.ContractId == contract.Id
@@ -395,6 +398,7 @@ public partial class ContractsController : ControllerBase
                 dto.SellerSnapshotPolicy = sellerInfo.SellerSnapshotPolicy;
                 dto.WaitingForTerminationConfirmation = sellerInfo.WaitingForTerminationConfirmation;
                 dto.HasTerminationRefund = sellerInfo.HasTerminationRefund;
+                dto.HasTerminationBalanceCredit = sellerInfo.HasTerminationBalanceCredit;
                 dto.SellerSnapshotInfo = SellerLegalEntityComposer.ReadMetadata(sellerInfo.SellerSnapshotJson);
             }
             await ApplyFinancialSummariesAsync([dto], ct);
@@ -1394,6 +1398,8 @@ public partial class ContractsController : ControllerBase
         var evidence = await ReadAvailableTerminationEvidenceAsync(id, request.ConfirmationDocumentId, ct);
         var closingEvidence = evidence is null ? null
             : await ReadAvailableTerminationClosingProofAsync(id, request.DraftId, request.ReconciliationVersionId, request.SignatureExceptionId, ct);
+        var balanceConsent = closingEvidence is null ? null
+            : await ReadAvailableTerminationBalanceConsentAsync(id, request.DraftId, ct);
         var closingEvidenceError = request.SignatureExceptionId.HasValue ? SignatureExceptionFileRequired : SignedTerminationActUnavailable;
 
         return await FinancialSourceLease.RunAsync<ContractDto>(_db, async lease =>
@@ -1436,8 +1442,8 @@ public partial class ContractsController : ControllerBase
             if (draft is null || request.ReconciliationVersionId is null)
                 return Conflict(new { message = SignedTerminationActRequired });
             if (closingEvidence is null) return Conflict(new { message = closingEvidenceError });
-            await lease.AcquireTerminationEvidenceAsync([evidence.CaseId, closingEvidence.CaseId],
-                [evidence.Id, closingEvidence.Id], ct);
+            await lease.AcquireTerminationEvidenceAsync([evidence.CaseId, closingEvidence.CaseId, balanceConsent?.CaseId ?? 0],
+                [evidence.Id, closingEvidence.Id, balanceConsent?.Id ?? 0], ct);
             if (await ReadTerminationEvidenceAsync(id, evidence.Id, ct) != evidence)
                 return Conflict(new { message = InvalidTerminationConfirmation });
 
@@ -1455,7 +1461,7 @@ public partial class ContractsController : ControllerBase
                 return Conflict(new { message = closingEvidenceError });
             if (await CheckTerminationDebtDispositionAsync(contract, work, approvedAct, closingEvidence, reversals, ct) is { } debtError)
                 return debtError;
-            if (await CheckTerminationRefundAsync(contract, draft, work, approvedAct, closingEvidence, ct) is { } refundError)
+            if (await CheckTerminationOverpaymentAsync(contract, draft, work, approvedAct, closingEvidence, balanceConsent, post: true, ct) is { } refundError)
                 return refundError;
 
             var originalStatus = contract.Status;
@@ -1487,7 +1493,11 @@ public partial class ContractsController : ControllerBase
                 BuildContractChangeLabels(originalStatus, updatedContract.Status, originalValidUntil, updatedContract.ValidUntil, originalAmount, updatedContract.Amount),
                 ct);
             var dto = MapToDto(updatedContract);
-            dto.HasTerminationRefund = work?.Result is { Difference: < 0m, ConfirmedAtUtc: not null };
+            if (work?.Result is { Difference: < 0m, ConfirmedAtUtc: not null })
+            {
+                dto.HasTerminationBalanceCredit = balanceConsent is not null;
+                dto.HasTerminationRefund = !dto.HasTerminationBalanceCredit;
+            }
             return Ok(dto);
         }, ct);
     }
@@ -1801,6 +1811,8 @@ public partial class ContractsController : ControllerBase
                 return Conflict(new { message = InvoiceInstallmentSuspensions.ResumeBeforeClosing });
             if (await ScopedTerminationRefunds(id).AnyAsync(ct))
                 return Conflict(new { message = "По договору оформлен возврат. Его история должна сохраниться." });
+            if (await ScopedTerminationBalanceCredits(id).AnyAsync(ct))
+                return Conflict(new { message = "По договору выбрано зачисление переплаты. Его история должна сохраниться." });
             if (await ContractScheduleReplacements(id).AnyAsync(ct))
                 return Conflict(new { message = LockedTerminationSchedule });
             if (await ContractRemainderInvoices(id).AnyAsync(ct))

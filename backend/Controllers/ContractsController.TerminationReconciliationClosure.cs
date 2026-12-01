@@ -44,9 +44,11 @@ public partial class ContractsController
         return Ok(new ContractTerminationReconciliationReadinessDto(readiness.VersionId, readiness.SignatureExceptionId));
     }
 
-    private Task<ActionResult<TerminationReadinessProof>> ReadCurrentTerminationReadinessAsync(int id, Guid draftId, Guid draftVersion,
+    private async Task<ActionResult<TerminationReadinessProof>> ReadCurrentTerminationReadinessAsync(int id, Guid draftId, Guid draftVersion,
         DateOnly date, DataVisibilityAccess access, CancellationToken ct)
-        => FinancialSourceLease.RunAsync<TerminationReadinessProof>(_db, async lease =>
+    {
+        var consent = await ReadAvailableTerminationBalanceConsentAsync(id, draftId, ct);
+        return await FinancialSourceLease.RunAsync<TerminationReadinessProof>(_db, async lease =>
         {
             await lease.AcquireContractTerminationAsync(id, ct);
             var contract = await LoadEditableContractDetailAsync(id, ct);
@@ -73,11 +75,12 @@ public partial class ContractsController
                     await ReadTerminationReversalsAsync(contract, ct), ct) is { } debtError)
                 return debtError;
 
-            if (await CheckTerminationRefundAsync(contract, draft, work, act, proof, ct) is { } refundError)
+            if (await CheckTerminationOverpaymentAsync(contract, draft, work, act, proof, consent, post: false, ct) is { } refundError)
                 return refundError;
             await lease.CommitAsync(ct);
             return new TerminationReadinessProof(act.VersionId, act.Fingerprint, proof, act.SignatureExceptionId);
         }, ct);
+    }
 
     private sealed record TerminationReadinessProof(Guid VersionId, string Fingerprint, TerminationEvidence Proof, Guid? SignatureExceptionId = null);
 

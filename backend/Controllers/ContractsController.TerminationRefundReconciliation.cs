@@ -34,12 +34,17 @@ public partial class ContractsController
             if (read.Result is null) await lease.CommitAsync(ct);
             return read;
         }, ct);
-        if (final.Result is { } blocked) return blocked;
+        return final.Result is { } blocked ? blocked
+            : await RenderTerminationFinalReconciliationAsync(id, final.Value!, pdf, "refund-reconciliation", ct);
+    }
+
+    private async Task<IActionResult> RenderTerminationFinalReconciliationAsync(int id, ReconciliationPreviewSource source,
+        IInvoiceDocumentPdfService pdf, string filePrefix, CancellationToken ct)
+    {
         byte[] bytes;
         try
         {
-            var source = final.Value!;
-            bytes = await pdf.RenderAsync(ReviewedReconciliationAct.RenderTermination(source.Preview, source.ContractNumber), ct);
+            bytes = await pdf.RenderAsync(ReviewedReconciliationAct.RenderTermination(source.Preview, source.ContractNumber, final: true), ct);
         }
         catch (InvalidOperationException) when (!ct.IsCancellationRequested)
         {
@@ -47,7 +52,7 @@ public partial class ContractsController
         }
         if (bytes.Length > ReviewedReconciliationAct.MaxPdfBytes || !bytes.AsSpan().StartsWith("%PDF-"u8))
             return StatusCode(503, new { message = ReconciliationPdfUnavailable });
-        return File(bytes, "application/pdf", $"refund-reconciliation-{id}.pdf");
+        return File(bytes, "application/pdf", $"{filePrefix}-{id}.pdf");
     }
 
     private async Task<ActionResult<ContractTerminationRefundReceiptDto>> DescribeTerminationRefundAsync(Contract contract,
@@ -91,15 +96,21 @@ public partial class ContractsController
         var source = calculated.Value!;
         if (source.CompanyId != refund.CompanyId || source.Preview.Rows.Any(row => row.Kind == "refund" && row.SourceId == debit.Id))
             return Conflict(new { message = RefundProofChanged });
-        var preview = source.Preview;
         var row = new ContractTerminationReconciliationRowDto(day, "refund", debit.Id,
             debit.PaymentOrderNumber, debit.Amount, debit.Amount, 0m);
+        return AddTerminationFinalDisposition(source, row);
+    }
+
+    private static ReconciliationPreviewSource AddTerminationFinalDisposition(ReconciliationPreviewSource source,
+        ContractTerminationReconciliationRowDto row)
+    {
+        var preview = source.Preview;
         return source with
         {
             Preview = preview with
             {
-                ReturnedOrCredited = preview.ReturnedOrCredited + debit.Amount,
-                Balance = preview.Balance + debit.Amount,
+                ReturnedOrCredited = preview.ReturnedOrCredited + row.Debit,
+                Balance = preview.Balance + row.Debit,
                 Rows = preview.Rows.Append(row).OrderBy(item => item.Date).ThenBy(item => item.Kind, StringComparer.Ordinal)
                     .ThenBy(item => item.SourceId).ToArray(),
             },

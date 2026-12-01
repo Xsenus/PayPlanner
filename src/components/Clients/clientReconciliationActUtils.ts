@@ -58,6 +58,7 @@ const BALANCE_TRANSACTION_LABELS: Record<ClientBalanceTransaction["type"], strin
   Refund: "Возврат",
   AdvanceFromCancelledInvoice: "Аванс по аннулированному счету",
   LateReceiptCredit: "Поступление после сторно",
+  TerminationCredit: "Переплата при расторжении",
   UnallocatedAdvance: "Нераспределенный аванс",
 };
 
@@ -438,7 +439,9 @@ export function buildReconciliation({
       const payment = transaction.paymentId ? paymentById.get(transaction.paymentId) : null;
       const invoice = transaction.invoiceId ? invoiceByEntityId.get(transaction.invoiceId) : null;
 
-      if (!isThroughPeriodEnd(date, periodTo) || !matchesCompany(transaction.sellerCompanyId ?? payment?.sellerCompanyId ?? invoice?.sellerCompanyId)
+      // Moving a contract overpayment to the same company's client balance creates no new payment.
+      if (transaction.type === "TerminationCredit" || !isThroughPeriodEnd(date, periodTo)
+        || !matchesCompany(transaction.sellerCompanyId ?? payment?.sellerCompanyId ?? invoice?.sellerCompanyId)
         || (transaction.type === "LateReceiptCredit" && bankBalanceIds.has(transaction.id))) return;
       if (selectedCaseId) {
         const caseMatched =

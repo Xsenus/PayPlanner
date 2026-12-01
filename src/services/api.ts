@@ -3991,8 +3991,30 @@ export class ApiService {
   }
 
   async downloadContractTerminationRefundReconciliation(id: number, signal: AbortSignal) {
+    return this.downloadContractTerminationDispositionReconciliation(id, 'termination-refund', signal);
+  }
+
+  async getContractTerminationBalanceCredit(id: number, signal: AbortSignal) {
+    return this.request<import('../types').ContractTerminationBalanceCredit>('/contracts/' + id + '/termination-balance-credit', {
+      signal, cache: 'no-store',
+    });
+  }
+
+  async prepareContractTerminationBalanceCredit(id: number, input: import('../types').RequestContractTerminationBalanceCredit,
+    signal: AbortSignal) {
+    return this.request<import('../types').ContractTerminationBalanceCreditReceipt>('/contracts/' + id + '/termination-balance-credit', {
+      method: 'POST', body: JSON.stringify(input), signal, cache: 'no-store',
+    });
+  }
+
+  async downloadContractTerminationBalanceCreditReconciliation(id: number, signal: AbortSignal) {
+    return this.downloadContractTerminationDispositionReconciliation(id, 'termination-balance-credit', signal);
+  }
+
+  private async downloadContractTerminationDispositionReconciliation(id: number,
+    path: 'termination-refund' | 'termination-balance-credit', signal: AbortSignal) {
     const token = getAuthToken();
-    const response = await fetch(API_BASE_URL + '/contracts/' + id + '/termination-refund/reconciliation.pdf',
+    const response = await fetch(API_BASE_URL + '/contracts/' + id + '/' + path + '/reconciliation.pdf',
       { cache: 'no-store', signal, headers: token ? { Authorization: 'Bearer ' + token } : undefined });
     if (!response.ok) throw new Error(await extractResponseErrorMessage(response) || 'HTTP ' + response.status);
     return response.blob();

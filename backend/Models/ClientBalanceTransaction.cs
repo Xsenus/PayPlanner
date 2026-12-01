@@ -10,7 +10,8 @@ public enum ClientBalanceTransactionType
     Refund,
     AdvanceFromCancelledInvoice,
     UnallocatedAdvance,
-    LateReceiptCredit
+    LateReceiptCredit,
+    TerminationCredit
 }
 
 public enum ClientBalanceDirection

@@ -1980,7 +1980,7 @@ namespace PayPlanner.Api.Migrations
 
                     b.ToTable("ClientBalanceTransactions", t =>
                         {
-                            t.HasCheckConstraint("CK_ClientBalanceTransactions_LateReceiptCompany", "(\"Type\" <> 'LateReceiptCredit' OR (\"SellerCompanyId\" IS NOT NULL AND \"Direction\" = 'Credit')) AND (\"SellerCompanyId\" IS NULL OR \"Type\" IN ('LateReceiptCredit', 'CreditApplied'))");
+                            t.HasCheckConstraint("CK_ClientBalanceTransactions_LateReceiptCompany", "(\"Type\" NOT IN ('LateReceiptCredit', 'TerminationCredit') OR (\"SellerCompanyId\" IS NOT NULL AND \"Direction\" = 'Credit')) AND (\"SellerCompanyId\" IS NULL OR \"Type\" IN ('LateReceiptCredit', 'TerminationCredit', 'CreditApplied'))");
 
                             t.HasCheckConstraint("CK_ClientBalanceTransactions_Owner", "(\"ClientId\" IS NOT NULL AND \"LegalEntityId\" IS NULL) OR (\"ClientId\" IS NULL AND \"LegalEntityId\" IS NOT NULL)");
                         });
@@ -4881,6 +4881,68 @@ namespace PayPlanner.Api.Migrations
                         .HasDatabaseName("IX_ContractPayments_PaymentId");
 
                     b.ToTable("ContractPayments", (string)null);
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationBalanceCredit", b =>
+                {
+                    b.Property<Guid>("ProcessId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("AmountMinor")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("AssigneeId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("BalanceTransactionId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ClosingDocumentId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ClosingDocumentVersion")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("CompanyId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ConsentDocumentId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ConsentDocumentVersion")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("FollowUpTaskId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("ReconciliationVersionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("SignatureExceptionId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ProcessId");
+
+                    b.HasIndex("AssigneeId");
+
+                    b.HasIndex("BalanceTransactionId")
+                        .IsUnique();
+
+                    b.HasIndex("ClosingDocumentId");
+
+                    b.HasIndex("CompanyId");
+
+                    b.HasIndex("ConsentDocumentId");
+
+                    b.HasIndex("FollowUpTaskId")
+                        .IsUnique();
+
+                    b.HasIndex("ReconciliationVersionId");
+
+                    b.ToTable("ContractTerminationBalanceCredits", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ContractTerminationBalanceCredits_Proof", "\"AmountMinor\" > 0 AND \"ClosingDocumentVersion\" > 0 AND \"ConsentDocumentVersion\" > 0\nAND ((\"BalanceTransactionId\" IS NULL AND \"FollowUpTaskId\" IS NULL)\n    OR (\"BalanceTransactionId\" IS NOT NULL AND \"FollowUpTaskId\" IS NOT NULL))");
+                        });
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationConfirmationRequest", b =>
@@ -15895,6 +15957,59 @@ namespace PayPlanner.Api.Migrations
                     b.Navigation("Contract");
 
                     b.Navigation("Payment");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationBalanceCredit", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("AssigneeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.ClientBalanceTransaction", "BalanceTransaction")
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationBalanceCredit", "BalanceTransactionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PayPlanner.Api.Models.ClientCaseDocument", null)
+                        .WithMany()
+                        .HasForeignKey("ClosingDocumentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.LegalEntity", null)
+                        .WithMany()
+                        .HasForeignKey("CompanyId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.ClientCaseDocument", null)
+                        .WithMany()
+                        .HasForeignKey("ConsentDocumentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.TaskJournalItem", "FollowUpTask")
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationBalanceCredit", "FollowUpTaskId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationProcess", null)
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationBalanceCredit", "ProcessId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationReconciliationVersion", null)
+                        .WithMany()
+                        .HasForeignKey("ReconciliationVersionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("BalanceTransaction");
+
+                    b.Navigation("FollowUpTask");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationConfirmationRequest", b =>

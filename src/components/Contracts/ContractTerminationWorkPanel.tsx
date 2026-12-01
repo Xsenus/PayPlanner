@@ -12,6 +12,7 @@ import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { ContractTerminationWorkDisputePanel } from './ContractTerminationWorkDisputePanel';
 import { ContractTerminationDebtPanel } from './ContractTerminationDebtPanel';
 import { ContractTerminationRefundPanel } from './ContractTerminationRefundPanel';
+import { ContractTerminationBalanceCreditPanel } from './ContractTerminationBalanceCreditPanel';
 
 type Props = {
   contractId: number;
@@ -20,6 +21,8 @@ type Props = {
   settlementRevision: number;
   owner: DocumentDeliveryRead;
   disabled: boolean;
+  overpaymentChoice: 'refund' | 'balance';
+  onOverpaymentChoice: (choice: 'refund' | 'balance') => void;
   onConfirmed: (version: string, step?: SavedContractTerminationDraft['step']) => void;
   onWorkingChanged: (working: boolean) => void;
 };
@@ -65,7 +68,8 @@ function workState(source: ContractTerminationWorkReview) {
   }))];
 }
 
-export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion, settlementRevision, owner, disabled, onConfirmed, onWorkingChanged }: Props) {
+export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion, settlementRevision, owner, disabled,
+  overpaymentChoice, onOverpaymentChoice, onConfirmed, onWorkingChanged }: Props) {
   const [source, setSource] = useState<ContractTerminationWorkReview>();
   const [rows, setRows] = useState<Row[]>([]);
   const [mode, setMode] = useState<ContractTerminationWorkMode>('all');
@@ -339,15 +343,30 @@ export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion
         {source.saved || source.dispute ? <ContractTerminationWorkDisputePanel contractId={contractId} draftId={draftId}
           draftVersion={draftVersion} owner={owner} dispute={source.dispute} canReview={Boolean(source.saved?.confirmedAtUtc && !source.needsReview && !preview)}
           disabled={locked} onRefresh={() => setAttempt(value => value + 1)} submit={changeDispute} /> : null}
-        {source.saved?.settlement === 'overpayment' && !preview && !source.needsReview && (!source.dispute || source.dispute.resolvedAtUtc)
-          ? <ContractTerminationRefundPanel contractId={contractId} owner={owner}
+          {source.saved?.settlement === 'overpayment' && !preview && !source.needsReview && (!source.dispute || source.dispute.resolvedAtUtc)
+            ? <div className="space-y-2">
+              <div className="flex flex-wrap gap-3" role="group" aria-label="Как оформить переплату">
+                <button type="button" className="text-blue-700 underline disabled:opacity-50" disabled={locked}
+                  aria-pressed={overpaymentChoice === 'refund'} onClick={() => onOverpaymentChoice('refund')}>Вернуть деньгами</button>
+                <button type="button" className="text-blue-700 underline disabled:opacity-50" disabled={locked}
+                  aria-pressed={overpaymentChoice === 'balance'} onClick={() => onOverpaymentChoice('balance')}>Зачислить на баланс клиента</button>
+              </div>
+              {overpaymentChoice === 'refund' ? <ContractTerminationRefundPanel contractId={contractId} owner={owner}
               revision={draftVersion + ':' + settlementRevision} disabled={locked}
               onRequest={input => void submit('Не удалось назначить возврат.', async (signal, current) => {
                 const refund = await apiService.requestContractTerminationRefund(contractId, { ...input, draftId, draftVersion }, signal);
                 if (!current()) return;
                 if (!refund.draftVersion || refund.taskId <= 0) throw new Error('CRM не подтвердила задачу возврата.');
                 onConfirmed(refund.draftVersion);
-              })} />
+                })} /> : <ContractTerminationBalanceCreditPanel contractId={contractId} owner={owner}
+                revision={draftVersion + ':' + settlementRevision} disabled={locked}
+                onPrepare={input => void submit('Не удалось сохранить зачисление переплаты.', async (signal, current) => {
+                  const credit = await apiService.prepareContractTerminationBalanceCredit(contractId, { ...input, draftId, draftVersion }, signal);
+                  if (!current()) return;
+                  if (!credit.draftVersion || credit.amount <= 0) throw new Error('CRM не подтвердила зачисление при закрытии.');
+                  onConfirmed(credit.draftVersion);
+                })} />}
+            </div>
           : null}
         {source.saved?.settlement === 'debt' && !preview && !source.needsReview && (!source.dispute || source.dispute.resolvedAtUtc)
           ? <ContractTerminationDebtPanel key={debtReload} contractId={contractId} draftId={draftId} draftVersion={draftVersion}

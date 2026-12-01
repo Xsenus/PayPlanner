@@ -31,6 +31,7 @@ export function ContractTerminationRefundPanel({ contractId, owner, revision, di
   const [recipientName, setRecipientName] = useState('');
   const [recipientAccount, setRecipientAccount] = useState('');
   const [dueDate, setDueDate] = useState('');
+  const [replaceBalanceCredit, setReplaceBalanceCredit] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const download = useRef<AbortController | null>(null);
   const readCases = useCallback((search: string, page: number, signal: AbortSignal) =>
@@ -43,6 +44,7 @@ export function ContractTerminationRefundPanel({ contractId, owner, revision, di
       if (!current()) return;
       setRefund(result);
       setError('');
+      setReplaceBalanceCredit(false);
       if (result.receipt) setRecipientAccount('');
     }).catch(failure => {
       if (current()) setError(extractDisplayErrorMessage(failure, 'Не удалось загрузить возврат.'));
@@ -73,7 +75,8 @@ export function ContractTerminationRefundPanel({ contractId, owner, revision, di
   const receipt = refund?.receipt;
   const canRequest = Boolean(offer && proof && offer.bankAccounts.some(item => item.id === moneyAccountId)
     && offer.accountants.some(item => item.id === assigneeId) && recipientName.trim().length >= 4
-    && /^[0-9]{20}$/.test(recipientAccount.replace(/\s/g, '')) && (!dueDate || dueDate >= offer.earliestDueDate));
+    && /^[0-9]{20}$/.test(recipientAccount.replace(/\s/g, '')) && (!dueDate || dueDate >= offer.earliestDueDate)
+    && (!offer.hasBalanceCredit || replaceBalanceCredit));
   return (
     <section className="space-y-2 border-t border-slate-200 pt-2" aria-label="Возврат переплаты">
       {error ? <p role="alert">{error}</p> : null}
@@ -91,6 +94,7 @@ export function ContractTerminationRefundPanel({ contractId, owner, revision, di
       </> : null}
       {offer && onRequest ? <fieldset disabled={disabled || Boolean(error)} className="grid gap-2">
         <legend>К возврату {money(offer.amount)}</legend>
+        {offer.hasBalanceCredit ? <p>В черновике уже выбрано зачисление на баланс клиента.</p> : null}
         <label className="grid gap-1">Счёт компании для списания
           <select className={field} value={moneyAccountId || ''} onChange={event => setMoneyAccountId(Number(event.target.value))}>
             <option value="">Выберите счёт</option>
@@ -119,6 +123,11 @@ export function ContractTerminationRefundPanel({ contractId, owner, revision, di
           <input className={field} type="date" min={offer.earliestDueDate} value={dueDate} onChange={event => setDueDate(event.target.value)} />
           <span className="text-slate-600">По умолчанию 10 рабочих дней.</span>
         </label>
+        {offer.hasBalanceCredit ? <label className="flex items-center gap-2">
+          <input type="checkbox" checked={replaceBalanceCredit}
+            onChange={event => setReplaceBalanceCredit(event.target.checked)} />
+          Заменить зачисление на баланс денежным возвратом
+        </label> : null}
         <button type="button" className={action + ' justify-self-start'} disabled={!canRequest} onClick={() => {
           if (!proof || !canRequest) return;
           onRequest({
@@ -132,6 +141,7 @@ export function ContractTerminationRefundPanel({ contractId, owner, revision, di
             recipientName: recipientName.trim(),
             recipientAccount,
             dueDate: dueDate || undefined,
+            ...(offer.hasBalanceCredit ? { replaceBalanceCredit } : {}),
           });
         }}>Назначить возврат бухгалтеру</button>
       </fieldset> : null}

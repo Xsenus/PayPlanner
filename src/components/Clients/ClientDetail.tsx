@@ -322,6 +322,7 @@ const CLIENT_BALANCE_TRANSACTION_LABELS: Record<
   Refund: "Возврат",
   AdvanceFromCancelledInvoice: "Аванс по аннулированному счёту",
   LateReceiptCredit: "Поступление после сторно",
+  TerminationCredit: "Переплата при расторжении",
   UnallocatedAdvance: "Нераспределенный аванс",
 };
 

@@ -79,7 +79,7 @@ internal static class ReviewedReconciliationAct
         return html.ToString();
     }
 
-    public static string RenderTermination(ContractTerminationReconciliationDto act, string contract)
+    public static string RenderTermination(ContractTerminationReconciliationDto act, string contract, bool final = false)
     {
         var html = new StringBuilder("""
             <!doctype html><html lang="ru"><meta charset="utf-8"><title>Акт сверки при расторжении</title>
@@ -92,6 +92,7 @@ internal static class ReviewedReconciliationAct
             .money { text-align: right; } tr,.signature { break-inside: avoid; } .signature { margin-top: 24px; }
             </style><h1>Акт сверки взаимных расчётов при расторжении договора</h1>
             """);
+        if (final) html.Append(act.Balance == 0m ? "<p>Расчёты завершены</p>" : "<p>Итоговая сверка после распоряжения переплатой</p>");
         html.Append($"<p>{Encode(act.CompanyName)} и {Encode(act.CounterpartyName)}<br>Договор № {Encode(contract)}<br>");
         html.Append($"Период с {Date(act.From)} по {Date(act.Through)}. Валюта расчётов: рубли.</p>");
         html.Append($"<p>Начальное сальдо: {Money(act.OpeningBalance)}</p>");
