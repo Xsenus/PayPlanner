@@ -691,6 +691,36 @@ public class ContactsControllerTests
     }
 
     [Fact]
+    public async Task YealinkPublisherUsesSeparateHeaderTokenAndDoesNotCacheTheBook()
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateClientUserAsync(db, "phonebook-publisher", true, true, true, true, true);
+        var active = await CreateExternalContactAsync(db, user.Id, "Включённый контакт", "79990000001");
+        var revoked = await CreateExternalContactAsync(db, user.Id, "Исключённый контакт", "79990000002");
+        revoked.SyncToPhonebook = false;
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, user.Id, new Dictionary<string, string?>
+        {
+            ["Phonebook:Token"] = "ordinary-phone-test-token",
+            ["Phonebook:PublisherToken"] = "publisher-test-token",
+        });
+
+        Assert.IsType<NotFoundResult>(await controller.GetYealinkPhonebookForPublishing(CancellationToken.None));
+        controller.Request.Headers["X-Phonebook-Token"] = "ordinary-phone-test-token";
+        Assert.IsType<NotFoundResult>(await controller.GetYealinkPhonebookForPublishing(CancellationToken.None));
+        controller.Request.Headers["X-Phonebook-Token"] = new Microsoft.Extensions.Primitives.StringValues(
+            ["publisher-test-token", "ordinary-phone-test-token"]);
+        Assert.IsType<NotFoundResult>(await controller.GetYealinkPhonebookForPublishing(CancellationToken.None));
+        Assert.IsType<NotFoundResult>(await controller.GetYealinkRemotePhonebook("publisher-test-token", CancellationToken.None));
+
+        controller.Request.Headers["X-Phonebook-Token"] = "publisher-test-token";
+        var published = Assert.IsType<ContentResult>(await controller.GetYealinkPhonebookForPublishing(CancellationToken.None));
+        Assert.Contains(active.FullName, published.Content);
+        Assert.DoesNotContain(revoked.FullName, published.Content);
+        Assert.Equal("private, no-store", controller.Response.Headers.CacheControl);
+    }
+
+    [Fact]
     public async Task GetAll_WithAllScope_ReturnsContactsAcrossResponsibles()
     {
         await using var db = await CreateContextAsync();

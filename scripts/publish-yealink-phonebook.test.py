@@ -1,0 +1,213 @@
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError
+from xml.etree import ElementTree as ET
+import hashlib
+import importlib.util
+import os
+import stat
+import tempfile
+import unittest
+
+
+spec = importlib.util.spec_from_file_location("phonebook", Path(__file__).with_name("publish-yealink-phonebook.py"))
+phonebook = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(phonebook)
+
+SOURCE = "https://crm.example.test/api/contacts/phonebook/yealink"
+ENTRY = '<Unit Name="Анна &amp; Партнёры" Phone1="71110000001" Phone2="71110000002" />'.encode()
+SOURCE_BOOK = b'<YealinkIPPhoneBook><Title>CRM</Title><Menu Name="CRM">' + ENTRY + b'</Menu></YealinkIPPhoneBook>'
+OLD_BOOK = b'<YealinkIPPhoneBook><Title>Office</Title><Menu Name="Office"><Unit Name="Old" Phone1="71110000003"/></Menu></YealinkIPPhoneBook>'
+OLD_DIRECTORY = b'<YealinkIPPhoneDirectory><Title>Office</Title><DirectoryEntry><Name>Old</Name><Telephone>71110000003</Telephone></DirectoryEntry></YealinkIPPhoneDirectory>'
+
+
+class PhonebookPublicationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        base = Path(self.temp.name)
+        self.site = base / "site"
+        self.site.mkdir()
+        self.private = base / "private"
+        self.private.mkdir(mode=0o700)
+        token = self.private / "publisher-token"
+        token.write_text("test-publisher-token\n", encoding="ascii")
+        token.chmod(0o600)
+        self.target = self.site / "RemotePhonebook.xml"
+        self.target.write_bytes(OLD_BOOK)
+        self.target.chmod(0o640)
+        self.backup = self.private / "previous-book.xml"
+
+    def execute(self, published=False, book=SOURCE_BOOK):
+        with patch.object(phonebook, "fetch_export", return_value=book) as fetch:
+            result = phonebook.run(SOURCE, self.target, self.private, self.site, published, 1024 * 1024)
+            fetch.assert_called_once_with(SOURCE, "test-publisher-token", 1024 * 1024)
+            return result
+
+    def test_default_preflight_preserves_files(self):
+        result = self.execute()
+        self.assertEqual(result["status"], "checked")
+        self.assertEqual(result["contacts"], 1)
+        self.assertEqual((result["previousContacts"], result["added"], result["removed"]), (1, 1, 1))
+        self.assertEqual(result["previousSha256"], hashlib.sha256(OLD_BOOK).hexdigest())
+        self.assertEqual(self.target.read_bytes(), OLD_BOOK)
+        self.assertFalse(self.backup.exists())
+        self.assertFalse((self.private / "publish.lock").exists())
+
+    def test_publishes_utf8_phones_and_preserves_menu_and_private_backup(self):
+        result = self.execute(published=True)
+        self.assertEqual(result["status"], "published")
+        self.assertEqual(self.backup.read_bytes(), OLD_BOOK)
+        repeated = self.execute(published=True)
+        self.assertEqual(repeated["status"], "unchanged")
+        self.assertEqual((repeated["previousContacts"], repeated["added"], repeated["removed"]), (1, 0, 0))
+        self.assertEqual(repeated["previousSha256"], repeated["sha256"])
+        self.assertEqual(repeated["sha256"], result["sha256"])
+        self.assertEqual(self.backup.read_bytes(), OLD_BOOK)
+        root = ET.fromstring(self.target.read_bytes())
+        self.assertEqual(root.find("Title").text, "Office")
+        menu = root.find("Menu")
+        self.assertEqual(menu.attrib["Name"], "Office")
+        self.assertEqual(menu[0].attrib,
+                         {"Name": "Анна & Партнёры", "Phone1": "71110000001", "Phone2": "71110000002"})
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o640)
+            self.assertEqual(stat.S_IMODE(self.backup.stat().st_mode), 0o600)
+
+    def test_keeps_directory_format_for_phones_using_directory_entries(self):
+        self.target.write_bytes(OLD_DIRECTORY)
+        result = self.execute(published=True)
+        self.assertEqual(result["format"], "YealinkIPPhoneDirectory")
+        self.assertEqual((result["previousContacts"], result["added"], result["removed"]), (1, 1, 1))
+        root = ET.fromstring(self.target.read_bytes())
+        self.assertEqual(root.find("Title").text, "Office")
+        entry, = root.findall("DirectoryEntry")
+        self.assertEqual(entry.find("Name").text, "Анна & Партнёры")
+        self.assertEqual([phone.text for phone in entry.findall("Telephone")], ["71110000001", "71110000002"])
+        self.assertEqual(self.backup.read_bytes(), OLD_DIRECTORY)
+
+    def test_full_export_replaces_revoked_contacts_and_keeps_last_row(self):
+        units = b"".join(f'<Unit Name="Contact {i}" Phone1="711100{i:05d}"/>'.encode() for i in range(2050))
+        content = b'<YealinkIPPhoneBook><Menu Name="CRM">' + units + b'</Menu></YealinkIPPhoneBook>'
+        result = self.execute(published=True, book=content)
+        self.assertEqual(result["contacts"], 2050)
+        menu = ET.fromstring(self.target.read_bytes()).find("Menu")
+        self.assertEqual(len(menu), 2050)
+        self.assertEqual(menu[-1].get("Name"), "Contact 2049")
+        self.assertIsNone(menu.find("Unit[@Name='Old']"))
+        emptied = self.execute(published=True, book=b'<YealinkIPPhoneBook><Menu Name="CRM"/></YealinkIPPhoneBook>')
+        self.assertEqual(emptied["contacts"], 0)
+        self.assertEqual((emptied["previousContacts"], emptied["added"], emptied["removed"]), (2050, 0, 2050))
+        self.assertEqual(len(ET.fromstring(self.target.read_bytes()).find("Menu")), 0)
+
+    def test_preflight_counts_duplicate_rows_without_reporting_contact_details(self):
+        existing = b'<YealinkIPPhoneBook><Menu Name="Office">' + ENTRY * 2 + b'</Menu></YealinkIPPhoneBook>'
+        self.target.write_bytes(existing)
+        result = self.execute()
+
+        self.assertEqual((result["contacts"], result["previousContacts"], result["added"], result["removed"]), (1, 2, 0, 1))
+        self.assertNotIn("Партнёры", str(result))
+        self.assertNotIn("71110000001", str(result))
+        self.assertEqual(self.target.read_bytes(), existing)
+        self.assertFalse(self.backup.exists())
+
+    def test_refuses_excel_or_unknown_layout_before_replacement(self):
+        for export, existing, error in (
+            (SOURCE_BOOK, b"PK\x03\x04 XLSX", "destination_xml_invalid"),
+            (SOURCE_BOOK, b'<YealinkIPPhoneBook><Menu Name="Office" URL="dept.xml"/></YealinkIPPhoneBook>',
+             "destination_schema_unknown"),
+            (b"<html>Sign in</html>", OLD_BOOK, "source_schema_unknown"),
+            (b'<!DOCTYPE book><YealinkIPPhoneBook><Menu Name="CRM"/></YealinkIPPhoneBook>', OLD_BOOK,
+             "source_xml_invalid"),
+        ):
+            with self.subTest(error=error):
+                self.target.write_bytes(existing)
+                with self.assertRaisesRegex(phonebook.PublishError, error):
+                    self.execute(published=True, book=export)
+                self.assertEqual(self.target.read_bytes(), existing)
+                self.assertFalse(self.backup.exists())
+
+    def test_an_unsupported_destination_never_requests_the_export(self):
+        self.target.write_bytes(b"Not the book")
+        with patch.object(phonebook, "fetch_export") as fetch:
+            with self.assertRaisesRegex(phonebook.PublishError, "destination_xml_invalid"):
+                phonebook.run(SOURCE, self.target, self.private, self.site, True, 4096)
+        fetch.assert_not_called()
+        self.assertEqual(self.target.read_bytes(), b"Not the book")
+        self.assertFalse(self.backup.exists())
+
+    def test_fetch_failure_and_concurrent_writer_leave_the_destination_intact(self):
+        with patch.object(phonebook, "fetch_export", side_effect=phonebook.PublishError("source_http_404")):
+            with self.assertRaisesRegex(phonebook.PublishError, "source_http_404"):
+                phonebook.run(SOURCE, self.target, self.private, self.site, True, 4096)
+        self.assertEqual(self.target.read_bytes(), OLD_BOOK)
+        self.assertFalse(self.backup.exists())
+
+        def update_during_fetch(*_arguments):
+            self.target.write_bytes(OLD_DIRECTORY)
+            return SOURCE_BOOK
+
+        for publish in (False, True):
+            with self.subTest(publish=publish):
+                self.target.write_bytes(OLD_BOOK)
+                with patch.object(phonebook, "fetch_export", side_effect=update_during_fetch):
+                    with self.assertRaisesRegex(phonebook.PublishError, "destination_changed"):
+                        phonebook.run(SOURCE, self.target, self.private, self.site, publish, 4096)
+                self.assertEqual(self.target.read_bytes(), OLD_DIRECTORY)
+                self.assertFalse(self.backup.exists())
+                self.assertFalse(list(self.site.glob("*.tmp")))
+
+    def test_rejects_public_token_directory_before_fetching(self):
+        with patch.object(phonebook, "fetch_export") as fetch:
+            with self.assertRaisesRegex(phonebook.PublishError, "private_directory_invalid"):
+                phonebook.run(SOURCE, self.target, self.site, self.site, True, 4096)
+        fetch.assert_not_called()
+        self.assertEqual(self.target.read_bytes(), OLD_BOOK)
+
+    def test_prevents_overlapping_publishes(self):
+        with phonebook.publish_lock(self.private):
+            with self.assertRaisesRegex(phonebook.PublishError, "publish_in_progress"):
+                self.execute(published=True)
+        self.assertEqual(self.target.read_bytes(), OLD_BOOK)
+
+
+class PhonebookDownloadTests(unittest.TestCase):
+    def test_rejects_insecure_or_credential_bearing_urls(self):
+        for url in (SOURCE.replace("https:", "http:"), SOURCE + "/secret", SOURCE + "?secret=x",
+                    SOURCE.replace("crm.example.test", "u:p@crm.example.test")):
+            with self.subTest(url=url), patch.object(phonebook, "build_opener") as opener:
+                with self.assertRaisesRegex(phonebook.PublishError, "source_url_invalid"):
+                    phonebook.fetch_export(url, "test-secret", 50)
+                opener.assert_not_called()
+
+    def test_sends_token_only_in_header_and_limits_response(self):
+        response = Mock(status=200, headers=SimpleNamespace(get_content_type=lambda: "text/xml"))
+        response.read.return_value = b"x" * 51
+
+        @contextmanager
+        def open_response(*args, **kwargs):
+            yield response
+
+        opener = Mock()
+        opener.open.side_effect = open_response
+        with patch.object(phonebook, "build_opener", return_value=opener) as create:
+            with self.assertRaisesRegex(phonebook.PublishError, "source_too_large"):
+                phonebook.fetch_export(SOURCE, "test-secret", 50)
+        request = opener.open.call_args.args[0]
+        self.assertEqual(request.full_url, SOURCE)
+        self.assertEqual(request.get_header("X-phonebook-token"), "test-secret")
+        response.read.assert_called_once_with(51)
+        self.assertIsNone(create.call_args.args[0].redirect_request(None, None, 302, None, None, "https://other.test"))
+
+    def test_http_failures_never_echo_the_remote_response(self):
+        opener = Mock()
+        opener.open.side_effect = HTTPError(SOURCE, 401, "sensitive remote error body", None, None)
+        with patch.object(phonebook, "build_opener", return_value=opener):
+            with self.assertRaisesRegex(phonebook.PublishError, "^source_http_401$"):
+                phonebook.fetch_export(SOURCE, "test-secret", 50)
+
+
+if __name__ == "__main__":
+    unittest.main()

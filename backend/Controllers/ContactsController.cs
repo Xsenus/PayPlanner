@@ -595,11 +595,28 @@ public partial class ContactsController : ControllerBase
     [AllowAnonymous]
     [EnableRateLimiting(AnonymousIntegrationRateLimitPolicies.PublicMetadata)]
     [HttpGet("phonebook/yealink/{token}")]
-    public async Task<IActionResult> GetYealinkRemotePhonebook(string token, CancellationToken ct)
+    public Task<IActionResult> GetYealinkRemotePhonebook(string token, CancellationToken ct)
+        => ReadRemotePhonebookAsync(
+            (_configuration["Phonebook:Token"] ?? Environment.GetEnvironmentVariable("PAYPLANNER_PHONEBOOK_TOKEN"))?.Trim(),
+            token, "private, max-age=300", ct);
+
+    [AllowAnonymous]
+    [EnableRateLimiting(AnonymousIntegrationRateLimitPolicies.PublicMetadata)]
+    [HttpGet("phonebook/yealink")]
+    public async Task<IActionResult> GetYealinkPhonebookForPublishing(CancellationToken ct)
     {
-        var configuredToken = (
-            _configuration["Phonebook:Token"] ??
-            Environment.GetEnvironmentVariable("PAYPLANNER_PHONEBOOK_TOKEN"))?.Trim();
+        const string cachePolicy = "private, no-store";
+        Response.Headers.CacheControl = cachePolicy;
+        var tokens = Request.Headers["X-Phonebook-Token"];
+        if (tokens.Count != 1) return NotFound();
+
+        return await ReadRemotePhonebookAsync(
+            _configuration["Phonebook:PublisherToken"]?.Trim(), tokens[0], cachePolicy, ct);
+    }
+
+    private async Task<IActionResult> ReadRemotePhonebookAsync(
+        string? configuredToken, string? token, string cachePolicy, CancellationToken ct)
+    {
         if (string.IsNullOrWhiteSpace(configuredToken) || !TokensMatch(configuredToken, token))
         {
             return NotFound();
@@ -634,7 +651,7 @@ public partial class ContactsController : ControllerBase
                 new XElement("Title", "PayPlanner"),
                 BuildYealinkMenu("КОНТАКТЫ", people)));
 
-        Response.Headers.CacheControl = "private, max-age=300";
+        Response.Headers.CacheControl = cachePolicy;
         return Content(document.ToString(SaveOptions.DisableFormatting), "text/xml", Encoding.UTF8);
     }
 
@@ -955,7 +972,7 @@ public partial class ContactsController : ControllerBase
         return (normalized.Length == 10 || normalized.Length == 12) && normalized.All(char.IsDigit);
     }
 
-    private static bool TokensMatch(string expected, string actual)
+    private static bool TokensMatch(string expected, string? actual)
     {
         var expectedBytes = Encoding.UTF8.GetBytes(expected);
         var actualBytes = Encoding.UTF8.GetBytes(actual ?? string.Empty);
