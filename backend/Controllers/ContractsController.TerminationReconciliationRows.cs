@@ -13,8 +13,10 @@ public partial class ContractsController
     private static (IReadOnlyList<ContractTerminationReconciliationRowDto>? Rows, string? Issue) BuildTerminationReconciliationRows(
         IReadOnlyList<Payment> invoices, IReadOnlyList<Payment> payments, IReadOnlyList<Act> acts,
         IReadOnlyList<ReconciliationMovement> movements, IReadOnlyList<ClientBalanceTransaction> clientBalance,
-        IReadOnlyDictionary<int, PostedInvoiceAccrualReversal> reversals, DateOnly through)
+        IReadOnlyDictionary<int, PostedInvoiceAccrualReversal> reversals, DateOnly through,
+        out IReadOnlyDictionary<int, decimal> effectiveInvoiceAccruals)
     {
+        effectiveInvoiceAccruals = new Dictionary<int, decimal>();
         var rows = new List<ContractTerminationReconciliationRowDto>();
         var recordedCredits = new HashSet<int>();
         var paymentsByInvoice = payments.ToLookup(item => item.InvoiceId);
@@ -97,6 +99,7 @@ public partial class ContractsController
 
         var invoiceAccruals = rows.Where(row => row.Kind is "invoice" or "adjustment")
             .GroupBy(row => row.SourceId).ToDictionary(group => group.Key, group => group.Sum(row => row.Debit));
+        effectiveInvoiceAccruals = invoiceAccruals;
         var invoiceHeaders = invoices.Where(invoice => invoice.InvoiceId.HasValue)
             .ToDictionary(invoice => invoice.InvoiceId!.Value, invoice => invoice.Id);
         foreach (var item in payments.Where(item => !item.InvoiceId.HasValue && !invoicePaymentIds.Contains(item.Id)))

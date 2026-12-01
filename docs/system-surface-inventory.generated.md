@@ -6,9 +6,9 @@
 ## Сводка
 
 - Разделов frontend: 55.
-- Backend-контроллеров: 136.
-- HTTP endpoints: 1023; с прямой тестовой связью: 737.
-- HTTP endpoints с точной ссылкой из документации: 282; критичных без такой ссылки: 557.
+- Backend-контроллеров: 137.
+- HTTP endpoints: 1024; с прямой тестовой связью: 738.
+- HTTP endpoints с точной ссылкой из документации: 282; критичных без такой ссылки: 558.
 - Критичных endpoints без прямой тестовой связи: 238.
 - Реальных HTML-форм: 24; с найденной тестовой связью: 19.
 - Фоновых сервисов: 36; с найденной тестовой связью: 29.
@@ -219,6 +219,7 @@
 | ContractsController | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs | 4 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationRequest.cs | 0 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationReversal.cs | 1 | не задано | да |
+| ContractsController | backend/Controllers/ContractsController.TerminationServiceAct.cs | 1 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationSettlementPreview.cs | 0 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationWork.cs | 2 | не задано | да |
 | DadataIntegrationSettingsController | backend/Controllers/DadataIntegrationSettingsController.cs | 2 | [Authorize] | да |
@@ -429,8 +430,8 @@
 | GET | api/[controller]/document-template-settings | ActsController.GetDocumentTemplateSettings | чувствительные данные или операция | backend/Controllers/ActsController.cs:1357 |
 | GET | api/[controller]/document-template-settings | ContractsController.GetDocumentTemplateSettings | чувствительные данные или операция | backend/Controllers/ContractsController.cs:732 |
 | GET | api/[controller]/document-template-settings/history/{versionId:int} | InvoicesController.GetDocumentTemplateVersion | чувствительные данные или операция | backend/Controllers/InvoicesController.cs:2418 |
-| GET | api/[controller]/numbering-settings | ContractsController.GetNumberingSettings | чувствительные данные или операция | backend/Controllers/ContractsController.cs:1535 |
-| GET | api/[controller]/rules-settings | ContractsController.GetRulesSettings | чувствительные данные или операция | backend/Controllers/ContractsController.cs:1555 |
+| GET | api/[controller]/numbering-settings | ContractsController.GetNumberingSettings | чувствительные данные или операция | backend/Controllers/ContractsController.cs:1537 |
+| GET | api/[controller]/rules-settings | ContractsController.GetRulesSettings | чувствительные данные или операция | backend/Controllers/ContractsController.cs:1557 |
 | GET | api/auth/admin/providers | AuthProvidersAdminController.GetSettings | чувствительные данные или операция | backend/Controllers/AuthProvidersAdminController.cs:37 |
 | GET | api/auth/admin/roles | AdminUsersController.GetRoles | чувствительные данные или операция | backend/Controllers/AdminUsersController.cs:192 |
 | GET | api/auth/admin/users | AdminUsersController.GetUsers | чувствительные данные или операция | backend/Controllers/AdminUsersController.cs:38 |
@@ -769,16 +770,16 @@
 | POST | api/[controller]/{id:int}/mark-not-signed | ContractsController | MarkNotSigned | backend/Controllers/ContractsController.cs:1209 | [Authorize] | нет | нет |
 | POST | api/[controller]/{id:int}/status | ContractsController | UpdateStatus | backend/Controllers/ContractsController.cs:1237 | [Authorize] | да | нет |
 | POST | api/[controller]/{id:int}/terminate | ContractsController | Terminate | backend/Controllers/ContractsController.cs:1359 | [Authorize] | да | нет |
-| POST | api/[controller]/{id:int}/cancel | ContractsController | Cancel | backend/Controllers/ContractsController.cs:1472 | [Authorize] | да | нет |
-| GET | api/[controller]/numbering-settings | ContractsController | GetNumberingSettings | backend/Controllers/ContractsController.cs:1535 | [Authorize] | нет | нет |
-| PUT | api/[controller]/numbering-settings | ContractsController | UpsertNumberingSettings | backend/Controllers/ContractsController.cs:1539 | [Authorize] | да | нет |
-| GET | api/[controller]/rules-settings | ContractsController | GetRulesSettings | backend/Controllers/ContractsController.cs:1555 | [Authorize] | нет | нет |
-| PUT | api/[controller]/rules-settings | ContractsController | UpsertRulesSettings | backend/Controllers/ContractsController.cs:1559 | [Authorize] | да | нет |
-| GET | api/[controller]/next-number | ContractsController | GetNextNumber | backend/Controllers/ContractsController.cs:1571 | [Authorize] | нет | нет |
-| POST | api/[controller] | ContractsController | Create | backend/Controllers/ContractsController.cs:1588 | [Authorize] | да | docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/full-project-audit-2026-06-10.md |
-| PUT | api/[controller]/{id:int} | ContractsController | Update | backend/Controllers/ContractsController.cs:1651 | [Authorize] | да | нет |
-| DELETE | api/[controller]/{id:int} | ContractsController | Delete | backend/Controllers/ContractsController.cs:1739 | [Authorize] | да | нет |
-| PUT | api/[controller]/{id:int}/seller | ContractsController | SetSeller | backend/Controllers/ContractsController.cs:2045 | [Authorize] | да | нет |
+| POST | api/[controller]/{id:int}/cancel | ContractsController | Cancel | backend/Controllers/ContractsController.cs:1474 | [Authorize] | да | нет |
+| GET | api/[controller]/numbering-settings | ContractsController | GetNumberingSettings | backend/Controllers/ContractsController.cs:1537 | [Authorize] | нет | нет |
+| PUT | api/[controller]/numbering-settings | ContractsController | UpsertNumberingSettings | backend/Controllers/ContractsController.cs:1541 | [Authorize] | да | нет |
+| GET | api/[controller]/rules-settings | ContractsController | GetRulesSettings | backend/Controllers/ContractsController.cs:1557 | [Authorize] | нет | нет |
+| PUT | api/[controller]/rules-settings | ContractsController | UpsertRulesSettings | backend/Controllers/ContractsController.cs:1561 | [Authorize] | да | нет |
+| GET | api/[controller]/next-number | ContractsController | GetNextNumber | backend/Controllers/ContractsController.cs:1573 | [Authorize] | нет | нет |
+| POST | api/[controller] | ContractsController | Create | backend/Controllers/ContractsController.cs:1590 | [Authorize] | да | docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/full-project-audit-2026-06-10.md |
+| PUT | api/[controller]/{id:int} | ContractsController | Update | backend/Controllers/ContractsController.cs:1653 | [Authorize] | да | нет |
+| DELETE | api/[controller]/{id:int} | ContractsController | Delete | backend/Controllers/ContractsController.cs:1741 | [Authorize] | да | нет |
+| PUT | api/[controller]/{id:int}/seller | ContractsController | SetSeller | backend/Controllers/ContractsController.cs:2047 | [Authorize] | да | нет |
 | GET | {id:int}/termination-package | ContractsController | DownloadTerminationPackage | backend/Controllers/ContractsController.TerminationPackage.cs:31 | не задано | да | нет |
 | GET | {id:int}/termination-reconciliation/preview | ContractsController | GetTerminationReconciliation | backend/Controllers/ContractsController.TerminationReconciliation.cs:23 | не задано | да | нет |
 | GET | {id:int}/termination-reconciliation/versions/{versionId:guid}/objection/acceptance | ContractsController | GetTerminationReconciliationAcceptance | backend/Controllers/ContractsController.TerminationReconciliationAcceptance.cs:19 | не задано | да | нет |
@@ -804,8 +805,9 @@
 | GET | {id:int}/termination-reconciliation/versions/{versionId:guid}/pdf | ContractsController | DownloadTerminationReconciliationVersion | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs:173 | не задано | да | нет |
 | GET | {id:int}/termination-reconciliation/versions/{versionId:guid}/snapshot | ContractsController | GetTerminationReconciliationVersionSnapshot | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs:184 | не задано | да | нет |
 | POST | {id:int}/termination-invoices/{paymentId:int}/reversal | ContractsController | PostTerminationReversal | backend/Controllers/ContractsController.TerminationReversal.cs:21 | не задано | да | нет |
+| POST | {id:int}/termination-service-act | ContractsController | CreateTerminationServiceAct | backend/Controllers/ContractsController.TerminationServiceAct.cs:21 | не задано | да | нет |
 | GET | {id:int}/termination-work | ContractsController | GetTerminationWork | backend/Controllers/ContractsController.TerminationWork.cs:26 | не задано | да | нет |
-| POST | {id:int}/termination-work | ContractsController | CalculateTerminationWork | backend/Controllers/ContractsController.TerminationWork.cs:51 | не задано | да | нет |
+| POST | {id:int}/termination-work | ContractsController | CalculateTerminationWork | backend/Controllers/ContractsController.TerminationWork.cs:55 | не задано | да | нет |
 | GET | api/integrations/dadata/settings | DadataIntegrationSettingsController | Get | backend/Controllers/DadataIntegrationSettingsController.cs:26 | [Authorize] | да | нет |
 | PUT | api/integrations/dadata/settings | DadataIntegrationSettingsController | Update | backend/Controllers/DadataIntegrationSettingsController.cs:61 | [Authorize] | да | нет |
 | GET | api/database/status | DatabaseAdminController | GetStatus | backend/Controllers/DatabaseAdminController.cs:58 | [Authorize(Policy = "Admin")] | нет | docs/crm-legal-module-release-runbook.md, docs/full-project-audit-2026-06-10.md |

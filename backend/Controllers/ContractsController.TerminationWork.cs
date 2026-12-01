@@ -20,7 +20,7 @@ public partial class ContractsController
     private const string TerminationWorkChanged = "Задачи, учёт времени или расчёты изменились. Обновите список и проверьте стоимость работ.";
 
     private sealed record TerminationWorkSource(DateOnly Date, decimal PaidTotal, string Fingerprint,
-        ContractTerminationWorkTaskDto[] Tasks, ContractTerminationTariffDto[] Tariffs);
+        ContractTerminationWorkTaskDto[] Tasks, ContractTerminationTariffDto[] Tariffs, ReconciliationPreviewSource Financial);
     private sealed record SavedTerminationWork(string SourceFingerprint, ContractTerminationWorkResultDto Result);
 
     [HttpGet("{id:int}/termination-work")]
@@ -42,9 +42,13 @@ public partial class ContractsController
             if (actual.Result is { } blocked) return blocked;
             var source = actual.Value!;
             var saved = ReadTerminationPackageJson<SavedTerminationWork>(draft.WorkReviewJson);
+            var needsReview = saved is not null && saved.SourceFingerprint != source.Fingerprint;
+            var serviceAct = saved is not null && !needsReview
+                ? await ReadTerminationServiceActAsync(contract, draft, source, saved.Result, ct)
+                : null;
             await lease.CommitAsync(ct);
             return Ok(new ContractTerminationWorkReviewDto(source.Date, TerminationWorkProtector().Protect(source.Fingerprint),
-                source.PaidTotal, source.Tasks, source.Tariffs, saved?.Result, saved is not null && saved.SourceFingerprint != source.Fingerprint));
+                source.PaidTotal, source.Tasks, source.Tariffs, saved?.Result, needsReview, serviceAct?.View));
         }, ct);
     }
 
@@ -126,7 +130,7 @@ public partial class ContractsController
         var financial = await CalculateTerminationReconciliationAsync(contract, date, ct);
         if (financial.Result is { } blocked) return blocked;
         var amounts = financial.Value!;
-        var paidTotal = amounts.NetPaidThroughDate;
+        var paidTotal = amounts.Facts!.NetPaid;
         if (paidTotal < 0) return Conflict(new { message = "Сумма возвратов и зачётов превышает оплаты. Проверьте расчёты по договору." });
         var zone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, User.GetUserId(), ct);
         var cutoff = CalendarTimeZoneHelper.FromUserLocalToUtc(savedDate.Date.AddDays(1), zone);
@@ -202,12 +206,16 @@ public partial class ContractsController
             Date = date,
             Zone = zone.Id,
             PaidTotal = paidTotal,
-            amounts.Preview,
+            amounts.CompanyId,
+            amounts.ClientId,
+            amounts.LegalEntityId,
+            amounts.BranchId,
+            amounts.Facts.Settlements,
             Rows = rows,
             Tokens = tasks.Select(task => task.StatusTransitionToken),
             Time = time,
         });
-        return new TerminationWorkSource(date, paidTotal, fingerprint, rows, tariffs);
+        return new TerminationWorkSource(date, paidTotal, fingerprint, rows, tariffs, amounts);
     }
 
     private static (ContractTerminationWorkResultDto? Result, string? Error) BuildTerminationWorkResult(TerminationWorkSource source,

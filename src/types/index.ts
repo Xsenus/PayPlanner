@@ -4155,6 +4155,16 @@ export interface ContractTerminationWorkReview {
   tariffs: Array<{ id: number; name: string; unit: string; price: number }>;
   saved?: ContractTerminationWorkResult | null;
   needsReview: boolean;
+  serviceAct?: ContractTerminationServiceAct | null;
+}
+
+export interface ContractTerminationServiceAct {
+  state: 'available' | 'draft' | 'covered' | 'not-required' | 'review';
+  message: string;
+  actId?: number | null;
+  number?: string | null;
+  invoiceNumber?: string | null;
+  version?: string | null;
 }
 
 export interface ContractTerminationReconciliationSignatureException {

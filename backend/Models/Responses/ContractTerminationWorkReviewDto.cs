@@ -14,6 +14,9 @@ public sealed record ContractTerminationWorkResultDto(decimal WorkTotal, decimal
 
 public sealed record ContractTerminationWorkReviewDto(DateOnly Date, string Version, decimal PaidTotal,
     IReadOnlyList<ContractTerminationWorkTaskDto> Tasks, IReadOnlyList<ContractTerminationTariffDto> Tariffs,
-    ContractTerminationWorkResultDto? Saved, bool NeedsReview);
+    ContractTerminationWorkResultDto? Saved, bool NeedsReview, ContractTerminationServiceActDto? ServiceAct = null);
+
+public sealed record ContractTerminationServiceActDto(string State, string Message, int? ActId = null,
+    string? Number = null, string? InvoiceNumber = null, string? Version = null);
 
 public sealed record CalculateContractTerminationWorkDto(ContractTerminationWorkResultDto Result, string ResultVersion, Guid? DraftVersion = null);

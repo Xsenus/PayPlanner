@@ -55,6 +55,8 @@ public partial class ContractsController
             var draft = await ActiveTerminationDrafts(id).AsNoTracking().SingleOrDefaultAsync(ct);
             if (draft is null || !MatchesTerminationDraft(draft, draftId, draftVersion))
                 return Conflict(new { message = TerminationDraftChanged });
+            if (await RequireTerminationServiceActAsync(contract, draft, lease, ct) is { } serviceActError)
+                return serviceActError;
             var current = await ResolveCurrentSignedTerminationActAsync(contract, draft, date, ct);
             if (current.Result is { } signedError)
             {

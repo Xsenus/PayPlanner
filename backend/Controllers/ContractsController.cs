@@ -1426,6 +1426,8 @@ public partial class ContractsController : ControllerBase
             if (await ReadTerminationEvidenceAsync(id, evidence.Id, ct) != evidence)
                 return Conflict(new { message = InvalidTerminationConfirmation });
 
+            if (await RequireTerminationServiceActAsync(contract, draft, lease, ct) is { } serviceActError)
+                return serviceActError;
             var currentAct = request.SignatureExceptionId is Guid approvalId
                 ? await ResolveTerminationSignatureExceptionActAsync(contract, draft, terminationDay, approvalId, ct)
                 : await ResolveCurrentSignedTerminationActAsync(contract, draft, terminationDay, ct);

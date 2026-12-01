@@ -107,13 +107,29 @@ export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion
     setPreview(undefined);
   };
 
-  const calculate = async (confirm: boolean) => {
-    if (!source || pending.current || disabled || !owner.isCurrent() || (confirm ? !preview : !canEstimate)) return;
+  const submit = async (fallback: string, action: (signal: AbortSignal, current: () => boolean) => Promise<void>) => {
+    if (pending.current || disabled || !owner.isCurrent()) return;
     const controller = new AbortController();
     pending.current = controller;
+    const current = () => !controller.signal.aborted && owner.isCurrent();
     setBusy(true);
     onWorkingChanged(true);
     setError('');
+    try {
+      await action(controller.signal, current);
+    } catch (failure) {
+      if (current()) setError(extractDisplayErrorMessage(failure, fallback));
+    } finally {
+      if (pending.current === controller) pending.current = null;
+      if (current()) {
+        setBusy(false);
+        onWorkingChanged(false);
+      }
+    }
+  };
+
+  const calculate = (confirm: boolean) => {
+    if (!source || (confirm ? !preview : !canEstimate)) return;
     const request: ContractTerminationWorkCalculation = confirm && preview ? preview.request : {
       draftId, draftVersion, version: source.version, mode, decisionNote: note.trim(),
       lines: mode === 'none' ? [] : selectedRows.map(row => ({
@@ -122,9 +138,9 @@ export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion
         useRecordedTime: row.hourly, serviceId: row.serviceId,
       })),
     };
-    try {
-      const response = await apiService.calculateContractTerminationWork(contractId, request, controller.signal);
-      if (controller.signal.aborted || !owner.isCurrent()) return;
+    return submit('Не удалось рассчитать работы.', async (signal, current) => {
+      const response = await apiService.calculateContractTerminationWork(contractId, request, signal);
+      if (!current()) return;
       if (confirm) {
         if (!response.draftVersion || response.draftVersion === draftVersion || !response.result.confirmedAtUtc)
           throw new Error('CRM не подтвердила сохранение расчёта.');
@@ -133,17 +149,13 @@ export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion
         if (!response.resultVersion) throw new Error('CRM не вернула подтверждаемый итог расчёта.');
         setPreview({ result: response.result, request: { ...request, resultVersion: response.resultVersion } });
       }
-    } catch (failure) {
-      if (!controller.signal.aborted && owner.isCurrent())
-        setError(extractDisplayErrorMessage(failure, 'Не удалось рассчитать работы.'));
-    } finally {
-      if (pending.current === controller) pending.current = null;
-      if (!controller.signal.aborted && owner.isCurrent()) {
-        setBusy(false);
-        onWorkingChanged(false);
-      }
-    }
+    });
   };
+
+  const prepareAct = (version: string) => submit('Не удалось подготовить акт оказанных услуг.', async (signal, current) => {
+    const serviceAct = await apiService.createContractTerminationServiceAct(contractId, draftId, draftVersion, version, signal);
+    if (current()) setSource(previous => previous ? { ...previous, serviceAct } : previous);
+  });
 
   const locked = disabled || busy;
   const display = preview?.result ?? source?.saved;
@@ -262,6 +274,17 @@ export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion
             : `${display.settlement === 'debt' ? 'Долг клиента' : 'Переплата клиента'} ${money(Math.abs(display.difference))}.`}</p>
           {preview ? <button type="button" disabled={locked} className="font-medium text-blue-700 underline"
             onClick={() => void calculate(true)}>Подтвердить расчёт</button> : null}
+        </div> : null}
+        {!preview && !source.needsReview && source.serviceAct ? <div className="space-y-1 border-t border-slate-200 pt-2">
+          <p>{source.serviceAct.message}</p>
+          {source.serviceAct.state === 'available' && source.serviceAct.invoiceNumber
+            ? <p>Акт будет связан со счётом №{source.serviceAct.invoiceNumber}.</p> : null}
+          {source.serviceAct.version ? <button type="button" disabled={locked} className="font-medium text-blue-700 underline disabled:opacity-50"
+            onClick={() => { if (source.serviceAct?.version) void prepareAct(source.serviceAct.version); }}>
+            Подготовить акт оказанных услуг
+          </button> : null}
+          {source.serviceAct.actId ? <a href={`/acts/${source.serviceAct.actId}`} target="_blank" rel="noreferrer"
+            className="font-medium text-blue-700 underline">Открыть акт №{source.serviceAct.number}</a> : null}
         </div> : null}
       </> : null}
     </section>

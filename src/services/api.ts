@@ -3921,6 +3921,12 @@ export class ApiService {
     );
   }
 
+  async createContractTerminationServiceAct(id: number, draftId: string, draftVersion: string, version: string, signal: AbortSignal) {
+    return this.request<ContractTerminationServiceAct>(`/contracts/${id}/termination-service-act`, {
+      method: 'POST', body: JSON.stringify({ draftId, draftVersion, version }), signal, cache: 'no-store',
+    });
+  }
+
   async getContractTerminationReconciliationReadiness(
     id: number, draftId: string, draftVersion: string, date: string, signal: AbortSignal,
   ) {
@@ -10407,6 +10413,7 @@ import type {
   ContractTerminationWorkCalculation,
   ContractTerminationWorkResult,
   ContractTerminationWorkReview,
+  ContractTerminationServiceAct,
   ContractTerminationReconciliationDisputeFiles,
   ContractTerminationDisputeProtocolInput,
   ContractTerminationReconciliationRejection,

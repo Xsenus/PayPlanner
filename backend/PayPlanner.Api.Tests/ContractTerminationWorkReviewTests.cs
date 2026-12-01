@@ -163,12 +163,13 @@ public sealed class ContractTerminationWorkReviewTests(PostgreSqlModelTemplate t
         var reloaded = Value(await Read(newVersion));
         Assert.False(reloaded.NeedsReview);
         Assert.Equal(1_125.50m, reloaded.Saved?.WorkTotal);
+        Assert.Equal("review", reloaded.ServiceAct?.State);
         Assert.IsType<ConflictObjectResult>((await Calculate(source, draft.Version, "all", [hourlyLine, fixedLine], preview.ResultVersion)).Result);
         Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "TERMINATION_WORK_REVIEWED").ToArrayAsync());
 
         var anotherPreview = Value(await Calculate(reloaded, newVersion, "all", [hourlyLine, fixedLine]));
         var timer = await db.TaskTimeEntries.SingleAsync(item => item.TaskId == hourly.Id);
-        timer.CorrectedSeconds = 3600;
+        timer.CorrectedSeconds = 1;
         timer.Revision++;
         await db.SaveChangesAsync();
         Assert.IsType<ConflictObjectResult>((await Calculate(reloaded, newVersion, "all",
@@ -185,6 +186,66 @@ public sealed class ContractTerminationWorkReviewTests(PostgreSqlModelTemplate t
         Assert.Equal("balanced", manual.Result.Settlement);
         Assert.Equal(600m, await db.Payments.Where(item => item.Id == invoice.Id).Select(item => item.PaidAmount).SingleAsync());
         Assert.Empty(await db.Acts.AsNoTracking().ToArrayAsync());
+
+        ContractTerminationWorkLineRequest[] actLines =
+        [
+            new() { TaskId = hourly.Id, Rate = 1000m, UseRecordedTime = true },
+            new() { Description = "Этап согласован письменно", Rate = 599.72m },
+        ];
+        const string actNote = "Согласованы работы и один измеренный интервал";
+        var actPreview = Value(await Calculate(changed, newVersion, "selected", actLines, note: actNote));
+        Assert.Equal(600m, actPreview.Result.WorkTotal);
+        var actWork = Value(await Calculate(changed, newVersion, "selected", actLines, actPreview.ResultVersion, actNote));
+        var actDraftVersion = actWork.DraftVersion!.Value;
+        var planned = Value(await Read(actDraftVersion)).ServiceAct!;
+        Assert.Equal("available", planned.State);
+        Assert.Equal(invoice.Invoice!.Number, planned.InvoiceNumber);
+        var command = new CreateContractTerminationServiceActRequest(draft.Id, actDraftVersion, planned.Version!);
+        Assert.IsType<ConflictObjectResult>((await controller.CreateTerminationServiceAct(contract.Id,
+            command with { Version = changed.Version }, default)).Result);
+        var legacyAct = new Act
+        {
+            Number = "СТАРЫЙ-АКТ",
+            InvoiceNumber = invoice.Invoice!.Number,
+            ClientId = client.Id,
+            SellerCompanyId = company.Id,
+            Date = date,
+            Amount = 600m,
+        };
+        db.Acts.Add(legacyAct);
+        await db.SaveChangesAsync();
+        Assert.Equal("review", Value(await Read(actDraftVersion)).ServiceAct?.State);
+        Assert.IsType<ConflictObjectResult>((await controller.CreateTerminationServiceAct(contract.Id, command, default)).Result);
+        await db.Acts.Where(item => item.Id == legacyAct.Id).ExecuteDeleteAsync();
+        db.ContractInvoices.Add(new() { ContractId = other.Id, InvoiceId = invoice.Id });
+        await db.SaveChangesAsync();
+        Assert.Equal("review", Value(await Read(actDraftVersion)).ServiceAct?.State);
+        Assert.IsType<ConflictObjectResult>((await controller.CreateTerminationServiceAct(contract.Id, command, default)).Result);
+        await db.ContractInvoices.Where(item => item.ContractId == other.Id && item.InvoiceId == invoice.Id).ExecuteDeleteAsync();
+        var prepared = Value(await controller.CreateTerminationServiceAct(contract.Id, command, default));
+        var replay = Value(await controller.CreateTerminationServiceAct(contract.Id, command, default));
+        Assert.Equal(prepared, replay);
+        Assert.Equal("draft", prepared.State);
+        var act = await db.Acts.Include(item => item.LineItems).Include(item => item.ContractActs).SingleAsync();
+        Assert.Equal(invoice.Id, act.InvoiceId);
+        Assert.Equal(contract.Id, Assert.Single(act.ContractActs).ContractId);
+        Assert.Equal(company.Id, act.SellerCompanyId);
+        Assert.Equal(600m, act.Amount);
+        Assert.Equal(0.28m, Assert.Single(act.LineItems, line => line.SortOrder == 1).Price);
+        Assert.Contains("0 ч 0 мин 1 с", Assert.Single(act.LineItems, line => line.SortOrder == 1).Name);
+        Assert.Equal(ActWorkflowStatus.Draft, act.WorkflowStatus);
+        Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "TERMINATION_SERVICE_ACT_PREPARED").ToArrayAsync());
+        var blocked = Assert.IsType<ConflictObjectResult>((await controller.GetTerminationReconciliationReadiness(
+            contract.Id, draft.Id, actDraftVersion, DateOnly.FromDateTime(date), default)).Result);
+        Assert.Contains("оформите акт оказанных услуг", blocked.Value!.ToString());
+        await db.Acts.Where(item => item.Id == act.Id).ExecuteUpdateAsync(update => update
+            .SetProperty(item => item.Status, ActStatus.Signed).SetProperty(item => item.WorkflowStatus, ActWorkflowStatus.Signed));
+        var issued = Value(await Read(actDraftVersion));
+        Assert.False(issued.NeedsReview);
+        Assert.Equal("covered", issued.ServiceAct?.State);
+        var issuedReconciliation = Value(await controller.GetTerminationReconciliation(contract.Id, DateOnly.FromDateTime(date), default));
+        Assert.Equal(0m, issuedReconciliation.Balance);
+        Assert.Equal(0m, Assert.Single(issuedReconciliation.Rows, row => row.Kind == "linkedAct").Debit);
 
         TaskJournalItem Task(string title, int caseId, int? contractLink) => new()
         {
@@ -223,6 +284,84 @@ public sealed class ContractTerminationWorkReviewTests(PostgreSqlModelTemplate t
                 },
             },
         };
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CreatesStandaloneActWithExactRoundedTotalWhenNoInvoiceAccrualExists(bool postgres)
+    {
+        await using var fixture = await BankImportProvenanceModelTests.ModelDatabase.CreateFromModelTemplateAsync(postgres, template);
+        var db = fixture.Db;
+        const int actor = 501;
+        await TerminationEvidenceTestData.EnableCaseAccessAsync(db, actor);
+        var company = new LegalEntity { ShortName = "Синтетическая компания" };
+        var client = new Client { Name = "Синтетический клиент", IsActive = true };
+        db.AddRange(company, client);
+        await db.SaveChangesAsync();
+        db.Add(new SystemSetting { Key = "legalEntities.mainCompanyId", Value = company.Id.ToString() });
+        var date = new DateTime(2026, 5, 20);
+        var contract = new Contract
+        {
+            Number = "БЕЗ-СЧЁТА",
+            Date = date.AddDays(-7),
+            Status = ContractStatus.Concluded,
+            SellerCompanyId = company.Id,
+            ClientContracts = { new() { ClientId = client.Id } },
+        };
+        db.Contracts.Add(contract);
+        await db.SaveChangesAsync();
+        var controller = new ContractsController(db, new FormRequirementsService(db))
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, actor.ToString())], "test")),
+                },
+            },
+        };
+        var check = Value(await controller.GetTerminationCheck(contract.Id, default));
+        var draft = Value(await controller.SaveTerminationDraft(contract.Id, new SaveContractTerminationDraftRequest
+        {
+            TerminationDate = date,
+            Terms = "Рассчитать оказанные услуги",
+            ReviewedVersion = check.Version,
+        }, default));
+        var review = Value(await controller.GetTerminationWork(contract.Id, draft.Id, draft.Version, default));
+        CalculateContractTerminationWorkRequest Request(string? resultVersion = null) => new()
+        {
+            DraftId = draft.Id,
+            DraftVersion = draft.Version,
+            Version = review.Version,
+            Mode = "selected",
+            DecisionNote = "Услуга по письменному соглашению",
+            Lines = [new() { Description = "Доля этапа", Quantity = 0.01m, Rate = 95.50m }],
+            ResultVersion = resultVersion,
+        };
+        var preview = Value(await controller.CalculateTerminationWork(contract.Id, Request(), default));
+        Assert.Equal(0.96m, preview.Result.WorkTotal);
+        var saved = Value(await controller.CalculateTerminationWork(contract.Id, Request(preview.ResultVersion), default));
+        var version = saved.DraftVersion!.Value;
+        var available = Value(await controller.GetTerminationWork(contract.Id, draft.Id, version, default)).ServiceAct!;
+        Assert.Equal("available", available.State);
+        Assert.Null(available.InvoiceNumber);
+        var prepared = Value(await controller.CreateTerminationServiceAct(contract.Id,
+            new(draft.Id, version, available.Version!), default));
+        Assert.Equal("draft", prepared.State);
+        var act = await db.Acts.Include(item => item.LineItems).SingleAsync();
+        Assert.Equal(0.96m, act.Amount);
+        Assert.Null(act.InvoiceId);
+        Assert.Equal(0.96m, Assert.Single(act.LineItems).Price);
+        var draftReconciliation = Value(await controller.GetTerminationReconciliation(contract.Id, DateOnly.FromDateTime(date), default));
+        Assert.Empty(draftReconciliation.Rows);
+        await db.Acts.Where(item => item.Id == act.Id).ExecuteUpdateAsync(update => update
+            .SetProperty(item => item.Status, ActStatus.Signed).SetProperty(item => item.WorkflowStatus, ActWorkflowStatus.Signed));
+        var issuedReconciliation = Value(await controller.GetTerminationReconciliation(contract.Id, DateOnly.FromDateTime(date), default));
+        Assert.Equal(0.96m, Assert.Single(issuedReconciliation.Rows).Debit);
+        Assert.Equal(0.96m, issuedReconciliation.Balance);
+        Assert.Equal("covered", Value(await controller.GetTerminationWork(contract.Id, draft.Id, version, default)).ServiceAct?.State);
+        Assert.Empty(await db.Payments.AsNoTracking().ToArrayAsync());
     }
 
     private static T Value<T>(ActionResult<T> result)

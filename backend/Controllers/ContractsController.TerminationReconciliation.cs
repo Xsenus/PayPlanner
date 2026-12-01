@@ -47,8 +47,11 @@ public partial class ContractsController
         string ContractNumber, ContractTerminationReconciliationDto Preview)
     {
         [JsonIgnore]
-        public decimal NetPaidThroughDate { get; init; }
+        public TerminationFinancialFacts? Facts { get; init; }
     }
+
+    private sealed record TerminationFinancialFacts(decimal NetPaid, ContractTerminationReconciliationRowDto[] Settlements,
+        IReadOnlyDictionary<int, decimal> InvoiceAccruals, Act[] Acts, bool HasOtherAccruals);
 
     private async Task<ActionResult<ReconciliationPreviewSource>> CalculateTerminationReconciliationAsync(
         Contract contract, DateOnly date, CancellationToken ct)
@@ -144,7 +147,7 @@ public partial class ContractsController
             return Conflict(new { message = ReviewReconciliationLinks });
 
         var reversals = await ReadTerminationReversalsAsync(contract, ct);
-        var (rows, issue) = BuildTerminationReconciliationRows(invoices, payments, acts, movements, balanceRows, reversals, date);
+        var (rows, issue) = BuildTerminationReconciliationRows(invoices, payments, acts, movements, balanceRows, reversals, date, out var invoiceAccruals);
         if (issue is not null) return Conflict(new { message = issue });
         var financialRows = rows!;
         var opening = financialRows.Where(row => row.Date < from).Sum(row => row.Debit - row.Credit);
@@ -156,10 +159,12 @@ public partial class ContractsController
             period.Sum(row => row.Credit),
             period.Where(row => row.Kind is "refund" or "creditTransfer").Sum(row => row.Debit),
             opening + period.Sum(row => row.Debit - row.Credit), period);
-        var netPaid = financialRows.Sum(row => row.Kind is "refund" or "creditTransfer" ? -row.Debit : row.Credit);
+        var settlements = financialRows.Where(row => row.Credit != 0m || row.Kind is "refund" or "creditTransfer")
+            .OrderBy(row => row.Date).ThenBy(row => row.Kind, StringComparer.Ordinal).ThenBy(row => row.SourceId).ToArray();
+        var netPaid = settlements.Sum(row => row.Kind is "refund" or "creditTransfer" ? -row.Debit : row.Credit);
         return new ReconciliationPreviewSource(companyId.Value, party.ClientId, party.LegalEntityId, contract.SellerBranchId, contract.Number, preview)
         {
-            NetPaidThroughDate = netPaid,
+            Facts = new(netPaid, settlements, invoiceAccruals, acts, financialRows.Any(row => row.Kind == "accrual" && row.Debit != 0m)),
         };
     }
 

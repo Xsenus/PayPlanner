@@ -128,6 +128,7 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getContractTerminationCheck: vi.fn(),
     getContractTerminationWork: vi.fn(),
     calculateContractTerminationWork: vi.fn(),
+    createContractTerminationServiceAct: vi.fn(),
     getContractTerminationReconciliationReadiness: vi.fn(),
     getContractTerminationReconciliationSignatureException: vi.fn(),
     approveContractTerminationReconciliationSignatureException: vi.fn(),
@@ -231,6 +232,7 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getContractTerminationCheck).mockReset();
     vi.mocked(apiService.getContractTerminationWork).mockReset();
     vi.mocked(apiService.calculateContractTerminationWork).mockReset();
+    vi.mocked(apiService.createContractTerminationServiceAct).mockReset();
     rolePermissionsResult.tasks.canView = false;
     vi.mocked(apiService.getContractTerminationReconciliation).mockReset();
     vi.mocked(apiService.getContractTerminationReconciliationVersions).mockReset().mockResolvedValue({ items: [], hasMore: false });
@@ -1209,7 +1211,8 @@ describe('ContractDetailPage integration', () => {
     calculate.mockResolvedValueOnce({ result, resultVersion: 'calculated-version' }).mockImplementationOnce(async () => {
       const saved = { ...result, confirmedAtUtc: '2026-05-21T10:00:00Z' };
       vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({ ...check, draft: { ...draft, version: 'work-saved-v2' } });
-      vi.mocked(apiService.getContractTerminationWork).mockResolvedValue({ ...source, saved });
+      vi.mocked(apiService.getContractTerminationWork).mockResolvedValue({ ...source, saved,
+        serviceAct: { state: 'available', message: 'Можно подготовить черновик.', invoiceNumber: '1988', version: 'act-preview-version' } });
       return { result: saved, resultVersion: '', draftVersion: 'work-saved-v2' };
     });
 
@@ -1230,6 +1233,12 @@ describe('ContractDetailPage integration', () => {
     expect(await form.findByText('Расчёт подтверждён')).toBeTruthy();
     expect(calculate).toHaveBeenNthCalledWith(2, 77, { ...request, resultVersion: 'calculated-version' }, expect.any(AbortSignal));
     expect(apiService.getContractTerminationWork).toHaveBeenCalledWith(77, draft.id, 'work-saved-v2', expect.any(AbortSignal));
+    const createAct = vi.mocked(apiService.createContractTerminationServiceAct);
+    createAct.mockResolvedValue({ state: 'draft', actId: 255, number: '31', message: 'Черновик акта готов.' });
+    expect(form.getByText('Акт будет связан со счётом №1988.')).toBeTruthy();
+    fireEvent.click(form.getByRole('button', { name: 'Подготовить акт оказанных услуг' }));
+    expect(createAct).toHaveBeenCalledWith(77, draft.id, 'work-saved-v2', 'act-preview-version', expect.any(AbortSignal));
+    expect((await form.findByRole('link', { name: 'Открыть акт №31' })).getAttribute('href')).toBe('/acts/255');
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
 
