@@ -55,11 +55,11 @@
 - `backend/Controllers/TaskTimeController.cs:146`
 - `backend/Controllers/TaskTimeController.cs:206`
 - `backend/Controllers/TaskTimeController.cs:94`
-- `backend/Controllers/TasksController.cs:3381`
-- `backend/Controllers/TasksController.cs:5120`
-- `backend/Controllers/TasksController.cs:5325`
-- `backend/Controllers/TasksController.cs:5445`
-- `backend/Controllers/TasksController.cs:5733`
+- `backend/Controllers/TasksController.cs:3401`
+- `backend/Controllers/TasksController.cs:5233`
+- `backend/Controllers/TasksController.cs:5459`
+- `backend/Controllers/TasksController.cs:5582`
+- `backend/Controllers/TasksController.cs:5876`
 - `backend/Controllers/UserActivityController.cs:418`
 - `backend/Controllers/UserActivityController.cs:540`
 - `backend/Controllers/V2/CasesV2Controller.cs:5640`

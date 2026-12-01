@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services.Storage;
 using Xunit;
@@ -31,8 +31,8 @@ public sealed partial class StorageStageCapacityServiceTests
         var monitor = new StaticOptions(policy);
         var stages = new StorageStageCapacityService(f.Db,
             new StorageProviderRegistry([new LocalStorageProvider(environment, configuration)]), monitor, environment, configuration);
-        var service = new StorageOriginalReadStagingService(stages, environment, configuration, monitor,
-            NullLogger<StorageOriginalReadStagingService>.Instance);
+        var cleanupLog = new OriginalReadCleanupLogger();
+        var service = new StorageOriginalReadStagingService(stages, environment, configuration, monitor, cleanupLog);
         const long otherUpper = 8L * 1024 * 1024;
         var bytes = new byte[StorageStageFileReceipt.MaximumBlockBytes + 4];
         bytes[0] = 1; bytes[^1] = 2;
@@ -69,6 +69,7 @@ public sealed partial class StorageStageCapacityServiceTests
             await Assert.ThrowsAsync<InvalidOperationException>(Run);
             Assert.Equal(1, raised);
             var own = await f.Db.StorageCapacityReservations.AsNoTracking().SingleAsync(r => r.ObjectId == ownId);
+            Assert.Null(cleanupLog.Failure);
             Assert.Equal(StorageCapacityReservationStatuses.Released, own.Status);
             if (beforeCreate) Assert.Null(own.StageFileReceiptJson);
             else
@@ -83,5 +84,20 @@ public sealed partial class StorageStageCapacityServiceTests
             Assert.Equal(0, await f.Db.StorageObjects.CountAsync());
         }
         finally { await other.CloseWriterAsync(); }
+    }
+
+    private sealed class OriginalReadCleanupLogger : ILogger<StorageOriginalReadStagingService>
+    {
+        public Exception? Failure { get; private set; }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (IsEnabled(logLevel) && exception is not null)
+                Failure = exception;
+        }
     }
 }

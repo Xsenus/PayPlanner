@@ -329,15 +329,15 @@ public partial class ProviderSpecificSqlTests
         var bulkMethod = taskSource[bulkStart..bulkEnd];
         Assert.Contains("if (request.Ids.Count > 500)", bulkMethod, StringComparison.Ordinal);
         Assert.Contains("request.Ids.Distinct().OrderBy(id => id).ToArray()", bulkMethod, StringComparison.Ordinal);
-        AssertOrdered(bulkMethod, "BuildVisibleTaskBaseQuery(access)", "if (visibleIds.Length > 0)",
-            "if (_db.Database.IsNpgsql())", "ANY({visibleIds}) ORDER BY", "else if (_db.Database.IsSqlite())",
+        AssertOrdered(bulkMethod, "BuildVisibleTaskBaseQuery(access)", "if (!preview && visibleIds.Length > 0)",
+            "else if (_db.Database.IsNpgsql())", "ANY({visibleIds}) ORDER BY", "else if (_db.Database.IsSqlite())",
             ".ExecuteUpdateAsync(", "var freshAccess = await GetTaskAccessAsync(ct)");
-        AssertOrdered(bulkMethod, "if (request.AllowContractClassification)",
-            "await LockTaskContractBillingPolicyAsync(ct, shared: true)", "lockedPolicyRows == 1",
+        AssertOrdered(bulkMethod, "await using var transaction = preview ? null", "if (request.AllowContractClassification)",
+            "preview || await LockTaskContractBillingPolicyAsync(ct, shared: true) == 1", "== AllowFutureContractClassification",
             "BuildVisibleTaskBaseQuery(access)", "GetEligibleContractTaskIdsAsync(visibleIds, preliminaryContractIds",
-            "var contractRoots = preliminary.Where(task => preliminaryEligible.Contains(task.Id))",
-            ".Distinct().OrderBy(id => id).ToArray()", "if (_db.Database.IsNpgsql() && contractRoots.Length > 0)",
-            "ANY({contractRoots}) ORDER BY", "if (visibleIds.Length > 0)",
+            "contractRoots = preliminary.Where(task => preliminaryEligible.Contains(task.Id))",
+            ".Distinct().OrderBy(id => id).ToArray()", "if (!preview && _db.Database.IsNpgsql() && contractRoots.Length > 0)",
+            "ANY({contractRoots}) ORDER BY", "if (!preview && visibleIds.Length > 0)",
             "if (_db.Database.IsNpgsql() && contractRoots.Length > 0)", "ANY({visibleIds}) ORDER BY",
             "var freshAccess = await GetTaskAccessAsync(ct)");
         var bulkUpdates = Approve("backend/Controllers/TasksController.cs", taskSource, "BulkUpdateTaskBillingAsync", bulkStart, bulkEnd,
