@@ -17,6 +17,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Clients;
 using PayPlanner.Api.Services.Companies;
 using PayPlanner.Api.Services.Tax;
 using PayPlanner.Api.Services.Acts;
@@ -1487,10 +1488,8 @@ public partial class ActsController : ControllerBase
             ? null : await _documentSeller.ReadImagePrintDefaultsAsync(act, ct);
         var imageOptions = DocumentImagePrintOptions.WithDefaults(defaults, false, documentSettings.PrintWithSignatureAndSealByDefault,
             includeSignatureAndSeal, includeLogo, includeSeal, includeSignature);
-        var lines = act.LineItems.OrderBy(item => item.SortOrder).ThenBy(item => item.Id).ToList();
-        var documentHtml = imageOptions is null
-            ? ActDocumentTemplateEngine.RenderHtml(template.Html, act, lines, mainCompany, shouldIncludeSignatureAndSeal)
-            : ActDocumentTemplateEngine.RenderHtml(template.Html, act, lines, mainCompany, imageOptions);
+        var documentHtml = await RenderActDocumentAsync(template.Html, act, mainCompany,
+            shouldIncludeSignatureAndSeal, imageOptions, ct);
 
         if (normalizedFormat == "html")
         {
@@ -1554,10 +1553,8 @@ public partial class ActsController : ControllerBase
         var template = SelectActDocumentTemplate(documentSettings);
         var mainCompany = await ResolveActSellerAsync(act, await LoadMainCompanyAsync(ct), true, ct);
         var imageOptions = includeSignatureAndSeal.HasValue ? null : await _documentSeller.ReadImagePrintDefaultsAsync(act, ct);
-        var lines = act.LineItems.OrderBy(item => item.SortOrder).ThenBy(item => item.Id).ToList();
-        var documentHtml = imageOptions is null
-            ? ActDocumentTemplateEngine.RenderHtml(template.Html, act, lines, mainCompany, includeSignatureAndSeal ?? documentSettings.PrintWithSignatureAndSealByDefault)
-            : ActDocumentTemplateEngine.RenderHtml(template.Html, act, lines, mainCompany, imageOptions);
+        var documentHtml = await RenderActDocumentAsync(template.Html, act, mainCompany,
+            includeSignatureAndSeal ?? documentSettings.PrintWithSignatureAndSealByDefault, imageOptions, ct);
 
         byte[] bytes;
         string fileName;
@@ -1688,10 +1685,8 @@ public partial class ActsController : ControllerBase
         var template = SelectActDocumentTemplate(documentSettings);
         var mainCompany = await ResolveActSellerAsync(act, await LoadMainCompanyAsync(ct), true, ct);
         var imageOptions = await _documentSeller.ReadImagePrintDefaultsAsync(act, ct);
-        var lines = act.LineItems.OrderBy(item => item.SortOrder).ThenBy(item => item.Id).ToList();
-        var documentHtml = imageOptions is null
-            ? ActDocumentTemplateEngine.RenderHtml(template.Html, act, lines, mainCompany, documentSettings.PrintWithSignatureAndSealByDefault)
-            : ActDocumentTemplateEngine.RenderHtml(template.Html, act, lines, mainCompany, imageOptions);
+        var documentHtml = await RenderActDocumentAsync(template.Html, act, mainCompany,
+            documentSettings.PrintWithSignatureAndSealByDefault, imageOptions, ct);
 
         byte[] bytes;
         string fileName;
@@ -1892,6 +1887,19 @@ public partial class ActsController : ControllerBase
         }
         if (!keys.Contains(storage.ActiveTemplateKey)) return "Выбранный активный шаблон акта не найден.";
         return null;
+    }
+
+    private async Task<string> RenderActDocumentAsync(string templateHtml, Act act, LegalEntity? mainCompany,
+        bool includeSignatureAndSeal, DocumentImagePrintOptions? imageOptions, CancellationToken ct)
+    {
+        var selectedPassport = ActDocumentTemplateEngine.FindCounterpartyPassport(act);
+        var passport = selectedPassport is { } selected
+            && await ClientPassportAccess.CanReadClientAsync(_db, User, selected.ClientId, ct)
+            ? selected.Text
+            : string.Empty;
+        var lines = act.LineItems.OrderBy(item => item.SortOrder).ThenBy(item => item.Id).ToList();
+        return ActDocumentTemplateEngine.RenderForCounterparty(templateHtml, act, lines, mainCompany,
+            imageOptions is null && includeSignatureAndSeal, imageOptions, passport);
     }
 
     private async Task<Act?> LoadActDocumentAsync(int id, CancellationToken ct)
