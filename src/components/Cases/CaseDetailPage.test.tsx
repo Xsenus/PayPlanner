@@ -1800,9 +1800,14 @@ describe('CaseDetailPage', () => {
 
     expect(await screen.findByText('ЗЕМЦОВ - банкротство')).toBeTruthy();
 
+    const management = screen.getByText('Управление делом', { selector: 'summary' }).closest('details');
+    expect(management).toHaveProperty('open', false);
+    fireEvent.click(screen.getByText('Действия', { selector: 'summary' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Управление делом' }));
+    expect(management).toHaveProperty('open', true);
     const settingsGrid = screen.getByRole('button', { name: 'Сохранить' }).parentElement;
-    expect(settingsGrid?.className).toContain('md:grid-cols-2');
-    expect(settingsGrid?.className).toContain('xl:grid-cols-4');
+    expect(settingsGrid?.className).toContain('sm:grid-cols-2');
+    expect(settingsGrid?.className).toContain('xl:grid-cols-3');
     expect(settingsGrid?.className).not.toContain('xl:grid-cols-[');
   });
 
@@ -2552,12 +2557,19 @@ describe('CaseDetailPage', () => {
     expect(screen.getByText('Заявление.docx')).toBeTruthy();
   });
 
-  it('PAY-21: quick access opens existing case sections and marks the current one', async () => {
+  it('PAY-21: quick access opens case sections and links to the registry and postal tracking', async () => {
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
     expect(await screen.findByText('ЗЕМЦОВ - банкротство')).toBeTruthy();
 
     const menu = screen.getByRole('navigation', { name: 'Быстрый доступ к разделам дела' });
-    expect(within(menu).queryByRole('button', { name: /ЕФРСБ|Почта/ })).toBeNull();
+    const registryLink = within(menu).getByRole('link', { name: /ЕФРСБ/u });
+    const postalLink = within(menu).getByRole('link', { name: /Почта РФ/u });
+    expect(registryLink.getAttribute('href')).toBe('https://bankrot.fedresurs.ru/');
+    expect(postalLink.getAttribute('href')).toBe('https://www.pochta.ru/tracking');
+    for (const link of [registryLink, postalLink]) {
+      expect(link.getAttribute('target')).toBe('_blank');
+      expect(link.getAttribute('rel')).toContain('noreferrer');
+    }
 
     fireEvent.click(within(menu).getByRole('button', { name: 'Быстрый доступ: Документы' }));
     expect(await screen.findByText('Заявление.docx')).toBeTruthy();
@@ -2574,7 +2586,8 @@ describe('CaseDetailPage', () => {
       const link = within(menu).getByRole('button', { name: `Быстрый доступ: ${section}` });
       fireEvent.click(link);
       expect(link.getAttribute('aria-current')).toBe('page');
-      expect(screen.getAllByRole('button', { name: section }).some(button => button.className.includes('bg-blue-600'))).toBe(true);
+      const tabs = screen.getByRole('navigation', { name: 'Разделы дела' });
+      expect(within(tabs).getByRole('button', { name: section, current: 'page' })).toBeTruthy();
       expect(within(menu).getAllByRole('button', { current: 'page' })).toHaveLength(1);
     }
   });
@@ -3320,15 +3333,18 @@ describe('CaseDetailPage', () => {
   });
 
   it('PAY-21: hides task and finance summaries and shortcuts after access is revoked', async () => {
+    vi.mocked(apiService.getCaseV2).mockResolvedValue(createCase({ taskSummaryVisibility: 'partial', openTaskCount: 3, overdueTaskCount: 2 }));
     const view = render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
     await screen.findByText('ЗЕМЦОВ - банкротство');
     expect(screen.getByText('Оплачено / долг')).toBeTruthy();
+    expect(screen.getByText('Доступные задачи · Активные: 3, просрочено: 2')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Быстрый доступ: Задачи' }));
     expect(await screen.findByText(/Задачи по делу \(/u)).toBeTruthy();
 
     view.rerender(<CaseDetailPage caseId={15} onBack={vi.fn()} canViewTasks={false} canViewFinance={false} />);
     await waitFor(() => expect(screen.queryByText(/Задачи по делу \(/u)).toBeNull());
     expect(screen.queryByText('Оплачено / долг')).toBeNull();
+    expect(screen.queryByText('Доступные задачи · Активные: 3, просрочено: 2')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Быстрый доступ: Задачи' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Быстрый доступ: Финансы' })).toBeNull();
   });
@@ -5995,13 +6011,13 @@ describe('CaseDetailPage', () => {
     await waitFor(() => expect(apiService.markCaseActivity).toHaveBeenCalledTimes(2));
   });
 
-  it('header owner baseline: readonly fields and Save/Archive cannot issue a mutation', async () => {
+  it('header owner baseline: readonly view hides editing and cannot archive the case', async () => {
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit={false} />);
     await screen.findByText('ЗЕМЦОВ - банкротство');
-    expect(screen.getByRole('button', { name: /^Сохранить$/u })).toHaveProperty('disabled', true);
+    expect(screen.queryByRole('button', { name: 'Редактировать дело' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Сохранить$/u })).toBeNull();
     expect(screen.getByRole('button', { name: /^Архив$/u })).toHaveProperty('disabled', true);
-    expect(screen.getByLabelText('Стадия дела')).toHaveProperty('disabled', true);
-    fireEvent.click(screen.getByRole('button', { name: /^Сохранить$/u }));
+    expect(screen.queryByLabelText('Стадия дела')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /^Архив$/u }));
     expect(apiService.bulkUpdateCases).not.toHaveBeenCalled();
   });
@@ -6149,7 +6165,11 @@ describe('CaseDetailPage', () => {
     else { view.rerender(<CaseDetailPage {...props} caseId={change === 'case' ? 16 : 15} canEdit={change !== 'edit'} />); await screen.findByText('ЗЕМЦОВ - банкротство'); expect(signal.aborted).toBe(true); }
     await act(async () => finish('Причина прежнего окна'));
     expect(screen.queryByText('Причина прежнего окна')).toBeNull();
-    expect(screen.getByLabelText('Учитывать дело в автоконтроле')).toHaveProperty('checked', true);
+    if (change === 'edit') {
+      expect(screen.queryByLabelText('Учитывать дело в автоконтроле')).toBeNull();
+    } else {
+      expect(screen.getByLabelText('Учитывать дело в автоконтроле')).toHaveProperty('checked', true);
+    }
     expect(apiService.bulkUpdateCases).not.toHaveBeenCalled();
   });
 
