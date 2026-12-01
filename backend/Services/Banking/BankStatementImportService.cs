@@ -348,7 +348,7 @@ public sealed partial class BankStatementImportService(PaymentContext db)
                 result.Created++;
             }
             await db.SaveChangesAsync(ct);
-            foreach (var (receipt, debit) in refundMatches) CompleteRefundDebit(context, receipt, debit);
+            await CompleteRefundDebitsAsync(context, refundMatches, ct);
             foreach (var pair in previousRows)
             {
                 var old = oldStates.GetValueOrDefault(pair.Key);

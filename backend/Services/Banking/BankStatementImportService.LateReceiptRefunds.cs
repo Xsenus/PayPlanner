@@ -12,6 +12,7 @@ public sealed partial class BankStatementImportService
     private const string RefundCategory = "Возврат клиенту";
     private const string RefundDebitReviewMessage = "Списание с кодом возврата требует ручной сверки.";
     private const string RefundDebitConfirmedMessage = "Списание подтверждено по выписке и связано с задачей на возврат.";
+    internal const string RefundFollowUpTitle = "Подготовить итоговый акт сверки после возврата";
 
     private static int? ReadRefundReceiptId(string? purpose)
     {
@@ -120,27 +121,94 @@ public sealed partial class BankStatementImportService
         return name.Length >= 4 && name == NormalizeNameForMatch(actual);
     }
 
-    private void CompleteRefundDebit(BankStatementImportContext context, BankLateInvoiceReceipt receipt, MoneyOperation debit)
+    private async Task CompleteRefundDebitsAsync(BankStatementImportContext context,
+        IReadOnlyCollection<(BankLateInvoiceReceipt Receipt, MoneyOperation Debit)> matches, CancellationToken ct)
     {
-        receipt.RefundBankOperationId = debit.Id;
-        db.ObjectAuditEvents.Add(new ObjectAuditEvent
+        if (matches.Count == 0) return;
+
+        var taskIds = matches.Select(match => match.Receipt.RefundTaskId!.Value).Distinct().ToArray();
+        var preparations = await db.TaskJournalItems.AsNoTracking()
+            .Where(task => taskIds.Contains(task.Id) && task.Status != "cancelled")
+            .Select(task => new { task.Id, task.AssigneeUserId, task.AuthorUserId }).ToDictionaryAsync(task => task.Id, ct);
+        var ownerIds = preparations.Values.SelectMany(task => new[] { task.AssigneeUserId, task.AuthorUserId })
+            .OfType<int>().Distinct().ToArray();
+        var owners = await db.Users.AsNoTracking()
+            .Where(user => ownerIds.Contains(user.Id) && user.IsActive && user.IsApproved && user.Role != null
+                && (user.Role.Name.ToLower() == "admin" || (user.IsEmployee
+                    && user.CompanyAccesses.Any(access => access.LegalEntityId == context.CompanyId)
+                    && user.Role.Permissions.Any(permission => permission.Section == RolePermissionCatalog.Tasks
+                        && permission.CanView && permission.CanEdit)
+                    && user.Role.Permissions.Any(permission => permission.Section == RolePermissionCatalog.Payments && permission.CanView)
+                    && user.Role.Permissions.Any(permission => permission.Section == RolePermissionCatalog.Accounts && permission.CanView))))
+            .Select(user => new { user.Id, user.FullName }).ToDictionaryAsync(user => user.Id, ct);
+        var dueDatesByOwner = new Dictionary<int, DateTime>();
+        var followUps = new Dictionary<int, TaskJournalItem>();
+        foreach (var (receipt, debit) in matches)
         {
-            ObjectType = "moneyOperation",
-            ObjectId = receipt.MoneyOperationId,
-            Action = "LATE_RECEIPT_REFUND_CONFIRMED",
-            Description = RefundDebitConfirmedMessage,
-            ActorUserId = context.ImportedByUserId,
-            ActorUserName = context.User?.GetDisplayName(),
-            CreatedAt = debit.MatchedAt!.Value,
-            MetadataJson = JsonSerializer.Serialize(new
+            receipt.RefundBankOperationId = debit.Id;
+            if (!preparations.TryGetValue(receipt.RefundTaskId!.Value, out var preparation)) continue;
+            var owner = owners.GetValueOrDefault(preparation.AssigneeUserId ?? 0)
+                ?? owners.GetValueOrDefault(preparation.AuthorUserId ?? 0);
+            if (owner is null) continue;
+            var now = debit.MatchedAt!.Value;
+            if (!dueDatesByOwner.TryGetValue(owner.Id, out var dueAt))
             {
-                receipt.InvoiceId,
-                receipt.RefundTaskId,
-                DebitOperationId = debit.Id,
-                debit.Amount,
-                debit.Date,
-                debit.BankStatementImportBatchId,
-            }),
-        });
+                dueAt = await WorkingDayDeadline.CalculateAsync(db, now, owner.Id, days: 1, ct);
+                dueDatesByOwner.Add(owner.Id, dueAt);
+            }
+            var followUp = new TaskJournalItem
+            {
+                Title = RefundFollowUpTitle,
+                ObjectName = $"Возврат по поступлению № {receipt.MoneyOperationId}",
+                Description = $"""
+                    Списание № {debit.Id} подтверждено по банковской выписке.
+                    Найдите клиента, компанию и договор по исходному поступлению.
+                    Проверьте поступление и возврат по выписке и подготовьте итоговый акт для клиента.
+                    """,
+                AssigneeUserId = owner.Id,
+                AssigneeName = owner.FullName,
+                AuthorUserId = owner.Id,
+                AuthorName = owner.FullName,
+                DueAt = dueAt,
+                Type = "control",
+                ClientBillingClassification = TaskClientBillingClassification.Internal,
+                BillingDecisionAt = now,
+                ChannelsJson = """["inApp"]""",
+                RemindersJson = """["atDue"]""",
+                CreatedAt = now,
+                UpdatedAt = now,
+            };
+            db.TaskJournalItems.Add(followUp);
+            followUps.Add(receipt.MoneyOperationId, followUp);
+        }
+        if (followUps.Count > 0) await db.SaveChangesAsync(ct);
+
+        foreach (var (receipt, debit) in matches)
+        {
+            var followUp = followUps.GetValueOrDefault(receipt.MoneyOperationId);
+            db.ObjectAuditEvents.Add(new ObjectAuditEvent
+            {
+                ObjectType = "moneyOperation",
+                ObjectId = receipt.MoneyOperationId,
+                Action = "LATE_RECEIPT_REFUND_CONFIRMED",
+                Description = followUp is null
+                    ? RefundDebitConfirmedMessage + " Контрольная задача не назначена: нет ответственного с доступом."
+                    : RefundDebitConfirmedMessage,
+                ActorUserId = context.ImportedByUserId,
+                ActorUserName = context.User?.GetDisplayName(),
+                CreatedAt = debit.MatchedAt!.Value,
+                MetadataJson = JsonSerializer.Serialize(new
+                {
+                    receipt.InvoiceId,
+                    receipt.RefundTaskId,
+                    DebitOperationId = debit.Id,
+                    FollowUpTaskId = followUp?.Id,
+                    debit.Amount,
+                    debit.Date,
+                    debit.BankStatementImportBatchId,
+                }),
+            });
+        }
+        foreach (var followUp in followUps.Values) db.Entry(followUp).State = EntityState.Detached;
     }
 }

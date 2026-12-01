@@ -3903,6 +3903,7 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
                 Section = section,
                 CanView = true,
                 CanCreate = true,
+                CanEdit = section == RolePermissionCatalog.Tasks,
                 ViewScope = DataVisibilityScope.All,
             }));
         await db.SaveChangesAsync();
@@ -3961,6 +3962,7 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
             Debit("-8000", $"{refundReference} {refundReference}", "107", payerAccount));
         Assert.All(candidates.Operations, item => Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, item.MatchStatus));
         Assert.False(await db.BankLateInvoiceReceipts.AnyAsync(item => item.RefundBankOperationId.HasValue));
+        Assert.Single(await db.TaskJournalItems.ToArrayAsync());
 
         var debitLine = Debit("-8000", refundReference, "108", payerAccount);
         var debitBatch = await ImportFileAsync("refund.csv", debitLine);
@@ -3976,7 +3978,20 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Equal(debitBatch.BatchId, replay.BatchId);
         Assert.Equal(debitId, Assert.Single(replay.Operations).Id);
         Assert.Equal(3, await db.MoneyOperations.CountAsync(item => item.Direction == MoneyOperationDirection.Expense));
-        Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "LATE_RECEIPT_REFUND_CONFIRMED").ToArrayAsync());
+        var confirmation = await db.ObjectAuditEvents.SingleAsync(item => item.Action == "LATE_RECEIPT_REFUND_CONFIRMED");
+        using var confirmationMetadata = System.Text.Json.JsonDocument.Parse(confirmation.MetadataJson!);
+        var followUp = await db.TaskJournalItems.AsNoTracking()
+            .SingleAsync(item => item.Id == confirmationMetadata.RootElement.GetProperty("FollowUpTaskId").GetInt32());
+        Assert.NotEqual(task.Id, followUp.Id);
+        Assert.Equal(actor.Id, followUp.AssigneeUserId);
+        Assert.Equal(actor.Id, followUp.AuthorUserId);
+        Assert.Equal("Подготовить итоговый акт сверки после возврата", followUp.Title);
+        Assert.Equal(TaskClientBillingClassification.Internal, followUp.ClientBillingClassification);
+        Assert.Equal("control", followUp.Type);
+        Assert.Contains($"№ {debitId}", followUp.Description);
+        Assert.Equal("""["atDue"]""", followUp.RemindersJson);
+        Assert.InRange(followUp.DueAt, followUp.CreatedAt.AddHours(23), followUp.CreatedAt.AddDays(4));
+        Assert.Equal(2, await db.TaskJournalItems.CountAsync());
         Assert.IsType<BadRequestObjectResult>(await controller.Ignore(debitId, default));
         var debitRollback = Assert.IsType<BankStatementImportRollbackResultDto>(Assert.IsType<OkObjectResult>(
             (await controller.RollbackBankStatementImport(debitBatch.BatchId!.Value, default)).Result).Value);
@@ -4023,13 +4038,33 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
             .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Purpose, "Уточнение бухгалтера"));
         var laterAttempt = await ImportFileAsync("still-ambiguous.csv", Debit("-8200", otherReference, "113", payerAccount));
         Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, Assert.Single(laterAttempt.Operations).MatchStatus);
+        var freshReceipt = await ImportFileAsync("third-receipt.csv",
+            $"02.05.2026;8300;Синтетический плательщик;Оплата по счету №32;114;{payerAccount};{ownAccount}\n");
+        var freshReceiptId = Assert.Single(freshReceipt.Operations).Id;
+        Assert.IsType<OkObjectResult>(await controller.RequestRefundForLateReceipt(freshReceiptId, reason, default));
+        var freshReference = $"PP-REFUND-{freshReceiptId}";
         var duplicateAttempts = await ImportFileAsync("several-refunds.csv",
-            Debit("-8200", otherReference, "111", payerAccount),
-            Debit("-8200", otherReference, "112", payerAccount));
+            Debit("-8300", freshReference, "111", payerAccount),
+            Debit("-8300", freshReference, "112", payerAccount));
         Assert.Equal(2, duplicateAttempts.Operations.Count);
         Assert.All(duplicateAttempts.Operations, item => Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, item.MatchStatus));
         Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "LATE_RECEIPT_REFUND_CONFIRMED").ToArrayAsync());
         Assert.Null((await db.BankLateInvoiceReceipts.AsNoTracking().SingleAsync(item => item.MoneyOperationId == otherReceiptId)).RefundBankOperationId);
+        Assert.Null((await db.BankLateInvoiceReceipts.AsNoTracking().SingleAsync(item => item.MoneyOperationId == freshReceiptId)).RefundBankOperationId);
+        Assert.Equal(4, await db.TaskJournalItems.CountAsync());
+        var suspendedOwnerReceipt = await ImportFileAsync("fourth-receipt.csv",
+            $"03.05.2026;8400;Синтетический плательщик;Оплата по счету №32;115;{payerAccount};{ownAccount}\n");
+        var suspendedOwnerReceiptId = Assert.Single(suspendedOwnerReceipt.Operations).Id;
+        Assert.IsType<OkObjectResult>(await controller.RequestRefundForLateReceipt(suspendedOwnerReceiptId, reason, default));
+        await db.RolePermissions.Where(permission => permission.RoleId == actor.RoleId && permission.Section == RolePermissionCatalog.Tasks)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(permission => permission.CanEdit, false));
+        var suspendedOwnerDebit = await ImportFileAsync("refund-without-eligible-owner.csv",
+            Debit("-8400", $"PP-REFUND-{suspendedOwnerReceiptId}", "116", payerAccount));
+        Assert.Equal(MoneyOperationMatchStatus.Matched, Assert.Single(suspendedOwnerDebit.Operations).MatchStatus);
+        var suspendedOwnerConfirmation = await db.ObjectAuditEvents.SingleAsync(
+            item => item.Action == "LATE_RECEIPT_REFUND_CONFIRMED" && item.ObjectId == suspendedOwnerReceiptId);
+        Assert.Contains("нет ответственного с доступом", suspendedOwnerConfirmation.Description);
+        Assert.Equal(5, await db.TaskJournalItems.CountAsync());
         Assert.Equal(4_000m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == closed.Id)).PaidAmount);
         Assert.Empty(await db.ClientBalanceTransactions.ToArrayAsync());
 
