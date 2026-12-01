@@ -21,8 +21,8 @@ type Props = {
   settlementRevision: number;
   owner: DocumentDeliveryRead;
   disabled: boolean;
-  overpaymentChoice: 'refund' | 'balance';
-  onOverpaymentChoice: (choice: 'refund' | 'balance') => void;
+  overpaymentChoice: 'refund' | 'balance' | 'offset';
+  onOverpaymentChoice: (choice: 'refund' | 'balance' | 'offset') => void;
   onConfirmed: (version: string, step?: SavedContractTerminationDraft['step']) => void;
   onWorkingChanged: (working: boolean) => void;
 };
@@ -350,6 +350,8 @@ export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion
                   aria-pressed={overpaymentChoice === 'refund'} onClick={() => onOverpaymentChoice('refund')}>Вернуть деньгами</button>
                 <button type="button" className="text-blue-700 underline disabled:opacity-50" disabled={locked}
                   aria-pressed={overpaymentChoice === 'balance'} onClick={() => onOverpaymentChoice('balance')}>Зачислить на баланс клиента</button>
+                <button type="button" className="text-blue-700 underline disabled:opacity-50" disabled={locked}
+                  aria-pressed={overpaymentChoice === 'offset'} onClick={() => onOverpaymentChoice('offset')}>Зачесть по другому договору</button>
               </div>
               {overpaymentChoice === 'refund' ? <ContractTerminationRefundPanel contractId={contractId} owner={owner}
               revision={draftVersion + ':' + settlementRevision} disabled={locked}
@@ -358,9 +360,10 @@ export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion
                 if (!current()) return;
                 if (!refund.draftVersion || refund.taskId <= 0) throw new Error('CRM не подтвердила задачу возврата.');
                 onConfirmed(refund.draftVersion);
-                })} /> : <ContractTerminationBalanceCreditPanel contractId={contractId} owner={owner}
+                })} /> : <ContractTerminationBalanceCreditPanel key={overpaymentChoice} mode={overpaymentChoice}
+                contractId={contractId} owner={owner}
                 revision={draftVersion + ':' + settlementRevision} disabled={locked}
-                onPrepare={input => void submit('Не удалось сохранить зачисление переплаты.', async (signal, current) => {
+                onPrepare={input => void submit('Не удалось сохранить выбранное распоряжение переплатой.', async (signal, current) => {
                   const credit = await apiService.prepareContractTerminationBalanceCredit(contractId, { ...input, draftId, draftVersion }, signal);
                   if (!current()) return;
                   if (!credit.draftVersion || credit.amount <= 0) throw new Error('CRM не подтвердила зачисление при закрытии.');

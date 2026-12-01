@@ -1515,7 +1515,7 @@ export function ContractDetailPage({
                     const owner = terminationOwner.capture();
                     if (owner) setRefundViewer({ scope: terminationOwner.scope, owner });
                   }
-                }}>{contract.hasTerminationBalanceCredit ? 'Зачисление переплаты на баланс' : 'Состояние возврата'}</button>
+                }}>{contract.hasTerminationBalanceCredit ? 'Состояние переплаты' : 'Состояние возврата'}</button>
               {refundViewer?.scope === terminationOwner.scope
                 ? contract.hasTerminationBalanceCredit
                   ? <ContractTerminationBalanceCreditPanel contractId={contract.id} owner={refundViewer.owner} />

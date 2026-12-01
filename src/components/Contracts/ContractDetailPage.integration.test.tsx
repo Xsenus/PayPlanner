@@ -1453,7 +1453,7 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
 
-  it.each(['refund', 'balance'] as const)('prepares overpayment disposition %s with its required case document', async (mode) => {
+  it.each(['refund', 'balance', 'offset'] as const)('prepares overpayment disposition %s with its required case document', async (mode) => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.tasks.canView = true;
     const draft = { ...closingDraft, terms: 'Клиенту вернуть переплату' };
@@ -1486,7 +1486,8 @@ describe('ContractDetailPage integration', () => {
     readCredit.mockReset().mockResolvedValue({
       message: 'Приложите письменное согласие',
       offer: { amount: 30000, reconciliationVersionId: closingVersionId,
-        accountants: [{ id: 46, name: 'Бухгалтер' }], version: 'balance-v1' },
+        accountants: [{ id: 46, name: 'Бухгалтер' }], version: 'balance-v1',
+        offsetTargets: [{ contractId: 93, contractNumber: 'Д-93', invoicePaymentId: 92, invoiceNumber: 'С-92', outstanding: 50000 }] },
     });
     const prepareCredit = vi.mocked(apiService.prepareContractTerminationBalanceCredit);
     prepareCredit.mockReset().mockImplementationOnce(async () => {
@@ -1500,9 +1501,17 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
     const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
     fireEvent.click(await form.findByRole('button', { name: 'Рассчитать фактически оказанные услуги' }));
-    if (mode === 'balance') {
-      fireEvent.click(await form.findByRole('button', { name: 'Зачислить на баланс клиента' }));
-      const save = await form.findByRole('button', { name: 'Сохранить зачисление при закрытии договора' }) as HTMLButtonElement;
+    if (mode !== 'refund') {
+      const offset = mode === 'offset';
+      fireEvent.click(await form.findByRole('button', { name: offset ? 'Зачесть по другому договору' : 'Зачислить на баланс клиента' }));
+      const save = await form.findByRole('button', {
+        name: offset ? 'Сохранить зачёт при закрытии договора' : 'Сохранить зачисление при закрытии договора',
+      }) as HTMLButtonElement;
+      if (offset) {
+        fireEvent.change(form.getByLabelText('Номер договора или счёта'), { target: { value: 'С-92' } });
+        fireEvent.click(form.getByRole('button', { name: 'Найти договор или счёт' }));
+        await waitFor(() => expect(readCredit).toHaveBeenCalledWith(77, expect.any(AbortSignal), 'С-92'));
+      }
       fireEvent.change(form.getByLabelText('Ответственный за итоговый акт'), { target: { value: '46' } });
       expect(save.disabled).toBe(true);
       fireEvent.click(form.getByRole('button', { name: 'Выбрать письменное согласие клиента' }));
@@ -1510,13 +1519,22 @@ describe('ContractDetailPage integration', () => {
       fireEvent.change(await form.findByLabelText('Документ дела'), { target: { value: '171' } });
       fireEvent.click(form.getByRole('button', { name: 'Приложить выбранный документ' }));
       expect(save.disabled).toBe(true);
-      fireEvent.click(form.getByRole('checkbox', { name: 'Клиент письменно согласовал зачисление этой суммы на баланс' }));
+      const consent = form.getByRole('checkbox', {
+        name: offset ? 'Клиент письменно согласовал зачёт этой суммы по выбранному договору'
+          : 'Клиент письменно согласовал зачисление этой суммы на баланс',
+      });
+      if (offset) {
+        expect((consent as HTMLInputElement).disabled).toBe(true);
+        fireEvent.change(form.getByLabelText('Счёт по другому договору'), { target: { value: '92' } });
+      }
+      fireEvent.click(consent);
       fireEvent.click(save);
       expect(await form.findByText('Выбрано зачисление при закрытии договора.')).toBeTruthy();
       expect(prepareCredit).toHaveBeenCalledWith(77, {
         draftId: draft.id, draftVersion: draft.version, reconciliationVersionId: closingVersionId,
         signatureExceptionId: undefined, version: 'balance-v1', assigneeId: 46,
         consentDocumentId: 171, consentDocumentVersion: 3, confirmedConsent: true,
+        ...(offset ? { targetContractId: 93, targetInvoicePaymentId: 92 } : {}),
       }, expect.any(AbortSignal));
       expect(apiService.terminateContract).not.toHaveBeenCalled();
       return;

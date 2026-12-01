@@ -251,9 +251,7 @@ public static class ClientBalanceService
         var actorTimeZone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(db, actorUserId, ct);
         var actorToday = PaymentDomainService.ResolveLocalToday(utcNow, actorTimeZone);
 
-        payment.PaidAmount = NormalizeAmount(payment.PaidAmount + applied);
-        payment.LastPaymentDate ??= actorToday;
-        PaymentDomainService.ApplyStatusRules(payment, utcNow, actorTimeZone);
+        ApplyPaidAmount(payment, applied, utcNow, actorToday, actorTimeZone);
 
         var debitDescription = NormalizeDescription(!string.IsNullOrWhiteSpace(description)
             ? description
@@ -318,6 +316,66 @@ public static class ClientBalanceService
         await InvoicePaymentStateService.RefreshAfterPaymentChangeAsync(db, payment, utcNow, ct);
 
         return (true, null, applied);
+    }
+
+    internal static async Task<bool> ApplyTerminationCreditAsync(PaymentContext db, Guid processId,
+        ClientBalanceTransaction credit, IReadOnlyList<Payment> targets, int invoiceId, string sourceContractNumber,
+        DateTime utcNow, HttpContext context, CancellationToken ct)
+    {
+        if (db.Database.CurrentTransaction is null || credit.Id <= 0 || credit.Direction != ClientBalanceDirection.Credit
+            || credit.Type != ClientBalanceTransactionType.TerminationCredit || credit.SellerCompanyId is null
+            || credit.ExternalKey != ContractTerminationBalanceCredit.LedgerKey(processId) || credit.Amount <= 0m
+            || !HasSingleOwner(credit.ClientId, credit.LegalEntityId) || targets.Count == 0
+            || targets.Any(payment => payment.InvoiceId != invoiceId || payment.Type != PaymentType.Income
+                || payment.SellerCompanyId != credit.SellerCompanyId || payment.ClientId != credit.ClientId
+                || payment.LegalEntityId != credit.LegalEntityId))
+            return false;
+
+        var actorId = context.User.GetUserId();
+        var actor = context.User.GetDisplayName();
+        var zone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(db, actorId, ct);
+        var today = PaymentDomainService.ResolveLocalToday(utcNow, zone);
+        var description = NormalizeDescription($"Зачёт переплаты по расторгнутому договору № {sourceContractNumber}");
+        var remaining = credit.Amount;
+        var key = ContractTerminationBalanceCredit.ApplicationKeyPrefix(processId);
+        foreach (var payment in targets)
+        {
+            if (remaining == 0m) break;
+            if (payment.Status == PaymentStatus.Cancelled || payment.InvoiceWorkflowStatus == InvoiceWorkflowStatus.Cancelled)
+                continue;
+            PaymentDomainService.Normalize(payment);
+            var part = Math.Min(remaining, Math.Max(0m, NormalizeAmount(payment.Amount - payment.PaidAmount)));
+            if (part <= AmountEpsilon) continue;
+            ApplyPaidAmount(payment, part, utcNow, today, zone);
+            db.ClientBalanceTransactions.Add(new ClientBalanceTransaction
+            {
+                ClientId = credit.ClientId,
+                LegalEntityId = credit.LegalEntityId,
+                SellerCompanyId = credit.SellerCompanyId,
+                InvoiceId = invoiceId,
+                PaymentId = payment.Id,
+                Direction = ClientBalanceDirection.Debit,
+                Type = ClientBalanceTransactionType.CreditApplied,
+                Amount = part,
+                ExternalKey = key + payment.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                Description = description,
+                CreatedAt = utcNow,
+                CreatedByUserId = actorId,
+                CreatedByUserName = actor,
+            });
+            PaymentDomainService.AppendSystemNote(payment, $"{description}: {part:N2}", utcNow, actor, zone);
+            remaining -= part;
+        }
+        if (remaining != 0m) return false;
+        await InvoicePaymentStateService.RefreshInvoiceAggregateAsync(db, invoiceId, utcNow, ct);
+        return true;
+    }
+
+    private static void ApplyPaidAmount(Payment payment, decimal amount, DateTime utcNow, DateTime today, TimeZoneInfo zone)
+    {
+        payment.PaidAmount = NormalizeAmount(payment.PaidAmount + amount);
+        payment.LastPaymentDate ??= today;
+        PaymentDomainService.ApplyStatusRules(payment, utcNow, zone);
     }
 
     public static async Task<bool> TryCreateCancelledInvoiceAdvanceAsync(

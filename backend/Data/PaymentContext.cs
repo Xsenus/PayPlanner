@@ -725,15 +725,21 @@ public class PaymentContext : DbContext
 
         modelBuilder.Entity<ContractTerminationBalanceCredit>(entity =>
         {
-            entity.ToTable("ContractTerminationBalanceCredits", table => table.HasCheckConstraint(
-                "CK_ContractTerminationBalanceCredits_Proof",
-                """
-                "AmountMinor" > 0 AND "ClosingDocumentVersion" > 0 AND "ConsentDocumentVersion" > 0
-                AND (("BalanceTransactionId" IS NULL AND "FollowUpTaskId" IS NULL)
-                    OR ("BalanceTransactionId" IS NOT NULL AND "FollowUpTaskId" IS NOT NULL))
-                """));
+            entity.ToTable("ContractTerminationBalanceCredits", table =>
+            {
+                table.HasCheckConstraint("CK_ContractTerminationBalanceCredits_Proof", """
+                    "AmountMinor" > 0 AND "ClosingDocumentVersion" > 0 AND "ConsentDocumentVersion" > 0
+                    AND (("BalanceTransactionId" IS NULL AND "FollowUpTaskId" IS NULL)
+                        OR ("BalanceTransactionId" IS NOT NULL AND "FollowUpTaskId" IS NOT NULL))
+                    """);
+                table.HasCheckConstraint("CK_ContractTerminationBalanceCredits_Target", """
+                    ("TargetContractId" IS NULL AND "TargetInvoicePaymentId" IS NULL AND "TargetFingerprint" IS NULL)
+                    OR ("TargetContractId" IS NOT NULL AND "TargetInvoicePaymentId" IS NOT NULL AND "TargetFingerprint" IS NOT NULL)
+                    """);
+            });
             entity.HasKey(item => item.ProcessId);
             entity.Property(item => item.ProcessId).ValueGeneratedNever();
+            entity.Property(item => item.TargetFingerprint).HasMaxLength(64);
             entity.HasOne<ContractTerminationProcess>().WithOne().HasForeignKey<ContractTerminationBalanceCredit>(item => item.ProcessId)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<ContractTerminationReconciliationVersion>().WithMany().HasForeignKey(item => item.ReconciliationVersionId)
@@ -742,6 +748,8 @@ public class PaymentContext : DbContext
             entity.HasOne<ClientCaseDocument>().WithMany().HasForeignKey(item => item.ConsentDocumentId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<LegalEntity>().WithMany().HasForeignKey(item => item.CompanyId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<User>().WithMany().HasForeignKey(item => item.AssigneeId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Contract>().WithMany().HasForeignKey(item => item.TargetContractId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Payment>().WithMany().HasForeignKey(item => item.TargetInvoicePaymentId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(item => item.BalanceTransaction).WithOne()
                 .HasForeignKey<ContractTerminationBalanceCredit>(item => item.BalanceTransactionId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(item => item.FollowUpTask).WithOne()

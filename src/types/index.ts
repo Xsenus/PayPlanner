@@ -4057,7 +4057,7 @@ export interface ContractTerminationReconciliation {
 export interface ContractTerminationReconciliationRow {
   date: string;
   kind: 'invoice' | 'act' | 'linkedAct' | 'accrual' | 'adjustment' | 'receipt' | 'payment' | 'lateReceipt'
-    | 'refund' | 'creditTransfer' | 'creditApplied';
+    | 'refund' | 'creditTransfer' | 'creditApplied' | 'offsetTransfer' | 'offsetApplied';
   sourceId: number;
   number?: string | null;
   amount: number;
@@ -4230,6 +4230,16 @@ export interface RequestContractTerminationBalanceCredit {
   consentDocumentVersion: number;
   assigneeId: number;
   confirmedConsent: boolean;
+  targetContractId?: number;
+  targetInvoicePaymentId?: number;
+}
+
+export interface ContractTerminationOffsetTarget {
+  contractId: number;
+  contractNumber: string;
+  invoicePaymentId: number;
+  invoiceNumber: string;
+  outstanding: number;
 }
 
 export interface ContractTerminationBalanceCreditReceipt {
@@ -4239,11 +4249,14 @@ export interface ContractTerminationBalanceCreditReceipt {
   balanceTransactionId?: number | null;
   followUpTaskId?: number | null;
   draftVersion: string;
+  targetContractId?: number | null;
+  targetInvoicePaymentId?: number | null;
 }
 
 export interface ContractTerminationBalanceCredit {
   offer?: { amount: number; reconciliationVersionId: string; signatureExceptionId?: string | null;
-    accountants: ContractTerminationRefundOption[]; version: string } | null;
+    accountants: ContractTerminationRefundOption[]; version: string;
+    offsetTargets?: ContractTerminationOffsetTarget[]; hasMoreTargets?: boolean } | null;
   receipt?: ContractTerminationBalanceCreditReceipt | null;
   message: string;
 }

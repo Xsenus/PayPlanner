@@ -20,11 +20,13 @@ namespace PayPlanner.Api.Tests;
 public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate template) : IClassFixture<PostgreSqlModelTemplate>
 {
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public async Task ClosedContractOverpaymentPreservesSignedActAndSettlesOnce(bool postgres, bool creditBalance)
+    [InlineData(false, "refund")]
+    [InlineData(true, "refund")]
+    [InlineData(false, "balance")]
+    [InlineData(true, "balance")]
+    [InlineData(false, "offset")]
+    [InlineData(true, "offset")]
+    public async Task ClosedContractOverpaymentPreservesSignedActAndSettlesOnce(bool postgres, string disposition)
     {
         await using var fixture = await BankImportProvenanceModelTests.ModelDatabase.CreateFromModelTemplateAsync(postgres, template);
         var db = fixture.Db;
@@ -132,7 +134,12 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
         Assert.Contains(choice.Accountants, item => item.Id == actor);
         Assert.IsType<ConflictObjectResult>((await controller.GetTerminationReconciliationReadiness(
             contract.Id, draft.Id, version, dateOnly, default)).Result);
-        if (creditBalance)
+        if (disposition == "offset")
+        {
+            await OffsetAndClose();
+            return;
+        }
+        if (disposition == "balance")
         {
             await CreditBalanceAndClose();
             return;
@@ -219,6 +226,104 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
             contract.Id, termination.ReconciliationVersionId!.Value, draft.Id, default));
         Assert.Equal(-30_000m, archived.Balance);
         Assert.DoesNotContain(archived.Rows, row => row.Kind == "refund");
+
+        async Task OffsetAndClose()
+        {
+            var target = new Contract
+            {
+                Number = "ЦЕЛЕВОЙ ДОГОВОР",
+                SellerCompanyId = company.Id,
+                Status = ContractStatus.Concluded,
+                Date = date,
+                ClientContracts = [new ClientContract { ClientId = client.Id }],
+            };
+            var document = new Invoice { Number = "ЦЕЛЬ-50", Date = date };
+            var representative = NewPayment(50_000m, date, DocumentKind.Invoice);
+            var first = NewPayment(18_000m, date.AddDays(2), DocumentKind.Payment);
+            var second = NewPayment(32_000m, date.AddDays(5), DocumentKind.Payment);
+            db.AddRange(target, representative, first, second);
+            await db.SaveChangesAsync();
+            var offer = Assert.IsType<ContractTerminationBalanceCreditOfferDto>(
+                Value(await controller.GetTerminationBalanceCredit(contract.Id, default, "цель-50", true)).Offer);
+            var offered = Assert.Single(offer.OffsetTargets);
+            Assert.Equal(target.Id, offered.ContractId);
+            Assert.Equal(representative.Id, offered.InvoicePaymentId);
+            Assert.Equal(50_000m, offered.Outstanding);
+            var request = new RequestTerminationBalanceCredit(draft.Id, version, offer.ReconciliationVersionId,
+                offer.SignatureExceptionId, offer.Version, details.Id, details.Version, actor, true, target.Id, representative.Id);
+            Assert.IsType<BadRequestObjectResult>((await controller.PrepareTerminationBalanceCredit(contract.Id,
+                request with { ConfirmedConsent = false }, default)).Result);
+            Assert.IsType<BadRequestObjectResult>((await controller.PrepareTerminationBalanceCredit(contract.Id,
+                request with { TargetContractId = contract.Id }, default)).Result);
+            Assert.IsType<ConflictObjectResult>((await controller.PrepareTerminationBalanceCredit(contract.Id,
+                request with { TargetInvoicePaymentId = first.Id }, default)).Result);
+
+            var selected = Value(await controller.PrepareTerminationBalanceCredit(contract.Id, request, default));
+            Assert.Equal(target.Id, selected.TargetContractId);
+            Assert.Equal(representative.Id, selected.TargetInvoicePaymentId);
+            Assert.Equal(selected, Value(await controller.PrepareTerminationBalanceCredit(contract.Id, request, default)));
+            Assert.Empty(await db.ClientBalanceTransactions.ToArrayAsync());
+            Assert.Equal(termination.ReconciliationVersionId, Value(await controller.GetTerminationReconciliationReadiness(
+                contract.Id, draft.Id, selected.DraftVersion, dateOnly, default)).VersionId);
+            termination.DraftVersion = selected.DraftVersion;
+            termination.ExpectedVersion = Value(await controller.GetTerminationCheck(contract.Id, default)).Version;
+
+            await db.Payments.Where(payment => payment.Id == second.Id)
+                .ExecuteUpdateAsync(set => set.SetProperty(payment => payment.Amount, 5_000m));
+            Assert.IsType<ConflictObjectResult>((await controller.Terminate(contract.Id, termination, default)).Result);
+            Assert.Empty(await db.ClientBalanceTransactions.ToArrayAsync());
+            Assert.Equal(ContractStatus.Concluded, await db.Contracts.AsNoTracking().Where(item => item.Id == contract.Id)
+                .Select(item => item.Status).SingleAsync());
+            await db.Payments.Where(payment => payment.Id == second.Id)
+                .ExecuteUpdateAsync(set => set.SetProperty(payment => payment.Amount, 32_000m));
+
+            var closed = Value(await controller.Terminate(contract.Id, termination, default));
+            Assert.True(closed.HasTerminationBalanceCredit);
+            Assert.False(closed.HasTerminationRefund);
+            Assert.IsType<ConflictObjectResult>((await controller.Terminate(contract.Id, termination, default)).Result);
+            var movements = await db.ClientBalanceTransactions.AsNoTracking().ToArrayAsync();
+            Assert.Equal(3, movements.Length);
+            var transferred = Assert.Single(movements, entry => entry.Type == ClientBalanceTransactionType.TerminationCredit);
+            Assert.Equal(30_000m, transferred.Amount);
+            Assert.Equal(18_000m, Assert.Single(movements, entry => entry.PaymentId == first.Id).Amount);
+            Assert.Equal(12_000m, Assert.Single(movements, entry => entry.PaymentId == second.Id).Amount);
+            Assert.All(movements, entry => Assert.Equal(company.Id, entry.SellerCompanyId));
+            Assert.Empty(await db.MoneyOperations.ToArrayAsync());
+            Assert.Equal(30_000m, await db.Payments.AsNoTracking().Where(item => item.Id == representative.Id)
+                .Select(item => item.PaidAmount).SingleAsync());
+            var ownerBalances = new ClientBalancesController(db) { ControllerContext = controller.ControllerContext };
+            var balance = Assert.IsType<ClientBalanceSummaryDto>(Assert.IsType<OkObjectResult>(
+                await ownerBalances.GetSummary(client.Id, default, representative.Id)).Value);
+            Assert.Equal(0m, balance.Balance);
+
+            var pdf = new TestPdf();
+            Assert.IsType<FileContentResult>(await controller.DownloadTerminationBalanceCreditReconciliation(contract.Id, pdf, default));
+            Assert.Contains("Зачёт переплаты по другому договору", pdf.Html);
+            Assert.Contains("Расчёты завершены", pdf.Html);
+            var targetAct = Value(await controller.GetTerminationReconciliation(target.Id, DateOnly.FromDateTime(DateTime.UtcNow), default));
+            Assert.Equal(20_000m, targetAct.Balance);
+            Assert.Equal(30_000m, targetAct.Rows.Where(item => item.Kind == "offsetApplied").Sum(item => item.Credit));
+            Assert.DoesNotContain(targetAct.Rows, item => item.Kind is "receipt" or "payment");
+            var archive = Value(await controller.GetTerminationReconciliationVersionSnapshot(
+                contract.Id, termination.ReconciliationVersionId!.Value, draft.Id, default));
+            Assert.Equal(-30_000m, archive.Balance);
+            Assert.DoesNotContain(archive.Rows, item => item.Kind == "offsetTransfer");
+
+            Payment NewPayment(decimal amount, DateTime planned, DocumentKind kind) => new()
+            {
+                Contract = target,
+                Invoice = document,
+                ClientId = client.Id,
+                SellerCompanyId = company.Id,
+                Amount = amount,
+                Date = planned,
+                Account = document.Number,
+                Type = PaymentType.Income,
+                DocumentKind = kind,
+                Status = PaymentStatus.Pending,
+                SystemNotes = kind == DocumentKind.Payment ? InvoiceManagedPaymentRules.InstallmentPaymentMarker : string.Empty,
+            };
+        }
 
         async Task CreditBalanceAndClose()
         {

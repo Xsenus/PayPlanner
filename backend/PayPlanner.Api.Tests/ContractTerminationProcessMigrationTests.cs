@@ -996,6 +996,24 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
             await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => db.Database.MigrateAsync(previous));
             Assert.Equal(credit.AmountMinor, (await db.ContractTerminationBalanceCredits.AsNoTracking().SingleAsync()).AmountMinor);
             Assert.Equal(500m, (await db.ClientBalanceTransactions.AsNoTracking().SingleAsync()).Amount);
+
+            var beforeOffset = postgres ? "20261201190122_RecordContractTerminationBalanceCreditPostgres"
+                : "20261201190115_RecordContractTerminationBalanceCredit";
+            await db.Database.MigrateAsync(beforeOffset);
+            await db.Database.MigrateAsync();
+            Assert.Null((await db.ContractTerminationBalanceCredits.AsNoTracking().SingleAsync()).TargetContractId);
+            await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => db.ContractTerminationBalanceCredits
+                .ExecuteUpdateAsync(set => set.SetProperty(item => item.TargetContractId, contract.Id)));
+            var target = new Contract { Number = "СИН-ЗАЧЁТ", Date = date };
+            var payment = new Payment { Contract = target, Date = date, Amount = 30_000m };
+            db.Add(payment);
+            await db.SaveChangesAsync();
+            await db.ContractTerminationBalanceCredits.ExecuteUpdateAsync(set => set
+                .SetProperty(item => item.TargetContractId, target.Id)
+                .SetProperty(item => item.TargetInvoicePaymentId, payment.Id)
+                .SetProperty(item => item.TargetFingerprint, new string('F', 64)));
+            await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => db.Database.MigrateAsync(beforeOffset));
+            Assert.Equal(payment.Id, (await db.ContractTerminationBalanceCredits.AsNoTracking().SingleAsync()).TargetInvoicePaymentId);
         }
     }
 

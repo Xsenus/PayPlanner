@@ -2,7 +2,8 @@ import type { Act, ClientBalanceTransaction, ClientReconciliationLateReceipt, In
 import { toDateInputValue, toRuDate } from "../../utils/dateUtils";
 import { toTimeZoneDateKey } from "../../utils/timeZoneDate";
 
-type ReconciliationSourceKind = "invoice" | "act" | "payment" | "balance" | "accrualReconciliation" | "reversal" | "bankReceipt" | "bankRefund";
+type ReconciliationSourceKind = "invoice" | "act" | "payment" | "balance" | "accrualReconciliation" | "reversal"
+  | "bankReceipt" | "bankRefund" | "offsetPayment";
 
 export type ReconciliationRow = {
   index: number;
@@ -49,6 +50,7 @@ const SOURCE_ORDER: Record<ReconciliationSourceKind, number> = {
   reversal: 6,
   bankReceipt: 7,
   bankRefund: 8,
+  offsetPayment: 9,
 };
 
 const BALANCE_TRANSACTION_LABELS: Record<ClientBalanceTransaction["type"], string> = {
@@ -159,6 +161,11 @@ function isPaymentBackedAdvanceTransaction(transaction: ClientBalanceTransaction
     transaction.type === "UnallocatedAdvance" ||
     transaction.type === "AdvanceFromCancelledInvoice"
   );
+}
+
+function isDirectTerminationOffset(transaction: ClientBalanceTransaction) {
+  return transaction.type === "CreditApplied" && transaction.direction === "Debit"
+    && transaction.externalKey?.startsWith("termination-credit-application:") === true;
 }
 
 function isAdvanceReviewPayment(payment: Payment) {
@@ -338,6 +345,15 @@ export function buildReconciliation({
   const includedPaymentIds = new Set<number>();
   const history: Array<Omit<ReconciliationRow, "index" | "balance">> = [];
   const bankBalanceIds = new Set<number>();
+  const directOffsets = new Map<number, ClientBalanceTransaction[]>();
+  if (includePayments) {
+    balanceTransactions.forEach(transaction => {
+      if (!isDirectTerminationOffset(transaction) || !transaction.paymentId || !matchesCompany(transaction.sellerCompanyId)) return;
+      const related = directOffsets.get(transaction.paymentId) ?? [];
+      related.push(transaction);
+      directOffsets.set(transaction.paymentId, related);
+    });
+  }
 
   if (includeInvoices) {
     invoices.forEach((invoice) => {
@@ -398,13 +414,30 @@ export function buildReconciliation({
         return;
       }
       const date = getPaymentActualDate(payment, timeZoneId);
-      if (!isThroughPeriodEnd(date, periodTo)) return;
       if (!paymentMatchesCase(payment, selectedCaseId, invoiceByEntityId)) return;
       const invoice = payment.invoiceId ? invoiceByEntityId.get(payment.invoiceId) : undefined;
       if (!matchesContract(payment.contractId ?? invoice?.contractId, selectedContractId)
         || !matchesCompany(payment.sellerCompanyId ?? invoice?.sellerCompanyId)) return;
-      includedPaymentIds.add(payment.id);
-      history.push(createPaymentRow(payment, timeZoneId));
+      const paymentRow = createPaymentRow(payment, timeZoneId);
+      const offsets = directOffsets.get(payment.id) ?? [];
+      const offsetAmount = roundMoney(offsets.reduce((sum, entry) => sum + entry.amount, 0));
+      const coversOffsets = offsetAmount > 0 && paymentRow.credit >= offsetAmount;
+      if (isThroughPeriodEnd(date, periodTo)) {
+        includedPaymentIds.add(payment.id);
+        if (!coversOffsets) history.push(paymentRow);
+        else if (paymentRow.credit > offsetAmount) {
+          history.push({ ...paymentRow, credit: roundMoney(paymentRow.credit - offsetAmount) });
+        }
+      }
+      if (!coversOffsets) return;
+      offsets.forEach(entry => {
+        const transfer = createBalanceTransactionRow(entry, timeZoneId);
+        if (!isThroughPeriodEnd(transfer.date, periodTo)) return;
+        history.push({ ...transfer, sourceKind: "offsetPayment", documentType: "Зачёт по другому договору", debit: 0, credit: entry.amount });
+        if (!selectedContractId && !selectedCaseId) {
+          history.push({ ...transfer, documentType: "Зачёт между договорами" });
+        }
+      });
     });
   }
 
@@ -440,7 +473,7 @@ export function buildReconciliation({
       const invoice = transaction.invoiceId ? invoiceByEntityId.get(transaction.invoiceId) : null;
 
       // Moving a contract overpayment to the same company's client balance creates no new payment.
-      if (transaction.type === "TerminationCredit" || !isThroughPeriodEnd(date, periodTo)
+      if (transaction.type === "TerminationCredit" || isDirectTerminationOffset(transaction) || !isThroughPeriodEnd(date, periodTo)
         || !matchesCompany(transaction.sellerCompanyId ?? payment?.sellerCompanyId ?? invoice?.sellerCompanyId)
         || (transaction.type === "LateReceiptCredit" && bankBalanceIds.has(transaction.id))) return;
       if (selectedCaseId) {

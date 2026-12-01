@@ -47,10 +47,10 @@ public partial class ContractsController
     private async Task<ActionResult<TerminationReadinessProof>> ReadCurrentTerminationReadinessAsync(int id, Guid draftId, Guid draftVersion,
         DateOnly date, DataVisibilityAccess access, CancellationToken ct)
     {
-        var consent = await ReadAvailableTerminationBalanceConsentAsync(id, draftId, ct);
+        var preparation = await ReadTerminationBalancePreparationAsync(id, draftId, ct);
         return await FinancialSourceLease.RunAsync<TerminationReadinessProof>(_db, async lease =>
         {
-            await lease.AcquireContractTerminationAsync(id, ct);
+            await lease.AcquireContractTerminationAsync(id, preparation?.TargetContractId, ct);
             var contract = await LoadEditableContractDetailAsync(id, ct);
             if (contract is null) return NotFound();
             if (IsTerminationClosed(contract)) return Conflict(new { message = "Договор уже закрыт." });
@@ -75,7 +75,7 @@ public partial class ContractsController
                     await ReadTerminationReversalsAsync(contract, ct), ct) is { } debtError)
                 return debtError;
 
-            if (await CheckTerminationOverpaymentAsync(contract, draft, work, act, proof, consent, post: false, ct) is { } refundError)
+            if (await CheckTerminationOverpaymentAsync(contract, draft, work, act, proof, preparation, post: false, ct) is { } refundError)
                 return refundError;
             await lease.CommitAsync(ct);
             return new TerminationReadinessProof(act.VersionId, act.Fingerprint, proof, act.SignatureExceptionId);

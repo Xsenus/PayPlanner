@@ -100,7 +100,7 @@ export function ContractTerminationDialog({
   const [checkAttempt, setCheckAttempt] = useState(0);
   const [busy, setBusy] = useState<'save' | 'finish' | 'request' | 'suspension' | 'reversal' | 'package' | null>(null);
   const [workOpen, setWorkOpen] = useState(false);
-  const [overpaymentChoice, setOverpaymentChoice] = useState<'refund' | 'balance'>('refund');
+  const [overpaymentChoice, setOverpaymentChoice] = useState<'refund' | 'balance' | 'offset'>('refund');
   const [workPending, setWorkPending] = useState(false);
   const [postedReversal, setPostedReversal] = useState('');
   const [readinessAttempt, setReadinessAttempt] = useState(0);

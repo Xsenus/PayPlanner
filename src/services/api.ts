@@ -3994,8 +3994,9 @@ export class ApiService {
     return this.downloadContractTerminationDispositionReconciliation(id, 'termination-refund', signal);
   }
 
-  async getContractTerminationBalanceCredit(id: number, signal: AbortSignal) {
-    return this.request<import('../types').ContractTerminationBalanceCredit>('/contracts/' + id + '/termination-balance-credit', {
+  async getContractTerminationBalanceCredit(id: number, signal: AbortSignal, targetSearch?: string) {
+    const params = targetSearch === undefined ? '' : '?' + new URLSearchParams({ offsetTargets: 'true', targetSearch });
+    return this.request<import('../types').ContractTerminationBalanceCredit>('/contracts/' + id + '/termination-balance-credit' + params, {
       signal, cache: 'no-store',
     });
   }

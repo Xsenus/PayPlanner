@@ -15,6 +15,8 @@ const rowLabels: Record<ContractTerminationReconciliationRow['kind'], string> = 
   lateReceipt: 'Поступление после сторно',
   refund: 'Возврат по выписке',
   creditTransfer: 'Перенос на баланс клиента',
+  offsetTransfer: 'Зачёт переплаты по другому договору',
+  offsetApplied: 'Зачёт переплаты по другому договору',
   creditApplied: 'Оплата с баланса клиента',
 };
 

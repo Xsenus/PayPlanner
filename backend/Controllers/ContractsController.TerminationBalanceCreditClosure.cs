@@ -6,24 +6,27 @@ using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Clients;
 using PayPlanner.Api.Services.Invoices;
+using PayPlanner.Api.Services.Payments;
 
 namespace PayPlanner.Api.Controllers;
 
 public partial class ContractsController
 {
-    private async Task<TerminationEvidence?> ReadAvailableTerminationBalanceConsentAsync(int contractId, Guid? draftId, CancellationToken ct)
+    private sealed record TerminationBalancePreparation(TerminationEvidence? Consent, int? TargetContractId);
+
+    private async Task<TerminationBalancePreparation?> ReadTerminationBalancePreparationAsync(int contractId, Guid? draftId, CancellationToken ct)
     {
         if (!draftId.HasValue) return null;
         var selection = await ScopedTerminationBalanceCredits(contractId).AsNoTracking()
             .Where(item => item.ProcessId == draftId && !item.BalanceTransactionId.HasValue)
-            .Select(item => new { item.ConsentDocumentId, item.ConsentDocumentVersion }).SingleOrDefaultAsync(ct);
+            .Select(item => new { item.ConsentDocumentId, item.ConsentDocumentVersion, item.TargetContractId }).SingleOrDefaultAsync(ct);
         if (selection is null) return null;
         var file = await ReadAvailableTerminationEvidenceAsync(contractId, selection.ConsentDocumentId, ct);
-        return file?.Version == selection.ConsentDocumentVersion ? file : null;
+        return new(file?.Version == selection.ConsentDocumentVersion ? file : null, selection.TargetContractId);
     }
 
     private async Task<ActionResult?> CheckTerminationOverpaymentAsync(Contract contract, ContractTerminationProcess draft,
-        SavedTerminationWork? work, CurrentTerminationAct act, TerminationEvidence proof, TerminationEvidence? availableConsent,
+        SavedTerminationWork? work, CurrentTerminationAct act, TerminationEvidence proof, TerminationBalancePreparation? preparation,
         bool post, CancellationToken ct)
     {
         var credit = await ScopedTerminationBalanceCredits(contract.Id).AsTracking().SingleOrDefaultAsync(ct);
@@ -33,19 +36,27 @@ public partial class ContractsController
             || credit.ReconciliationVersionId != act.VersionId || credit.SignatureExceptionId != act.SignatureExceptionId
             || credit.ClosingDocumentId != proof.Id || credit.ClosingDocumentVersion != proof.Version
             || credit.CompanyId != act.Financial.CompanyId || credit.AmountMinor / 100m != -work.Result.Difference
+            || credit.TargetContractId != preparation?.TargetContractId
             || await ScopedTerminationRefunds(contract.Id).AnyAsync(ct)
             || !await IsRefundBalanceConfirmedAsync(contract, act, credit.AmountMinor / 100m, ct))
             return Conflict(new { message = TerminationBalanceCreditChanged });
         var consent = await ReadTerminationEvidenceAsync(contract.Id, credit.ConsentDocumentId, ct);
         var financial = act.Financial;
         if (consent is null || consent.Version != credit.ConsentDocumentVersion
-            || consent != availableConsent
+            || consent != preparation?.Consent
             || await ReadWorkDisputeCaseAsync(contract, draft, consent.CaseId, financial.ClientId, financial.LegalEntityId, ct) is null)
-            return Conflict(new { message = TerminationConsentRequired });
+            return Conflict(new { message = credit.TargetContractId.HasValue ? TerminationOffsetConsentRequired : TerminationConsentRequired });
         var accountant = await TerminationRefundPolicy.Accountants(_db, financial.CompanyId)
             .Where(item => item.Id == credit.AssigneeId).Select(item => new { item.Id, item.FullName }).SingleOrDefaultAsync(ct);
         if (accountant is null) return Conflict(new { message = "Выберите бухгалтера с доступом к платежам, счетам и делу." });
         if (!await CanPrepareTerminationRefundAsync(ct)) return Forbid();
+        OffsetPlan? target = null;
+        if (credit.TargetContractId is int other && credit.TargetInvoicePaymentId is int invoice)
+        {
+            target = await ReadTerminationOffsetPlanAsync(contract.Id, other, invoice, financial, credit.AmountMinor / 100m, tracking: post, ct);
+            if (target is null || TerminationOffsetFingerprint(target.Header) != credit.TargetFingerprint)
+                return Conflict(new { message = TerminationOffsetTargetChanged });
+        }
         if (!post) return null;
 
         var actor = User.GetUserId();
@@ -59,16 +70,21 @@ public partial class ContractsController
             Type = ClientBalanceTransactionType.TerminationCredit,
             Amount = credit.AmountMinor / 100m,
             ExternalKey = ContractTerminationBalanceCredit.LedgerKey(draft.Id),
-            Description = $"Переплата по договору № {contract.Number} зачислена на баланс по письменному согласию клиента.",
+            Description = target is null
+                ? $"Переплата по договору № {contract.Number} зачислена на баланс по письменному согласию клиента."
+                : $"Переплата по договору № {contract.Number} направлена на счёт № {target.Header.InvoiceNumber} по письменному согласию клиента.",
             CreatedAt = now,
             CreatedByUserId = actor,
             CreatedByUserName = User.GetDisplayName(),
         };
         var task = new TaskJournalItem
         {
-            Title = "Подготовить итоговый акт сверки после зачисления переплаты",
+            Title = target is null ? "Подготовить итоговый акт сверки после зачисления переплаты"
+                : "Подготовить итоговый акт сверки после зачёта переплаты",
             ObjectName = $"Договор № {contract.Number}",
-            Description = "Переплата зачислена на баланс. Скачайте итоговый акт сверки из карточки договора и передайте его клиенту.",
+            Description = target is null
+                ? "Переплата зачислена на баланс. Скачайте итоговый акт сверки из карточки договора и передайте его клиенту."
+                : "Переплата зачтена по другому договору. Скачайте итоговый акт сверки из карточки договора и передайте его клиенту.",
             ClientId = financial.ClientId,
             LegalEntityId = financial.LegalEntityId,
             ClientCaseId = consent.CaseId,
@@ -87,10 +103,21 @@ public partial class ContractsController
         };
         _db.AddRange(transaction, task);
         await _db.SaveChangesAsync(ct);
+        if (target is not null)
+        {
+            using var paymentInvariant = new PaymentCreditInvariantScope(_db);
+            if (!await ClientBalanceService.ApplyTerminationCreditAsync(_db, draft.Id, transaction, target.Sources,
+                    target.Header.InvoiceId, contract.Number, now, HttpContext, ct))
+                return Conflict(new { message = TerminationOffsetTargetChanged });
+            await _db.SaveChangesAsync(ct);
+            if (!await paymentInvariant.KeepsAppliedCreditAsync(ct))
+                return Conflict(new { message = PaymentCreditInvariantScope.RejectionMessage });
+        }
         var entry = _db.Entry(credit);
         entry.Property(item => item.BalanceTransactionId).CurrentValue = transaction.Id;
         entry.Property(item => item.FollowUpTaskId).CurrentValue = task.Id;
-        RecordTerminationBalanceCredit(contract.Id, credit, "TERM_BALANCE_CREDIT_POSTED", TerminationBalanceCreditPosted, now);
+        RecordTerminationBalanceCredit(contract.Id, credit, "TERM_BALANCE_CREDIT_POSTED",
+            target is null ? TerminationBalanceCreditPosted : TerminationOffsetPosted, now);
         return null;
     }
 
@@ -125,8 +152,25 @@ public partial class ContractsController
                 || transaction.Amount != credit.AmountMinor / 100m || transaction.PaymentId.HasValue || transaction.InvoiceId.HasValue
                 || transaction.ExternalKey != ContractTerminationBalanceCredit.LedgerKey(credit.ProcessId))
                 return Conflict(new { message = TerminationBalanceCreditChanged });
-            var transfer = new ContractTerminationReconciliationRowDto(posted, "creditTransfer", transaction.Id,
+            var transfer = new ContractTerminationReconciliationRowDto(posted,
+                credit.TargetContractId.HasValue ? "offsetTransfer" : "creditTransfer", transaction.Id,
                 contract.Number, transaction.Amount, transaction.Amount, 0m);
+            if (credit.TargetContractId.HasValue)
+            {
+                var key = ContractTerminationBalanceCredit.ApplicationKeyPrefix(credit.ProcessId);
+                var entries = await _db.ClientBalanceTransactions.AsNoTracking().Where(item => item.ExternalKey != null
+                        && item.ExternalKey.StartsWith(key))
+                    .Select(item => new { item.Amount, item.ClientId, item.LegalEntityId, item.SellerCompanyId, item.Direction, item.Type, item.InvoiceId })
+                    .Take(MaximumOffsetSourcePayments + 1).ToArrayAsync(ct);
+                var invoiceId = await _db.Payments.AsNoTracking().Where(item => item.Id == credit.TargetInvoicePaymentId)
+                    .Select(item => item.InvoiceId).SingleOrDefaultAsync(ct);
+                if (!invoiceId.HasValue || entries.Length > MaximumOffsetSourcePayments || entries.Sum(item => item.Amount) != transaction.Amount
+                    || entries.Any(item => item.SellerCompanyId != credit.CompanyId || item.ClientId != transaction.ClientId
+                        || item.LegalEntityId != transaction.LegalEntityId
+                        || item.Direction != ClientBalanceDirection.Debit
+                        || item.Type != ClientBalanceTransactionType.CreditApplied || item.InvoiceId != invoiceId))
+                    return Conflict(new { message = TerminationOffsetTargetChanged });
+            }
             await lease.CommitAsync(ct);
             return AddTerminationFinalDisposition(source, transfer);
         }, ct);

@@ -1398,13 +1398,14 @@ public partial class ContractsController : ControllerBase
         var evidence = await ReadAvailableTerminationEvidenceAsync(id, request.ConfirmationDocumentId, ct);
         var closingEvidence = evidence is null ? null
             : await ReadAvailableTerminationClosingProofAsync(id, request.DraftId, request.ReconciliationVersionId, request.SignatureExceptionId, ct);
-        var balanceConsent = closingEvidence is null ? null
-            : await ReadAvailableTerminationBalanceConsentAsync(id, request.DraftId, ct);
+        var balancePreparation = closingEvidence is null ? null
+            : await ReadTerminationBalancePreparationAsync(id, request.DraftId, ct);
+        var balanceConsent = balancePreparation?.Consent;
         var closingEvidenceError = request.SignatureExceptionId.HasValue ? SignatureExceptionFileRequired : SignedTerminationActUnavailable;
 
         return await FinancialSourceLease.RunAsync<ContractDto>(_db, async lease =>
         {
-            await lease.AcquireContractTerminationAsync(id, ct);
+            await lease.AcquireContractTerminationAsync(id, balancePreparation?.TargetContractId, ct);
             var contract = await LoadEditableContractDetailAsync(id, ct);
             if (contract is null) return NotFound();
             if (await RequireSectionPermissionAsync(RolePermissionCatalog.Contracts, permission => permission.CanEdit, ct) is { } forbidden)
@@ -1461,7 +1462,7 @@ public partial class ContractsController : ControllerBase
                 return Conflict(new { message = closingEvidenceError });
             if (await CheckTerminationDebtDispositionAsync(contract, work, approvedAct, closingEvidence, reversals, ct) is { } debtError)
                 return debtError;
-            if (await CheckTerminationOverpaymentAsync(contract, draft, work, approvedAct, closingEvidence, balanceConsent, post: true, ct) is { } refundError)
+            if (await CheckTerminationOverpaymentAsync(contract, draft, work, approvedAct, closingEvidence, balancePreparation, post: true, ct) is { } refundError)
                 return refundError;
 
             var originalStatus = contract.Status;

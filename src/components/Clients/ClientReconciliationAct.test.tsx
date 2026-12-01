@@ -123,6 +123,30 @@ describe("buildReconciliation", () => {
     expect(later.totals).toEqual({ openingBalance: 60000, debit: 0, credit: 60000, balance: 0 });
   });
 
+  it.each([false, true])("counts direct termination offset once with advances set to %s", includeAdvances => {
+    const options = {
+      invoices: [invoice({ amount: 70000 }), invoice({ id: 11, contractId: 6, amount: 50000 })],
+      payments: [payment({ amount: 100000, paidAmount: 100000 }),
+        payment({ id: 21, contractId: 6, amount: 30000, paidAmount: 30000 })],
+      acts: [],
+      periodFrom: "2026-01-01", periodTo: "2026-01-31", caseId: "", contractId: "",
+      includeInvoices: true, includeActs: true, includePayments: true, includeAdvances,
+      balanceTransactions: [
+        balanceTransaction({ id: 51, type: "TerminationCredit", amount: 30000 }),
+        balanceTransaction({ id: 52, type: "CreditApplied", direction: "Debit", paymentId: 21, amount: 30000,
+          createdAt: "2026-01-20T08:00:00Z", externalKey: "termination-credit-application:saved-process:21" }),
+      ],
+    };
+    const all = buildReconciliation(options);
+    expect(all.totals.balance).toBe(20000);
+    expect(all.rows.filter(row => row.documentType === "Зачёт между договорами")).toHaveLength(1);
+    const destination = buildReconciliation({ ...options, contractId: "6" });
+    expect(destination.totals).toEqual({ openingBalance: 0, debit: 50000, credit: 30000, balance: 20000 });
+    expect(destination.rows.find(row => row.sourceKind === "offsetPayment")?.date).toBe("2026-01-20");
+    const beforeTransfer = buildReconciliation({ ...options, contractId: "6", periodTo: "2026-01-19" });
+    expect(beforeTransfer.totals).toEqual({ openingBalance: 0, debit: 50000, credit: 0, balance: 50000 });
+  });
+
   it("carries the incoming bank fact into opening balance and the later refund into turnover", () => {
     const { rows, totals } = buildReconciliation({
       invoices: [], payments: [], acts: [], periodFrom: "2026-02-01", periodTo: "2026-02-28",

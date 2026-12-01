@@ -290,7 +290,7 @@ function getOperationName(row: ReconciliationRow, side: "executor" | "client") {
     return row.documentType === "Аванс" ? "Аванс" : "Оплата";
   }
   if (row.sourceKind === "balance" || row.sourceKind === "reversal" || row.sourceKind === "accrualReconciliation"
-    || row.sourceKind === "bankReceipt" || row.sourceKind === "bankRefund") {
+    || row.sourceKind === "bankReceipt" || row.sourceKind === "bankRefund" || row.sourceKind === "offsetPayment") {
     return row.documentType;
   }
 

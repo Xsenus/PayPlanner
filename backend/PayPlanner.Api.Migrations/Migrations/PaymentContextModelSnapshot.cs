@@ -4921,6 +4921,16 @@ namespace PayPlanner.Api.Migrations
                     b.Property<Guid?>("SignatureExceptionId")
                         .HasColumnType("TEXT");
 
+                    b.Property<int?>("TargetContractId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("TargetFingerprint")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("TargetInvoicePaymentId")
+                        .HasColumnType("INTEGER");
+
                     b.HasKey("ProcessId");
 
                     b.HasIndex("AssigneeId");
@@ -4939,9 +4949,15 @@ namespace PayPlanner.Api.Migrations
 
                     b.HasIndex("ReconciliationVersionId");
 
+                    b.HasIndex("TargetContractId");
+
+                    b.HasIndex("TargetInvoicePaymentId");
+
                     b.ToTable("ContractTerminationBalanceCredits", null, t =>
                         {
                             t.HasCheckConstraint("CK_ContractTerminationBalanceCredits_Proof", "\"AmountMinor\" > 0 AND \"ClosingDocumentVersion\" > 0 AND \"ConsentDocumentVersion\" > 0\nAND ((\"BalanceTransactionId\" IS NULL AND \"FollowUpTaskId\" IS NULL)\n    OR (\"BalanceTransactionId\" IS NOT NULL AND \"FollowUpTaskId\" IS NOT NULL))");
+
+                            t.HasCheckConstraint("CK_ContractTerminationBalanceCredits_Target", "(\"TargetContractId\" IS NULL AND \"TargetInvoicePaymentId\" IS NULL AND \"TargetFingerprint\" IS NULL)\nOR (\"TargetContractId\" IS NOT NULL AND \"TargetInvoicePaymentId\" IS NOT NULL AND \"TargetFingerprint\" IS NOT NULL)");
                         });
                 });
 
@@ -16006,6 +16022,16 @@ namespace PayPlanner.Api.Migrations
                         .HasForeignKey("ReconciliationVersionId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.Contract", null)
+                        .WithMany()
+                        .HasForeignKey("TargetContractId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PayPlanner.Api.Models.Payment", null)
+                        .WithMany()
+                        .HasForeignKey("TargetInvoicePaymentId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("BalanceTransaction");
 

@@ -130,18 +130,22 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
         RefreshCleanTracker();
     }
 
-    public async Task AcquireContractTerminationAsync(int contractId, CancellationToken ct)
+    public Task AcquireContractTerminationAsync(int contractId, CancellationToken ct)
+        => AcquireContractTerminationAsync(contractId, null, ct);
+
+    public async Task AcquireContractTerminationAsync(int contractId, int? targetContractId, CancellationToken ct)
     {
-        await LockAsync(Root.Contracts, Ids([contractId]), ct);
-        var paymentRoots = await PaymentRootsAsync([], contractId, ct);
+        var contractIds = Ids([contractId, targetContractId ?? 0]);
+        await LockAsync(Root.Contracts, contractIds, ct);
+        var paymentRoots = await PaymentRootsForContractsAsync([], contractIds, ct);
         // Holding canonical invoice rows also blocks new payment references via the foreign key.
         var invoiceIds = Ids(paymentRoots.Select(payment => payment.InvoiceId ?? 0));
         await LockAsync(Root.Invoices, invoiceIds, ct);
-        var current = await PaymentRootsAsync([], contractId, ct);
+        var current = await PaymentRootsForContractsAsync([], contractIds, ct);
         if (!invoiceIds.SequenceEqual(Ids(current.Select(payment => payment.InvoiceId ?? 0))))
             throw new SourceChangedException();
         await LockAsync(Root.Payments, Ids(current.Select(payment => payment.Id)), ct);
-        if (!current.SequenceEqual(await PaymentRootsAsync([], contractId, ct)))
+        if (!current.SequenceEqual(await PaymentRootsForContractsAsync([], contractIds, ct)))
             throw new SourceChangedException();
         RefreshCleanTracker();
     }
@@ -235,12 +239,15 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
                 .Concat(acts.Select(a => a.LegalEntityId ?? 0)).Concat(request?.LegalEntities?.Select(c => c.LegalEntityId) ?? [])));
     }
 
-    private async Task<PaymentRoot[]> PaymentRootsAsync(int[] seedIds, int? contractId, CancellationToken ct)
+    private Task<PaymentRoot[]> PaymentRootsAsync(int[] seedIds, int? contractId, CancellationToken ct)
+        => PaymentRootsForContractsAsync(seedIds, contractId.HasValue ? [contractId.Value] : Array.Empty<int>(), ct);
+
+    private async Task<PaymentRoot[]> PaymentRootsForContractsAsync(int[] seedIds, int[] contractIds, CancellationToken ct)
     {
         var seeds = db.Payments.AsNoTracking().Where(p => seedIds.Contains(p.Id)
-            || contractId.HasValue && (p.ContractId == contractId
-                || db.ContractInvoices.Any(l => l.ContractId == contractId && l.InvoiceId == p.Id)
-                || db.ContractPayments.Any(l => l.ContractId == contractId && l.PaymentId == p.Id)));
+            || p.ContractId.HasValue && contractIds.Contains(p.ContractId.Value)
+            || db.ContractInvoices.Any(l => contractIds.Contains(l.ContractId) && l.InvoiceId == p.Id)
+            || db.ContractPayments.Any(l => contractIds.Contains(l.ContractId) && l.PaymentId == p.Id));
         var invoiceIds = seeds.Where(p => p.InvoiceId.HasValue).Select(p => p.InvoiceId!.Value);
         var rows = await db.Payments.AsNoTracking()
             .Where(p => seeds.Any(s => s.Id == p.Id) || p.InvoiceId.HasValue && invoiceIds.Contains(p.InvoiceId.Value))

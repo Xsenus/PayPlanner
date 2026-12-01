@@ -196,7 +196,9 @@ public partial class ContractsController
 
         void AddAppliedCredit(ClientBalanceTransaction credit, string? number)
         {
-            Add(credit.CreatedAt, "creditApplied", credit.Id, number, credit.Amount, 0, credit.Amount);
+            var kind = credit.ExternalKey?.StartsWith("termination-credit-application:", StringComparison.Ordinal) == true
+                ? "offsetApplied" : "creditApplied";
+            Add(credit.CreatedAt, kind, credit.Id, number, credit.Amount, 0, credit.Amount);
             recordedCredits.Add(credit.Id);
         }
 

@@ -21,6 +21,7 @@ internal static class ReviewedReconciliationAct
         ["reversal"] = "Сторно начислений",
         ["bankReceipt"] = "Поступление после сторно",
         ["bankRefund"] = "Возврат после сторно",
+        ["offsetPayment"] = "Зачёт по другому договору",
     };
 
     private static bool IsMoney(decimal value)
@@ -113,7 +114,9 @@ internal static class ReviewedReconciliationAct
                 "lateReceipt" => "Поступление после сторно",
                 "refund" => "Возврат по выписке",
                 "creditTransfer" => "Перенос на баланс клиента",
+                "offsetTransfer" => "Зачёт переплаты по другому договору",
                 "creditApplied" => "Оплата с баланса клиента",
+                "offsetApplied" => "Зачёт переплаты по другому договору",
                 _ => throw new InvalidOperationException("Unknown termination reconciliation entry."),
             };
             var number = string.IsNullOrWhiteSpace(row.Number) ? string.Empty : $" № {Encode(row.Number)}";

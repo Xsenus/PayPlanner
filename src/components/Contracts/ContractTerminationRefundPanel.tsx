@@ -94,7 +94,7 @@ export function ContractTerminationRefundPanel({ contractId, owner, revision, di
       </> : null}
       {offer && onRequest ? <fieldset disabled={disabled || Boolean(error)} className="grid gap-2">
         <legend>К возврату {money(offer.amount)}</legend>
-        {offer.hasBalanceCredit ? <p>В черновике уже выбрано зачисление на баланс клиента.</p> : null}
+        {offer.hasBalanceCredit ? <p>В черновике уже выбрано зачисление на баланс или зачёт по другому договору.</p> : null}
         <label className="grid gap-1">Счёт компании для списания
           <select className={field} value={moneyAccountId || ''} onChange={event => setMoneyAccountId(Number(event.target.value))}>
             <option value="">Выберите счёт</option>
@@ -126,7 +126,7 @@ export function ContractTerminationRefundPanel({ contractId, owner, revision, di
         {offer.hasBalanceCredit ? <label className="flex items-center gap-2">
           <input type="checkbox" checked={replaceBalanceCredit}
             onChange={event => setReplaceBalanceCredit(event.target.checked)} />
-          Заменить зачисление на баланс денежным возвратом
+          Заменить сохранённое распоряжение денежным возвратом
         </label> : null}
         <button type="button" className={action + ' justify-self-start'} disabled={!canRequest} onClick={() => {
           if (!proof || !canRequest) return;
