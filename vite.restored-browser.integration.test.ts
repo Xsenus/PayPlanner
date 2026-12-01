@@ -1,5 +1,6 @@
 import { once } from 'node:events';
 import { createServer as createHttpServer } from 'node:http';
+import { isAbsolute } from 'node:path';
 import { chromium, type Browser, type Request as BrowserRequest } from '@playwright/test';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createServer, type Plugin } from 'vite';
@@ -22,6 +23,13 @@ const ID = 'cefe9b7e3bb64c51b3c80a9e96bb57ea';
 afterEach(() => vi.unstubAllEnvs());
 
 async function launchBrowser(): Promise<Browser> {
+  const executablePath = process.env.PAYPLANNER_TEST_BROWSER_PATH?.trim();
+  if (executablePath) {
+    if (!isAbsolute(executablePath)) {
+      throw new Error('PAYPLANNER_TEST_BROWSER_PATH должен быть абсолютным путём к браузеру.');
+    }
+    return chromium.launch({ headless: true, executablePath });
+  }
   // Версия Chromium должна соответствовать Playwright; установленные системные браузеры остаются запасным вариантом.
   for (const channel of [undefined, 'msedge', 'chrome']) {
     try { return await chromium.launch({ headless: true, channel }); } catch { /* Try installed alternatives, never download a browser. */ }
