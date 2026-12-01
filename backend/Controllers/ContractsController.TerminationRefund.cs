@@ -36,7 +36,8 @@ public partial class ContractsController
             if (contract is null) return NotFound();
             var money = await ResolveTerminationReconciliationAccessAsync(ct);
             if (money is null) return Forbid();
-            var existing = await ScopedTerminationRefunds(id).AsNoTracking().Include(item => item.RefundTask).SingleOrDefaultAsync(ct);
+            var existing = await ScopedTerminationRefunds(id).AsNoTracking().Include(item => item.RefundTask)
+                .Include(item => item.PaymentOrder).ThenInclude(order => order!.Task).SingleOrDefaultAsync(ct);
             if (existing is not null)
             {
                 if (!money.AllowedCompanyIds.Contains(existing.CompanyId)) return Forbid();
@@ -135,7 +136,8 @@ public partial class ContractsController
 
             var balanceCredit = await ScopedTerminationBalanceCredits(id).Include(item => item.BalanceTransaction).SingleOrDefaultAsync(ct);
             if (balanceCredit is not null && !money.AllowedCompanyIds.Contains(balanceCredit.CompanyId)) return Forbid();
-            var existing = await ScopedTerminationRefunds(id).Include(item => item.RefundTask).SingleOrDefaultAsync(ct);
+            var existing = await ScopedTerminationRefunds(id).Include(item => item.RefundTask)
+                .Include(item => item.PaymentOrder).ThenInclude(order => order!.Task).SingleOrDefaultAsync(ct);
             if (existing is not null)
             {
                 if (!money.AllowedCompanyIds.Contains(existing.CompanyId)) return Forbid();
@@ -205,8 +207,7 @@ public partial class ContractsController
                 Title = $"Вернуть клиенту {amount} ₽ по договору № {number}",
                 ObjectName = $"Договор № {number}",
                 Description = $"""
-                    Проверьте реквизиты в документе № {details.Id} по делу № {details.CaseId}.
-                    Подготовьте платёжное поручение и отправьте его в банк на сумму {amount} ₽.
+                    Отправьте подготовленное платёжное поручение в банк на сумму {amount} ₽.
                     Назначение платежа: {purpose}
                     После отправки проверьте списание по банковской выписке.
                     """,
@@ -245,6 +246,7 @@ public partial class ContractsController
                 RefundTask = task,
                 RequestedAtUtc = now,
             };
+            refund.PaymentOrder = await TerminationRefundOrders.CreateAsync(_db, refund, id, now, ct);
             _db.ContractTerminationRefunds.Add(refund);
             if (split is not null)
             {
@@ -280,11 +282,16 @@ public partial class ContractsController
                     refund.MoneyAccountId,
                     refund.AmountMinor,
                     refund.RefundTaskId,
+                    PaymentOrderTaskId = refund.PaymentOrder.TaskId,
                 }),
             });
             await _db.SaveChangesAsync(ct);
             await lease.CommitAsync(ct);
-            return Ok(MapTerminationRefund(refund, details, balanceCredit) with { DraftVersion = draft.Version });
+            return Ok(MapTerminationRefund(refund, details, balanceCredit) with
+            {
+                DraftVersion = draft.Version,
+                PaymentOrder = DescribeRefundPaymentOrder(refund, canRecord: actor == accountant.Id || money.Visibility.IsAdmin),
+            });
         }, ct);
     }
 

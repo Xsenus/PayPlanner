@@ -764,6 +764,24 @@ public class PaymentContext : DbContext
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
+        modelBuilder.Entity<ContractTerminationRefundOrder>(entity =>
+        {
+            entity.ToTable("ContractTerminationRefundOrders", table => table.HasCheckConstraint(
+                "CK_ContractTerminationRefundOrders_Registration",
+                """
+                ("Number" IS NULL AND "OrderDate" IS NULL AND "RecordedAtUtc" IS NULL AND "RecordedByUserId" IS NULL)
+                OR ("Number" IS NOT NULL AND length(trim("Number")) BETWEEN 1 AND 32
+                    AND "OrderDate" IS NOT NULL AND "RecordedAtUtc" IS NOT NULL AND "RecordedByUserId" IS NOT NULL)
+                """));
+            entity.HasKey(item => item.ProcessId);
+            entity.Property(item => item.ProcessId).ValueGeneratedNever();
+            entity.Property(item => item.Number).HasMaxLength(32);
+            entity.HasOne<ContractTerminationRefund>().WithOne(item => item.PaymentOrder)
+                .HasForeignKey<ContractTerminationRefundOrder>(item => item.ProcessId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.Task).WithOne().HasForeignKey<ContractTerminationRefundOrder>(item => item.TaskId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
         modelBuilder.Entity<ContractTerminationBalanceCredit>(entity =>
         {
             entity.ToTable("ContractTerminationBalanceCredits", table =>
@@ -5857,6 +5875,7 @@ public class PaymentContext : DbContext
     public DbSet<TerminationRemainderInvoice> TerminationRemainderInvoices => Set<TerminationRemainderInvoice>();
     public DbSet<TerminationScheduleReplacement> TerminationScheduleReplacements => Set<TerminationScheduleReplacement>();
     public DbSet<ContractTerminationRefund> ContractTerminationRefunds => Set<ContractTerminationRefund>();
+    public DbSet<ContractTerminationRefundOrder> ContractTerminationRefundOrders => Set<ContractTerminationRefundOrder>();
     public DbSet<ContractTerminationBalanceCredit> ContractTerminationBalanceCredits => Set<ContractTerminationBalanceCredit>();
     public DbSet<TerminationRetiredInstallment> TerminationRetiredInstallments => Set<TerminationRetiredInstallment>();
     public DbSet<InvoiceAccrualReversalLine> InvoiceAccrualReversalLines => Set<InvoiceAccrualReversalLine>();

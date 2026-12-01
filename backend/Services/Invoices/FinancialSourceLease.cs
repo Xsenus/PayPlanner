@@ -170,6 +170,14 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
     public Task AcquireTerminationWorkTasksAsync(IEnumerable<int> taskIds, CancellationToken ct)
         => LockAsync(Root.Tasks, Ids(taskIds), ct);
 
+    public async Task AcquireTerminationRefundAsync(Guid processId, CancellationToken ct)
+    {
+        if (db.Database.IsSqlite()) return;
+        await db.Database.SqlQuery<Guid>(
+            $"SELECT \"ProcessId\" AS \"Value\" FROM \"ContractTerminationRefunds\" WHERE \"ProcessId\" = {processId} FOR UPDATE NOWAIT")
+            .ToArrayAsync(ct);
+    }
+
     public Task AcquireActRowsAsync(IEnumerable<int> actIds, CancellationToken ct)
         => LockAsync(Root.Acts, Ids(actIds), ct);
 

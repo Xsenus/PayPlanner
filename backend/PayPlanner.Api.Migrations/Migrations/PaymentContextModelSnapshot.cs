@@ -5675,6 +5675,38 @@ namespace PayPlanner.Api.Migrations
                         });
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationRefundOrder", b =>
+                {
+                    b.Property<Guid>("ProcessId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Number")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateOnly?>("OrderDate")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("RecordedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("RecordedByUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("TaskId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("ProcessId");
+
+                    b.HasIndex("TaskId")
+                        .IsUnique();
+
+                    b.ToTable("ContractTerminationRefundOrders", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ContractTerminationRefundOrders_Registration", "(\"Number\" IS NULL AND \"OrderDate\" IS NULL AND \"RecordedAtUtc\" IS NULL AND \"RecordedByUserId\" IS NULL)\nOR (\"Number\" IS NOT NULL AND length(trim(\"Number\")) BETWEEN 1 AND 32\n    AND \"OrderDate\" IS NOT NULL AND \"RecordedAtUtc\" IS NOT NULL AND \"RecordedByUserId\" IS NOT NULL)");
+                        });
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.CountryDictionaryItem", b =>
                 {
                     b.Property<int>("Id")
@@ -16461,6 +16493,23 @@ namespace PayPlanner.Api.Migrations
                     b.Navigation("RefundTask");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationRefundOrder", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationRefund", null)
+                        .WithOne("PaymentOrder")
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationRefundOrder", "ProcessId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.TaskJournalItem", "Task")
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationRefundOrder", "TaskId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Task");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.CourtDocumentSource", b =>
                 {
                     b.HasOne("PayPlanner.Api.Models.CourtDocumentSourceScope", "Scope")
@@ -18335,6 +18384,11 @@ namespace PayPlanner.Api.Migrations
                     b.Navigation("Objection");
 
                     b.Navigation("Signature");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationRefund", b =>
+                {
+                    b.Navigation("PaymentOrder");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.DatabaseBackupSet", b =>

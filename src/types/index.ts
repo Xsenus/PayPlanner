@@ -4223,6 +4223,14 @@ export interface RequestContractTerminationRefund {
 
 type ContractTerminationRefundOption = { id: number; name: string };
 
+export interface ContractTerminationRefundOrder {
+  taskId: number;
+  dueAtUtc: string;
+  number?: string | null;
+  orderDate?: string | null;
+  canRecord: boolean;
+}
+
 export interface ContractTerminationRefundReceipt {
   taskId: number;
   amount: number;
@@ -4239,6 +4247,7 @@ export interface ContractTerminationRefundReceipt {
   remainderAmount?: number | null;
   remainderPosted?: boolean;
   remainderIsOffset?: boolean;
+  paymentOrder?: ContractTerminationRefundOrder | null;
 }
 
 export interface ContractTerminationRefund {

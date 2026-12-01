@@ -9,6 +9,7 @@ import { formatCurrencySmart } from '../../utils/formatters';
 import { ContractTerminationEvidencePicker } from './ContractTerminationEvidencePicker';
 import { ContractTerminationFinalActActions } from './ContractTerminationFinalActActions';
 import { ContractTerminationOffsetPicker } from './ContractTerminationOffsetPicker';
+import { ContractTerminationRefundOrderForm } from './ContractTerminationRefundOrderForm';
 
 type Props = {
   contractId: number;
@@ -132,6 +133,12 @@ export function ContractTerminationRefundPanel({
           {receipt.remainderPosted ? ' · проведено' : ' · при закрытии договора'}
         </p> : null}
         <a href={'/tasks/' + receipt.taskId} target="_blank" rel="noreferrer" className={action}>Задача возврата №{receipt.taskId}</a>
+        {receipt.paymentOrder && <ContractTerminationRefundOrderForm key={receipt.paymentOrder.taskId}
+          contractId={contractId} order={receipt.paymentOrder} disabled={disabled} owner={owner}
+          debitConfirmed={receipt.debitOperationId != null} onSaved={paymentOrder => setRefund(current =>
+            current?.receipt?.paymentOrder?.taskId === paymentOrder.taskId
+              ? { ...current, receipt: { ...current.receipt, paymentOrder } }
+              : current)} />}
         <p className="select-all whitespace-pre-wrap">Назначение платежа. {receipt.purpose}</p>
         {receipt.finalBalance != null ? <p>Сальдо после возврата {money(receipt.finalBalance)} на {toRuDate(receipt.finalDate)}.</p> : null}
         {receipt.followUpTaskId ? <p>

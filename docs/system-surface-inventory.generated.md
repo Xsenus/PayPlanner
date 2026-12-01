@@ -6,9 +6,9 @@
 ## Сводка
 
 - Разделов frontend: 55.
-- Backend-контроллеров: 150.
-- HTTP endpoints: 1043; с прямой тестовой связью: 760.
-- HTTP endpoints с точной ссылкой из документации: 282; критичных без такой ссылки: 570.
+- Backend-контроллеров: 151.
+- HTTP endpoints: 1044; с прямой тестовой связью: 761.
+- HTTP endpoints с точной ссылкой из документации: 282; критичных без такой ссылки: 571.
 - Критичных endpoints без прямой тестовой связи: 235.
 - Реальных HTML-форм: 24; с найденной тестовой связью: 19.
 - Фоновых сервисов: 36; с найденной тестовой связью: 29.
@@ -224,6 +224,7 @@
 | ContractsController | backend/Controllers/ContractsController.TerminationReconciliationSignatureException.cs | 2 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs | 4 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationRefund.cs | 2 | не задано | да |
+| ContractsController | backend/Controllers/ContractsController.TerminationRefundOrder.cs | 1 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationRefundReconciliation.cs | 1 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationRemainderInvoice.cs | 1 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationRequest.cs | 0 | не задано | да |
@@ -825,7 +826,8 @@
 | GET | {id:int}/termination-reconciliation/versions/{versionId:guid}/pdf | ContractsController | DownloadTerminationReconciliationVersion | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs:174 | не задано | да | нет |
 | GET | {id:int}/termination-reconciliation/versions/{versionId:guid}/snapshot | ContractsController | GetTerminationReconciliationVersionSnapshot | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs:185 | не задано | да | нет |
 | GET | {id:int}/termination-refund | ContractsController | GetTerminationRefund | backend/Controllers/ContractsController.TerminationRefund.cs:26 | не задано | да | нет |
-| POST | {id:int}/termination-refund | ContractsController | RequestRefundOnTermination | backend/Controllers/ContractsController.TerminationRefund.cs:80 | не задано | да | нет |
+| POST | {id:int}/termination-refund | ContractsController | RequestRefundOnTermination | backend/Controllers/ContractsController.TerminationRefund.cs:81 | не задано | да | нет |
+| POST | {id:int}/termination-refund/payment-order | ContractsController | RecordTerminationRefundPaymentOrder | backend/Controllers/ContractsController.TerminationRefundOrder.cs:17 | не задано | да | нет |
 | GET | {id:int}/termination-refund/reconciliation.pdf | ContractsController | DownloadTerminationRefundReconciliation | backend/Controllers/ContractsController.TerminationRefundReconciliation.cs:17 | не задано | да | нет |
 | POST | {id:int}/termination-debt/remainder-invoice | ContractsController | CreateTerminationRemainderInvoice | backend/Controllers/ContractsController.TerminationRemainderInvoice.cs:21 | не задано | да | нет |
 | POST | {id:int}/termination-invoices/{paymentId:int}/reversal | ContractsController | PostTerminationReversal | backend/Controllers/ContractsController.TerminationReversal.cs:21 | не задано | да | нет |

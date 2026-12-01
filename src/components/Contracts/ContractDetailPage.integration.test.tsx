@@ -140,6 +140,7 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getContractTerminationFinalActSignatureCases: vi.fn(),
     recordContractTerminationFinalActSignature: vi.fn(),
     requestContractTerminationRefund: vi.fn(),
+    recordContractTerminationRefundOrder: vi.fn(),
     getContractTerminationBalanceCredit: vi.fn(),
     prepareContractTerminationBalanceCredit: vi.fn(),
     keepContractTerminationDebt: vi.fn(),
@@ -1649,6 +1650,34 @@ describe('ContractDetailPage integration', () => {
       expect(screen.queryByRole('button', { name })).toBeNull();
     },
   );
+
+  it('registers an existing bank order without showing the refund as paid', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    vi.mocked(apiService.getContract).mockResolvedValue({
+      ...contractFixture, status: 'Terminated', terminationDate: '2026-05-21', hasTerminationRefund: true,
+    });
+    const order = { taskId: 241, dueAtUtc: '2026-05-27T12:00:00Z', canRecord: true };
+    vi.mocked(apiService.getContractTerminationRefund).mockResolvedValue({
+      message: 'Ожидаем списание по выписке.',
+      receipt: { taskId: 240, amount: 30000, purpose: 'Возврат переплаты', recipientAccountTail: '0022',
+        detailsDocumentId: 171, detailsCaseId: 55, dueAtUtc: '2026-06-10T12:00:00Z', paymentOrder: order },
+    });
+    const save = vi.mocked(apiService.recordContractTerminationRefundOrder);
+    save.mockResolvedValue({ ...order, number: '00127', orderDate: '2026-05-26', canRecord: false });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Состояние возврата' }));
+    expect((await screen.findByRole('link', { name: 'Задача на подготовку поручения №241' })).getAttribute('href')).toBe('/tasks/241');
+    const submit = screen.getByRole('button', { name: 'Зарегистрировать поручение' }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Номер поручения'), { target: { value: '00127' } });
+    fireEvent.change(screen.getByLabelText('Дата поручения'), { target: { value: '2026-05-26' } });
+    fireEvent.click(submit);
+    expect(save).toHaveBeenCalledExactlyOnceWith(77,
+      { taskId: 241, number: '00127', orderDate: '2026-05-26' }, expect.any(AbortSignal));
+    expect(await screen.findByText('Поручение №00127 от 26.05.2026 зарегистрировано.')).toBeTruthy();
+    expect(screen.getByText('Ожидаем списание по выписке.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Скачать итоговый акт сверки' })).toBeNull();
+  });
 
   it('records a signed final act only after choosing a matching file and confirming the signature', async () => {
     rolePermissionsResult.contracts.canEdit = true;

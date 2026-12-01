@@ -3993,6 +3993,12 @@ export class ApiService {
     });
   }
 
+  async recordContractTerminationRefundOrder(id: number, input: { taskId: number; number: string; orderDate: string }, signal: AbortSignal) {
+    return this.request<import('../types').ContractTerminationRefundOrder>('/contracts/' + id + '/termination-refund/payment-order', {
+      method: 'POST', body: JSON.stringify(input), signal,
+    });
+  }
+
   async downloadContractTerminationRefundReconciliation(id: number, signal: AbortSignal) {
     return this.downloadContractTerminationDispositionReconciliation(id, 'termination-refund', signal);
   }

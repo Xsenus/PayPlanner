@@ -22,6 +22,7 @@ public sealed class ContractTerminationRefund
     public string Purpose { get; set; } = string.Empty;
     public int RefundTaskId { get; set; }
     public TaskJournalItem RefundTask { get; set; } = null!;
+    public ContractTerminationRefundOrder? PaymentOrder { get; set; }
     public int? EscalationTaskId { get; set; }
     public TaskJournalItem? EscalationTask { get; set; }
     public DateTime RequestedAtUtc { get; set; }

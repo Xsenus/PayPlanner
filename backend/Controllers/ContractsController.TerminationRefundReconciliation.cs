@@ -76,7 +76,12 @@ public partial class ContractsController
     {
         if (refund.RefundTask.Status == "cancelled" || !refund.RefundTask.AssigneeUserId.HasValue)
             return Conflict(new { message = "Проверьте ответственного и состояние задачи возврата." });
-        var receipt = MapTerminationRefund(refund, details, credit);
+        var receipt = MapTerminationRefund(refund, details, credit) with
+        {
+            PaymentOrder = DescribeRefundPaymentOrder(refund,
+                refund.PaymentOrder is { RecordedAtUtc: null } && !refund.DebitOperationId.HasValue
+                && await CanRecordTerminationRefundOrderAsync(refund, money, ct)),
+        };
         if (!refund.DebitOperationId.HasValue) return receipt;
         var result = await ReadTerminationRefundFinalAsync(contract, refund, credit, money, ct);
         if (result.Result is ForbidResult forbidden) return forbidden;

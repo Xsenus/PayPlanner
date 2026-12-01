@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Services.Clients;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
@@ -22,11 +23,16 @@ public sealed class ContractTerminationRefundControlMigrationTests(PostgreSqlMig
             : new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(sqlite!).UsePayPlannerSqliteMigrations().Options);
         var previous = postgres ? "20261201210502_RecordTerminationFinalActSignaturePostgres" : "20261201210454_RecordTerminationFinalActSignature";
         await db.Database.MigrateAsync(previous);
+        const int actorId = 641;
+        await TerminationEvidenceTestData.EnableCaseAccessAsync(db, actorId);
+        var now = DateTime.UtcNow;
         var refund = await TerminationRefundTestData.PrepareAsync(db, new TaskJournalItem
         {
             Title = "Синтетический возврат",
-            DueAt = DateTime.UnixEpoch,
+            AssigneeUserId = actorId,
+            DueAt = now.AddDays(10),
         }, legacyProcess: true);
+        refund.RequestedAtUtc = now;
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO "ContractTerminationRefunds" (
                 "ProcessId", "ReconciliationVersionId", "ClosingDocumentId", "ClosingDocumentVersion",
@@ -44,8 +50,33 @@ public sealed class ContractTerminationRefundControlMigrationTests(PostgreSqlMig
         Assert.Equal(refund.AmountMinor, upgraded.AmountMinor);
         Assert.Equal(refund.RefundTaskId, upgraded.RefundTaskId);
         Assert.Null(upgraded.EscalationTaskId);
+        Assert.Empty(await db.ContractTerminationRefundOrders.ToArrayAsync());
+        Assert.True((await TerminationRefundControl.SyncAsync(db, now, 0, default)).Changed);
+        Assert.False((await TerminationRefundControl.SyncAsync(db, now, 0, default)).Changed);
+        var order = await db.ContractTerminationRefundOrders.Include(item => item.Task).SingleAsync();
+        Assert.Equal(upgraded.ProcessId, order.ProcessId);
+        Assert.Equal(actorId, order.Task.AssigneeUserId);
+        Assert.NotEqual(upgraded.RefundTaskId, order.TaskId);
+        Assert.Null(order.Number);
+        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => db.ContractTerminationRefundOrders
+            .ExecuteUpdateAsync(set => set.SetProperty(item => item.Number, "0001")));
+        var beforeOrder = postgres ? "20261201223912_TrackFinalActSendEscalationPostgres" : "20261201223904_TrackFinalActSendEscalation";
+        if (postgres)
+        {
+            var rollback = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(beforeOrder));
+            Assert.Equal(PostgresErrorCodes.CheckViolation, rollback.SqlState);
+        }
+        else
+        {
+            var rollback = await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(beforeOrder));
+            Assert.True(rollback.SqliteErrorCode == 19, rollback.Message);
+        }
+        Assert.Equal(order.TaskId, await db.ContractTerminationRefundOrders.Select(item => item.TaskId).SingleAsync());
+        // Remove only this synthetic registration to exercise the earlier rollback separately.
+        await db.ContractTerminationRefundOrders.ExecuteDeleteAsync();
+        db.ChangeTracker.Clear();
         var control = new TaskJournalItem { Title = "Синтетический контроль", DueAt = DateTime.UnixEpoch };
-        upgraded.EscalationTask = control;
+        (await db.ContractTerminationRefunds.SingleAsync()).EscalationTask = control;
         await db.SaveChangesAsync();
         await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() =>
             db.TaskJournalItems.Where(item => item.Id == control.Id).ExecuteDeleteAsync());

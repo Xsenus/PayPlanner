@@ -64,10 +64,13 @@ public static class TerminationRefundControl
         var waiting = Waiting(db);
         var candidates = db.ContractTerminationRefunds.AsNoTracking()
             .Where(refund => refund.RefundTaskId > lastTaskId)
-            .Where(refund => refund.EscalationTaskId == null
+            .Where(refund => (refund.EscalationTaskId == null
                 ? refund.RefundTask.DueAt <= dueBefore && waiting.Any(active => active.ProcessId == refund.ProcessId)
                 : refund.EscalationTask!.Status != "done" && refund.EscalationTask.Status != "cancelled"
-                    && !waiting.Any(active => active.ProcessId == refund.ProcessId));
+                    && !waiting.Any(active => active.ProcessId == refund.ProcessId))
+                || refund.PaymentOrder == null && waiting.Any(active => active.ProcessId == refund.ProcessId)
+                || refund.PaymentOrder != null && refund.PaymentOrder.Task.Status != "done"
+                    && refund.PaymentOrder.Task.Status != "cancelled" && !waiting.Any(active => active.ProcessId == refund.ProcessId));
         var batch = await (from refund in candidates
                            join process in db.ContractTerminationProcesses.AsNoTracking() on refund.ProcessId equals process.Id
                            orderby refund.RefundTaskId
@@ -80,7 +83,9 @@ public static class TerminationRefundControl
             {
                 await lease.AcquireTerminationDeliveryAsync(item.ContractId, null, ct);
                 await lease.AcquireTerminationWorkTasksAsync([item.RefundTaskId], ct);
+                await lease.AcquireTerminationRefundAsync(item.ProcessId, ct);
                 var refund = await db.ContractTerminationRefunds.AsNoTracking().Include(row => row.RefundTask)
+                    .Include(row => row.PaymentOrder)
                     .SingleOrDefaultAsync(row => row.ProcessId == item.ProcessId, ct);
                 var updated = false;
                 if (refund is not null)
@@ -88,15 +93,25 @@ public static class TerminationRefundControl
                     if (!await waiting.AnyAsync(row => row.ProcessId == item.ProcessId, ct))
                     {
                         var confirmed = refund.DebitOperationId.HasValue;
-                        updated = await CloseTasksAsync(db.TaskJournalItems.Where(task => task.Id == refund.EscalationTaskId),
+                        updated = await CloseTasksAsync(db.TaskJournalItems.Where(task => task.Id == refund.EscalationTaskId
+                                || refund.PaymentOrder != null && task.Id == refund.PaymentOrder.TaskId),
                             confirmed ? "done" : "cancelled", confirmed ? "Списание подтверждено банковской выпиской."
                                 : "Задача возврата снята с контроля.", now, ct) > 0;
                     }
-                    else if (refund.EscalationTaskId == null && refund.RefundTask.DueAt <= dueBefore
-                        && refund.RefundTask.AssigneeUserId is int ownerId)
+                    else if (refund.RefundTask.AssigneeUserId is int ownerId)
                     {
-                        var control = await TerminationReconciliationSignatureTasks.CreateRefundEscalationTaskAsync(
-                            db, refund.ReconciliationVersionId, ownerId, now, ct);
+                        if (refund.PaymentOrder is null
+                            && await TerminationRefundPolicy.Accountants(db, refund.CompanyId).AnyAsync(user => user.Id == ownerId, ct))
+                        {
+                            db.ContractTerminationRefundOrders.Add(
+                                await TerminationRefundOrders.CreateAsync(db, refund, item.ContractId, now, ct));
+                            await db.SaveChangesAsync(ct);
+                            updated = true;
+                        }
+                        var control = refund.EscalationTaskId == null && refund.RefundTask.DueAt <= dueBefore
+                            ? await TerminationReconciliationSignatureTasks.CreateRefundEscalationTaskAsync(
+                                db, refund.ReconciliationVersionId, ownerId, now, ct)
+                            : null;
                         if (control is not null)
                         {
                             db.TaskJournalItems.Add(control);
@@ -134,7 +149,7 @@ public static class TerminationRefundControl
 
     internal static Task<int> CompleteAsync(PaymentContext db, Guid[] processes, DateTime now, CancellationToken ct)
         => CloseTasksAsync(db.TaskJournalItems.Where(task => db.ContractTerminationRefunds.Any(refund =>
-                processes.Contains(refund.ProcessId) && refund.EscalationTaskId == task.Id)),
+                processes.Contains(refund.ProcessId) && (refund.EscalationTaskId == task.Id || refund.PaymentOrder!.TaskId == task.Id))),
             "done", "Списание подтверждено банковской выпиской.", now, ct);
 
     private static Task<int> CloseTasksAsync(IQueryable<TaskJournalItem> tasks, string status, string result,

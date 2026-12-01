@@ -192,6 +192,16 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
         Assert.Equal(actor, newTask.AssigneeUserId);
         Assert.Equal(details.ClientCaseId, newTask.ClientCaseId);
         Assert.DoesNotContain(recipientAccount, newTask.Description!);
+        var preparation = Assert.IsType<ContractTerminationRefundOrderDto>(receipt.PaymentOrder);
+        Assert.True(preparation.CanRecord);
+        Assert.NotEqual(receipt.TaskId, preparation.TaskId);
+        var preparationTask = await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == preparation.TaskId);
+        Assert.Equal(actor, preparationTask.AssigneeUserId);
+        Assert.Equal(details.ClientCaseId, preparationTask.ClientCaseId);
+        Assert.Equal(AddWeekdays(newTask.CreatedAt, 1), preparationTask.DueAt);
+        Assert.Contains(receipt.Purpose, preparationTask.Description);
+        Assert.DoesNotContain(recipientAccount, preparationTask.Description!);
+        Assert.Single(await db.ContractTerminationRefundOrders.ToArrayAsync());
         Assert.Empty(await db.MoneyOperations.ToArrayAsync());
 
         Assert.Equal(termination.ReconciliationVersionId, Value(await controller.GetTerminationReconciliationReadiness(
@@ -202,6 +212,32 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
         Assert.IsType<ConflictObjectResult>((await controller.GetTerminationFinalActEmailPreview(contract.Id, default)).Result);
 
         var refundReviewerId = await ConfigureManagerAsync();
+        var input = new RecordTerminationRefundOrder(preparation.TaskId, " 00127 ", DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-1)));
+        Assert.IsType<NotFoundResult>((await controller.RecordTerminationRefundPaymentOrder(contract.Id,
+            input with { TaskId = receipt.TaskId }, default)).Result);
+        Assert.IsType<BadRequestObjectResult>((await controller.RecordTerminationRefundPaymentOrder(contract.Id,
+            input with { OrderDate = input.OrderDate.AddDays(3) }, default)).Result);
+        var savedProofId = await db.ContractTerminationRefunds.Select(item => item.ClosingDocumentId).SingleAsync();
+        await db.ClientCaseDocuments.Where(item => item.Id == savedProofId)
+            .ExecuteUpdateAsync(set => set.SetProperty(item => item.Version, item => item.Version + 1));
+        Assert.IsType<ConflictObjectResult>((await controller.RecordTerminationRefundPaymentOrder(contract.Id, input, default)).Result);
+        await db.ClientCaseDocuments.Where(item => item.Id == savedProofId)
+            .ExecuteUpdateAsync(set => set.SetProperty(item => item.Version, item => item.Version - 1));
+        var registered = Value(await controller.RecordTerminationRefundPaymentOrder(contract.Id, input, default));
+        Assert.Equal("00127", registered.Number);
+        Assert.Equal(input.OrderDate, registered.OrderDate);
+        Assert.False(registered.CanRecord);
+        Assert.Equal(registered, Value(await controller.RecordTerminationRefundPaymentOrder(contract.Id, input, default)));
+        Assert.IsType<ConflictObjectResult>((await controller.RecordTerminationRefundPaymentOrder(contract.Id,
+            input with { Number = "00128" }, default)).Result);
+        Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "TERM_REFUND_ORDER_RECORDED").ToArrayAsync());
+        var afterPreparation = Value(await controller.GetTerminationRefund(contract.Id, default)).Receipt!;
+        Assert.Equal(registered, afterPreparation.PaymentOrder);
+        Assert.Null(afterPreparation.DebitOperationId);
+        Assert.Equal("done", await db.TaskJournalItems.Where(item => item.Id == registered.TaskId).Select(item => item.Status).SingleAsync());
+        Assert.Equal("new", await db.TaskJournalItems.Where(item => item.Id == receipt.TaskId).Select(item => item.Status).SingleAsync());
+        Assert.Empty(await db.MoneyOperations.ToArrayAsync());
+
         var dueAt = DateTime.UtcNow.AddDays(-8);
         await db.TaskJournalItems.Where(item => item.Id == receipt.TaskId)
             .ExecuteUpdateAsync(set => set.SetProperty(item => item.DueAt, dueAt));
@@ -255,6 +291,7 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
         Assert.Equal("Возврат по расторжению подтверждён банковской выпиской.", importedDebit.MatchComment);
         var bookedRefund = await db.ContractTerminationRefunds.AsNoTracking().SingleAsync();
         Assert.Equal(matched.Id, bookedRefund.DebitOperationId);
+        Assert.Equal(registered, Value(await controller.GetTerminationRefund(contract.Id, default)).Receipt!.PaymentOrder);
         Assert.Equal(escalation.Id, bookedRefund.EscalationTaskId);
         Assert.Equal("done", await db.TaskJournalItems.Where(item => item.Id == escalation.Id).Select(item => item.Status).SingleAsync());
         Assert.False(await CanEscalate());
@@ -849,6 +886,13 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
             }
             Assert.Equal(MoneyOperationMatchStatus.Matched, Assert.Single(debit!.Operations).MatchStatus);
             var shown = Value(await controller.GetTerminationRefund(contract.Id, default)).Receipt!;
+            var order = Assert.IsType<ContractTerminationRefundOrderDto>(shown.PaymentOrder);
+            Assert.False(order.CanRecord);
+            Assert.Null(order.Number);
+            Assert.Equal("done", await db.TaskJournalItems.Where(item => item.Id == order.TaskId)
+                .Select(item => item.Status).SingleAsync());
+            Assert.IsType<ConflictObjectResult>((await controller.RecordTerminationRefundPaymentOrder(contract.Id,
+                new(order.TaskId, "128", dateOnly), default)).Result);
             Assert.Equal(0m, shown.FinalBalance);
             Assert.Equal(remainder, shown.RemainderAmount);
             Assert.True(shown.RemainderPosted);

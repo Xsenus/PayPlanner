@@ -15,3 +15,8 @@ public sealed record RequestTerminationRefundSplit(decimal RefundAmount,
     bool ConfirmedConsent,
     [property: Range(1, int.MaxValue)] int? TargetContractId = null,
     [property: Range(1, int.MaxValue)] int? TargetInvoicePaymentId = null);
+
+public sealed record RecordTerminationRefundOrder(
+    [property: Range(1, int.MaxValue)] int TaskId,
+    [property: Required, MaxLength(32)] string Number,
+    DateOnly OrderDate);
