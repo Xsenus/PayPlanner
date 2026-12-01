@@ -27,9 +27,11 @@ import {
   ArrowLeft,
   Briefcase,
   Check,
+  ChevronDown,
   Clock3,
   ClipboardPlus,
   Copy,
+  Database,
   Download,
   ExternalLink,
   Eye,
@@ -351,28 +353,68 @@ const QUICK_ACCESS_HINTS: Partial<Record<CaseDetailTab, string>> = {
   history: 'Логи и действия',
 };
 
-/** Правая колонка «Быстрый доступ» (PAY-21): переключает уже существующие разделы дела, ничего не загружая сама. */
-function CaseQuickAccess({ tabs, activeTab, onSelect }: {
+const QUICK_ACCESS_ICONS = {
+  overview: Briefcase,
+  participants: UserRound,
+  tasks: ClipboardCheck,
+  court: Gavel,
+  events: Clock3,
+  finance: WalletCards,
+  workOrder: ClipboardPlus,
+  documents: FileText,
+  conversation: MessageSquare,
+  history: ListFilter,
+};
+
+const CASE_EXTERNAL_LINKS = [
+  { label: 'ЕФРСБ', hint: 'Реестр банкротств', href: 'https://bankrot.fedresurs.ru/', Icon: Database },
+  { label: 'Почта РФ', hint: 'Отследить отправление', href: 'https://www.pochta.ru/tracking', Icon: Mail },
+];
+
+const CASE_QUICK_LINK_CLASS = 'flex min-w-0 items-center gap-2.5 rounded-lg border border-transparent px-2 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
+
+function CaseQuickAccess({ tabs, activeTab, taskHint, onSelect }: {
   tabs: Array<{ key: CaseDetailTab; label: string }>;
   activeTab: CaseDetailTab;
+  taskHint?: string;
   onSelect: (tab: CaseDetailTab) => void;
 }) {
   return (
-    <nav aria-label="Быстрый доступ к разделам дела" className="grid grid-cols-2 gap-1 xl:grid-cols-1">
-      <h3 className="col-span-full mb-1 text-sm font-semibold text-slate-900">Быстрый доступ</h3>
-      {tabs.filter((tab) => tab.key !== 'overview').map((tab) => (
-        <button
-          key={tab.key}
-          type="button"
-          aria-label={`Быстрый доступ: ${tab.label}`}
-          aria-current={activeTab === tab.key ? 'page' : undefined}
-          onClick={() => onSelect(tab.key)}
-          className={`block min-w-0 w-full rounded-lg border px-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${activeTab === tab.key ? 'border-blue-300 bg-blue-50' : 'border-slate-200 bg-white hover:bg-slate-50'}`}
-        >
-          <span className="block text-sm font-semibold text-slate-900">{tab.label}</span>
-          {QUICK_ACCESS_HINTS[tab.key] ? <span className="block text-xs text-slate-500">{QUICK_ACCESS_HINTS[tab.key]}</span> : null}
-        </button>
-      ))}
+    <nav aria-label="Быстрый доступ к разделам дела" className="rounded-xl border border-slate-200 bg-white p-3">
+      <h2 className="mb-2 text-sm font-semibold text-slate-900">Быстрый доступ</h2>
+      <div className="grid gap-1 min-[480px]:grid-cols-2 xl:grid-cols-1">
+        {tabs.filter((tab) => tab.key !== 'overview').map((tab) => {
+          const Icon = QUICK_ACCESS_ICONS[tab.key];
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              aria-label={`Быстрый доступ: ${tab.label}`}
+              aria-current={activeTab === tab.key ? 'page' : undefined}
+              onClick={() => onSelect(tab.key)}
+              className={`${CASE_QUICK_LINK_CLASS} ${activeTab === tab.key ? 'border-blue-200 bg-blue-50' : 'hover:bg-slate-50'}`}
+            >
+              <Icon aria-hidden="true" className="h-4 w-4 shrink-0 text-blue-700" />
+              <span className="min-w-0">
+                <span className="block text-sm font-semibold text-slate-900">{tab.label}</span>
+                <span className="block text-xs text-slate-500">{tab.key === 'tasks' && taskHint ? taskHint : QUICK_ACCESS_HINTS[tab.key]}</span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="mt-2 grid gap-1 border-t border-slate-100 pt-2 min-[480px]:grid-cols-2 xl:grid-cols-1">
+        {CASE_EXTERNAL_LINKS.map(({ label, hint, href, Icon }) => (
+          <a key={label} href={href} target="_blank" rel="noopener noreferrer" className={`${CASE_QUICK_LINK_CLASS} hover:bg-slate-50`} aria-label={`${label}, открывается в новой вкладке`}>
+            <Icon aria-hidden="true" className="h-4 w-4 shrink-0 text-blue-700" />
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-semibold text-slate-900">{label}</span>
+              <span className="block text-xs text-slate-500">{hint}</span>
+            </span>
+            <ExternalLink aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+          </a>
+        ))}
+      </div>
     </nav>
   );
 }
@@ -1657,6 +1699,9 @@ function CaseDetailScreen({
   const workOrderReadSequence = useRef(0);
   const workOrderPublicationRead = useRef<AbortController | null>(null);
   const [participantDirectory, setParticipantDirectory] = useState<ParticipantDirectoryView>({ scope: '', page: 0, options: [], loading: false, error: null, hasMore: false });
+  const caseTabContentRef = useRef<HTMLDivElement>(null);
+  const caseManagementRef = useRef<HTMLDetailsElement>(null);
+  const caseShortcutsRef = useRef<HTMLElement>(null);
   const [activeTab, setActiveTab] = useState<CaseDetailTab>(
     (canViewFinance || initialViewState.activeTab !== 'finance')
       && (canViewTasks || initialViewState.activeTab !== 'tasks')
@@ -4462,285 +4507,237 @@ function CaseDetailScreen({
     );
   }
 
+  const openedDate = toRuDate(caseItem.createdAt);
+  const hearingDate = formatRuDateTime(caseItem.nextHearingAt);
+  const taskSummaryAvailable = canViewTasks && (caseItem.taskSummaryVisibility === 'full' || caseItem.taskSummaryVisibility === 'partial');
+  const taskHint = taskSummaryAvailable && caseItem.openTaskCount != null && caseItem.overdueTaskCount != null
+    ? `${caseItem.taskSummaryVisibility === 'partial' ? 'Доступные задачи · ' : ''}Активные: ${caseItem.openTaskCount}, просрочено: ${caseItem.overdueTaskCount}`
+    : undefined;
+
+  const caseHeaderActionClass = 'flex min-h-9 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50';
+
   return (
-    <div className="min-h-screen bg-slate-50 px-4 py-6 sm:px-6 lg:px-8">
-      <div className="w-full max-w-none space-y-5">
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(520px,auto)] xl:items-start">
-            <div className="min-w-0">
-              <button type="button" onClick={onBack} disabled={caseTaskBulkBusy} className="mb-4 inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
-                <ArrowLeft className="h-4 w-4" /> {backLabel}
-              </button>
-              <div className="flex flex-wrap items-center gap-2">
+    <div className="min-h-screen bg-slate-50 p-3 lg:p-4">
+      <div className="grid items-start gap-3 xl:grid-cols-[minmax(0,1fr)_256px] 2xl:grid-cols-[minmax(0,1fr)_280px]">
+        <div className="min-w-0 space-y-3">
+          <header className="relative rounded-xl border border-slate-200 bg-white p-3 shadow-sm lg:p-4">
+            <button type="button" onClick={onBack} disabled={caseTaskBulkBusy} className="mb-2 inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-sm font-medium text-slate-600 hover:bg-slate-50">
+              <ArrowLeft aria-hidden="true" className="h-4 w-4" /> {backLabel}
+            </button>
+            <div className="flex flex-col gap-2 lg:flex-row lg:items-start lg:justify-between">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="inline-flex max-w-full min-w-0 items-start gap-2 rounded-full bg-blue-50 px-3 py-1 text-sm font-semibold text-blue-700">
                   <Briefcase className="mt-0.5 h-4 w-4 shrink-0" />
                   <span className="min-w-0 [overflow-wrap:anywhere]">{caseItem.caseNumber || `#${caseItem.id}`}</span>
                 </span>
+                {openedDate ? <span className="text-sm text-slate-500">Открыто {openedDate}</span> : null}
                 <span className="rounded-full bg-slate-100 px-3 py-1 text-sm font-medium text-slate-700">{STATUS_LABELS[caseItem.status] ?? caseItem.status}</span>
-                <span className="rounded-full bg-amber-50 px-3 py-1 text-sm font-medium text-amber-700">{PRIORITY_LABELS[caseItem.priority ?? ''] ?? caseItem.priority ?? 'Обычный'}</span>
                 {caseItem.isHiddenFromExecutor ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-3 py-1 text-sm font-medium text-rose-700">
                     <LockKeyhole className="h-3.5 w-3.5" /> Скрыто от исполнителя
                   </span>
                 ) : null}
               </div>
-              <h1 className="mt-3 break-words text-3xl font-bold text-slate-900">{caseItem.title || 'Без названия'}</h1>
-              <p className="mt-2 max-w-3xl text-sm text-slate-600 [overflow-wrap:anywhere]">{caseItem.description || 'Описание по делу пока не заполнено.'}</p>
-            </div>
-
-            <div className="grid grid-cols-1 gap-2 min-[480px]:grid-cols-2 sm:grid-cols-3 xl:justify-end">
-              {canEdit ? (
-                <button type="button" onClick={openCaseEditPage} disabled={caseTaskBulkBusy || childCaseOwner.busy || !caseReadConfirmed.current} className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700">
-                  <Pencil className="h-4 w-4" /> Редактировать дело
-                </button>
-              ) : null}
-              <button type="button" onClick={requestCaseReload} disabled={pageBusy || caseTaskBulkBusy} className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-slate-200 px-4 text-sm font-medium text-slate-700 hover:bg-slate-50">
-                <RefreshCw className="h-4 w-4" /> Обновить
-              </button>
-              <button type="button" onClick={() => void copyCaseLink()} disabled={childCaseOwner.busy || !caseReadConfirmed.current} className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-slate-200 px-4 text-sm font-medium text-slate-700 hover:bg-slate-50">
-                {copiedLink ? <Check className="h-4 w-4 text-emerald-600" /> : <Copy className="h-4 w-4" />} {copiedLink ? 'Ссылка скопирована' : 'Ссылка'}
-              </button>
-              {canCreateCaseTask ? (
-                <button type="button" onClick={() => void createTaskForCase()} disabled={creatingTask} className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">
-                  {creatingTask ? <Loader2 className="h-4 w-4 animate-spin" /> : <ClipboardPlus className="h-4 w-4" />} Создать задачу
-                </button>
-              ) : null}
-              <button type="button" onClick={() => void generateDocument()} disabled={generatingDocument} className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-blue-200 px-4 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50">
-                {generatingDocument ? <Loader2 className="h-4 w-4 animate-spin" /> : <FilePlus2 className="h-4 w-4" />} Документ
-              </button>
-              <button type="button" onClick={() => void runCourtSync()} disabled={!canEdit || syncingCourt || childCaseOwner.busy || !caseReadConfirmed.current} aria-label="Проверить суд по делу" className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-cyan-200 px-4 text-sm font-medium text-cyan-700 hover:bg-cyan-50 disabled:opacity-50">
-                {syncingCourt ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />} Суд
-              </button>
-              <button type="button" onClick={openOwner} className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-slate-200 px-4 text-sm font-medium text-slate-700 hover:bg-slate-50">
-                <UserRound className="h-4 w-4" /> Клиент
-              </button>
-              {canViewFinance ? (
-                <button type="button" onClick={() => onOpenFinance?.(caseItem)} disabled={!onOpenFinance} className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-indigo-200 px-4 text-sm font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-50">
-                  <WalletCards className="h-4 w-4" /> Финансы
-                </button>
-              ) : null}
-              <button type="button" onClick={() => void archiveCase()} disabled={!canEdit || savingHeader || childCaseOwner.busy || !caseReadConfirmed.current || caseItem.status === 'Closed'} className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-amber-200 px-4 text-sm font-medium text-amber-700 hover:bg-amber-50 disabled:opacity-50">
-                {savingHeader ? <Loader2 className="h-4 w-4 animate-spin" /> : <Archive className="h-4 w-4" />} Архив
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {error ? <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div> : null}
-        {notice ? <div className="rounded-xl border border-cyan-200 bg-cyan-50 px-4 py-3 text-sm text-cyan-800">{notice}</div> : null}
-        {canEdit ? <ClientPortalAccessPanel
-          key={caseItem.id}
-          caseItem={caseItem}
-          documents={documents}
-          canPreview={canPreviewClientPortal}
-        /> : null}
-        {stageTransitionPrompt ? (
-          <StageTransitionActions
-            prompt={stageTransitionPrompt}
-            canCreateTask={canCreateCaseTask}
-            creatingTask={creatingTask}
-            onCreateTask={(template) => void createStageTaskForCase(template, stageTransitionPrompt.nextStage)}
-            onPrepareDeadline={prepareStageDeadlineSuggestion}
-            onClose={() => setStageTransitionPrompt(null)}
-          />
-        ) : null}
-
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="grid items-stretch gap-3 md:grid-cols-2 xl:grid-cols-4">
-            <label className="flex h-full flex-col justify-between gap-1 text-sm font-medium text-slate-700">
-              <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Статус</span>
-              <SystemSelect
-                aria-label="Статус дела"
-                disabled={!canEdit || childCaseOwner.busy || caseTaskBulkBusy || !caseReadConfirmed.current}
-                value={statusDraft}
-                onChange={(event) => setStatusDraft(event.target.value)}
-                className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100">
-                {CASE_STATUS_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>{option.label}</option>
-                ))}
-              </SystemSelect>
-            </label>
-            <label className="flex h-full flex-col justify-between gap-1 text-sm font-medium text-slate-700">
-              <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Стадия</span>
-              <input
-                aria-label="Стадия дела"
-                disabled={!canEdit || childCaseOwner.busy || caseTaskBulkBusy || !caseReadConfirmed.current}
-                value={stageDraft}
-                onChange={(event) => setStageDraft(event.target.value)}
-                className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
-                placeholder="Например: судебное производство"
-              />
-            </label>
-            <label className="flex h-full flex-col justify-between gap-1 text-sm font-medium text-slate-700">
-              <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Приоритет</span>
-              <SystemSelect
-                aria-label="Приоритет дела"
-                disabled={!canEdit || childCaseOwner.busy || caseTaskBulkBusy || !caseReadConfirmed.current}
-                value={priorityDraft}
-                onChange={(event) => setPriorityDraft(event.target.value)}
-                className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100">
-                {CASE_PRIORITY_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>{option.label}</option>
-                ))}
-              </SystemSelect>
-            </label>
-            <label className="flex h-full flex-col justify-between gap-1 text-sm font-medium text-slate-700">
-              <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Ответственный</span>
-              <SystemSelect
-                aria-label="Ответственный по делу"
-                disabled={!canEdit || childCaseOwner.busy || caseTaskBulkBusy || !caseReadConfirmed.current}
-                value={responsibleDraft}
-                onChange={(event) => setResponsibleDraft(event.target.value)}
-                className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100">
-                <option value="">Не выбран</option>
-                {responsibles.map((responsible) => (
-                  <option key={responsible.id} value={responsible.id}>{responsible.fullName}</option>
-                ))}
-              </SystemSelect>
-            </label>
-            <label className="flex h-full min-h-[58px] flex-col justify-between rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700">
-              <span className="mb-2 block text-xs uppercase tracking-[0.12em] text-slate-400">Доступ</span>
-              <span className="inline-flex items-center gap-2">
-                <SystemCheckbox
-                  type="checkbox"
-                  aria-label="Скрыть дело от исполнителя"
-                disabled={!canEdit || childCaseOwner.busy || caseTaskBulkBusy || !caseReadConfirmed.current}
-                  checked={hiddenFromExecutorDraft}
-                  onChange={(event) => setHiddenFromExecutorDraft(event.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                />
-                Скрыть от исполнителя
-              </span>
-            </label>
-            <label className="flex h-full min-h-[58px] flex-col justify-between rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700">
-              <span className="mb-2 block text-xs uppercase tracking-[0.12em] text-slate-400">Автоконтроль</span>
-              <span className="inline-flex items-center gap-2">
-                <SystemCheckbox
-                  type="checkbox"
-                  aria-label="Учитывать дело в автоконтроле"
-                disabled={!canEdit || childCaseOwner.busy || caseTaskBulkBusy || !caseReadConfirmed.current}
-                  checked={inactivityRemindersDraft}
-                  onChange={(event) => void changeHeaderInactivityReminders(event.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                />
-                Включен
-              </span>
-              {!inactivityRemindersDraft && inactivityRemindersDisabledReasonDraft ? (
-                <span className="mt-1 text-xs font-normal text-amber-700">
-                  {inactivityRemindersDisabledReasonDraft}
-                </span>
-              ) : null}
-            </label>
-            <button
-              type="button"
-              onClick={() => void saveHeaderChanges()}
-              disabled={!canEdit || savingHeader || childCaseOwner.busy || !caseReadConfirmed.current}
-              className="inline-flex h-full min-h-[58px] items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50">
-              {savingHeader ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} Сохранить
-            </button>
-          </div>
-        </div>
-
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4 2xl:grid-cols-7">
-          <SummaryCard label="Клиент" value={getOwnerName(caseItem)} />
-          <SummaryCard label="Ответственный" value={getResponsibleName(caseItem)} />
-          <SummaryCard label="Ближайший срок" value={nearestCaseDateSummary.value} tone={nearestCaseDateSummary.tone} />
-          <SummaryCard label="Контроль сроков" value={riskSummary.value} tone={riskSummary.tone} />
-          {canViewFinance ? (
-            <SummaryCard label="Оплачено / долг" value={`${formatMoney(caseItem.incomePaid)} / ${formatMoney(caseItem.incomeOutstanding)}`} />
-          ) : null}
-          <SummaryCard label="Автоконтроль" value={inactivitySummary.value} tone={inactivitySummary.tone} hint={inactivitySummary.hint} />
-          <SummaryCard label="Судебная проверка" value={courtSyncSummary.value} tone={courtSyncSummary.tone} />
-        </div>
-
-        {canViewFinance && caseItem.hasCompletePaymentVisibility === false ? (
-          <p className="text-xs text-amber-800" role="note">Финансовые суммы выше учитывают только доступные вам платежи и могут быть неполными.</p>
-        ) : null}
-
-        {proceduralDeadlinesError && !proceduralDeadlinesLoading ? (
-          <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-            {proceduralDeadlinesError} Нажмите «Обновить», чтобы повторить проверку.
-          </div>
-        ) : null}
-
-        <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
-          <div className="grid grid-cols-1 gap-3 xl:grid-cols-[220px_minmax(0,1fr)_180px] 2xl:grid-cols-[240px_minmax(0,1fr)_200px]">
-            <CaseClientSidebar
-              caseItem={caseItem}
-              canRevealSensitive={canRevealCaseSensitiveData}
-              onOpenClient={onOpenClient}
-              onOpenLegalEntity={onOpenLegalEntity}
-              onOpenFinance={canViewFinance ? onOpenFinance : undefined}
-              onCreateInvoice={canViewFinance ? onCreateInvoice : undefined}
-              onCreatePayment={canViewFinance ? onCreatePayment : undefined}
-            />
-            <div className="xl:order-3">
-              <fieldset disabled={caseTaskBulkBusy} className="contents"><CaseQuickAccess tabs={visibleDetailTabs} activeTab={activeTab} onSelect={setActiveTab} /></fieldset>
-            </div>
-            <div className="min-w-0 xl:order-2">
-          <div className="mb-5 flex flex-wrap gap-2">
-            {visibleDetailTabs.map((tab) => (
-              <button
-                key={tab.key}
-                type="button"
-                disabled={caseTaskBulkBusy}
-                onClick={() => setActiveTab(tab.key)}
-                className={`rounded-lg px-3 py-2 text-sm font-semibold ${activeTab === tab.key ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}`}>
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
-          {activeTab === 'overview' ? (
-            <div className="grid gap-3 2xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
-              <InfoSection title="Основные данные" rows={[
-                ['Тип', caseItem.caseType || '—'],
-                ['Стадия', caseItem.stage || '—'],
-                ['Начало', toRuDate(caseItem.startDate) || '—'],
-                ['Срок', toRuDate(caseItem.dueDate) || '—'],
-                ['Суд', caseItem.courtName || '—'],
-                ['№ в суде', caseItem.courtCaseNumber || '—'],
-                ['UID дела', caseItem.judicialUid || '—'],
-                ['Заседание', formatRuDateTime(caseItem.nextHearingAt) || '—'],
-                ['Просмотр ответственным', responsibleLastViewedAt ? `${formatRuDateTime(responsibleLastViewedAt)}${responsibleLastViewedByName ? ` · ${responsibleLastViewedByName}` : ''}` : '—'],
-              ]} />
-              <InfoSection title="Участники процесса" rows={[
-                ['Наша роль', caseItem.ourCourtRole === 'claimant' ? 'Истец' : caseItem.ourCourtRole === 'respondent' ? 'Ответчик' : caseItem.ourCourtRole === 'third-party' ? 'Третье лицо' : 'Не указана'],
-                ['Истец', caseItem.claimant || '—'],
-                ['ИНН истца', caseItem.claimantInn || '—'],
-                ['ОГРН/ОГРНИП истца', caseItem.claimantOgrn || '—'],
-                ['Ответчик', caseItem.defendant || '—'],
-                ['ИНН ответчика', caseItem.defendantInn || '—'],
-                ['ОГРН/ОГРНИП ответчика', caseItem.defendantOgrn || '—'],
-                ['Третьи лица', caseItem.thirdParties || '—'],
-                ['Представители', caseItem.representatives || '—'],
-                ['Судья', caseItem.judgeName || '—'],
-              ]} />
-              <InfoSection title="Судебные суммы" rows={[
-                ['Сумма иска', caseItem.courtClaimAmount == null ? '—' : formatCurrencySmart(caseItem.courtClaimAmount).full],
-                ['Присуждено судом', caseItem.courtAwardedAmount == null ? '—' : formatCurrencySmart(caseItem.courtAwardedAmount).full],
-                ['Госпошлина', caseItem.courtStateFeeAmount == null ? '—' : formatCurrencySmart(caseItem.courtStateFeeAmount).full],
-              ]} />
-              {canViewFinance ? <CourtRecoveryPanel actionOwner={childCaseOwner} caseItem={caseItem} canView={canViewFinance} caseId={caseItem.id} canEdit={canEdit} /> : null}
-              <TextBlock title="Стратегия" value={caseItem.strategy || 'Стратегия по делу пока не заполнена.'} />
-              <section className="rounded-xl border border-slate-200 bg-white p-3">
-                <h2 className="text-sm font-semibold text-slate-900">Проверка позиции по делу</h2>
-                <p className={`mt-1 text-xs ${caseItem.positionReviewedAt ? 'text-emerald-700' : 'text-amber-700'}`}>
-                  {caseItem.positionReviewedAt
-                    ? `Проверена ${formatRuDateTime(caseItem.positionReviewedAt)}${caseItem.positionReviewedByName ? ` · ${caseItem.positionReviewedByName}` : ''}`
-                    : caseItem.strategy?.trim() ? 'Позиция заполнена, но ещё не подтверждена.' : 'Сначала заполните позицию в режиме редактирования.'}
-                </p>
-                {canEdit && caseItem.status !== 'Closed' && caseItem.status !== 'Lost' && !caseItem.positionReviewedAt ? (
-                  <button type="button" onClick={() => void reviewPosition()} disabled={!caseItem.strategy?.trim() || reviewingPosition || childCaseOwner.busy || !caseReadConfirmed.current} className="mt-2 rounded-lg border border-blue-200 px-2.5 py-1.5 text-xs font-semibold text-blue-700 disabled:cursor-not-allowed disabled:opacity-50">
-                    {reviewingPosition ? 'Сохраняем…' : 'Подтвердить проверку позиции'}
+              <div className="flex flex-wrap items-center gap-2 lg:shrink-0">
+                {canEdit ? (
+                  <button type="button" onClick={openCaseEditPage} disabled={caseTaskBulkBusy || childCaseOwner.busy || !caseReadConfirmed.current} className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700">
+                    <Pencil className="h-4 w-4" /> Редактировать дело
                   </button>
                 ) : null}
-                {caseItem.positionReviewedAt ? <p className="mt-1 text-xs text-slate-500">Если изменить текст позиции, подтверждение сбросится.</p> : null}
-              </section>
-              <CaseAppealDecisionAction actionOwner={childCaseOwner} clientCase={caseItem} canEdit={canEdit} onTaskCreated={() => setReloadToken((value) => value + 1)} onOpenTask={canViewTasks ? onOpenTask : undefined} />
-              <TextBlock title="Документы" value={caseItem.documentsSummary || 'Сводка документов пока не заполнена.'} />
+                <button type="button" onClick={requestCaseReload} disabled={pageBusy || caseTaskBulkBusy} className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-slate-200 px-4 text-sm font-medium text-slate-700 hover:bg-slate-50">
+                  <RefreshCw className="h-4 w-4" /> Обновить
+                </button>
+                <details
+                  key={caseItem.id}
+                  className="group min-[560px]:relative"
+                  onKeyDown={(event) => {
+                    if (event.key !== 'Escape' || !event.currentTarget.open) return;
+                    event.stopPropagation();
+                    event.currentTarget.open = false;
+                    event.currentTarget.querySelector('summary')?.focus();
+                  }}
+                >
+                  <summary className="flex h-10 cursor-pointer list-none items-center gap-2 rounded-lg border border-slate-200 px-3 text-sm font-medium text-slate-700 hover:bg-slate-50 [&::-webkit-details-marker]:hidden">
+                    Действия <ChevronDown aria-hidden="true" className="h-4 w-4 group-open:rotate-180" />
+                  </summary>
+                  <div className="absolute inset-x-3 z-20 mt-1 rounded-lg border border-slate-200 bg-white p-1.5 shadow-lg min-[560px]:inset-x-auto min-[560px]:right-0 min-[560px]:w-56">
+                    <button type="button" onClick={() => void copyCaseLink()} disabled={childCaseOwner.busy || !caseReadConfirmed.current} className={caseHeaderActionClass}>
+                      {copiedLink ? <Check className="h-4 w-4 text-emerald-600" /> : <Copy className="h-4 w-4" />} {copiedLink ? 'Ссылка скопирована' : 'Ссылка'}
+                    </button>
+                    {canCreateCaseTask ? (
+                      <button type="button" onClick={() => void createTaskForCase()} disabled={creatingTask} className={caseHeaderActionClass}>
+                        {creatingTask ? <Loader2 className="h-4 w-4 animate-spin" /> : <ClipboardPlus className="h-4 w-4" />} Создать задачу
+                      </button>
+                    ) : null}
+                    {canEdit ? (
+                      <button type="button" className={caseHeaderActionClass} onClick={(event) => {
+                        const management = caseManagementRef.current;
+                        const actions = event.currentTarget.closest('details');
+                        if (!management || !actions) return;
+                        actions.open = false;
+                        management.open = true;
+                        management.querySelector('summary')?.focus();
+                      }}>
+                        <Pencil className="h-4 w-4" /> Управление делом
+                      </button>
+                    ) : null}
+                    <button type="button" onClick={() => void generateDocument()} disabled={generatingDocument} className={caseHeaderActionClass}>
+                      {generatingDocument ? <Loader2 className="h-4 w-4 animate-spin" /> : <FilePlus2 className="h-4 w-4" />} Документ
+                    </button>
+                    <button type="button" onClick={() => void runCourtSync()} disabled={!canEdit || syncingCourt || childCaseOwner.busy || !caseReadConfirmed.current} aria-label="Проверить суд по делу" className={caseHeaderActionClass}>
+                      {syncingCourt ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />} Суд
+                    </button>
+                    <button type="button" onClick={openOwner} className={caseHeaderActionClass}>
+                      <UserRound className="h-4 w-4" /> Клиент
+                    </button>
+                    {canViewFinance ? (
+                      <button type="button" onClick={() => onOpenFinance?.(caseItem)} disabled={!onOpenFinance} className={caseHeaderActionClass}>
+                        <WalletCards className="h-4 w-4" /> Финансы
+                      </button>
+                    ) : null}
+                    <button type="button" onClick={() => void archiveCase()} disabled={!canEdit || savingHeader || childCaseOwner.busy || !caseReadConfirmed.current || caseItem.status === 'Closed'} className={caseHeaderActionClass}>
+                      {savingHeader ? <Loader2 className="h-4 w-4 animate-spin" /> : <Archive className="h-4 w-4" />} Архив
+                    </button>
+                  </div>
+                </details>
+              </div>
+            </div>
+            <h1 className="mt-3 break-words text-2xl font-bold text-slate-900 lg:text-3xl">{caseItem.title || 'Без названия'}</h1>
+            {caseItem.description ? <p className="mt-1.5 max-w-4xl whitespace-pre-wrap text-sm text-slate-600 [overflow-wrap:anywhere]">{caseItem.description}</p> : null}
+          </header>
+
+          {error ? <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div> : null}
+          {notice ? <div className="rounded-xl border border-cyan-200 bg-cyan-50 px-4 py-3 text-sm text-cyan-800">{notice}</div> : null}
+          {stageTransitionPrompt ? (
+            <StageTransitionActions
+              prompt={stageTransitionPrompt}
+              canCreateTask={canCreateCaseTask}
+              creatingTask={creatingTask}
+              onCreateTask={(template) => void createStageTaskForCase(template, stageTransitionPrompt.nextStage)}
+              onPrepareDeadline={prepareStageDeadlineSuggestion}
+              onClose={() => setStageTransitionPrompt(null)}
+            />
+          ) : null}
+
+          {proceduralDeadlinesError && !proceduralDeadlinesLoading ? (
+            <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              {proceduralDeadlinesError} Нажмите «Обновить», чтобы повторить проверку.
             </div>
           ) : null}
+
+          <nav aria-label="Разделы дела" className="flex flex-wrap gap-x-2 rounded-xl border border-slate-200 bg-white px-2">
+              {visibleDetailTabs.map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  disabled={caseTaskBulkBusy}
+                  aria-current={activeTab === tab.key ? 'page' : undefined}
+                  onClick={() => setActiveTab(tab.key)}
+                  className={`border-b-2 px-2 py-2 text-sm font-semibold ${activeTab === tab.key ? 'border-blue-600 text-blue-800' : 'border-transparent text-slate-600 hover:text-slate-900'}`}>
+                  {tab.label}
+                </button>
+              ))}
+            <button type="button" onClick={() => caseShortcutsRef.current?.focus()} className="inline-flex items-center gap-1 border-b-2 border-transparent px-2 py-2 text-sm font-semibold text-blue-700 hover:text-blue-900 xl:hidden">
+              Быстрый доступ <ArrowDown aria-hidden="true" className="h-3.5 w-3.5" />
+            </button>
+          </nav>
+
+          <div ref={caseTabContentRef} tabIndex={-1} className="min-w-0 space-y-3 focus:outline-none">
+
+            {activeTab === 'overview' ? (
+              <>
+                <section className="rounded-xl border border-slate-200 bg-white p-3 lg:p-4">
+                  <h2 className="text-base font-semibold text-slate-900">Основная информация</h2>
+                  <dl className="mt-3 grid gap-x-4 gap-y-3 sm:grid-cols-2 xl:grid-cols-3">
+                    {[
+                      ['Статус дела', STATUS_LABELS[caseItem.status] ?? caseItem.status],
+                      ['Клиент', getOwnerName(caseItem)],
+                      ['Дата начала', toRuDate(caseItem.startDate) || '—'],
+                      ['Приоритет дела', PRIORITY_LABELS[caseItem.priority ?? ''] ?? caseItem.priority ?? 'Обычный'],
+                      caseItem.ourCourtRole === 'respondent'
+                        ? ['Истец по делу', caseItem.claimant || '—']
+                        : ['Ответчик по делу', caseItem.defendant || '—'],
+                      ['Срок дела', toRuDate(caseItem.dueDate) || '—'],
+                      ['Ответственный', getResponsibleName(caseItem)],
+                      ['Тип дела', caseItem.caseType || '—'],
+                      ['Стадия дела', caseItem.stage || '—'],
+                      ['Доступ', caseItem.isHiddenFromExecutor ? 'Ограничен для исполнителя' : 'По правам роли'],
+                    ].map(([label, value]) => (
+                      <div key={label} className="min-w-0 border-t border-slate-100 pt-2 text-sm">
+                        <dt className="text-xs text-slate-500">{label}</dt>
+                        <dd className="mt-0.5 font-semibold text-slate-900 [overflow-wrap:anywhere]">{value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </section>
+                <section className="space-y-2 rounded-xl border border-slate-200 bg-white p-3 lg:p-4">
+                  <h2 className="text-base font-semibold text-slate-900">Краткая информация</h2>
+                  <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                    <SummaryCard label="Ближайший срок" value={nearestCaseDateSummary.value} tone={nearestCaseDateSummary.tone} />
+                    <SummaryCard label="Контроль сроков" value={riskSummary.value} tone={riskSummary.tone} />
+                    {canViewFinance ? (
+                      <SummaryCard label="Оплачено / долг" value={`${formatMoney(caseItem.incomePaid)} / ${formatMoney(caseItem.incomeOutstanding)}`} />
+                    ) : null}
+                    <SummaryCard label="Автоконтроль" value={inactivitySummary.value} tone={inactivitySummary.tone} hint={inactivitySummary.hint} />
+                    <SummaryCard label="Судебная проверка" value={courtSyncSummary.value} tone={courtSyncSummary.tone} />
+                  </div>
+
+                  {canViewFinance && caseItem.hasCompletePaymentVisibility === false ? (
+                    <p className="text-xs text-amber-800" role="note">Финансовые суммы выше учитывают только доступные вам платежи и могут быть неполными.</p>
+                  ) : null}
+                  {openedDate || hearingDate ? (
+                    <ul className="space-y-1.5 border-t border-slate-100 pt-2 text-sm text-slate-700" aria-label="Ключевые даты дела">
+                      {openedDate ? <li className="flex flex-wrap items-baseline gap-x-2"><time dateTime={caseItem.createdAt} className="font-medium text-slate-900">{openedDate}</time> Дело открыто</li> : null}
+                      {hearingDate ? <li className="flex flex-wrap items-baseline gap-x-2"><time dateTime={caseItem.nextHearingAt ?? undefined} className="font-medium text-slate-900">{hearingDate}</time> Заседание</li> : null}
+                    </ul>
+                  ) : null}
+                </section>
+                <div className="grid gap-3 2xl:grid-cols-2">
+                  <InfoSection title="Сведения о суде" rows={[
+                    ['Суд', caseItem.courtName || '—'],
+                    ['№ в суде', caseItem.courtCaseNumber || '—'],
+                    ['UID дела', caseItem.judicialUid || '—'],
+                    ['Заседание', hearingDate || '—'],
+                    ['Просмотр ответственным', responsibleLastViewedAt ? `${formatRuDateTime(responsibleLastViewedAt)}${responsibleLastViewedByName ? ` · ${responsibleLastViewedByName}` : ''}` : '—'],
+                  ]} />
+                  <InfoSection title="Участники процесса" rows={[
+                    ['Наша роль', caseItem.ourCourtRole === 'claimant' ? 'Истец' : caseItem.ourCourtRole === 'respondent' ? 'Ответчик' : caseItem.ourCourtRole === 'third-party' ? 'Третье лицо' : 'Не указана'],
+                    ['Истец', caseItem.claimant || '—'],
+                    ['ИНН истца', caseItem.claimantInn || '—'],
+                    ['ОГРН/ОГРНИП истца', caseItem.claimantOgrn || '—'],
+                    ['Ответчик', caseItem.defendant || '—'],
+                    ['ИНН ответчика', caseItem.defendantInn || '—'],
+                    ['ОГРН/ОГРНИП ответчика', caseItem.defendantOgrn || '—'],
+                    ['Третьи лица', caseItem.thirdParties || '—'],
+                    ['Представители', caseItem.representatives || '—'],
+                    ['Судья', caseItem.judgeName || '—'],
+                  ]} />
+                  <InfoSection title="Судебные суммы" rows={[
+                    ['Сумма иска', caseItem.courtClaimAmount == null ? '—' : formatCurrencySmart(caseItem.courtClaimAmount).full],
+                    ['Присуждено судом', caseItem.courtAwardedAmount == null ? '—' : formatCurrencySmart(caseItem.courtAwardedAmount).full],
+                    ['Госпошлина', caseItem.courtStateFeeAmount == null ? '—' : formatCurrencySmart(caseItem.courtStateFeeAmount).full],
+                  ]} />
+                  {canViewFinance ? <CourtRecoveryPanel actionOwner={childCaseOwner} caseItem={caseItem} canView={canViewFinance} caseId={caseItem.id} canEdit={canEdit} /> : null}
+                  <TextBlock title="Стратегия" value={caseItem.strategy || 'Стратегия по делу пока не заполнена.'} />
+                  <section className="rounded-xl border border-slate-200 bg-white p-3">
+                    <h2 className="text-sm font-semibold text-slate-900">Проверка позиции по делу</h2>
+                    <p className={`mt-1 text-xs ${caseItem.positionReviewedAt ? 'text-emerald-700' : 'text-amber-700'}`}>
+                      {caseItem.positionReviewedAt
+                        ? `Проверена ${formatRuDateTime(caseItem.positionReviewedAt)}${caseItem.positionReviewedByName ? ` · ${caseItem.positionReviewedByName}` : ''}`
+                        : caseItem.strategy?.trim() ? 'Позиция заполнена, но ещё не подтверждена.' : 'Сначала заполните позицию в режиме редактирования.'}
+                    </p>
+                    {canEdit && caseItem.status !== 'Closed' && caseItem.status !== 'Lost' && !caseItem.positionReviewedAt ? (
+                      <button type="button" onClick={() => void reviewPosition()} disabled={!caseItem.strategy?.trim() || reviewingPosition || childCaseOwner.busy || !caseReadConfirmed.current} className="mt-2 rounded-lg border border-blue-200 px-2.5 py-1.5 text-xs font-semibold text-blue-700 disabled:cursor-not-allowed disabled:opacity-50">
+                        {reviewingPosition ? 'Сохраняем…' : 'Подтвердить проверку позиции'}
+                      </button>
+                    ) : null}
+                    {caseItem.positionReviewedAt ? <p className="mt-1 text-xs text-slate-500">Если изменить текст позиции, подтверждение сбросится.</p> : null}
+                  </section>
+                  <CaseAppealDecisionAction actionOwner={childCaseOwner} clientCase={caseItem} canEdit={canEdit} onTaskCreated={() => setReloadToken((value) => value + 1)} onOpenTask={canViewTasks ? onOpenTask : undefined} />
+                  <TextBlock title="Документы" value={caseItem.documentsSummary || 'Сводка документов пока не заполнена.'} />
+                </div>
+              </>
+            ) : null}
 
           {activeTab === 'participants' ? (
             <div className="space-y-4">
@@ -5467,9 +5464,138 @@ function CaseDetailScreen({
               )}
             </div>
           ) : null}
-            </div>
+            {canEdit ? (
+              <details ref={caseManagementRef} key={caseItem.id} className="group rounded-xl border border-slate-200 bg-white p-3">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm font-semibold text-slate-800 [&::-webkit-details-marker]:hidden">
+                  Управление делом <ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0 group-open:rotate-180" />
+                </summary>
+                <div className="mt-3 grid items-stretch gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                  <label className="flex h-full flex-col justify-between gap-1 text-sm font-medium text-slate-700">
+                    <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Статус</span>
+                    <SystemSelect
+                      aria-label="Статус дела"
+                      disabled={!canEdit || childCaseOwner.busy || caseTaskBulkBusy || !caseReadConfirmed.current}
+                      value={statusDraft}
+                      onChange={(event) => setStatusDraft(event.target.value)}
+                      className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100">
+                      {CASE_STATUS_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>{option.label}</option>
+                      ))}
+                    </SystemSelect>
+                  </label>
+                  <label className="flex h-full flex-col justify-between gap-1 text-sm font-medium text-slate-700">
+                    <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Стадия</span>
+                    <input
+                      aria-label="Стадия дела"
+                      disabled={!canEdit || childCaseOwner.busy || caseTaskBulkBusy || !caseReadConfirmed.current}
+                      value={stageDraft}
+                      onChange={(event) => setStageDraft(event.target.value)}
+                      className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                      placeholder="Например: судебное производство"
+                    />
+                  </label>
+                  <label className="flex h-full flex-col justify-between gap-1 text-sm font-medium text-slate-700">
+                    <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Приоритет</span>
+                    <SystemSelect
+                      aria-label="Приоритет дела"
+                      disabled={!canEdit || childCaseOwner.busy || caseTaskBulkBusy || !caseReadConfirmed.current}
+                      value={priorityDraft}
+                      onChange={(event) => setPriorityDraft(event.target.value)}
+                      className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100">
+                      {CASE_PRIORITY_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>{option.label}</option>
+                      ))}
+                    </SystemSelect>
+                  </label>
+                  <label className="flex h-full flex-col justify-between gap-1 text-sm font-medium text-slate-700">
+                    <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Ответственный</span>
+                    <SystemSelect
+                      aria-label="Ответственный по делу"
+                      disabled={!canEdit || childCaseOwner.busy || caseTaskBulkBusy || !caseReadConfirmed.current}
+                      value={responsibleDraft}
+                      onChange={(event) => setResponsibleDraft(event.target.value)}
+                      className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100">
+                      <option value="">Не выбран</option>
+                      {responsibles.map((responsible) => (
+                        <option key={responsible.id} value={responsible.id}>{responsible.fullName}</option>
+                      ))}
+                    </SystemSelect>
+                  </label>
+                  <label className="flex h-full min-h-[58px] flex-col justify-between rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700">
+                    <span className="mb-2 block text-xs uppercase tracking-[0.12em] text-slate-400">Доступ</span>
+                    <span className="inline-flex items-center gap-2">
+                      <SystemCheckbox
+                        type="checkbox"
+                        aria-label="Скрыть дело от исполнителя"
+                        disabled={!canEdit || childCaseOwner.busy || caseTaskBulkBusy || !caseReadConfirmed.current}
+                        checked={hiddenFromExecutorDraft}
+                        onChange={(event) => setHiddenFromExecutorDraft(event.target.checked)}
+                        className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                      />
+                      Скрыть от исполнителя
+                    </span>
+                  </label>
+                  <label className="flex h-full min-h-[58px] flex-col justify-between rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700">
+                    <span className="mb-2 block text-xs uppercase tracking-[0.12em] text-slate-400">Автоконтроль</span>
+                    <span className="inline-flex items-center gap-2">
+                      <SystemCheckbox
+                        type="checkbox"
+                        aria-label="Учитывать дело в автоконтроле"
+                        disabled={!canEdit || childCaseOwner.busy || caseTaskBulkBusy || !caseReadConfirmed.current}
+                        checked={inactivityRemindersDraft}
+                        onChange={(event) => void changeHeaderInactivityReminders(event.target.checked)}
+                        className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                      />
+                      Включен
+                    </span>
+                    {!inactivityRemindersDraft && inactivityRemindersDisabledReasonDraft ? (
+                      <span className="mt-1 text-xs font-normal text-amber-700">
+                        {inactivityRemindersDisabledReasonDraft}
+                      </span>
+                    ) : null}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void saveHeaderChanges()}
+                    disabled={!canEdit || savingHeader || childCaseOwner.busy || !caseReadConfirmed.current}
+                    className="inline-flex h-full min-h-[58px] items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50">
+                    {savingHeader ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} Сохранить
+                  </button>
+                </div>
+                <div className="mt-3">
+                  <ClientPortalAccessPanel
+                    key={caseItem.id}
+                    caseItem={caseItem}
+                    documents={documents}
+                    canPreview={canPreviewClientPortal}
+                  />
+                </div>
+              </details>
+            ) : null}
           </div>
         </div>
+        <aside ref={caseShortcutsRef} tabIndex={-1} className="min-w-0 space-y-3 focus:outline-none">
+          <fieldset disabled={caseTaskBulkBusy} className="min-w-0">
+            <CaseQuickAccess
+              tabs={visibleDetailTabs}
+              activeTab={activeTab}
+              taskHint={taskHint}
+              onSelect={(tab) => {
+                setActiveTab(tab);
+                caseTabContentRef.current?.focus();
+              }}
+            />
+          </fieldset>
+          <CaseClientDetails
+            caseItem={caseItem}
+            canRevealSensitive={canRevealCaseSensitiveData}
+            onOpenClient={onOpenClient}
+            onOpenLegalEntity={onOpenLegalEntity}
+            onOpenFinance={canViewFinance ? onOpenFinance : undefined}
+            onCreateInvoice={canViewFinance ? onCreateInvoice : undefined}
+            onCreatePayment={canViewFinance ? onCreatePayment : undefined}
+          />
+        </aside>
       </div>
       {documentPreview ? (
         <DocumentPreviewModal
@@ -5925,7 +6051,7 @@ function ConversationTimeline({
   );
 }
 
-function CaseClientSidebar({
+function CaseClientDetails({
   caseItem,
   canRevealSensitive,
   onOpenClient,
@@ -5952,7 +6078,7 @@ function CaseClientSidebar({
   const legalEntityId = caseItem.legalEntityId ?? caseItem.client?.legalEntityId ?? caseItem.client?.legalEntity?.id ?? null;
 
   return (
-    <aside className="self-start rounded-xl border border-slate-200 bg-slate-50 p-4 xl:sticky xl:top-4">
+    <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-3">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-400">Клиент по делу</div>
@@ -6036,7 +6162,7 @@ function CaseClientSidebar({
           </button>
         ) : null}
       </div>
-    </aside>
+    </section>
   );
 }
 
