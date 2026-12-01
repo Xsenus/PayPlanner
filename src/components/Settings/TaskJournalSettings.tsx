@@ -26,6 +26,8 @@ const DEFAULT_SETTINGS: TaskJournalSettingsDto = {
   restrictExecutorEditing: true,
   allowExecutorDeadlineChangeRequests: true,
   executorCompletionAllowedUserIds: [],
+  requireCompletionApproval: false,
+  completionApprovalReviewerUserId: null,
   requireCompletionResult: true,
   dailyOverdueReminderEnabled: true,
   birthdayTaskAutomationEnabled: false,
@@ -711,6 +713,43 @@ export function TaskJournalSettings({
         </section>
 
         <section className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-3 text-sm text-gray-700">
+          <div className="mb-3 space-y-2 rounded-lg border border-slate-200 bg-white p-3">
+            <label className="flex items-start gap-2">
+              <SystemCheckbox
+                type="checkbox"
+                checked={Boolean(settings.requireCompletionApproval)}
+                onChange={(event) => setSettings((prev) => ({ ...prev, requireCompletionApproval: event.target.checked }))}
+                disabled={loading || saving}
+              />
+              <span>
+                <span className="block font-semibold text-gray-900">Согласовывать результат перед закрытием задач</span>
+                <span className="text-gray-600">
+                  Сотрудники передают результат постановщику. Если постановщик сам выполняет задачу или недоступен,
+                  её получает выбранный руководитель. Это правило действует и для сотрудников из списка ниже.
+                </span>
+              </span>
+            </label>
+            {settings.requireCompletionApproval ? (
+              <label className="grid gap-1 text-sm text-gray-700 sm:max-w-sm">
+                Руководитель для согласования задач
+                <SystemSelect
+                  aria-label="Руководитель для согласования задач"
+                  value={settings.completionApprovalReviewerUserId ?? ''}
+                  onChange={(event) => setSettings((prev) => ({
+                    ...prev, completionApprovalReviewerUserId: event.target.value ? Number(event.target.value) : null,
+                  }))}
+                  disabled={loading || saving}
+                  className="form-input"
+                >
+                  <option value="">Выберите руководителя</option>
+                  {settings.completionApprovalReviewerUserId && !assignees.some((user) => user.id === settings.completionApprovalReviewerUserId) ? (
+                    <option value={settings.completionApprovalReviewerUserId} disabled>Назначенный руководитель недоступен</option>
+                  ) : null}
+                  {assignees.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
+                </SystemSelect>
+              </label>
+            ) : null}
+          </div>
           <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
             <div>
               <h5 className="font-semibold text-gray-900">Кто может завершать назначенные задачи</h5>

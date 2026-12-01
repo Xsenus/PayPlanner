@@ -2183,6 +2183,8 @@ export interface TaskJournalSettingsDto {
   restrictExecutorEditing: boolean;
   allowExecutorDeadlineChangeRequests: boolean;
   executorCompletionAllowedUserIds: number[];
+  requireCompletionApproval?: boolean;
+  completionApprovalReviewerUserId?: number | null;
   requireCompletionResult: boolean;
   dailyOverdueReminderEnabled: boolean;
   birthdayTaskAutomationEnabled: boolean;
@@ -2344,6 +2346,8 @@ export interface UpdateTaskJournalSettingsRequest {
   restrictExecutorEditing: boolean;
   allowExecutorDeadlineChangeRequests: boolean;
   executorCompletionAllowedUserIds: number[];
+  requireCompletionApproval?: boolean;
+  completionApprovalReviewerUserId?: number | null;
   requireCompletionResult: boolean;
   dailyOverdueReminderEnabled: boolean;
   birthdayTaskAutomationEnabled: boolean;

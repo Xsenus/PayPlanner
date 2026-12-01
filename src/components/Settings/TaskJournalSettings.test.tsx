@@ -151,6 +151,23 @@ describe('TaskJournalSettings', () => {
     ));
   });
 
+  it('saves the completion approval requirement and fallback reviewer', async () => {
+    render(<TaskJournalSettings />);
+    const approval = await screen.findByRole('checkbox', { name: /Согласовывать результат перед закрытием задач/ });
+    await waitFor(() => expect((approval as HTMLInputElement).disabled).toBe(false));
+    fireEvent.click(approval);
+    fireEvent.click(await screen.findByRole('combobox', { name: /Руководитель для согласования задач/ }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Иван Петров' }));
+    apiMock.updateTaskJournalSettings.mockResolvedValueOnce({
+      ...settings, requireCompletionApproval: true, completionApprovalReviewerUserId: 8,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ requireCompletionApproval: true, completionApprovalReviewerUserId: 8,
+        executorCompletionAllowedUserIds: [7] }),
+    ));
+  });
+
   it.each([undefined, 'unknown-contract-policy'])('retains contractual tasks when the server mode is %s', async mode => {
     apiMock.getTaskJournalSettings.mockResolvedValueOnce({ ...settings, contractTaskBillingMode: mode });
     render(<TaskJournalSettings />);

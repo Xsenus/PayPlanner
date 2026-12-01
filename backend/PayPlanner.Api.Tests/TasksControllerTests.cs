@@ -4271,6 +4271,122 @@ public partial class TasksControllerTests : IDisposable
         Assert.Equal("Документы переданы постановщику.", dto.Result);
     }
 
+    [Theory]
+    [InlineData("status", true)]
+    [InlineData("status", false)]
+    [InlineData("edit", true)]
+    [InlineData("edit", false)]
+    [InlineData("bulk", true)]
+    [InlineData("bulk", false)]
+    [InlineData("create", true)]
+    public async Task CompletionApprovalRequiresIndependentDecisionAcrossTaskEntryPoints(string entryPoint, bool selfAssigned)
+    {
+        await using var db = await CreateContextAsync();
+        var author = await CreateTaskUserAsync(db, "approval-origin@example.com", "Постановщик", canEdit: true);
+        var executor = await CreateTaskUserAsync(db, "approval-specialist@example.com", "Исполнитель", canEdit: true, canCreate: true);
+        var manager = await CreateTaskUserAsync(db, "approval-lead@example.com", "Руководитель", canEdit: false);
+        var administrator = await CreateAdminUserAsync(db, "approval-admin@example.com", "Администратор");
+        var notifications = new RecordingNotificationService();
+        var settingsResult = await CreateController(db, notifications, administrator).UpdateSettings(new TaskJournalSettingsRequest
+        {
+            RequireCompletionApproval = true,
+            CompletionApprovalReviewerUserId = manager.Id,
+            ExecutorCompletionAllowedUserIds = [executor.Id],
+            RestrictExecutorEditing = false,
+        }, CancellationToken.None);
+        var savedSettings = Assert.IsType<TaskJournalSettingsDto>(Assert.IsType<OkObjectResult>(settingsResult.Result).Value);
+        Assert.True(savedSettings.RequireCompletionApproval);
+        Assert.Equal(manager.Id, savedSettings.CompletionApprovalReviewerUserId);
+
+        var client = await CreateClientAsync(db, "Дело на согласование");
+        var task = await CreateTaskAsync(db, selfAssigned ? executor.Id : author.Id, client.Id, executor.Id,
+            result: "Заявление подготовлено.", status: "inProgress");
+        var controller = CreateController(db, notifications, executor);
+        var fullRequest = new UpsertTaskJournalItemRequest
+        {
+            ClientId = client.Id,
+            Title = "Проверить заявление",
+            DueAt = task.DueAt,
+            AssigneeUserId = executor.Id,
+            Result = "Заявление подготовлено.",
+            Status = "done",
+        };
+
+        switch (entryPoint)
+        {
+            case "create":
+                Assert.IsType<BadRequestObjectResult>((await controller.CreateTask(fullRequest, CancellationToken.None)).Result);
+                fullRequest.Status = "onApproval";
+                var created = await controller.CreateTask(fullRequest, CancellationToken.None);
+                var dto = Assert.IsType<TaskJournalItemDto>(Assert.IsType<CreatedResult>(created.Result).Value);
+                task = await db.TaskJournalItems.SingleAsync(item => item.Id == dto.Id);
+                break;
+            case "edit":
+                Assert.IsType<BadRequestObjectResult>((await controller.UpdateTask(task.Id, fullRequest, CancellationToken.None)).Result);
+                fullRequest.Status = "onApproval";
+                Assert.IsType<OkObjectResult>((await controller.UpdateTask(task.Id, fullRequest, CancellationToken.None)).Result);
+                break;
+            case "bulk":
+                var bulkRequest = new BulkUpdateTaskJournalItemsRequest { Ids = [task.Id], Status = "done" };
+                var refused = await controller.BulkUpdateTasks(bulkRequest, CancellationToken.None);
+                Assert.Equal(0, GetAnonymousInt(Assert.IsType<OkObjectResult>(refused.Result).Value, "updated"));
+                bulkRequest.Status = "onApproval";
+                var submitted = await controller.BulkUpdateTasks(bulkRequest, CancellationToken.None);
+                Assert.Equal(1, GetAnonymousInt(Assert.IsType<OkObjectResult>(submitted.Result).Value, "updated"));
+                break;
+            default:
+                var request = new UpdateTaskJournalStatusRequest { Status = "done" };
+                Assert.IsType<BadRequestObjectResult>((await controller.UpdateStatus(task.Id, request, CancellationToken.None)).Result);
+                request.Status = "onApproval";
+                Assert.IsType<OkObjectResult>((await controller.UpdateStatus(task.Id, request, CancellationToken.None)).Result);
+                break;
+        }
+
+        var reviewer = selfAssigned ? manager : author;
+        var submittedTask = await db.TaskJournalItems.AsNoTracking().Include(item => item.Participants)
+            .SingleAsync(item => item.Id == task.Id);
+        Assert.Equal("onApproval", submittedTask.Status);
+        Assert.Equal("Заявление подготовлено.", submittedTask.Result);
+        var pendingReviewer = Assert.Single(submittedTask.Participants, item => item.Role == "approver");
+        Assert.Equal(reviewer.Id, pendingReviewer.UserId);
+        Assert.Equal("pending", pendingReviewer.ApprovalStatus);
+        Assert.Contains(task.Id, notifications.ApprovalRequestedTaskIds);
+
+        var decision = await CreateController(db, notifications, reviewer).UpdateApproval(task.Id, new UpdateTaskJournalApprovalRequest
+        {
+            Decision = "approved",
+            ParticipantId = pendingReviewer.Id,
+            FinalAction = "complete",
+        }, CancellationToken.None);
+        var completed = Assert.IsType<TaskJournalItemDto>(Assert.IsType<OkObjectResult>(decision.Result).Value);
+        Assert.Equal("done", completed.Status);
+        Assert.Equal(submittedTask.Result, completed.Result);
+    }
+
+    [Fact]
+    public async Task CompletionApprovalSettingsRequireAReviewerAndPreserveOlderSettingsRequests()
+    {
+        await using var db = await CreateContextAsync();
+        var admin = await CreateAdminUserAsync(db, "task-settings-admin@example.com", "Администратор");
+        var reviewer = await CreateTaskUserAsync(db, "task-settings-lead@example.com", "Руководитель", canEdit: false);
+        var controller = CreateController(db, new RecordingNotificationService(), admin);
+
+        var request = new TaskJournalSettingsRequest { RequireCompletionApproval = true };
+        Assert.IsType<BadRequestObjectResult>((await controller.UpdateSettings(request, CancellationToken.None)).Result);
+        request.CompletionApprovalReviewerUserId = reviewer.Id;
+        Assert.IsType<OkObjectResult>((await controller.UpdateSettings(request, CancellationToken.None)).Result);
+
+        var previousClient = await controller.UpdateSettings(new TaskJournalSettingsRequest(), CancellationToken.None);
+        var unchanged = Assert.IsType<TaskJournalSettingsDto>(Assert.IsType<OkObjectResult>(previousClient.Result).Value);
+        Assert.True(unchanged.RequireCompletionApproval);
+        Assert.Equal(reviewer.Id, unchanged.CompletionApprovalReviewerUserId);
+
+        var disabledResult = await controller.UpdateSettings(new TaskJournalSettingsRequest { RequireCompletionApproval = false }, CancellationToken.None);
+        var disabled = Assert.IsType<TaskJournalSettingsDto>(Assert.IsType<OkObjectResult>(disabledResult.Result).Value);
+        Assert.False(disabled.RequireCompletionApproval);
+        Assert.Null(disabled.CompletionApprovalReviewerUserId);
+    }
+
     [Fact]
     public async Task UpdateStatus_OnApprovalAddsAuthorWhenTaskHasNoApprovers()
     {

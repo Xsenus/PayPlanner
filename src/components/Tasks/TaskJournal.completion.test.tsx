@@ -395,6 +395,54 @@ describe('TaskJournal', () => {
     expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
   });
 
+  it.each(['legacy', 'modern'] as const)('routes a self-assigned task through approval in the %s card', async (taskCardWindowMode) => {
+    authState.isAdmin = false;
+    authState.user = { id: 7, fullName: 'Исполнитель', email: 'assignee@example.com' };
+    const result = 'Результат готов к проверке.';
+    await renderJournal([createTask({
+      status: 'inProgress',
+      authorUserId: 7,
+      authorName: 'Исполнитель',
+      assigneeUserId: 7,
+      assigneeName: 'Исполнитель',
+      result,
+      participants: [{ userId: 7, role: 'assignee', displayName: 'Исполнитель', approvalStatus: 'pending' }],
+    })], { settings: { taskCardWindowMode, requireCompletionApproval: true, completionApprovalReviewerUserId: 8,
+      executorCompletionAllowedUserIds: [7] } });
+
+    await openFirstTaskForEdit();
+    const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
+    expect(within(card).queryByRole('option', { name: 'Готово' })).toBeNull();
+    const send = within(card).getAllByRole('button', { name: 'Отправить на согласование' })[0];
+    fireEvent.click(send);
+
+    await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(101, expect.objectContaining({
+      status: 'onApproval', result,
+    })));
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+  });
+
+  it('sends a self-assigned task to approval from the journal despite direct completion permission', async () => {
+    authState.isAdmin = false;
+    authState.user = { id: 7, fullName: 'Исполнитель', email: 'assignee@example.com' };
+    await renderJournal([createTask({
+      status: 'inProgress', authorUserId: 7, assigneeUserId: 7, result: '',
+      participants: [{ userId: 7, role: 'assignee', displayName: 'Исполнитель', approvalStatus: 'pending' }],
+    })], { settings: { requireCompletionApproval: true, completionApprovalReviewerUserId: 8,
+      executorCompletionAllowedUserIds: [7] } });
+
+    fireEvent.click(await screen.findByTitle('Отправить на согласование'));
+    expect(await screen.findByText('Отправка на согласование')).toBeTruthy();
+    fireEvent.change(document.getElementById('task-completion-result')!, {
+      target: { value: 'Работа готова к проверке.' },
+    });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Отправить на согласование' }).at(-1)!);
+
+    await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledWith(
+      101, 'onApproval', 'Работа готова к проверке.',
+    ));
+  });
+
   it.each(['legacy', 'modern'] as const)('allows executor to send a task without approvers to its author in the %s card', async (taskCardWindowMode) => {
     authState.isAdmin = false;
     authState.user = { id: 7, fullName: 'Исполнитель', email: 'assignee@example.com' };

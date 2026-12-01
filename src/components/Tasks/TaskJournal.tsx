@@ -1712,13 +1712,34 @@ function getReviewableDeadlineChangeRequest(task: TaskJournalItem, userId: numbe
     .find((request) => isAdminUser || (userId !== null && request.reviewerUserId === userId)) ?? null;
 }
 
-function getReviewableApprovalParticipant(task: TaskJournalItem, userId: number | null) {
-  if (task.status !== 'onApproval' && task.status !== 'overdueApproval') {
+function getReviewableApprovalParticipant(task: TaskJournalItem, userId: number | null, independentReviewRequired: boolean) {
+  if (!isTaskAwaitingApproval(task) || (userId !== null && independentReviewRequired && isTaskExecutorForUser(task, userId))) {
     return null;
   }
 
   const participant = getCurrentPendingApprover(task);
   return userId !== null && participant?.userId === userId ? participant : null;
+}
+
+function shouldRouteTaskCompletion(
+  status: TaskJournalStatus | undefined,
+  isAdminUser: boolean,
+  settings: TaskJournalSettingsDto,
+) {
+  return Boolean(settings.requireCompletionApproval && !isAdminUser && status !== 'done' && status !== 'approved');
+}
+
+function taskCompletionLabel(
+  status: TaskJournalStatus, isAdminUser: boolean, settings: TaskJournalSettingsDto, completionLabel = 'Завершить',
+) {
+  return shouldRouteTaskCompletion(status, isAdminUser, settings) ? 'Отправить на согласование' : completionLabel;
+}
+
+function taskWorkflowStatusOptions(current: TaskJournalStatus | undefined, requiresApproval: boolean, bulk = false) {
+  const options = bulk ? BULK_STATUS_OPTIONS : STATUS_OPTIONS;
+  if (!requiresApproval) return options;
+  return options.filter(({ value }) => value === current
+    || (value !== 'approved' && value !== 'overdueApproval' && (value !== 'done' || current === 'approved')));
 }
 
 function isTaskAwaitingApproval(task: Pick<TaskJournalItem, 'status'>) {
@@ -1885,7 +1906,8 @@ function canCompleteTaskForCurrentUser(
     return taskPermissions.canCompleteOthers;
   }
 
-  if (canExecutorResubmitReturnedTask(task, currentUserId)) {
+  if (canExecutorResubmitReturnedTask(task, currentUserId)
+    || (shouldRouteTaskCompletion(task.status, isAdminUser, settings) && canSubmitTaskForApprovalForCurrentUser(task, currentUserId))) {
     return true;
   }
 
@@ -4806,18 +4828,13 @@ export function TaskJournal({
         continue;
       }
 
-      const participant = getCurrentPendingApprover(task);
-      if (!participant) {
-        continue;
-      }
-
-      if (currentUserId !== null && participant.userId === currentUserId) {
-        return { task, participant };
-      }
+      const participant = getReviewableApprovalParticipant(task, currentUserId,
+        shouldRouteTaskCompletion(task.status, isAdminUser, taskSettings));
+      if (participant) return { task, participant };
     }
 
     return null;
-  }, [currentUserId, forcedDecisionSnoozes, isApprovalsMode, tasks]);
+  }, [currentUserId, forcedDecisionSnoozes, isAdminUser, isApprovalsMode, taskSettings, tasks]);
 
   useEffect(() => {
     if (!isApprovalsMode) {
@@ -4900,13 +4917,9 @@ export function TaskJournal({
         if (task.id !== approvalDecisionPrompt.task.id || (task.status !== 'onApproval' && task.status !== 'overdueApproval')) {
           return false;
         }
-        const participant = getCurrentPendingApprover(task);
-        return Boolean(
-          participant
-          && participant.id === approvalDecisionPrompt.participant.id
-          && currentUserId !== null
-          && participant.userId === currentUserId,
-        );
+        const participant = getReviewableApprovalParticipant(task, currentUserId,
+          shouldRouteTaskCompletion(task.status, isAdminUser, taskSettings));
+        return Boolean(participant && participant.id === approvalDecisionPrompt.participant.id);
       });
       if (!stillPending) {
         setApprovalDecisionPrompt(null);
@@ -4942,10 +4955,12 @@ export function TaskJournal({
     currentUserId,
     deadlineChangeDecisionPrompt,
     deadlineChangeDecisionSaving,
+    isAdminUser,
     isApprovalsMode,
     modal,
     pendingDeadlineChangeDecision,
     pendingApprovalDecision,
+    taskSettings,
     tasks,
   ]);
 
@@ -5986,8 +6001,8 @@ export function TaskJournal({
 
   const setTaskStatus = async (task: TaskJournalItem, status: TaskJournalStatus) => {
     const shouldSendToApproval = status === 'done'
-      && hasPendingApprovers(task)
-      && !(isAdminUser && taskSettings.allowAdminCompleteAnyTask);
+      && (shouldRouteTaskCompletion(task.status, isAdminUser, taskSettings)
+        || (hasPendingApprovers(task) && !(isAdminUser && taskSettings.allowAdminCompleteAnyTask)));
     const nextStatus = shouldSendToApproval ? 'onApproval' : status;
 
     if (nextStatus === 'done' && requireCompletionResult && !task.result.trim()) {
@@ -6021,7 +6036,7 @@ export function TaskJournal({
 
   const handleQuickTaskCompletion = (task: TaskJournalItem) => {
     if (isTaskAwaitingApproval(task)) {
-      const participant = getReviewableApprovalParticipant(task, currentUserId);
+      const participant = getReviewableApprovalParticipant(task, currentUserId, shouldRouteTaskCompletion(task.status, isAdminUser, taskSettings));
       if (taskSettings.approvalQuickActionMode === 'completionButton' && participant) {
         openApprovalDecisionPrompt(task, participant);
         return;
@@ -7310,6 +7325,7 @@ export function TaskJournal({
             saving={bulkSaving || bulkBilling.busy}
             deleting={bulkDeleting}
             canDelete={canDeleteTasks}
+            requiresCompletionApproval={shouldRouteTaskCompletion(undefined, isAdminUser, taskSettings)}
             onAssigneeChange={setBulkAssigneeUserId}
             onPriorityChange={setBulkPriority}
             onStatusChange={setBulkStatus}
@@ -8724,6 +8740,7 @@ function TaskBulkActionsPanel({
   saving,
   deleting,
   canDelete,
+  requiresCompletionApproval,
   onAssigneeChange,
   onPriorityChange,
   onStatusChange,
@@ -8742,6 +8759,7 @@ function TaskBulkActionsPanel({
   saving: boolean;
   deleting: boolean;
   canDelete: boolean;
+  requiresCompletionApproval: boolean;
   onAssigneeChange: (value: string) => void;
   onPriorityChange: (value: TaskJournalPriority | '') => void;
   onStatusChange: (value: TaskJournalStatus | '') => void;
@@ -8798,7 +8816,7 @@ function TaskBulkActionsPanel({
               aria-label="Массово изменить статус"
             >
               <option value="">Не менять</option>
-              {BULK_STATUS_OPTIONS.map((option) => (
+              {taskWorkflowStatusOptions(undefined, requiresCompletionApproval, true).map((option) => (
                 <option key={option.value} value={option.value}>{option.label}</option>
               ))}
             </SystemSelect>
@@ -9012,7 +9030,7 @@ function TaskTable({
               const pendingDeadlineRequests = getPendingDeadlineChangeRequests(task);
               const pendingDeadlineRequest = pendingDeadlineRequests[0] ?? null;
               const reviewableDeadlineRequest = getReviewableDeadlineChangeRequest(task, currentUserId, isAdminUser);
-              const reviewableApprovalParticipant = getReviewableApprovalParticipant(task, currentUserId);
+              const reviewableApprovalParticipant = getReviewableApprovalParticipant(task, currentUserId, shouldRouteTaskCompletion(task.status, isAdminUser, taskSettings));
               const isAwaitingApproval = isTaskAwaitingApproval(task);
               const useSeparateApprovalAction = isAwaitingApproval
                 && taskSettings.approvalQuickActionMode === 'separateButton';
@@ -9217,7 +9235,7 @@ function TaskTable({
                           onChange={(event) => onStatusChange(task, event.target.value as TaskJournalStatus)}
                           className={`rounded-xl border-0 px-3 py-2 text-sm font-semibold outline-none ${statusClass(task.status)}`}
                         >
-                          {STATUS_OPTIONS.map((option) => (
+                          {taskWorkflowStatusOptions(task.status, Boolean(taskSettings.requireCompletionApproval && !isAdminUser)).map((option) => (
                             <option key={option.value} value={option.value}>{option.label}</option>
                           ))}
                         </SystemSelect>
@@ -9285,8 +9303,8 @@ function TaskTable({
                               : 'Задача находится на согласовании у другого сотрудника.'
                             : isAwaitingApproval
                               ? 'Открыть окно согласования'
-                              : 'Завершить'}
-                          aria-label={isAwaitingApproval ? 'Действие по согласованию' : 'Завершить'}
+                              : taskCompletionLabel(task.status, isAdminUser, taskSettings)}
+                          aria-label={isAwaitingApproval ? 'Действие по согласованию' : taskCompletionLabel(task.status, isAdminUser, taskSettings)}
                         >
                           <CheckCircle2 className="h-4 w-4" />
                         </button>
@@ -9613,7 +9631,7 @@ function TaskBoard({
               const TypeIcon = getTypeMeta(task.type).icon;
               const isHighlighted = highlightedTaskId === task.id;
               const reviewableDeadlineRequest = getReviewableDeadlineChangeRequest(task, currentUserId, isAdminUser);
-              const reviewableApprovalParticipant = getReviewableApprovalParticipant(task, currentUserId);
+              const reviewableApprovalParticipant = getReviewableApprovalParticipant(task, currentUserId, shouldRouteTaskCompletion(task.status, isAdminUser, taskSettings));
               const isAwaitingApproval = isTaskAwaitingApproval(task);
               const useSeparateApprovalAction = isAwaitingApproval && approvalQuickActionMode === 'separateButton';
               const completionActionDisabled = isAwaitingApproval
@@ -9707,7 +9725,7 @@ function TaskBoard({
                           : 'Задача находится на согласовании у другого сотрудника.'
                         : isAwaitingApproval
                           ? 'Открыть окно согласования'
-                          : 'Завершить'}
+                          : taskCompletionLabel(task.status, isAdminUser, taskSettings)}
                     >
                       <CheckCircle2 className="h-4 w-4" />
                       Завершить
@@ -10222,7 +10240,7 @@ function TaskTimelineCalendar({
                         const isReadOnly = readOnly || isTaskReadOnlyForCurrentUser(task, currentUserId, isAdminUser, taskSettings, taskPermissions);
                         const canCompleteTask = canCompleteTaskForCurrentUser(task, currentUserId, isAdminUser, taskSettings, taskPermissions);
                         const isAwaitingApproval = isTaskAwaitingApproval(task);
-                        const reviewableApprovalParticipant = getReviewableApprovalParticipant(task, currentUserId);
+                        const reviewableApprovalParticipant = getReviewableApprovalParticipant(task, currentUserId, shouldRouteTaskCompletion(task.status, isAdminUser, taskSettings));
                         const useSeparateApprovalAction = isAwaitingApproval
                           && taskSettings.approvalQuickActionMode === 'separateButton';
                         const approvalCompletionDisabled = isAwaitingApproval
@@ -10291,8 +10309,8 @@ function TaskTimelineCalendar({
                                   }}
                                   disabled={approvalCompletionDisabled}
                                   className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white/20 text-white transition hover:bg-white/30 disabled:cursor-not-allowed disabled:opacity-40"
-                                  title={approvalCompletionDisabled ? 'Задача находится на согласовании' : isAwaitingApproval ? 'Открыть окно согласования' : 'Завершить'}
-                                  aria-label={isAwaitingApproval ? 'Действие по согласованию' : 'Завершить задачу'}
+                                  title={approvalCompletionDisabled ? 'Задача находится на согласовании' : isAwaitingApproval ? 'Открыть окно согласования' : taskCompletionLabel(task.status, isAdminUser, taskSettings)}
+                                  aria-label={isAwaitingApproval ? 'Действие по согласованию' : taskCompletionLabel(task.status, isAdminUser, taskSettings, 'Завершить задачу')}
                                 >
                                   <CheckCircle2 className="h-3.5 w-3.5" />
                                 </button>
@@ -10821,7 +10839,7 @@ function TaskCalendar({
                 const isReadOnly = readOnly || isTaskReadOnlyForCurrentUser(task, currentUserId, isAdminUser, taskSettings, taskPermissions);
                 const canCompleteTask = canCompleteTaskForCurrentUser(task, currentUserId, isAdminUser, taskSettings, taskPermissions);
                 const isAwaitingApproval = isTaskAwaitingApproval(task);
-                const reviewableApprovalParticipant = getReviewableApprovalParticipant(task, currentUserId);
+                const reviewableApprovalParticipant = getReviewableApprovalParticipant(task, currentUserId, shouldRouteTaskCompletion(task.status, isAdminUser, taskSettings));
                 const useSeparateApprovalAction = isAwaitingApproval
                   && taskSettings.approvalQuickActionMode === 'separateButton';
                 const approvalCompletionDisabled = isAwaitingApproval
@@ -10895,10 +10913,10 @@ function TaskCalendar({
                         onClick={() => onDone(task)}
                         disabled={approvalCompletionDisabled}
                         className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-200 px-3 py-2 text-sm font-semibold text-emerald-700 transition hover:bg-emerald-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-400 disabled:hover:bg-transparent"
-                        title={approvalCompletionDisabled ? 'Задача находится на согласовании' : isAwaitingApproval ? 'Открыть окно согласования' : 'Завершить'}
+                        title={approvalCompletionDisabled ? 'Задача находится на согласовании' : isAwaitingApproval ? 'Открыть окно согласования' : taskCompletionLabel(task.status, isAdminUser, taskSettings)}
                       >
                         <CheckCircle2 className="h-4 w-4" />
-                        Завершить
+                        {isAwaitingApproval ? 'Согласование' : taskCompletionLabel(task.status, isAdminUser, taskSettings)}
                       </button>
                     ) : null}
                   </article>
@@ -12101,7 +12119,8 @@ function TaskModal({
   const hasPendingApprover = approverParticipants.some(
     (participant) => participant.approvalStatus !== 'approved',
   );
-  const shouldSubmitForApproval = hasPendingApprover
+  const requiresCompletionApproval = shouldRouteTaskCompletion(state?.task?.status, isAdminUser, taskSettings);
+  const shouldSubmitForApproval = hasPendingApprover || requiresCompletionApproval
     || (!canCompleteTask && canSubmitForApproval);
   const canUseWorkflowAction = Boolean(
     taskId
@@ -12630,8 +12649,10 @@ function TaskModal({
     && isTaskAwaitingApproval(state.task)
     && approverParticipants.length > 0,
   );
+  const selfApprovalBlocked = Boolean(state?.task && currentUserId && requiresCompletionApproval
+    && isTaskExecutorForUser(state.task, currentUserId));
   const approvalCompletionDisabled = isAwaitingApproval
-    && (taskSettings.approvalQuickActionMode === 'separateButton' || !currentApprovalParticipant);
+    && (taskSettings.approvalQuickActionMode === 'separateButton' || !currentApprovalParticipant || selfApprovalBlocked);
   const completionButtonLabel = isAwaitingApproval
     ? approvalCompletionDisabled
       ? 'Задача находится на согласовании'
@@ -13238,7 +13259,7 @@ function TaskModal({
     && (form.status === 'onApproval' || form.status === 'overdueApproval')
     && currentApprovalParticipant
     && currentApprovalParticipant.userId === currentUserId
-    && currentApprovalParticipant.approvalStatus !== 'approved',
+    && !selfApprovalBlocked && currentApprovalParticipant.approvalStatus !== 'approved',
   );
   const approvalChoiceDialog = approvalChoice ? (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 px-4 py-6">
@@ -14137,7 +14158,8 @@ function TaskModal({
                   data-testid="task-editor-status-select"
                   className="h-11 rounded-xl border border-orange-300 bg-white px-3 text-sm font-semibold text-slate-700 outline-none focus:border-orange-400 focus:ring-2 focus:ring-orange-100 disabled:bg-slate-50"
                 >
-                  {STATUS_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                  {taskWorkflowStatusOptions(state?.task?.status, Boolean(taskSettings.requireCompletionApproval && !isAdminUser)).map((option) =>
+                    <option key={option.value} value={option.value}>{option.label}</option>)}
                 </SystemSelect>
                 {canUseWorkflowAction || isAwaitingApproval ? (
                   <button
@@ -15013,7 +15035,8 @@ function TaskModal({
             </Field>
             <Field label="Статус">
               <SystemSelect data-testid="task-editor-status-select" value={form.status} onChange={(event) => update('status', event.target.value as TaskJournalStatus)} disabled={isReadOnly} className="form-input">
-                {STATUS_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                {taskWorkflowStatusOptions(state?.task?.status, Boolean(taskSettings.requireCompletionApproval && !isAdminUser)).map((option) =>
+                    <option key={option.value} value={option.value}>{option.label}</option>)}
               </SystemSelect>
             </Field>
           </div>
@@ -15214,7 +15237,7 @@ function TaskModal({
                 <div className="mt-3 space-y-2">
                   {orderedApproverParticipants
                     .map((participant, index) => {
-                      const isCurrentApprover = participant === currentApprovalParticipant && participant.userId === currentUserId;
+                      const isCurrentApprover = !selfApprovalBlocked && participant === currentApprovalParticipant && participant.userId === currentUserId;
                       const statusLabel =
                         participant.approvalStatus === 'approved'
                           ? 'Согласовано'

@@ -335,6 +335,8 @@ public class TaskJournalSettingsDto
     public bool RestrictExecutorEditing { get; set; } = true;
     public bool AllowExecutorDeadlineChangeRequests { get; set; } = true;
     public List<int> ExecutorCompletionAllowedUserIds { get; set; } = [];
+    public bool RequireCompletionApproval { get; set; }
+    public int? CompletionApprovalReviewerUserId { get; set; }
     public bool RequireCompletionResult { get; set; } = true;
     public bool DailyOverdueReminderEnabled { get; set; } = true;
     public bool BirthdayTaskAutomationEnabled { get; set; }
