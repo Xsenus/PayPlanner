@@ -4040,6 +4040,29 @@ export class ApiService {
     );
   }
 
+  async getContractTerminationReconciliationAcceptance(id: number, draftId: string, versionId: string, signal: AbortSignal) {
+    return this.request<{ current: ContractTerminationReconciliationAcceptance | null }>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/objection/acceptance${buildQuery({ draftId })}`,
+      { signal, cache: 'no-store' },
+    );
+  }
+
+  async requestContractTerminationReconciliationAcceptance(id: number, versionId: string,
+    input: { draftId: string; draftVersion: string; previousId: string | null; reason: string }) {
+    return this.request<ContractTerminationReconciliationAcceptance>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/objection/acceptance`,
+      { method: 'POST', body: JSON.stringify(input) },
+    );
+  }
+
+  async decideContractTerminationReconciliationAcceptance(id: number, versionId: string,
+    input: { draftId: string; draftVersion: string; acceptanceId: string; approve: boolean; comment?: string }) {
+    return this.request<ContractTerminationReconciliationAcceptance>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/objection/acceptance/decision`,
+      { method: 'POST', body: JSON.stringify(input) },
+    );
+  }
+
   async resolveContractTerminationReconciliationObjection(id: number, versionId: string,
     input: { draftId: string; draftVersion: string }, signal: AbortSignal) {
     return this.request<ContractTerminationReconciliationObjection>(
@@ -10333,6 +10356,7 @@ import type {
   ContractTerminationReconciliation,
   ContractTerminationReconciliationVersion,
   ContractTerminationReconciliationObjection,
+  ContractTerminationReconciliationAcceptance,
   ContractTerminationReconciliationDisputeFiles,
   ContractTerminationDisputeProtocolInput,
   ContractTerminationReconciliationRejection,

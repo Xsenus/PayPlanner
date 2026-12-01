@@ -5111,6 +5111,72 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.ToTable("ContractTerminationProcesses");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationAcceptance", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("ArchivedBalance")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<string>("ContentSha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTime?>("DecidedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<int?>("DecidedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Decision")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("DecisionComment")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<Guid>("ObjectionVersionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("ProposedBalance")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTime>("RequestedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<int>("RequestedByUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SnapshotJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("SupersededAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ObjectionVersionId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_TerminationReconciliationAcceptance_Current")
+                        .HasFilter("\"SupersededAtUtc\" IS NULL");
+
+                    b.ToTable("ContractTerminationReconciliationAcceptances", t =>
+                        {
+                            t.HasCheckConstraint("CK_TerminationReconciliationAcceptance_Decision", " (\"Decision\" IS NULL AND \"DecidedAtUtc\" IS NULL AND \"DecidedByUserId\" IS NULL) OR (\"Decision\" IS NOT NULL AND \"Decision\" IN ('approved', 'returned') AND \"DecidedAtUtc\" IS NOT NULL AND \"DecidedByUserId\" IS NOT NULL AND \"DecidedByUserId\" <> \"RequestedByUserId\") ");
+                        });
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationDisputeProtocol", b =>
                 {
                     b.Property<Guid>("VersionId")
@@ -15918,6 +15984,17 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .HasForeignKey("ContractId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationAcceptance", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationReconciliationObjection", "Objection")
+                        .WithMany()
+                        .HasForeignKey("ObjectionVersionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Objection");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationDisputeProtocol", b =>

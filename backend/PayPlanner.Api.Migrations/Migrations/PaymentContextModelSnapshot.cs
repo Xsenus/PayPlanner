@@ -5014,6 +5014,72 @@ namespace PayPlanner.Api.Migrations
                     b.ToTable("ContractTerminationProcesses");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationAcceptance", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal>("ArchivedBalance")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ContentSha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("DecidedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("DecidedByUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Decision")
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DecisionComment")
+                        .HasMaxLength(2000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("ObjectionVersionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal>("ProposedBalance")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("RequestedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("RequestedByUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("SnapshotJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("SupersededAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ObjectionVersionId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_TerminationReconciliationAcceptance_Current")
+                        .HasFilter("\"SupersededAtUtc\" IS NULL");
+
+                    b.ToTable("ContractTerminationReconciliationAcceptances", t =>
+                        {
+                            t.HasCheckConstraint("CK_TerminationReconciliationAcceptance_Decision", " (\"Decision\" IS NULL AND \"DecidedAtUtc\" IS NULL AND \"DecidedByUserId\" IS NULL) OR (\"Decision\" IS NOT NULL AND \"Decision\" IN ('approved', 'returned') AND \"DecidedAtUtc\" IS NOT NULL AND \"DecidedByUserId\" IS NOT NULL AND \"DecidedByUserId\" <> \"RequestedByUserId\") ");
+                        });
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationDisputeProtocol", b =>
                 {
                     b.Property<Guid>("VersionId")
@@ -15606,6 +15672,17 @@ namespace PayPlanner.Api.Migrations
                         .HasForeignKey("ContractId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationAcceptance", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationReconciliationObjection", "Objection")
+                        .WithMany()
+                        .HasForeignKey("ObjectionVersionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Objection");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationReconciliationDisputeProtocol", b =>

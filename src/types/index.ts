@@ -4112,6 +4112,19 @@ export interface ContractTerminationReconciliationRejection {
   recordedAtUtc: string;
 }
 
+export interface ContractTerminationReconciliationAcceptance {
+  id: string;
+  archivedBalance: number;
+  proposedBalance: number;
+  reason: string;
+  requestedAtUtc: string;
+  decision?: 'approved' | 'returned' | null;
+  decisionComment?: string | null;
+  decidedAtUtc?: string | null;
+  canDecide: boolean;
+  snapshot: ContractTerminationReconciliation;
+}
+
 export interface ContractTerminationClosingAct {
   id: number;
   number: string;

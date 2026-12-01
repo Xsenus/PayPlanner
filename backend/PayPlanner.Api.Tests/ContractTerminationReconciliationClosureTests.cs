@@ -9,6 +9,7 @@ using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Clients;
+using PayPlanner.Api.Services.Notifications;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
@@ -61,16 +62,7 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
         await db.SaveChangesAsync();
 
         var confirmation = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
-        var controller = new ContractsController(db, new FormRequirementsService(db), caseDocumentStorage: TerminationEvidenceTestData.Storage)
-        {
-            ControllerContext = new ControllerContext
-            {
-                HttpContext = new DefaultHttpContext
-                {
-                    User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, actorId.ToString())], "test")),
-                },
-            },
-        };
+        var controller = Controller(actorId);
         var request = new TerminateContractRequest
         {
             TerminationDate = new DateTime(2026, 5, 28),
@@ -142,7 +134,39 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
         Assert.IsType<ConflictObjectResult>((await Escalate(disputedVersion, escalation)).Result);
         Assert.Null((await ListObjection()).EscalatedAtUtc);
         const int escalationRecipientId = 502;
-        await TerminationEvidenceTestData.EnableCaseAccessAsync(db, escalationRecipientId);
+        var department = new DepartmentDictionaryItem { Name = "Отдел разбора сверки", IsActive = true };
+        db.Add(department);
+        await db.SaveChangesAsync();
+        var reviewerRole = new Role { Name = "termination-reconciliation-manager" };
+        foreach (var section in new[] { RolePermissionCatalog.Contracts, RolePermissionCatalog.Accounts, RolePermissionCatalog.Acts,
+                     RolePermissionCatalog.Payments, RolePermissionCatalog.Clients, RolePermissionCatalog.LegalEntities,
+                     RolePermissionCatalog.Tasks, RolePermissionCatalog.Cases })
+            reviewerRole.Permissions.Add(new() { Section = section, CanView = true, CanEdit = true, ViewScope = DataVisibilityScope.All });
+        var submitter = await db.Users.FindAsync(actorId);
+        submitter!.DepartmentId = department.Id;
+        db.Add(new User
+        {
+            Id = escalationRecipientId,
+            Email = "termination-reconciliation-manager@example.test",
+            FullName = "Руководитель сверки",
+            Role = reviewerRole,
+            PasswordHash = "synthetic",
+            IsActive = true,
+            IsApproved = true,
+            IsEmployee = true,
+            DepartmentId = department.Id,
+        });
+        await db.SaveChangesAsync();
+        db.AddRange(new UserCompanyAccess { UserId = escalationRecipientId, LegalEntityId = company.Id }, new SystemSetting
+        {
+            Key = ContractExpirationRecipientSettings.SettingKey,
+            Value = ContractExpirationRecipientSettings.Serialize(new()
+            {
+                DepartmentManagersEnabled = true,
+                DepartmentManagers = [new() { DepartmentId = department.Id, ManagerUserId = escalationRecipientId }],
+            }),
+        });
+        await db.SaveChangesAsync();
         var escalationResult = Value(await Escalate(disputedVersion, escalation));
         Assert.NotNull(escalationResult.EscalatedAtUtc);
         Assert.Equal(escalationResult, Value(await Escalate(disputedVersion, escalation)));
@@ -169,6 +193,9 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
         Assert.Equal(writtenResponse.RecordedAtUtc, (await ListObjection()).RejectedAtUtc);
         Assert.Equal(writtenResponse.RecordedAtUtc, Value(await Escalate(disputedVersion, escalation)).RejectedAtUtc);
         Assert.Equal(1, await db.ContractTerminationReconciliationRejections.AsNoTracking().CountAsync());
+        var requestAcceptance = new RequestContractTerminationReconciliationAcceptance(report.DraftId, report.DraftVersion, null,
+            "После сверки уточнили сумму подписанного акта.");
+        Assert.IsType<ConflictObjectResult>((await RequestAcceptance(requestAcceptance)).Result);
         await AssertOpenObjectionBlocksClosure();
 
         // An older signature for a calculation that becomes current again cannot settle a later objection.
@@ -177,8 +204,49 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
         await AssertOpenObjectionBlocksClosure();
         Assert.IsType<ConflictObjectResult>((await Resolve(agreement)).Result);
         await SetActAmount(175m);
+        var pending = Value(await RequestAcceptance(requestAcceptance));
+        Assert.Equal(170m, pending.ArchivedBalance);
+        Assert.Equal(175m, pending.ProposedBalance);
+        Assert.Null(pending.Snapshot.ReviewVersion);
+        Assert.False(pending.CanDecide);
+        AssertSameAcceptance(pending, Value(await RequestAcceptance(requestAcceptance)));
+        var decision = new DecideContractTerminationReconciliationAcceptance(report.DraftId, report.DraftVersion, pending.Id, true, null);
+        Assert.IsType<ForbidResult>((await controller.DecideTerminationReconciliationAcceptance(contract.Id, disputedVersion, decision, default)).Result);
+        var reviewer = Controller(escalationRecipientId);
+        Assert.True(Value(await reviewer.GetTerminationReconciliationAcceptance(contract.Id, disputedVersion, report.DraftId, default)).Current!.CanDecide);
+        var needsApproval = Assert.IsType<ConflictObjectResult>((await Resolve(agreement)).Result);
+        Assert.Contains("ещё не рассмотрел", JsonSerializer.SerializeToElement(needsApproval.Value).GetProperty("message").GetString());
+        await SetActAmount(180m);
+        Assert.IsType<ConflictObjectResult>((await Decide(decision)).Result);
+        Assert.IsType<BadRequestObjectResult>((await Decide(decision with { Approve = false })).Result);
+        var returned = Value(await Decide(decision with { Approve = false, Comment = "Сверьте последнюю правку" }));
+        Assert.Equal(ContractTerminationReconciliationAcceptance.Returned, returned.Decision);
+        await SetActAmount(175m);
         await PrepareAct();
         var latest = request.ReconciliationVersionId!.Value;
+        var returnedCalculation = Assert.IsType<ConflictObjectResult>((await Resolve(agreement)).Result);
+        Assert.Contains("вернул запрос", JsonSerializer.SerializeToElement(returnedCalculation.Value).GetProperty("message").GetString());
+        var corrected = Value(await RequestAcceptance(requestAcceptance with { PreviousId = pending.Id }));
+        Assert.NotEqual(pending.Id, corrected.Id);
+        Assert.IsType<ConflictObjectResult>((await Decide(decision)).Result);
+        var approved = Value(await Decide(decision with { AcceptanceId = corrected.Id }));
+        Assert.Equal(ContractTerminationReconciliationAcceptance.Approved, approved.Decision);
+        AssertSameAcceptance(approved, Value(await Decide(decision with { AcceptanceId = corrected.Id })));
+        Assert.Equal(2, await db.ContractTerminationReconciliationAcceptances.AsNoTracking().CountAsync());
+        Assert.NotNull(await db.ContractTerminationReconciliationAcceptances.AsNoTracking().Where(item => item.Id == pending.Id)
+            .Select(item => item.SupersededAtUtc).SingleAsync());
+        await SetActAmount(170m);
+        var restored = Value(await RequestAcceptance(requestAcceptance with { PreviousId = corrected.Id }));
+        Assert.Equal(restored.ArchivedBalance, restored.ProposedBalance);
+        await SetActAmount(175m);
+        var replacement = Value(await RequestAcceptance(requestAcceptance with { PreviousId = restored.Id }));
+        approved = Value(await Decide(decision with { AcceptanceId = replacement.Id }));
+        await SetActAmount(180m);
+        await PrepareAct();
+        var unapprovedCalculation = Assert.IsType<ConflictObjectResult>((await Resolve(agreement)).Result);
+        Assert.Contains("новый запрос на согласование", JsonSerializer.SerializeToElement(unapprovedCalculation.Value).GetProperty("message").GetString());
+        await SetActAmount(175m);
+        request.ReconciliationVersionId = latest;
         Assert.NotEqual(first, latest);
         Assert.NotEqual(disputedVersion, latest);
         await AssertOpenObjectionBlocksClosure();
@@ -236,12 +304,36 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
         Assert.Equal(proof.SignedDocumentId, details.RootElement.GetProperty("DocumentId").GetInt32());
         Assert.Equal(proof.SignedDocumentVersion, details.RootElement.GetProperty("DocumentVersion").GetInt32());
         Assert.Equal(request.DraftId!.Value, details.RootElement.GetProperty("DraftId").GetGuid());
-        Assert.Equal(2, await db.ContractTerminationReconciliationSignatures.CountAsync());
+        Assert.Equal(3, await db.ContractTerminationReconciliationSignatures.CountAsync());
         Assert.IsType<ConflictObjectResult>((await Readiness()).Result);
         Assert.Equal(writtenResponse, Value(await controller.GetTerminationReconciliationObjectionRejection(
             contract.Id, disputedVersion, report.DraftId, default)));
+        AssertSameAcceptance(approved,
+            Value(await controller.GetTerminationReconciliationAcceptance(contract.Id, disputedVersion, report.DraftId, default)).Current!);
 
+        static void AssertSameAcceptance(ContractTerminationReconciliationAcceptanceDto expected, ContractTerminationReconciliationAcceptanceDto actual)
+        {
+            Assert.Equal<ContractTerminationReconciliationRowDto>(expected.Snapshot.Rows, actual.Snapshot.Rows);
+            Assert.Equal(expected with { Snapshot = expected.Snapshot with { Rows = actual.Snapshot.Rows } }, actual);
+        }
+
+        ContractsController Controller(int userId) => new(db, new FormRequirementsService(db), caseDocumentStorage: TerminationEvidenceTestData.Storage)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, userId.ToString())], "test")),
+                },
+            },
+        };
         Task PrepareAct() => TerminationEvidenceTestData.PrepareSignedTerminationActAsync(db, controller, contract.Id, request);
+
+        Task<ActionResult<ContractTerminationReconciliationAcceptanceDto>> RequestAcceptance(RequestContractTerminationReconciliationAcceptance input)
+            => controller.RequestTerminationReconciliationAcceptance(contract.Id, disputedVersion, input, default);
+
+        Task<ActionResult<ContractTerminationReconciliationAcceptanceDto>> Decide(DecideContractTerminationReconciliationAcceptance input)
+            => reviewer.DecideTerminationReconciliationAcceptance(contract.Id, disputedVersion, input, default);
 
         Task<ActionResult<ContractTerminationReconciliationObjectionDto>> Record(Guid version, ContractTerminationReconciliationObjectionRequest input)
             => controller.RecordTerminationReconciliationObjection(contract.Id, version, input, default);

@@ -6,9 +6,9 @@
 ## Сводка
 
 - Разделов frontend: 55.
-- Backend-контроллеров: 132.
-- HTTP endpoints: 1015; с прямой тестовой связью: 729.
-- HTTP endpoints с точной ссылкой из документации: 282; критичных без такой ссылки: 552.
+- Backend-контроллеров: 133.
+- HTTP endpoints: 1018; с прямой тестовой связью: 732.
+- HTTP endpoints с точной ссылкой из документации: 282; критичных без такой ссылки: 554.
 - Критичных endpoints без прямой тестовой связи: 238.
 - Реальных HTML-форм: 24; с найденной тестовой связью: 19.
 - Фоновых сервисов: 36; с найденной тестовой связью: 29.
@@ -206,6 +206,7 @@
 | ContractsController | backend/Controllers/ContractsController.TerminationInstallments.cs | 0 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationInvoices.cs | 0 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationReconciliation.cs | 1 | не задано | да |
+| ContractsController | backend/Controllers/ContractsController.TerminationReconciliationAcceptance.cs | 3 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationReconciliationClosure.cs | 1 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationReconciliationDisputeProtocol.cs | 2 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationReconciliationEmail.cs | 2 | не задано | да |
@@ -776,6 +777,9 @@
 | DELETE | api/[controller]/{id:int} | ContractsController | Delete | backend/Controllers/ContractsController.cs:1734 | [Authorize] | да | нет |
 | PUT | api/[controller]/{id:int}/seller | ContractsController | SetSeller | backend/Controllers/ContractsController.cs:2040 | [Authorize] | да | нет |
 | GET | {id:int}/termination-reconciliation/preview | ContractsController | GetTerminationReconciliation | backend/Controllers/ContractsController.TerminationReconciliation.cs:22 | не задано | да | нет |
+| GET | {id:int}/termination-reconciliation/versions/{versionId:guid}/objection/acceptance | ContractsController | GetTerminationReconciliationAcceptance | backend/Controllers/ContractsController.TerminationReconciliationAcceptance.cs:19 | не задано | да | нет |
+| POST | {id:int}/termination-reconciliation/versions/{versionId:guid}/objection/acceptance | ContractsController | RequestTerminationReconciliationAcceptance | backend/Controllers/ContractsController.TerminationReconciliationAcceptance.cs:41 | не задано | да | нет |
+| POST | {id:int}/termination-reconciliation/versions/{versionId:guid}/objection/acceptance/decision | ContractsController | DecideTerminationReconciliationAcceptance | backend/Controllers/ContractsController.TerminationReconciliationAcceptance.cs:116 | не задано | да | нет |
 | GET | {id:int}/termination-reconciliation/readiness | ContractsController | GetTerminationReconciliationReadiness | backend/Controllers/ContractsController.TerminationReconciliationClosure.cs:20 | не задано | да | нет |
 | POST | {id:int}/termination-reconciliation/versions/{versionId:guid}/objection/protocol | ContractsController | RecordTerminationReconciliationDisputeProtocol | backend/Controllers/ContractsController.TerminationReconciliationDisputeProtocol.cs:20 | не задано | да | нет |
 | GET | {id:int}/termination-reconciliation/versions/{versionId:guid}/objection/protocol | ContractsController | GetTerminationReconciliationDisputeProtocol | backend/Controllers/ContractsController.TerminationReconciliationDisputeProtocol.cs:135 | не задано | да | нет |

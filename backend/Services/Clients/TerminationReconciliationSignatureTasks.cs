@@ -144,6 +144,18 @@ public static class TerminationReconciliationSignatureTasks
     internal static Task CompleteObjectionEscalationAsync(PaymentContext db, int? taskId, DateTime now, CancellationToken ct)
         => FinishTasksAsync(db, taskId, null, "done", "Разногласия по акту сверки урегулированы.", now, ct);
 
+    internal static async Task<bool> CanDecideObjectionAcceptanceAsync(PaymentContext db, int ownerId, int requesterId, int actorId, CancellationToken ct)
+    {
+        if (actorId == requesterId) return false;
+        var actor = await db.Users.AsNoTracking().Where(user => user.Id == actorId && user.IsActive && user.IsApproved && user.Role != null)
+            .Select(user => new { IsAdmin = user.Role!.Name.ToLower() == "admin", user.IsEmployee }).SingleOrDefaultAsync(ct);
+        if (actor is null) return false;
+        if (actor.IsAdmin) return true;
+        if (!actor.IsEmployee) return false;
+        var routes = await ReadDepartmentRoutesAsync(db, ct);
+        return await ReadManagerIdAsync(db, ownerId, routes, ct) == actorId;
+    }
+
     private static async Task<bool> FinishTasksAsync(PaymentContext db, int? taskId, int? escalationId, string status,
         string result, DateTime now, CancellationToken ct)
     {

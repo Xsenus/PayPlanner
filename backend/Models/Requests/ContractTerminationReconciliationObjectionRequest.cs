@@ -12,4 +12,8 @@ public sealed record EscalateContractTerminationReconciliationObjectionRequest(G
 
 public sealed record RejectContractTerminationReconciliationObjectionRequest(Guid DraftId, Guid DraftVersion, string? Reason);
 
+public sealed record RequestContractTerminationReconciliationAcceptance(Guid DraftId, Guid DraftVersion, Guid? PreviousId, string? Reason);
+
+public sealed record DecideContractTerminationReconciliationAcceptance(Guid DraftId, Guid DraftVersion, Guid AcceptanceId, bool Approve, string? Comment);
+
 public sealed record ResolveContractTerminationReconciliationObjectionRequest(Guid DraftId, Guid DraftVersion, bool Confirmed);

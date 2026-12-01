@@ -194,20 +194,23 @@ public partial class ContractsController
         if (version is null) return NotFound();
 
         const string unavailable = "Не удалось прочитать строки сохранённой версии акта сверки.";
+        var snapshot = DecodeTerminationReconciliationSnapshot(version.SnapshotJson, version.ContentSha256);
+        return snapshot is null ? Conflict(new { message = unavailable }) : Ok(snapshot.Preview with { ReviewVersion = null });
+    }
+
+    private static ReconciliationPreviewSource? DecodeTerminationReconciliationSnapshot(string json, string checksum)
+    {
         ReconciliationPreviewSource? snapshot;
         try
         {
-            snapshot = JsonSerializer.Deserialize<ReconciliationPreviewSource>(version.SnapshotJson);
+            snapshot = JsonSerializer.Deserialize<ReconciliationPreviewSource>(json);
         }
         catch (JsonException)
         {
-            return Conflict(new { message = unavailable });
+            return null;
         }
-        if (snapshot?.Preview?.Rows is null
-            || !string.Equals(HashReconciliationPreview(snapshot), version.ContentSha256, StringComparison.Ordinal))
-            return Conflict(new { message = unavailable });
-
-        return Ok(snapshot.Preview with { ReviewVersion = null });
+        return snapshot?.Preview?.Rows is not null
+            && string.Equals(HashReconciliationPreview(snapshot), checksum, StringComparison.Ordinal) ? snapshot : null;
     }
 
     private async Task<(IQueryable<ContractTerminationReconciliationVersion>? Query, ActionResult? Error)>

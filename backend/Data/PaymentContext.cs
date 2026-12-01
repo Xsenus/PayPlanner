@@ -278,6 +278,7 @@ public class PaymentContext : DbContext
     public DbSet<ContractTerminationReconciliationSignature> ContractTerminationReconciliationSignatures => Set<ContractTerminationReconciliationSignature>();
     public DbSet<ContractTerminationReconciliationObjection> ContractTerminationReconciliationObjections => Set<ContractTerminationReconciliationObjection>();
     public DbSet<ContractTerminationReconciliationRejection> ContractTerminationReconciliationRejections => Set<ContractTerminationReconciliationRejection>();
+    public DbSet<ContractTerminationReconciliationAcceptance> ContractTerminationReconciliationAcceptances => Set<ContractTerminationReconciliationAcceptance>();
     public DbSet<ContractTerminationReconciliationDisputeProtocol> ContractTerminationReconciliationDisputeProtocols => Set<ContractTerminationReconciliationDisputeProtocol>();
     public DbSet<ClientReconciliationEmailDelivery> ClientReconciliationEmailDeliveries => Set<ClientReconciliationEmailDelivery>();
     public DbSet<ClientReconciliationSignature> ClientReconciliationSignatures => Set<ClientReconciliationSignature>();
@@ -555,6 +556,25 @@ public class PaymentContext : DbContext
             entity.HasIndex(protocol => protocol.ProtocolDocumentId).IsUnique();
             entity.HasIndex(protocol => protocol.SignedCaseId);
             entity.HasIndex(protocol => protocol.ProtocolCaseId);
+        });
+
+        modelBuilder.Entity<ContractTerminationReconciliationAcceptance>(entity =>
+        {
+            entity.ToTable(table => table.HasCheckConstraint("CK_TerminationReconciliationAcceptance_Decision",
+                """ ("Decision" IS NULL AND "DecidedAtUtc" IS NULL AND "DecidedByUserId" IS NULL) OR ("Decision" IS NOT NULL AND "Decision" IN ('approved', 'returned') AND "DecidedAtUtc" IS NOT NULL AND "DecidedByUserId" IS NOT NULL AND "DecidedByUserId" <> "RequestedByUserId") """));
+            entity.HasKey(acceptance => acceptance.Id);
+            entity.Property(acceptance => acceptance.Id).ValueGeneratedNever();
+            entity.Property(acceptance => acceptance.ContentSha256).HasMaxLength(64).IsRequired();
+            entity.Property(acceptance => acceptance.SnapshotJson).IsRequired();
+            entity.Property(acceptance => acceptance.ArchivedBalance).HasPrecision(18, 2);
+            entity.Property(acceptance => acceptance.ProposedBalance).HasPrecision(18, 2);
+            entity.Property(acceptance => acceptance.Reason).HasMaxLength(2000).IsRequired();
+            entity.Property(acceptance => acceptance.Decision).HasMaxLength(16);
+            entity.Property(acceptance => acceptance.DecisionComment).HasMaxLength(2000);
+            entity.HasOne(acceptance => acceptance.Objection).WithMany()
+                .HasForeignKey(acceptance => acceptance.ObjectionVersionId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(acceptance => acceptance.ObjectionVersionId).IsUnique().HasFilter("\"SupersededAtUtc\" IS NULL")
+                .HasDatabaseName("IX_TerminationReconciliationAcceptance_Current");
         });
 
         modelBuilder.Entity<ContractTerminationReconciliationRejection>(entity =>

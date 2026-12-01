@@ -4,7 +4,7 @@ import { ApiHttpFailure, apiService } from '../../services/api';
 import type {
   ClientReconciliationEmailDelivery, ClientReconciliationEmailPreview, ContractTerminationConfirmation, ContractTerminationDisputeProtocolInput,
   ContractTerminationReconciliation, ContractTerminationReconciliationDisputeFiles,
-  ContractTerminationReconciliationRejection, ContractTerminationReconciliationRow, ContractTerminationReconciliationVersion,
+  ContractTerminationReconciliationRejection, ContractTerminationReconciliationVersion,
   SavedContractTerminationDraft,
 } from '../../types';
 import { createClientRequestId } from '../../utils/clientRequestId';
@@ -15,22 +15,10 @@ import { formatCurrencySmart } from '../../utils/formatters';
 import { formatDateTimeWithSecondsInTimeZone } from '../../utils/timeZoneDate';
 import { SignedReconciliationEvidenceEditor } from '../Clients/ReconciliationSignatureEditor';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
+import { ContractTerminationAcceptancePanel } from './ContractTerminationAcceptancePanel';
 import { ContractTerminationDisputeProtocolEditor } from './ContractTerminationDisputeProtocolEditor';
 import { parseDisputedAmount } from './terminationDisputedAmount';
-
-const rowLabels: Record<ContractTerminationReconciliationRow['kind'], string> = {
-  invoice: 'Счёт',
-  act: 'Начисление по акту',
-  linkedAct: 'Акт учтён в счёте',
-  accrual: 'Начисление',
-  adjustment: 'Изменение начисления',
-  receipt: 'Поступление по счёту',
-  payment: 'Оплата',
-  lateReceipt: 'Поступление после сторно',
-  refund: 'Возврат по выписке',
-  creditTransfer: 'Перенос на баланс клиента',
-  creditApplied: 'Оплата с баланса клиента',
-};
+import { ReconciliationRows } from './ContractTerminationReconciliationRows';
 
 type Props = {
   contractId: number;
@@ -43,36 +31,6 @@ type Props = {
   owner: DocumentDeliveryRead;
 };
 const money = (amount: number) => formatCurrencySmart(amount).full;
-function ReconciliationRows({ rows }: { rows: ContractTerminationReconciliationRow[] }) {
-  if (rows.length === 0) return <p className="text-slate-600">За выбранный период операций нет.</p>;
-  return (
-    <div className="max-h-64 overflow-auto rounded border border-slate-100">
-      <table className="w-full text-left text-xs">
-        <thead className="sticky top-0 bg-slate-100">
-          <tr>
-            <th scope="col" className="px-2 py-1">Дата</th>
-            <th scope="col" className="px-2 py-1">Документ</th>
-            <th scope="col" className="px-2 py-1 text-right">Сумма</th>
-            <th scope="col" className="px-2 py-1 text-right">Дебет</th>
-            <th scope="col" className="px-2 py-1 text-right">Кредит</th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-slate-100">
-          {rows.map((row, index) => (
-            <tr key={`${row.kind}:${row.sourceId}:${index}`}>
-              <td className="whitespace-nowrap px-2 py-1">{toRuDate(row.date)}</td>
-              <td className="px-2 py-1">{rowLabels[row.kind]}{row.number ? ` №${row.number}` : ''}</td>
-              <td className="whitespace-nowrap px-2 py-1 text-right tabular-nums">{money(row.amount)}</td>
-              <td className="whitespace-nowrap px-2 py-1 text-right tabular-nums">{row.debit ? money(row.debit) : '—'}</td>
-              <td className="whitespace-nowrap px-2 py-1 text-right tabular-nums">{row.credit ? money(row.credit) : '—'}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
 const emailStatus: Record<ClientReconciliationEmailDelivery['state'], string> = {
   Sending: 'Отправка началась',
   Sent: 'Письмо принято почтовым сервером',
@@ -99,6 +57,7 @@ export function ContractTerminationReconciliationPanel({
   const [page, setPage] = useState(1);
   const [archiveAttempt, setArchiveAttempt] = useState(0);
   const [signatureVersionId, setSignatureVersionId] = useState<string | null>(null);
+  const [acceptanceVersionId, setAcceptanceVersionId] = useState<string | null>(null);
   const [protocolVersionId, setProtocolVersionId] = useState<string | null>(null);
   const [disputeFiles, setDisputeFiles] = useState<{
     draftId: string; versionId: string; files: ContractTerminationReconciliationDisputeFiles;
@@ -216,6 +175,7 @@ export function ContractTerminationReconciliationPanel({
 
   const previewEmail = (versionId: string) => {
     if (!canSend || !canSave || !savedDraft) return;
+    setAcceptanceVersionId(null);
     setSignatureVersionId(null);
     setProtocolVersionId(null);
     setObjectionEditor(null);
@@ -346,6 +306,7 @@ export function ContractTerminationReconciliationPanel({
 
   const movePage = (direction: number) => {
     setSignatureVersionId(null);
+    setAcceptanceVersionId(null);
     setProtocolVersionId(null);
     setDisputeFiles(null);
     setEmailPreview(null);
@@ -465,6 +426,18 @@ export function ContractTerminationReconciliationPanel({
                         <p className="whitespace-pre-wrap break-words text-slate-700">{version.objection.details}</p>
                       </div>
                     ) : null}
+                    {version.objection && savedDraft ? (
+                      <button type="button" disabled={busy !== null || loadingPage} aria-expanded={acceptanceVersionId === version.id}
+                        onClick={() => {
+                          setEmailPreview(null);
+                          setSignatureVersionId(null);
+                          setProtocolVersionId(null);
+                          setObjectionEditor(null);
+                          setAcceptanceVersionId(acceptanceVersionId === version.id ? null : version.id);
+                        }} className="text-blue-700 underline disabled:opacity-50">
+                        {acceptanceVersionId === version.id ? 'Скрыть согласование' : 'Согласование позиции клиента'}
+                      </button>
+                    ) : null}
                   </div>
                   <div className="flex flex-wrap gap-3">
                     <button type="button" disabled={busy !== null} onClick={() => void download(version.id)}
@@ -491,6 +464,7 @@ export function ContractTerminationReconciliationPanel({
                         setEmailPreview(null);
                         setSignatureVersionId(null);
                         setProtocolVersionId(null);
+                        setAcceptanceVersionId(null);
                         setObjectionEditor({ versionId: version.id, draftVersion: savedDraft.version, reason: '' });
                       }} className="text-blue-700 underline disabled:opacity-50">
                         Отклонить с обоснованием
@@ -508,6 +482,7 @@ export function ContractTerminationReconciliationPanel({
                             setEmailPreview(null);
                             setObjectionEditor(null);
                             setSignatureVersionId(null);
+                            setAcceptanceVersionId(null);
                             setProtocolVersionId(version.id);
                           }} className="text-blue-700 underline disabled:opacity-50">
                           {objectionOpen ? 'Приложить протокол разногласий' : 'Подписан с разногласиями'}
@@ -519,7 +494,13 @@ export function ContractTerminationReconciliationPanel({
                     ) : null}
                     {!version.signatureRecordedAtUtc && canRecordSignature && canSave ? (
                       <button type="button" disabled={busy !== null || loadingPage}
-                        onClick={() => { setEmailPreview(null); setObjectionEditor(null); setProtocolVersionId(null); setSignatureVersionId(version.id); }}
+                        onClick={() => {
+                          setEmailPreview(null);
+                          setObjectionEditor(null);
+                          setProtocolVersionId(null);
+                          setAcceptanceVersionId(null);
+                          setSignatureVersionId(version.id);
+                        }}
                         className="text-blue-700 underline disabled:opacity-50">Приложить подписанный акт</button>
                     ) : null}
                     {canRecordSignature && canSave && savedDraft && (objectionOpen || !version.objection && !version.signatureRecordedAtUtc) ? (
@@ -528,6 +509,7 @@ export function ContractTerminationReconciliationPanel({
                           setEmailPreview(null);
                           setSignatureVersionId(null);
                           setProtocolVersionId(null);
+                          setAcceptanceVersionId(null);
                           const target = { versionId: version.id, draftVersion: savedDraft.version };
                           setObjectionEditor(objectionOpen ? { ...target, confirm: false } : { ...target, details: '', amount: '' });
                         }}
@@ -579,6 +561,12 @@ export function ContractTerminationReconciliationPanel({
                           onClick={() => void downloadDisputeFile(files.protocol)}>Скачать протокол</button>
                       ) : null}
                     </section>
+                  ) : null}
+                  {acceptanceVersionId === version.id && version.objection && savedDraft ? (
+                    <ContractTerminationAcceptancePanel key={`${savedDraft.id}:${savedDraft.version}:${version.id}`}
+                      contractId={contractId} versionId={version.id} draft={savedDraft}
+                      canRequest={Boolean(canRecordSignature && canSave && objectionOpen)}
+                      onChanged={() => { onReadinessChanged(); setArchiveAttempt(value => value + 1); }} />
                   ) : null}
                   {editor && canRecordSignature && canSave ? (
                     <div className="basis-full space-y-2 rounded border border-slate-200 p-2">

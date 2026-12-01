@@ -132,6 +132,9 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getContractTerminationReconciliationSignatureCases: vi.fn(),
     recordContractTerminationReconciliationDisputeProtocol: vi.fn(),
     getContractTerminationReconciliationDisputeProtocol: vi.fn(),
+    getContractTerminationReconciliationAcceptance: vi.fn(),
+    requestContractTerminationReconciliationAcceptance: vi.fn(),
+    decideContractTerminationReconciliationAcceptance: vi.fn(),
     recordContractTerminationReconciliationSignature: vi.fn(),
     getContractTerminationReconciliationSignature: vi.fn(),
     recordContractTerminationReconciliationObjection: vi.fn(),
@@ -1423,6 +1426,54 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(await form.findByRole('button', { name: 'Скачать акт и протокол' }));
     await waitFor(() => expect(apiService.downloadCaseDocument).toHaveBeenCalledWith(55, 171, { signal: expect.any(AbortSignal) }));
     await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(pdf));
+  });
+
+  it('shows the recalculated rows and requires a separate manager decision for the client position', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.acts.canEdit = true;
+    rolePermissionsResult.cases.canEdit = true;
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
+      hasUnpaidInvoices: false, version: 'reviewed-invoices',
+      draft: { id: 'draft-1', version: 'draft-v1', step: 'Conditions', needsReview: false,
+        terminationDate: '2026-05-23', updatedAtUtc: '2026-05-20T10:00:00Z' },
+    });
+    const reason = 'Исправили начисление по согласованному акту';
+    const archived = { id: 'archived-for-acceptance', periodFrom: '2026-02-01', periodTo: '2026-05-23', preparedAtUtc: '2026-05-20T11:15:00Z',
+      objection: { details: 'Клиент оспаривает начисление', recordedAtUtc: '2026-05-21T12:15:00Z' } };
+    const proposal = {
+      id: 'acceptance-1', archivedBalance: 170, proposedBalance: 175, reason, requestedAtUtc: '2026-05-21T12:30:00Z', canDecide: false,
+      snapshot: { companyName: 'Фирма', counterpartyName: 'Клиент', from: '2026-02-01', through: '2026-05-23',
+        openingBalance: 0, charged: 175, adjustments: 0, paid: 0, returnedOrCredited: 0, balance: 175,
+        rows: [{ date: '2026-05-23', kind: 'invoice' as const, sourceId: 173, number: 'СОГЛ-173', amount: 175, debit: 175, credit: 0 }] },
+    };
+    vi.mocked(apiService.getContractTerminationReconciliationVersions).mockResolvedValue({ items: [archived], hasMore: false });
+    vi.mocked(apiService.getContractTerminationReconciliationReadiness)
+      .mockRejectedValue(new ApiHttpFailure(409, 'Есть открытые разногласия.'));
+    const get = vi.mocked(apiService.getContractTerminationReconciliationAcceptance)
+      .mockResolvedValueOnce({ current: null }).mockResolvedValue({ current: { ...proposal, canDecide: true } });
+    const requestApproval = vi.mocked(apiService.requestContractTerminationReconciliationAcceptance).mockResolvedValue(proposal);
+    const decide = vi.mocked(apiService.decideContractTerminationReconciliationAcceptance)
+      .mockResolvedValue({ ...proposal, decision: 'approved', decidedAtUtc: '2026-05-21T13:30:00Z' });
+
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    fireEvent.click(await form.findByRole('button', { name: 'Согласование позиции клиента' }));
+    expect(get).toHaveBeenCalledWith(77, 'draft-1', archived.id, expect.any(AbortSignal));
+    fireEvent.change(await form.findByLabelText('Что изменилось по замечаниям клиента'), { target: { value: reason } });
+    fireEvent.click(form.getByRole('button', { name: 'Рассчитать и передать руководителю' }));
+    expect(requestApproval).toHaveBeenCalledWith(77, archived.id, { draftId: 'draft-1', draftVersion: 'draft-v1', previousId: null, reason });
+    expect(await form.findByText('Ожидает решения руководителя')).toBeTruthy();
+    expect(form.queryByRole('button', { name: 'Подтвердить пересчёт' })).toBeNull();
+    expect(form.getByText('Счёт №СОГЛ-173')).toBeTruthy();
+    fireEvent.click(form.getByRole('button', { name: 'Скрыть согласование' }));
+    fireEvent.click(form.getByRole('button', { name: 'Согласование позиции клиента' }));
+    expect((await form.findByRole<HTMLButtonElement>('button', { name: 'Вернуть на уточнение' })).disabled).toBe(true);
+    fireEvent.click(form.getByRole('button', { name: 'Подтвердить пересчёт' }));
+    expect(decide).toHaveBeenCalledWith(77, archived.id,
+      { draftId: 'draft-1', draftVersion: 'draft-v1', acceptanceId: proposal.id, approve: true, comment: undefined });
+    expect(await form.findByText('Пересчёт согласован')).toBeTruthy();
+    expect(form.getByRole<HTMLButtonElement>('button', { name: 'Оформить расторжение' }).disabled).toBe(true);
   });
 
   it('shows the reply status in the archive and refreshes closing readiness after resolving an objection', async () => {

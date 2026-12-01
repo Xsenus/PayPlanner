@@ -565,6 +565,32 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         Assert.Equal(18.75m, await db.ContractTerminationReconciliationObjections.AsNoTracking()
             .Where(item => item.VersionId == version.Id).Select(item => item.DisputedAmount).SingleAsync());
 
+        await db.Database.MigrateAsync();
+        var acceptanceId = Guid.NewGuid();
+        db.ContractTerminationReconciliationAcceptances.Add(new()
+        {
+            Id = acceptanceId,
+            ObjectionVersionId = version.Id,
+            ContentSha256 = new string('B', 64),
+            SnapshotJson = "{}",
+            ArchivedBalance = 98m,
+            ProposedBalance = 100m,
+            Reason = "Проверка сохранения истории",
+            RequestedAtUtc = recordedAt,
+            RequestedByUserId = 4,
+            Decision = ContractTerminationReconciliationAcceptance.Approved,
+            DecidedAtUtc = recordedAt.AddMinutes(10),
+            DecidedByUserId = 5,
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var beforeAcceptance = postgres
+            ? "20261201123557_RecordTerminationReconciliationDisputeProtocolsPostgres"
+            : "20261201123549_RecordTerminationReconciliationDisputeProtocols";
+        await AssertRollbackBlocked(beforeAcceptance);
+        Assert.Equal(100m, await db.ContractTerminationReconciliationAcceptances.AsNoTracking()
+            .Where(item => item.Id == acceptanceId).Select(item => item.ProposedBalance).SingleAsync());
+
         async Task AssertRollbackBlocked(string target)
         {
             if (postgres)

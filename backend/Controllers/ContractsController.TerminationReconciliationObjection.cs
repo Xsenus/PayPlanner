@@ -137,7 +137,7 @@ public partial class ContractsController
         if (existing is null) return NotFound();
         if (existing.ResolvedAtUtc.HasValue) return Ok(MapTerminationObjection(existing));
 
-        var initial = await ReadTerminationObjectionResolutionProofAsync(id, request, existing.RecordedAtUtc, access, ct);
+        var initial = await ReadTerminationObjectionResolutionProofAsync(id, versionId, request, existing.RecordedAtUtc, access, ct);
         if (initial.Result is { } proofError) return proofError;
         var expected = initial.Value!;
         if (!await IsTerminationClosingFileAvailableAsync(expected.Proof, ct))
@@ -155,7 +155,7 @@ public partial class ContractsController
             if (objection is null) return NotFound();
             if (!objection.ResolvedAtUtc.HasValue)
             {
-                var current = await ReadTerminationObjectionResolutionProofAsync(id, request, objection.RecordedAtUtc, currentAccess, ct);
+                var current = await ReadTerminationObjectionResolutionProofAsync(id, versionId, request, objection.RecordedAtUtc, currentAccess, ct);
                 if (current.Result is { } currentError) return currentError;
                 if (current.Value != expected) return Conflict(new { message = SignedTerminationActChanged });
 
@@ -183,7 +183,7 @@ public partial class ContractsController
     }
 
     private async Task<ActionResult<TerminationReadinessProof>> ReadTerminationObjectionResolutionProofAsync(
-        int id, ResolveContractTerminationReconciliationObjectionRequest request, DateTime recordedAt,
+        int id, Guid versionId, ResolveContractTerminationReconciliationObjectionRequest request, DateTime recordedAt,
         DataVisibilityAccess access, CancellationToken ct)
     {
         var draft = await ActiveTerminationDrafts(id).AsNoTracking().SingleOrDefaultAsync(ct);
@@ -194,9 +194,20 @@ public partial class ContractsController
         var contract = await LoadEditableContractDetailAsync(id, ct);
         if (contract is null) return NotFound();
         if (IsTerminationClosed(contract)) return Conflict(new { message = "Договор уже закрыт." });
+        var acceptance = await CurrentTerminationAcceptances(versionId).AsNoTracking()
+            .Select(item => new { item.Decision, item.ContentSha256 }).SingleOrDefaultAsync(ct);
+        if (acceptance is { Decision: null })
+            return Conflict(new { message = "Руководитель ещё не рассмотрел пересчёт по позиции клиента." });
         var result = await ResolveCurrentSignedTerminationActAsync(contract, draft, DateOnly.FromDateTime(date), ct, forObjectionResolution: true);
         if (result.Result is { } error) return error;
         var signed = result.Value!;
+        if (acceptance is { Decision: ContractTerminationReconciliationAcceptance.Approved }
+            && acceptance.ContentSha256 != signed.Fingerprint)
+            return Conflict(new { message = AcceptanceCalculationChanged });
+        if (acceptance is { Decision: ContractTerminationReconciliationAcceptance.Returned }
+            && !await _db.ContractTerminationReconciliationVersions.AsNoTracking()
+                .AnyAsync(item => item.Id == versionId && item.ContentSha256 == signed.Fingerprint, ct))
+            return Conflict(new { message = "Руководитель вернул запрос. Изменённый расчёт нужно согласовать перед урегулированием." });
         if (!await _db.ContractTerminationReconciliationSignatures.AsNoTracking()
             .AnyAsync(item => item.VersionId == signed.VersionId && item.RecordedAtUtc >= recordedAt, ct))
             return Conflict(new { message = TerminationObjectionProofRequired });

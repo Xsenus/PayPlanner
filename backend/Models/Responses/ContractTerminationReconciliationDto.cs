@@ -25,6 +25,12 @@ public sealed record ContractTerminationReconciliationDisputeFilesDto(
 
 public sealed record ContractTerminationReconciliationRejectionDto(string Subject, string Body, DateTime RecordedAtUtc);
 
+public sealed record ContractTerminationReconciliationAcceptanceDto(Guid Id, decimal ArchivedBalance, decimal ProposedBalance, string Reason,
+    DateTime RequestedAtUtc, string? Decision, string? DecisionComment, DateTime? DecidedAtUtc, bool CanDecide,
+    ContractTerminationReconciliationDto Snapshot);
+
+public sealed record ContractTerminationReconciliationAcceptanceStateDto(ContractTerminationReconciliationAcceptanceDto? Current);
+
 public sealed record ContractTerminationReconciliationVersionsDto(
     IReadOnlyList<ContractTerminationReconciliationVersionDto> Items, bool HasMore);
 
