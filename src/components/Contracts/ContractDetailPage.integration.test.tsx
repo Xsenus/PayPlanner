@@ -134,6 +134,7 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getContractTerminationReconciliationSignature: vi.fn(),
     recordContractTerminationReconciliationObjection: vi.fn(),
     resolveContractTerminationReconciliationObjection: vi.fn(),
+    escalateContractTerminationReconciliationObjection: vi.fn(),
     downloadCaseDocument: vi.fn(),
     getContractTerminationReconciliationEmailPreview: vi.fn(),
     sendContractTerminationReconciliationEmail: vi.fn(),
@@ -1375,7 +1376,8 @@ describe('ContractDetailPage integration', () => {
     const archived = { id: 'pdf-for-review', periodFrom: '2026-02-01', periodTo: '2026-05-23', preparedAtUtc: '2026-05-20T11:15:00Z',
       emailDelivery: { state: 'Sent' as const, recipient: 'counterparty@example.test', requestedAtUtc: '2026-05-20T11:20:00Z' } };
     const objection = { details: 'Не сходится сумма оплаты', recordedAtUtc: '2026-05-21T11:15:00Z' };
-    const resolved = { ...objection, resolvedAtUtc: '2026-05-22T11:15:00Z', resolutionVersionId: 'signed-current-pdf' };
+    const escalated = { ...objection, escalatedAtUtc: '2026-05-21T12:30:00Z' };
+    const resolved = { ...escalated, resolvedAtUtc: '2026-05-22T11:15:00Z', resolutionVersionId: 'signed-current-pdf' };
     vi.mocked(apiService.getContractTerminationReconciliationVersions)
       .mockResolvedValueOnce({ items: [archived], hasMore: false })
       .mockResolvedValue({ items: [{ ...archived, objection: resolved }], hasMore: false });
@@ -1388,6 +1390,7 @@ describe('ContractDetailPage integration', () => {
       ],
     });
     const record = vi.mocked(apiService.recordContractTerminationReconciliationObjection).mockResolvedValue(objection);
+    const escalate = vi.mocked(apiService.escalateContractTerminationReconciliationObjection).mockResolvedValue(escalated);
     const resolve = vi.mocked(apiService.resolveContractTerminationReconciliationObjection).mockResolvedValue(resolved);
     vi.mocked(apiService.getContractTerminationReconciliationReadiness)
       .mockRejectedValueOnce(new ApiHttpFailure(409, 'Приложите подписанный акт.'))
@@ -1419,6 +1422,12 @@ describe('ContractDetailPage integration', () => {
     expect(form.getByRole<HTMLButtonElement>('button', { name: 'Оформить расторжение' }).disabled).toBe(true);
     fireEvent.click(form.getByRole('button', { name: 'Скрыть строки акта' }));
     expect(form.queryByRole('region', { name: 'Строки сохранённого акта' })).toBeNull();
+
+    fireEvent.click(form.getByRole('button', { name: 'Передать руководителю' }));
+    expect(escalate).toHaveBeenCalledWith(77, archived.id, { draftId: 'draft-1', draftVersion: 'draft-v1' }, expect.any(AbortSignal));
+    expect(await form.findByText(/передано на рассмотрение/i)).toBeTruthy();
+    expect(form.queryByRole('button', { name: 'Передать руководителю' })).toBeNull();
+    expect(form.getByRole<HTMLButtonElement>('button', { name: 'Оформить расторжение' }).disabled).toBe(true);
 
     fireEvent.click(form.getByRole('button', { name: 'Зафиксировать урегулирование' }));
     const confirm = form.getByRole<HTMLButtonElement>('button', { name: 'Подтвердить урегулирование' });

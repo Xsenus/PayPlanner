@@ -4002,6 +4002,14 @@ export class ApiService {
     );
   }
 
+  async escalateContractTerminationReconciliationObjection(id: number, versionId: string,
+    input: { draftId: string; draftVersion: string }, signal: AbortSignal) {
+    return this.request<ContractTerminationReconciliationObjection>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/objection/escalate`,
+      { method: 'POST', body: JSON.stringify(input), signal },
+    );
+  }
+
   async resolveContractTerminationReconciliationObjection(id: number, versionId: string,
     input: { draftId: string; draftVersion: string }, signal: AbortSignal) {
     return this.request<ContractTerminationReconciliationObjection>(

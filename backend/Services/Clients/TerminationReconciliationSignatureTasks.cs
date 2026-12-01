@@ -67,14 +67,7 @@ public static class TerminationReconciliationSignatureTasks
                     return new OkObjectResult(stopped);
                 }
 
-                var subject = await db.ContractTerminationReconciliationVersions.AsNoTracking()
-                    .Where(version => version.Id == item.VersionId)
-                    .Join(db.Contracts.AsNoTracking(), version => version.Process.ContractId, contract => contract.Id,
-                        (version, contract) => new Subject(contract.Id, contract.Number, version.CompanyId, version.ClientId, version.LegalEntityId,
-                            version.PreparedByUserId, db.ClientCases.Any(clientCase => clientCase.Id == version.Process.ConfirmationCaseId
-                                && clientCase.ClientId == version.ClientId && clientCase.LegalEntityId == version.LegalEntityId)
-                                ? version.Process.ConfirmationCaseId : null))
-                    .SingleAsync(ct);
+                var subject = await ReadSubjectAsync(db, item.VersionId, ct);
                 var wasChanged = false;
                 if (delivery.SignatureTaskId is null)
                 {
@@ -105,14 +98,8 @@ public static class TerminationReconciliationSignatureTasks
 
                 if (delivery.EscalatedAtUtc is null && delivery.SignatureDueAtUtc is DateTime deadline && deadline <= now)
                 {
-                    var originalAssigneeId = delivery.SignatureTask?.AssigneeUserId;
-                    var assignee = await db.Users.AsNoTracking().Where(user => user.Id == originalAssigneeId)
-                        .Select(user => new { user.DepartmentId, user.Department }).SingleOrDefaultAsync(ct);
                     routes ??= await ReadDepartmentRoutesAsync(db, ct);
-                    var managerId = routes.FirstOrDefault(route => assignee?.DepartmentId is int departmentId
-                        ? route.DepartmentId == departmentId
-                        : route.LegacyNameUnique && string.Equals(route.Name.Trim(), assignee?.Department?.Trim(),
-                            StringComparison.OrdinalIgnoreCase))?.ManagerUserId;
+                    var managerId = await ReadManagerIdAsync(db, delivery.SignatureTask?.AssigneeUserId, routes, ct);
                     var manager = await ReadAssigneeAsync(db, subject, managerId, null, canRecordResponse: false, ct);
                     if (manager is not null)
                     {
@@ -140,6 +127,23 @@ public static class TerminationReconciliationSignatureTasks
                 signed ? "Приложен подписанный акт сверки." : "Получен ответ клиента с разногласиями по акту сверки.", now, ct);
     }
 
+    internal static async Task<TaskJournalItem?> CreateObjectionEscalationTaskAsync(PaymentContext db,
+        ContractTerminationReconciliationObjection objection, int actorId, DateTime now, CancellationToken ct)
+    {
+        var subject = await ReadSubjectAsync(db, objection.VersionId, ct);
+        var routes = await ReadDepartmentRoutesAsync(db, ct);
+        var managerId = await ReadManagerIdAsync(db, objection.RecordedByUserId, routes, ct);
+        var manager = await ReadAssigneeAsync(db, subject, managerId, null, canRecordResponse: false, ct, excludedUserId: actorId);
+        if (manager is null) return null;
+        var task = BuildTask(subject, manager, now, now, escalation: true);
+        task.Title = "Рассмотреть разногласия по акту сверки";
+        task.Description = "Клиент оспаривает акт сверки. Откройте черновик расторжения договора, прочитайте возражения клиента и сверьте строки акта.";
+        return task;
+    }
+
+    internal static Task CompleteObjectionEscalationAsync(PaymentContext db, int? taskId, DateTime now, CancellationToken ct)
+        => FinishTasksAsync(db, taskId, null, "done", "Разногласия по акту сверки урегулированы.", now, ct);
+
     private static async Task<bool> FinishTasksAsync(PaymentContext db, int? taskId, int? escalationId, string status,
         string result, DateTime now, CancellationToken ct)
     {
@@ -154,11 +158,21 @@ public static class TerminationReconciliationSignatureTasks
     private sealed record Subject(int ContractId, string Number, int CompanyId, int? ClientId, int? LegalEntityId, int PreparedByUserId, int? CaseId);
     private sealed record Assignee(int Id, string Name, int? CaseId);
 
+    private static Task<Subject> ReadSubjectAsync(PaymentContext db, Guid versionId, CancellationToken ct)
+        => db.ContractTerminationReconciliationVersions.AsNoTracking().Where(version => version.Id == versionId)
+            .Join(db.Contracts.AsNoTracking(), version => version.Process.ContractId, contract => contract.Id,
+                (version, contract) => new Subject(contract.Id, contract.Number, version.CompanyId, version.ClientId, version.LegalEntityId,
+                    version.PreparedByUserId, db.ClientCases.Any(clientCase => clientCase.Id == version.Process.ConfirmationCaseId
+                        && clientCase.ClientId == version.ClientId && clientCase.LegalEntityId == version.LegalEntityId)
+                        ? version.Process.ConfirmationCaseId : null))
+            .SingleAsync(ct);
+
     private static async Task<Assignee?> ReadAssigneeAsync(PaymentContext db, Subject subject, int? preferredId, int? fallbackId,
-        bool canRecordResponse, CancellationToken ct)
+        bool canRecordResponse, CancellationToken ct, int? excludedUserId = null)
     {
         var partySection = subject.ClientId.HasValue ? RolePermissionCatalog.Clients : RolePermissionCatalog.LegalEntities;
         var candidates = await db.Users.AsNoTracking().Where(user => user.IsActive && user.IsApproved && user.Role != null
+                && user.Id != excludedUserId
                 && (user.Role.Name.ToLower() == "admin" || (user.Id == preferredId || user.Id == fallbackId) && user.IsEmployee
                     && user.CompanyAccesses.Any(access => access.LegalEntityId == subject.CompanyId)
                     && user.Role.Permissions.Any(p => p.Section == RolePermissionCatalog.Tasks && p.CanView && p.CanEdit)
@@ -197,6 +211,18 @@ public static class TerminationReconciliationSignatureTasks
         var settings = await ContractExpirationRecipientSettings.LoadAsync(db, ct);
         return settings.DepartmentManagersEnabled
             ? await ContractExpirationNotificationPolicy.DepartmentRoutesAsync(db, settings.DepartmentManagers, ct) : [];
+    }
+
+    private static async Task<int?> ReadManagerIdAsync(PaymentContext db, int? assigneeId,
+        IReadOnlyList<ContractExpirationDepartmentRoute> routes, CancellationToken ct)
+    {
+        if (!assigneeId.HasValue || routes.Count == 0) return null;
+        var assignee = await db.Users.AsNoTracking().Where(user => user.Id == assigneeId)
+            .Select(user => new { user.DepartmentId, user.Department }).SingleOrDefaultAsync(ct);
+        return routes.FirstOrDefault(route => assignee?.DepartmentId is int departmentId
+            ? route.DepartmentId == departmentId
+            : route.LegacyNameUnique && string.Equals(route.Name.Trim(), assignee?.Department?.Trim(),
+                StringComparison.OrdinalIgnoreCase))?.ManagerUserId;
     }
 
     private static TaskJournalItem BuildTask(Subject subject, Assignee assignee, DateTime dueAt, DateTime now, bool escalation)

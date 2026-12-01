@@ -4082,6 +4082,7 @@ export interface ContractTerminationReconciliationObjection {
   recordedAtUtc: string;
   resolvedAtUtc?: string | null;
   resolutionVersionId?: string | null;
+  escalatedAtUtc?: string | null;
 }
 
 export interface ContractTerminationClosingAct {

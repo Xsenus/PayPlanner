@@ -485,18 +485,37 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
 
+        var beforeEscalation = postgres
+            ? "20261201060128_TrackTerminationReconciliationSignaturePostgres"
+            : "20261201060117_TrackTerminationReconciliationSignature";
+        await db.Database.MigrateAsync(beforeEscalation);
+        var recordedAt = DateTime.UnixEpoch.AddDays(1);
+        const string objectionDetails = "Спорная строка сверки";
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "ContractTerminationReconciliationObjections" ("VersionId", "Details", "RecordedByUserId", "RecordedAtUtc")
+            VALUES ({version.Id}, {objectionDetails}, {4}, {recordedAt})
+            """);
         await db.Database.MigrateAsync();
         Assert.False(db.Database.HasPendingModelChanges());
-        Assert.Empty(await db.ContractTerminationReconciliationObjections.ToArrayAsync());
-        db.Add(new ContractTerminationReconciliationObjection
+        await db.Database.MigrateAsync(beforeEscalation);
+        await db.Database.MigrateAsync();
+        var upgraded = await db.ContractTerminationReconciliationObjections.SingleAsync(item => item.VersionId == version.Id);
+        Assert.Equal(objectionDetails, upgraded.Details);
+        Assert.Null(upgraded.EscalatedAtUtc);
+        var task = new TaskJournalItem
         {
-            VersionId = version.Id,
-            Details = "Спорная строка сверки",
-            RecordedByUserId = 4,
-            RecordedAtUtc = DateTime.UnixEpoch.AddDays(1),
-        });
+            ObjectName = contract.Number,
+            Title = "Рассмотреть разногласия",
+            DueAt = recordedAt.AddMinutes(10),
+        };
+        upgraded.EscalatedAtUtc = task.DueAt;
+        upgraded.EscalationTask = task;
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
+        await db.TaskJournalItems.Where(item => item.Id == task.Id).ExecuteDeleteAsync();
+        var stillEscalated = await db.ContractTerminationReconciliationObjections.AsNoTracking().SingleAsync(item => item.VersionId == version.Id);
+        Assert.Null(stillEscalated.EscalationTaskId);
+        Assert.Equal(task.DueAt, stillEscalated.EscalatedAtUtc);
 
         await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => db.ContractTerminationReconciliationObjections
             .Where(item => item.VersionId == version.Id).ExecuteUpdateAsync(setters => setters.SetProperty(item => item.ResolutionVersionId, version.Id)));
@@ -508,12 +527,12 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
             .Where(item => item.VersionId == version.Id).ExecuteDeleteAsync());
         if (postgres)
         {
-            var blocked = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(previous));
+            var blocked = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(beforeEscalation));
             Assert.Equal(PostgresErrorCodes.CheckViolation, blocked.SqlState);
         }
         else
         {
-            var blocked = await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(previous));
+            var blocked = await Assert.ThrowsAsync<SqliteException>(() => db.Database.MigrateAsync(beforeEscalation));
             Assert.Equal(19, blocked.SqliteErrorCode);
         }
         var retained = await db.ContractTerminationReconciliationVersions.AsNoTracking().Include(item => item.Objection)

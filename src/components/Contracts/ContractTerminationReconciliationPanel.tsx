@@ -254,6 +254,19 @@ export function ContractTerminationReconciliationPanel({
     });
   };
 
+  const escalateObjection = (versionId: string) => {
+    if (!canRecordSignature || !canSave || !savedDraft) return;
+    const input = { draftId: savedDraft.id, draftVersion: savedDraft.version };
+    return run('objection', 'Не удалось передать разногласия руководителю.', async (signal, isCurrent) => {
+      const objection = await apiService.escalateContractTerminationReconciliationObjection(contractId, versionId, input, signal);
+      if (!isCurrent()) return;
+      setArchive(previous => previous && {
+        ...previous, items: previous.items.map(item => item.id === versionId ? { ...item, objection } : item),
+      });
+      setObjectionEditor(null);
+    });
+  };
+
   const movePage = (direction: number) => {
     setSignatureVersionId(null);
     setEmailPreview(null);
@@ -353,6 +366,11 @@ export function ContractTerminationReconciliationPanel({
                         <p role="status" className={objectionOpen ? 'font-medium text-amber-800' : 'text-emerald-700'}>
                           {objectionOpen ? 'Есть разногласия' : 'Разногласия урегулированы'}
                         </p>
+                        {version.objection.escalatedAtUtc ? (
+                          <p role="status" className="text-slate-600">
+                            Передано на рассмотрение {formatDateTimeWithSecondsInTimeZone(version.objection.escalatedAtUtc)}
+                          </p>
+                        ) : null}
                         <p className="whitespace-pre-wrap break-words text-slate-700">{version.objection.details}</p>
                       </div>
                     ) : null}
@@ -364,6 +382,12 @@ export function ContractTerminationReconciliationPanel({
                       <button type="button" disabled={busy !== null || loadingPage} aria-expanded={Boolean(savedSnapshot)}
                         onClick={() => void reviewVersion(version.id)} className="text-blue-700 underline disabled:opacity-50">
                         {savedSnapshot ? 'Скрыть строки акта' : 'Сверить строки акта'}
+                      </button>
+                    ) : null}
+                    {objectionOpen && !version.objection?.escalatedAtUtc && canRecordSignature && canSave && savedDraft ? (
+                      <button type="button" disabled={busy !== null || loadingPage}
+                        onClick={() => void escalateObjection(version.id)} className="text-blue-700 underline disabled:opacity-50">
+                        Передать руководителю
                       </button>
                     ) : null}
                     {version.signatureRecordedAtUtc && canReadSignature ? (

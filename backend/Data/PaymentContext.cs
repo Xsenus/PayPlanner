@@ -535,6 +535,9 @@ public class PaymentContext : DbContext
                 .HasForeignKey<ContractTerminationReconciliationObjection>(objection => objection.VersionId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(objection => objection.ResolutionSignature).WithMany()
                 .HasForeignKey(objection => objection.ResolutionVersionId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(objection => objection.EscalationTask).WithMany()
+                .HasForeignKey(objection => objection.EscalationTaskId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasIndex(objection => objection.EscalationTaskId).IsUnique();
         });
 
         modelBuilder.Entity<ContractTerminationConfirmationRequest>(entity =>
