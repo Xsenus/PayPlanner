@@ -4036,6 +4036,31 @@ export interface ContractTerminationSettlementPreview {
   postingIssue?: string | null;
 }
 
+export interface ContractTerminationReconciliation {
+  companyName: string;
+  counterpartyName: string;
+  from: string;
+  through: string;
+  openingBalance: number;
+  charged: number;
+  adjustments: number;
+  paid: number;
+  returnedOrCredited: number;
+  balance: number;
+  rows: ContractTerminationReconciliationRow[];
+}
+
+export interface ContractTerminationReconciliationRow {
+  date: string;
+  kind: 'invoice' | 'act' | 'linkedAct' | 'accrual' | 'adjustment' | 'receipt' | 'payment' | 'lateReceipt'
+    | 'refund' | 'creditTransfer' | 'creditApplied';
+  sourceId: number;
+  number?: string | null;
+  amount: number;
+  debit: number;
+  credit: number;
+}
+
 export interface ContractTerminationClosingAct {
   id: number;
   number: string;

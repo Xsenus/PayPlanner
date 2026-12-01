@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Contract } from '../../types';
+import type { Contract, ContractTerminationReconciliation } from '../../types';
 import { ContractDetailPage } from './ContractDetailPage';
 import { configureDocumentDeliveryTestApi } from '../../test/documentDeliveryFixtures';
 import { documentCopyTestSession } from '../../test/documentCopySession';
@@ -124,6 +124,7 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getPaymentsV2: vi.fn(),
     getClientsV2: vi.fn(),
     getContractTerminationCheck: vi.fn(),
+    getContractTerminationReconciliation: vi.fn(),
     getContractTerminationCases: vi.fn(),
     getContractTerminationConfirmationPreview: vi.fn(),
     requestContractTerminationConfirmation: vi.fn(),
@@ -198,6 +199,7 @@ describe('ContractDetailPage integration', () => {
     vi.mocked(apiService.getPaymentsV2).mockReset();
     vi.mocked(apiService.getClientsV2).mockReset();
     vi.mocked(apiService.getContractTerminationCheck).mockReset();
+    vi.mocked(apiService.getContractTerminationReconciliation).mockReset();
     vi.mocked(apiService.saveContractTerminationDraft).mockReset();
     vi.mocked(apiService.changeContractTerminationInstallmentSuspension).mockReset();
     vi.mocked(apiService.getContractTerminationSettlementPreview).mockReset();
@@ -1110,6 +1112,38 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(form.getByRole('button', { name: 'Приложить выбранный документ' }));
     await form.findByText(/agreement.pdf, версия 3/);
   }
+
+  it('shows the server reconciliation for the selected date and discards a calculation for the previous date', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    let finishFirst!: (data: ContractTerminationReconciliation) => void;
+    const first = new Promise<ContractTerminationReconciliation>(resolve => { finishFirst = resolve; });
+    const preview: ContractTerminationReconciliation = {
+      companyName: 'Организация из сверки', counterpartyName: 'Контрагент из сверки',
+      from: '2026-02-01', through: '2026-05-23', openingBalance: 10, charged: 1000, adjustments: -100,
+      paid: 800, returnedOrCredited: 0, balance: 110,
+      rows: [{ date: '2026-05-12', kind: 'linkedAct', sourceId: 171, number: '15', amount: 1000, debit: 0, credit: 0 }],
+    };
+    const calculate = vi.mocked(apiService.getContractTerminationReconciliation);
+    calculate.mockReturnValueOnce(first).mockResolvedValueOnce(preview);
+
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    const date = await form.findByLabelText('Дата расторжения');
+    fireEvent.change(date, { target: { value: '2026-05-22' } });
+    fireEvent.click(await form.findByRole('button', { name: 'Рассчитать акт сверки' }));
+    expect(calculate).toHaveBeenCalledWith(77, '2026-05-22', expect.any(AbortSignal));
+
+    fireEvent.change(date, { target: { value: '2026-05-23' } });
+    expect(calculate.mock.calls[0][2].aborted).toBe(true);
+    fireEvent.click(form.getByRole('button', { name: 'Рассчитать акт сверки' }));
+    expect(calculate).toHaveBeenCalledWith(77, '2026-05-23', expect.any(AbortSignal));
+    expect(await form.findByText('Акт учтён в счёте №15')).toBeTruthy();
+    expect(form.getByText('Задолженность клиента')).toBeTruthy();
+    await act(async () => finishFirst({ ...preview, through: '2026-05-22', companyName: 'Устаревший расчёт' }));
+    expect(form.queryByText(/Устаревший расчёт/)).toBeNull();
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
+  });
 
   it('checks unpaid invoices before terminating a contract', async () => {
     rolePermissionsResult.contracts.canEdit = true;

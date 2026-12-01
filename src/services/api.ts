@@ -3909,6 +3909,12 @@ export class ApiService {
     return this.request<ContractTerminationCheck>(`/contracts/${id}/termination-check`, { signal, cache: 'no-store' });
   }
 
+  async getContractTerminationReconciliation(id: number, date: string, signal: AbortSignal) {
+    return this.request<ContractTerminationReconciliation>(
+      `/contracts/${id}/termination-reconciliation/preview${buildQuery({ date })}`, { signal, cache: 'no-store' },
+    );
+  }
+
   async updateContractStatus(id: number, status: ContractStatus, reason?: string | null) {
     return this.request<Contract>(`/contracts/${id}/status`, {
       method: 'POST',
@@ -10189,6 +10195,7 @@ import type {
   ContractTerminationInstallmentDecision,
   ContractTerminationScheduleState,
   ContractTerminationSettlementPreview,
+  ContractTerminationReconciliation,
   InvoiceAccrualReversal,
   ContractTerminationConfirmationPreview,
   ContractTerminationConfirmationRequest,

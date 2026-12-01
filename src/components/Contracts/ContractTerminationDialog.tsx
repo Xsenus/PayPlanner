@@ -11,6 +11,7 @@ import type {
 import { ContractTerminationEvidencePicker } from './ContractTerminationEvidencePicker';
 import { ContractTerminationInvoiceReview } from './ContractTerminationInvoiceReview';
 import { ContractTerminationRequestPanel } from './ContractTerminationRequestPanel';
+import { ContractTerminationReconciliationPanel } from './ContractTerminationReconciliationPanel';
 import { todayYMD, toDateInputValue, toRuDate } from '../../utils/dateUtils';
 import { hasOpenTerminationInstallments } from '../../utils/contracts';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -347,6 +348,10 @@ export function ContractTerminationDialog({ contractId, number, requiresReason, 
             ) : null}
             {hasOpenInstallments ? (
               <p className="text-sm text-slate-600">Выбор сохранится в черновике. Для оформления расторжения завершите сверку оставшихся взносов в разделе «Счета».</p>
+            ) : null}
+            {canViewInvoices && summary && !draftChanged && draft.date ? (
+              <ContractTerminationReconciliationPanel key={`${contractId}:${draft.date}:${summary.version}`}
+                contractId={contractId} date={draft.date} owner={owner} />
             ) : null}
             {!draftChanged && (reviewChanged || baseDraft?.needsReview)
               ? <p role="alert" className="text-sm text-amber-800">Сверьте обновлённые сведения по договору и подтвердите расторжение.</p> : null}
