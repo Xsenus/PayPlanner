@@ -59,6 +59,28 @@ public partial class ActContractImagePrintTests
         Assert.Empty(await fixture.Db.TaskJournalItems.ToArrayAsync());
     }
 
+    [Fact]
+    public async Task PrintIssueHttp_CanRenderInvoicePdfWithoutBypassingPrintIssue()
+    {
+        await using var fixture = await DefaultsFixtureAsync();
+        var pdf = new PdfRecorder();
+        using var server = Server(fixture, pdf);
+        using var client = server.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Print-User", fixture.User.Id.ToString());
+        var id = fixture.Act.Invoice!.Id;
+
+        using var response = await client.PostAsync($"/api/invoices/{id}/print?format=pdf&{Query(0)}", null);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("application/pdf", response.Content.Headers.ContentType!.MediaType);
+        Assert.True(response.Headers.CacheControl!.NoStore);
+        Assert.Equal(new byte[] { 1, 2, 3 }, await response.Content.ReadAsByteArrayAsync());
+        Assert.Contains("DEFAULTS", pdf.Html);
+        AssertImages(pdf.Html, false, false, false);
+        var snapshot = await fixture.Db.Payments.AsNoTracking().Select(row => row.SellerSnapshotJson).SingleAsync();
+        Assert.Equal(DocumentSellerSnapshotPolicy.FirstFile, SellerLegalEntityComposer.ReadMetadata(snapshot)!.FreezeReason);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

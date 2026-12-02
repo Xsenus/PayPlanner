@@ -74,6 +74,7 @@ public sealed class InvoiceDocumentPdfService : IInvoiceDocumentPdfService
             return await page.PdfDataAsync(new PdfOptions
             {
                 Format = PaperFormat.A4,
+                DisplayHeaderFooter = false,
                 PrintBackground = true,
                 PreferCSSPageSize = true,
             });

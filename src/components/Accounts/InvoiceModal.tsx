@@ -3335,24 +3335,32 @@ export function InvoiceModal({
     return previewWindow;
   };
 
-  const printHtmlInWindow = (html: string, previewWindow: Window | null | undefined, owner: DocumentDeliveryRead) => {
+  const printPdfInWindow = (pdf: Blob, previewWindow: Window | null | undefined, owner: DocumentDeliveryRead) => {
     if (!previewWindow || previewWindow.closed) {
       throw new Error('Окно печати было закрыто до загрузки документа. Повторите ещё раз.');
     }
+    if (pdf.type !== 'application/pdf') {
+      throw new Error('Не удалось получить PDF для печати счёта.');
+    }
 
-    previewWindow.document.open();
-    previewWindow.document.write(html);
-    previewWindow.document.close();
-    window.setTimeout(() => {
-      if (!owner.isCurrent()) { if (!previewWindow.closed) previewWindow.close(); return; }
+    const href = URL.createObjectURL(pdf);
+    previewWindow.onload = () => {
+      previewWindow.onload = null;
+      if (!owner.isCurrent()) {
+        if (!previewWindow.closed) previewWindow.close();
+        URL.revokeObjectURL(href);
+        return;
+      }
       if (previewWindow.closed) return;
       try {
         previewWindow.focus();
         previewWindow.print();
       } catch (error) {
-        console.error('html print failed', error);
+        console.error('PDF print failed', error);
       }
-    }, 250);
+    };
+    window.setTimeout(() => URL.revokeObjectURL(href), 60_000);
+    previewWindow.location.href = href;
   };
 
   const deferClose = useCallback((callback: () => void) => {
@@ -3395,9 +3403,7 @@ export function InvoiceModal({
         : await apiService.downloadInvoiceDocument(request.documentId, request.format, options);
       requireCurrentCopy();
       if (request.format === 'print') {
-        const html = await blob.text();
-        requireCurrentCopy();
-        printHtmlInWindow(html, previewWindow, request.owner);
+        printPdfInWindow(blob, previewWindow, request.owner);
       } else {
         downloadBlob(blob, buildInvoiceDocumentFileName(invoice.number, invoice.date, request.format, request.templateKey));
       }

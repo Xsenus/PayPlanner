@@ -5221,7 +5221,8 @@ export class ApiService {
     options: DocumentImagePrintOptions & { templateKey?: string; signal?: AbortSignal }) {
     const session = captureAuthSessionIdentity();
     const query = buildQuery({ templateKey: options.templateKey, includeLogo: options.includeLogo,
-      includeSeal: options.includeSeal, includeSignature: options.includeSignature });
+      includeSeal: options.includeSeal, includeSignature: options.includeSignature,
+      format: section === 'invoices' ? 'pdf' : undefined });
     const { response, sessionRefreshed } = await this.fetchWithSessionRefresh(`${API_BASE_URL}/${section}/${id}/print${query}`,
       { method: 'POST', cache: 'no-store', ...(options.signal ? { signal: options.signal } : {}) });
     assertAuthSessionIdentity(session);

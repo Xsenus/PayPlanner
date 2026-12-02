@@ -3740,8 +3740,10 @@ public class InvoicesController : ControllerBase
         CancellationToken ct = default,
         [FromQuery] bool? includeLogo = null,
         [FromQuery] bool? includeSeal = null,
-        [FromQuery] bool? includeSignature = null)
-        => BuildDocumentAsync(id, "html", templateKey, includeSignatureAndSeal, ct, includeLogo, includeSeal, includeSignature, true);
+        [FromQuery] bool? includeSignature = null,
+        [FromQuery] string? format = null)
+        => BuildDocumentAsync(id, string.Equals(format, "pdf", StringComparison.OrdinalIgnoreCase) ? "pdf" : "html",
+            templateKey, includeSignatureAndSeal, ct, includeLogo, includeSeal, includeSignature, true);
 
     private async Task<IActionResult> BuildDocumentAsync(int id, string? format, string? templateKey,
         bool? includeSignatureAndSeal, CancellationToken ct, bool? includeLogo, bool? includeSeal, bool? includeSignature, bool issueForPrint)

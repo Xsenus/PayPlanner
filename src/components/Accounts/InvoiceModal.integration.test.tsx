@@ -969,7 +969,7 @@ describe('InvoiceModal integration', () => {
     referenceState.refresh.mockReset().mockResolvedValue(undefined); referenceState.capture.mockReset().mockImplementation(() => ({ isCurrent: () => true }));
     printAuthState.user = { id: 7, role: { id: 1 } };
     vi.mocked(apiService.getDocumentImagePrintDefaults).mockReset().mockResolvedValue({ includeLogo: false, includeSeal: false, includeSignature: false });
-    vi.mocked(apiService.prepareDocumentPrint).mockReset().mockImplementation(async () => Object.assign(new Blob(['print copy']), { text: async () => 'print copy' }));
+    vi.mocked(apiService.prepareDocumentPrint).mockReset().mockResolvedValue(new Blob(['print copy'], { type: 'application/pdf' }));
     vi.mocked(apiService.uploadInvoiceDocumentToYandexDisk).mockReset().mockResolvedValue({ success: true, path: '/CRM/invoice.pdf' });
     vi.mocked(apiService.sendInvoiceByEmail).mockReset().mockResolvedValue({ sent: true, recipient: 'client@example.test', fileName: 'invoice.docx', format: 'word' });
     permissionState.value = null;
@@ -4516,26 +4516,23 @@ describe('InvoiceModal integration', () => {
 
   describe('invoice document defaults', () => {
     it.each(['back', 'fallback', 'header', 'cancel'] as const)('invoice exit owner stops deferred printing before the %s callback', async exit => {
-      const session = documentCopyTestSession(); const callbacks: Array<() => void> = [];
-      const nativeTimeout = window.setTimeout.bind(window);
-      const timer = vi.spyOn(window, 'setTimeout').mockImplementation((handler, delay, ...args) => {
-        if (delay === 250) { callbacks.push(() => { if (typeof handler === 'function') handler(...args); }); return 0 as unknown as ReturnType<typeof setTimeout>; }
-        return nativeTimeout(handler, delay, ...args) as unknown as ReturnType<typeof setTimeout>;
-      });
-      const leave = vi.fn(() => callbacks.slice().forEach(callback => callback()));
+      const session = documentCopyTestSession();
+      let popup: Window | undefined;
+      const leave = vi.fn(() => { if (popup) popup.onload?.call(popup, new Event('load')); });
       try {
         const current = { ...props(), onClose: leave, ...(exit === 'back' ? { onBack: leave } : {}) };
         const view = render(<InvoiceModal {...current} />); const dialog = choose('print');
         await waitFor(() => expect((dialog.getByRole('button', { name: 'Печатать' }) as HTMLButtonElement).disabled).toBe(false));
         fireEvent.click(dialog.getByRole('button', { name: 'Печатать' }));
-        const popup = vi.mocked(window.open).mock.results.at(-1)!.value as Window;
-        await waitFor(() => expect(popup.document.write).toHaveBeenCalledWith('print copy'));
+        const opened = vi.mocked(window.open).mock.results.at(-1)!.value as Window;
+        popup = opened;
+        await waitFor(() => expect(opened.location.href).toBe('blob:test'));
         await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Изображения в документе' })).toBeNull());
         if (exit === 'header' || exit === 'cancel') view.rerender(<InvoiceModal {...current} presentation="modal" />);
         fireEvent.click(screen.getByRole('button', { name: exit === 'header' ? 'Закрыть' : exit === 'cancel' ? 'Отмена' : 'Назад' }));
-        expect(leave).toHaveBeenCalledOnce(); expect(popup.print).not.toHaveBeenCalled(); expect(popup.close).toHaveBeenCalledOnce();
+        expect(leave).toHaveBeenCalledOnce(); expect(opened.print).not.toHaveBeenCalled(); expect(opened.close).toHaveBeenCalledOnce();
         expect(apiService.prepareDocumentPrint).toHaveBeenCalledOnce(); expect(current.onSubmit).not.toHaveBeenCalled();
-      } finally { timer.mockRestore(); session.restore(); }
+      } finally { session.restore(); }
     });
 
     it.each(['success', 'error', 'confirmation'] as const)('invoice exit owner ignores a pending delivery %s after page back', async result => {
@@ -4565,50 +4562,45 @@ describe('InvoiceModal integration', () => {
         await waitFor(() => expect((dialog.getByRole('button', { name: label }) as HTMLButtonElement).disabled).toBe(false));
         fireEvent.click(dialog.getByRole('button', { name: label })); expect(operation).toHaveBeenCalledOnce();
         if (mode === 'login') session.replace(); else session.refresh();
-        await act(async () => pending.resolve(Object.assign(new Blob(['current copy']), { text: async () => 'current copy' })));
+        await act(async () => pending.resolve(new Blob(['current copy'], { type: 'application/pdf' })));
         if (format === 'print') {
           const popup = vi.mocked(window.open).mock.results.at(-1)!.value as Window;
-          if (mode === 'login') { expect(popup.close).toHaveBeenCalledOnce(); expect(popup.document.write).not.toHaveBeenCalledWith('current copy'); }
-          else expect(popup.document.write).toHaveBeenCalledWith('current copy');
+          if (mode === 'login') { expect(popup.close).toHaveBeenCalledOnce(); expect(popup.location.href).toBe(''); }
+          else expect(popup.location.href).toBe('blob:test');
         } else expect(click).toHaveBeenCalledTimes(mode === 'login' ? 0 : 1);
       } finally { click.mockRestore(); session.restore(); }
     });
 
-    it('copy session expansion rejects a login change while reading the invoice HTML body', async () => {
-      const session = documentCopyTestSession(); const body = createDeferred<string>();
-      const text = vi.fn(() => body.promise);
-      try {
-        vi.mocked(apiService.prepareDocumentPrint).mockResolvedValueOnce(Object.assign(new Blob(['body']), { text }));
-        render(<InvoiceModal {...props()} />); const dialog = choose('print');
-        await waitFor(() => expect((dialog.getByRole('button', { name: 'Печатать' }) as HTMLButtonElement).disabled).toBe(false));
-        fireEvent.click(dialog.getByRole('button', { name: 'Печатать' })); await waitFor(() => expect(text).toHaveBeenCalledOnce());
-        const popup = vi.mocked(window.open).mock.results.at(-1)!.value as Window;
-        session.replace(); await act(async () => body.resolve('stale secret body'));
-        expect(popup.document.write).not.toHaveBeenCalledWith('stale secret body'); expect(popup.close).toHaveBeenCalledOnce();
-      } finally { session.restore(); }
+    it('refuses to print a response that is not a PDF', async () => {
+      vi.mocked(apiService.prepareDocumentPrint).mockResolvedValueOnce(new Blob(['unexpected HTML'], { type: 'text/html' }));
+      render(<InvoiceModal {...props()} />);
+      const dialog = choose('print');
+      await waitFor(() => expect((dialog.getByRole('button', { name: 'Печатать' }) as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(dialog.getByRole('button', { name: 'Печатать' }));
+
+      const popup = vi.mocked(window.open).mock.results.at(-1)!.value as Window;
+      await waitFor(() => expect(popup.close).toHaveBeenCalledOnce());
+      expect(popup.location.href).toBe('');
+      expect(popup.print).not.toHaveBeenCalled();
     });
 
     it.each(['login', 'scope', 'refresh'] as const)('copy session expansion checks deferred invoice printing on %s', async mode => {
-      const session = documentCopyTestSession(); const callbacks: Array<() => void> = [];
-      const nativeTimeout = window.setTimeout.bind(window);
-      const timer = vi.spyOn(window, 'setTimeout').mockImplementation((handler, delay, ...args) => {
-        if (delay === 250) { callbacks.push(() => { if (typeof handler === 'function') handler(...args); }); return 0 as unknown as ReturnType<typeof setTimeout>; }
-        return nativeTimeout(handler, delay, ...args) as unknown as ReturnType<typeof setTimeout>;
-      });
+      const session = documentCopyTestSession();
       try {
         const current = props(); const view = render(<InvoiceModal {...current} />); const dialog = choose('print');
         await waitFor(() => expect((dialog.getByRole('button', { name: 'Печатать' }) as HTMLButtonElement).disabled).toBe(false));
         fireEvent.click(dialog.getByRole('button', { name: 'Печатать' }));
         const popup = vi.mocked(window.open).mock.results.at(-1)!.value as Window;
-        await waitFor(() => expect(popup.document.write).toHaveBeenCalledWith('print copy'));
-        expect(callbacks.length).toBeGreaterThan(0);
+        await waitFor(() => expect(popup.location.href).toBe('blob:test'));
+        expect(popup.onload).toBeTypeOf('function');
+        expect(popup.print).not.toHaveBeenCalled();
         if (mode === 'login') session.replace();
         if (mode === 'refresh') session.refresh();
         if (mode === 'scope') view.rerender(<InvoiceModal {...changeOwner('scope', current)} />);
-        act(() => callbacks.slice().forEach(callback => callback()));
+        act(() => popup.onload?.call(popup, new Event('load')));
         expect(popup.print).toHaveBeenCalledTimes(mode === 'refresh' ? 1 : 0);
         expect(popup.close).toHaveBeenCalledTimes(mode === 'refresh' ? 0 : 1);
-      } finally { timer.mockRestore(); session.restore(); }
+      } finally { session.restore(); }
     });
 
     it('copy session expansion closes the invoice dialog on a same-user replacement login', async () => {
@@ -4688,7 +4680,7 @@ describe('InvoiceModal integration', () => {
         } else await waitFor(() => expect(download).toHaveBeenCalledExactlyOnceWith(660, format, options));
         await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Изображения в документе' })).toBeNull());
         expect(current.onSubmit).not.toHaveBeenCalled(); expect(choices.includeSignature).toBe(false);
-        if (format === 'print') expect(vi.mocked(window.open).mock.results.at(-1)!.value.document.write).toHaveBeenCalledWith('print copy');
+        if (format === 'print') expect(vi.mocked(window.open).mock.results.at(-1)!.value.location.href).toBe('blob:test');
       } finally { click.mockRestore(); }
     });
 
@@ -4732,12 +4724,12 @@ describe('InvoiceModal integration', () => {
       await waitFor(() => expect(apiService.prepareDocumentPrint).toHaveBeenCalledTimes(1));
       const signal = vi.mocked(apiService.prepareDocumentPrint).mock.calls[0][2].signal!;
       const popup = vi.mocked(window.open).mock.results.at(-1)!.value as Window;
-      const writesBeforeCancellation = vi.mocked(popup.document.write).mock.calls.length;
+      expect(popup.location.href).toBe('');
       if (action === 'cancel') fireEvent.click(dialog.getByRole('button', { name: 'Отмена' }));
       else view.rerender(<InvoiceModal {...changeOwner(action, current)} />);
       expect(signal.aborted).toBe(true); expect(popup.close).toHaveBeenCalled();
-      await act(async () => finish(Object.assign(new Blob(['former private print']), { text: async () => 'former private print' })));
-      expect(popup.document.write).toHaveBeenCalledTimes(writesBeforeCancellation);
+      await act(async () => finish(new Blob(['former private print'], { type: 'application/pdf' })));
+      expect(popup.location.href).toBe('');
       expect(popup.print).not.toHaveBeenCalled(); expect(current.onSubmit).not.toHaveBeenCalled();
     });
 
@@ -4954,12 +4946,10 @@ describe('InvoiceModal integration', () => {
     expect(click).not.toHaveBeenCalled(); expect(download).toHaveBeenCalledTimes(1);
   });
 
-  it('prints the established HTML form with the requested signature and seal mode', async () => {
+  it('prints the PDF with the requested signature and seal mode', async () => {
     const downloadMock = vi.mocked(apiService.prepareDocumentPrint);
     downloadMock.mockClear();
-    // JSDOM's Blob lacks text(); this is the synthetic API response, not the print implementation.
-    const response = new Blob(['<html><body>Печатный счёт</body></html>'], { type: 'text/html' });
-    Object.defineProperty(response, 'text', { value: async () => '<html><body>Печатный счёт</body></html>' });
+    const response = new Blob(['%PDF synthetic invoice'], { type: 'application/pdf' });
     downloadMock.mockResolvedValueOnce(response).mockResolvedValueOnce(response);
     const openMock = vi.mocked(window.open);
 

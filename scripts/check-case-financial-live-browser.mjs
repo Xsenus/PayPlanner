@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
@@ -248,20 +249,31 @@ try {
       checkingInvoiceCard = true;
       await page.goto(settings.ui + '/invoices/' + invoiceId, { waitUntil: 'domcontentloaded' });
       await page.getByRole('button', { name: /^Печать/ }).waitFor();
-      // Keep the real popup and native print call. Record that the released handler invokes it.
+      // Record the exact PDF passed to the popup and forward the real native print call.
       await page.evaluate(() => {
         const open = window.open;
+        const createObjectURL = URL.createObjectURL.bind(URL);
+        globalThis.__ppInvoicePrint = { pdf: null, urls: [], calls: 0 };
+        URL.createObjectURL = blob => {
+          const href = createObjectURL(blob);
+          if (blob.type === 'application/pdf') globalThis.__ppInvoicePrint.pdf = { blob, href };
+          return href;
+        };
         window.open = function (...args) {
           const popup = open.apply(window, args);
-          if (popup) {
-            const print = popup.print;
-            popup.print = function () {
-              popup.__ppInvoicePrintCalls = (popup.__ppInvoicePrintCalls ?? 0) + 1;
-              popup.__ppInvoicePrinted = true;
-              return print.call(popup);
-            };
-          }
-          return popup;
+          if (!popup) return popup;
+          return new Proxy(popup, {
+            get(target, key) {
+              if (key === 'print') return () => {
+                globalThis.__ppInvoicePrint.calls++;
+                globalThis.__ppInvoicePrint.urls.push(target.location.href);
+                return target.print();
+              };
+              const value = Reflect.get(target, key);
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+            set(target, key, value) { return Reflect.set(target, key, value); },
+          });
         };
       });
       const confirmImages = async (signed, label) => {
@@ -273,25 +285,6 @@ try {
         await dialog.getByRole('button', { name: label, exact: true }).click();
         await dialog.waitFor({ state: 'hidden' });
       };
-      const printAppearance = target => target.evaluate(() => {
-        const properties = ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'color', 'backgroundColor',
-          'display', 'visibility', 'opacity', 'textAlign', 'width', 'height', 'borderTopWidth', 'borderTopStyle',
-          'borderTopColor', 'paddingTop', 'paddingRight', 'marginTop'];
-        return {
-          css: [...document.styleSheets].map(sheet => [...sheet.cssRules].map(rule => rule.cssText)),
-          styles: [...document.querySelectorAll('body,h1,h2,table,th,td,img')].map(element => ({
-            tag: element.tagName,
-            style: Object.fromEntries(properties.map(property => [property, getComputedStyle(element)[property]])),
-          })),
-          images: [...document.images].map(image => {
-            const rectangle = image.getBoundingClientRect();
-            const style = getComputedStyle(image);
-            return { alt: image.alt, source: image.currentSrc, width: image.naturalWidth, height: image.naturalHeight,
-              renderedWidth: rectangle.width, renderedHeight: rectangle.height, display: style.display,
-              visibility: style.visibility, opacity: style.opacity };
-          }),
-        };
-      });
       for (const signed of [false, true]) {
         await page.getByRole('button', { name: /^Печать/ }).click();
         const responseReady = page.waitForResponse(response => {
@@ -308,61 +301,28 @@ try {
         const options = new URL(response.url()).searchParams;
         check(options.get('includeLogo') === 'true' && options.get('includeSeal') === String(signed)
           && options.get('includeSignature') === String(signed), 'Incorrect print variant');
-        await popup.waitForFunction(() => document.body.textContent.includes('Original lost response service') && globalThis.__ppInvoicePrinted === true);
-        check((await popup.locator('body').textContent()).includes('Синтетическая организация для проверки печати'), 'Invoice seller was not rendered');
-        check(await popup.getByAltText('Печать', { exact: true }).count() === Number(signed), 'Incorrect seal visibility');
-        check(await popup.getByAltText('Подпись', { exact: true }).count() === Number(signed), 'Incorrect signature visibility');
-        await popup.waitForFunction(() => [...document.images].every(image => image.complete && image.naturalWidth > 0));
-        await popup.evaluate(() => document.fonts.ready);
-        check(await popup.evaluate(() => globalThis.__ppInvoicePrintCalls) === 1, 'Native invoice print was not called exactly once');
-        await popup.emulateMedia({ media: 'print' });
-        const sourceAppearance = await printAppearance(popup);
-        check(sourceAppearance.images.length > 0 && sourceAppearance.images.every(image => image.width > 0 && image.height > 0
-          && image.renderedWidth > 0 && image.renderedHeight > 0 && image.display !== 'none'
-          && image.visibility === 'visible' && Number(image.opacity) > 0), 'Printed invoice contains a hidden or empty image');
-        // The genuine native print preview may remain open. Do not issue a
-        // second print request to that same WebContents or mock window.print.
-        // Capture the identical rendered document in an isolated page instead.
-        const printHtml = await popup.evaluate(() => {
-          const copy = document.documentElement.cloneNode(true);
-          let base = copy.querySelector('head base');
-          if (!base) { base = document.createElement('base'); copy.querySelector('head').prepend(base); }
-          base.href = document.baseURI;
-          return '<!doctype html>' + copy.outerHTML;
+        check(options.get('format') === 'pdf', 'Print did not request PDF');
+        check(response.headers()['content-type']?.startsWith('application/pdf'), 'Print did not return a PDF');
+        const pdf = await response.body();
+        check(pdf.subarray(0, 5).toString() === '%PDF-' && pdf.length > 1000, 'Invoice print produced no PDF');
+        await page.waitForFunction(expected => globalThis.__ppInvoicePrint.calls === expected, printProofs.length + 1);
+        const downloadReady = page.waitForEvent('download');
+        const printDestinationVerified = await page.evaluate(() => {
+          const { pdf, urls } = globalThis.__ppInvoicePrint;
+          if (!pdf || urls.at(-1) !== pdf.href) return false;
+          const anchor = document.createElement('a');
+          anchor.href = pdf.href;
+          anchor.download = 'invoice-print.pdf';
+          anchor.click();
+          return true;
         });
-        const printBody = await popup.locator('body').innerHTML();
-        const metrics = await popup.evaluate(() => ({ width: innerWidth, height: innerHeight, scale: devicePixelRatio }));
-        const ownerBrowser = page.context().browser();
-        check(ownerBrowser !== null, 'The owned print browser is missing');
-        const pdfContext = await ownerBrowser.newContext({ javaScriptEnabled: false,
-          viewport: { width: metrics.width, height: metrics.height }, deviceScaleFactor: metrics.scale });
-        try {
-          const rejectedResources = [];
-          await pdfContext.route('**/*', route => {
-            const request = route.request();
-            const resource = new URL(request.url());
-            if (['data:', 'blob:', 'about:'].includes(resource.protocol)
-              || [settings.api, settings.ui].includes(resource.origin) && ['GET', 'HEAD'].includes(request.method())) return route.continue();
-            rejectedResources.push(resource.origin);
-            return route.abort();
-          });
-          const pdfPage = await pdfContext.newPage();
-          await pdfPage.emulateMedia({ media: 'print' });
-          await pdfPage.setContent(printHtml, { waitUntil: 'load' });
-          check(await pdfPage.locator('body').innerHTML() === printBody, 'Rendered invoice changed during PDF capture');
-          await pdfPage.waitForFunction(() => [...document.images].every(image => image.complete && image.naturalWidth > 0));
-          await pdfPage.evaluate(() => document.fonts.ready);
-          const replicaAppearance = await printAppearance(pdfPage);
-          check(JSON.stringify(replicaAppearance) === JSON.stringify(sourceAppearance), 'Print styles or image resources changed in PDF capture');
-          check(rejectedResources.length === 0, 'PDF capture attempted an external resource or business write');
-          const pdf = await pdfPage.pdf({ format: 'A4', printBackground: true,
-            path: settings.printRoot + '/invoice-print-' + (signed ? 'signed' : 'plain') + '.pdf' });
-          check(pdf.subarray(0, 5).toString() === '%PDF-' && pdf.length > 1000, 'Invoice print produced no PDF');
-          printProofs.push({ signed, nativePrintCalls: 1, markupEqual: true, printStylesEqual: true,
-            imageResourcesEqual: true, appearance: sourceAppearance });
-        } finally {
-          await pdfContext.close();
-        }
+        check(printDestinationVerified, 'Native print did not use the prepared PDF');
+        const printFile = await downloadReady;
+        check(await printFile.failure() === null, 'Could not capture the printed PDF');
+        await printFile.saveAs(settings.printRoot + '/invoice-print-' + (signed ? 'signed' : 'plain') + '.pdf');
+        const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', pdf));
+        const sha256 = [...digest].map(value => value.toString(16).padStart(2, '0')).join('');
+        printProofs.push({ signed, nativePrintCalls: 1, sha256 });
         await popup.close();
       }
       for (const format of ['PDF', 'Word']) {
@@ -398,8 +358,11 @@ try {
     const browserProof = JSON.parse(message.slice(marker.length));
     assert.equal(browserProof.printProofs.length, 2);
     assert.deepEqual(browserProof.printProofs.map(proof => proof.signed), [false, true]);
-    assert.ok(browserProof.printProofs.every(proof => proof.nativePrintCalls === 1 && proof.markupEqual
-      && proof.printStylesEqual && proof.imageResourcesEqual));
+    assert.ok(browserProof.printProofs.every(proof => proof.nativePrintCalls === 1));
+    for (const proof of browserProof.printProofs) {
+      const name = 'invoice-print-' + (proof.signed ? 'signed' : 'plain') + '.pdf';
+      assert.equal(createHash('sha256').update(await readFile(join(root, name))).digest('hex'), proof.sha256);
+    }
     const artifactDirectory = process.env.PAYPLANNER_TEST_PRINT_ARTIFACT_ROOT;
     if (artifactDirectory) assert.ok(isAbsolute(artifactDirectory));
     const inspected = await execute(process.env.PAYPLANNER_TEST_PDF_PYTHON ?? (process.platform === 'win32' ? 'python' : 'python3'),
@@ -409,12 +372,6 @@ try {
     const pdfProof = JSON.parse(inspected.stdout);
     assert.equal(pdfProof.qualified, true);
     assert.equal(pdfProof.files.length, 3);
-    for (const [index, name] of ['invoice-print-plain.pdf', 'invoice-print-signed.pdf'].entries()) {
-      const printed = pdfProof.files.find(file => file.file === name);
-      assert.ok(printed);
-      assert.equal(printed.imageOccurrences, browserProof.printProofs[index].appearance.images.length,
-        'PDF image occurrences differ from the genuine print document.');
-    }
     const proof = JSON.stringify({ schemaVersion: 1, browser: browserProof.printProofs, pdf: pdfProof }, null, 2);
     await writeFile(join(root, 'invoice-print-validation.json'), proof, { flag: 'wx', mode: 0o600 });
     if (artifactDirectory) await writeFile(join(artifactDirectory, 'invoice-print-validation.json'), proof, { flag: 'wx', mode: 0o600 });

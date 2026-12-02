@@ -39,6 +39,10 @@ def inspect_pdf(root, name, render_directory):
                 for line in block.get("lines", []):
                     for span in line["spans"]:
                         if span["text"].strip():
+                            rectangle = fitz.Rect(span["bbox"])
+                            assert 18 <= rectangle.y0 and rectangle.y1 <= page.rect.height - 18, (
+                                f"{name}: unexpected text in the browser header or footer area"
+                            )
                             fonts.add(span["font"])
                             sizes.append(span["size"])
                             assert 4 <= span["size"] <= 72, f"{name}: invalid print typography"
