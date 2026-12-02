@@ -55,7 +55,9 @@ public sealed class LegacyPaymentOperationKeyTests(PostgreSqlModelTemplate templ
             _ => new StringValues(Guid.NewGuid().ToString("D") + "," + Guid.NewGuid().ToString("D")),
         };
         var result = Assert.IsType<BadRequestObjectResult>(await CreateAsync(db, fixture, route, header));
-        Assert.Equal("payment_operation_key_required", JsonSerializer.SerializeToElement(result.Value).GetProperty("code").GetString());
+        var error = JsonSerializer.SerializeToElement(result.Value);
+        Assert.Equal("payment_operation_key_required", error.GetProperty("code").GetString());
+        Assert.Contains("обновите страницу CRM", error.GetProperty("message").GetString());
         Assert.Single(await db.Payments.ToArrayAsync());
         Assert.Empty(await db.PaymentCreateAttempts.ToArrayAsync());
         Assert.Single(await db.ClientBalanceTransactions.ToArrayAsync());

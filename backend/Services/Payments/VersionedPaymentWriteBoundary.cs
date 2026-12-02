@@ -32,7 +32,7 @@ internal static class VersionedPaymentWriteBoundary
             return controller.BadRequest(new
             {
                 code = "payment_operation_key_required",
-                message = "Для создания платежа нужен заголовок Idempotency-Key с ключом ранее зарегистрированной попытки. Получите ключ через POST /api/payments/create-attempts; при повторе передавайте тот же ключ и исходные данные."
+                message = "Платёж не сохранён. Скопируйте введённые данные, обновите страницу CRM и внесите платёж заново."
             });
         LegacyPaymentCreateAttempt? createAttempt = null;
         BalanceApplicationLease? lease = null; Scope? scope = null; IActionResult result;

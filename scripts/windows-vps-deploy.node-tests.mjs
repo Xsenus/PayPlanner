@@ -16,7 +16,7 @@ const key = '-----BEGIN OPENSSH PRIVATE KEY-----\nsynthetic-private-material-onl
 const scan = `185.46.10.202 ssh-ed25519 ${hostBlob.toString('base64')}\n`;
 
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'payplanner-bridge-test-'));
+  const root = mkdtempSync(join(process.env.RUNNER_TEMP || tmpdir(), 'payplanner-bridge-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'scripts'));
   for (const name of [...linuxFiles, 'deploy-vps.sh', 'windows-vps-deploy.mjs', 'prepare-deployment-plan.mjs', 'prepare-deployment-package.mjs']) writeFileSync(join(root, 'scripts', name), readFileSync(resolve('scripts', name)));
