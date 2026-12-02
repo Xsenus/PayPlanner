@@ -26,9 +26,12 @@ def query(sql):
     return [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
 
 
-def apply(part):
-    with (evidence_dir / f"{part}.sql").open("rb") as sql:
-        subprocess.run(psql, stdin=sql, stdout=subprocess.DEVNULL, check=True)
+def apply(*target):
+    subprocess.run([
+        "dotnet", "ef", "database", "update", *target, "--context", "PostgreSqlPaymentContext",
+        "--project", "backend/PayPlanner.Api.Migrations/PayPlanner.Api.Migrations.csproj",
+        "--startup-project", "backend/PayPlanner.Api.csproj", "--no-build", "--configuration", "Release",
+    ], check=True)
 
 
 def measure():
@@ -51,10 +54,10 @@ def measure():
 
 server_version = query("SELECT to_json(current_setting('server_version_num'));")[0]
 assert server_version == "180006"
-apply("installed")
+apply("20261111140010_AddActAnnualNumberingPostgreSql")
 before = measure()
 assert [row["MigrationId"] for row in before["migrationRows"]] == baseline["expectedBaselineMigrations"]
-apply("candidate")
+apply()
 after = measure()
 delta = {
     "columns": proof.exact_delta(before["schemaColumns"], after["schemaColumns"]),
