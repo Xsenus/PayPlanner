@@ -292,8 +292,9 @@ jobs:
 
       - name: Build backend with analyzers
         env:
-          DOTNET_PROCESSOR_COUNT: "2"
-          CompilerResponseFile: ${{ github.workspace }}/scripts/compiler-hosted.rsp
+          # The expanded EF catalogs exceeded the 10 GiB heap during parallel analysis.
+          # Keep the inherited serial compiler and reserve a bounded 12 GiB heap on the 16 GiB runner.
+          DOTNET_GCHeapHardLimit: "300000000"
         run: dotnet build backend/PayPlanner.Api.Tests/PayPlanner.Api.Tests.csproj --no-restore -c Release -m:1 -nr:false -p:UseSharedCompilation=false
 
       - name: Build test shard tool with analyzers
