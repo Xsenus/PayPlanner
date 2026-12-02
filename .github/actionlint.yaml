@@ -1,3 +1,4 @@
 self-hosted-runner:
   labels:
     - payplanner-xsenus
+    - payplanner-s3-backup
