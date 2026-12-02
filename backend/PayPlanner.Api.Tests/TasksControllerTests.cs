@@ -27,7 +27,7 @@ using Xunit;
 
 namespace PayPlanner.Api.Tests;
 
-public class TasksControllerTests
+public partial class TasksControllerTests
 {
     [Theory]
     [InlineData("list")]
