@@ -889,7 +889,7 @@ public partial class ProviderSpecificSqlTests
         Assert.True(validateActsEnd > validateActsStart);
         AssertOrdered(invoiceSource[validateActsStart..validateActsEnd], "NormalizeInvoiceActIds(request)",
             "actIds.Count > rules.MaxActsPerInvoice", "if (_db.Database.CurrentTransaction is not null && _db.Database.IsNpgsql())",
-            "ANY({actIds.ToArray()}) ORDER BY", "_db.TerminationRemainderInvoices.AsNoTracking().AnyAsync",
+            "ANY({actIds.ToArray()}) ORDER BY", "_db.TerminationRemainderInvoices.IgnoreQueryFilters().AsNoTracking().AnyAsync",
             "var acts = await _db.Acts");
         Approve("backend/Controllers/InvoicesController.cs", invoiceSource, "ValidateInvoiceActsAsync", validateActsStart, validateActsEnd,
             [""""await _db.Database.SqlQuery<int>($"""SELECT "Id" AS "Value" FROM "Acts" WHERE "Id" = ANY({actIds.ToArray()}) ORDER BY "Id" FOR UPDATE""")""""]);

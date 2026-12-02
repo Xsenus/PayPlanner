@@ -19,6 +19,5 @@ public sealed class TerminationRetiredInstallment
 {
     public int PaymentId { get; set; }
     public Guid ProcessId { get; set; }
-    public TerminationScheduleReplacement Replacement { get; set; } = null!;
     public long AmountMinor { get; set; }
 }

@@ -727,7 +727,7 @@ public class PaymentContext : DbContext
             entity.Property(item => item.PaymentId).ValueGeneratedNever();
             entity.HasOne<Payment>().WithOne().HasForeignKey<TerminationRetiredInstallment>(item => item.PaymentId)
                 .OnDelete(DeleteBehavior.Restrict);
-            entity.HasOne(item => item.Replacement).WithMany(item => item.RetiredInstallments).HasForeignKey(item => item.ProcessId)
+            entity.HasOne<TerminationScheduleReplacement>().WithMany(item => item.RetiredInstallments).HasForeignKey(item => item.ProcessId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
