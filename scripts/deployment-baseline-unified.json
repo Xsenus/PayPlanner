@@ -1176,11 +1176,11 @@
     }
   ],
   "expectedBaselineMigrationIdsSha256": "bf2b5530e4ad9c54a2b91d110c65a52df453d22a971daabae9495184d1b9e55a",
-  "expectedReleaseCatalogSha256": "76cf0abe2f641ae1aca1aedb60224b405ab71ae6a1a9bbb78f9edf2436a4441a",
+  "expectedReleaseCatalogSha256": "b8085f4c2f52d8ef55c02b15ae68f2f671561b495ecfb94360887c19b753e9be",
   "expectedReleaseSeeds": [
     {
       "releaseId": "2026-12-02-unified-release",
-      "version": "1.14.956",
+      "version": "1.14.953",
       "releasedAt": "2026-12-02T05:00:00Z",
       "title": "Расторжение, рассрочка и клиентский кабинет",
       "summary": "В карточке договора можно оформить расторжение и сверить расчёты. В счёте можно задать свой график взносов. В клиентском кабинете уточнены права доступа к срокам и документам.",

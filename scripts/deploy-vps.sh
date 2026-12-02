@@ -64,7 +64,7 @@ if current_baseline:
         '7b2a1da78b976c3e0b6f8b1e8613d9576e0e0359':'c2c25d37f45baa3952648274eaceeb5b49419e93e313eaa320ce4cb0b0407150',
         '0132ebfd3a296dce168756cf5735f2a25a500d3c':'8e20d2882de30f0bda2da30499d02b86b06ba1f06927e4d99bef78725cb87863'}
     if isinstance(c['expectedMigration'],str) and c['expectedMigration'].startswith('20261130180407_AddContractTerminationProcessesPostgreSql+'):
-        accepted_baselines={'0132ebfd3a296dce168756cf5735f2a25a500d3c':'3f73be6de4e5c880d0792035a7a8c21ff0e430b7acff7fa7376d559edd8c1cdb'}
+        accepted_baselines={'0132ebfd3a296dce168756cf5735f2a25a500d3c':'61f67ba93a32e57debe9dd873c0ca78ccb744f09c2e3687642981f060db14951'}
     need(old in accepted_baselines and hashlib.sha256(baseline_bytes).hexdigest()==accepted_baselines[old],
         'Reassess changed production baseline')
 need(re.fullmatch('[0-9]{8}T[0-9]{6}Z',c['backupUtc'] or ''),'Explicit backup identity required')

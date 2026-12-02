@@ -11,7 +11,7 @@ const candidateDeltaFileSha = '9e67d6e315ac1bf11f05ffb324de4584842954844df7e627e
 const actAnnualMigration = '20261111140010_AddActAnnualNumberingPostgreSql';
 const actAnnualReviewSha = '9178f693eb92ce8cd66a6825e12f32efbfc2c8ac876a24ed56c890ec9dcce918';
 const unifiedFirstMigration = '20261130180407_AddContractTerminationProcessesPostgreSql';
-const unifiedReviewSha = '39d9555a31fb7aa7bf05014ffe7cc81fffc640814e9d9e7f6758e289d1a6fd2c';
+const unifiedReviewSha = '7c59cd1631149441035d240fc2f50a6b928e99052100c6e07f064adfc0f0e3bc';
 const canonicalHash = value => sha256(canonicalBytes(value).subarray(0, -1));
 
 export function fileHash(path) {
