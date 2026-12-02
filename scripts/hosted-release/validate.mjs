@@ -207,7 +207,7 @@ export function validateHostedRelease({ entry, checks, shard, legacy }) {
       requireCommand(job, former.name, command);
       const environment = { ...former.env };
       if (discoversPlan) environment.PAYPLANNER_TEST_TIMINGS = 'payplanner-test-timings.json';
-      if (former.name === 'Build backend with analyzers') {
+      if (['Build backend with analyzers', 'Verify all Migrations analyzer formatting'].includes(former.name)) {
         environment.DOTNET_GCHeapHardLimit = '300000000';
       }
       assert.deepEqual({ ...step(job, former.name).env }, environment, `Test inputs differ for ${former.name}`);
