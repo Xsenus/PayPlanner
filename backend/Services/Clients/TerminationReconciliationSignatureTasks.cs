@@ -187,10 +187,44 @@ public static class TerminationReconciliationSignatureTasks
             "Отправка итогового акта не подтверждена спустя семь дней после срока. Проверьте её статус в карточке договора. Есть риск претензий клиента.",
             TerminationFinalActTasks.SendEscalationReminder, ct);
 
+    internal static async Task<TaskJournalItem?> CreateRefundDetailsTaskAsync(PaymentContext db, Guid versionId,
+        int caseId, int actorId, DateTime now, CancellationToken ct)
+    {
+        var subject = (await ReadSubjectAsync(db, versionId, ct)) with { CaseId = caseId };
+        var responsible = await db.ClientCases.AsNoTracking().Where(item => item.Id == caseId)
+            .Select(item => item.ResponsibleUserId).SingleAsync(ct);
+        var assignee = await ReadAssigneeAsync(db, subject, responsible, actorId, canRecordResponse: false, ct,
+            requireVisibleCase: true, requireRefundPreparationAccess: true);
+        if (assignee is null) return null;
+        var due = await WorkingDayDeadline.CalculateAsync(db, now, assignee.Id, days: 2, ct);
+        var task = BuildTask(subject, assignee, due, now, escalation: false);
+        task.Title = "Получить реквизиты клиента для возврата";
+        task.Description = $"Запросите реквизиты по согласованному с клиентом каналу. Сохраните подтверждение в деле № {caseId} и выберите документ в разделе возврата договора /contracts/{subject.ContractId}.";
+        task.RemindersJson = JsonSerializer.Serialize(new[] { TerminationRefundControl.DetailsDueReminder });
+        task.ChannelsJson = """["inApp","max"]""";
+        return task;
+    }
+
+    internal static async Task<bool> CanReceiveRefundDetailsReminderAsync(PaymentContext db, Guid versionId,
+        int caseId, int userId, CancellationToken ct)
+    {
+        var subject = (await ReadSubjectAsync(db, versionId, ct)) with { CaseId = caseId };
+        var assignee = await ReadAssigneeAsync(db, subject, userId, null, canRecordResponse: false, ct,
+            requireVisibleCase: true, requireRefundPreparationAccess: true);
+        return assignee?.Id == userId;
+    }
+
+    internal static Task<TaskJournalItem?> CreateRefundDetailsEscalationTaskAsync(PaymentContext db, Guid versionId,
+        int caseId, int ownerId, int detailsTaskId, DateTime now, CancellationToken ct)
+        => CreateSettlementEscalationAsync(db, versionId, ownerId, now, "Проверить ожидание реквизитов для возврата",
+            $"Реквизиты не подтверждены за пять дней. Уточните статус по задаче № {detailsTaskId}. Если клиент согласен оставить переплату на балансе, приложите письменное согласие в карточке договора.",
+            TerminationRefundControl.DetailsEscalationReminder, ct, caseId);
+
     private static async Task<TaskJournalItem?> CreateSettlementEscalationAsync(PaymentContext db, Guid versionId,
-        int ownerId, DateTime now, string title, string description, string reminderKey, CancellationToken ct)
+        int ownerId, DateTime now, string title, string description, string reminderKey, CancellationToken ct, int? caseId = null)
     {
         var subject = await ReadSubjectAsync(db, versionId, ct);
+        if (caseId.HasValue) subject = subject with { CaseId = caseId };
         var routes = await ReadDepartmentRoutesAsync(db, ct);
         var managerId = await ReadManagerIdAsync(db, ownerId, routes, ct);
         var manager = await ReadAssigneeAsync(db, subject, managerId, null, canRecordResponse: false, ct,
@@ -205,10 +239,11 @@ public static class TerminationReconciliationSignatureTasks
     }
 
     internal static async Task<bool> CanReceiveSettlementEscalationAsync(PaymentContext db, Guid versionId, int ownerId,
-        int recipientId, CancellationToken ct)
+        int recipientId, CancellationToken ct, int? caseId = null)
     {
         if (ownerId == recipientId || !await CanOverseeTerminationResponseAsync(db, ownerId, recipientId, ct)) return false;
         var subject = await ReadSubjectAsync(db, versionId, ct);
+        if (caseId.HasValue) subject = subject with { CaseId = caseId };
         var recipient = await ReadAssigneeAsync(db, subject, recipientId, null, canRecordResponse: false, ct, requireVisibleCase: true);
         return recipient?.Id == recipientId;
     }
@@ -274,17 +309,19 @@ public static class TerminationReconciliationSignatureTasks
 
     private static async Task<Assignee?> ReadAssigneeAsync(PaymentContext db, Subject subject, int? preferredId, int? fallbackId,
         bool canRecordResponse, CancellationToken ct, int? excludedUserId = null, bool requireCompleteWorkAccess = false,
-        bool requireVisibleCase = false)
+        bool requireVisibleCase = false, bool requireRefundPreparationAccess = false)
     {
         var partySection = subject.ClientId.HasValue ? RolePermissionCatalog.Clients : RolePermissionCatalog.LegalEntities;
         var candidates = await db.Users.AsNoTracking().Where(user => user.IsActive && user.IsApproved && user.Role != null
                 && user.Id != excludedUserId
                 && (user.Role.Name.ToLower() == "admin" || (user.Id == preferredId || user.Id == fallbackId) && user.IsEmployee
                     && user.CompanyAccesses.Any(access => access.LegalEntityId == subject.CompanyId)
-                    && user.Role.Permissions.Any(p => p.Section == RolePermissionCatalog.Tasks && p.CanView && p.CanEdit)
+                    && user.Role.Permissions.Any(p => p.Section == RolePermissionCatalog.Tasks && p.CanView && p.CanEdit
+                        && (!requireRefundPreparationAccess || p.CanCreate))
                     && user.Role.Permissions.Count(p => p.CanView && p.ViewScope == DataVisibilityScope.All
                         && (p.Section == RolePermissionCatalog.Acts && (!canRecordResponse || p.CanEdit)
-                            || p.Section == RolePermissionCatalog.Accounts || p.Section == RolePermissionCatalog.Payments)) == 3))
+                            || (p.Section == RolePermissionCatalog.Accounts || p.Section == RolePermissionCatalog.Payments)
+                                && (!requireRefundPreparationAccess || p.CanEdit))) == 3))
             .OrderByDescending(user => user.Id == preferredId).ThenByDescending(user => user.Id == fallbackId).ThenBy(user => user.Id)
             .Select(user => new { user.Id, user.FullName, IsAdmin = user.Role!.Name.ToLower() == "admin" }).Take(3).ToArrayAsync(ct);
         foreach (var candidate in candidates)
@@ -293,7 +330,7 @@ public static class TerminationReconciliationSignatureTasks
             var principal = new ClaimsPrincipal(new ClaimsIdentity(
                 [new Claim(ClaimTypes.NameIdentifier, candidate.Id.ToString(CultureInfo.InvariantCulture))], "termination-follow-up"));
             var contracts = await db.ResolveSectionAccessAsync(principal, RolePermissionCatalog.Contracts, ct, requireApprovedUser: true);
-            if (contracts?.Permission?.CanView != true || canRecordResponse && !contracts.Permission.CanEdit
+            if (contracts?.Permission?.CanView != true || (canRecordResponse || requireRefundPreparationAccess) && !contracts.Permission.CanEdit
                 || !await db.Contracts.AsNoTracking().ApplyContractVisibility(contracts.Visibility).AnyAsync(item => item.Id == subject.ContractId, ct))
                 continue;
             var party = await db.ResolveSectionAccessAsync(principal, partySection, ct, requireApprovedUser: true);

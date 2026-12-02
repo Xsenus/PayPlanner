@@ -16,5 +16,8 @@ public sealed record ContractTerminationRefundReceiptDto(int TaskId, decimal Amo
 public sealed record ContractTerminationRefundOrderDto(int TaskId, DateTime DueAtUtc, string? Number, DateOnly? OrderDate,
     bool CanRecord);
 
+public sealed record ContractTerminationRefundDetailsRequestDto(int TaskId, string Assignee, DateTime DueAtUtc,
+    DateTime RequestedAtUtc, string Letter, ContractTerminationConfirmationDto? Confirmation, bool CanConfirm, bool SuggestBalanceCredit);
+
 public sealed record ContractTerminationRefundDto(ContractTerminationRefundOfferDto? Offer,
-    ContractTerminationRefundReceiptDto? Receipt, string Message);
+    ContractTerminationRefundReceiptDto? Receipt, string Message, ContractTerminationRefundDetailsRequestDto? DetailsRequest = null);
