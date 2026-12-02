@@ -48,7 +48,9 @@ def measure():
             results[key] = query(ast.literal_eval(statement.value.args[0]))
         elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) and target.value.id == "schema_objects":
             results["schemaObjects"][ast.literal_eval(target.slice)] = query(ast.literal_eval(statement.value.args[0]))
-    assert len(results["schemaObjects"]) == 9
+    assert set(results["schemaObjects"]) == {
+        "relations", "constraints", "indexes", "triggers", "routines", "sequences", "policies", "types",
+    }
     return results
 
 
