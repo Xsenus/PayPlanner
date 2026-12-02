@@ -512,6 +512,7 @@ public sealed class TaskJournalAutomationSchedulerService : BackgroundService
             ClientId = owner.ClientId,
             LegalEntityId = owner.LegalEntityId,
             ClientCaseId = clientCase.Id,
+            ClientBillingClassification = TaskClientBillingClassification.Internal,
             ObjectName = BuildObjectName(owner.Name, clientCase.Title),
             Title = "Проверить движение по делу",
             Description = BuildAutomationTaskDescription(isEscalated),

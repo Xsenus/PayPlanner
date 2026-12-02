@@ -7066,6 +7066,48 @@ public partial class TasksControllerTests : IDisposable
     }
 
     [Fact]
+    public async Task TaskJournalAutomationScheduler_CreatesUnpaidControlTaskEvenWithActiveContract()
+    {
+        await using var db = await CreateContextAsync();
+        var assignee = await CreateAdminUserAsync(db, "autocontrol-billing@example.com", "Ответственный");
+        var client = await CreateClientAsync(db, "Клиент с действующим договором");
+        client.ResponsibleUserId = assignee.Id;
+        var clientCase = await CreateCaseAsync(db, client.Id, "Дело с автоконтролем");
+        clientCase.CreatedAt = DateTime.UtcNow.AddDays(-20);
+
+        var contract = new Contract
+        {
+            Number = "АВТОКОНТРОЛЬ-1",
+            Date = DateTime.UtcNow.Date.AddDays(-10),
+            Status = ContractStatus.Concluded,
+            BillingMode = ContractBillingMode.Fixed,
+        };
+        contract.ClientContracts.Add(new ClientContract { ClientId = client.Id });
+        db.Contracts.Add(contract);
+        await db.SaveChangesAsync();
+
+        var (scheduler, provider) = CreateAutomationScheduler(db, new Dictionary<string, string?>
+        {
+            ["TaskJournal:Automation:Enabled"] = "true",
+            ["TaskJournal:Automation:InactiveDays"] = "14",
+        });
+        using (provider)
+        {
+            var result = await scheduler.RunOnceAsync(CancellationToken.None);
+            Assert.Null(result.Error);
+            Assert.Equal(1, result.CreatedCount);
+        }
+
+        var task = await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.ClientCaseId == clientCase.Id);
+        Assert.Equal(client.Id, task.ClientId);
+        Assert.Equal(TaskClientBillingClassification.Internal, task.ClientBillingClassification);
+        Assert.Null(task.BillingContractId);
+        Assert.Null(task.BillingModeSnapshot);
+        Assert.Null(task.BillingInvoiceId);
+        Assert.Equal(0, await TaskBillingClassificationBackfillService.EnsureLegacyTasksClassifiedAsync(db));
+    }
+
+    [Fact]
     public async Task TaskJournalAutomationScheduler_ConcurrentRunsCreateSingleControlCycle()
     {
         await using var db = await CreateContextAsync();
