@@ -1,0 +1,54 @@
+name: PayPlanner unified PostgreSQL schema qualification
+on:
+  push:
+    branches: [release/unified-20261202-schema]
+permissions:
+  contents: read
+jobs:
+  review-schema:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_DB: payplanner
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres -d payplanner"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 15
+    env:
+      BackgroundServices__Enabled: "false"
+      Email__Enabled: "false"
+      SCHEMA_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "9.0.x"
+      - name: Build the migration assembly
+        run: |
+          dotnet tool restore
+          dotnet build backend/PayPlanner.Api.csproj --configuration Release -m:1 -p:UseSharedCompilation=false
+      - name: Generate both parts of the PostgreSQL update
+        run: |
+          mkdir "$RUNNER_TEMP/payplanner-schema"
+          marker=20261111140010_AddActAnnualNumberingPostgreSql
+          export PAYPLANNER_PG_MIGRATIONS_CONNECTION='Host=127.0.0.1;Database=payplanner;Username=postgres'
+          dotnet ef migrations script 0 "$marker" --context PostgreSqlPaymentContext --project backend/PayPlanner.Api.Migrations/PayPlanner.Api.Migrations.csproj --startup-project backend/PayPlanner.Api.csproj --no-build --configuration Release --output "$RUNNER_TEMP/payplanner-schema/installed.sql"
+          dotnet ef migrations script "$marker" --context PostgreSqlPaymentContext --project backend/PayPlanner.Api.Migrations/PayPlanner.Api.Migrations.csproj --startup-project backend/PayPlanner.Api.csproj --no-build --configuration Release --output "$RUNNER_TEMP/payplanner-schema/candidate.sql"
+      - name: Replay the update against an empty database and measure the exact schema delta
+        run: python3 scripts/qualify-unified-schema.py "$RUNNER_TEMP/payplanner-schema"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: payplanner-unified-synthetic-schema
+          path: |
+            ${{ runner.temp }}/payplanner-schema/schema-delta.json
+            ${{ runner.temp }}/payplanner-schema/qualification.json
+          if-no-files-found: error
+          retention-days: 5
