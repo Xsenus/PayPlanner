@@ -35,7 +35,8 @@ export function useRolePermissions(roleId?: number | null) {
       if (detail?.source === 'realtime'
         && (detail.reason === 'reconnected' || detail.reason === 'role-permissions-changed'
           || detail.notificationType === 'calendarAccessChanged')) {
-        void refreshRolePermissionsAfterSignal(roleId, event);
+        // Explicit access changes can affect server visibility even when the role DTO is identical.
+        void refreshRolePermissionsAfterSignal(roleId, event, detail.reason !== 'reconnected');
       }
     };
     window.addEventListener('focus', refresh);

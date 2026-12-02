@@ -9,8 +9,10 @@ import type {
 import { toDateInputValue } from './dateUtils';
 
 export const INSTALLMENT_PAYMENT_MARKER = '[pp:installment-payment]';
+export const MAX_INSTALLMENT_PAYMENTS = 60;
 
 export interface InstallmentPaymentMetadata {
+  isManual?: boolean;
   sequence: number;
   total: number;
   downPayment: number;
@@ -25,6 +27,54 @@ export interface InstallmentPaymentMetadata {
   baseMonthlyPayment?: number | null;
   roundedMonthlyPayment?: number | null;
   item: InstallmentPlanItemInput;
+}
+
+function readAmountCents(value: string): number {
+  const match = /^(\d+)(?:[,.](\d{1,2}))?$/.exec(value.replace(/\s/g, ''));
+  return match ? Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0')) : NaN;
+}
+
+export function buildManualInstallmentPlan(total: string, rows: { date: string; amount: string }[]): {
+  plan: InstallmentPlanInput | null;
+  enteredAmount: number;
+} {
+  const totalCents = readAmountCents(total);
+  const entries = rows.map(({ date, amount }) => ({ date, cents: readAmountCents(amount) }));
+  const enteredCents = entries.reduce((sum, entry) => sum + (Number.isSafeInteger(entry.cents) ? entry.cents : 0), 0);
+  const enteredAmount = enteredCents / 100;
+  if (!Number.isSafeInteger(totalCents) || totalCents <= 0 || enteredCents !== totalCents
+    || !entries.length || entries.length > MAX_INSTALLMENT_PAYMENTS
+    || entries.some(({ date, cents }) => {
+      const parsedDate = new Date(`${date}T00:00:00Z`);
+      return !Number.isSafeInteger(cents) || cents <= 0
+        || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date <= '0001-01-01'
+        || !Number.isFinite(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date;
+    })) {
+    return { plan: null, enteredAmount };
+  }
+
+  entries.sort((left, right) => left.date.localeCompare(right.date));
+  let balanceCents = totalCents;
+  const items = entries.map(({ date, cents }, index) => {
+    balanceCents -= cents;
+    return { sequence: index + 1, date, principal: cents / 100, payment: cents / 100, interest: 0, balance: balanceCents / 100 };
+  });
+  return {
+    plan: {
+      isManual: true,
+      total: totalCents / 100,
+      downPayment: 0,
+      annualRate: 0,
+      months: items.length,
+      startDate: items[0].date,
+      roundingMode: 'none',
+      toPay: totalCents / 100,
+      overpay: 0,
+      loanAmount: totalCents / 100,
+      items,
+    },
+    enteredAmount,
+  };
 }
 
 function normalizeNumber(value: unknown): number {
@@ -137,6 +187,7 @@ export function parseInstallmentPaymentMetadata(systemNotes?: string | null): In
     const roundedMonthlyPayment = readMetadataField(parsed, 'roundedMonthlyPayment');
 
     return {
+      ...(readMetadataField(parsed, 'isManual') === true ? { isManual: true } : {}),
       sequence,
       total: normalizeNumber(readMetadataField(parsed, 'total')),
       downPayment: normalizeNumber(readMetadataField(parsed, 'downPayment')),
@@ -205,6 +256,7 @@ export function deriveInstallmentPlanFromPayments(payments: Payment[], replacedD
     : metadataItems.map(({ metadata }) => ({ ...metadata.item }));
 
   return {
+    ...(first.isManual ? { isManual: true } : {}),
     total: first.total,
     downPayment: first.downPayment,
     annualRate: first.annualRate,

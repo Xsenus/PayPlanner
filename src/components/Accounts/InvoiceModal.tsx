@@ -426,6 +426,7 @@ const INVOICE_DRAFT_CONFLICT = 'Счёт изменился после нача�
 
 function invoiceEditorPlanKey(plan: InstallmentPlanInput | null): string {
   return JSON.stringify(plan && {
+    isManual: plan.isManual === true,
     total: plan.total, downPayment: plan.downPayment, annualRate: plan.annualRate, months: plan.months,
     startDate: plan.startDate, roundingMode: plan.roundingMode ?? 'none', roundingStep: plan.roundingStep ?? null,
     toPay: plan.toPay, overpay: plan.overpay, loanAmount: plan.loanAmount ?? null,

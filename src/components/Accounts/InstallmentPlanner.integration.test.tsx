@@ -1,7 +1,7 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import type { Client } from '../../types';
+import type { Client, InstallmentPlanInput } from '../../types';
 import { InstallmentPlanner } from './InstallmentPlanner';
 
 const {
@@ -132,6 +132,85 @@ describe('InstallmentPlanner integration', () => {
     await screen.findByText('Платежей в графике: 2');
     expect(calculateInstallmentMock).toHaveBeenCalledTimes(1);
     expect(onSavePayments).not.toHaveBeenCalled();
+  });
+
+  it('recalculates the existing schedule from the current invoice amount', async () => {
+    const user = userEvent.setup();
+    const onApplyPlan = vi.fn();
+    confirmMock.mockResolvedValue(true);
+    const oldPlan: InstallmentPlanInput = {
+      total: 78000, downPayment: 0, annualRate: 0, months: 2, startDate: '2026-11-20', toPay: 78000, overpay: 0,
+      items: [
+        { sequence: 1, date: '2026-11-20', principal: 39000, payment: 39000, interest: 0, balance: 39000 },
+        { sequence: 2, date: '2026-12-20', principal: 39000, payment: 39000, interest: 0, balance: 0 },
+      ],
+    };
+    calculateInstallmentMock.mockResolvedValue({
+      toPay: 80500, overpay: 0, loanAmount: 80500,
+      items: [
+        { date: '2026-11-20', principal: 40250, payment: 40250, interest: 0, balance: 40250 },
+        { date: '2026-12-20', principal: 40250, payment: 40250, interest: 0, balance: 0 },
+      ],
+    });
+    render(<InstallmentPlanner mode="invoice" initialTotal={80500} initialPlan={oldPlan}
+      onApplyPlan={onApplyPlan} onCancel={vi.fn()} />);
+
+    expect(screen.getByLabelText('Сумма счета')).toHaveProperty('value', '80 500,00');
+    const save = screen.getByRole('button', { name: 'Сохранить' });
+    expect(save).toHaveProperty('disabled', true);
+    expect(onApplyPlan).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Пересчитать график' }));
+    expect(calculateInstallmentMock).toHaveBeenCalledWith(expect.objectContaining({
+      total: 80500, months: 2, startDate: '2026-11-20',
+    }));
+    await waitFor(() => expect(save).toHaveProperty('disabled', false));
+    await user.click(save);
+    await waitFor(() => expect(onApplyPlan).toHaveBeenCalledOnce());
+    expect(onApplyPlan).toHaveBeenCalledWith(expect.objectContaining({
+      total: 80500,
+      items: [expect.objectContaining({ payment: 40250 }), expect.objectContaining({ payment: 40250 })],
+    }));
+  });
+
+  it('saves exact manual amounts and dates with the invoice, without an automatic calculation', async () => {
+    const user = userEvent.setup();
+    const onApplyPlan = vi.fn();
+    confirmMock.mockResolvedValue(true);
+    const props = {
+      mode: 'invoice' as const, initialTotal: 50000, initialStartDate: '2026-11-20',
+      onApplyPlan, onCancel: vi.fn(),
+    };
+    const { unmount } = render(<InstallmentPlanner {...props} />);
+
+    await user.click(screen.getByRole('combobox', { name: /Способ расчёта/ }));
+    await user.click(screen.getByRole('option', { name: 'Вручную' }));
+    await user.type(screen.getByLabelText('Сумма платежа 1'), '40 000');
+    await user.type(screen.getByLabelText('Сумма платежа 2'), '9999,99');
+    const secondDate = screen.getByLabelText('Дата платежа 2', { selector: 'input' });
+    const save = screen.getByRole('button', { name: 'Сохранить' });
+    fireEvent.change(secondDate, { target: { value: '2026-12-03' } });
+    expect(save).toHaveProperty('disabled', true);
+    const secondAmount = screen.getByLabelText('Сумма платежа 2');
+    await user.clear(secondAmount);
+    await user.type(secondAmount, '10000');
+    await user.click(save);
+
+    expect(calculateInstallmentMock).not.toHaveBeenCalled();
+    await waitFor(() => expect(onApplyPlan).toHaveBeenCalledTimes(1));
+    const plan = onApplyPlan.mock.calls[0][0];
+    expect(plan).toMatchObject({
+      isManual: true, total: 50000, toPay: 50000, roundingMode: 'none', overpay: 0,
+      items: [
+        { sequence: 1, date: '2026-11-20', payment: 40000, principal: 40000, interest: 0, balance: 10000 },
+        { sequence: 2, date: '2026-12-03', payment: 10000, principal: 10000, interest: 0, balance: 0 },
+      ],
+    });
+
+    unmount();
+    render(<InstallmentPlanner {...props} initialPlan={plan} />);
+    expect(screen.getByLabelText('Сумма платежа 1')).toHaveProperty('value', '40 000,00');
+    expect(screen.getByLabelText('Дата платежа 2', { selector: 'input' })).toHaveProperty('value', '2026-12-03');
   });
 
   it('does not attach a case from calculator mode when case access is closed', async () => {

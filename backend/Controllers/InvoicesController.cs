@@ -6,6 +6,7 @@ using System.Net;
 using System.IO;
 using System.Security.Claims;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -5331,6 +5332,13 @@ public partial class InvoicesController : ControllerBase
         IReadOnlyCollection<int> responsibleIds,
         CancellationToken ct)
     {
+        var replacePlan = ShouldReplaceInstallmentPlan(request);
+        if (replacePlan && request.InstallmentPlan is { IsManual: true } manualPlan
+            && !manualPlan.HasValidManualSchedule(invoicePayment.Amount))
+        {
+            return BadRequest("Проверьте даты и суммы ручного графика. Итог платежей должен совпадать с суммой счёта.");
+        }
+
         var invoiceEntityId = invoicePayment.InvoiceId ?? invoicePayment.Invoice?.Id;
         if (!invoiceEntityId.HasValue || invoiceEntityId.Value <= 0)
         {
@@ -5360,7 +5368,7 @@ public partial class InvoicesController : ControllerBase
             .ThenBy(payment => payment.Id)
             .ToList();
 
-        if (!ShouldReplaceInstallmentPlan(request))
+        if (!replacePlan)
         {
             SyncGeneratedInstallmentBindings(invoicePayment, existingInstallmentPayments.Select(item => item.Payment).ToList(), responsibleIds);
             return null;
@@ -6117,6 +6125,7 @@ public partial class InvoicesController : ControllerBase
 
         var payload = new InstallmentPaymentMetadataDto
         {
+            IsManual = plan.IsManual,
             Sequence = item.Sequence,
             Total = Math.Max(plan.Total, 0),
             DownPayment = Math.Max(plan.DownPayment, 0),
@@ -7739,6 +7748,9 @@ public partial class InvoicesController : ControllerBase
 
     private sealed class InstallmentPaymentMetadataDto
     {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool IsManual { get; init; }
+
         public int Sequence { get; init; }
         public decimal Total { get; init; }
         public decimal DownPayment { get; init; }

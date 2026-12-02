@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { apiServiceMock, resetApiServiceMock } from '../test/apiMock';
+import { refreshRolePermissions, subscribeOnPermissionsChange } from '../services/permissionsService';
 import { defaultRolePermissions, type RolePermissions } from '../types/permissions';
 import { useRolePermissions, useRolePermissionsLoaded } from './useRolePermissions';
 
@@ -114,6 +115,58 @@ describe('useRolePermissions', () => {
       detail: { source: 'realtime', reason: 'reconnected' },
     })));
     await waitFor(() => expect(result.current.tasks.canView).toBe(false));
+  });
+
+  it('does not signal a permission change on focus or reconnect when access is the same', async () => {
+    const roleId = 9027;
+    const permissions = permissionsWithTaskScope(true, 'all');
+    apiServiceMock.getRolePermissions.mockResolvedValue({
+      ...permissions, calendar: { ...permissions.calendar, visibleUserIds: [8, 7] },
+    });
+    renderHook(() => useRolePermissions(roleId));
+    await act(async () => { await refreshRolePermissions(roleId); });
+    const onChange = vi.fn();
+    const unsubscribe = subscribeOnPermissionsChange(onChange);
+    try {
+      apiServiceMock.getRolePermissions.mockClear();
+      apiServiceMock.getRolePermissions.mockResolvedValue({
+        ...permissions, calendar: { ...permissions.calendar, visibleUserIds: [7, 8] },
+      });
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        await refreshRolePermissions(roleId);
+      });
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent('payplanner:user-notifications-changed', {
+          detail: { source: 'realtime', reason: 'reconnected' },
+        }));
+        await refreshRolePermissions(roleId);
+      });
+      expect(apiServiceMock.getRolePermissions).toHaveBeenCalledTimes(2);
+      expect(onChange).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('still signals an explicit access change even when the role permissions response is unchanged', async () => {
+    const roleId = 9028;
+    apiServiceMock.getRolePermissions.mockResolvedValue(permissionsWithTaskScope(true, 'all'));
+    renderHook(() => useRolePermissions(roleId));
+    await act(async () => { await refreshRolePermissions(roleId); });
+    const onChange = vi.fn();
+    const unsubscribe = subscribeOnPermissionsChange(onChange);
+    try {
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent('payplanner:user-notifications-changed', {
+          detail: { source: 'realtime', reason: 'created', notificationType: 'calendarAccessChanged' },
+        }));
+        await refreshRolePermissions(roleId);
+      });
+      expect(onChange).toHaveBeenCalledExactlyOnceWith(roleId);
+    } finally {
+      unsubscribe();
+    }
   });
 
   it('refreshes when the server signals a change to this user’s role', async () => {
