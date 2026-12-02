@@ -1,0 +1,63 @@
+# Состояние локальных веток PayPlanner
+
+Состояние на 2 декабря 2026 года.
+
+Последний коммит указывает состояние ветки до публикации. Ссылки открывают сохранённые ветки и снимки локальных изменений. Исходные коммиты входят в опубликованные ветки. Проверки выпуска для архивных снимков не запускались.
+
+## Ветки
+
+| Ветка | Последний коммит | Состояние | Копия на GitHub |
+| --- | --- | --- | --- |
+| ci/cases-v2-pilot-report | `9d1b87d95` Проверить назначение раннеров и готовые результаты пилота | Отдельная история, сохранено файлов с локальными изменениями 1 | [archive/20261202/branches/ci/cases-v2-pilot-report](https://github.com/Xsenus/PayPlanner/tree/archive/20261202/branches/ci/cases-v2-pilot-report) |
+| ci/cases-v2-runner-pilot | `463b4aa0f` Добавить пилот двух Windows-раннеров для тестов дел | Отдельная история | [ci/cases-v2-runner-pilot](https://github.com/Xsenus/PayPlanner/tree/ci/cases-v2-runner-pilot) |
+| ci/cases-v2-sqlite-optimization | `c73cf3dcf` Пересобрать тестовый проект после замены исходника | Отдельная история | [ci/cases-v2-sqlite-optimization](https://github.com/Xsenus/PayPlanner/tree/ci/cases-v2-sqlite-optimization) |
+| ci/full-release-ci-diagnostic | `c4e559e39` Проверить UTF-8 в процессе запуска тестов | Отдельная история | [ci/full-release-ci-diagnostic](https://github.com/Xsenus/PayPlanner/tree/ci/full-release-ci-diagnostic) |
+| ci/full-release-ci-pilot | `cba284c36` Учесть локаль и пути Windows в полном CI | Отдельная история | [ci/full-release-ci-pilot](https://github.com/Xsenus/PayPlanner/tree/ci/full-release-ci-pilot) |
+| ci/full-release-ci-recovery | `05978e8ab` Сохранить UTF-8 в проверках восстановления CRM | Отдельная история, сохранено файлов с локальными изменениями 1 | [archive/20261202/branches/ci/full-release-ci-recovery](https://github.com/Xsenus/PayPlanner/tree/archive/20261202/branches/ci/full-release-ci-recovery) |
+| ci/postgres-fixture-profile | `202fea943` Исправить чтение строки тестового PostgreSQL | Отдельная история | [ci/postgres-fixture-profile](https://github.com/Xsenus/PayPlanner/tree/ci/postgres-fixture-profile) |
+| ci/release-performance-profile | `1caa9c50a` Замерить PostgreSQL и проверки миграций параллельно | Отдельная история | [ci/release-performance-profile](https://github.com/Xsenus/PayPlanner/tree/ci/release-performance-profile) |
+| feature/act-annual-111126 | `6afa98de5` Дать сборке выпуска время на полный цикл анализаторов | Исходный коммит есть в main, сохранено файлов с локальными изменениями 59 | [feature/act-annual-111126](https://github.com/Xsenus/PayPlanner/tree/feature/act-annual-111126) |
+| feature/andrey-crm-131126 | `f37751665` Показывать сохранённый повтор задач в карточке и журнале | Отдельная история | [feature/andrey-crm-131126](https://github.com/Xsenus/PayPlanner/tree/feature/andrey-crm-131126) |
+| feature/automation-user-preference | `63d55e895` Исправлена панель автоконтроля задач | Отдельная история | [feature/automation-user-preference](https://github.com/Xsenus/PayPlanner/tree/feature/automation-user-preference) |
+| feature/backend-balanced-scheduling | `46a5b3f11` Проверить баланс последовательных backend-тестов | Отдельная история | [feature/backend-balanced-scheduling](https://github.com/Xsenus/PayPlanner/tree/feature/backend-balanced-scheduling) |
+| feature/backend-slow-groups | `3b47d445e` Сравнить профили PostgreSQL на медленных группах тестов | Отдельная история | [feature/backend-slow-groups](https://github.com/Xsenus/PayPlanner/tree/feature/backend-slow-groups) |
+| feature/cash-order-basis | `7a8d5c4b0` Исправлено основание нового кассового ордера | Отдельная история | [feature/cash-order-basis](https://github.com/Xsenus/PayPlanner/tree/feature/cash-order-basis) |
+| feature/ci-release-performance | `c1416095b` Сократить ожидание проверок выпуска | Отдельная история | [feature/ci-release-performance](https://github.com/Xsenus/PayPlanner/tree/feature/ci-release-performance) |
+| feature/contract-documents-121126 | `6afa98de5` Дать сборке выпуска время на полный цикл анализаторов | Исходный коммит есть в main, сохранено файлов с локальными изменениями 6 | [feature/contract-documents-121126](https://github.com/Xsenus/PayPlanner/tree/feature/contract-documents-121126) |
+| feature/deployment-active-preflight | `6bdba3c52` Учесть точную структуру ограничений PostgreSQL 18 | Отдельная история | [feature/deployment-active-preflight](https://github.com/Xsenus/PayPlanner/tree/feature/deployment-active-preflight) |
+| feature/financial-attempt-recovery | `5dd667461` Защищено восстановление сохранения платежа | Исходный коммит есть в main, сохранено файлов с локальными изменениями 137 | [feature/financial-attempt-recovery](https://github.com/Xsenus/PayPlanner/tree/feature/financial-attempt-recovery) |
+| feature/financial-doc04-doc08 | `76cb74382` Исправлена дата нового кассового ордера | Отдельная история | [feature/financial-doc04-doc08](https://github.com/Xsenus/PayPlanner/tree/feature/financial-doc04-doc08) |
+| feature/home-111126 | `297abd140` Включить эталонную схему в проверку выпуска на Linux | Исходный коммит есть в main, сохранено файлов с локальными изменениями 54, оставлено локально файлов 1 | [feature/home-111126](https://github.com/Xsenus/PayPlanner/tree/feature/home-111126) |
+| feature/manual-invoice-installments-181126 | `109f69cca` Пересчитывать рассрочку по текущей сумме счёта | Отдельная история | [feature/manual-invoice-installments-181126](https://github.com/Xsenus/PayPlanner/tree/feature/manual-invoice-installments-181126) |
+| feature/release-compiler-benchmark | `748c870b7` Сравнить профили компиляции backend с анализаторами | Отдельная история | [feature/release-compiler-benchmark](https://github.com/Xsenus/PayPlanner/tree/feature/release-compiler-benchmark) |
+| feature/release-shard-benchmark | `e28bea0af` Сверить сохранённые результаты пилота в CI | Отдельная история | [feature/release-shard-benchmark](https://github.com/Xsenus/PayPlanner/tree/feature/release-shard-benchmark) |
+| feature/task-time-tracking | `02a37c761` Добавлен личный учёт времени задач | Отдельная история | [feature/task-time-tracking](https://github.com/Xsenus/PayPlanner/tree/feature/task-time-tracking) |
+| fix/calendar-access-refresh-251126 | `6081078fd` Сохранить журнал задач при перепроверке прав | Отдельная история | [fix/calendar-access-refresh-251126](https://github.com/Xsenus/PayPlanner/tree/fix/calendar-access-refresh-251126) |
+| fix/contract-termination-review-261201 | `ec04b6953` Передавать руководителю просрочку подготовки поручения | Исходный коммит есть в main, сохранено файлов с локальными изменениями 5 | [fix/contract-termination-review-261201](https://github.com/Xsenus/PayPlanner/tree/fix/contract-termination-review-261201) |
+| fix/court-instance-binding-status-181126 | `575729226` Учитывать судебные реквизиты в сохранённой инстанции | Отдельная история | [fix/court-instance-binding-status-181126](https://github.com/Xsenus/PayPlanner/tree/fix/court-instance-binding-status-181126) |
+| fix/invoice-print-pdf-171126 | `f37751665` Показывать сохранённый повтор задач в карточке и журнале | Отдельная история, сохранено файлов с локальными изменениями 8 | [fix/invoice-print-pdf-171126](https://github.com/Xsenus/PayPlanner/tree/fix/invoice-print-pdf-171126) |
+| fix/reconciliation-linked-acts-191126 | `b900c4888` Убрать двойное начисление по счету и акту в сверке | Отдельная история | [fix/reconciliation-linked-acts-191126](https://github.com/Xsenus/PayPlanner/tree/fix/reconciliation-linked-acts-191126) |
+| fix/sudrf-instance-171126 | `c55da5d78` Согласовать кодировку тестовой карточки суда | Отдельная история | [fix/sudrf-instance-171126](https://github.com/Xsenus/PayPlanner/tree/fix/sudrf-instance-171126) |
+| main | `a5766cb2d` Подтвердить неизменную схему и каталог выпуска 1.14.953 | Исходный коммит есть в main | [main](https://github.com/Xsenus/PayPlanner/tree/main) |
+| ops/s3-offsite-export | `4d4e121d5` Добавить отдельную проверку резервной копии из S3 | Отдельная история | [ops/s3-offsite-export](https://github.com/Xsenus/PayPlanner/tree/ops/s3-offsite-export) |
+| release/settings-1.14.142 | `e85d1f22d` Настроены реквизиты, учёт задач и банковская сверка | Исходный коммит есть в main, сохранено файлов с локальными изменениями 3, оставлено локально файлов 1 | [archive/20261202/branches/release/settings-1.14.142](https://github.com/Xsenus/PayPlanner/tree/archive/20261202/branches/release/settings-1.14.142) |
+| release/unified-20261202-schema | `50e27fbff` Перепроверить схему после удаления неиспользуемой навигации | Отдельная история | [release/unified-20261202-schema](https://github.com/Xsenus/PayPlanner/tree/release/unified-20261202-schema) |
+
+## Рабочие копии без локальной ветки
+
+| Копия | Последний коммит | Состояние | Снимок |
+| --- | --- | --- | --- |
+| act-optional-catalog | `41ecf6ebb` Защищены журналы календарей от массовых повторов | Состояние сохранено, сохранено файлов с локальными изменениями 141 | [archive/20261202/worktrees/act-optional-catalog](https://github.com/Xsenus/PayPlanner/tree/archive/20261202/worktrees/act-optional-catalog) |
+| bank-import-context | `41ecf6ebb` Защищены журналы календарей от массовых повторов | Состояние сохранено, сохранено файлов с локальными изменениями 133 | [archive/20261202/worktrees/bank-import-context](https://github.com/Xsenus/PayPlanner/tree/archive/20261202/worktrees/bank-import-context) |
+| financial-frontend-qual | `8c39af2a7` Уточнены условия объединения выпуска | Состояние сохранено, сохранено файлов с локальными изменениями 29 | [archive/20261202/worktrees/financial-frontend-qual](https://github.com/Xsenus/PayPlanner/tree/archive/20261202/worktrees/financial-frontend-qual) |
+| roadmap-merge-candidate | `ff5f838c6` Сохранён локальный кандидат для объединения | Состояние сохранено, сохранено файлов с локальными изменениями 64 | [archive/20261202/worktrees/roadmap-merge-candidate](https://github.com/Xsenus/PayPlanner/tree/archive/20261202/worktrees/roadmap-merge-candidate) |
+| roadmap-notification-snooze | `9448c76ff` Исправлены карточки и переход к задачам дела | Состояние сохранено, сохранено файлов с локальными изменениями 23 | [archive/20261202/worktrees/roadmap-notification-snooze](https://github.com/Xsenus/PayPlanner/tree/archive/20261202/worktrees/roadmap-notification-snooze) |
+| roadmap-settings-followup | `41ecf6ebb` Защищены журналы календарей от массовых повторов | Состояние сохранено, сохранено файлов с локальными изменениями 233 | [archive/20261202/worktrees/roadmap-settings-followup](https://github.com/Xsenus/PayPlanner/tree/archive/20261202/worktrees/roadmap-settings-followup) |
+| roadmap-ui-followup | `41ecf6ebb` Защищены журналы календарей от массовых повторов | Состояние сохранено, сохранено файлов с локальными изменениями 149 | [archive/20261202/worktrees/roadmap-ui-followup](https://github.com/Xsenus/PayPlanner/tree/archive/20261202/worktrees/roadmap-ui-followup) |
+| test-fixture-performance | `41ecf6ebb` Защищены журналы календарей от массовых повторов | Состояние сохранено, сохранено файлов с локальными изменениями 148 | [archive/20261202/worktrees/test-fixture-performance](https://github.com/Xsenus/PayPlanner/tree/archive/20261202/worktrees/test-fixture-performance) |
+| ui-release-qualified | `03f49dcf6` Разворачивается меню на телефоне | Состояние сохранено, сохранено файлов с локальными изменениями 3 | [archive/20261202/worktrees/ui-release-qualified](https://github.com/Xsenus/PayPlanner/tree/archive/20261202/worktrees/ui-release-qualified) |
+| 20261112-home-integration | `109faa209` Доработать календарь, уведомления и годовую нумерацию актов | Состояние сохранено, сохранено файлов с локальными изменениями 1, оставлено локально файлов 1 | [archive/20261202/worktrees/20261112-home-integration](https://github.com/Xsenus/PayPlanner/tree/archive/20261202/worktrees/20261112-home-integration) |
+| 20261127-hosted-release-ci | `44f4fcb57` Привязать проверку доставки к установленному выпуску | Состояние сохранено, сохранено файлов с локальными изменениями 1 | [archive/20261202/worktrees/20261127-hosted-release-ci](https://github.com/Xsenus/PayPlanner/tree/archive/20261202/worktrees/20261127-hosted-release-ci) |
+| bank-provenance-20261016 | `21eab37dd` Исправлена очистка SQLite-тестов и уточнены источники ТЗ | Состояние сохранено, сохранено файлов с локальными изменениями 101 | [archive/20261202/worktrees/bank-provenance-20261016](https://github.com/Xsenus/PayPlanner/tree/archive/20261202/worktrees/bank-provenance-20261016) |
+
+Исходные рабочие копии сохраняют текущие изменения. Локальные настройки и закрытые черновики остались на ПК.
