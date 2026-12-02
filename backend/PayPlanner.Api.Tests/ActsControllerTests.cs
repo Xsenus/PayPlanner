@@ -361,6 +361,8 @@ public class ActsControllerTests
             "responsible@example.com",
             isActive: true,
             isApproved: true);
+        client.ResponsibleUserId = responsible.Id;
+        await db.SaveChangesAsync();
 
         var controller = new ActsController(db, new NoopFormRequirementsService())
         {
@@ -2618,6 +2620,11 @@ public class ActsControllerTests
         db.LegalEntities.Add(company);
         await db.SaveChangesAsync();
 
+        db.SystemSettings.Add(new SystemSetting
+        {
+            Key = "legalEntities.mainCompanyIds",
+            Value = $"[{company.Id}]",
+        });
         db.SystemSettings.Add(new SystemSetting
         {
             Key = "legalEntities.defaultMainCompanyId",

@@ -15,8 +15,17 @@ using Xunit;
 
 namespace PayPlanner.Api.Tests;
 
-public sealed class CaseDocumentRetirementBrowserTests
+public sealed class CaseDocumentRetirementBrowserTests : IClassFixture<SqliteMigratedTemplate>, IClassFixture<CaseRetirementBrowserBundle>
 {
+    private readonly SqliteMigratedTemplate sqliteTemplate;
+    private readonly CaseRetirementBrowserBundle browserBundle;
+
+    public CaseDocumentRetirementBrowserTests(SqliteMigratedTemplate sqliteTemplate, CaseRetirementBrowserBundle browserBundle)
+    {
+        this.sqliteTemplate = sqliteTemplate;
+        this.browserBundle = browserBundle;
+    }
+
     [Theory]
     [InlineData(false, "documents")]
     [InlineData(true, "documents")]
@@ -36,7 +45,8 @@ public sealed class CaseDocumentRetirementBrowserTests
     [InlineData(true, "restart-slow-modal")]
     public async Task RealBrowserRetiresOwnedAttemptAndSeparatelyUploadsDocumentAndVersion(bool lostAcknowledgement, string flow)
     {
-        await using var runtime = await SyntheticWritableBackendProcess.StartAsync(uploadCapacityChecks: true);
+        await using var runtime = await SyntheticWritableBackendProcess.StartAsync(uploadCapacityChecks: true, template: sqliteTemplate,
+            retirementBundle: browserBundle);
         using var login = await runtime.Client.PostAsJsonAsync("/api/auth/login", new { email = runtime.Email, password = runtime.Password });
         Assert.Equal(HttpStatusCode.OK, login.StatusCode);
         var authentication = (await login.Content.ReadFromJsonAsync<LoginResponse>())!;
