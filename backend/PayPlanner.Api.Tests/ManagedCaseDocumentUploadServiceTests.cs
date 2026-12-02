@@ -4343,13 +4343,20 @@ public sealed class ManagedCaseDocumentUploadServiceTests
             {
                 sqlite = new SqliteConnection("Data Source=:memory:");
                 await sqlite.OpenAsync();
+                if (!migrated)
+                {
+                    // Keep this fixture's connection ownership and all three fault/status
+                    // interceptors; clone only the existing factory's empty EnsureCreated schema.
+                    await using var schema = await SqliteTestContextFactory.CreateAsync(useObjectAuditModel: true);
+                    ((SqliteConnection)schema.Database.GetDbConnection()).BackupDatabase(sqlite);
+                }
                 var sqliteOptions = new DbContextOptionsBuilder<PaymentContext>().UseSqlite(sqlite)
                     .AddInterceptors(fault, new PublicationSaveFault(fault), statusHook);
                 if (migrated) sqliteOptions.UsePayPlannerSqliteMigrations();
                 db = new PaymentContext(sqliteOptions.Options, useObjectAuditModel: true);
             }
             if (migrated) await db.Database.MigrateAsync();
-            else await db.Database.EnsureCreatedAsync();
+            else if (postgres) await db.Database.EnsureCreatedAsync();
             var role = new Role
             {
                 Name = "owned-case-editor",
