@@ -282,6 +282,23 @@ public static class InvoicePaymentStateService
     public static decimal ResolveOutstandingAmount(Payment payment)
         => ResolveOutstandingAmount(payment.Amount, payment.PaidAmount, payment.Status);
 
+    internal static (decimal Paid, decimal Outstanding, PaymentStatus Status) ResolveInvoiceAmounts(
+        Payment invoice, IReadOnlyCollection<Payment> payments, DateTime utcNow)
+    {
+        if (invoice.InvoiceWorkflowStatus == InvoiceWorkflowStatus.Cancelled)
+            return (ResolvePaidAmount(invoice), 0m, PaymentStatus.Cancelled);
+        if (payments.Count == 0)
+            return (ResolvePaidAmount(invoice), ResolveOutstandingAmount(invoice), invoice.Status);
+
+        var sources = SelectStatusSourcePayments(payments, invoice.Id, invoice.Amount);
+        var paid = sources.Sum(ResolvePaidAmount);
+        var sourceOutstanding = sources.Sum(ResolveOutstandingAmount);
+        var status = DeriveInvoiceStatus(sources, invoice.Amount, invoice.Status, invoice.Date, utcNow);
+        var outstanding = ResolveEffectiveOutstandingAmount(invoice.Amount, paid, status,
+            sourceOutstanding, payments.Any(payment => payment.Status == PaymentStatus.Cancelled));
+        return (paid, outstanding, status);
+    }
+
     public static decimal ResolveEffectiveOutstandingAmount(
         decimal invoiceAmount,
         decimal paidAmount,

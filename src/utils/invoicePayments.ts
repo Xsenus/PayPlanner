@@ -297,7 +297,7 @@ function isConvertedLegacyInstallmentAggregate(payments: Payment[]): boolean {
   }
 
   const generatedInstallments = payments.filter(
-    (payment) => payment.id !== representativeInvoice.id && isGeneratedInstallmentPayment(payment),
+    payment => payment.id !== representativeInvoice.id && payment.status !== 'Cancelled' && isGeneratedInstallmentPayment(payment),
   );
   const generatedInstallmentTotal = generatedInstallments.reduce(
     (sum, payment) => sum + (payment.amount ?? 0),

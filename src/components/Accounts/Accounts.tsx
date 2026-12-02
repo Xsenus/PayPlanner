@@ -1485,6 +1485,7 @@ export function Accounts({
     } catch (err) {
       const message = extractDisplayErrorMessage(err, 'Не удалось сохранить счет.');
       setModalError(message);
+      if (payload.creationCredit) throw err;
     } finally {
       setSubmitting(false);
     }
@@ -1957,8 +1958,9 @@ export function Accounts({
     };
 
     accountRows.forEach((row) => {
-      base.total.amount += row.totalAmount;
+      base.total.amount += row.invoice?.accrualReversal?.adjustedAccrual ?? row.totalAmount;
       base.total.count += 1;
+      if (row.invoice?.accrualReversal && row.invoice.outstandingAmount === 0) return;
 
       if (row.status === 'paid') {
         base.paid.amount += row.totalAmount;
@@ -3218,6 +3220,7 @@ export function Accounts({
                     const invoice = row.invoice;
                     const invoiceId = typeof invoice?.id === 'number' ? invoice.id : null;
                     const accountStatus = row.status;
+                    const closedByReversal = invoice?.accrualReversal && invoice.outstandingAmount === 0;
                     const signingStatus = deriveInvoiceSigningStatus(invoice);
                     const workflowStatus = invoice?.workflowStatus;
                     const documentStatusLabel = workflowStatus
@@ -3355,8 +3358,8 @@ export function Accounts({
                                 return (
                                   <td key={column.key} className="px-4 py-3 text-center align-middle">
                                     <div className="flex flex-col items-center gap-1">
-                                      <span className={`${statusBadgeClass} ${accountStatusClasses[accountStatus]}`}>
-                                        {accountStatusLabels[accountStatus]}
+                                      <span className={`${statusBadgeClass} ${accountStatusClasses[closedByReversal ? 'paid' : accountStatus]}`}>
+                                        {closedByReversal ? 'Закрыт сторно' : accountStatusLabels[accountStatus]}
                                       </span>
                                       {invoice?.paymentStatusName && (
                                         <div className="text-center text-xs text-gray-500">{invoice.paymentStatusName}</div>

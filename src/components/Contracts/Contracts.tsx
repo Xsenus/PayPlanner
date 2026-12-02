@@ -242,7 +242,7 @@ export function Contracts({ onOpenContract, onOpenClient }: ContractsProps) {
       NeedsCorrection: 'Договор будет возвращен на исправление.',
       OnSigning: 'Договор будет отмечен как отправленный на подписание.',
       Concluded: 'Договор будет отмечен как подписанный.',
-      Terminated: 'Договор будет расторгнут сегодняшней датой.',
+      Terminated: 'Расторжение оформляется в карточке договора.',
       Cancelled: 'Договор будет аннулирован сегодняшней датой.',
     }),
     [],
@@ -328,6 +328,16 @@ export function Contracts({ onOpenContract, onOpenClient }: ContractsProps) {
 
   const submitContractStatusChange = useCallback(async () => {
     if (!permissions.canEdit || !statusChangeContract) return;
+    if (statusChangeValue === 'Terminated') {
+      if (!onOpenContract) {
+        setStatusChangeError('Откройте карточку договора и нажмите «Расторгнуть».');
+        return;
+      }
+      setStatusChangeContract(null);
+      setStatusChangeReason('');
+      onOpenContract(statusChangeContract.id);
+      return;
+    }
 
     try {
       setStatusChangeSubmitting(true);
@@ -342,7 +352,7 @@ export function Contracts({ onOpenContract, onOpenClient }: ContractsProps) {
     } finally {
       setStatusChangeSubmitting(false);
     }
-  }, [permissions.canEdit, refresh, statusChangeContract, statusChangeReason, statusChangeValue, toast]);
+  }, [onOpenContract, permissions.canEdit, refresh, statusChangeContract, statusChangeReason, statusChangeValue, toast]);
 
   const renderSortIcon = (sortKey?: ContractsSortKey) => {
     if (!sortKey || sortState.key !== sortKey) {
@@ -481,15 +491,15 @@ export function Contracts({ onOpenContract, onOpenClient }: ContractsProps) {
   const statusChangeSubject = statusChangeContract
     ? `Договор №${statusChangeContract.number}${statusChangeContract.title ? ` · ${statusChangeContract.title}` : ''}`
     : 'Договор не выбран';
-  const statusChangeConsequences = [
-    `Статус договора изменится с «${contractStatusLabels[statusChangeCurrentValue]}» на «${statusChangeTargetLabel}».`,
-    statusChangeValue === 'Terminated'
-      ? 'Дата расторжения будет установлена сегодняшним днем.'
-      : statusChangeValue === 'Cancelled'
+  const statusChangeConsequences = statusChangeValue === 'Terminated'
+    ? ['В карточке нажмите «Расторгнуть», укажите дату и условия, затем проверьте счета.']
+    : [
+      `Статус договора изменится с «${contractStatusLabels[statusChangeCurrentValue]}» на «${statusChangeTargetLabel}».`,
+      statusChangeValue === 'Cancelled'
         ? 'Дата аннулирования будет установлена сегодняшним днем.'
         : 'Связанные даты подписания и закрытия будут синхронизированы с выбранным статусом.',
-    'После подтверждения список договоров обновится.',
-  ];
+      'После подтверждения список договоров обновится.',
+    ];
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -842,7 +852,7 @@ export function Contracts({ onOpenContract, onOpenClient }: ContractsProps) {
             }
           }}
           reason={statusChangeReason}
-          reasonRequired={Boolean(user?.requiresFinancialActionReason)}
+          reasonRequired={statusChangeValue !== 'Terminated' && Boolean(user?.requiresFinancialActionReason)}
           onReasonChange={(value) => {
             setStatusChangeReason(value);
             if (statusChangeError) {
@@ -852,7 +862,7 @@ export function Contracts({ onOpenContract, onOpenClient }: ContractsProps) {
           consequences={statusChangeConsequences}
           onCancel={closeContractStatusChange}
           onConfirm={submitContractStatusChange}
-          confirmLabel={`Изменить статус договора на «${statusChangeTargetLabel}»`}
+          confirmLabel={statusChangeValue === 'Terminated' ? 'Открыть договор' : `Изменить статус договора на «${statusChangeTargetLabel}»`}
           error={statusChangeError}
           loading={statusChangeSubmitting}
         />

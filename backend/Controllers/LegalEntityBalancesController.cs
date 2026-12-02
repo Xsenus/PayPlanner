@@ -54,7 +54,7 @@ public class LegalEntityBalancesController : ControllerBase
     }
 
     [HttpGet]
-    public async Task<IActionResult> GetSummary(int legalEntityId, CancellationToken ct)
+    public async Task<IActionResult> GetSummary(int legalEntityId, CancellationToken ct, [FromQuery] int? paymentId = null)
     {
         if (await RequireVisibleLegalEntityAsync(legalEntityId, ct) is { } forbidden)
         {
@@ -66,7 +66,16 @@ public class LegalEntityBalancesController : ControllerBase
             return Forbid();
         }
 
-        var balance = await ClientBalanceService.GetLegalEntityBalanceAsync(_db, legalEntityId, ct);
+        var visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Payments, ct);
+        if (paymentId.HasValue && (paymentId <= 0 || visibility is null || !await _db.Payments.AsNoTracking()
+                .ApplyPaymentVisibility(visibility).ApplyUnambiguousInvoiceLinks().AnyAsync(payment => payment.Id == paymentId
+                    && payment.LegalEntityId == legalEntityId && payment.ClientId == null, ct)))
+            return NotFound();
+
+        var query = await ClientBalanceService.ReadableBalanceRowsAsync(_db, User, null, legalEntityId, paymentId, ct);
+        var balance = paymentId is int targetId
+            ? await ClientBalanceService.GetAvailableForPaymentAsync(_db, User, null, legalEntityId, targetId, ct)
+            : await query.SumAsync(item => item.Direction == ClientBalanceDirection.Credit ? item.Amount : -item.Amount, ct);
         return Ok(new ClientBalanceSummaryDto
         {
             LegalEntityId = legalEntityId,
@@ -87,9 +96,8 @@ public class LegalEntityBalancesController : ControllerBase
             return Forbid();
         }
 
-        var items = await _db.ClientBalanceTransactions
-            .AsNoTracking()
-            .Where(item => item.LegalEntityId == legalEntityId)
+        var query = await ClientBalanceService.ReadableBalanceRowsAsync(_db, User, null, legalEntityId, null, ct);
+        var items = await query
             .OrderByDescending(item => item.CreatedAt)
             .ThenByDescending(item => item.Id)
             .Select(item => new ClientBalanceTransactionDto
@@ -97,6 +105,7 @@ public class LegalEntityBalancesController : ControllerBase
                 Id = item.Id,
                 ClientId = item.ClientId,
                 LegalEntityId = item.LegalEntityId,
+                SellerCompanyId = item.SellerCompanyId,
                 InvoiceId = item.InvoiceId,
                 PaymentId = item.PaymentId,
                 Amount = item.Amount,

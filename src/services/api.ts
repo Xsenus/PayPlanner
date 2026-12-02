@@ -3827,8 +3827,8 @@ export class ApiService {
     return this.request<PagedResult<Contract>>(`/contracts${q}`, { signal: options?.signal });
   }
 
-  async getContract(id: number) {
-    return this.request<Contract>(`/contracts/${id}`);
+  async getContract(id: number, options?: Pick<RequestInit, 'cache'>) {
+    return this.request<Contract>(`/contracts/${id}`, options);
   }
 
   async getNextContractNumber(date: string, excludeId?: number) {
@@ -3909,8 +3909,338 @@ export class ApiService {
     return this.request<Contract>(`/contracts/${id}/mark-not-signed`, { method: 'POST' });
   }
 
-  async getContractTerminationCheck(id: number) {
-    return this.request<ContractTerminationCheck>(`/contracts/${id}/termination-check`);
+  async getContractTerminationCheck(id: number, signal?: AbortSignal) {
+    return this.request<ContractTerminationCheck>(`/contracts/${id}/termination-check`, { signal, cache: 'no-store' });
+  }
+
+  async getContractTerminationWork(id: number, draftId: string, draftVersion: string, signal: AbortSignal) {
+    return this.request<ContractTerminationWorkReview>(
+      `/contracts/${id}/termination-work${buildQuery({ draftId, draftVersion })}`, { signal, cache: 'no-store' },
+    );
+  }
+
+  async calculateContractTerminationWork(id: number, input: ContractTerminationWorkCalculation, signal: AbortSignal) {
+    return this.request<{ result: ContractTerminationWorkResult; resultVersion: string; draftVersion?: string | null }>(
+      `/contracts/${id}/termination-work`, { method: 'POST', body: JSON.stringify(input), signal, cache: 'no-store' },
+    );
+  }
+
+  async createContractTerminationServiceAct(id: number, draftId: string, draftVersion: string, version: string, signal: AbortSignal) {
+    return this.request<ContractTerminationServiceAct>(`/contracts/${id}/termination-service-act`, {
+      method: 'POST', body: JSON.stringify({ draftId, draftVersion, version }), signal, cache: 'no-store',
+    });
+  }
+
+  async recordContractTerminationWorkDispute(id: number, input: { draftId: string; draftVersion: string; caseId: number;
+    action: ContractTerminationWorkDisputeAction; details: string }, signal: AbortSignal) {
+    return this.request<ContractTerminationWorkDisputeMutation>('/contracts/' + id + '/termination-work/dispute', {
+      method: 'POST', body: JSON.stringify(input), signal, cache: 'no-store',
+    });
+  }
+
+  async sendContractTerminationWorkDetails(id: number, input: { draftId: string; draftVersion: string; caseId: number;
+    disputeId: string; version: string }, signal: AbortSignal) {
+    return this.request<ContractTerminationWorkDisputeMutation>('/contracts/' + id + '/termination-work/dispute/send-details', {
+      method: 'POST', body: JSON.stringify(input), signal, cache: 'no-store',
+    });
+  }
+
+  async resolveContractTerminationWorkDispute(id: number, input: { draftId: string; draftVersion: string;
+    disputeId: string; documentId: number; documentVersion: number; note: string; confirmed: boolean }, signal: AbortSignal) {
+    return this.request<ContractTerminationWorkDisputeMutation>('/contracts/' + id + '/termination-work/dispute/resolve', {
+      method: 'POST', body: JSON.stringify(input), signal, cache: 'no-store',
+    });
+  }
+
+  async getContractTerminationDebt(id: number, draftId: string, draftVersion: string, signal: AbortSignal) {
+    const query = buildQuery({ draftId, draftVersion });
+    return this.request<ContractTerminationDebt>('/contracts/' + id + '/termination-debt' + query, { signal, cache: 'no-store' });
+  }
+
+  async keepContractTerminationDebt(id: number, input: { draftId: string; draftVersion: string; reconciliationVersionId: string;
+    signatureExceptionId?: string | null; version: string }, signal: AbortSignal) {
+    return this.request<ContractTerminationDebt>('/contracts/' + id + '/termination-debt/keep', {
+      method: 'POST', body: JSON.stringify(input), signal, cache: 'no-store',
+    });
+  }
+
+  async createContractTerminationRemainderInvoice(id: number, input: {
+    draftId: string; draftVersion: string; reconciliationVersionId: string; signatureExceptionId?: string | null;
+    version: string; dueDate: string;
+  }, signal: AbortSignal) {
+    return this.request<ContractTerminationRemainderInvoice>('/contracts/' + id + '/termination-debt/remainder-invoice', {
+      method: 'POST', body: JSON.stringify(input), signal, cache: 'no-store',
+    });
+  }
+
+  async replaceContractTerminationSchedule(id: number, input: {
+    draftId: string; draftVersion: string; reconciliationVersionId: string; signatureExceptionId?: string | null;
+    version: string; dueDate: string;
+  }, signal: AbortSignal) {
+    return this.request<ContractTerminationScheduleReceipt>('/contracts/' + id + '/termination-debt/replace-schedule', {
+      method: 'POST', body: JSON.stringify(input), signal, cache: 'no-store',
+    });
+  }
+
+  async getContractTerminationRefund(id: number, signal: AbortSignal, options?: { splitRefundAmount: number; targetSearch: string }) {
+    const params = options ? '?' + new URLSearchParams({
+      splitRefundAmount: String(options.splitRefundAmount), targetSearch: options.targetSearch,
+    }) : '';
+    return this.request<import('../types').ContractTerminationRefund>('/contracts/' + id + '/termination-refund' + params, {
+      signal, cache: 'no-store',
+    });
+  }
+
+  async requestContractTerminationRefund(id: number, input: import('../types').RequestContractTerminationRefund, signal: AbortSignal) {
+    return this.request<import('../types').ContractTerminationRefundReceipt>('/contracts/' + id + '/termination-refund', {
+      method: 'POST', body: JSON.stringify(input), signal, cache: 'no-store',
+    });
+  }
+
+  async recordContractTerminationRefundOrder(id: number, input: { taskId: number; number: string; orderDate: string }, signal: AbortSignal) {
+    return this.request<import('../types').ContractTerminationRefundOrder>('/contracts/' + id + '/termination-refund/payment-order', {
+      method: 'POST', body: JSON.stringify(input), signal,
+    });
+  }
+
+  async downloadContractTerminationRefundReconciliation(id: number, signal: AbortSignal) {
+    return this.downloadContractTerminationDispositionReconciliation(id, 'termination-refund', signal);
+  }
+
+  async getContractTerminationFinalActEmailPreview(id: number, signal: AbortSignal) {
+    return this.request<import('../types').ContractTerminationFinalActEmail>(
+      '/contracts/' + id + '/termination-final-act/email-preview', { signal, cache: 'no-store' });
+  }
+
+  async sendContractTerminationFinalActEmail(id: number, confirmation: string, attemptId: string, signal: AbortSignal) {
+    return this.request<import('../types').ClientReconciliationEmailDelivery>(
+      '/contracts/' + id + '/termination-final-act/email', {
+        method: 'POST', body: JSON.stringify({ confirmation, attemptId }), signal, cache: 'no-store',
+      });
+  }
+
+  async getContractTerminationFinalActSignature(id: number, signal: AbortSignal) {
+    return this.request<import('../types').ContractTerminationFinalActSignature>(
+      '/contracts/' + id + '/termination-final-act/signature', { signal, cache: 'no-store' });
+  }
+
+  async getContractTerminationFinalActSignatureCases(id: number, reviewVersion: string, search: string, page: number, signal: AbortSignal) {
+    return this.request<{ items: import('../types').ContractTerminationCase[]; hasMore: boolean }>(
+      '/contracts/' + id + '/termination-final-act/signature-cases' + buildQuery({ reviewVersion, search, page }),
+      { signal, cache: 'no-store' });
+  }
+
+  async recordContractTerminationFinalActSignature(id: number, reviewVersion: string, proof: import('../types').ContractTerminationConfirmation) {
+    return this.request<import('../types').ContractTerminationFinalActSignature>('/contracts/' + id + '/termination-final-act/signature', {
+      method: 'POST', cache: 'no-store', body: JSON.stringify({
+        reviewVersion, caseId: proof.caseId, documentId: proof.id, documentVersion: proof.version, confirmedSigned: true,
+      }),
+    });
+  }
+
+  async getContractTerminationBalanceCredit(id: number, signal: AbortSignal, targetSearch?: string) {
+    const params = targetSearch === undefined ? '' : '?' + new URLSearchParams({ offsetTargets: 'true', targetSearch });
+    return this.request<import('../types').ContractTerminationBalanceCredit>('/contracts/' + id + '/termination-balance-credit' + params, {
+      signal, cache: 'no-store',
+    });
+  }
+
+  async prepareContractTerminationBalanceCredit(id: number, input: import('../types').RequestContractTerminationBalanceCredit,
+    signal: AbortSignal) {
+    return this.request<import('../types').ContractTerminationBalanceCreditReceipt>('/contracts/' + id + '/termination-balance-credit', {
+      method: 'POST', body: JSON.stringify(input), signal, cache: 'no-store',
+    });
+  }
+
+  async downloadContractTerminationBalanceCreditReconciliation(id: number, signal: AbortSignal) {
+    return this.downloadContractTerminationDispositionReconciliation(id, 'termination-balance-credit', signal);
+  }
+
+  private async downloadContractTerminationDispositionReconciliation(id: number,
+    path: 'termination-refund' | 'termination-balance-credit', signal: AbortSignal) {
+    const token = getAuthToken();
+    const response = await fetch(API_BASE_URL + '/contracts/' + id + '/' + path + '/reconciliation.pdf',
+      { cache: 'no-store', signal, headers: token ? { Authorization: 'Bearer ' + token } : undefined });
+    if (!response.ok) throw new Error(await extractResponseErrorMessage(response) || 'HTTP ' + response.status);
+    return response.blob();
+  }
+
+  async getContractTerminationReconciliationReadiness(
+    id: number, draftId: string, draftVersion: string, date: string, signal: AbortSignal,
+  ) {
+    return this.request<{ versionId: string; signatureExceptionId?: string | null }>(
+      `/contracts/${id}/termination-reconciliation/readiness${buildQuery({ draftId, draftVersion, date })}`,
+      { signal, cache: 'no-store' },
+    );
+  }
+
+  async getContractTerminationReconciliationSignatureException(id: number, draftId: string, versionId: string, signal?: AbortSignal) {
+    return this.request<ContractTerminationReconciliationSignatureException>(
+      `/contracts/${id}/termination-reconciliation/versions/${versionId}/signature-exception${buildQuery({ draftId })}`,
+      { signal, cache: 'no-store' },
+    );
+  }
+
+  async approveContractTerminationReconciliationSignatureException(id: number, versionId: string, input: {
+    draftId: string; draftVersion: string; caseId: number; documentId: number; documentVersion: number; confirmedNoReply: boolean;
+  }) {
+    return this.request<ContractTerminationReconciliationSignatureException>(
+      `/contracts/${id}/termination-reconciliation/versions/${versionId}/signature-exception`,
+      { method: 'POST', body: JSON.stringify(input), cache: 'no-store' },
+    );
+  }
+
+  async getContractTerminationReconciliation(id: number, date: string, signal: AbortSignal) {
+    return this.request<ContractTerminationReconciliation>(
+      `/contracts/${id}/termination-reconciliation/preview${buildQuery({ date })}`, { signal, cache: 'no-store' },
+    );
+  }
+
+  async getContractTerminationReconciliationVersions(id: number, draftId: string, page: number, signal: AbortSignal) {
+    return this.request<{ items: ContractTerminationReconciliationVersion[]; hasMore: boolean }>(
+      `/contracts/${id}/termination-reconciliation/versions${buildQuery({ draftId, page })}`, { signal, cache: 'no-store' },
+    );
+  }
+
+  async getContractTerminationReconciliationVersionSnapshot(id: number, draftId: string, versionId: string, signal: AbortSignal) {
+    return this.request<ContractTerminationReconciliation>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/snapshot${buildQuery({ draftId })}`,
+      { signal, cache: 'no-store' },
+    );
+  }
+
+  async saveContractTerminationReconciliationVersion(id: number, input: {
+    draftId: string; draftVersion: string; date: string; reviewVersion: string;
+  }, signal: AbortSignal) {
+    return this.request<ContractTerminationReconciliationVersion>(`/contracts/${id}/termination-reconciliation/versions`, {
+      method: 'POST', body: JSON.stringify({ ...input, reviewed: true }), signal,
+    });
+  }
+
+  async downloadContractTerminationReconciliationVersion(id: number, draftId: string, versionId: string, signal: AbortSignal) {
+    const token = getAuthToken();
+    const response = await fetch(
+      `${API_BASE_URL}/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/pdf${buildQuery({ draftId })}`,
+      { cache: 'no-store', signal, headers: token ? { Authorization: `Bearer ${token}` } : undefined },
+    );
+    if (!response.ok) throw new Error(await extractResponseErrorMessage(response) || `HTTP ${response.status}`);
+    return response.blob();
+  }
+
+  async getContractTerminationReconciliationEmailPreview(id: number, draftId: string, versionId: string, signal: AbortSignal) {
+    return this.request<import('../types').ClientReconciliationEmailPreview>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/email-preview${buildQuery({ draftId })}`,
+      { signal, cache: 'no-store' },
+    );
+  }
+
+  async sendContractTerminationReconciliationEmail(id: number, versionId: string, input: {
+    draftId: string; draftVersion: string; attemptId: string; recipient: string; previousAttemptId?: string | null;
+  }, signal: AbortSignal) {
+    return this.request<import('../types').ClientReconciliationEmailDelivery>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/email`,
+      { method: 'POST', body: JSON.stringify(input), signal },
+    );
+  }
+
+  async getContractTerminationReconciliationSignatureCases(id: number, draftId: string, versionId: string,
+    search: string, page: number, signal: AbortSignal) {
+    return this.request<{ items: ContractTerminationCase[]; hasMore: boolean }>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/signature-cases${buildQuery({ draftId, search, page })}`,
+      { signal, cache: 'no-store' },
+    );
+  }
+
+  async recordContractTerminationReconciliationSignature(id: number, versionId: string, input: {
+    draftId: string; draftVersion: string; caseId: number; documentId: number; documentVersion: number;
+  }) {
+    return this.request<{ recordedAtUtc: string }>(`/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/signature`, {
+      method: 'POST', body: JSON.stringify({ ...input, confirmedSigned: true }),
+    });
+  }
+
+  async getContractTerminationReconciliationSignature(id: number, draftId: string, versionId: string, signal: AbortSignal) {
+    return this.request<ContractTerminationConfirmation>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/signature${buildQuery({ draftId })}`,
+      { signal, cache: 'no-store' },
+    );
+  }
+
+  async recordContractTerminationReconciliationObjection(id: number, versionId: string,
+    input: { draftId: string; draftVersion: string; details: string; disputedAmount?: number }, signal: AbortSignal) {
+    return this.request<ContractTerminationReconciliationObjection>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/objection`,
+      { method: 'POST', body: JSON.stringify(input), signal },
+    );
+  }
+
+  async recordContractTerminationReconciliationDisputeProtocol(id: number, versionId: string,
+    input: ContractTerminationDisputeProtocolInput & { draftId: string; draftVersion: string }, signal: AbortSignal) {
+    return this.request<ContractTerminationReconciliationObjection>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/objection/protocol`,
+      { method: 'POST', body: JSON.stringify({ ...input, confirmed: true }), signal },
+    );
+  }
+
+  async getContractTerminationReconciliationDisputeProtocol(id: number, draftId: string, versionId: string, signal: AbortSignal) {
+    return this.request<ContractTerminationReconciliationDisputeFiles>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/objection/protocol${buildQuery({ draftId })}`,
+      { signal, cache: 'no-store' },
+    );
+  }
+
+  async escalateContractTerminationReconciliationObjection(id: number, versionId: string,
+    input: { draftId: string; draftVersion: string }, signal: AbortSignal) {
+    return this.request<ContractTerminationReconciliationObjection>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/objection/escalate`,
+      { method: 'POST', body: JSON.stringify(input), signal },
+    );
+  }
+
+  async getContractTerminationReconciliationRejection(id: number, draftId: string, versionId: string, signal: AbortSignal) {
+    return this.request<ContractTerminationReconciliationRejection>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/objection/rejection${buildQuery({ draftId })}`,
+      { signal, cache: 'no-store' },
+    );
+  }
+
+  async rejectContractTerminationReconciliationObjection(id: number, versionId: string,
+    input: { draftId: string; draftVersion: string; reason: string }, signal: AbortSignal) {
+    return this.request<ContractTerminationReconciliationRejection>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/objection/rejection`,
+      { method: 'POST', body: JSON.stringify(input), signal },
+    );
+  }
+
+  async getContractTerminationReconciliationAcceptance(id: number, draftId: string, versionId: string, signal: AbortSignal) {
+    return this.request<{ current: ContractTerminationReconciliationAcceptance | null }>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/objection/acceptance${buildQuery({ draftId })}`,
+      { signal, cache: 'no-store' },
+    );
+  }
+
+  async requestContractTerminationReconciliationAcceptance(id: number, versionId: string,
+    input: { draftId: string; draftVersion: string; previousId: string | null; reason: string }) {
+    return this.request<ContractTerminationReconciliationAcceptance>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/objection/acceptance`,
+      { method: 'POST', body: JSON.stringify(input) },
+    );
+  }
+
+  async decideContractTerminationReconciliationAcceptance(id: number, versionId: string,
+    input: { draftId: string; draftVersion: string; acceptanceId: string; approve: boolean; comment?: string }) {
+    return this.request<ContractTerminationReconciliationAcceptance>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/objection/acceptance/decision`,
+      { method: 'POST', body: JSON.stringify(input) },
+    );
+  }
+
+  async resolveContractTerminationReconciliationObjection(id: number, versionId: string,
+    input: { draftId: string; draftVersion: string }, signal: AbortSignal) {
+    return this.request<ContractTerminationReconciliationObjection>(
+      `/contracts/${id}/termination-reconciliation/versions/${encodeURIComponent(versionId)}/objection/resolve`,
+      { method: 'POST', body: JSON.stringify({ ...input, confirmed: true }), signal },
+    );
   }
 
   async updateContractStatus(id: number, status: ContractStatus, reason?: string | null) {
@@ -3920,16 +4250,90 @@ export class ApiService {
     });
   }
 
+  async getContractTerminationCases(id: number, search: string, page: number, signal: AbortSignal,
+    workDispute?: { linkedForWorkDispute: boolean; workDisputeCaseId?: number }) {
+    const query = buildQuery({ search, page, ...workDispute });
+    return this.request<{ items: ContractTerminationCase[]; hasMore: boolean }>(`/contracts/${id}/termination-cases${query}`,
+      { signal, cache: 'no-store' });
+  }
+
+  async getContractTerminationConfirmationPreview(id: number, caseId: number, date: string, signal: AbortSignal) {
+    const query = buildQuery({ caseId, date });
+    return this.request<ContractTerminationConfirmationPreview>(`/contracts/${id}/termination-confirmation/preview${query}`,
+      { signal, cache: 'no-store' });
+  }
+
+  async requestContractTerminationConfirmation(
+    id: number,
+    input: {
+      caseId: number; draftId?: string; draftVersion?: string; terminationDate: string; previewVersion: string;
+      reviewedVersion: string; terms: string; reason: string; financialTerms: string;
+    },
+    signal: AbortSignal,
+  ) {
+    return this.request<ContractTerminationConfirmationRequest>(`/contracts/${id}/termination-confirmation/request`, {
+      method: 'POST', body: JSON.stringify(input), signal,
+    });
+  }
+
+  async saveContractTerminationDraft(
+    id: number,
+    input: {
+      terminationDate: string | null; terms: string; reason: string; financialTerms: string;
+      reviewedVersion: string; draftId?: string; draftVersion?: string;
+      confirmationDocumentId?: number; clearConfirmation?: boolean;
+      installmentDecisions?: ContractTerminationInstallmentDecision[];
+    },
+    signal: AbortSignal,
+  ) {
+    return this.request<SavedContractTerminationDraft>(`/contracts/${id}/termination-draft`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+      signal,
+    });
+  }
+
   async terminateContract(
     id: number,
     terminationDate: string,
     terms: string,
-    reason?: string | null,
-    financialTerms?: string | null,
+    reason: string | null,
+    financialTerms: string | null,
+    expectedVersion: string,
+    draft: Pick<SavedContractTerminationDraft, 'id' | 'version'>,
+    confirmationDocumentId: number,
+    reconciliationVersionId: string,
+    signatureExceptionId?: string,
   ) {
     return this.request<Contract>(`/contracts/${id}/terminate`, {
       method: 'POST',
-      body: JSON.stringify({ terminationDate, terms, reason, financialTerms }),
+      body: JSON.stringify({
+        terminationDate, terms, reason, financialTerms, expectedVersion, draftId: draft.id, draftVersion: draft.version,
+        confirmationDocumentId, reconciliationVersionId, signatureExceptionId,
+      }),
+    });
+  }
+
+  async changeContractTerminationInstallmentSuspension(
+    id: number,
+    paymentId: number,
+    input: { suspended: boolean; suspensionId?: string; draftId?: string; draftVersion?: string; reviewedVersion: string },
+    signal: AbortSignal,
+  ) {
+    return this.request<ContractTerminationScheduleState>(`/contracts/${id}/termination-installments/${paymentId}/suspension`, {
+      method: 'PUT', body: JSON.stringify(input), signal,
+    });
+  }
+
+  async getContractTerminationSettlementPreview(id: number, paymentId: number, reviewedVersion: string, signal: AbortSignal) {
+    return this.request<ContractTerminationSettlementPreview>(`/contracts/${id}/termination-invoices/${paymentId}/settlement-preview`, {
+      method: 'POST', body: JSON.stringify({ reviewedVersion }), signal,
+    });
+  }
+
+  async postContractTerminationReversal(id: number, paymentId: number, postingVersion: string, signal: AbortSignal) {
+    return this.request<InvoiceAccrualReversal>(`/contracts/${id}/termination-invoices/${paymentId}/reversal`, {
+      method: 'POST', body: JSON.stringify({ postingVersion, noExternalClosingDocuments: true }), signal,
     });
   }
 
@@ -3981,6 +4385,23 @@ export class ApiService {
       throw new Error(text || `HTTP ${response.status} ${response.statusText}`);
     }
 
+    return response.blob();
+  }
+
+  async downloadContractTerminationPackage(id: number, draft?: Pick<SavedContractTerminationDraft, 'id' | 'version'>, signal?: AbortSignal) {
+    const token = getAuthToken();
+    const query = draft ? buildQuery({ draftId: draft.id, draftVersion: draft.version }) : '';
+    const response = await fetch(`${API_BASE_URL}/contracts/${id}/termination-package${query}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      cache: 'no-store',
+      signal,
+    });
+    if (!response.ok) {
+      const text = await extractResponseErrorMessage(response);
+      throw new Error(text || `HTTP ${response.status} ${response.statusText}`);
+    }
+    if (response.headers.get('content-type')?.split(';')[0] !== 'application/zip')
+      throw new Error('CRM не вернула архив документов.');
     return response.blob();
   }
 
@@ -4786,7 +5207,20 @@ export class ApiService {
   }
 
   async createInvoice(payload: InvoiceInput) {
-    return this.request<Invoice>('/invoices', { method: 'POST', body: JSON.stringify(payload) });
+    const invoice = await this.request<Invoice>('/invoices', {
+      method: 'POST', body: JSON.stringify(payload), expectedStatus: payload.creationCredit ? 201 : undefined,
+    });
+    if (payload.creationCredit && (!invoice || !Number.isSafeInteger(invoice.id) || invoice.id <= 0
+      || invoice.sellerCompanyId !== payload.creationCredit.sellerCompanyId)) {
+      throw new Error('Ответ сервера не подтвердил сохранение счёта с зачётом.');
+    }
+    return invoice;
+  }
+
+  async getInvoiceCreationCredit(options: { clientId: number | null; legalEntityId: number | null;
+    sellerCompanyId: number | null; sellerBranchId: number | null }, signal: AbortSignal) {
+    return this.request<import('../types').InvoiceCreationCreditQuote>(
+      '/invoices/creation-credit' + buildQuery(options), { signal, cache: 'no-store', expectedStatus: 200 });
   }
 
   async updateInvoice(id: number, payload: InvoiceInput) {
@@ -6201,8 +6635,8 @@ export class ApiService {
     return this.request<ClientCaseFinanceSummary[]>(`/legal-entities/${id}/case-finance-summaries`, { signal: options?.signal, cache: 'no-store' });
   }
 
-  async getClientBalance(id: number, options?: { signal?: AbortSignal }) {
-    return this.request<ClientBalanceSummary>(`/clients/${id}/balance`, { signal: options?.signal, cache: 'no-store', expectedStatus: 200 });
+  async getClientBalance(id: number, options?: { signal?: AbortSignal; paymentId?: number }) {
+    return this.request<ClientBalanceSummary>(`/clients/${id}/balance${buildQuery({ paymentId: options?.paymentId })}`, { signal: options?.signal, cache: 'no-store', expectedStatus: 200 });
   }
 
   async getClientBalanceTransactions(id: number, options?: { signal?: AbortSignal }) {
@@ -6327,8 +6761,8 @@ export class ApiService {
     return this.cancelBalanceApplication('legalEntity', id, paymentId, requestId, signal);
   }
 
-  async getLegalEntityBalance(id: number, options?: { signal?: AbortSignal }) {
-    return this.request<ClientBalanceSummary>(`/legal-entities/${id}/balance`, { signal: options?.signal, cache: 'no-store', expectedStatus: 200 });
+  async getLegalEntityBalance(id: number, options?: { signal?: AbortSignal; paymentId?: number }) {
+    return this.request<ClientBalanceSummary>(`/legal-entities/${id}/balance${buildQuery({ paymentId: options?.paymentId })}`, { signal: options?.signal, cache: 'no-store', expectedStatus: 200 });
   }
 
   async getLegalEntityBalanceTransactions(id: number, options?: { signal?: AbortSignal }) {
@@ -6494,8 +6928,78 @@ export class ApiService {
     return this.request<LegalEntityDetail>('/legal-entities/company-profile', { cache: 'no-store' });
   }
 
-  async getReconciliationCompanyParty(clientId: number) {
-    return this.request<ReconciliationCompanyParty>(`/own-companies/reconciliation-party?clientId=${clientId}`);
+  async getReconciliationCompanyParty(clientId: number, options?: { companyId?: number; signal?: AbortSignal }) {
+    return this.request<ReconciliationCompanyParty>(`/own-companies/reconciliation-party${buildQuery({ clientId, companyId: options?.companyId })}`,
+      { signal: options?.signal, cache: 'no-store' });
+  }
+
+  async getReconciliationCompanyOptions(clientId: number, signal: AbortSignal) {
+    return this.request<{ id: number; shortName: string }[]>(`/own-companies/reconciliation-company-options${buildQuery({ clientId })}`,
+      { signal, cache: 'no-store' });
+  }
+
+  async getClientReconciliationLateReceipts(clientId: number, companyId: number, page: number, signal: AbortSignal) {
+    return this.request<PagedResult<import('../types').ClientReconciliationLateReceipt>>(
+      `/clients/${clientId}/reconciliation/late-receipts${buildQuery({ companyId, page, pageSize: 200 })}`,
+      { signal, cache: 'no-store' },
+    );
+  }
+
+  async getClientReconciliationVersions(clientId: number, companyId: number, contractId: number, signal: AbortSignal) {
+    return this.request<import('../types').ClientReconciliationVersion[]>(
+      `/clients/${clientId}/reconciliation/versions${buildQuery({ companyId, contractId })}`,
+      { signal, cache: 'no-store' },
+    );
+  }
+
+  async saveClientReconciliationVersion(clientId: number, payload: import('../types').SaveClientReconciliationVersion) {
+    return this.request<import('../types').ClientReconciliationVersion>(`/clients/${clientId}/reconciliation/versions`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async getClientReconciliationEmailPreview(clientId: number, companyId: number, contractId: number, versionId: string) {
+    return this.request<import('../types').ClientReconciliationEmailPreview>(
+      `/clients/${clientId}/reconciliation/versions/${encodeURIComponent(versionId)}/email-preview${buildQuery({ companyId, contractId })}`,
+      { cache: 'no-store' },
+    );
+  }
+
+  async sendClientReconciliationEmail(clientId: number, companyId: number, contractId: number,
+    versionId: string, attemptId: string, recipient: string, previousAttemptId?: string | null) {
+    return this.request<import('../types').ClientReconciliationEmailDelivery>(
+      `/clients/${clientId}/reconciliation/versions/${encodeURIComponent(versionId)}/email`,
+      { method: 'POST', body: JSON.stringify({ companyId, contractId, attemptId, recipient, previousAttemptId }) },
+    );
+  }
+
+  async getReconciliationSignatureCases(clientId: number, companyId: number, contractId: number, versionId: string,
+    search: string, page: number, signal: AbortSignal) {
+    return this.request<{ items: ContractTerminationCase[]; hasMore: boolean }>(
+      `/clients/${clientId}/reconciliation/versions/${encodeURIComponent(versionId)}/signature-cases${buildQuery({ companyId, contractId, search, page })}`,
+      { signal, cache: 'no-store' },
+    );
+  }
+
+  async recordReconciliationSignature(clientId: number, companyId: number, contractId: number, versionId: string,
+    caseId: number, documentId: number, documentVersion: number) {
+    return this.request<import('../types').ClientReconciliationSignature>(
+      `/clients/${clientId}/reconciliation/versions/${encodeURIComponent(versionId)}/signature`,
+      { method: 'POST', body: JSON.stringify({ companyId, contractId, caseId, documentId, documentVersion, confirmedSigned: true }) },
+    );
+  }
+
+  async downloadClientReconciliationVersion(clientId: number, companyId: number, contractId: number, versionId: string) {
+    const token = getAuthToken();
+    const response = await fetch(`${API_BASE_URL}/clients/${clientId}/reconciliation/versions/${encodeURIComponent(versionId)}/pdf${buildQuery({ companyId, contractId })}`, {
+      cache: 'no-store',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    });
+    if (!response.ok) {
+      throw new Error(await extractResponseErrorMessage(response) || `HTTP ${response.status}`);
+    }
+    return response.blob();
   }
 
   async getMainCompanySettings() {
@@ -9694,6 +10198,26 @@ export class ApiService {
     });
   }
 
+  async getLateReceiptCreditEvidence(id: number, signal: AbortSignal) {
+    return this.request<{ caseId: number; documents: { id: number; version: number; fileName: string }[] }>(
+      `/money-operations/${id}/late-receipt/credit-evidence`, { signal, cache: 'no-store' },
+    );
+  }
+
+  async creditLateReceipt(id: number, payload: { consentDocumentId: number; consentVersion: number; confirmedConsent: boolean }) {
+    return this.request<{ alreadyCredited: boolean }>(`/money-operations/${id}/late-receipt/credit`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async requestLateReceiptRefund(id: number, reason: string) {
+    return this.request<{ alreadyRequested: boolean }>(`/money-operations/${id}/late-receipt/refund-request`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+  }
+
   async deleteMoneyOperation(id: number) {
     return this.request<void>(`/money-operations/${id}`, { method: 'DELETE' });
   }
@@ -10037,6 +10561,32 @@ import type {
   ContractInput,
   ContractStatus,
   ContractTerminationCheck,
+  ContractTerminationCase,
+  ContractTerminationInstallmentDecision,
+  ContractTerminationScheduleState,
+  ContractTerminationSettlementPreview,
+  ContractTerminationReconciliation,
+  ContractTerminationReconciliationVersion,
+  ContractTerminationReconciliationObjection,
+  ContractTerminationReconciliationAcceptance,
+  ContractTerminationReconciliationSignatureException,
+  ContractTerminationWorkCalculation,
+  ContractTerminationWorkResult,
+  ContractTerminationWorkReview,
+  ContractTerminationServiceAct,
+  ContractTerminationWorkDisputeAction,
+  ContractTerminationWorkDisputeMutation,
+  ContractTerminationDebt,
+  ContractTerminationRemainderInvoice,
+  ContractTerminationScheduleReceipt,
+  ContractTerminationReconciliationDisputeFiles,
+  ContractTerminationDisputeProtocolInput,
+  ContractTerminationReconciliationRejection,
+  InvoiceAccrualReversal,
+  ContractTerminationConfirmation,
+  ContractTerminationConfirmationPreview,
+  ContractTerminationConfirmationRequest,
+  SavedContractTerminationDraft,
   ClientRole,
   Payment,
   PaymentKind,

@@ -156,6 +156,8 @@ public class PaymentsV2Controller : ControllerBase
                     ExpenseLegalEntityName = payment.ExpenseLegalEntity != null ? payment.ExpenseLegalEntity.ShortName : null,
                     ExpenseLegalEntityInn = payment.ExpenseLegalEntity != null ? payment.ExpenseLegalEntity.Inn : null,
                     ContractId = payment.ContractId,
+                    SellerCompanyId = payment.SellerCompanyId,
+                    SellerBranchId = payment.SellerBranchId,
                     DocumentKind = payment.DocumentKind,
                     PaymentOrderNumber = payment.PaymentOrderNumber,
                     PaymentDocumentDate = payment.PaymentDocumentDate,

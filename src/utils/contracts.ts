@@ -1,4 +1,4 @@
-import type { Contract, ContractBillingMode } from '../types';
+import type { Contract, ContractBillingMode, ContractTerminationInvoice } from '../types';
 
 export type ContractExecutionState = 'actual' | 'pending' | 'in_progress' | 'completed' | 'overrun';
 
@@ -15,6 +15,9 @@ export type ContractReconciliationWarning = {
 export function getContractBillingModeLabel(mode: ContractBillingMode): string {
   return mode === 'Actual' ? 'Оплата по факту' : 'Фиксированная сумма';
 }
+
+export const hasOpenTerminationInstallments = (invoice: ContractTerminationInvoice) =>
+  invoice.status !== 'Cancelled' && invoice.installments.some(item => item.outstandingAmount > 0);
 
 export function getContractEffectiveAmount(contract: Pick<Contract, 'billingMode' | 'amount' | 'invoiceAmountTotal'>): number | null {
   if (contract.billingMode === 'Actual') {

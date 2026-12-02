@@ -149,7 +149,8 @@ public static class InvoiceManagedPaymentRules
         }
 
         var generatedInstallments = payments
-            .Where(payment => payment.Id != representativeInvoice.Id && IsGeneratedInstallmentPayment(payment))
+            .Where(payment => payment.Id != representativeInvoice.Id && payment.Status != PaymentStatus.Cancelled
+                && IsGeneratedInstallmentPayment(payment))
             .ToList();
         var generatedInstallmentTotal = generatedInstallments.Sum(payment => payment.Amount);
 

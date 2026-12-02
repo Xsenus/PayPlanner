@@ -44,6 +44,7 @@ import { awaitOwnedUiResult, StaleUiOperationError } from '../../utils/StaleUiOp
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { useInvoiceReferenceDictionaries } from '../../hooks/useInvoiceReferenceDictionaries';
 import { useInvoiceFinancialReads } from '../../hooks/useInvoiceFinancialReads';
+import { useInvoiceCreationCredit } from '../../hooks/useInvoiceCreationCredit';
 import { moneyBalanceCurrencyLabel } from '../../utils/moneyBalanceIdentity';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { apiService } from '../../services/api';
@@ -54,7 +55,7 @@ import type { InvoiceEditorDraftState } from '../../utils/invoiceEditorBridge';
 import { storeInvoiceEditorDraft } from '../../utils/invoiceEditorBridge';
 import { useDialog } from '../../hooks/useDialog';
 import { useToast } from '../../hooks/useToast';
-import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { CaseModal } from '../Clients/CaseModal';
 import { ContractModal } from '../Contracts/ContractModal';
 import { InvoiceLineItemLookupDialog } from './InvoiceLineItemLookupDialog';
@@ -855,6 +856,7 @@ function buildInvoiceStatusSnapshot(
   fallbackPaidAmount?: string | number | null,
   fallbackOutstandingAmount?: string | number | null,
   todayKey?: string,
+  accrualReversal?: Invoice['accrualReversal'],
 ): InvoiceStatusSnapshot {
   const sourcePayments = getStatusSourcePaymentsForInvoice(payments);
   const status = deriveInvoiceStatusFromPayments(payments, fallbackStatus, fallbackDueDate, fallbackAmount, fallbackPaidAmount, todayKey);
@@ -867,10 +869,10 @@ function buildInvoiceStatusSnapshot(
     return sum + resolvedAmount;
   }, 0);
 
-  const totalAmount = sourcePayments.length > 0
+  const totalAmount = accrualReversal?.adjustedAccrual ?? (sourcePayments.length > 0
     ? Math.max(fallbackAmountValue, aggregatedTotalFromPayments)
-    : (fallbackAmountValue > 0 ? fallbackAmountValue : aggregatedTotalFromPayments);
-  const paidAmount = sourcePayments.length > 0
+    : (fallbackAmountValue > 0 ? fallbackAmountValue : aggregatedTotalFromPayments));
+  const paidAmount = accrualReversal ? parseMoneyInput(fallbackPaidAmount) : sourcePayments.length > 0
     ? sourcePayments.reduce((sum, payment) => sum + resolvePaidAmount(payment), 0)
     : status === 'Completed'
       ? totalAmount
@@ -878,7 +880,7 @@ function buildInvoiceStatusSnapshot(
   const sourceOutstandingAmount = sourcePayments.reduce((sum, payment) => sum + resolveOutstandingAmount(payment), 0);
   const hasCancelledRelatedPayments = payments.some((payment) => payment.status === 'Cancelled');
   const amountBasedOutstandingAmount = Math.max(totalAmount - paidAmount, 0);
-  const outstandingAmount = status === 'Completed' || status === 'Cancelled'
+  const outstandingAmount = accrualReversal ? fallbackOutstandingAmountValue : status === 'Completed' || status === 'Cancelled'
     ? 0
     : hasCancelledRelatedPayments && sourceOutstandingAmount <= 0
       ? 0
@@ -891,7 +893,9 @@ function buildInvoiceStatusSnapshot(
           : amountBasedOutstandingAmount;
 
   let reason = 'Связанные платежи по счету еще не созданы.';
-  if (status === 'Completed') {
+  if (accrualReversal) {
+    reason = `По счёту проведено сторно на ${formatCurrencySmart(Math.abs(accrualReversal.adjustment)).full}. Начисления после сторно ${formatCurrencySmart(totalAmount).full}.`;
+  } else if (status === 'Completed') {
     reason = 'Все связанные платежи проведены, остатка к оплате нет.';
   } else if (status === 'Cancelled') {
     reason = 'Все связанные платежи по счету отменены.';
@@ -920,7 +924,7 @@ function buildInvoiceStatusSnapshot(
 
   const currentEntry: StatusTimelineEntry = {
     key: `current-${status}-${paidAmount}-${outstandingAmount}`,
-    title: `Текущий статус: ${invoiceStatusLabel(status)}`,
+    title: accrualReversal && outstandingAmount === 0 ? 'Счёт закрыт сторно' : `Текущий статус: ${invoiceStatusLabel(status)}`,
     description: reason,
     sourceLabel: sourcePayments.length > 0
       ? `Связанных платежей: ${sourcePayments.length}`
@@ -1013,6 +1017,7 @@ export function InvoiceModal({
   const [lineItemLookupQuery, setLineItemLookupQuery] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
   const [sellerSelection, setSellerSelection] = useState<{ companyId: number | null; branchId: number | null }>({ companyId: null, branchId: null });
+  const [creditRetry, setCreditRetry] = useState<{ owner: DocumentDeliveryRead; payload: InvoiceInput } | null>(null);
   const [clientPickerOpen, setClientPickerOpen] = useState(false);
   const [clientPickerMode, setClientPickerMode] = useState<InvoiceCounterpartyPickerMode>('main');
   const canSelectCounterparty = allowedCounterpartyScopes === undefined || allowedCounterpartyScopes.length > 0;
@@ -1068,7 +1073,8 @@ export function InvoiceModal({
   const [storedDisplayPayments, setDisplayPayments] = useState<Payment[]>(visibleRelatedPayments);
   const displayPayments = canViewPayments ? storedDisplayPayments : EMPTY_RELATED_PAYMENTS;
   const [amountReconciliationDialog, setAmountReconciliationDialog] = useState<InvoiceAmountReconciliation | null>(null);
-  const [installmentPlan, setInstallmentPlan] = useState<InstallmentPlanInput | null>(() => cloneInstallmentPlan(deriveInstallmentPlanFromPayments(visibleRelatedPayments)));
+  const [installmentPlan, setInstallmentPlan] = useState<InstallmentPlanInput | null>(() =>
+    cloneInstallmentPlan(deriveInstallmentPlanFromPayments(visibleRelatedPayments, invoice?.hasTerminationReplacementSchedule)));
   const [installmentModalOpen, setInstallmentModalOpen] = useState(false);
   const [installmentPlanTouched, setInstallmentPlanTouched] = useState(false);
   const [documentPreviewHtml, setDocumentPreviewHtml] = useState('');
@@ -1609,8 +1615,8 @@ export function InvoiceModal({
   const counterpartyPlaceholder = isIncome ? 'Выберите клиента' : 'Выберите поставщика';
   const counterpartyOpenCardLabel = isIncome ? 'Открыть карточку клиента' : 'Открыть карточку поставщика';
   const relatedInstallmentPlan = useMemo(
-    () => cloneInstallmentPlan(deriveInstallmentPlanFromPayments(visibleRelatedPayments)),
-    [visibleRelatedPayments],
+    () => cloneInstallmentPlan(deriveInstallmentPlanFromPayments(visibleRelatedPayments, invoice?.hasTerminationReplacementSchedule)),
+    [invoice?.hasTerminationReplacementSchedule, visibleRelatedPayments],
   );
   const editorDraftOwner = useDocumentDeliveryOwner(JSON.stringify([open, mode, presentation,
     invoice?.invoiceEntityId ?? invoice?.id ?? null, currentUser?.id, currentUser?.role?.id, currentUser?.role?.name,
@@ -1619,12 +1625,25 @@ export function InvoiceModal({
   const canReadFinancialContext = isAdmin || (mode === 'edit' ? permissions.accounts.canView : permissions.accounts.canCreate);
   const canReadCounterpartyBalance = isAdmin || permissions.payments.viewScope === 'all'
     && (form.legalEntityId ? permissions.legalEntities.canView : permissions.clients.canView);
+  const creationCredit = useInvoiceCreationCredit({
+    owner: editorDraftOwner,
+    enabled: open && mode === 'create' && isIncome && canViewPayments && canReadCounterpartyBalance
+      && (isAdmin || permissions.accounts.canView && permissions.accounts.canCreate && permissions.payments.canEdit)
+      && (form.status === 'Pending' || form.status === 'Overdue') && !form.paidDate,
+    clientId: form.clientId ? Number(form.clientId) : null,
+    legalEntityId: form.legalEntityId ? Number(form.legalEntityId) : null,
+    sellerCompanyId: sellerSelection.companyId, sellerBranchId: sellerSelection.branchId,
+    invoiceAmount: parseMoneyInput(form.amount),
+  });
+  const pendingCredit = creditRetry?.owner.isCurrent() ? creditRetry.payload : null;
   const financialReads = useInvoiceFinancialReads({
     owner: { scope: JSON.stringify([editorDraftOwner.scope, invoice?.auditUpdatedAt, permissions.clients, permissions.legalEntities]), capture: editorDraftOwner.capture },
-    balanceEnabled: open && canReadFinancialContext && canViewPayments && canReadCounterpartyBalance && !pageViewMode && isIncome,
+    balanceEnabled: open && mode === 'edit' && canReadFinancialContext && canViewPayments && canReadCounterpartyBalance && !pageViewMode && isIncome,
     movementsEnabled: open && canReadFinancialContext && canViewPayments && mode === 'edit' && !pageViewMode,
     clientId: form.clientId ? Number(form.clientId) : null, legalEntityId: form.legalEntityId ? Number(form.legalEntityId) : null,
     invoiceId: invoice?.invoiceEntityId ?? invoice?.id ?? null,
+    paymentId: mode === 'edit' && invoice && Number(form.clientId || 0) === Number(invoice.clientId || 0)
+      && Number(form.legalEntityId || 0) === Number(invoice.legalEntityId || 0) ? invoice.id : undefined,
   });
   const linkedMoneyOperations = financialReads.movements;
   const linkedMoneyOperationsLoading = financialReads.movementsLoading;
@@ -2836,8 +2855,9 @@ export function InvoiceModal({
       invoice?.paidAmount,
       invoice?.outstandingAmount,
       defaultDate,
+      invoice?.accrualReversal,
     ),
-    [defaultDate, form.amount, form.dueDate, form.status, invoice?.outstandingAmount, invoice?.paidAmount, relatedPayments],
+    [defaultDate, form.amount, form.dueDate, form.status, invoice?.accrualReversal, invoice?.outstandingAmount, invoice?.paidAmount, relatedPayments],
   );
   const hasGeneratedRelatedPayments = useMemo(
     () => relatedPayments.some((payment) => isGeneratedInstallmentPayment(payment)),
@@ -3167,6 +3187,17 @@ export function InvoiceModal({
       const sourceAtSubmit = editorSourceKey; const planAtSubmit = serverPlanKey;
       const stillCurrentDraft = () => write.isCurrent() && draftOwner?.isCurrent() && latestEditorDraft.current.ready && !latestEditorDraft.current.conflict
         && latestEditorDraft.current.source === sourceAtSubmit && latestEditorDraft.current.plan === planAtSubmit;
+      if (pendingCredit) {
+        try {
+          await onSubmit(pendingCredit);
+          if (stillCurrentDraft()) setCreditRetry(null);
+        } catch (err) {
+          if (stillCurrentDraft() && !(err instanceof StaleUiOperationError)) {
+            setLocalError(extractDisplayErrorMessage(err, 'Сохранение пока не подтверждено. Повторите исходную попытку.'));
+          }
+        }
+        return;
+      }
       if (paymentsReadBlocked) {
         setLocalError('Сначала дождитесь загрузки платежей по счёту или повторите её после ошибки.');
         return;
@@ -3189,6 +3220,10 @@ export function InvoiceModal({
       const parsedAmount = parseMoneyInput(form.amount);
       if (Number.isNaN(parsedAmount) || parsedAmount < 0) {
         setLocalError(t('invoiceAmount') ?? 'Введите корректную сумму');
+        return;
+      }
+      if (creationCredit.selected && !creationCredit.command) {
+        setLocalError('Проверьте сумму зачёта. Она должна укладываться в остаток на балансе и сумму счёта.');
         return;
       }
 
@@ -3265,6 +3300,7 @@ export function InvoiceModal({
       try {
         const payload = buildInvoicePayload({ dueDateOverride: dueDateResolution.dueDateOverride });
         payload.number = number;
+        if (mode === 'create' && creationCredit.command) payload.creationCredit = creationCredit.command;
 
         if (
           mode === 'edit'
@@ -3282,7 +3318,18 @@ export function InvoiceModal({
         }
 
         if (!stillCurrentDraft()) return;
-        await onSubmit(payload);
+        try {
+          await onSubmit(payload);
+        } catch (err) {
+          if (payload.creationCredit && draftOwner && stillCurrentDraft() && !(err instanceof StaleUiOperationError)) {
+            if (![400, 401, 403, 404, 409, 422].some(status => isHttpErrorStatus(err, status))) {
+              setCreditRetry({ owner: draftOwner, payload });
+            } else if (isHttpErrorStatus(err, 409)) {
+              void creationCredit.refresh();
+            }
+          }
+          throw err;
+        }
       } catch (err) {
         if (!stillCurrentDraft() || err instanceof StaleUiOperationError) return;
         if (!errorMessage) {
@@ -3739,7 +3786,9 @@ export function InvoiceModal({
     Cancelled: t('cancelledStatus') ?? 'Отменён',
     Overdue: t('overdue') ?? 'Просрочен',
   };
-  const currentStatusMeta = invoiceStatusMeta[effectiveInvoiceStatus] ?? invoiceStatusMeta.Pending;
+  const currentStatusMeta = invoice?.accrualReversal && statusSnapshot.outstandingAmount === 0
+    ? { ...invoiceStatusMeta.Completed, label: 'Закрыт сторно' }
+    : invoiceStatusMeta[effectiveInvoiceStatus] ?? invoiceStatusMeta.Pending;
   const currentWorkflowStatus = form.workflowStatus;
   const currentWorkflowStatusMeta = {
     label: invoiceWorkflowStatusLabels[currentWorkflowStatus] ?? DEFAULT_INVOICE_WORKFLOW_STATUS_LABELS[currentWorkflowStatus],
@@ -4319,6 +4368,23 @@ export function InvoiceModal({
                     </div>
                   </div>
                 </div>
+                {invoice?.hasTerminationReplacementSchedule ? (
+                  <p className="mt-2 text-sm text-slate-600">
+                    График обновлён при расторжении. Оплату можно отметить по новому платежу или связать с банковским поступлением.
+                  </p>
+                ) : null}
+                {invoice?.terminationBasisActId != null ? (
+                  <p className="mt-2 text-sm text-slate-600">
+                    Счёт на остаток по подписанному акту. Здесь можно отметить полную оплату,
+                    а банковское поступление можно связать со счётом в разделе «Деньги».
+                  </p>
+                ) : null}
+                {invoice?.accrualReversal ? (
+                  <p className="mt-2 text-sm text-slate-700">
+                    Сторно {formatCurrencySmart(invoice.accrualReversal.adjustment).full}.
+                    Начисления после сторно {formatCurrencySmart(invoice.accrualReversal.adjustedAccrual).full}.
+                  </p>
+                ) : null}
               </div>
 
               <div className="rounded-lg border border-slate-300 bg-white p-3 text-sm">
@@ -4649,8 +4715,8 @@ export function InvoiceModal({
             </div>
             <div className="flex flex-wrap gap-1 rounded-md border border-slate-200 bg-slate-50 p-1">
               <button type="button" onClick={() => void handlePageAction('copy')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canCreateInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Copy className="h-4 w-4" />Копировать</button>
-              <button type="button" onClick={() => void handlePageAction('paid')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Check className="h-4 w-4" />Оплачен</button>
-              <button type="button" onClick={() => void handlePageAction('cancel')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Ban className="h-4 w-4" />Отменен</button>
+              <button type="button" onClick={() => void handlePageAction('paid')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice || invoice?.hasTerminationReplacementSchedule} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Check className="h-4 w-4" />Оплачен</button>
+              <button type="button" onClick={() => void handlePageAction('cancel')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice || invoice?.hasTerminationReplacementSchedule} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Ban className="h-4 w-4" />Отменен</button>
               <button type="button" onClick={() => void handlePageAction('delete')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canDeleteInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Trash2 className="h-4 w-4" />Удалить</button>
             </div>
             {canReadPrint && !canExport ? (
@@ -4662,7 +4728,15 @@ export function InvoiceModal({
         </div>
       ) : (
       <form id="invoice-edit-form" onSubmit={handleSubmit} className={`${isPageMode ? 'px-6 py-5' : 'max-h-[75vh] overflow-y-auto px-6 py-5'} space-y-6`}>
-        <fieldset disabled={submitting || invoiceWriteBusy} className="contents">
+        {pendingCredit && (
+          <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+            <p role="status">Сохранение счёта №{pendingCredit.number} с зачётом {formatCurrencySmart(pendingCredit.creationCredit!.amount).full} пока не подтверждено.</p>
+            <button type="submit" disabled={submitting || invoiceWriteBusy} className="rounded border border-amber-300 px-2 py-1 font-medium disabled:opacity-60">
+              Повторить сохранение счёта
+            </button>
+          </div>
+        )}
+        <fieldset disabled={submitting || invoiceWriteBusy || Boolean(pendingCredit)} className="contents">
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_420px] xl:items-start">
             <div className="space-y-6">
               <section className="rounded-2xl border border-slate-200 bg-slate-50/50 p-4 sm:p-5">
@@ -4851,6 +4925,38 @@ export function InvoiceModal({
                                   companyId={sellerSelection.companyId} branchId={sellerSelection.branchId} onChanged={setSellerSelection} />
                               </div>
                             ) : null}
+
+                            {mode === 'create' && (creationCredit.available > 0 || creationCredit.selected || creationCredit.error) && (
+                              <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm">
+                                {creationCredit.error ? (
+                                  <div className="space-y-1">
+                                    <p role="alert">{extractDisplayErrorMessage(creationCredit.error, 'Не удалось проверить переплату.')}</p>
+                                    <button type="button" onClick={() => void creationCredit.refresh()} className="font-medium text-blue-700 underline">
+                                      Повторить проверку переплаты
+                                    </button>
+                                  </div>
+                                ) : !creationCredit.loading && <p>Доступная переплата у продавца счёта {formatCurrencySmart(creationCredit.available).full}.</p>}
+                                <label className="flex items-center gap-2 font-medium">
+                                  <SystemCheckbox type="checkbox" checked={creationCredit.selected}
+                                    disabled={!creationCredit.selected && creationCredit.maximum === 0}
+                                    onChange={event => {
+                                      try { creationCredit.select(event.target.checked); }
+                                      catch (err) { setLocalError(extractDisplayErrorMessage(err, 'Не удалось подготовить зачёт.')); }
+                                    }} />
+                                  Использовать переплату с баланса
+                                </label>
+                                {creationCredit.selected && (
+                                  <div className="space-y-1">
+                                    <label className="flex items-center gap-2">
+                                      Сумма зачёта
+                                      <input inputMode="decimal" value={creationCredit.amount} onChange={event => creationCredit.setAmount(event.target.value)}
+                                        className="w-36 rounded border border-slate-300 px-2 py-1" />
+                                    </label>
+                                    {creationCredit.remaining !== null && <p>Останется оплатить {formatCurrencySmart(creationCredit.remaining).full}.</p>}
+                                  </div>
+                                )}
+                              </div>
+                            )}
 
                             <label className="flex flex-col gap-1 text-sm">
                               <span className="font-medium text-slate-700">Комментарий для клиента</span>

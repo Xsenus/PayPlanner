@@ -18,6 +18,41 @@ namespace PayPlanner.Api.Tests;
 
 public class InvoicePaymentConsistencyTests
 {
+    [Theory]
+    [InlineData("asc")]
+    [InlineData("desc")]
+    public async Task InvoiceDatePaginationHasStableOrderForDocumentsFromTheSameDay(string direction)
+    {
+        await using var db = await CreateContextAsync();
+        var date = new DateTime(2026, 6, 3);
+        var first = Representative("SYN-PAGE-1");
+        var second = Representative("SYN-PAGE-2");
+        db.AddRange(first, second);
+        await db.SaveChangesAsync();
+        var controller = CreateInvoicesController(db);
+
+        var expected = new[] { first.Id, second.Id }.OrderBy(id => direction == "desc" ? -id : id);
+        Assert.Equal(expected, new[] { await ReadPageAsync(1), await ReadPageAsync(2) });
+
+        Payment Representative(string number) => new()
+        {
+            Invoice = new Invoice { Number = number, Date = date },
+            DocumentKind = DocumentKind.Invoice,
+            Date = date,
+            Amount = 100m,
+            Status = PaymentStatus.Pending,
+            Type = PaymentType.Income,
+        };
+
+        async Task<int> ReadPageAsync(int page)
+        {
+            var result = await controller.Get(from: date, to: date, status: null, clientId: null, clientIds: null,
+                contractId: null, caseId: null, responsibleId: null, search: null, type: PaymentType.Income,
+                sortBy: "date", sortDir: direction, page: page, pageSize: 1);
+            return Assert.Single(ExtractInvoiceItems(Assert.IsType<OkObjectResult>(result))).Id;
+        }
+    }
+
     [Fact]
     public async Task InvoiceEndpoints_ReturnSameRepresentativePayment_ForClientInvoiceWithSingleOperation()
     {

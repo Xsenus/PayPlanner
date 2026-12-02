@@ -46,7 +46,10 @@ public static class ClientCaseTaskSyncService
                 && ids.Contains(task.ClientCaseId.Value)
                 && task.Status != "done"
                 && task.Status != "cancelled"
-                && !task.IsCaseFinalReport)
+                && !task.IsCaseFinalReport
+                && !db.ContractTerminationConfirmationRequests.Any(request => request.TaskId == task.Id
+                    && request.DeliveryState != ContractTerminationConfirmationRequest.Unavailable
+                    && request.Process.CompletedAtUtc == null && request.Process.ConfirmationDocumentId == null))
             .ToListAsync(ct);
 
         foreach (var task in tasks)

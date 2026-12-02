@@ -36,17 +36,23 @@ public partial class MoneyOperationsController : ControllerBase
     private readonly PaymentContext _db;
     private readonly ILogger<MoneyOperationsController> _logger;
     private readonly IInvoiceDocumentPdfService? _pdfService;
+    private readonly ICaseDocumentStorage? _caseDocumentStorage;
+    private readonly PayPlanner.Api.Services.Storage.IProductStorageReader? _productStorageReader;
     private static readonly JsonSerializerOptions BankStatementAutoImportJsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly JsonSerializerOptions BankStatementCategoryRulesJsonOptions = CreateBankStatementCategoryRulesJsonOptions();
 
     public MoneyOperationsController(
         PaymentContext db,
         ILogger<MoneyOperationsController> logger,
-        IInvoiceDocumentPdfService? pdfService = null)
+        IInvoiceDocumentPdfService? pdfService = null,
+        ICaseDocumentStorage? caseDocumentStorage = null,
+        PayPlanner.Api.Services.Storage.IProductStorageReader? productStorageReader = null)
     {
         _db = db;
         _logger = logger;
         _pdfService = pdfService;
+        _caseDocumentStorage = caseDocumentStorage;
+        _productStorageReader = productStorageReader;
     }
 
     private async Task<DataVisibilityAccess?> ResolveMoneyVisibilityAsync(CancellationToken ct)
@@ -846,6 +852,8 @@ public partial class MoneyOperationsController : ControllerBase
             .AsNoTracking()
             .Include(operation => operation.MoneyAccount)
             .Include(operation => operation.ResponsibleUser)
+            .Include(operation => operation.LateInvoiceReceipt)
+            .Include(operation => operation.ConfirmedLateReceiptRefund)
             .FirstOrDefaultAsync(operation => operation.Id == id, ct);
         if (item is null) return NotFound();
         if (item.LinkedInvoiceId is int invoiceId && !await CanAccessMoneyInvoiceAsync(item, invoiceId, forWrite: false, ct))
@@ -1003,6 +1011,7 @@ public partial class MoneyOperationsController : ControllerBase
         var operationAmount = Math.Round(operation.Amount, 2, MidpointRounding.AwayFromZero);
         var operationCounterparty = operation.CounterpartyName?.Trim();
 
+        var postedInvoiceIds = PostedInvoiceAccrualReversal.InvoiceIds(_db);
         var invoiceQuery = InvoicePaymentAccess.ScopeHeaders(_db, invoiceAccess.Section, invoiceAccess.CompanyId)
             .Include(payment => payment.Invoice)
             .Include(payment => payment.Client)
@@ -1013,7 +1022,7 @@ public partial class MoneyOperationsController : ControllerBase
                 payment.DocumentKind == DocumentKind.Invoice &&
                 payment.Type == targetPaymentType &&
                 payment.Status != PaymentStatus.Cancelled &&
-                payment.InvoiceId.HasValue)
+                payment.InvoiceId.HasValue && !postedInvoiceIds.Contains(payment.InvoiceId.Value))
             ;
 
         var candidates = new List<MoneyOperationInvoiceCandidateDto>();
@@ -1144,7 +1153,8 @@ public partial class MoneyOperationsController : ControllerBase
             return Conflict("Денежная операция изменилась. Начните поиск счетов заново.");
         var candidateIds = candidates.Select(candidate => candidate.InvoiceId).ToArray();
         int[] allowedIds = candidateIds.Length == 0 ? [] : await InvoicePaymentAccess.ScopeHeaders(_db, freshAccess.Section, freshAccess.CompanyId)
-            .Where(payment => payment.Type == targetPaymentType && payment.InvoiceId.HasValue && candidateIds.Contains(payment.InvoiceId.Value))
+            .Where(payment => payment.Type == targetPaymentType && payment.InvoiceId.HasValue
+                && candidateIds.Contains(payment.InvoiceId.Value) && !postedInvoiceIds.Contains(payment.InvoiceId.Value))
             .Select(payment => payment.InvoiceId!.Value).Distinct().ToArrayAsync(ct);
         if (candidates.Any(candidate => !allowedIds.Contains(candidate.InvoiceId)))
             return Conflict("Доступный список счетов изменился. Начните поиск заново.");
@@ -1166,6 +1176,19 @@ public partial class MoneyOperationsController : ControllerBase
     public Task<ActionResult<IReadOnlyList<MoneyOperationInvoiceCandidateDto>>> SearchInvoiceCandidates(
         int id, CancellationToken ct, [FromQuery] string? search = null)
         => GetInvoiceCandidates(id, ct, search);
+
+    [HttpGet("{id:int}/late-receipt/credit-evidence")]
+    public Task<IActionResult> GetLateReceiptCreditEvidence(int id, CancellationToken ct)
+        => ReadLateReceiptCreditEvidenceAsync(id, ct);
+
+    [HttpPost("{id:int}/late-receipt/credit")]
+    public Task<IActionResult> CreditLateReceipt(int id, [FromBody] LateReceiptCreditRequest request, CancellationToken ct)
+        => PostLateReceiptCreditAsync(id, request, ct);
+
+    [HttpPost("{id:int}/late-receipt/refund-request")]
+    public Task<IActionResult> RequestRefundForLateReceipt(
+        int id, [FromBody] RequestLateReceiptRefund request, CancellationToken ct)
+        => CreateLateReceiptRefundTaskAsync(id, request, ct);
 
     [HttpPost("{id:int}/ignore")]
     public async Task<IActionResult> Ignore(int id, CancellationToken ct)
@@ -1190,6 +1213,8 @@ public partial class MoneyOperationsController : ControllerBase
         if (operation is null) return Conflict("Операция изменена другим запросом. Обновите запись.");
         if (!await CanAccessCustomMoneyOperationAsync(id, moneyAccess!.Visibility, ct)) return NotFound();
 
+        if (await HasLateInvoiceReceiptAsync(id, ct)) return BadRequest(LateReceiptReviewMessage);
+        if (await HasTerminationRefundDebitAsync(id, ct)) return Conflict("Списание связано с подтверждённым возвратом при расторжении.");
         if (IsAppliedToInvoice(operation))
         {
             return BadRequest("Связанную со счётом денежную операцию нельзя пометить как игнорируемую без операции сторно.");
@@ -1242,6 +1267,8 @@ public partial class MoneyOperationsController : ControllerBase
             if (operation is null) return Conflict("Операция изменена другим запросом. Обновите запись.");
             if (!await CanAccessCustomMoneyOperationAsync(id, moneyAccess!.Visibility, ct)) return NotFound();
 
+            if (await HasLateInvoiceReceiptAsync(id, ct)) return BadRequest(LateReceiptReviewMessage);
+            if (await HasTerminationRefundDebitAsync(id, ct)) return Conflict("Списание связано с подтверждённым возвратом при расторжении.");
             if (!await CanAccessMoneyInvoiceAsync(operation, request.InvoiceId, forWrite: true, ct)) return Forbid();
 
             if (IsAppliedToInvoice(operation))
@@ -1915,13 +1942,24 @@ public partial class MoneyOperationsController : ControllerBase
     {
         var access = await BankStatementImportAccess.ResolveAsync(_db, User, ct);
         if (access is null || !access.Permission.CanView || !access.Permission.CanEdit) return Forbid();
+        var scoped = BankStatementImportAccess.ScopeBatches(_db, _db.BankStatementImportBatches, access, forMutation: true);
+        var identity = await scoped.Where(item => item.Id == batchId)
+            .Select(item => new { item.CompanyId, item.MoneyAccountId }).SingleOrDefaultAsync(ct);
+        if (identity?.MoneyAccountId is not int accountId || identity.CompanyId is not int companyId) return NotFound();
+
+        await using var mutation = await MoneyMutationScope.BeginAsync(_db, ct);
+        // Lock the same account row as statement decisions. Rollback also supports a closed bank account.
+        if (await _db.MoneyAccounts.IgnoreQueryFilters().Where(account => account.Id == accountId
+                && account.CompanyId == companyId && account.Source == MoneyOperationSource.Bank)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(account => account.Name, account => account.Name), ct) != 1)
+            return NotFound();
+
+        access = await BankStatementImportAccess.ResolveAsync(_db, User, ct);
+        if (access is null || !access.Permission.CanView || !access.Permission.CanEdit) return Forbid();
         var batch = await BankStatementImportAccess.ScopeBatches(_db, _db.BankStatementImportBatches, access, forMutation: true)
             .Include(item => item.Rows)
-            .FirstOrDefaultAsync(item => item.Id == batchId, ct);
-        if (batch is null)
-        {
-            return NotFound();
-        }
+            .FirstOrDefaultAsync(item => item.Id == batchId && item.MoneyAccountId == accountId && item.CompanyId == companyId, ct);
+        if (batch is null) return NotFound();
 
         if (batch.Status == BankStatementImportBatchStatus.RolledBack)
         {
@@ -1941,9 +1979,14 @@ public partial class MoneyOperationsController : ControllerBase
             .ToArray();
         var operations = await _db.MoneyOperations
             .Include(operation => operation.CashOrders)
+            .Include(operation => operation.LateInvoiceReceipt)
+            .Include(operation => operation.ConfirmedLateReceiptRefund)
             .Where(operation => operationIds.Contains(operation.Id))
             .ToListAsync(ct);
 
+        var terminationRefundDebits = await _db.ContractTerminationRefunds.AsNoTracking()
+            .Where(item => item.DebitOperationId.HasValue && operationIds.Contains(item.DebitOperationId.Value))
+            .Select(item => item.DebitOperationId!.Value).ToHashSetAsync(ct);
         var messages = new List<string>();
         var deleted = 0;
         var skipped = 0;
@@ -1969,12 +2012,18 @@ public partial class MoneyOperationsController : ControllerBase
                 continue;
             }
 
-            if (operation.LinkedInvoiceId.HasValue || operation.MatchStatus == MoneyOperationMatchStatus.Matched)
+            var rollbackProtection = operation.LateInvoiceReceipt?.BalanceTransactionId.HasValue == true ? "поступление зачислено на баланс клиента"
+                : operation.ConfirmedLateReceiptRefund != null ? "списание подтверждает возврат"
+                : terminationRefundDebits.Contains(operation.Id) ? "списание подтверждает возврат при расторжении"
+                : operation.LateInvoiceReceipt?.RefundTaskId.HasValue == true ? "по поступлению создана задача на возврат"
+                : operation.LinkedInvoiceId.HasValue || operation.MatchStatus == MoneyOperationMatchStatus.Matched
+                    ? "операция сверена со счётом" : null;
+            if (rollbackProtection is not null)
             {
                 row.Status = BankStatementImportRowStatus.RollbackSkipped;
-                row.Message = "Операция уже сверена со счётом, автоматический откат пропущен.";
+                row.Message = $"Откат строки пропущен: {rollbackProtection}.";
                 row.RolledBackAt = DateTime.UtcNow;
-                messages.Add($"Строка {row.RowNumber}: операция сверена со счётом.");
+                messages.Add($"Строка {row.RowNumber}: {rollbackProtection}.");
                 skipped++;
                 continue;
             }
@@ -2003,6 +2052,7 @@ public partial class MoneyOperationsController : ControllerBase
 
         await _db.SaveChangesAsync(ct);
 
+        await mutation.CommitAsync(ct);
         return Ok(new BankStatementImportRollbackResultDto
         {
             BatchId = batch.Id,
@@ -2114,6 +2164,8 @@ public partial class MoneyOperationsController : ControllerBase
             entity = await LockMoneyOperationAsync(entity, ct);
             if (entity is null) return Conflict("Операция изменена другим запросом. Обновите запись.");
             if (!await CanAccessCustomMoneyOperationAsync(id, moneyAccess!.Visibility, ct)) return NotFound();
+            if (await HasLateInvoiceReceiptAsync(id, ct)) return BadRequest(LateReceiptReviewMessage);
+            if (await HasTerminationRefundDebitAsync(id, ct)) return Conflict("Списание связано с подтверждённым возвратом при расторжении.");
             var originalCashAccount = lease.Accounts[entity.MoneyAccountId!.Value];
             if (await _db.CashOrders.AsNoTracking().AnyAsync(order => order.MoneyOperationId == entity.Id
                 && order.Status != CashOrderStatus.Cancelled && (order.MoneyAccountId.HasValue || order.CompanyId.HasValue)
@@ -2443,6 +2495,13 @@ public partial class MoneyOperationsController : ControllerBase
             PaidAccountName = row.PaidAccountName,
             LinkedInvoiceId = row.LinkedInvoiceId,
             IsInvoiceLinkProtected = row.IsInvoiceLinkProtected,
+            IsLateInvoiceReceipt = row.IsLateInvoiceReceipt,
+            HasLateReceiptInvoice = row.HasLateReceiptInvoice,
+            LateReceiptRefundRequested = row.LateReceiptRefundRequested,
+            LateReceiptRefundConfirmed = row.LateReceiptRefundConfirmed,
+            LateReceiptBalanceCredited = row.LateReceiptBalanceCredited,
+            IsLateReceiptRefundDebit = row.IsLateReceiptRefundDebit,
+            LateReceiptRefundReference = row.LateReceiptRefundRequested ? BankLateInvoiceReceipt.RefundReference(row.Id) : null,
             LinkedInvoiceNumber = row.LinkedInvoiceNumber,
             LinkedInvoiceDate = row.LinkedInvoiceDate,
             LinkedContractId = row.LinkedContractId,
@@ -3049,6 +3108,8 @@ public partial class MoneyOperationsController : ControllerBase
         var invoicePayment = eligibleHeaders.OrderByDescending(payment => payment.Amount).ThenBy(payment => payment.Id).FirstOrDefault();
         if (invoicePayment?.Invoice is not { } invoice)
             return new(null, "Счёт недоступен для сверки денежной операции.");
+        if (await PostedInvoiceAccrualReversal.ExistsAsync(_db, invoiceId, ct))
+            return new(invoice, PostedInvoiceAccrualReversal.ClosedInvoiceMessage);
 
         var invoicePayments = await _db.Payments.AsNoTracking()
             .Where(payment => payment.InvoiceId == invoiceId && payment.Status != PaymentStatus.Cancelled).ToListAsync(ct);

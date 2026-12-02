@@ -41,7 +41,7 @@ namespace PayPlanner.Api.Services
             return $"Здравствуйте, {fullName}!\n\nЗаявка на регистрацию отклонена.\nПричина: {reasonText}\n\nКоманда PayPlanner";
         }
 
-        private async Task SendEmailCoreAsync(
+        private async Task<bool> SendEmailCoreAsync(
             string toEmail,
             string subject,
             string body,
@@ -61,13 +61,13 @@ namespace PayPlanner.Api.Services
                     "Email sending is disabled. Dry-run for {ToEmail}. Subject: {Subject}.",
                     toEmail,
                     subject);
-                return;
+                return false;
             }
 
             if (!settings.IsReady)
             {
                 _logger.LogWarning("SMTP settings are not configured correctly. Skipping email to {ToEmail}.", toEmail);
-                return;
+                return false;
             }
 
             try
@@ -94,6 +94,7 @@ namespace PayPlanner.Api.Services
 
                 await client.SendMailAsync(message, cancellationToken);
                 _logger.LogInformation("Email was sent to {ToEmail}. Subject: {Subject}.", toEmail, subject);
+                return true;
             }
             catch (FormatException ex)
             {
@@ -111,7 +112,16 @@ namespace PayPlanner.Api.Services
                     throw;
                 }
             }
+            return false;
         }
+
+        public Task<bool> SendOperationalEmailAsync(string toEmail, string subject, string body, CancellationToken cancellationToken)
+            => SendEmailCoreAsync(toEmail, subject, body, cancellationToken: cancellationToken, throwOnFailure: true);
+
+        public Task<bool> SendOperationalAttachmentAsync(string toEmail, string subject, string body, string attachmentFileName,
+            byte[] attachmentBytes, string attachmentContentType, CancellationToken cancellationToken)
+            => SendEmailCoreAsync(toEmail, subject, body, configureMessage: AttachFile(attachmentFileName, attachmentBytes, attachmentContentType),
+                cancellationToken: cancellationToken, throwOnFailure: true);
 
         private async Task<SmtpSettings> BuildSmtpSettingsAsync(CancellationToken cancellationToken)
         {
@@ -225,15 +235,16 @@ namespace PayPlanner.Api.Services
             string attachmentFileName,
             byte[] attachmentBytes,
             string attachmentContentType)
-        {
-            return SendEmailCoreAsync(toEmail, subject, body, configureMessage: message =>
+            => SendEmailCoreAsync(toEmail, subject, body, configureMessage: AttachFile(attachmentFileName, attachmentBytes, attachmentContentType));
+
+        private static Action<MailMessage> AttachFile(string attachmentFileName, byte[] attachmentBytes, string attachmentContentType)
+            => message =>
             {
                 if (attachmentBytes.Length == 0) return;
                 var stream = new MemoryStream(attachmentBytes);
                 var attachment = new Attachment(stream, attachmentFileName, attachmentContentType);
                 message.Attachments.Add(attachment);
-            });
-        }
+            };
         public Task SendRegistrationApprovedEmailAsync(string toEmail, string fullName)
         {
             return SendEmailCoreAsync(

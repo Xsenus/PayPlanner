@@ -34,6 +34,12 @@ internal sealed class MoneyOperationQueryRow
     public string? PaidAccountName { get; init; }
     public int? LinkedInvoiceId { get; init; }
     public bool IsInvoiceLinkProtected { get; init; }
+    public bool IsLateInvoiceReceipt { get; init; }
+    public bool HasLateReceiptInvoice { get; init; }
+    public bool LateReceiptRefundRequested { get; init; }
+    public bool LateReceiptRefundConfirmed { get; init; }
+    public bool LateReceiptBalanceCredited { get; init; }
+    public bool IsLateReceiptRefundDebit { get; init; }
     public string? LinkedInvoiceNumber { get; init; }
     public DateTime? LinkedInvoiceDate { get; init; }
     public int? LinkedContractId { get; init; }

@@ -2200,6 +2200,249 @@ public partial class SystemJobsControllerTests
         Assert.Equal(responsible.Id, deadlineTask.AssigneeUserId);
     }
 
+    [Theory]
+    [InlineData(2, 0, false)]
+    [InlineData(3, 1, false)]
+    [InlineData(5, 2, false)]
+    [InlineData(7, 3, false)]
+    [InlineData(8, 0, true)]
+    public async Task TaskReminderService_TerminationConfirmationUsesFixedRequestDays(int days, int expected, bool attached)
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var now = DateTime.UtcNow;
+        var role = new Role { Name = "confirmation-reminder", Description = "Synthetic role" };
+        var assignee = new User
+        {
+            Email = "confirmation-reminder@example.test",
+            FullName = "Synthetic assignee",
+            PasswordHash = "test",
+            Role = role,
+            IsApproved = true,
+            IsActive = true,
+        };
+        var contract = new Contract { Number = "SYN-WAIT", Date = new DateTime(2026, 5, 1), Status = ContractStatus.Concluded };
+        scope.Db.AddRange(assignee, contract);
+        await scope.Db.SaveChangesAsync();
+        var proof = await TerminationEvidenceTestData.AddDocumentAsync(scope.Db, contract.Id);
+        var task = new TaskJournalItem
+        {
+            ObjectName = "SYN-WAIT",
+            Title = "Получить подтверждение",
+            AssigneeUserId = assignee.Id,
+            AssigneeName = assignee.FullName,
+            DueAt = now.AddDays(1),
+            ChannelsJson = """["inApp"]""",
+            Status = "new",
+        };
+        var request = new ContractTerminationConfirmationRequest
+        {
+            Id = Guid.NewGuid(),
+            CaseId = proof.ClientCaseId,
+            RequestedByUserId = assignee.Id,
+            RequestedAtUtc = now.AddDays(-days).AddHours(-3),
+            ReplyDueAtUtc = task.DueAt,
+            TerminationDate = new DateTime(2026, 6, 2),
+            DeliveryState = ContractTerminationConfirmationRequest.Sent,
+            Task = task,
+            Process = new ContractTerminationProcess
+            {
+                Id = Guid.NewGuid(),
+                Version = Guid.NewGuid(),
+                ContractId = contract.Id,
+                ConfirmationDocumentId = attached ? proof.Id : null,
+                CreatedAtUtc = now,
+                UpdatedAtUtc = now,
+            },
+        };
+        scope.Db.Add(request);
+        await scope.Db.SaveChangesAsync();
+
+        var notifications = new RecordingTaskReminderNotificationService();
+        var services = new ServiceCollection();
+        services.AddScoped(_ => new PaymentContext(scope.Options, useObjectAuditModel: false));
+        services.AddSingleton<INotificationService>(notifications);
+        await using var provider = services.BuildServiceProvider();
+        var service = new TaskJournalReminderNotificationService(provider.GetRequiredService<IServiceScopeFactory>(),
+            new ConfigurationBuilder().Build(), NullLogger<TaskJournalReminderNotificationService>.Instance);
+
+        Assert.Equal(expected, await service.RunOnceAsync());
+        Assert.Equal(new[] { 3, 5, 7 }.Take(expected).Select(day => (task.Id, $"termination-confirmation-{day}d")),
+            notifications.Reminders);
+    }
+
+    [Theory]
+    [InlineData(2, 0, false)]
+    [InlineData(3, 1, false)]
+    [InlineData(5, 2, false)]
+    [InlineData(7, 3, false)]
+    [InlineData(8, 0, true)]
+    public async Task TaskReminderService_ReconciliationSignatureFollowsSendingDateUntilProofArrives(int days, int expected, bool attached)
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var now = DateTime.UtcNow;
+        var user = new User
+        {
+            Email = "reconciliation-reminder@example.test",
+            FullName = "Synthetic assignee",
+            PasswordHash = "test",
+            Role = new Role { Name = "reconciliation-reminder" },
+            IsApproved = true,
+            IsActive = true,
+        };
+        var contract = new Contract { Number = "SYN-RECONCILIATION", Date = new DateTime(2026, 5, 1) };
+        var receipt = new MoneyOperation
+        {
+            Source = MoneyOperationSource.Bank,
+            Direction = MoneyOperationDirection.Income,
+            Amount = 100m,
+            Date = now.AddDays(-14).Date,
+            LateInvoiceReceipt = new BankLateInvoiceReceipt()
+        };
+        var debit = new MoneyOperation
+        {
+            Source = MoneyOperationSource.Bank,
+            Direction = MoneyOperationDirection.Expense,
+            Amount = 100m,
+            Date = now.AddDays(-13).Date
+        };
+        scope.Db.AddRange(user, contract, receipt, debit);
+        await scope.Db.SaveChangesAsync();
+        var document = await TerminationEvidenceTestData.AddDocumentAsync(scope.Db, contract.Id);
+        var task = new TaskJournalItem
+        {
+            ObjectName = "SYN-RECONCILIATION",
+            Title = "Получить подписанный акт сверки",
+            AssigneeUserId = user.Id,
+            AssigneeName = user.FullName,
+            DueAt = now.AddDays(1),
+            ChannelsJson = """["inApp"]""",
+            Status = "new",
+        };
+        var sentAt = now.AddDays(-days).AddHours(-2);
+        var archive = new ClientReconciliationVersion
+        {
+            Id = Guid.NewGuid(),
+            ClientId = document.ClientCase.ClientId!.Value,
+            CompanyId = 1,
+            ContractId = contract.Id,
+            ReceiptId = receipt.Id,
+            RefundId = debit.Id,
+            PeriodFrom = DateOnly.FromDateTime(contract.Date),
+            PeriodTo = DateOnly.FromDateTime(now),
+            ContentSha256 = new string('A', 64),
+            Pdf = [1],
+            PreparedByUserId = user.Id,
+            PreparedAtUtc = sentAt,
+            EmailDelivery = new ClientReconciliationEmailDelivery
+            {
+                AttemptId = Guid.NewGuid(),
+                Recipient = "client@example.test",
+                State = ClientReconciliationEmailDelivery.Sent,
+                RequestedAtUtc = now.AddDays(-12),
+                CheckedAtUtc = sentAt,
+                RequestedByUserId = user.Id,
+            },
+            Signature = new ClientReconciliationSignature
+            {
+                Task = task,
+                SignedDocumentId = attached ? document.Id : null,
+                SignedDocumentVersion = attached ? document.Version : null,
+                RecordedAtUtc = attached ? now : null,
+            },
+        };
+        scope.Db.Add(archive);
+        await scope.Db.SaveChangesAsync();
+        var notifications = new RecordingTaskReminderNotificationService();
+        var services = new ServiceCollection();
+        services.AddScoped(_ => new PaymentContext(scope.Options, useObjectAuditModel: false));
+        services.AddSingleton<INotificationService>(notifications);
+        await using var provider = services.BuildServiceProvider();
+        var service = new TaskJournalReminderNotificationService(provider.GetRequiredService<IServiceScopeFactory>(),
+            new ConfigurationBuilder().Build(), NullLogger<TaskJournalReminderNotificationService>.Instance);
+
+        Assert.Equal(expected, await service.RunOnceAsync());
+        Assert.Equal(new[] { 3, 5, 7 }.Take(expected).Select(day => (task.Id, $"reconciliation-signature-{day}d")),
+            notifications.Reminders);
+    }
+
+    [Theory]
+    [InlineData(2, false, 0)]
+    [InlineData(4, false, 1)]
+    [InlineData(6, false, 2)]
+    [InlineData(8, false, 3)]
+    [InlineData(8, true, 0)]
+    public async Task TaskReminderService_UsesAcceptedTerminationActDeliveryUntilClientReplies(int days, bool replied, int expected)
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var now = DateTime.UtcNow;
+        var user = new User
+        {
+            Email = "termination-act-reminder@example.test",
+            FullName = "Тестовый исполнитель",
+            PasswordHash = "test",
+            Role = new Role { Name = "termination-act-reminder" },
+            IsApproved = true,
+            IsActive = true
+        };
+        var contract = new Contract { Number = "СИН-НАПОМИНАНИЕ-СВЕРКИ", Date = new DateTime(2026, 5, 1), Status = ContractStatus.Concluded };
+        var party = new Client { Name = "Тестовый клиент", IsActive = true };
+        scope.Db.AddRange(user, contract, party);
+        await scope.Db.SaveChangesAsync();
+        var task = new TaskJournalItem
+        {
+            ObjectName = contract.Number,
+            Title = "Получить подписанный акт сверки",
+            DueAt = now.AddDays(20),
+            AssigneeUserId = user.Id,
+            AssigneeName = user.FullName,
+            ChannelsJson = """["inApp"]""",
+        };
+        var sentAt = now.AddDays(-days).AddHours(-2);
+        var version = new ContractTerminationReconciliationVersion
+        {
+            Id = Guid.NewGuid(),
+            Process = new() { Id = Guid.NewGuid(), ContractId = contract.Id, Version = Guid.NewGuid() },
+            CompanyId = 1,
+            ClientId = party.Id,
+            PeriodFrom = DateOnly.FromDateTime(contract.Date),
+            PeriodTo = DateOnly.FromDateTime(now),
+            ContentSha256 = new string('A', 64),
+            SnapshotJson = "{}",
+            Pdf = [1],
+            PreparedByUserId = user.Id,
+            PreparedAtUtc = sentAt,
+            EmailDelivery = new()
+            {
+                AttemptId = Guid.NewGuid(),
+                Recipient = "client@example.test",
+                State = ContractTerminationReconciliationEmail.Sent,
+                RequestedByUserId = user.Id,
+                RequestedAtUtc = now.AddDays(-12),
+                CheckedAtUtc = sentAt,
+                SignatureTask = task,
+                SignatureDueAtUtc = task.DueAt,
+            },
+            Objection = replied ? new()
+            {
+                Details = "Тестовые разногласия",
+                RecordedAtUtc = now,
+                RecordedByUserId = user.Id,
+            } : null,
+        };
+        scope.Db.Add(version);
+        await scope.Db.SaveChangesAsync();
+        var notifications = new RecordingTaskReminderNotificationService();
+        var services = new ServiceCollection();
+        services.AddScoped(_ => new PaymentContext(scope.Options, useObjectAuditModel: false));
+        services.AddSingleton<INotificationService>(notifications);
+        await using var provider = services.BuildServiceProvider();
+        var service = new TaskJournalReminderNotificationService(provider.GetRequiredService<IServiceScopeFactory>(),
+            new ConfigurationBuilder().Build(), NullLogger<TaskJournalReminderNotificationService>.Instance);
+
+        Assert.Equal(expected, await service.RunOnceAsync());
+        Assert.Equal(new[] { 3, 5, 7 }.Take(expected).Select(day => (task.Id, $"termination-act-signature-{day}d")), notifications.Reminders);
+    }
+
     [Fact]
     public async Task TaskReminderService_UsesAssigneeLocalDateForDailyOverdue()
     {
@@ -2769,7 +3012,7 @@ public partial class SystemJobsControllerTests
         }
     }
 
-    private sealed class RecordingTaskReminderNotificationService : INotificationService
+    internal sealed class RecordingTaskReminderNotificationService : INotificationService
     {
         private int _activeReminderCalls;
         private int _activeRetryCalls;

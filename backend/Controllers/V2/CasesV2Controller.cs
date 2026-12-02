@@ -1,4 +1,5 @@
 using PayPlanner.Api.Services.Cases;
+using PayPlanner.Api.Services.Contracts;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
@@ -4649,21 +4650,22 @@ public partial class CasesV2Controller : ControllerBase
             return NotFound();
         }
 
-        var payments = await _db.Payments
+        var paymentQuery = _db.Payments
             .AsNoTracking()
             .ApplyPaymentVisibility(paymentsVisibility)
             .Include(payment => payment.InvoiceClientCases)
             .Include(payment => payment.PaymentSource)
-            .Where(payment => payment.Status != PaymentStatus.Cancelled)
             .Where(payment =>
                 (payment.ClientCaseId.HasValue && payment.ClientCaseId.Value == id) ||
-                payment.InvoiceClientCases.Any(link => link.ClientCaseId == id))
-            .ToListAsync(ct);
+                payment.InvoiceClientCases.Any(link => link.ClientCaseId == id));
+        var payments = await CaseFinanceAccruals.IncludeCaseAccrualSources(_db, paymentQuery).ToListAsync(ct);
 
-        var visiblePayments = InvoiceManagedPaymentRules.FilterVisiblePayments(payments)
-            .OrderByDescending(ResolveFinancePaymentSortDate)
-            .ThenByDescending(payment => payment.Id)
+        var accruals = await CaseFinanceAccruals.ReadAsync(_db, payments, paymentsVisibility, ct);
+        var finance = accruals.Project(accruals.SelectCandidates(payments));
+        var paymentBalances = finance.Payments.OrderByDescending(payment => ResolveFinancePaymentSortDate(payment.Source))
+            .ThenByDescending(payment => payment.Source.Id)
             .ToList();
+        var visiblePayments = paymentBalances.Select(payment => payment.Source).ToList();
 
         var paymentIds = visiblePayments
             .Select(payment => payment.Id)
@@ -4689,10 +4691,10 @@ public partial class CasesV2Controller : ControllerBase
             CaseTitle = clientCase.Title,
             OwnerName = ResolveCaseOwnerName(clientCase),
             HasCompletePaymentVisibility = paymentsVisibility.SeesAll,
-            Totals = BuildFinanceTotals(clientCase, visiblePayments),
-            Calendar = BuildFinanceCalendar(visiblePayments, statusClock.TodayDate),
-            Invoices = BuildFinanceInvoices(visiblePayments, linkedContracts, statusClock.TodayDate),
-            Payments = visiblePayments.Select(payment => MapFinancePayment(payment, linkedContracts, statusClock.TodayDate)).ToList(),
+            Totals = BuildFinanceTotals(clientCase, paymentBalances, finance.IncomeReduction),
+            Calendar = BuildFinanceCalendar(paymentBalances, statusClock.TodayDate),
+            Invoices = BuildFinanceInvoices(paymentBalances, linkedContracts, statusClock.TodayDate),
+            Payments = paymentBalances.Select(payment => MapFinancePayment(payment, linkedContracts, statusClock.TodayDate)).ToList(),
             Contracts = linkedContracts.Values
                 .OrderByDescending(contract => contract.Date)
                 .ThenBy(contract => contract.Number)
@@ -6051,6 +6053,21 @@ public partial class CasesV2Controller : ControllerBase
         await _db.Entry(document).ReloadAsync(ct);
         if (_db.Entry(document).State == EntityState.Detached) return NotFound();
         storagePath = document.StoragePath;
+        if (await _db.ContractTerminationProcesses.AsNoTracking().AnyAsync(process => process.ConfirmationDocumentId == documentId, ct))
+            return Conflict(new { message = "Документ приложен к расторжению договора. Его нужно сохранить." });
+        if (await _db.BankLateInvoiceReceipts.AsNoTracking().AnyAsync(receipt => receipt.ConsentDocumentId == documentId, ct))
+            return Conflict(new { message = "Документ подтверждает зачисление на баланс клиента. Его нужно сохранить." });
+        if (await _db.ClientReconciliationSignatures.AsNoTracking().AnyAsync(signature => signature.SignedDocumentId == documentId, ct))
+            return Conflict(new { message = "Документ приложен как подписанный экземпляр итогового акта сверки." });
+        if (await _db.ContractTerminationReconciliationSignatures.AsNoTracking().AnyAsync(signature => signature.SignedDocumentId == documentId, ct))
+            return Conflict(new { message = "Документ приложен как подписанный экземпляр акта сверки при расторжении." });
+        if (await _db.ContractTerminationFinalActSignatures.AsNoTracking().AnyAsync(signature => signature.SignedDocumentId == documentId, ct))
+            return Conflict(new { message = "Документ приложен как подписанный итоговый акт сверки при расторжении." });
+        if (await _db.ContractTerminationReconciliationSignatureExceptions.AsNoTracking().AnyAsync(approval => approval.DocumentId == documentId, ct))
+            return Conflict(new { message = "Документ приложен как переписка к решению о расторжении договора." });
+        if (await _db.ContractTerminationReconciliationDisputeProtocols.AsNoTracking().AnyAsync(protocol =>
+                protocol.SignedDocumentId == documentId || protocol.ProtocolDocumentId == documentId, ct))
+            return Conflict(new { message = "Документ сохранён в разногласиях по акту сверки при расторжении." });
         var deletion = _productStorageDeletion is null ? "legacy" : await _productStorageDeletion.DeleteAsync(
             LegacyStorageSources.CaseDocuments, document.Id, document.OriginalFileName, document.ContentType,
             _caseDocumentStorage.ResolvePath(storagePath), User.GetUserId(), ct);
@@ -7704,38 +7721,45 @@ public partial class CasesV2Controller : ControllerBase
             return forbidden;
         }
 
-        var loadResult = await LoadEditableWorkOrderAsync(id, ct);
-        if (loadResult.Result is not null)
+        var result = await CaseEditTransaction.RunAsync(_db, User, id, async (_, _) =>
         {
-            return loadResult.Result;
-        }
+            if (await ContractTerminationConfirmationState.IsWaitingForCaseAsync(_db, id, ct))
+                return Conflict(new { message = "Изменение услуг приостановлено до письменного подтверждения расторжения." });
 
-        var (clientCase, workOrder) = loadResult.Value;
-        if (IsWorkOrderLockedForEditing(workOrder))
-        {
-            return BadRequest(new { message = BuildWorkOrderLockedMessage(workOrder.Status) });
-        }
+            var loadResult = await LoadEditableWorkOrderAsync(id, ct);
+            if (loadResult.Result is not null)
+            {
+                return loadResult.Result;
+            }
 
-        var (item, itemError) = await BuildWorkOrderItemAsync(workOrder, request, ct);
-        if (itemError is not null)
-        {
-            return BadRequest(new { message = itemError });
-        }
+            var (clientCase, workOrder) = loadResult.Value;
+            if (IsWorkOrderLockedForEditing(workOrder))
+            {
+                return BadRequest(new { message = BuildWorkOrderLockedMessage(workOrder.Status) });
+            }
 
-        item ??= new ClientCaseWorkOrderItem();
-        if (item.ServiceName.Length == 0)
-        {
-            return BadRequest(new { message = "Укажите услугу или этап работ." });
-        }
+            var (item, itemError) = await BuildWorkOrderItemAsync(workOrder, request, ct);
+            if (itemError is not null)
+            {
+                return BadRequest(new { message = itemError });
+            }
 
-        workOrder.Items.Add(item);
-        RecalculateWorkOrder(workOrder);
-        StampWorkOrderUpdate(workOrder);
-        _db.SetAuditReason($"В предварительный расчет дела #{id} добавлена услуга: {item.ServiceName}.");
-        AppendCaseEvent(clientCase, $"В предварительный расчет добавлена услуга «{item.ServiceName}» на сумму {item.TotalAmount:0.##} {workOrder.Currency}. Добавил: {User.GetDisplayName()}.");
-        await _db.SaveChangesAsync(ct);
+            item ??= new ClientCaseWorkOrderItem();
+            if (item.ServiceName.Length == 0)
+            {
+                return BadRequest(new { message = "Укажите услугу или этап работ." });
+            }
 
-        return Ok(MapWorkOrder(workOrder));
+            workOrder.Items.Add(item);
+            RecalculateWorkOrder(workOrder);
+            StampWorkOrderUpdate(workOrder);
+            _db.SetAuditReason($"В предварительный расчет дела #{id} добавлена услуга: {item.ServiceName}.");
+            AppendCaseEvent(clientCase, $"В предварительный расчет добавлена услуга «{item.ServiceName}» на сумму {item.TotalAmount:0.##} {workOrder.Currency}. Добавил: {User.GetDisplayName()}.");
+            await _db.SaveChangesAsync(ct);
+
+            return Ok(MapWorkOrder(workOrder));
+        }, ct);
+        return (ActionResult)result;
     }
 
     [HttpPatch("{id:int}/work-order/items/{itemId:int}")]
@@ -7750,42 +7774,49 @@ public partial class CasesV2Controller : ControllerBase
             return forbidden;
         }
 
-        var loadResult = await LoadEditableWorkOrderAsync(id, ct);
-        if (loadResult.Result is not null)
+        var result = await CaseEditTransaction.RunAsync(_db, User, id, async (_, _) =>
         {
-            return loadResult.Result;
-        }
+            if (await ContractTerminationConfirmationState.IsWaitingForCaseAsync(_db, id, ct))
+                return Conflict(new { message = "Изменение услуг приостановлено до письменного подтверждения расторжения." });
 
-        var (clientCase, workOrder) = loadResult.Value;
-        if (IsWorkOrderLockedForEditing(workOrder))
-        {
-            return BadRequest(new { message = BuildWorkOrderLockedMessage(workOrder.Status) });
-        }
+            var loadResult = await LoadEditableWorkOrderAsync(id, ct);
+            if (loadResult.Result is not null)
+            {
+                return loadResult.Result;
+            }
 
-        var item = workOrder.Items.FirstOrDefault(entry => entry.Id == itemId);
-        if (item is null)
-        {
-            return NotFound();
-        }
+            var (clientCase, workOrder) = loadResult.Value;
+            if (IsWorkOrderLockedForEditing(workOrder))
+            {
+                return BadRequest(new { message = BuildWorkOrderLockedMessage(workOrder.Status) });
+            }
 
-        var itemError = await ApplyWorkOrderItemAsync(item, request, ct);
-        if (itemError is not null)
-        {
-            return BadRequest(new { message = itemError });
-        }
+            var item = workOrder.Items.FirstOrDefault(entry => entry.Id == itemId);
+            if (item is null)
+            {
+                return NotFound();
+            }
 
-        if (item.ServiceName.Length == 0)
-        {
-            return BadRequest(new { message = "Укажите услугу или этап работ." });
-        }
+            var itemError = await ApplyWorkOrderItemAsync(item, request, ct);
+            if (itemError is not null)
+            {
+                return BadRequest(new { message = itemError });
+            }
 
-        RecalculateWorkOrder(workOrder);
-        StampWorkOrderUpdate(workOrder);
-        _db.SetAuditReason($"Позиция предварительного расчета обновлена в деле #{id}: {item.ServiceName}.");
-        AppendCaseEvent(clientCase, $"Позиция предварительного расчета «{item.ServiceName}» обновлена. Изменил: {User.GetDisplayName()}.");
-        await _db.SaveChangesAsync(ct);
+            if (item.ServiceName.Length == 0)
+            {
+                return BadRequest(new { message = "Укажите услугу или этап работ." });
+            }
 
-        return Ok(MapWorkOrder(workOrder));
+            RecalculateWorkOrder(workOrder);
+            StampWorkOrderUpdate(workOrder);
+            _db.SetAuditReason($"Позиция предварительного расчета обновлена в деле #{id}: {item.ServiceName}.");
+            AppendCaseEvent(clientCase, $"Позиция предварительного расчета «{item.ServiceName}» обновлена. Изменил: {User.GetDisplayName()}.");
+            await _db.SaveChangesAsync(ct);
+
+            return Ok(MapWorkOrder(workOrder));
+        }, ct);
+        return (ActionResult)result;
     }
 
     [HttpDelete("{id:int}/work-order/items/{itemId:int}")]
@@ -10860,6 +10891,18 @@ public partial class CasesV2Controller : ControllerBase
     {
         var result = await CaseEditTransaction.RunDeleteAsync(_db, User, id, async (e, _) =>
         {
+            if (await ContractTerminationConfirmationState.IsWaitingForCaseAsync(_db, id, ct))
+                return Conflict(new { message = "По делу ожидается письменное подтверждение расторжения договора." });
+            if (await _db.ContractTerminationProcesses.AsNoTracking().AnyAsync(process => process.ConfirmationCaseId == id, ct))
+                return Conflict(new { message = "В деле есть документ, приложенный к расторжению договора. Его нужно сохранить." });
+            if (await _db.ContractTerminationReconciliationSignatureExceptions.AsNoTracking().AnyAsync(approval => approval.CaseId == id, ct))
+                return Conflict(new { message = "В деле сохранена переписка к решению о расторжении договора." });
+            if (await _db.ContractTerminationReconciliationDisputeProtocols.AsNoTracking().AnyAsync(protocol =>
+                    protocol.SignedCaseId == id || protocol.ProtocolCaseId == id, ct))
+                return Conflict(new { message = "В деле есть акт сверки или протокол разногласий при расторжении. Эти документы нужно сохранить." });
+            if (await _db.BankLateInvoiceReceipts.AsNoTracking().AnyAsync(receipt => receipt.ConsentDocument != null
+                    && receipt.ConsentDocument.ClientCaseId == id, ct))
+                return Conflict(new { message = "В деле есть согласие клиента на зачисление на баланс. Его нужно сохранить." });
             // Soft-deleted cases can be restored from the audit; their document
             // objects must stay intact. A hard delete follows attachment retention.
             if (!_db.UseObjectAuditModel && _productStorageDeletion is not null)
@@ -11368,13 +11411,13 @@ public partial class CasesV2Controller : ControllerBase
 
         var caseById = cases.ToDictionary(item => item.Id);
         var caseIdSet = caseIds.ToHashSet();
-        var payments = await _db.Payments
+        var paymentQuery = _db.Payments
             .AsNoTracking()
             .ApplyPaymentVisibility(paymentsVisibility)
-            .Where(payment => payment.Status != PaymentStatus.Cancelled)
             .Where(payment =>
                 (payment.ClientCaseId.HasValue && caseIds.Contains(payment.ClientCaseId.Value)) ||
-                payment.InvoiceClientCases.Any(link => caseIds.Contains(link.ClientCaseId)))
+                payment.InvoiceClientCases.Any(link => caseIds.Contains(link.ClientCaseId)));
+        var payments = await CaseFinanceAccruals.IncludeCaseAccrualSources(_db, paymentQuery)
             .Select(payment => new Payment
             {
                 Id = payment.Id,
@@ -11393,6 +11436,8 @@ public partial class CasesV2Controller : ControllerBase
                 SystemNotes = payment.SystemNotes,
                 Status = payment.Status,
                 Type = payment.Type,
+                InvoiceWorkflowStatus = payment.InvoiceWorkflowStatus,
+                PlannedDate = payment.PlannedDate,
             })
             .ToListAsync(ct);
 
@@ -11419,36 +11464,26 @@ public partial class CasesV2Controller : ControllerBase
             }
         }
 
-        foreach (var payment in InvoiceManagedPaymentRules.FilterVisiblePayments(payments))
+        var accruals = await CaseFinanceAccruals.ReadAsync(_db, payments, paymentsVisibility, ct);
+        foreach (var group in accruals.GroupByCase(payments, caseIdSet))
         {
-            var linkedCaseIds = payment.InvoiceClientCases
-                .Select(link => link.ClientCaseId)
-                .Concat(payment.ClientCaseId.HasValue ? new[] { payment.ClientCaseId.Value } : Array.Empty<int>())
-                .Where(caseIdSet.Contains)
-                .Distinct();
-            var outstanding = payment.Amount > payment.PaidAmount
-                ? Math.Round(payment.Amount - payment.PaidAmount, 2)
-                : 0m;
-
-            foreach (var caseId in linkedCaseIds)
+            var clientCase = caseById[group.Key];
+            var finance = accruals.Project(group);
+            clientCase.IncomeAccrualReduction = finance.IncomeReduction;
+            foreach (var payment in finance.Payments)
             {
-                if (!caseById.TryGetValue(caseId, out var clientCase))
-                {
-                    continue;
-                }
-
-                if (payment.Type == PaymentType.Income)
+                if (payment.Source.Type == PaymentType.Income)
                 {
                     clientCase.IncomeTotal += payment.Amount;
                     clientCase.IncomePaid += payment.PaidAmount;
-                    clientCase.IncomeOutstanding += outstanding;
+                    clientCase.IncomeOutstanding += payment.OutstandingAmount;
                     clientCase.IncomeCount += 1;
                 }
                 else
                 {
                     clientCase.ExpenseTotal += payment.Amount;
                     clientCase.ExpensePaid += payment.PaidAmount;
-                    clientCase.ExpenseOutstanding += outstanding;
+                    clientCase.ExpenseOutstanding += payment.OutstandingAmount;
                     clientCase.ExpenseCount += 1;
                 }
             }
@@ -12703,9 +12738,8 @@ public partial class CasesV2Controller : ControllerBase
         }
 
         var paidAmount = clientCase.IncomePaid;
-        var debtAmount = clientCase.FeeAmount > 0
-            ? Math.Max(clientCase.FeeAmount - paidAmount, 0m)
-            : clientCase.IncomeOutstanding;
+        var debtAmount = CaseFinanceAccruals.ResolveCaseDebt(
+            clientCase.FeeAmount, paidAmount, clientCase.IncomeOutstanding, clientCase.IncomeAccrualReduction);
 
         return new ClientCaseSummaryDto
         {
@@ -12814,7 +12848,8 @@ public partial class CasesV2Controller : ControllerBase
         return linkedContracts.ToDictionary(contract => contract.Id);
     }
 
-    private static ClientCaseFinanceTotalsDto BuildFinanceTotals(ClientCase clientCase, IReadOnlyCollection<Payment> payments)
+    private static ClientCaseFinanceTotalsDto BuildFinanceTotals(ClientCase clientCase, IReadOnlyCollection<CaseFinancePayment> payments,
+        decimal incomeReduction)
     {
         var totals = new ClientCaseFinanceTotalsDto
         {
@@ -12823,57 +12858,59 @@ public partial class CasesV2Controller : ControllerBase
 
         foreach (var payment in payments)
         {
-            var outstanding = ResolveFinancePaymentOutstanding(payment);
-            if (payment.Type == PaymentType.Income)
+            if (payment.Source.Type == PaymentType.Income)
             {
                 totals.IncomeTotal += payment.Amount;
                 totals.IncomePaid += payment.PaidAmount;
-                totals.IncomeOutstanding += outstanding;
+                totals.IncomeOutstanding += payment.OutstandingAmount;
                 totals.IncomeCount += 1;
             }
             else
             {
                 totals.ExpenseTotal += payment.Amount;
                 totals.ExpensePaid += payment.PaidAmount;
-                totals.ExpenseOutstanding += outstanding;
+                totals.ExpenseOutstanding += payment.OutstandingAmount;
                 totals.ExpenseCount += 1;
             }
         }
 
         totals.PlannedMargin = totals.IncomeTotal - totals.ExpenseTotal;
         totals.PaidMargin = totals.IncomePaid - totals.ExpensePaid;
-        totals.OutstandingBalance = clientCase.FeeAmount > 0
-            ? Math.Max(clientCase.FeeAmount - totals.IncomePaid, 0m)
-            : totals.IncomeOutstanding;
+        totals.OutstandingBalance = CaseFinanceAccruals.ResolveCaseDebt(
+            clientCase.FeeAmount, totals.IncomePaid, totals.IncomeOutstanding, incomeReduction);
         return totals;
     }
 
-    private static ClientCaseFinanceCalendarDto BuildFinanceCalendar(IReadOnlyCollection<Payment> payments, DateTime today)
+    private static ClientCaseFinanceCalendarDto BuildFinanceCalendar(IReadOnlyCollection<CaseFinancePayment> payments, DateTime today)
     {
         var calendar = new ClientCaseFinanceCalendarDto();
 
         foreach (var payment in payments)
         {
-            var outstanding = ResolveFinancePaymentOutstanding(payment);
+            var outstanding = payment.OutstandingAmount;
             calendar.PaymentCount += 1;
             calendar.PlanTotal += payment.Amount;
             calendar.PaidTotal += payment.PaidAmount;
             calendar.OutstandingTotal += outstanding;
 
-            if (payment.Status == PaymentStatus.Cancelled)
+            if (payment.ClosedByReversal)
+            {
+                continue;
+            }
+            if (payment.Source.Status == PaymentStatus.Cancelled)
             {
                 calendar.CancelledCount += 1;
                 continue;
             }
 
-            if (outstanding <= 0m || payment.Status == PaymentStatus.Completed)
+            if (outstanding <= 0m || payment.Source.Status == PaymentStatus.Completed)
             {
                 calendar.PaidCount += 1;
                 continue;
             }
 
-            var plannedDate = ResolveFinancePaymentCalendarDate(payment).Date;
-            if (payment.Status == PaymentStatus.Overdue || plannedDate < today)
+            var plannedDate = ResolveFinancePaymentCalendarDate(payment.Source).Date;
+            if (payment.Source.Status == PaymentStatus.Overdue || plannedDate < today)
             {
                 calendar.OverdueCount += 1;
                 calendar.OverdueTotal += outstanding;
@@ -12890,13 +12927,14 @@ public partial class CasesV2Controller : ControllerBase
     }
 
     private static IReadOnlyList<ClientCaseFinanceInvoiceDto> BuildFinanceInvoices(
-        IReadOnlyCollection<Payment> payments,
+        IReadOnlyCollection<CaseFinancePayment> payments,
         IReadOnlyDictionary<int, Contract> contractsById,
         DateTime today)
     {
         return payments
-            .Where(IsFinanceInvoiceCandidate)
-            .GroupBy(BuildFinanceInvoiceKey, StringComparer.OrdinalIgnoreCase)
+            .Where(payment => payment.IsReversedInvoice || IsFinanceInvoiceCandidate(payment.Source))
+            .GroupBy(payment => payment.IsReversedInvoice ? $"invoice:{payment.Source.InvoiceId}" : BuildFinanceInvoiceKey(payment.Source),
+                StringComparer.OrdinalIgnoreCase)
             .Select(group => MapFinanceInvoice(group.ToList(), contractsById, today))
             .OrderByDescending(invoice => invoice.Date ?? DateTime.MinValue)
             .ThenBy(invoice => invoice.Number)
@@ -12921,11 +12959,11 @@ public partial class CasesV2Controller : ControllerBase
     }
 
     private static ClientCaseFinanceInvoiceDto MapFinanceInvoice(
-        IReadOnlyCollection<Payment> group,
+        IReadOnlyCollection<CaseFinancePayment> group,
         IReadOnlyDictionary<int, Contract> contractsById,
         DateTime today)
     {
-        var representative = group
+        var representative = group.Select(payment => payment.Source)
             .OrderByDescending(payment => payment.DocumentKind == DocumentKind.Invoice)
             .ThenBy(payment => payment.Id)
             .First();
@@ -12935,17 +12973,18 @@ public partial class CasesV2Controller : ControllerBase
 
         var amount = group.Sum(payment => payment.Amount);
         var paidAmount = group.Sum(payment => payment.PaidAmount);
-        var outstandingAmount = group.Sum(ResolveFinancePaymentOutstanding);
+        var outstandingAmount = group.Sum(payment => payment.OutstandingAmount);
 
         return new ClientCaseFinanceInvoiceDto
         {
-            Id = representative.Id,
+            Id = group.Select(payment => payment.InvoiceDocumentId).FirstOrDefault(id => id.HasValue) ?? representative.Id,
             Number = ResolveFinanceInvoiceNumber(representative),
             Date = representative.LegacyAccountDate ?? representative.AccountDate ?? representative.Date,
             Amount = amount,
             PaidAmount = paidAmount,
             OutstandingAmount = outstandingAmount,
-            Status = ResolveFinanceGroupStatus(group, today),
+            Status = outstandingAmount == 0m && group.Any(payment => payment.IsReversedInvoice)
+                ? PostedInvoiceAccrualReversal.ClosedStatus : ResolveFinanceGroupStatus(group, today),
             WorkflowStatus = representative.InvoiceWorkflowStatus,
             ContractId = contract?.Id,
             ContractNumber = contract?.Number,
@@ -12960,7 +12999,7 @@ public partial class CasesV2Controller : ControllerBase
             : $"#{payment.Id}";
     }
 
-    private static string ResolveFinanceGroupStatus(IReadOnlyCollection<Payment> payments, DateTime today)
+    private static string ResolveFinanceGroupStatus(IReadOnlyCollection<CaseFinancePayment> payments, DateTime today)
     {
         if (payments.Any(payment => ResolveFinancePaymentDisplayStatus(payment, today) == PaymentStatus.Overdue))
         {
@@ -12972,31 +13011,34 @@ public partial class CasesV2Controller : ControllerBase
             return PaymentStatus.Completed.ToString();
         }
 
-        if (payments.Any(payment => payment.Status == PaymentStatus.Processing))
+        if (payments.Any(payment => payment.Source.Status == PaymentStatus.Processing))
         {
             return PaymentStatus.Processing.ToString();
         }
 
-        return payments.First().Status.ToString();
+        return payments.First().Source.Status.ToString();
     }
 
     private static ClientCaseFinancePaymentDto MapFinancePayment(
-        Payment payment,
+        CaseFinancePayment balance,
         IReadOnlyDictionary<int, Contract> visibleContracts,
         DateTime today)
-        => new()
+    {
+        var payment = balance.Source;
+        return new()
         {
             Id = payment.Id,
             DocumentKind = payment.DocumentKind.ToString(),
             Type = payment.Type.ToString(),
-            Amount = payment.Amount,
-            PaidAmount = payment.PaidAmount,
-            OutstandingAmount = ResolveFinancePaymentOutstanding(payment),
-            Status = ResolveFinancePaymentDisplayStatus(payment, today).ToString(),
+            Amount = balance.Amount,
+            PaidAmount = balance.PaidAmount,
+            OutstandingAmount = balance.OutstandingAmount,
+            Status = balance.ClosedByReversal ? PostedInvoiceAccrualReversal.ClosedStatus
+                : ResolveFinancePaymentDisplayStatus(balance, today).ToString(),
             Date = payment.Date,
             PlannedDate = payment.PlannedDate,
             PaidDate = payment.PaidDate,
-            InvoiceId = payment.DocumentKind == DocumentKind.Invoice ? payment.Id : null,
+            InvoiceId = balance.InvoiceDocumentId ?? (payment.DocumentKind == DocumentKind.Invoice ? payment.Id : null),
             InvoiceNumber = IsFinanceInvoiceCandidate(payment) ? ResolveFinanceInvoiceNumber(payment) : null,
             InvoiceDate = IsFinanceInvoiceCandidate(payment) ? payment.LegacyAccountDate ?? payment.AccountDate ?? payment.Date : null,
             ContractId = payment.ContractId.HasValue && visibleContracts.ContainsKey(payment.ContractId.Value)
@@ -13010,15 +13052,17 @@ public partial class CasesV2Controller : ControllerBase
             PaymentDocumentDate = payment.PaymentDocumentDate,
             Description = payment.Description,
         };
+    }
 
-    private static PaymentStatus ResolveFinancePaymentDisplayStatus(Payment payment, DateTime today)
+    private static PaymentStatus ResolveFinancePaymentDisplayStatus(CaseFinancePayment balance, DateTime today)
     {
+        var payment = balance.Source;
         if (payment.Status is PaymentStatus.Completed or PaymentStatus.Cancelled)
         {
             return payment.Status;
         }
 
-        if (ResolveFinancePaymentOutstanding(payment) <= 0m)
+        if (balance.OutstandingAmount <= 0m)
         {
             return PaymentStatus.Completed;
         }
@@ -13039,11 +13083,6 @@ public partial class CasesV2Controller : ControllerBase
             Amount = contract.Amount,
             Status = contract.Status,
         };
-
-    private static decimal ResolveFinancePaymentOutstanding(Payment payment)
-        => payment.Amount > payment.PaidAmount
-            ? Math.Round(payment.Amount - payment.PaidAmount, 2)
-            : 0m;
 
     private static DateTime ResolveFinancePaymentSortDate(Payment payment)
         => payment.PaidDate ?? payment.LastPaymentDate ?? payment.Date;

@@ -12,26 +12,29 @@ import {
   Save,
   Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useUserTimeZone } from "../../hooks/useUserTimeZone";
-import { apiService, type ReconciliationCompanyParty } from "../../services/api";
+import { apiService, type PagedResult, type ReconciliationCompanyParty } from "../../services/api";
 import type {
   Act,
   Client,
   ClientCase,
   ClientBalanceTransaction,
+  ClientReconciliationLateReceipt,
   Contract,
   Invoice,
   Payment,
+  SaveClientReconciliationVersion,
 } from "../../types";
 import { todayYMD, toRuDate } from "../../utils/dateUtils";
 import { formatCurrencySmart } from "../../utils/formatters";
 import {
-  buildReconciliationRows,
+  buildReconciliation,
   type ReconciliationRow,
-  roundMoney,
+  type ReconciliationTotals,
 } from "./clientReconciliationActUtils";
+import { ClientReconciliationVersions } from "./ClientReconciliationVersions";
 
 type ReconciliationStatus =
   | "Draft"
@@ -56,6 +59,7 @@ type ReconciliationDraft = {
   periodTo: string;
   caseId: string;
   contractId: string;
+  companyId?: number;
   includeInvoices: boolean;
   includeActs: boolean;
   includePayments: boolean;
@@ -120,6 +124,34 @@ function extractItems<T>(response: MaybePaged<T> | null | undefined): T[] {
   if (!response) return [];
   if (Array.isArray(response)) return response;
   return Array.isArray(response.items) ? response.items : [];
+}
+
+async function readReconciliationPages<T extends { id: number }>(
+  fetchPage: (page: number) => Promise<PagedResult<T>>,
+  signal: AbortSignal,
+): Promise<T[]> {
+  const first = await fetchPage(1);
+  const { total, pageSize } = first;
+  const fail = () => new Error("Список операций изменился во время загрузки. Обновите акт сверки.");
+  if (!Number.isSafeInteger(total) || total < 0 || !Number.isSafeInteger(pageSize) || pageSize < 1) {
+    throw fail();
+  }
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const items = new Map<number, T>();
+  for (let page = 1; page <= pages; page++) {
+    signal.throwIfAborted();
+    const response = page === 1 ? first : await fetchPage(page);
+    const expectedSize = Math.min(pageSize, total - (page - 1) * pageSize);
+    if (response.page !== page || response.total !== total || response.pageSize !== pageSize
+        || response.items.length !== expectedSize) {
+      throw fail();
+    }
+    for (const item of response.items) {
+      if (items.has(item.id)) throw fail();
+      items.set(item.id, item);
+    }
+  }
+  return [...items.values()];
 }
 
 function formatMoney(value: number) {
@@ -251,10 +283,14 @@ function getCleanDocumentNumber(row: ReconciliationRow) {
 }
 
 function getOperationName(row: ReconciliationRow, side: "executor" | "client") {
+  if (row.accountedInInvoice) {
+    return "Акт к счёту";
+  }
   if (row.sourceKind === "payment") {
     return row.documentType === "Аванс" ? "Аванс" : "Оплата";
   }
-  if (row.sourceKind === "balance") {
+  if (row.sourceKind === "balance" || row.sourceKind === "reversal" || row.sourceKind === "accrualReconciliation"
+    || row.sourceKind === "bankReceipt" || row.sourceKind === "bankRefund" || row.sourceKind === "offsetPayment") {
     return row.documentType;
   }
 
@@ -325,7 +361,7 @@ function buildReconciliationExcelHtml({
 }: {
   draft: ReconciliationDraft;
   rows: ReconciliationRow[];
-  totals: { debit: number; credit: number; balance: number };
+  totals: ReconciliationTotals;
   executor: ReconciliationParty;
   client: ReconciliationParty;
   counterpartyRows?: "filled" | "blank";
@@ -350,6 +386,8 @@ function buildReconciliationExcelHtml({
 
   const balanceDebit = totals.balance > 0 ? totals.balance : 0;
   const balanceCredit = totals.balance < 0 ? Math.abs(totals.balance) : 0;
+  const openingDebit = Math.max(0, totals.openingBalance);
+  const openingCredit = Math.max(0, -totals.openingBalance);
 
   return `\uFEFF<!doctype html>
 <html>
@@ -527,7 +565,12 @@ function buildReconciliationExcelHtml({
       </tr>
     </thead>
     <tbody>
-      <tr class="balance-row"><td colspan="2">Сальдо начальное</td><td></td><td></td><td colspan="2">Сальдо начальное</td><td></td><td></td></tr>
+      <tr class="balance-row">
+        <td colspan="2">Сальдо начальное</td>
+        <td class="amount">${escapeHtml(formatAccountingMoney(openingDebit))}</td>
+        <td class="amount">${escapeHtml(formatAccountingMoney(openingCredit))}</td>
+        <td colspan="2">Сальдо начальное</td><td></td><td></td>
+      </tr>
       ${rowsHtml || `<tr><td colspan="8" style="text-align:center">За выбранный период операций нет.</td></tr>`}
       <tr class="total">
         <td colspan="2">Обороты за период</td>
@@ -597,10 +640,20 @@ export function ClientReconciliationAct({
   clientId,
   client,
   clientName,
+  canViewVersions = false,
+  canSaveVersion = false,
+  canSendVersion = false,
+  canRecordSignature = false,
+  canReadSignature = false,
 }: {
   clientId: number;
   client: Client | null;
   clientName: string;
+  canViewVersions?: boolean;
+  canSaveVersion?: boolean;
+  canSendVersion?: boolean;
+  canRecordSignature?: boolean;
+  canReadSignature?: boolean;
 }) {
   const [draft, setDraft] = useState<ReconciliationDraft>(() => {
     const fallback = createDefaultDraft(clientId);
@@ -618,10 +671,14 @@ export function ClientReconciliationAct({
   const [payments, setPayments] = useState<Payment[]>([]);
   const [acts, setActs] = useState<Act[]>([]);
   const [balanceTransactions, setBalanceTransactions] = useState<ClientBalanceTransaction[]>([]);
+  const [lateReceipts, setLateReceipts] = useState<ClientReconciliationLateReceipt[]>([]);
+  const [companyOptions, setCompanyOptions] = useState<{ id: number; shortName: string }[]>([]);
+  const [defaultCompanyId, setDefaultCompanyId] = useState<number | null>(null);
   const [companyProfile, setCompanyProfile] = useState<ReconciliationCompanyParty | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [savedLabel, setSavedLabel] = useState<string | null>(null);
+  const activeLoad = useRef<AbortController | null>(null);
   const timeZoneId = useUserTimeZone();
 
   const updateDraft = useCallback(
@@ -633,6 +690,10 @@ export function ClientReconciliationAct({
   );
 
   const loadData = useCallback(async () => {
+    activeLoad.current?.abort();
+    const request = new AbortController();
+    activeLoad.current = request;
+    const { signal } = request;
     setLoading(true);
     setLoadError(null);
 
@@ -644,70 +705,89 @@ export function ClientReconciliationAct({
         paymentsResponse,
         actsResponse,
         balanceTransactionsResponse,
-        companyProfileResponse,
+        defaultCompanyProfile,
+        availableCompanies,
       ] = await Promise.all([
         apiService.getCasesV1({
           clientId,
           sortBy: "title",
           sortDir: "asc",
-        }),
-        apiService.getContracts({
+        }, { signal }),
+        readReconciliationPages(page => apiService.getContracts({
           clientId,
-          page: 1,
-          pageSize: 500,
+          page,
+          pageSize: 200,
+        }, { signal }), signal),
+        readReconciliationPages(page => apiService.getInvoices({
+          clientId,
+          page,
+          pageSize: 200,
           sortBy: "date",
           sortDir: "desc",
-        }),
-        apiService.getInvoices({
+        }, { signal }), signal),
+        readReconciliationPages(page => apiService.getPaymentsV2({
           clientId,
-          page: 1,
-          pageSize: 500,
+          page,
+          pageSize: 200,
           sortBy: "date",
           sortDir: "desc",
-        }),
-        apiService.getPaymentsV2({
+        }, { signal }), signal),
+        readReconciliationPages(page => apiService.getActs({
           clientId,
-          page: 1,
-          pageSize: 500,
+          page,
+          pageSize: 200,
           sortBy: "date",
           sortDir: "desc",
-        }),
-        apiService.getActs({
-          clientId,
-          page: 1,
-          pageSize: 500,
-          sortBy: "date",
-          sortDir: "desc",
-        }),
-        apiService.getClientBalanceTransactions(clientId),
-        apiService.getReconciliationCompanyParty(clientId).catch(() => null),
+        }, { signal }), signal),
+        apiService.getClientBalanceTransactions(clientId, { signal }),
+        apiService.getReconciliationCompanyParty(clientId, { signal }).catch(() => null),
+        apiService.getReconciliationCompanyOptions(clientId, signal),
       ]);
+      signal.throwIfAborted();
+      const chosenCompany = availableCompanies.find(item => item.id === draft.companyId)
+        ?? availableCompanies.find(item => item.id === defaultCompanyProfile?.id)
+        ?? availableCompanies[0];
+      const selectedCompanyId = chosenCompany?.id;
+      const [profile, bankReceipts] = selectedCompanyId ? await Promise.all([
+        selectedCompanyId === defaultCompanyProfile?.id ? defaultCompanyProfile
+          : apiService.getReconciliationCompanyParty(clientId, { companyId: selectedCompanyId, signal }),
+        readReconciliationPages(page => apiService.getClientReconciliationLateReceipts(clientId, selectedCompanyId, page, signal), signal),
+      ]) : [defaultCompanyProfile, []];
 
+      if (signal.aborted) return;
+      setCompanyOptions(availableCompanies);
+      setDefaultCompanyId(defaultCompanyProfile?.id ?? null);
+      setLateReceipts(bankReceipts);
       setCases(extractItems<ClientCase>(casesResponse));
-      setContracts(extractItems<Contract>(contractsResponse));
-      setInvoices(extractItems<Invoice>(invoicesResponse));
-      setPayments(extractItems<Payment>(paymentsResponse));
-      setActs(extractItems<Act>(actsResponse));
+      setContracts(contractsResponse);
+      setInvoices(invoicesResponse);
+      setPayments(paymentsResponse);
+      setActs(actsResponse);
       setBalanceTransactions(balanceTransactionsResponse);
-      setCompanyProfile(companyProfileResponse);
+      setCompanyProfile(profile);
     } catch (error) {
+      if (signal.aborted) return;
       setLoadError(
         error instanceof Error
           ? error.message
           : "Не удалось загрузить данные для акта сверки.",
       );
     } finally {
-      setLoading(false);
+      if (!signal.aborted) {
+        setLoading(false);
+        request.abort();
+      }
     }
-  }, [clientId]);
+  }, [clientId, draft.companyId]);
 
   useEffect(() => {
     void loadData();
+    return () => activeLoad.current?.abort();
   }, [loadData]);
 
-  const rows = useMemo(
-    () =>
-      buildReconciliationRows({
+  const { rows, totals } = useMemo(
+    () => loading || loadError ? { rows: [], totals: { openingBalance: 0, debit: 0, credit: 0, balance: 0 } }
+      : buildReconciliation({
         invoices,
         payments,
         acts,
@@ -720,12 +800,18 @@ export function ClientReconciliationAct({
         includePayments: draft.includePayments,
         includeAdvances: draft.includeAdvances,
         balanceTransactions,
+        lateReceipts,
+        sellerCompanyId: companyProfile?.id ?? null,
+        includeUnassignedCompany: draft.companyId == null && companyProfile?.id === defaultCompanyId,
         timeZoneId,
       }),
     [
       acts,
+      companyProfile?.id,
+      defaultCompanyId,
       draft.caseId,
       draft.contractId,
+      draft.companyId,
       draft.includeActs,
       draft.includeAdvances,
       draft.includeInvoices,
@@ -734,22 +820,12 @@ export function ClientReconciliationAct({
       draft.periodTo,
       invoices,
       balanceTransactions,
+      lateReceipts,
+      loading,
+      loadError,
       payments,
       timeZoneId,
     ],
-  );
-
-  const totals = useMemo(
-    () =>
-      rows.reduce(
-        (acc, row) => ({
-          debit: roundMoney(acc.debit + row.debit),
-          credit: roundMoney(acc.credit + row.credit),
-          balance: row.balance,
-        }),
-        { debit: 0, credit: 0, balance: 0 },
-      ),
-    [rows],
   );
 
   const selectedCase = useMemo(
@@ -760,6 +836,22 @@ export function ClientReconciliationAct({
     () => contracts.find((item) => String(item.id) === draft.contractId) ?? null,
     [contracts, draft.contractId],
   );
+  const confirmedRefunds = useMemo(() => lateReceipts.filter(item => item.contractId === selectedContract?.id
+    && item.sellerCompanyId === companyProfile?.id && item.refundId != null && item.refundDate != null),
+  [lateReceipts, selectedContract?.id, companyProfile?.id]);
+  const statement = useMemo((): Omit<SaveClientReconciliationVersion, "reviewed"> | null => {
+    if (!canSaveVersion || loading || loadError || !companyProfile || !selectedContract || draft.caseId !== "all"
+      || !draft.includeActs || !draft.includeAdvances || !draft.includeInvoices || !draft.includePayments
+      || draft.hasDisagreements || totals.balance !== 0 || !draft.periodFrom || !draft.periodTo) return null;
+    const receipt = confirmedRefunds.find(item => item.receiptDate >= draft.periodFrom && item.refundDate! <= draft.periodTo);
+    if (!receipt?.refundId) return null;
+    return {
+      companyId: companyProfile.id, contractId: selectedContract.id, receiptId: receipt.id, refundId: receipt.refundId,
+      periodFrom: draft.periodFrom, periodTo: draft.periodTo, openingBalance: totals.openingBalance,
+      rows: rows.map(({ date, sourceKind, sourceId, documentNumber, description, debit, credit }) =>
+        ({ date, sourceKind, sourceId, documentNumber, description, debit, credit })),
+    };
+  }, [canSaveVersion, loading, loadError, companyProfile, selectedContract, draft, totals, confirmedRefunds, rows]);
   const clientParty = createParty(client?.legalEntity, client?.name || clientName, "Клиент");
   const executorParty = createParty(companyProfile, "Организация CRM", "Руководитель");
   const statusLabel =
@@ -917,7 +1009,22 @@ export function ClientReconciliationAct({
             </label>
           </div>
 
-          <div className="mt-4 grid gap-4 md:grid-cols-2">
+          <div className="mt-4 grid gap-4 md:grid-cols-3">
+            {companyOptions.length > 1 && (
+              <label className="text-sm font-medium text-slate-700">
+                Компания
+                <SystemSelect
+                  value={String(draft.companyId ?? "")}
+                  onChange={event => {
+                    setLoading(true);
+                    updateDraft({ companyId: event.target.value ? Number(event.target.value) : undefined, caseId: "all", contractId: "all" });
+                  }}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900">
+                  <option value="">По умолчанию</option>
+                  {companyOptions.map(item => <option key={item.id} value={item.id}>{item.shortName}</option>)}
+                </SystemSelect>
+              </label>
+            )}
             <label className="text-sm font-medium text-slate-700">
               Дело
               <SystemSelect
@@ -941,7 +1048,8 @@ export function ClientReconciliationAct({
                 className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
               >
                 <option value="all">Все договоры</option>
-                {contracts.map((item) => (
+                {contracts.filter(item => !companyProfile || item.sellerCompanyId === companyProfile.id
+                  || (item.sellerCompanyId == null && draft.companyId == null && companyProfile.id === defaultCompanyId)).map((item) => (
                   <option key={item.id} value={item.id}>
                     №{item.number} от {toRuDate(item.date)}
                   </option>
@@ -1021,7 +1129,7 @@ export function ClientReconciliationAct({
             <button
               type="button"
               onClick={exportExcel}
-              disabled={loading}
+              disabled={loading || Boolean(loadError)}
               className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Download className="h-4 w-4" />
@@ -1030,7 +1138,7 @@ export function ClientReconciliationAct({
             <button
               type="button"
               onClick={printReconciliationAct}
-              disabled={loading}
+              disabled={loading || Boolean(loadError)}
               className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Printer className="h-4 w-4" />
@@ -1051,6 +1159,20 @@ export function ClientReconciliationAct({
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           {loadError}
         </div>
+      ) : null}
+
+      {!loading && !loadError && canViewVersions && selectedContract && companyProfile && confirmedRefunds.length > 0 ? (
+        <ClientReconciliationVersions
+          key={`${clientId}:${companyProfile.id}:${selectedContract.id}`}
+          clientId={clientId}
+          companyId={companyProfile.id}
+          contractId={selectedContract.id}
+          canSave={canSaveVersion}
+          canSend={canSendVersion}
+          canRecordSignature={canRecordSignature}
+          canReadSignature={canReadSignature}
+          statement={statement}
+        />
       ) : null}
 
       <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
@@ -1130,8 +1252,14 @@ export function ClientReconciliationAct({
             </thead>
             <tbody className="bg-white text-slate-800">
               <tr>
-                <td className="border border-slate-300 px-3 py-2" colSpan={4}>
+                <td className="border border-slate-300 px-3 py-2" colSpan={2}>
                   Сальдо начальное
+                </td>
+                <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-right">
+                  {formatAccountingMoney(Math.max(0, totals.openingBalance))}
+                </td>
+                <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-right">
+                  {formatAccountingMoney(Math.max(0, -totals.openingBalance))}
                 </td>
                 <td className="border border-slate-300 px-3 py-2" colSpan={4}>
                   Сальдо начальное

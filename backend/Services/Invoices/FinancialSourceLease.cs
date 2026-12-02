@@ -10,7 +10,7 @@ using PayPlanner.Api.Models.Requests;
 
 namespace PayPlanner.Api.Services.Invoices;
 
-/// <summary>Short source leases for direct act writes and their contract relation writers.</summary>
+/// <summary>Short source leases for acts, contract relations, and contract termination.</summary>
 internal sealed class FinancialSourceLease : IAsyncDisposable
 {
     // Fail closed on an oversized graph; never qualify only a truncated subset.
@@ -38,7 +38,7 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
         FinancialSourceLease? lease = null;
         try
         {
-            // These five request paths have only read/preflight work before admission.
+            // The request paths have only read/preflight work before admission.
             // Never save, detach, or discard unrelated pending work from a reused context.
             RequireCleanTracker(db);
             lease = await BeginAsync(db, ct);
@@ -130,6 +130,57 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
         RefreshCleanTracker();
     }
 
+    public Task AcquireContractTerminationAsync(int contractId, CancellationToken ct)
+        => AcquireContractTerminationAsync(contractId, null, ct);
+
+    public async Task AcquireContractTerminationAsync(int contractId, int? targetContractId, CancellationToken ct)
+    {
+        var contractIds = Ids([contractId, targetContractId ?? 0]);
+        await LockAsync(Root.Contracts, contractIds, ct);
+        var paymentRoots = await PaymentRootsForContractsAsync([], contractIds, ct);
+        // Holding canonical invoice rows also blocks new payment references via the foreign key.
+        var invoiceIds = Ids(paymentRoots.Select(payment => payment.InvoiceId ?? 0));
+        await LockAsync(Root.Invoices, invoiceIds, ct);
+        var current = await PaymentRootsForContractsAsync([], contractIds, ct);
+        if (!invoiceIds.SequenceEqual(Ids(current.Select(payment => payment.InvoiceId ?? 0))))
+            throw new SourceChangedException();
+        await LockAsync(Root.Payments, Ids(current.Select(payment => payment.Id)), ct);
+        if (!current.SequenceEqual(await PaymentRootsForContractsAsync([], contractIds, ct)))
+            throw new SourceChangedException();
+        RefreshCleanTracker();
+    }
+
+    public async Task AcquireTerminationDeliveryAsync(int contractId, int? caseId, CancellationToken ct)
+    {
+        await LockAsync(Root.Contracts, Ids([contractId]), ct);
+        await LockAsync(Root.ClientCases, Ids([caseId ?? 0]), ct);
+        RefreshCleanTracker();
+    }
+
+    public Task AcquireTerminationEvidenceAsync(int caseId, int documentId, CancellationToken ct)
+        => AcquireTerminationEvidenceAsync([caseId], [documentId], ct);
+
+    public async Task AcquireTerminationEvidenceAsync(int[] caseIds, int[] documentIds, CancellationToken ct)
+    {
+        // Lock all cases before their documents, in the same order as document deletion.
+        await LockAsync(Root.ClientCases, Ids(caseIds), ct);
+        await LockAsync(Root.ClientCaseDocuments, Ids(documentIds), ct);
+    }
+
+    public Task AcquireTerminationWorkTasksAsync(IEnumerable<int> taskIds, CancellationToken ct)
+        => LockAsync(Root.Tasks, Ids(taskIds), ct);
+
+    public async Task AcquireTerminationRefundAsync(Guid processId, CancellationToken ct)
+    {
+        if (db.Database.IsSqlite()) return;
+        await db.Database.SqlQuery<Guid>(
+            $"SELECT \"ProcessId\" AS \"Value\" FROM \"ContractTerminationRefunds\" WHERE \"ProcessId\" = {processId} FOR UPDATE NOWAIT")
+            .ToArrayAsync(ct);
+    }
+
+    public Task AcquireActRowsAsync(IEnumerable<int> actIds, CancellationToken ct)
+        => LockAsync(Root.Acts, Ids(actIds), ct);
+
     private static void RequireCleanTracker(PaymentContext db)
     {
         db.ChangeTracker.DetectChanges();
@@ -196,17 +247,20 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
                 .Concat(acts.Select(a => a.LegalEntityId ?? 0)).Concat(request?.LegalEntities?.Select(c => c.LegalEntityId) ?? [])));
     }
 
-    private async Task<PaymentRoot[]> PaymentRootsAsync(int[] seedIds, int? contractId, CancellationToken ct)
+    private Task<PaymentRoot[]> PaymentRootsAsync(int[] seedIds, int? contractId, CancellationToken ct)
+        => PaymentRootsForContractsAsync(seedIds, contractId.HasValue ? [contractId.Value] : Array.Empty<int>(), ct);
+
+    private async Task<PaymentRoot[]> PaymentRootsForContractsAsync(int[] seedIds, int[] contractIds, CancellationToken ct)
     {
         var seeds = db.Payments.AsNoTracking().Where(p => seedIds.Contains(p.Id)
-            || contractId.HasValue && (p.ContractId == contractId
-                || db.ContractInvoices.Any(l => l.ContractId == contractId && l.InvoiceId == p.Id)
-                || db.ContractPayments.Any(l => l.ContractId == contractId && l.PaymentId == p.Id)));
+            || p.ContractId.HasValue && contractIds.Contains(p.ContractId.Value)
+            || db.ContractInvoices.Any(l => contractIds.Contains(l.ContractId) && l.InvoiceId == p.Id)
+            || db.ContractPayments.Any(l => contractIds.Contains(l.ContractId) && l.PaymentId == p.Id));
         var invoiceIds = seeds.Where(p => p.InvoiceId.HasValue).Select(p => p.InvoiceId!.Value);
         var rows = await db.Payments.AsNoTracking()
             .Where(p => seeds.Any(s => s.Id == p.Id) || p.InvoiceId.HasValue && invoiceIds.Contains(p.InvoiceId.Value))
             .OrderBy(p => p.Id).Take(MaximumRoots + 1)
-            .Select(p => new PaymentRoot(p.Id, p.ContractId, p.ClientId, p.LegalEntityId, p.ExpenseClientId, p.ExpenseLegalEntityId))
+            .Select(p => new PaymentRoot(p.Id, p.ContractId, p.ClientId, p.LegalEntityId, p.ExpenseClientId, p.ExpenseLegalEntityId, p.InvoiceId))
             .ToArrayAsync(ct);
         EnsureBound(rows.Length);
         return rows;
@@ -245,11 +299,15 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
         // Every new root lease is nonblocking, including cross-contract admission.
         var query = root switch
         {
+            Root.ClientCases => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"ClientCases\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
+            Root.ClientCaseDocuments => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"ClientCaseDocuments\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
+            Root.Invoices => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Invoices\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
             Root.Payments => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Payments\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
             Root.Acts => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Acts\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
             Root.Contracts => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Contracts\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
             Root.Clients => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Clients\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
             Root.LegalEntities => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"LegalEntities\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
+            Root.Tasks => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"TaskJournalItems\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
             _ => throw new ArgumentOutOfRangeException(nameof(root)),
         };
         await query.ToArrayAsync(ct);
@@ -295,11 +353,11 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
         }
     }
 
-    private enum Root { Payments, Acts, Contracts, Clients, LegalEntities }
+    private enum Root { Invoices, Payments, Acts, Contracts, Clients, LegalEntities, ClientCases, ClientCaseDocuments, Tasks }
     private sealed class SourceChangedException : Exception { }
     private sealed class SourceGraphTooLargeException : Exception { }
     private sealed record ActRoot(int Id, int? InvoiceId, int? ClientId, int? LegalEntityId);
-    private sealed record PaymentRoot(int Id, int? ContractId, int? ClientId, int? LegalEntityId, int? ExpenseClientId, int? ExpenseLegalEntityId);
+    private sealed record PaymentRoot(int Id, int? ContractId, int? ClientId, int? LegalEntityId, int? ExpenseClientId, int? ExpenseLegalEntityId, int? InvoiceId);
     private sealed record Graph(int[] Payments, int[] Acts, int[] Contracts, int[] Clients, int[] Companies)
     {
         public bool SameAs(Graph other) => Payments.SequenceEqual(other.Payments) && Acts.SequenceEqual(other.Acts)

@@ -2057,6 +2057,13 @@ export interface MoneyOperation {
   linkedInvoiceNumber?: string | null;
   linkedInvoiceDate?: string | null;
   isInvoiceLinkProtected?: boolean;
+  isLateInvoiceReceipt?: boolean;
+  hasLateReceiptInvoice?: boolean;
+  lateReceiptRefundRequested?: boolean;
+  lateReceiptRefundConfirmed?: boolean;
+  lateReceiptBalanceCredited?: boolean;
+  isLateReceiptRefundDebit?: boolean;
+  lateReceiptRefundReference?: string | null;
   linkedContractId?: number | null;
   linkedContractNumber?: string | null;
   linkedActId?: number | null;
@@ -3553,9 +3560,99 @@ export type ClientBalanceTransactionType =
   | 'ManualAdjustment'
   | 'Refund'
   | 'AdvanceFromCancelledInvoice'
-  | 'UnallocatedAdvance';
+  | 'UnallocatedAdvance'
+  | 'LateReceiptCredit'
+  | 'TerminationCredit';
 
 export type ClientBalanceDirection = 'Credit' | 'Debit';
+
+export interface ClientReconciliationLateReceipt {
+  id: number;
+  invoiceId: number;
+  invoiceNumber: string;
+  contractId: number;
+  caseId?: number | null;
+  sellerCompanyId: number;
+  receiptDate: string;
+  amount: number;
+  balanceTransactionId?: number | null;
+  refundId?: number | null;
+  refundDate?: string | null;
+}
+
+export interface ClientReconciliationVersion {
+  id: string;
+  contractId: number;
+  receiptId: number;
+  refundId: number;
+  periodFrom: string;
+  periodTo: string;
+  preparedAtUtc: string;
+  emailDelivery?: ClientReconciliationEmailDelivery | null;
+  signature?: ClientReconciliationSignature | null;
+}
+
+export interface ClientReconciliationSignature {
+  taskId?: number | null;
+  dueAtUtc?: string | null;
+  documentId?: number | null;
+  documentVersion?: number | null;
+  documentCaseId?: number | null;
+  recordedAtUtc?: string | null;
+  escalatedAtUtc?: string | null;
+}
+
+export interface ClientReconciliationEmailDelivery {
+  state: 'Sending' | 'Sent' | 'Unavailable' | 'Uncertain';
+  recipient: string;
+  requestedAtUtc: string;
+  checkedAtUtc?: string | null;
+}
+
+export interface ClientReconciliationEmailPreview {
+  recipient: string;
+  periodFrom: string;
+  periodTo: string;
+  previousAttemptId?: string | null;
+}
+
+export interface ContractTerminationFinalActEmail {
+  recipient?: string | null;
+  periodFrom: string;
+  periodTo: string;
+  confirmation?: string | null;
+  delivery?: ClientReconciliationEmailDelivery | null;
+}
+
+export interface ContractTerminationFinalActSignature {
+  reviewVersion?: string | null;
+  periodFrom?: string | null;
+  periodTo?: string | null;
+  signedAtUtc?: string | null;
+  document?: ContractTerminationConfirmation | null;
+  managerAssigned?: boolean;
+  reviewTaskId?: number | null;
+}
+
+export interface SaveClientReconciliationVersion {
+  companyId: number;
+  contractId: number;
+  receiptId: number;
+  refundId: number;
+  periodFrom: string;
+  periodTo: string;
+  openingBalance: number;
+  reviewed: boolean;
+  rows: Array<{
+    date: string;
+    sourceKind: string;
+    sourceId: number;
+    documentNumber: string;
+    description: string;
+    debit: number;
+    credit: number;
+  }>;
+}
 
 export interface ClientBalanceSummary {
   clientId?: number | null;
@@ -3567,6 +3664,7 @@ export interface ClientBalanceTransaction {
   id: number;
   clientId?: number | null;
   legalEntityId?: number | null;
+  sellerCompanyId?: number | null;
   invoiceId?: number | null;
   paymentId?: number | null;
   amount: number;
@@ -3865,6 +3963,9 @@ export type ContractStatus =
 
 export interface Contract {
   id: number;
+  waitingForTerminationConfirmation?: boolean;
+  hasTerminationRefund?: boolean;
+  hasTerminationBalanceCredit?: boolean;
   sellerCompanyId?: number | null;
   sellerBranchId?: number | null;
   /** Реквизиты стороны договора зафиксированы при выдаче документа. */
@@ -3912,8 +4013,456 @@ export interface Contract {
 
 export interface ContractTerminationCheck {
   hasUnpaidInvoices: boolean;
-  unpaidInvoiceCount: number;
-  unpaidInvoiceAmount: number;
+  unpaidInvoiceCount?: number | null;
+  unpaidInvoiceAmount?: number | null;
+  invoices?: ContractTerminationInvoice[] | null;
+  canEditInstallmentDecisions?: boolean;
+  version: string;
+  draft?: SavedContractTerminationDraft | null;
+}
+
+export interface ContractTerminationInvoice {
+  paymentId: number;
+  number?: string | null;
+  date: string;
+  amount: number;
+  paidAmount?: number | null;
+  outstandingAmount?: number | null;
+  status: PaymentStatus;
+  needsVerification: boolean;
+  installments: ContractTerminationInstallment[];
+  installmentSuspension?: ContractTerminationInstallmentSuspension | null;
+  accrualReversal?: InvoiceAccrualReversal | null;
+}
+
+export interface ContractTerminationInstallmentSuspension {
+  id: string;
+  suspendedAtUtc: string;
+  canResume: boolean;
+}
+
+export interface ContractTerminationScheduleState {
+  suspension?: ContractTerminationInstallmentSuspension | null;
+  draftVersion?: string | null;
+}
+
+export interface ContractTerminationSettlementPreview {
+  paymentId: number;
+  invoiceNumber?: string | null;
+  acts?: ContractTerminationClosingAct[] | null;
+  actsNeedReview: boolean;
+  calculation?: ContractTerminationReversalPreview | null;
+  calculationIssue?: string | null;
+  postingVersion?: string | null;
+  postingIssue?: string | null;
+}
+
+export interface ContractTerminationReconciliation {
+  companyName: string;
+  counterpartyName: string;
+  from: string;
+  through: string;
+  openingBalance: number;
+  charged: number;
+  adjustments: number;
+  paid: number;
+  returnedOrCredited: number;
+  balance: number;
+  rows: ContractTerminationReconciliationRow[];
+  reviewVersion?: string | null;
+}
+
+export interface ContractTerminationReconciliationRow {
+  date: string;
+  kind: 'invoice' | 'act' | 'linkedAct' | 'accrual' | 'adjustment' | 'receipt' | 'payment' | 'lateReceipt'
+    | 'refund' | 'creditTransfer' | 'creditApplied' | 'offsetTransfer' | 'offsetApplied';
+  sourceId: number;
+  number?: string | null;
+  amount: number;
+  debit: number;
+  credit: number;
+}
+
+export interface ContractTerminationReconciliationVersion {
+  id: string;
+  periodFrom: string;
+  periodTo: string;
+  preparedAtUtc: string;
+  emailDelivery?: ClientReconciliationEmailDelivery | null;
+  signatureRecordedAtUtc?: string | null;
+  objection?: ContractTerminationReconciliationObjection | null;
+  signatureFollowUp?: {
+    dueAtUtc?: string | null;
+    escalatedAtUtc?: string | null;
+    waiting: boolean;
+  } | null;
+}
+
+export interface ContractTerminationReconciliationObjection {
+  details: string;
+  recordedAtUtc: string;
+  resolvedAtUtc?: string | null;
+  resolutionVersionId?: string | null;
+  escalatedAtUtc?: string | null;
+  rejectedAtUtc?: string | null;
+  disputedAmount?: number | null;
+  protocolRecordedAtUtc?: string | null;
+}
+
+export interface ContractTerminationReconciliationDisputeDocument {
+  caseId: number;
+  documentId: number;
+  documentVersion: number;
+}
+
+export interface ContractTerminationReconciliationDisputeFiles {
+  signedAct: ContractTerminationConfirmation;
+  protocol: ContractTerminationConfirmation;
+}
+
+export interface ContractTerminationDisputeProtocolInput {
+  signedAct: ContractTerminationReconciliationDisputeDocument;
+  protocol: ContractTerminationReconciliationDisputeDocument;
+  details?: string;
+  disputedAmount?: number;
+}
+
+export interface ContractTerminationReconciliationRejection {
+  subject: string;
+  body: string;
+  recordedAtUtc: string;
+}
+
+export type ContractTerminationWorkMode = 'all' | 'selected' | 'none';
+
+export interface ContractTerminationWorkLineInput {
+  taskId?: number;
+  description?: string;
+  unit?: string;
+  quantity: number;
+  rate: number;
+  useRecordedTime: boolean;
+  serviceId?: number;
+}
+
+export interface ContractTerminationWorkCalculation {
+  draftId: string;
+  draftVersion: string;
+  version: string;
+  mode: ContractTerminationWorkMode;
+  decisionNote: string;
+  lines: ContractTerminationWorkLineInput[];
+  resultVersion?: string;
+}
+
+export interface ContractTerminationWorkResult {
+  workTotal: number;
+  paidTotal: number;
+  difference: number;
+  settlement: 'debt' | 'overpayment' | 'balanced';
+  mode: ContractTerminationWorkMode;
+  decisionNote?: string | null;
+  confirmedAtUtc?: string | null;
+  lines: Array<{ taskId?: number | null; description: string; unit: string; quantity: number; rate: number;
+    amount: number; workSeconds?: number | null; serviceId?: number | null }>;
+}
+
+export interface ContractTerminationWorkReview {
+  date: string;
+  version: string;
+  paidTotal: number;
+  tasks: Array<{ id: number; title: string; caseTitle?: string | null; status: string; canInclude: boolean;
+    completedOn?: string | null; workSeconds: number; hasCompleteTime: boolean; reviewNote?: string | null }>;
+  tariffs: Array<{ id: number; name: string; unit: string; price: number }>;
+  saved?: ContractTerminationWorkResult | null;
+  needsReview: boolean;
+  serviceAct?: ContractTerminationServiceAct | null;
+  dispute?: ContractTerminationWorkDispute | null;
+}
+
+export interface ContractTerminationRemainderInvoice {
+  paymentId: number;
+  number: string;
+  basisActId: number;
+  amount: number;
+  dueDate: string;
+}
+
+export interface ContractTerminationScheduleReceipt {
+  paymentId: number;
+  invoicePaymentId: number;
+  amount: number;
+  dueDate: string;
+  retiredPaymentIds: number[];
+  draftVersion?: string | null;
+}
+
+export interface RequestContractTerminationRefund {
+  draftId: string;
+  draftVersion: string;
+  reconciliationVersionId: string;
+  signatureExceptionId?: string | null;
+  version: string;
+  moneyAccountId: number;
+  assigneeId: number;
+  detailsDocumentId: number;
+  detailsDocumentVersion: number;
+  recipientName: string;
+  recipientAccount: string;
+  dueDate?: string;
+  replaceBalanceCredit?: boolean;
+  split?: {
+    refundAmount: number;
+    consentDocumentId: number;
+    consentDocumentVersion: number;
+    confirmedConsent: boolean;
+    targetContractId?: number;
+    targetInvoicePaymentId?: number;
+  };
+}
+
+type ContractTerminationRefundOption = { id: number; name: string };
+
+export interface ContractTerminationRefundOrder {
+  taskId: number;
+  dueAtUtc: string;
+  number?: string | null;
+  orderDate?: string | null;
+  canRecord: boolean;
+}
+
+export interface ContractTerminationRefundReceipt {
+  taskId: number;
+  amount: number;
+  purpose: string;
+  recipientAccountTail: string;
+  detailsDocumentId: number;
+  detailsCaseId: number;
+  dueAtUtc: string;
+  debitOperationId?: number | null;
+  followUpTaskId?: number | null;
+  finalBalance?: number | null;
+  finalDate?: string | null;
+  draftVersion?: string | null;
+  remainderAmount?: number | null;
+  remainderPosted?: boolean;
+  remainderIsOffset?: boolean;
+  paymentOrder?: ContractTerminationRefundOrder | null;
+}
+
+export interface ContractTerminationRefund {
+  offer?: { amount: number; reconciliationVersionId: string; signatureExceptionId?: string | null; earliestDueDate: string;
+    bankAccounts: ContractTerminationRefundOption[]; accountants: ContractTerminationRefundOption[]; version: string;
+    hasBalanceCredit?: boolean; offsetTargets?: ContractTerminationOffsetTarget[]; hasMoreTargets?: boolean } | null;
+  receipt?: ContractTerminationRefundReceipt | null;
+  message: string;
+}
+
+export interface RequestContractTerminationBalanceCredit {
+  draftId: string;
+  draftVersion: string;
+  reconciliationVersionId: string;
+  signatureExceptionId?: string | null;
+  version: string;
+  consentDocumentId: number;
+  consentDocumentVersion: number;
+  assigneeId: number;
+  confirmedConsent: boolean;
+  targetContractId?: number;
+  targetInvoicePaymentId?: number;
+}
+
+export interface ContractTerminationOffsetTarget {
+  contractId: number;
+  contractNumber: string;
+  invoicePaymentId: number;
+  invoiceNumber: string;
+  outstanding: number;
+}
+
+export interface ContractTerminationBalanceCreditReceipt {
+  amount: number;
+  assigneeId: number;
+  consent?: ContractTerminationConfirmation | null;
+  balanceTransactionId?: number | null;
+  followUpTaskId?: number | null;
+  draftVersion: string;
+  targetContractId?: number | null;
+  targetInvoicePaymentId?: number | null;
+}
+
+export interface ContractTerminationBalanceCredit {
+  offer?: { amount: number; reconciliationVersionId: string; signatureExceptionId?: string | null;
+    accountants: ContractTerminationRefundOption[]; version: string;
+    offsetTargets?: ContractTerminationOffsetTarget[]; hasMoreTargets?: boolean } | null;
+  receipt?: ContractTerminationBalanceCreditReceipt | null;
+  message: string;
+}
+
+export interface ContractTerminationDebt {
+  workTotal: number;
+  paidTotal: number;
+  debt: number;
+  reconciliationBalance: number;
+  outstanding: number;
+  shortfall: number;
+  excess: number;
+  invoices: Array<{ paymentId: number; number?: string | null; paidAmount: number; outstandingAmount: number;
+    dueDate: string; installments: ContractTerminationInstallment[] }>;
+  message: string;
+  version?: string | null;
+  reconciliationVersionId?: string | null;
+  signatureExceptionId?: string | null;
+  confirmedAtUtc?: string | null;
+  draftVersion?: string | null;
+  remainderOffer?: { basisActId: number; basisActNumber: string; amount: number; issueDate: string; version: string } | null;
+  remainderInvoice?: ContractTerminationRemainderInvoice | null;
+  scheduleOffer?: { invoicePaymentId: number; number: string; amount: number; oldOutstanding: number;
+    unpaidCount: number; earliestDueDate: string; version: string } | null;
+  scheduleReplacement?: ContractTerminationScheduleReceipt | null;
+}
+
+export type ContractTerminationWorkDisputeAction = 'details' | 'meeting' | 'manager';
+
+export interface ContractTerminationWorkDispute {
+  id: string;
+  action: ContractTerminationWorkDisputeAction;
+  details: string;
+  caseId: number;
+  caseTitle: string;
+  taskId: number;
+  openedAtUtc: string;
+  deliveryState?: 'Sending' | 'Sent' | 'Unavailable' | 'Uncertain' | null;
+  resolvedAtUtc?: string | null;
+  resolutionNote?: string | null;
+  evidence?: ContractTerminationConfirmation | null;
+  letter?: { recipient: string; subject: string; body: string; version: string } | null;
+}
+
+export interface ContractTerminationWorkDisputeMutation {
+  draftVersion: string;
+  dispute: ContractTerminationWorkDispute;
+}
+
+export interface ContractTerminationServiceAct {
+  state: 'available' | 'draft' | 'covered' | 'not-required' | 'review';
+  message: string;
+  actId?: number | null;
+  number?: string | null;
+  invoiceNumber?: string | null;
+  version?: string | null;
+}
+
+export interface ContractTerminationReconciliationSignatureException {
+  eligibleAfterUtc?: string | null;
+  canApprove: boolean;
+  approvalId?: string | null;
+  correspondence?: ContractTerminationConfirmation | null;
+}
+
+export interface ContractTerminationReconciliationAcceptance {
+  id: string;
+  archivedBalance: number;
+  proposedBalance: number;
+  reason: string;
+  requestedAtUtc: string;
+  decision?: 'approved' | 'returned' | null;
+  decisionComment?: string | null;
+  decidedAtUtc?: string | null;
+  canDecide: boolean;
+  snapshot: ContractTerminationReconciliation;
+}
+
+export interface ContractTerminationClosingAct {
+  id: number;
+  number: string;
+  date: string;
+  amount: number;
+  workflowStatus: ActWorkflowStatus;
+  isCorrection: boolean;
+  linkedToInvoice: boolean;
+  requiresDocumentReview: boolean;
+}
+
+export interface ContractTerminationReversalPreview {
+  invoiceAmount: number;
+  currentAccrual: number;
+  adjustment: number;
+  adjustedAccrual: number;
+  recordedPayments: number;
+  balance: number;
+  items: Array<{
+    paymentId: number;
+    dueDate: string;
+    scheduledAmount: number;
+    recordedPayments: number;
+    adjustment: number;
+  }>;
+}
+
+export interface ContractTerminationInstallment {
+  paymentId: number;
+  dueDate: string;
+  paidDate?: string | null;
+  amount: number;
+  paidAmount: number;
+  outstandingAmount: number;
+  accrualAdjustment?: number | null;
+  status: PaymentStatus;
+}
+
+export interface ContractTerminationInstallmentDecision {
+  paymentId: number;
+  action: 'CancelRemaining' | 'Suspend' | 'KeepActive';
+}
+
+export interface SavedContractTerminationDraft {
+  id: string;
+  version: string;
+  step: 'Conditions' | 'WorkDispute';
+  terminationDate?: string | null;
+  terms?: string | null;
+  reason?: string | null;
+  financialTerms?: string | null;
+  updatedAtUtc: string;
+  needsReview: boolean;
+  hasConfirmation?: boolean;
+  confirmation?: ContractTerminationConfirmation | null;
+  confirmationRequest?: ContractTerminationConfirmationRequest | null;
+  installmentDecisions?: ContractTerminationInstallmentDecision[] | null;
+  installmentDecisionsNeedReview?: boolean;
+}
+
+export interface ContractTerminationConfirmationRequest {
+  id: string;
+  deliveryState: 'Sending' | 'Sent' | 'Unavailable' | 'Uncertain';
+  requestedAtUtc: string;
+  replyDueAtUtc: string;
+  taskId?: number | null;
+  waiting: boolean;
+}
+
+export interface ContractTerminationConfirmationPreview {
+  caseId: number;
+  recipient: string;
+  subject: string;
+  body: string;
+  version: string;
+}
+
+export interface ContractTerminationConfirmation {
+  id: number;
+  caseId: number;
+  caseTitle: string;
+  fileName: string;
+  version: number;
+}
+
+export interface ContractTerminationCase {
+  id: number;
+  title: string;
+  caseNumber?: string | null;
+  canUpload: boolean;
 }
 
 
@@ -3987,6 +4536,8 @@ export interface Payment {
   expenseLegalEntityInn?: string | null;
   expenseLegalEntity?: LegalEntitySummary | null;
   contractId?: number | null;
+  sellerCompanyId?: number | null;
+  sellerBranchId?: number | null;
   documentKind?: DocumentKind;
   paymentOrderNumber?: string | null;
   paymentDocumentDate?: string | null;
@@ -4019,6 +4570,8 @@ export interface Payment {
 
 export type PaymentPayload = Omit<
   Payment,
+  | 'sellerCompanyId'
+  | 'sellerBranchId'
   | 'remainderConfirmationToken'
   | 'id'
   | 'createdAt'
@@ -4153,6 +4706,9 @@ export interface Invoice {
   amount: number;
   paidAmount?: number | null;
   outstandingAmount?: number | null;
+  accrualReversal?: InvoiceAccrualReversal | null;
+  terminationBasisActId?: number | null;
+  hasTerminationReplacementSchedule?: boolean;
   type: 'Income' | 'Expense';
   status: PaymentStatus;
   workflowStatus?: InvoiceWorkflowStatus;
@@ -4227,6 +4783,14 @@ export interface Invoice {
   auditDeletedByUserName?: string | null;
 }
 
+export interface InvoiceAccrualReversal {
+  id: string;
+  effectiveDate: string;
+  adjustment: number;
+  accruedBefore: number;
+  adjustedAccrual: number;
+}
+
 export interface InvoiceLineItem {
   id?: number | null;
   sortOrder?: number | null;
@@ -4240,6 +4804,7 @@ export interface InvoiceLineItem {
 }
 
 export interface InvoiceInput extends DocumentSellerCreateSelection {
+  creationCredit?: { requestId: string; sellerCompanyId: number; amount: number };
   number: string;
   date: string;
   dueDate?: string | null;
@@ -4273,6 +4838,13 @@ export interface InvoiceInput extends DocumentSellerCreateSelection {
   replaceInstallmentPlan?: boolean;
   installmentPlan?: InstallmentPlanInput | null;
   actionReason?: string | null;
+}
+
+export interface InvoiceCreationCreditQuote {
+  clientId?: number | null;
+  legalEntityId?: number | null;
+  sellerCompanyId?: number | null;
+  balance: number;
 }
 
 export type ClientRole = 'counterparty' | 'expenseClient';

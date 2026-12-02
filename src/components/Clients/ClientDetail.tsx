@@ -321,6 +321,8 @@ const CLIENT_BALANCE_TRANSACTION_LABELS: Record<
   ManualAdjustment: "Корректировка",
   Refund: "Возврат",
   AdvanceFromCancelledInvoice: "Аванс по аннулированному счёту",
+  LateReceiptCredit: "Поступление после сторно",
+  TerminationCredit: "Переплата при расторжении",
   UnallocatedAdvance: "Нераспределенный аванс",
 };
 
@@ -10770,6 +10772,12 @@ function ClientDetailScreen({
                   clientId={clientId}
                   client={clientData}
                   clientName={clientName}
+                  canViewVersions={userIsAdmin || (contractPermissions.canView
+                    && [actPermissions, accountPermissions, paymentPermissions].every(item => item.canView && item.viewScope === "all"))}
+                  canSaveVersion={userIsAdmin || (clientPermissions.canEdit && actPermissions.canEdit)}
+                  canSendVersion={userIsAdmin || (clientPermissions.canEdit && actPermissions.canEdit && actPermissions.canExport)}
+                  canRecordSignature={userIsAdmin || (clientPermissions.canEdit && actPermissions.canEdit && casePermissions.canView && casePermissions.canEdit)}
+                  canReadSignature={userIsAdmin || casePermissions.canView}
                 />
               ) : (
                 null
@@ -11150,7 +11158,7 @@ function ClientDetailScreen({
           onAdjustRemainderTransfer={adjustPaymentRemainderTransfer}
           canViewLinkedInvoices={accountPermissions.canView}
           canCreateLinkedInvoices={accountPermissions.canView && accountPermissions.canCreate}
-          availableClientBalance={clientBalance?.balance ?? 0}
+          availableClientBalance={editingPayment ? undefined : clientBalance?.balance ?? 0}
           onApplyClientBalance={applyClientBalanceToPayment}
           onBalanceApplied={paymentBalanceApplied}
           onCreateRemainder={createPaymentRemainder}

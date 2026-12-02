@@ -212,6 +212,8 @@ public class RolePermissionsController : ControllerBase
 
         foreach (var section in RolePermissionCatalog.AllSections)
         {
+            if (section == RolePermissionCatalog.AccrualReversals && request.AccrualReversals is null)
+                continue;
             var values = Normalize(section, incoming[section]);
             if (bySection.TryGetValue(section, out var entity))
             {
@@ -441,6 +443,9 @@ public class RolePermissionsController : ControllerBase
                 case RolePermissionCatalog.Contracts:
                     dto.Contracts = ToSection(permission);
                     break;
+                case RolePermissionCatalog.AccrualReversals:
+                    dto.AccrualReversals = ToSection(permission);
+                    break;
                 case RolePermissionCatalog.Dictionaries:
                     dto.Dictionaries = ToSection(permission);
                     break;
@@ -499,6 +504,7 @@ public class RolePermissionsController : ControllerBase
             Acts = RolePermissionCatalog.ToSection(defaults[RolePermissionCatalog.Acts]),
             Payments = RolePermissionCatalog.ToSection(defaults[RolePermissionCatalog.Payments]),
             Contracts = RolePermissionCatalog.ToSection(defaults[RolePermissionCatalog.Contracts]),
+            AccrualReversals = RolePermissionCatalog.ToSection(defaults[RolePermissionCatalog.AccrualReversals]),
             Dictionaries = RolePermissionCatalog.ToSection(defaults[RolePermissionCatalog.Dictionaries]),
             Notifications = RolePermissionCatalog.ToSection(defaults[RolePermissionCatalog.Notifications]),
             Roles = RolePermissionCatalog.ToSection(defaults[RolePermissionCatalog.Roles]),
@@ -766,6 +772,8 @@ public class RolePermissionsController : ControllerBase
                 && (permission.CanCreate || permission.CanDelete || permission.CanExport || permission.CanViewAnalytics))
             || (string.Equals(permission.Section, RolePermissionCatalog.Notes, StringComparison.OrdinalIgnoreCase)
                 && (permission.CanExport || permission.CanViewAnalytics))
+            || (string.Equals(permission.Section, RolePermissionCatalog.AccrualReversals, StringComparison.OrdinalIgnoreCase)
+                && (permission.CanDelete || permission.CanExport))
             || (string.Equals(permission.Section, RolePermissionCatalog.YandexDisk, StringComparison.OrdinalIgnoreCase)
                 && permission.CanViewAnalytics)
             || (string.Equals(permission.Section, RolePermissionCatalog.S3Storage, StringComparison.OrdinalIgnoreCase)
@@ -790,6 +798,7 @@ public class RolePermissionsController : ControllerBase
             [RolePermissionCatalog.Acts] = ToValues(dto.Acts),
             [RolePermissionCatalog.Payments] = ToValues(dto.Payments),
             [RolePermissionCatalog.Contracts] = ToValues(dto.Contracts),
+            [RolePermissionCatalog.AccrualReversals] = ToValues(dto.AccrualReversals ?? new()),
             [RolePermissionCatalog.Dictionaries] = ToValues(dto.Dictionaries),
             [RolePermissionCatalog.Notifications] = ToValues(dto.Notifications),
             [RolePermissionCatalog.Roles] = ToValues(dto.Roles),
@@ -851,6 +860,11 @@ public class RolePermissionsController : ControllerBase
                 CanViewAnalytics = false,
                 ViewScope = viewScope,
             };
+        }
+
+        if (string.Equals(section, RolePermissionCatalog.AccrualReversals, StringComparison.OrdinalIgnoreCase))
+        {
+            return new RolePermissionValues(true, values.CanCreate, values.CanEdit, false, false, false, viewScope);
         }
 
         if (string.Equals(section, RolePermissionCatalog.Notifications, StringComparison.OrdinalIgnoreCase)

@@ -8,6 +8,8 @@ using PayPlanner.Api.Data;
 using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Clients;
+using PayPlanner.Api.Services.Invoices;
 
 namespace PayPlanner.Api.Services.Notifications;
 
@@ -38,7 +40,12 @@ public static class MaxMessageTemplateCatalog
     internal static string CreateNotificationPayload(string notificationType, string? sourceKey = null)
         => PayloadPrefix + notificationType + (sourceKey is { Length: > 64 }
             && (CaseCourtNotificationDeliveryGuard.IsManaged(sourceKey) || CaseCourtLegacyKey.IsCandidate(sourceKey)
-                || notificationType == UserNotificationTypes.TaskCompleted) ? "\n" + sourceKey : "");
+                || notificationType == UserNotificationTypes.TaskCompleted
+                || notificationType == UserNotificationTypes.TaskReminder && IsSettlementReminderEvent(sourceKey)) ? "\n" + sourceKey : "");
+
+    private static bool IsSettlementReminderEvent(string sourceKey)
+        => TerminationRefundControl.ReadReminderKey(sourceKey) is not null
+            || TerminationFinalActTasks.ReadSendControlReminder(sourceKey) is not null;
 
     internal static bool RequiresCourtSource(string type) => type is UserNotificationTypes.CaseCourtEvent or UserNotificationTypes.CourtHearing
         or UserNotificationTypes.CourtStatusChanged or UserNotificationTypes.CourtDecisionRecorded
@@ -251,12 +258,16 @@ public sealed class MaxOutboxService(
             nextAttemptAt = NextQuotaDayUtc(scheduledLocal, runtime, timeZone);
         }
 
+        var overdue = PaymentOverdueMaxDelivery.IsPaymentNotification(notificationType)
+            ? PaymentOverdueMaxDelivery.ReadSource(request.EventKey, request.RecipientUserId) : null;
         var message = new MaxOutboxMessage
         {
             EventKey = normalizedEventKey,
             Scenario = scenario,
             RecipientLinkId = link.Id,
             RecipientUserId = request.RecipientUserId,
+            OverduePaymentId = overdue?.PaymentId,
+            OverdueTransitionToken = overdue?.TransitionToken,
             ProtectedText = _protector.Protect(notificationType is null
                 ? text
                 : MaxMessageTemplateCatalog.CreateNotificationPayload(notificationType, request.EventKey)),
@@ -417,12 +428,14 @@ public sealed class MaxOutboxProcessor(
         try
         {
             await using var leaseTransaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            var heldPayments = InvoiceInstallmentSuspensions.PaymentsOnHold(db);
             messages = await db.MaxOutboxMessages
                 .Include(item => item.RecipientLink)
                 .Where(item => (item.AttemptCount < item.MaxAttempts
                                 && (item.Status == MaxOutboxStatuses.Queued || item.Status == MaxOutboxStatuses.Failed)
                                 && item.NextAttemptAt <= now)
                                || (item.Status == MaxOutboxStatuses.Processing && item.UpdatedAt < stale))
+                .Where(item => !item.OverduePaymentId.HasValue || !heldPayments.Any(payment => payment.Id == item.OverduePaymentId.Value))
                 .OrderBy(item => item.NextAttemptAt)
                 .ThenBy(item => item.Id)
                 .Take(20)
@@ -672,6 +685,10 @@ public sealed class MaxOutboxProcessor(
                     if (UserNotificationDomains.Resolve(notificationType) == UserNotificationDomains.Task)
                     {
                         var frontend = MaxTaskNotificationPresentation.FrontendUri(configuration);
+                        var refundReminder = notificationType == UserNotificationTypes.TaskReminder
+                            ? TerminationRefundControl.ReadReminderKey(sourceEventKey) : null;
+                        var finalSendReminder = notificationType == UserNotificationTypes.TaskReminder
+                            ? TerminationFinalActTasks.ReadSendControlReminder(sourceEventKey) : null;
                         if (actionUrl?.AbsolutePath.StartsWith("/tasks", StringComparison.OrdinalIgnoreCase) == true)
                         {
                             if (!MaxTaskNotificationPresentation.TryTaskId(actionUrl, frontend, out var taskId))
@@ -700,13 +717,39 @@ public sealed class MaxOutboxProcessor(
                                 await CancelAsync(message, "task-no-longer-active", ct);
                                 continue;
                             }
+                            if (refundReminder is not null && !await TerminationRefundControl.CanNotifyAsync(db, taskId,
+                                    message.RecipientUserId.Value, refundReminder, sourceEventKey, timeProvider.GetUtcNow().UtcDateTime, ct))
+                            {
+                                await CancelAsync(message, "refund-reminder-no-longer-current", ct);
+                                continue;
+                            }
+                            var taskReminder = notificationType == UserNotificationTypes.TaskReminder
+                                ? TerminationFinalActTasks.ReadReminderKey(taskId, sourceEventKey) : null;
+                            var finalSignatureDays = taskReminder is not null
+                                ? TerminationFinalActTasks.ReadSignatureReminderDays(taskReminder) : null;
+                            if (taskReminder == "atDue" && await TerminationFinalActTasks.IsSendReminderHeldAsync(db, taskId, ct)
+                                || finalSignatureDays is int days && (sourceEventKey != FormattableString.Invariant($"task:{taskId}:reminder:{taskReminder}")
+                                    || !await TerminationFinalActTasks.CanNotifySignatureAsync(db, taskId, message.RecipientUserId.Value,
+                                        days, timeProvider.GetUtcNow().UtcDateTime, ct))
+                                || finalSendReminder is not null && !await TerminationFinalActTasks.CanNotifySendControlAsync(db, taskId,
+                                    message.RecipientUserId.Value, finalSendReminder, sourceEventKey, timeProvider.GetUtcNow().UtcDateTime, ct))
+                            {
+                                await CancelAsync(message, "final-act-reminder-no-longer-current", ct);
+                                continue;
+                            }
                             var metadata = taskNotificationMetadata.GetValueOrDefault((message.RecipientUserId.Value, message.EventKey));
                             text = MaxTaskNotificationPresentation.Render(currentTask, notificationType, actionUrl!,
                                 taskRecipientTimeZones[message.RecipientUserId.Value], metadata.TaskId == taskId ? metadata.Json : null,
-                                message.ActionText);
+                                message.ActionText, refundReminder ?? finalSendReminder, finalSignatureDays);
                         }
                         else
                         {
+                            if (refundReminder is not null || finalSendReminder is not null || notificationType == UserNotificationTypes.TaskReminder
+                                && sourceEventKey.Contains($":reminder:{TerminationFinalActTasks.SignatureReminderPrefix}", StringComparison.Ordinal))
+                            {
+                                await CancelAsync(message, "task-link-invalid", ct);
+                                continue;
+                            }
                             // Короткий контекст даёт нейтральное сообщение и прежний
                             // разрешённый вход в CRM без поиска по всей истории.
                             if (frontend is not null) actionUrl = frontend;
@@ -737,6 +780,29 @@ public sealed class MaxOutboxProcessor(
                 {
                     await CancelAsync(message, "message-too-long", ct);
                     continue;
+                }
+                if (PaymentOverdueMaxDelivery.IsPaymentNotification(notificationType))
+                {
+                    var overdue = message.OverduePaymentId is int paymentId && message.OverdueTransitionToken is string token
+                        ? new PaymentOverdueMaxDelivery.Source(paymentId, token)
+                        : PaymentOverdueMaxDelivery.ReadSource(sourceEventKey, message.RecipientUserId);
+                    if (overdue is not null || message.EventKey.StartsWith("sha256:", StringComparison.Ordinal))
+                    {
+                        var (paused, current) = await PaymentOverdueMaxDelivery.CheckAsync(db, message.Id, overdue, ct);
+                        if (paused)
+                        {
+                            message.Status = MaxOutboxStatuses.Queued;
+                            message.AttemptCount--;
+                            message.UpdatedAt = timeProvider.GetUtcNow().UtcDateTime;
+                            await db.SaveChangesAsync(ct);
+                            continue;
+                        }
+                        if (!current)
+                        {
+                            await CancelAsync(message, "overdue-payment-no-longer-current", ct);
+                            continue;
+                        }
+                    }
                 }
                 var result = await apiClient.SendTextAsync(
                     recipientId, text, settings.BotToken, message.ActionText, actionUrl, ct);

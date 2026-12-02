@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -11,6 +12,7 @@ using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Invoices;
+using PayPlanner.Api.Services.Notifications;
 using System.Reflection;
 using System.Security.Claims;
 using System.Text;
@@ -3801,6 +3803,806 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         var row = await db.BankStatementImportRows.SingleAsync();
         Assert.Equal(BankStatementImportRowStatus.Created, row.Status);
         Assert.Contains("Автоматически сверено", row.Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ImportBankStatement_KeepsLateReceiptUnallocatedEvenWhenAnotherInvoiceHasTheSameAmount(bool postgres)
+    {
+        await using var database = await CreateModelDatabaseAsync(postgres);
+        var db = database.Db;
+        var date = new DateTime(2026, 4, 29);
+        var client = new Client { Name = "Синтетический плательщик", IsActive = true };
+        var contract = new Contract { Number = "SYN-STORNO-IMPORT", Date = date, Status = ContractStatus.Concluded };
+        db.AddRange(client, contract);
+        await db.SaveChangesAsync();
+        var document = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+        document.ClientCase.ClientId = client.Id;
+        await db.SaveChangesAsync();
+        var draft = new ContractTerminationProcess
+        {
+            Id = Guid.NewGuid(),
+            Version = Guid.NewGuid(),
+            ContractId = contract.Id,
+            TerminationDate = date,
+            ConfirmationCaseId = document.ClientCaseId,
+            ConfirmationDocumentId = document.Id,
+            ConfirmationDocumentVersion = document.Version,
+            CreatedAtUtc = DateTime.UtcNow,
+            UpdatedAtUtc = DateTime.UtcNow,
+        };
+        var closed = Header("32", 12_000m, 4_000m);
+        var open = Header("33", 8_000m, 0m);
+        open.ContractId = null;
+        db.AddRange(draft, closed, open);
+        await db.SaveChangesAsync();
+        db.Add(new InvoiceAccrualReversal
+        {
+            Id = Guid.NewGuid(),
+            InvoiceId = closed.InvoiceId!.Value,
+            InvoicePaymentId = closed.Id,
+            TerminationProcessId = draft.Id,
+            BasisDocumentId = document.Id,
+            BasisDocumentVersion = document.Version,
+            EffectiveDate = date,
+            Reason = "Расторжение",
+            ActorUserId = 1,
+            PostedAtUtc = DateTime.SpecifyKind(date.AddHours(10), DateTimeKind.Utc),
+            Lines = [new InvoiceAccrualReversalLine
+            {
+                SourcePaymentId = closed.Id, OriginalAccrualMinor = 1_200_000, RecordedPaymentsMinor = 400_000, AdjustmentMinor = -800_000,
+            }],
+        });
+        await db.SaveChangesAsync();
+        const string ownAccount = "40702810900000000001";
+        const string payerAccount = "40817810000000000001";
+        const string header = "Дата;Сумма;Контрагент;Назначение;Номер;Счёт плательщика;Счёт получателя\n";
+        var controller = await CreateBankImportControllerAsync(db, selectedBankAccountNumber: ownAccount);
+
+        var action = await controller.ImportBankStatement(
+            CreateFormFile(
+                header +
+                $"30.04.2026;8000;Синтетический плательщик;Оплата по счету №32;101;{payerAccount};{ownAccount}\n" +
+                $"30.04.2026;8000;Синтетический плательщик;Поступление от клиента;102;{payerAccount};{ownAccount}\n" +
+                $"30.04.2026;8000;Синтетический плательщик;Оплата по счету №33;103;{payerAccount};{ownAccount}\n" +
+                $"30.04.2026;8000;Синтетический плательщик;Оплата по договору №32;104;{payerAccount};{ownAccount}\n" +
+                $"29.04.2026;8000;Синтетический плательщик;Оплата по счету №32;105;{payerAccount};{ownAccount}\n",
+                "late-receipt.csv"), CancellationToken.None);
+        var report = Assert.IsType<BankStatementImportResultDto>(Assert.IsType<OkObjectResult>(action.Result).Value);
+        Assert.Equal(5, report.Created);
+        var operations = await db.MoneyOperations.AsNoTracking().OrderBy(item => item.PaymentOrderNumber).ToArrayAsync();
+        Assert.Equal(5, operations.Length);
+        Assert.All(new[] { operations[0], operations[1], operations[3], operations[4] }, late =>
+        {
+            Assert.Equal(8_000m, late.Amount);
+            Assert.Null(late.LinkedInvoiceId);
+            Assert.True(late.IsAdvancePayment);
+            Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, late.MatchStatus);
+            Assert.Contains("проведено сторно", late.MatchComment);
+        });
+        Assert.Equal(open.InvoiceId, operations[2].LinkedInvoiceId);
+        Assert.Equal(MoneyOperationMatchStatus.Matched, operations[2].MatchStatus);
+        Assert.Equal(4_000m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == closed.Id)).PaidAmount);
+        Assert.Equal(8_000m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == open.Id)).PaidAmount);
+        Assert.Empty(await db.ClientBalanceTransactions.AsNoTracking().ToListAsync());
+        var lateRow = await db.BankStatementImportRows.AsNoTracking().SingleAsync(item => item.MoneyOperationId == operations[0].Id);
+        Assert.Equal(BankStatementImportRowStatus.Created, lateRow.Status);
+        Assert.Contains("проведено сторно", lateRow.Message);
+        var selection = await controller.GetInvoiceCandidates(operations[0].Id, default, search: "32");
+        var visibleOptions = Assert.IsAssignableFrom<IReadOnlyList<MoneyOperationInvoiceCandidateDto>>(
+            Assert.IsType<OkObjectResult>(selection.Result).Value);
+        Assert.DoesNotContain(visibleOptions, candidate => candidate.InvoiceId == closed.InvoiceId);
+
+        var reviews = await db.BankLateInvoiceReceipts.AsNoTracking().OrderBy(item => item.MoneyOperationId).ToArrayAsync();
+        Assert.Equal(4, reviews.Length);
+        Assert.Equal(closed.InvoiceId, Assert.Single(reviews, row => row.MoneyOperationId == operations[0].Id).InvoiceId);
+        Assert.Null(Assert.Single(reviews, row => row.MoneyOperationId == operations[1].Id).InvoiceId);
+        Assert.Null(Assert.Single(reviews, row => row.MoneyOperationId == operations[3].Id).InvoiceId);
+        Assert.Equal(closed.InvoiceId, Assert.Single(reviews, row => row.MoneyOperationId == operations[4].Id).InvoiceId);
+
+        var actor = await db.Users.SingleAsync(item => item.Email == "bank-import-case@example.test");
+        var reason = new MoneyOperationsController.RequestLateReceiptRefund("Вернуть оплату по закрытому счёту");
+        Assert.IsType<ForbidResult>(await controller.RequestRefundForLateReceipt(operations[0].Id, reason, default));
+        db.RolePermissions.AddRange(new[] { RolePermissionCatalog.AccrualReversals, RolePermissionCatalog.Tasks }
+            .Select(section => new RolePermission
+            {
+                RoleId = actor.RoleId,
+                Section = section,
+                CanView = true,
+                CanCreate = true,
+                CanEdit = section == RolePermissionCatalog.Tasks,
+                ViewScope = DataVisibilityScope.All,
+            }));
+        await db.SaveChangesAsync();
+        Assert.IsType<BadRequestObjectResult>(await controller.RequestRefundForLateReceipt(operations[0].Id, new(" "), default));
+        Assert.IsType<BadRequestObjectResult>(await controller.RequestRefundForLateReceipt(operations[1].Id, reason, default));
+        var sameDay = Assert.IsType<BadRequestObjectResult>(await controller.RequestRefundForLateReceipt(operations[4].Id, reason, default));
+        Assert.Contains("По дате выписки", Assert.IsType<string>(sameDay.Value));
+        Assert.IsType<NotFoundResult>(await controller.RequestRefundForLateReceipt(operations[2].Id, reason, default));
+        Assert.IsType<BadRequestObjectResult>(await controller.Ignore(operations[0].Id, default));
+        Assert.IsType<BadRequestObjectResult>(await controller.LinkInvoice(operations[0].Id, new() { InvoiceId = open.InvoiceId!.Value }, default));
+        Assert.IsType<BadRequestObjectResult>(await controller.Update(operations[0].Id, operations[0], default));
+        Assert.Empty(await db.TaskJournalItems.ToArrayAsync());
+
+        var first = Assert.IsType<MoneyOperationsController.LateReceiptRefundResult>(Assert.IsType<OkObjectResult>(
+            await controller.RequestRefundForLateReceipt(operations[0].Id, reason, default)).Value);
+        var retry = Assert.IsType<MoneyOperationsController.LateReceiptRefundResult>(Assert.IsType<OkObjectResult>(
+            await controller.RequestRefundForLateReceipt(operations[0].Id, reason, default)).Value);
+        Assert.False(first.AlreadyRequested);
+        Assert.True(retry.AlreadyRequested);
+        var task = await db.TaskJournalItems.SingleAsync();
+        Assert.Equal(actor.Id, task.AssigneeUserId);
+        Assert.Equal(TaskClientBillingClassification.Internal, task.ClientBillingClassification);
+        Assert.InRange(task.DueAt, task.CreatedAt.AddHours(23), task.CreatedAt.AddDays(4));
+        Assert.Contains("счёт № 32", task.Description);
+        Assert.Contains(reason.Reason!, task.Description);
+        Assert.Equal(task.Id, (await db.BankLateInvoiceReceipts.SingleAsync(item => item.MoneyOperationId == operations[0].Id)).RefundTaskId);
+        Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "LATE_RECEIPT_REFUND_REQUESTED").ToArrayAsync());
+
+        var page = await controller.GetPaged(null, null, MoneyOperationSource.Bank, null, null);
+        var pageModel = Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(page.Result).Value);
+        var bankItem = Assert.Single(pageModel.Items, item => item.Id == operations[0].Id);
+        Assert.True(bankItem.IsLateInvoiceReceipt);
+        Assert.True(bankItem.HasLateReceiptInvoice);
+        Assert.True(bankItem.LateReceiptRefundRequested);
+        Assert.Null(bankItem.LinkedInvoiceId);
+
+        var rollback = Assert.IsType<BankStatementImportRollbackResultDto>(Assert.IsType<OkObjectResult>(
+            (await controller.RollbackBankStatementImport(report.BatchId!.Value, default)).Result).Value);
+        Assert.Equal(3, rollback.DeletedOperations);
+        Assert.Equal(2, rollback.SkippedRows);
+        var preserved = await db.MoneyOperations.AsNoTracking().SingleAsync(item => item.Id == operations[0].Id);
+        Assert.Equal(8_000m, preserved.Amount);
+        Assert.Null(preserved.LinkedInvoiceId);
+        Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, preserved.MatchStatus);
+        Assert.False(await db.MoneyOperations.AnyAsync(item => item.Direction == MoneyOperationDirection.Expense));
+        Assert.Empty(await db.ClientBalanceTransactions.ToArrayAsync());
+
+        var refundReference = $"PP-REFUND-{preserved.Id}";
+        Assert.Equal(refundReference, bankItem.LateReceiptRefundReference);
+        Assert.Contains(refundReference, task.Description);
+        Assert.NotNull((await db.BankLateInvoiceReceipts.AsNoTracking().SingleAsync(item => item.MoneyOperationId == preserved.Id)).CounterpartyAccountKey);
+        var debitDate = task.CreatedAt.ToString("dd.MM.yyyy", System.Globalization.CultureInfo.InvariantCulture);
+
+        var candidates = await ImportFileAsync("review-refund.csv",
+            Debit("-7999", refundReference, "106", payerAccount),
+            Debit("-8000", $"{refundReference} {refundReference}", "107", payerAccount));
+        Assert.All(candidates.Operations, item => Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, item.MatchStatus));
+        Assert.False(await db.BankLateInvoiceReceipts.AnyAsync(item => item.RefundBankOperationId.HasValue));
+        Assert.Single(await db.TaskJournalItems.ToArrayAsync());
+
+        var debitLine = Debit("-8000", refundReference, "108", payerAccount);
+        var debitBatch = await ImportFileAsync("refund.csv", debitLine);
+        var debitId = Assert.Single(debitBatch.Operations).Id;
+        var debit = await db.MoneyOperations.AsNoTracking().SingleAsync(item => item.Id == debitId);
+        Assert.Equal(MoneyOperationDirection.Expense, debit.Direction);
+        Assert.Equal(8_000m, debit.Amount);
+        Assert.Equal("Возврат клиенту", debit.CategoryName);
+        Assert.Equal(MoneyOperationMatchStatus.Matched, debit.MatchStatus);
+        Assert.Null(debit.LinkedInvoiceId);
+        Assert.Equal(debitId, (await db.BankLateInvoiceReceipts.AsNoTracking().SingleAsync(item => item.MoneyOperationId == preserved.Id)).RefundBankOperationId);
+        var replay = await ImportFileAsync("refund.csv", debitLine);
+        Assert.Equal(debitBatch.BatchId, replay.BatchId);
+        Assert.Equal(debitId, Assert.Single(replay.Operations).Id);
+        Assert.Equal(3, await db.MoneyOperations.CountAsync(item => item.Direction == MoneyOperationDirection.Expense));
+        var confirmation = await db.ObjectAuditEvents.SingleAsync(item => item.Action == "LATE_RECEIPT_REFUND_CONFIRMED");
+        using var confirmationMetadata = System.Text.Json.JsonDocument.Parse(confirmation.MetadataJson!);
+        var followUp = await db.TaskJournalItems.AsNoTracking()
+            .SingleAsync(item => item.Id == confirmationMetadata.RootElement.GetProperty("FollowUpTaskId").GetInt32());
+        Assert.NotEqual(task.Id, followUp.Id);
+        Assert.Equal(actor.Id, followUp.AssigneeUserId);
+        Assert.Equal(actor.Id, followUp.AuthorUserId);
+        Assert.Equal("Подготовить итоговый акт сверки после возврата", followUp.Title);
+        Assert.Equal(TaskClientBillingClassification.Internal, followUp.ClientBillingClassification);
+        Assert.Equal("control", followUp.Type);
+        Assert.Contains($"№ {debitId}", followUp.Description);
+        Assert.Equal("""["atDue"]""", followUp.RemindersJson);
+        Assert.InRange(followUp.DueAt, followUp.CreatedAt.AddHours(23), followUp.CreatedAt.AddDays(4));
+        Assert.Equal(2, await db.TaskJournalItems.CountAsync());
+        Assert.IsType<BadRequestObjectResult>(await controller.Ignore(debitId, default));
+        var debitRollback = Assert.IsType<BankStatementImportRollbackResultDto>(Assert.IsType<OkObjectResult>(
+            (await controller.RollbackBankStatementImport(debitBatch.BatchId!.Value, default)).Result).Value);
+        Assert.Equal(0, debitRollback.DeletedOperations);
+        Assert.Equal(1, debitRollback.SkippedRows);
+        var debitDetail = Assert.IsType<MoneyOperation>(Assert.IsType<OkObjectResult>(await controller.GetById(debitId, default)).Value);
+        Assert.True(debitDetail.IsLateReceiptRefundDebit);
+        var updatedPage = await controller.GetPaged(null, null, MoneyOperationSource.Bank, null, null);
+        var updatedItems = Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(updatedPage.Result).Value).Items;
+        Assert.True(Assert.Single(updatedItems, item => item.Id == preserved.Id).LateReceiptRefundConfirmed);
+        Assert.True(Assert.Single(updatedItems, item => item.Id == debitId).IsLateReceiptRefundDebit);
+
+        var companyId = (await db.MoneyAccounts.AsNoTracking().SingleAsync(item => item.Id == debit.MoneyAccountId)).CompanyId!.Value;
+        var clients = new ClientsController(db, null!, new FormRequirementsService(db)) { ControllerContext = controller.ControllerContext };
+        Assert.IsType<ForbidResult>((await clients.GetReconciliationLateReceipts(client.Id, companyId)).Result);
+        db.RolePermissions.Add(new RolePermission
+        {
+            RoleId = actor.RoleId,
+            Section = RolePermissionCatalog.Clients,
+            CanView = true,
+            CanEdit = true,
+            ViewScope = DataVisibilityScope.All,
+        });
+        await db.SaveChangesAsync();
+        var proof = await clients.GetReconciliationLateReceipts(client.Id, companyId);
+        var proofPage = Assert.IsType<PagedResponse<ClientReconciliationLateReceipt>>(Assert.IsType<OkObjectResult>(proof.Result).Value);
+        var verified = Assert.Single(proofPage.Items);
+        Assert.Equal(preserved.Id, verified.Id);
+        Assert.Equal(debitId, verified.RefundId);
+        Assert.Equal(new DateOnly(2026, 4, 30), verified.ReceiptDate);
+        Assert.Equal(DateOnly.FromDateTime(debit.Date), verified.RefundDate);
+        Assert.Equal(8_000m, verified.Amount);
+        Assert.Equal(contract.Id, verified.ContractId);
+        Assert.Equal(document.ClientCaseId, verified.CaseId);
+
+        var actDate = DateOnly.FromDateTime(date);
+        var reviewed = new SaveClientReconciliationVersion(companyId, contract.Id, preserved.Id, debitId,
+            actDate, verified.RefundDate!.Value, 0m, true,
+            [
+                new(actDate, "invoice", closed.Id, "32", "Счёт", 12_000m, 0m),
+                new(actDate, "payment", closed.Id, "32", "Учтённая оплата", 0m, 4_000m),
+                new(actDate, "reversal", closed.Id, "32", "Сторно", -8_000m, 0m),
+                new(verified.ReceiptDate, "bankReceipt", preserved.Id, "101", "Поступление", 0m, 8_000m),
+                new(verified.RefundDate.Value, "bankRefund", debitId, "108", "По выписке", 8_000m, 0m),
+            ]);
+        var pdf = new RecordingReconciliationPdf();
+        Assert.IsType<ForbidResult>((await clients.SaveReconciliationVersion(client.Id, reviewed, pdf, default)).Result);
+        db.RolePermissions.AddRange(new[] { RolePermissionCatalog.Acts, RolePermissionCatalog.Contracts }.Select(section =>
+            new RolePermission { RoleId = actor.RoleId, Section = section, CanView = true, CanEdit = true, ViewScope = DataVisibilityScope.All }));
+        await db.SaveChangesAsync();
+        Assert.IsType<BadRequestObjectResult>((await clients.SaveReconciliationVersion(client.Id, reviewed with { Reviewed = false }, pdf, default)).Result);
+        var wrongRows = reviewed.Rows.Select(row => row.SourceKind == "bankReceipt" ? row with { Credit = 7_900m }
+            : row.SourceKind == "bankRefund" ? row with { Debit = 7_900m } : row).ToArray();
+        Assert.IsType<ConflictObjectResult>((await clients.SaveReconciliationVersion(client.Id, reviewed with { Rows = wrongRows }, pdf, default)).Result);
+        Assert.Empty(pdf.Rendered);
+        var archivedResult = await clients.SaveReconciliationVersion(client.Id, reviewed, pdf, default);
+        var archived = Assert.IsType<ClientReconciliationVersionDto>(Assert.IsType<OkObjectResult>(archivedResult.Result).Value);
+        var identical = await clients.SaveReconciliationVersion(client.Id, reviewed, pdf, default);
+        Assert.Equal(archived.Id, Assert.IsType<ClientReconciliationVersionDto>(Assert.IsType<OkObjectResult>(identical.Result).Value).Id);
+        Assert.Contains("Расчёты завершены", Assert.Single(pdf.Rendered));
+        await db.Clients.Where(item => item.Id == client.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Name, "Новое имя в карточке"));
+        var savedVersions = await clients.GetReconciliationVersions(client.Id, companyId, contract.Id, default);
+        Assert.Equal(archived.Id, Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<ClientReconciliationVersionDto>>(
+            Assert.IsType<OkObjectResult>(savedVersions.Result).Value)).Id);
+        var savedPdf = Assert.IsType<FileContentResult>(await clients.DownloadReconciliationVersion(client.Id, archived.Id, companyId, contract.Id, default));
+        Assert.Equal(RecordingReconciliationPdf.Bytes, savedPdf.FileContents);
+        Assert.Single(pdf.Rendered);
+        Assert.IsType<ForbidResult>(await clients.DownloadReconciliationVersion(client.Id, archived.Id, companyId + 2000, contract.Id, default));
+        Assert.Single(await db.ClientReconciliationVersions.AsNoTracking().ToArrayAsync());
+        Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "RECONCILIATION_VERSION_SAVED").ToArrayAsync());
+        await VerifyReconciliationEmailAsync(db, clients, client.Id, actor.RoleId, archived, reviewed, pdf);
+        await VerifyReconciliationSignatureAsync(db, clients, client.Id, actor.Id, companyId, archived, document);
+
+        var otherReceiptBatch = await ImportFileAsync("second-receipt.csv",
+            $"01.05.2026;8200;Синтетический плательщик;Оплата по счету №32;109;{payerAccount};{ownAccount}\n");
+        var otherReceiptId = Assert.Single(otherReceiptBatch.Operations).Id;
+        Assert.IsType<ConflictObjectResult>((await clients.SaveReconciliationVersion(client.Id, reviewed, pdf, default)).Result);
+        Assert.IsType<OkObjectResult>(await controller.RequestRefundForLateReceipt(otherReceiptId, reason, default));
+        var otherReference = $"PP-REFUND-{otherReceiptId}";
+        var wrongAccount = await ImportFileAsync("wrong-payee-account.csv", Debit("-8200", otherReference, "110", "40817810000000000002"));
+        var wrongDebit = Assert.Single(wrongAccount.Operations);
+        Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, wrongDebit.MatchStatus);
+        await db.MoneyOperations.Where(item => item.Id == wrongDebit.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Purpose, "Уточнение бухгалтера"));
+        var laterAttempt = await ImportFileAsync("still-ambiguous.csv", Debit("-8200", otherReference, "113", payerAccount));
+        Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, Assert.Single(laterAttempt.Operations).MatchStatus);
+        var freshReceipt = await ImportFileAsync("third-receipt.csv",
+            $"02.05.2026;8300;Синтетический плательщик;Оплата по счету №32;114;{payerAccount};{ownAccount}\n");
+        var freshReceiptId = Assert.Single(freshReceipt.Operations).Id;
+        Assert.IsType<OkObjectResult>(await controller.RequestRefundForLateReceipt(freshReceiptId, reason, default));
+        var freshReference = $"PP-REFUND-{freshReceiptId}";
+        var duplicateAttempts = await ImportFileAsync("several-refunds.csv",
+            Debit("-8300", freshReference, "111", payerAccount),
+            Debit("-8300", freshReference, "112", payerAccount));
+        Assert.Equal(2, duplicateAttempts.Operations.Count);
+        Assert.All(duplicateAttempts.Operations, item => Assert.Equal(MoneyOperationMatchStatus.ClarificationRequired, item.MatchStatus));
+        Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "LATE_RECEIPT_REFUND_CONFIRMED").ToArrayAsync());
+        Assert.Null((await db.BankLateInvoiceReceipts.AsNoTracking().SingleAsync(item => item.MoneyOperationId == otherReceiptId)).RefundBankOperationId);
+        Assert.Null((await db.BankLateInvoiceReceipts.AsNoTracking().SingleAsync(item => item.MoneyOperationId == freshReceiptId)).RefundBankOperationId);
+        Assert.Equal(6, await db.TaskJournalItems.CountAsync());
+        var suspendedOwnerReceipt = await ImportFileAsync("fourth-receipt.csv",
+            $"03.05.2026;8400;Синтетический плательщик;Оплата по счету №32;115;{payerAccount};{ownAccount}\n");
+        var suspendedOwnerReceiptId = Assert.Single(suspendedOwnerReceipt.Operations).Id;
+        Assert.IsType<OkObjectResult>(await controller.RequestRefundForLateReceipt(suspendedOwnerReceiptId, reason, default));
+        await db.RolePermissions.Where(permission => permission.RoleId == actor.RoleId && permission.Section == RolePermissionCatalog.Tasks)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(permission => permission.CanEdit, false));
+        var suspendedOwnerDebit = await ImportFileAsync("refund-without-eligible-owner.csv",
+            Debit("-8400", $"PP-REFUND-{suspendedOwnerReceiptId}", "116", payerAccount));
+        Assert.Equal(MoneyOperationMatchStatus.Matched, Assert.Single(suspendedOwnerDebit.Operations).MatchStatus);
+        var suspendedOwnerConfirmation = await db.ObjectAuditEvents.SingleAsync(
+            item => item.Action == "LATE_RECEIPT_REFUND_CONFIRMED" && item.ObjectId == suspendedOwnerReceiptId);
+        Assert.Contains("нет ответственного с доступом", suspendedOwnerConfirmation.Description);
+        Assert.Equal(7, await db.TaskJournalItems.CountAsync());
+        Assert.Equal(4_000m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == closed.Id)).PaidAmount);
+        Assert.Empty(await db.ClientBalanceTransactions.ToArrayAsync());
+
+        string Debit(string amount, string reference, string number, string recipient)
+            => $"{debitDate};{amount};СИНТЕТИЧЕСКИЙ ПЛАТЕЛЬЩИК;Возврат клиенту по счету №32 {reference};{number};{ownAccount};{recipient}\n";
+
+        async Task<BankStatementImportResultDto> ImportFileAsync(string fileName, params string[] lines)
+            => Assert.IsType<BankStatementImportResultDto>(Assert.IsType<OkObjectResult>((await controller.ImportBankStatement(
+                CreateFormFile(header + string.Concat(lines), fileName), default)).Result).Value);
+
+        Payment Header(string number, decimal amount, decimal paid) => new()
+        {
+            Invoice = new Invoice { Number = number, Date = date },
+            Client = client,
+            Account = number,
+            Date = date,
+            ContractId = contract.Id,
+            DocumentKind = DocumentKind.Invoice,
+            Type = PaymentType.Income,
+            Status = paid == 0m ? PaymentStatus.Pending : PaymentStatus.Processing,
+            Amount = amount,
+            PaidAmount = paid,
+        };
+    }
+
+    private sealed class RecordingReconciliationPdf : IInvoiceDocumentPdfService
+    {
+        public static readonly byte[] Bytes = "%PDF-1.4 test fixture"u8.ToArray();
+        public List<string> Rendered { get; } = [];
+
+        public Task<byte[]> RenderAsync(string html, CancellationToken ct = default)
+        {
+            Rendered.Add(html);
+            return Task.FromResult(Bytes);
+        }
+    }
+
+    private static async Task VerifyReconciliationEmailAsync(PaymentContext db, ClientsController clients, int clientId, int roleId,
+        ClientReconciliationVersionDto archived, SaveClientReconciliationVersion reviewed, RecordingReconciliationPdf pdf)
+    {
+        const string oldEmail = "reconciliation-before@example.test";
+        const string currentEmail = "reconciliation-client@example.test";
+        var companyId = reviewed.CompanyId;
+        var contractId = archived.ContractId;
+        var sender = new RecordingReconciliationEmail();
+        var request = new SendClientReconciliationEmail(companyId, contractId, Guid.NewGuid(), oldEmail);
+        Assert.IsType<ForbidResult>((await clients.SendReconciliationEmail(clientId, archived.Id, request, sender, default)).Result);
+        Assert.IsType<ForbidResult>((await clients.GetReconciliationEmailPreview(clientId, archived.Id, companyId, contractId, default)).Result);
+        await db.RolePermissions.Where(item => item.RoleId == roleId && item.Section == RolePermissionCatalog.Acts)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.CanExport, true));
+        Assert.IsType<BadRequestObjectResult>((await clients.GetReconciliationEmailPreview(clientId, archived.Id, companyId, contractId, default)).Result);
+        var client = db.Clients.Where(item => item.Id == clientId);
+        await client.ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Email, oldEmail));
+        var preview = await clients.GetReconciliationEmailPreview(clientId, archived.Id, companyId, contractId, default);
+        Assert.Equal(oldEmail, Assert.IsType<ClientReconciliationEmailPreviewDto>(Assert.IsType<OkObjectResult>(preview.Result).Value).Recipient);
+        await client.ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Email, currentEmail));
+        Assert.IsType<ConflictObjectResult>((await clients.SendReconciliationEmail(clientId, archived.Id, request, sender, default)).Result);
+        Assert.Empty(sender.Calls);
+
+        request = request with { Recipient = currentEmail };
+        var unavailable = await SendAsync(archived.Id, request);
+        Assert.Equal(ClientReconciliationEmailDelivery.Unavailable, unavailable.State);
+        Assert.Equal(unavailable, await SendAsync(archived.Id, request));
+        Assert.Single(sender.Calls);
+        var retryPreview = await clients.GetReconciliationEmailPreview(clientId, archived.Id, companyId, contractId, default);
+        Assert.Equal(request.AttemptId, Assert.IsType<ClientReconciliationEmailPreviewDto>(
+            Assert.IsType<OkObjectResult>(retryPreview.Result).Value).PreviousAttemptId);
+        var secondAttempt = request with { AttemptId = Guid.NewGuid(), PreviousAttemptId = request.AttemptId };
+        Assert.Equal(ClientReconciliationEmailDelivery.Unavailable, (await SendAsync(archived.Id, secondAttempt)).State);
+        Assert.IsType<ConflictObjectResult>((await clients.SendReconciliationEmail(clientId, archived.Id, request, sender, default)).Result);
+        Assert.Equal(2, sender.Calls.Count);
+
+        var accepted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        sender.Send = ct =>
+        {
+            entered.TrySetResult();
+            return accepted.Task.WaitAsync(ct);
+        };
+        var retry = request with { AttemptId = Guid.NewGuid(), PreviousAttemptId = secondAttempt.AttemptId };
+        var inFlight = SendAsync(archived.Id, retry);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.Equal(ClientReconciliationEmailDelivery.Sending,
+                (await SendAsync(archived.Id, retry with { AttemptId = Guid.NewGuid() })).State);
+            Assert.Equal(3, sender.Calls.Count);
+        }
+        finally
+        {
+            accepted.TrySetResult(true);
+        }
+        var sent = await inFlight;
+        Assert.Equal(ClientReconciliationEmailDelivery.Sent, sent.State);
+        Assert.Equal(currentEmail, sent.Recipient);
+        Assert.NotNull(sent.CheckedAtUtc);
+        Assert.Equal(sent, await SendAsync(archived.Id, retry with { AttemptId = Guid.NewGuid() }));
+        var attachment = sender.Calls.Last();
+        Assert.Equal($"Акт-сверки-{archived.Id:N}.pdf", attachment.FileName);
+        Assert.Equal("application/pdf", attachment.ContentType);
+        Assert.Equal(RecordingReconciliationPdf.Bytes, attachment.Bytes);
+        Assert.Single(pdf.Rendered);
+
+        // A different saved version remains independent of the first delivery.
+        var newVersion = Assert.IsType<ClientReconciliationVersionDto>(Assert.IsType<OkObjectResult>(
+            (await clients.SaveReconciliationVersion(clientId, reviewed, pdf, default)).Result).Value);
+        Assert.NotEqual(archived.Id, newVersion.Id);
+        sender.Send = _ => throw new InvalidOperationException("SMTP response was interrupted");
+        var uncertain = await SendAsync(newVersion.Id, request with { AttemptId = Guid.NewGuid() });
+        Assert.Equal(ClientReconciliationEmailDelivery.Uncertain, uncertain.State);
+        Assert.Equal(uncertain, await SendAsync(newVersion.Id, request with { AttemptId = Guid.NewGuid() }));
+        Assert.Equal(4, sender.Calls.Count);
+        Assert.Equal(4, await db.ObjectAuditEvents.CountAsync(item => item.Action == "RECONCILIATION_EMAIL_OUTCOME"));
+
+        var refreshed = await clients.GetReconciliationVersions(clientId, companyId, contractId, default);
+        var list = Assert.IsAssignableFrom<IReadOnlyList<ClientReconciliationVersionDto>>(Assert.IsType<OkObjectResult>(refreshed.Result).Value);
+        Assert.Equal(sent, Assert.Single(list, item => item.Id == archived.Id).EmailDelivery);
+        Assert.Equal(uncertain, Assert.Single(list, item => item.Id == newVersion.Id).EmailDelivery);
+
+        async Task<ClientReconciliationEmailDeliveryDto> SendAsync(Guid versionId, SendClientReconciliationEmail command)
+            => Assert.IsType<ClientReconciliationEmailDeliveryDto>(Assert.IsType<OkObjectResult>(
+                (await clients.SendReconciliationEmail(clientId, versionId, command, sender, default)).Result).Value);
+    }
+
+    private sealed class RecordingReconciliationEmail : IEmailService
+    {
+        public List<(string Recipient, string FileName, string ContentType, byte[] Bytes)> Calls { get; } = [];
+        public Func<CancellationToken, Task<bool>> Send { get; set; } = _ => Task.FromResult(false);
+
+        public Task<bool> SendOperationalAttachmentAsync(string toEmail, string subject, string body, string attachmentFileName,
+            byte[] attachmentBytes, string attachmentContentType, CancellationToken cancellationToken)
+        {
+            Calls.Add((toEmail, attachmentFileName, attachmentContentType, attachmentBytes));
+            return Send(cancellationToken);
+        }
+
+        public Task SendRegistrationPendingEmailAsync(string toEmail, string fullName) => throw new InvalidOperationException();
+        public Task SendRegistrationApprovedEmailAsync(string toEmail, string fullName) => throw new InvalidOperationException();
+        public Task SendRegistrationRejectedEmailAsync(string toEmail, string fullName, string? reason) => throw new InvalidOperationException();
+        public Task SendAdminNewRegistrationNotificationAsync(string adminEmail, string newUserFullName, string newUserEmail) => throw new InvalidOperationException();
+        public Task SendEmailWithAttachmentAsync(string toEmail, string subject, string body, string attachmentFileName,
+            byte[] attachmentBytes, string attachmentContentType) => throw new InvalidOperationException();
+    }
+
+    private sealed class TaskReminderTestLogger : ILogger<TaskJournalReminderNotificationService>
+    {
+        public Exception? Error { get; private set; }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Error;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (IsEnabled(logLevel)) Error = exception;
+        }
+    }
+
+    private static async Task VerifyReconciliationSignatureAsync(PaymentContext db, ClientsController clients, int clientId, int actorId,
+        int companyId, ClientReconciliationVersionDto archived, ClientCaseDocument originalBasis)
+    {
+        var contractId = archived.ContractId;
+        var caseId = originalBasis.ClientCaseId;
+        Assert.IsType<ForbidResult>((await clients.GetReconciliationSignatureCases(clientId, archived.Id, companyId, contractId, null)).Result);
+        await TerminationEvidenceTestData.EnableCaseAccessAsync(db, actorId);
+        var foreignBasis = await TerminationEvidenceTestData.AddDocumentAsync(db, contractId);
+        var choices = await clients.GetReconciliationSignatureCases(clientId, archived.Id, companyId, contractId, null);
+        Assert.Equal(caseId, Assert.Single(Assert.IsType<ContractTerminationCasesDto>(
+            Assert.IsType<OkObjectResult>(choices.Result).Value).Items).Id);
+
+        var available = MakeDocument("synthetic/present.pdf");
+        var missing = MakeDocument("synthetic/missing.pdf");
+        db.ClientCaseDocuments.AddRange(available, missing);
+        await db.SaveChangesAsync();
+        var services = new ServiceCollection();
+        services.AddSingleton(db);
+        services.AddSingleton<INotificationService>(new SystemJobsControllerTests.RecordingTaskReminderNotificationService());
+        await using var provider = services.BuildServiceProvider();
+        var logger = new TaskReminderTestLogger();
+        using var reminders = new TaskJournalReminderNotificationService(provider.GetRequiredService<IServiceScopeFactory>(),
+            new ConfigurationBuilder().Build(), logger);
+        await RunReminderCheckAsync();
+        await RunReminderCheckAsync();
+        Assert.Equal(1, await db.ObjectAuditEvents.CountAsync(item => item.Action == "RECONCILIATION_SIGN_TASK"));
+        var control = await db.ClientReconciliationSignatures.AsNoTracking().Include(item => item.Task).SingleAsync();
+        var task = Assert.IsType<TaskJournalItem>(control.Task);
+        Assert.Equal(archived.Id, control.VersionId);
+        Assert.Null(control.EscalatedAtUtc);
+        Assert.Equal(actorId, task.AssigneeUserId);
+        Assert.Equal(TaskClientBillingClassification.Internal, task.ClientBillingClassification);
+        var delivery = await db.ClientReconciliationEmailDeliveries.AsNoTracking().SingleAsync(item => item.VersionId == archived.Id);
+        Assert.InRange(task.DueAt, delivery.CheckedAtUtc!.Value.AddDays(4.9), delivery.CheckedAtUtc.Value.AddDays(8));
+
+        var department = new DepartmentDictionaryItem { Name = "Подразделение для проверки просрочки" };
+        var manager = new User
+        {
+            Email = "signature-manager@example.test",
+            FullName = "Руководитель подразделения",
+            PasswordHash = "test",
+            IsEmployee = true,
+            IsApproved = true,
+            Role = new Role { Name = "signature-manager" },
+        };
+        var adminRole = await db.Roles.SingleOrDefaultAsync(item => item.Name == "admin") ?? new Role { Name = "admin" };
+        var fallback = new User
+        {
+            Email = "signature-admin@example.test",
+            FullName = "Администратор CRM",
+            PasswordHash = "test",
+            IsApproved = true,
+            Role = adminRole,
+        };
+        db.AddRange(department, manager, fallback);
+        await db.SaveChangesAsync();
+        db.RolePermissions.AddRange(new[] { RolePermissionCatalog.Tasks, RolePermissionCatalog.Acts, RolePermissionCatalog.Accounts,
+            RolePermissionCatalog.Payments, RolePermissionCatalog.Clients, RolePermissionCatalog.Contracts }.Select(section => new RolePermission
+            {
+                RoleId = manager.RoleId,
+                Section = section,
+                CanView = true,
+                CanEdit = true,
+                ViewScope = DataVisibilityScope.All,
+            }));
+        // PostgreSQL exercises the fallback when a configured manager has lost access to the company.
+        if (!db.Database.IsNpgsql()) db.Add(new UserCompanyAccess { UserId = manager.Id, LegalEntityId = companyId });
+        db.SystemSettings.Add(new SystemSetting
+        {
+            Key = ContractExpirationRecipientSettings.SettingKey,
+            Value = ContractExpirationRecipientSettings.Serialize(new ContractExpirationRecipientSettings
+            {
+                DepartmentManagersEnabled = true,
+                DepartmentManagers = [new() { DepartmentId = department.Id, ManagerUserId = manager.Id }],
+            }),
+        });
+        await db.SaveChangesAsync();
+        await db.Users.Where(user => user.Id == actorId).ExecuteUpdateAsync(setters => setters.SetProperty(user => user.DepartmentId, department.Id));
+        await RunReminderCheckAsync();
+        Assert.Null((await db.ClientReconciliationSignatures.AsNoTracking().SingleAsync()).EscalatedAtUtc);
+        var overdueAt = DateTime.UtcNow.AddMinutes(-1);
+        await db.TaskJournalItems.Where(item => item.Id == task.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.DueAt, overdueAt));
+        await RunReminderCheckAsync(1);
+        var escalated = await db.ClientReconciliationSignatures.AsNoTracking().Include(item => item.EscalationTask).SingleAsync();
+        var escalationTask = Assert.IsType<TaskJournalItem>(escalated.EscalationTask);
+        Assert.NotNull(escalated.EscalatedAtUtc);
+        Assert.Equal(db.Database.IsNpgsql() ? fallback.Id : manager.Id, escalationTask.AssigneeUserId);
+        Assert.Equal(clientId, escalationTask.ClientId);
+        Assert.Equal("new", (await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == task.Id)).Status);
+        await RunReminderCheckAsync(1);
+        Assert.Equal(escalationTask.Id, (await db.ClientReconciliationSignatures.AsNoTracking().SingleAsync()).EscalationTaskId);
+        Assert.Equal(1, await db.ObjectAuditEvents.CountAsync(item => item.Action == "RECONCILIATION_SIGN_ESCALATED"));
+
+        var request = new RecordClientReconciliationSignature(companyId, contractId, caseId, available.Id, available.Version, true);
+        Assert.IsType<BadRequestObjectResult>((await AttachAsync(archived.Id, request with { ConfirmedSigned = false })).Result);
+        Assert.IsType<ConflictObjectResult>((await AttachAsync(archived.Id, request with { DocumentVersion = available.Version + 1 })).Result);
+        Assert.IsType<ConflictObjectResult>((await AttachAsync(archived.Id,
+            request with { DocumentId = originalBasis.Id, DocumentVersion = originalBasis.Version })).Result);
+        Assert.IsType<ConflictObjectResult>((await AttachAsync(archived.Id,
+            request with { CaseId = foreignBasis.ClientCaseId, DocumentId = foreignBasis.Id, DocumentVersion = foreignBasis.Version })).Result);
+        Assert.IsType<ConflictObjectResult>((await AttachAsync(archived.Id, request with { DocumentId = missing.Id })).Result);
+
+        var signed = Assert.IsType<ClientReconciliationSignatureDto>(Assert.IsType<OkObjectResult>((await AttachAsync(archived.Id, request)).Result).Value);
+        Assert.Equal(available.Id, signed.DocumentId);
+        Assert.Equal(available.Version, signed.DocumentVersion);
+        Assert.Equal(caseId, signed.DocumentCaseId);
+        Assert.NotNull(signed.RecordedAtUtc);
+        Assert.NotNull(signed.EscalatedAtUtc);
+        var finished = await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == task.Id);
+        Assert.Equal("done", finished.Status);
+        Assert.Equal("Подписанный экземпляр итогового акта сверки приложен.", finished.Result);
+        Assert.NotEqual(task.StatusTransitionToken, finished.StatusTransitionToken);
+        var escalationFinished = await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == escalationTask.Id);
+        Assert.Equal("done", escalationFinished.Status);
+        Assert.Equal(finished.Result, escalationFinished.Result);
+        var replay = Assert.IsType<ClientReconciliationSignatureDto>(Assert.IsType<OkObjectResult>((await AttachAsync(archived.Id, request)).Result).Value);
+        Assert.Equal(signed.DocumentId, replay.DocumentId);
+        Assert.Equal(signed.TaskId, replay.TaskId);
+        Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "RECONCILIATION_SIGNED").ToListAsync());
+        var otherArchive = await db.ClientReconciliationVersions.AsNoTracking().SingleAsync(item => item.Id != archived.Id);
+        Assert.IsType<ConflictObjectResult>((await AttachAsync(otherArchive.Id, request)).Result);
+        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() =>
+            db.ClientCaseDocuments.Where(item => item.Id == available.Id).ExecuteDeleteAsync());
+        await RunReminderCheckAsync();
+
+        var versions = await clients.GetReconciliationVersions(clientId, companyId, contractId, default);
+        var list = Assert.IsAssignableFrom<IReadOnlyList<ClientReconciliationVersionDto>>(Assert.IsType<OkObjectResult>(versions.Result).Value);
+        Assert.Equal(signed.DocumentId, Assert.Single(list, item => item.Id == archived.Id).Signature!.DocumentId);
+
+        async Task RunReminderCheckAsync(int expected = 0)
+        {
+            var sent = await reminders.RunOnceAsync();
+            Assert.True(sent == expected, logger.Error?.ToString() ?? $"Expected {expected} reminder notifications; sent {sent}.");
+        }
+
+        Task<ActionResult<ClientReconciliationSignatureDto>> AttachAsync(Guid versionId, RecordClientReconciliationSignature selection)
+            => clients.RecordReconciliationSignature(clientId, versionId, selection, TerminationEvidenceTestData.Storage, null!, default);
+
+        ClientCaseDocument MakeDocument(string path) => new()
+        {
+            ClientCaseId = caseId,
+            DocumentKey = $"manual:{Guid.NewGuid():N}",
+            DocumentType = "Подписанный акт сверки",
+            Status = "Получен",
+            OriginalFileName = "signed.pdf",
+            StoredFileName = "signed.pdf",
+            StoragePath = path,
+            ContentType = "application/pdf",
+            SizeBytes = 250,
+        };
+    }
+
+    [Fact]
+    public async Task CreditLateReceiptKeepsConsentAndCompanyScopeThroughBalanceApplication()
+    {
+        await using var db = await CreateContextAsync();
+        var date = new DateTime(2026, 4, 29);
+        var client = new Client { Name = "Синтетический плательщик", IsActive = true };
+        var contract = new Contract { Number = "SYN-LATE-CREDIT", Date = date, Status = ContractStatus.Concluded };
+        db.AddRange(client, contract);
+        await db.SaveChangesAsync();
+        var basis = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+        basis.ClientCase.ClientId = client.Id;
+        basis.ClientCase.Client = client;
+        var consent = new ClientCaseDocument
+        {
+            ClientCaseId = basis.ClientCaseId,
+            DocumentKey = "manual:consent",
+            Version = 2,
+            DocumentType = "Письменное согласие",
+            OriginalFileName = "consent.pdf",
+            StoredFileName = "consent.pdf",
+            StoragePath = "synthetic/present.pdf",
+            ContentType = "application/pdf",
+            SizeBytes = 100,
+        };
+        var unavailable = new ClientCaseDocument
+        {
+            ClientCaseId = basis.ClientCaseId,
+            DocumentKey = "manual:unavailable",
+            Version = 1,
+            OriginalFileName = "unavailable.pdf",
+            StoredFileName = "unavailable.pdf",
+            StoragePath = "synthetic/missing.pdf",
+            ContentType = "application/pdf",
+            SizeBytes = 100,
+        };
+        var foreign = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+        var invoice = new Invoice { Number = "82", Date = date };
+        var closed = new Payment
+        {
+            Invoice = invoice,
+            Client = client,
+            ContractId = contract.Id,
+            Account = "82",
+            Date = date,
+            DocumentKind = DocumentKind.Invoice,
+            Type = PaymentType.Income,
+            Status = PaymentStatus.Pending,
+            Amount = 8_000m,
+        };
+        var draft = new ContractTerminationProcess
+        {
+            Id = Guid.NewGuid(),
+            Version = Guid.NewGuid(),
+            ContractId = contract.Id,
+            TerminationDate = date,
+            ConfirmationCaseId = basis.ClientCaseId,
+            ConfirmationDocumentId = basis.Id,
+            ConfirmationDocumentVersion = basis.Version,
+            CreatedAtUtc = DateTime.UtcNow,
+            UpdatedAtUtc = DateTime.UtcNow,
+        };
+        db.AddRange(closed, draft, consent, unavailable);
+        await db.SaveChangesAsync();
+        db.InvoiceAccrualReversals.Add(new InvoiceAccrualReversal
+        {
+            Id = Guid.NewGuid(),
+            InvoiceId = invoice.Id,
+            InvoicePaymentId = closed.Id,
+            TerminationProcessId = draft.Id,
+            BasisDocumentId = basis.Id,
+            BasisDocumentVersion = basis.Version,
+            EffectiveDate = date,
+            PostedAtUtc = DateTime.SpecifyKind(date, DateTimeKind.Utc),
+            ActorUserId = 1,
+            Reason = "Синтетическое основание",
+            Lines = [new InvoiceAccrualReversalLine { SourcePaymentId = closed.Id, OriginalAccrualMinor = 800_000, AdjustmentMinor = -800_000 }],
+        });
+        await db.SaveChangesAsync();
+        var controller = await CreateBankImportControllerAsync(db);
+        var actor = await db.Users.SingleAsync(item => item.Email == "bank-import-case@example.test");
+        await TerminationEvidenceTestData.EnableCaseAccessAsync(db, actor.Id);
+        db.RolePermissions.AddRange(new[] { RolePermissionCatalog.AccrualReversals, RolePermissionCatalog.Clients, RolePermissionCatalog.Tasks }
+            .Select(section => new RolePermission
+            {
+                RoleId = actor.RoleId,
+                Section = section,
+                CanView = true,
+                CanCreate = true,
+                ViewScope = DataVisibilityScope.All,
+            }));
+        await db.SaveChangesAsync();
+        var bank = await db.MoneyAccounts.SingleAsync();
+        var imported = Assert.IsType<BankStatementImportResultDto>(Assert.IsType<OkObjectResult>((await controller.ImportBankStatement(
+            CreateFormFile("Дата;Сумма;Контрагент;Назначение;Номер\n30.04.2026;8000;Синтетический плательщик;Оплата по счету №82;181\n",
+                "credit-receipt.csv"), default)).Result).Value);
+        var receiptId = Assert.Single(imported.Operations).Id;
+        Assert.IsType<OkObjectResult>(await controller.GetLateReceiptCreditEvidence(receiptId, default));
+        Assert.IsType<BadRequestObjectResult>(await controller.CreditLateReceipt(receiptId, new(consent.Id, consent.Version, false), default));
+        Assert.IsType<BadRequestObjectResult>(await controller.CreditLateReceipt(receiptId, new(consent.Id, 1, true), default));
+        Assert.IsType<BadRequestObjectResult>(await controller.CreditLateReceipt(receiptId, new(foreign.Id, foreign.Version, true), default));
+        Assert.IsType<BadRequestObjectResult>(await controller.CreditLateReceipt(receiptId, new(unavailable.Id, unavailable.Version, true), default));
+        Assert.Empty(await db.ClientBalanceTransactions.ToArrayAsync());
+
+        var creditRequest = new MoneyOperationsController.LateReceiptCreditRequest(consent.Id, consent.Version, true);
+        var first = Assert.IsType<MoneyOperationsController.LateReceiptCreditResult>(Assert.IsType<OkObjectResult>(
+            await controller.CreditLateReceipt(receiptId, creditRequest, default)).Value);
+        Assert.False(first.AlreadyCredited);
+        Assert.True(Assert.IsType<MoneyOperationsController.LateReceiptCreditResult>(Assert.IsType<OkObjectResult>(
+            await controller.CreditLateReceipt(receiptId, creditRequest, default)).Value).AlreadyCredited);
+        Assert.IsType<ConflictObjectResult>(await controller.RequestRefundForLateReceipt(receiptId, new("Проверка"), default));
+        var credit = await db.ClientBalanceTransactions.AsNoTracking().SingleAsync();
+        Assert.Equal(bank.CompanyId, credit.SellerCompanyId);
+        Assert.Equal(8_000m, credit.Amount);
+        Assert.Equal(ClientBalanceTransactionType.LateReceiptCredit, credit.Type);
+        Assert.Equal(0m, await ClientBalanceService.GetBalanceAsync(db, client.Id));
+        var receipt = await db.BankLateInvoiceReceipts.AsNoTracking().SingleAsync(item => item.MoneyOperationId == receiptId);
+        Assert.Equal(credit.Id, receipt.BalanceTransactionId);
+        Assert.Equal(consent.Id, receipt.ConsentDocumentId);
+        Assert.Equal(consent.Version, receipt.ConsentDocumentVersion);
+        var rollback = Assert.IsType<BankStatementImportRollbackResultDto>(Assert.IsType<OkObjectResult>(
+            (await controller.RollbackBankStatementImport(imported.BatchId!.Value, default)).Result).Value);
+        Assert.Equal(0, rollback.DeletedOperations);
+        Assert.Equal(1, rollback.SkippedRows);
+
+        var otherCompany = new LegalEntity { ShortName = "Синтетическая вторая компания" };
+        db.LegalEntities.Add(otherCompany);
+        await db.SaveChangesAsync();
+        var companies = await db.SystemSettings.SingleAsync(item => item.Key == "legalEntities.mainCompanyIds");
+        companies.Value = System.Text.Json.JsonSerializer.Serialize(new[] { bank.CompanyId!.Value, otherCompany.Id });
+        db.UserCompanyAccesses.Add(new UserCompanyAccess { UserId = actor.Id, LegalEntityId = otherCompany.Id });
+        var target = Target(bank.CompanyId.Value, "83");
+        var foreignTarget = Target(otherCompany.Id, "84");
+        db.AddRange(target, foreignTarget);
+        await db.SaveChangesAsync();
+
+        var balances = new ClientBalancesController(db) { ControllerContext = controller.ControllerContext };
+        var owner = Assert.IsType<ClientBalanceSummaryDto>(Assert.IsType<OkObjectResult>(await balances.GetSummary(client.Id, default)).Value);
+        Assert.Equal(8_000m, owner.Balance);
+        var foreignBalance = Assert.IsType<ClientBalanceSummaryDto>(Assert.IsType<OkObjectResult>(
+            await balances.GetSummary(client.Id, default, foreignTarget.Id)).Value);
+        Assert.Equal(0m, foreignBalance.Balance);
+        Assert.IsType<BadRequestObjectResult>(await balances.ApplyCredit(client.Id,
+            new() { PaymentId = foreignTarget.Id, RequestId = Guid.NewGuid(), Amount = 4_000m }, default));
+        var apply = new ApplyClientBalanceRequest { PaymentId = target.Id, RequestId = Guid.NewGuid(), Amount = 3_000m };
+        var applied = Assert.IsType<BalanceApplicationResultDto>(Assert.IsType<OkObjectResult>(await balances.ApplyCredit(client.Id, apply, default)).Value);
+        Assert.Equal(3_000m, applied.AppliedAmount);
+        Assert.Equal(5_000m, applied.Balance);
+        Assert.True(Assert.IsType<BalanceApplicationResultDto>(Assert.IsType<OkObjectResult>(
+            await balances.ApplyCredit(client.Id, apply, default)).Value).IsReplay);
+        var debit = await db.ClientBalanceTransactions.AsNoTracking().SingleAsync(item => item.Direction == ClientBalanceDirection.Debit);
+        Assert.Equal(bank.CompanyId, debit.SellerCompanyId);
+        Assert.Equal(0m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == closed.Id)).PaidAmount);
+        Assert.Equal(8_000m, (await db.MoneyOperations.AsNoTracking().SingleAsync(item => item.Id == receiptId)).Amount);
+        Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "LATE_RECEIPT_CREDIT_POSTED").ToArrayAsync());
+        var clients = new ClientsController(db, null!, new FormRequirementsService(db)) { ControllerContext = controller.ControllerContext };
+        var reconciliation = await clients.GetReconciliationLateReceipts(client.Id, bank.CompanyId.Value);
+        var sourceRows = Assert.IsType<PagedResponse<ClientReconciliationLateReceipt>>(Assert.IsType<OkObjectResult>(reconciliation.Result).Value);
+        var sourceRow = Assert.Single(sourceRows.Items);
+        Assert.Equal(receiptId, sourceRow.Id);
+        Assert.Equal(credit.Id, sourceRow.BalanceTransactionId);
+        Assert.Null(sourceRow.RefundId);
+        Assert.Equal(new DateOnly(2026, 4, 30), sourceRow.ReceiptDate);
+        var otherReconciliation = await clients.GetReconciliationLateReceipts(client.Id, otherCompany.Id);
+        var foreignRows = Assert.IsType<PagedResponse<ClientReconciliationLateReceipt>>(Assert.IsType<OkObjectResult>(otherReconciliation.Result).Value);
+        Assert.Empty(foreignRows.Items);
+
+        Payment Target(int company, string number) => new()
+        {
+            Invoice = new Invoice { Number = number, Date = date },
+            ClientId = client.Id,
+            SellerCompanyId = company,
+            Amount = 10_000m,
+            Date = date,
+            Account = number,
+            Type = PaymentType.Income,
+            DocumentKind = DocumentKind.Invoice,
+            Status = PaymentStatus.Pending,
+        };
     }
 
     [Fact]

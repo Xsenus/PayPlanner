@@ -271,6 +271,21 @@ public class PaymentContext : DbContext
     public DbSet<PaymentCreateAttempt> PaymentCreateAttempts => Set<PaymentCreateAttempt>();
     public DbSet<BalanceApplicationReceipt> BalanceApplicationReceipts => Set<BalanceApplicationReceipt>();
     public DbSet<MoneyOperation> MoneyOperations => Set<MoneyOperation>();
+    public DbSet<BankLateInvoiceReceipt> BankLateInvoiceReceipts => Set<BankLateInvoiceReceipt>();
+    public DbSet<ClientReconciliationVersion> ClientReconciliationVersions => Set<ClientReconciliationVersion>();
+    public DbSet<ContractTerminationReconciliationVersion> ContractTerminationReconciliationVersions => Set<ContractTerminationReconciliationVersion>();
+    public DbSet<ContractTerminationReconciliationEmail> ContractTerminationReconciliationEmails => Set<ContractTerminationReconciliationEmail>();
+    public DbSet<ContractTerminationFinalActDelivery> ContractTerminationFinalActDeliveries => Set<ContractTerminationFinalActDelivery>();
+    public DbSet<ContractTerminationFinalActSendEscalation> ContractTerminationFinalActSendEscalations => Set<ContractTerminationFinalActSendEscalation>();
+    public DbSet<ContractTerminationFinalActSignature> ContractTerminationFinalActSignatures => Set<ContractTerminationFinalActSignature>();
+    public DbSet<ContractTerminationReconciliationSignature> ContractTerminationReconciliationSignatures => Set<ContractTerminationReconciliationSignature>();
+    public DbSet<ContractTerminationReconciliationSignatureException> ContractTerminationReconciliationSignatureExceptions => Set<ContractTerminationReconciliationSignatureException>();
+    public DbSet<ContractTerminationReconciliationObjection> ContractTerminationReconciliationObjections => Set<ContractTerminationReconciliationObjection>();
+    public DbSet<ContractTerminationReconciliationRejection> ContractTerminationReconciliationRejections => Set<ContractTerminationReconciliationRejection>();
+    public DbSet<ContractTerminationReconciliationAcceptance> ContractTerminationReconciliationAcceptances => Set<ContractTerminationReconciliationAcceptance>();
+    public DbSet<ContractTerminationReconciliationDisputeProtocol> ContractTerminationReconciliationDisputeProtocols => Set<ContractTerminationReconciliationDisputeProtocol>();
+    public DbSet<ClientReconciliationEmailDelivery> ClientReconciliationEmailDeliveries => Set<ClientReconciliationEmailDelivery>();
+    public DbSet<ClientReconciliationSignature> ClientReconciliationSignatures => Set<ClientReconciliationSignature>();
     public DbSet<MoneyAccount> MoneyAccounts => Set<MoneyAccount>();
     public DbSet<CashOrder> CashOrders => Set<CashOrder>();
     public DbSet<CashInventory> CashInventories => Set<CashInventory>();
@@ -455,6 +470,353 @@ public class PaymentContext : DbContext
             entity.HasIndex(e => new { e.ActId, e.SourceKey }).HasDatabaseName("IX_ActLineItems_ActId_SourceKey");
         });
 
+        modelBuilder.Entity<ContractTerminationProcess>(entity =>
+        {
+            entity.HasKey(process => process.Id);
+            entity.Property(process => process.Id).ValueGeneratedNever();
+            entity.Property(process => process.Version).IsConcurrencyToken();
+            entity.Property(process => process.Step).HasMaxLength(32);
+            entity.Property(process => process.TerminationDate).HasColumnType("date");
+            entity.Property(process => process.Terms).HasMaxLength(2000);
+            entity.Property(process => process.Reason).HasMaxLength(1000);
+            entity.Property(process => process.FinancialTerms).HasMaxLength(2000);
+            entity.Property(process => process.ReviewedSourceFingerprint).HasMaxLength(64);
+            entity.HasOne<Contract>().WithMany().HasForeignKey(process => process.ContractId);
+            entity.HasOne<ClientCaseDocument>().WithMany().HasForeignKey(process => process.ConfirmationDocumentId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(process => process.ConfirmationCaseId);
+            entity.HasIndex(process => process.ContractId)
+                .IsUnique()
+                .HasFilter("\"CompletedAtUtc\" IS NULL")
+                .HasDatabaseName("IX_ContractTerminationProcesses_ActiveContract");
+            entity.HasIndex(process => new { process.ContractId, process.CompletedAtUtc });
+        });
+
+        modelBuilder.Entity<ContractTerminationReconciliationVersion>(entity =>
+        {
+            entity.ToTable(table => table.HasCheckConstraint("CK_ContractTerminationReconciliationVersions_Party",
+                """ "CompanyId" > 0 AND ("ClientId" > 0 AND "LegalEntityId" IS NULL OR "ClientId" IS NULL AND "LegalEntityId" > 0) AND ("ClientId" IS NOT NULL OR "LegalEntityId" IS NOT NULL) """));
+            entity.HasKey(version => version.Id);
+            entity.Property(version => version.Id).ValueGeneratedNever();
+            entity.Property(version => version.ContentSha256).HasMaxLength(64);
+            entity.HasOne(version => version.Process).WithMany().HasForeignKey(version => version.ProcessId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(version => new { version.ProcessId, version.ContentSha256 }).IsUnique();
+            entity.HasIndex(version => new { version.ProcessId, version.PreparedAtUtc });
+        });
+
+        modelBuilder.Entity<ContractTerminationFinalActSignature>(entity =>
+        {
+            entity.HasKey(item => item.ProcessId);
+            entity.Property(item => item.ProcessId).ValueGeneratedNever();
+            entity.Property(item => item.ContentSha256).HasMaxLength(64);
+            entity.HasOne(item => item.Process).WithOne().HasForeignKey<ContractTerminationFinalActSignature>(item => item.ProcessId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.SignedDocument).WithMany().HasForeignKey(item => item.SignedDocumentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.ReviewTask).WithOne().HasForeignKey<ContractTerminationFinalActSignature>(item => item.ReviewTaskId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.HasIndex(item => item.SignedDocumentId).IsUnique();
+        });
+
+        modelBuilder.Entity<ContractTerminationFinalActDelivery>(entity =>
+        {
+            entity.HasKey(item => item.ProcessId);
+            entity.Property(item => item.ProcessId).ValueGeneratedNever();
+            entity.Property(item => item.Recipient).HasMaxLength(320);
+            entity.Property(item => item.State).HasMaxLength(16);
+            entity.Property(item => item.ContentSha256).HasMaxLength(64);
+            entity.HasOne(item => item.Process).WithOne().HasForeignKey<ContractTerminationFinalActDelivery>(item => item.ProcessId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ContractTerminationFinalActSendEscalation>(entity =>
+        {
+            entity.HasKey(item => item.ProcessId);
+            entity.Property(item => item.ProcessId).ValueGeneratedNever();
+            entity.HasOne<ContractTerminationProcess>().WithOne().HasForeignKey<ContractTerminationFinalActSendEscalation>(item => item.ProcessId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<TaskJournalItem>().WithOne().HasForeignKey<ContractTerminationFinalActSendEscalation>(item => item.SendTaskId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.ReviewTask).WithOne().HasForeignKey<ContractTerminationFinalActSendEscalation>(item => item.ReviewTaskId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ContractTerminationReconciliationEmail>(entity =>
+        {
+            entity.HasKey(delivery => delivery.VersionId);
+            entity.Property(delivery => delivery.VersionId).ValueGeneratedNever();
+            entity.Property(delivery => delivery.Recipient).HasMaxLength(320).IsRequired();
+            entity.Property(delivery => delivery.State).HasMaxLength(16).IsRequired();
+            entity.HasOne(delivery => delivery.Version).WithOne(version => version.EmailDelivery)
+                .HasForeignKey<ContractTerminationReconciliationEmail>(delivery => delivery.VersionId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(delivery => delivery.SignatureTask).WithMany().HasForeignKey(delivery => delivery.SignatureTaskId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne(delivery => delivery.EscalationTask).WithMany().HasForeignKey(delivery => delivery.EscalationTaskId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.HasIndex(delivery => delivery.SignatureTaskId).IsUnique();
+            entity.HasIndex(delivery => delivery.EscalationTaskId).IsUnique();
+        });
+
+        modelBuilder.Entity<ContractTerminationReconciliationSignature>(entity =>
+        {
+            entity.HasKey(signature => signature.VersionId);
+            entity.Property(signature => signature.VersionId).ValueGeneratedNever();
+            entity.HasOne(signature => signature.Version).WithOne(version => version.Signature)
+                .HasForeignKey<ContractTerminationReconciliationSignature>(signature => signature.VersionId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(signature => signature.SignedDocument).WithMany()
+                .HasForeignKey(signature => signature.SignedDocumentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(signature => signature.SignedDocumentId).IsUnique();
+        });
+
+        modelBuilder.Entity<ContractTerminationReconciliationSignatureException>(entity =>
+        {
+            entity.HasKey(approval => approval.Id);
+            entity.Property(approval => approval.Id).ValueGeneratedNever();
+            entity.HasOne<ContractTerminationReconciliationVersion>().WithMany()
+                .HasForeignKey(approval => approval.VersionId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ClientCaseDocument>().WithMany()
+                .HasForeignKey(approval => approval.DocumentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(approval => approval.CaseId);
+            entity.HasIndex(approval => new { approval.VersionId, approval.DraftVersion, approval.SentAttemptId }).IsUnique()
+                .HasDatabaseName("IX_TerminationReconciliationSignatureException_Approval");
+        });
+
+        modelBuilder.Entity<ContractTerminationReconciliationObjection>(entity =>
+        {
+            entity.ToTable(table => table.HasCheckConstraint("CK_TerminationReconciliationObjections_Resolution",
+                """ ("ResolvedAtUtc" IS NULL AND "ResolvedByUserId" IS NULL AND "ResolutionVersionId" IS NULL) OR ("ResolvedAtUtc" IS NOT NULL AND "ResolvedByUserId" IS NOT NULL AND "ResolutionVersionId" IS NOT NULL) """));
+            entity.HasKey(objection => objection.VersionId);
+            entity.Property(objection => objection.VersionId).ValueGeneratedNever();
+            entity.Property(objection => objection.Details).HasMaxLength(2000).IsRequired();
+            entity.Property(objection => objection.DisputedAmount).HasPrecision(18, 2);
+            entity.HasOne(objection => objection.Version).WithOne(version => version.Objection)
+                .HasForeignKey<ContractTerminationReconciliationObjection>(objection => objection.VersionId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(objection => objection.ResolutionSignature).WithMany()
+                .HasForeignKey(objection => objection.ResolutionVersionId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(objection => objection.EscalationTask).WithMany()
+                .HasForeignKey(objection => objection.EscalationTaskId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasIndex(objection => objection.EscalationTaskId).IsUnique();
+        });
+
+        modelBuilder.Entity<ContractTerminationReconciliationDisputeProtocol>(entity =>
+        {
+            entity.HasKey(protocol => protocol.VersionId);
+            entity.Property(protocol => protocol.VersionId).ValueGeneratedNever();
+            entity.HasOne(protocol => protocol.Objection).WithOne(objection => objection.Protocol)
+                .HasForeignKey<ContractTerminationReconciliationDisputeProtocol>(protocol => protocol.VersionId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ClientCaseDocument>().WithMany().HasForeignKey(protocol => protocol.SignedDocumentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ClientCaseDocument>().WithMany().HasForeignKey(protocol => protocol.ProtocolDocumentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(protocol => protocol.SignedDocumentId).IsUnique();
+            entity.HasIndex(protocol => protocol.ProtocolDocumentId).IsUnique();
+            entity.HasIndex(protocol => protocol.SignedCaseId);
+            entity.HasIndex(protocol => protocol.ProtocolCaseId);
+        });
+
+        modelBuilder.Entity<ContractTerminationReconciliationAcceptance>(entity =>
+        {
+            entity.ToTable(table => table.HasCheckConstraint("CK_TerminationReconciliationAcceptance_Decision",
+                """ ("Decision" IS NULL AND "DecidedAtUtc" IS NULL AND "DecidedByUserId" IS NULL) OR ("Decision" IS NOT NULL AND "Decision" IN ('approved', 'returned') AND "DecidedAtUtc" IS NOT NULL AND "DecidedByUserId" IS NOT NULL AND "DecidedByUserId" <> "RequestedByUserId") """));
+            entity.HasKey(acceptance => acceptance.Id);
+            entity.Property(acceptance => acceptance.Id).ValueGeneratedNever();
+            entity.Property(acceptance => acceptance.ContentSha256).HasMaxLength(64).IsRequired();
+            entity.Property(acceptance => acceptance.SnapshotJson).IsRequired();
+            entity.Property(acceptance => acceptance.ArchivedBalance).HasPrecision(18, 2);
+            entity.Property(acceptance => acceptance.ProposedBalance).HasPrecision(18, 2);
+            entity.Property(acceptance => acceptance.Reason).HasMaxLength(2000).IsRequired();
+            entity.Property(acceptance => acceptance.Decision).HasMaxLength(16);
+            entity.Property(acceptance => acceptance.DecisionComment).HasMaxLength(2000);
+            entity.HasOne(acceptance => acceptance.Objection).WithMany()
+                .HasForeignKey(acceptance => acceptance.ObjectionVersionId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(acceptance => acceptance.ObjectionVersionId).IsUnique().HasFilter("\"SupersededAtUtc\" IS NULL")
+                .HasDatabaseName("IX_TerminationReconciliationAcceptance_Current");
+        });
+
+        modelBuilder.Entity<ContractTerminationReconciliationRejection>(entity =>
+        {
+            entity.HasKey(rejection => rejection.VersionId);
+            entity.Property(rejection => rejection.VersionId).ValueGeneratedNever();
+            entity.Property(rejection => rejection.Reason).HasMaxLength(2000).IsRequired();
+            entity.Property(rejection => rejection.Subject).HasMaxLength(350).IsRequired();
+            entity.Property(rejection => rejection.Body).IsRequired();
+            entity.HasOne(rejection => rejection.Objection).WithOne(objection => objection.Rejection)
+                .HasForeignKey<ContractTerminationReconciliationRejection>(rejection => rejection.VersionId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ContractTerminationConfirmationRequest>(entity =>
+        {
+            entity.HasKey(request => request.Id);
+            entity.Property(request => request.Id).ValueGeneratedNever();
+            entity.Property(request => request.DeliveryState).HasMaxLength(16);
+            entity.Property(request => request.TerminationDate).HasColumnType("date");
+            entity.HasOne(request => request.Process).WithMany().HasForeignKey(request => request.ProcessId);
+            entity.HasOne(request => request.Task).WithMany().HasForeignKey(request => request.TaskId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasIndex(request => request.ProcessId).IsUnique().HasFilter("\"DeliveryState\" <> 'Unavailable'")
+                .HasDatabaseName("IX_ContractTerminationConfirmationRequests_Active");
+            entity.HasIndex(request => request.CaseId);
+        });
+
+        modelBuilder.Entity<InvoiceAccrualReversal>(entity =>
+        {
+            entity.ToTable("InvoiceAccrualReversals", table =>
+                table.HasCheckConstraint("CK_InvoiceAccrualReversals_Basis",
+                    """ "BasisDocumentVersion" > 0 AND "ActorUserId" > 0 AND length(trim("Reason")) BETWEEN 1 AND 1000 """));
+            entity.HasKey(reversal => reversal.Id);
+            entity.Property(reversal => reversal.Id).ValueGeneratedNever();
+            entity.Property(reversal => reversal.EffectiveDate).HasColumnType("date");
+            entity.Property(reversal => reversal.Reason).HasMaxLength(1000);
+            entity.HasIndex(reversal => reversal.InvoiceId).IsUnique();
+            entity.HasOne<Invoice>().WithMany().HasForeignKey(reversal => reversal.InvoiceId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Payment>().WithMany().HasForeignKey(reversal => reversal.InvoicePaymentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ContractTerminationProcess>().WithMany().HasForeignKey(reversal => reversal.TerminationProcessId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ClientCaseDocument>().WithMany().HasForeignKey(reversal => reversal.BasisDocumentId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<InvoiceAccrualReversalLine>(entity =>
+        {
+            entity.ToTable("InvoiceAccrualReversalLines", table =>
+                table.HasCheckConstraint("CK_InvoiceAccrualReversalLines_Amounts",
+                    """ "OriginalAccrualMinor" BETWEEN 1 AND 999999999999999999 AND "RecordedPaymentsMinor" BETWEEN 0 AND "OriginalAccrualMinor" - 1 AND "AdjustmentMinor" = "RecordedPaymentsMinor" - "OriginalAccrualMinor" """));
+            entity.HasKey(line => line.SourcePaymentId);
+            entity.Property(line => line.SourcePaymentId).ValueGeneratedNever();
+            entity.HasOne(line => line.Reversal).WithMany(reversal => reversal.Lines).HasForeignKey(line => line.ReversalId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Payment>().WithMany().HasForeignKey(line => line.SourcePaymentId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<TerminationRemainderInvoice>(entity =>
+        {
+            entity.ToTable("TerminationRemainderInvoices", table => table.HasCheckConstraint(
+                "CK_TerminationRemainderInvoices_Amounts",
+                """ "AmountMinor" BETWEEN 1 AND "BasisAmountMinor" AND "CreatedByUserId" > 0 """));
+            entity.HasKey(item => item.InvoiceId);
+            entity.Property(item => item.InvoiceId).ValueGeneratedNever();
+            entity.HasOne(item => item.Invoice).WithOne(invoice => invoice.TerminationRemainder)
+                .HasForeignKey<TerminationRemainderInvoice>(item => item.InvoiceId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.Payment).WithOne().HasForeignKey<TerminationRemainderInvoice>(item => item.PaymentId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ContractTerminationProcess>().WithMany().HasForeignKey(item => item.ProcessId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Act>().WithMany().HasForeignKey(item => item.BasisActId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ContractTerminationReconciliationVersion>().WithMany().HasForeignKey(item => item.ReconciliationVersionId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(item => item.ProcessId).IsUnique();
+            entity.HasIndex(item => item.BasisActId).IsUnique();
+        });
+
+        modelBuilder.Entity<TerminationScheduleReplacement>(entity =>
+        {
+            entity.ToTable("TerminationScheduleReplacements", table => table.HasCheckConstraint(
+                "CK_TerminationScheduleReplacements_Amounts",
+                """ "AmountMinor" > 0 AND "CreatedByUserId" > 0 AND "ReplacementPaymentId" <> "RepresentativePaymentId" """));
+            entity.HasKey(item => item.ProcessId);
+            entity.Property(item => item.ProcessId).ValueGeneratedNever();
+            entity.HasOne<ContractTerminationProcess>().WithOne().HasForeignKey<TerminationScheduleReplacement>(item => item.ProcessId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Invoice>().WithOne().HasForeignKey<TerminationScheduleReplacement>(item => item.InvoiceId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Payment>().WithMany().HasForeignKey(item => item.RepresentativePaymentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.ReplacementPayment).WithOne()
+                .HasForeignKey<TerminationScheduleReplacement>(item => item.ReplacementPaymentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ContractTerminationReconciliationVersion>().WithMany().HasForeignKey(item => item.ReconciliationVersionId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<TerminationRetiredInstallment>(entity =>
+        {
+            entity.ToTable("TerminationRetiredInstallments", table => table.HasCheckConstraint(
+                "CK_TerminationRetiredInstallments_Amount", """ "AmountMinor" > 0 """));
+            entity.HasKey(item => item.PaymentId);
+            entity.Property(item => item.PaymentId).ValueGeneratedNever();
+            entity.HasOne<Payment>().WithOne().HasForeignKey<TerminationRetiredInstallment>(item => item.PaymentId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.Replacement).WithMany(item => item.RetiredInstallments).HasForeignKey(item => item.ProcessId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ContractTerminationRefund>(entity =>
+        {
+            entity.ToTable("ContractTerminationRefunds", table => table.HasCheckConstraint(
+                "CK_ContractTerminationRefunds_Proof",
+                """
+                "AmountMinor" > 0 AND "ClosingDocumentVersion" > 0 AND "DetailsDocumentVersion" > 0
+                AND (("DebitOperationId" IS NULL AND "ConfirmedAtUtc" IS NULL)
+                    OR ("DebitOperationId" IS NOT NULL AND "ConfirmedAtUtc" IS NOT NULL))
+                """));
+            entity.HasKey(item => item.ProcessId);
+            entity.Property(item => item.ProcessId).ValueGeneratedNever();
+            entity.Property(item => item.RecipientAccountKey).HasMaxLength(64).IsRequired();
+            entity.Property(item => item.RecipientAccountTail).HasMaxLength(4).IsRequired();
+            entity.Property(item => item.RecipientName).HasMaxLength(160).IsRequired();
+            entity.Property(item => item.Purpose).HasMaxLength(1000).IsRequired();
+            entity.HasOne<ContractTerminationProcess>().WithOne().HasForeignKey<ContractTerminationRefund>(item => item.ProcessId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ContractTerminationReconciliationVersion>().WithMany().HasForeignKey(item => item.ReconciliationVersionId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ClientCaseDocument>().WithMany().HasForeignKey(item => item.ClosingDocumentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ClientCaseDocument>().WithMany().HasForeignKey(item => item.DetailsDocumentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<LegalEntity>().WithMany().HasForeignKey(item => item.CompanyId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<MoneyAccount>().WithMany().HasForeignKey(item => item.MoneyAccountId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.RefundTask).WithOne().HasForeignKey<ContractTerminationRefund>(item => item.RefundTaskId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.EscalationTask).WithOne().HasForeignKey<ContractTerminationRefund>(item => item.EscalationTaskId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.DebitOperation).WithOne().HasForeignKey<ContractTerminationRefund>(item => item.DebitOperationId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.FollowUpTask).WithOne().HasForeignKey<ContractTerminationRefund>(item => item.FollowUpTaskId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ContractTerminationRefundOrder>(entity =>
+        {
+            entity.ToTable("ContractTerminationRefundOrders", table => table.HasCheckConstraint(
+                "CK_ContractTerminationRefundOrders_Registration",
+                """
+                ("Number" IS NULL AND "OrderDate" IS NULL AND "RecordedAtUtc" IS NULL AND "RecordedByUserId" IS NULL)
+                OR ("Number" IS NOT NULL AND length(trim("Number")) BETWEEN 1 AND 32
+                    AND "OrderDate" IS NOT NULL AND "RecordedAtUtc" IS NOT NULL AND "RecordedByUserId" IS NOT NULL)
+                """));
+            entity.HasKey(item => item.ProcessId);
+            entity.Property(item => item.ProcessId).ValueGeneratedNever();
+            entity.Property(item => item.Number).HasMaxLength(32);
+            entity.HasOne<ContractTerminationRefund>().WithOne(item => item.PaymentOrder)
+                .HasForeignKey<ContractTerminationRefundOrder>(item => item.ProcessId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.Task).WithOne().HasForeignKey<ContractTerminationRefundOrder>(item => item.TaskId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.EscalationTask).WithOne().HasForeignKey<ContractTerminationRefundOrder>(item => item.EscalationTaskId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ContractTerminationBalanceCredit>(entity =>
+        {
+            entity.ToTable("ContractTerminationBalanceCredits", table =>
+            {
+                table.HasCheckConstraint("CK_ContractTerminationBalanceCredits_Proof", """
+                    "AmountMinor" > 0 AND "ClosingDocumentVersion" > 0 AND "ConsentDocumentVersion" > 0
+                    AND (("BalanceTransactionId" IS NULL AND "FollowUpTaskId" IS NULL)
+                        OR ("BalanceTransactionId" IS NOT NULL AND "FollowUpTaskId" IS NOT NULL))
+                    """);
+                table.HasCheckConstraint("CK_ContractTerminationBalanceCredits_Target", """
+                    ("TargetContractId" IS NULL AND "TargetInvoicePaymentId" IS NULL AND "TargetFingerprint" IS NULL)
+                    OR ("TargetContractId" IS NOT NULL AND "TargetInvoicePaymentId" IS NOT NULL AND "TargetFingerprint" IS NOT NULL)
+                    """);
+            });
+            entity.HasKey(item => item.ProcessId);
+            entity.Property(item => item.ProcessId).ValueGeneratedNever();
+            entity.Property(item => item.TargetFingerprint).HasMaxLength(64);
+            entity.HasOne<ContractTerminationProcess>().WithOne().HasForeignKey<ContractTerminationBalanceCredit>(item => item.ProcessId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ContractTerminationReconciliationVersion>().WithMany().HasForeignKey(item => item.ReconciliationVersionId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ClientCaseDocument>().WithMany().HasForeignKey(item => item.ClosingDocumentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ClientCaseDocument>().WithMany().HasForeignKey(item => item.ConsentDocumentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<LegalEntity>().WithMany().HasForeignKey(item => item.CompanyId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<User>().WithMany().HasForeignKey(item => item.AssigneeId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Contract>().WithMany().HasForeignKey(item => item.TargetContractId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Payment>().WithMany().HasForeignKey(item => item.TargetInvoicePaymentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.BalanceTransaction).WithOne()
+                .HasForeignKey<ContractTerminationBalanceCredit>(item => item.BalanceTransactionId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.FollowUpTask).WithOne()
+                .HasForeignKey<ContractTerminationBalanceCredit>(item => item.FollowUpTaskId).OnDelete(DeleteBehavior.Restrict);
+        });
+
         // ------------------ Contract ------------------
         modelBuilder.Entity<Contract>(entity =>
         {
@@ -623,6 +985,14 @@ public class PaymentContext : DbContext
             entity.HasIndex(e => e.Number).HasDatabaseName("IX_Invoices_Number");
             entity.HasIndex(e => e.Date).HasDatabaseName("IX_Invoices_Date");
             entity.HasIndex(e => new { e.Number, e.Date }).HasDatabaseName("IX_Invoices_Number_Date");
+        });
+
+        modelBuilder.Entity<InvoiceInstallmentSuspension>(entity =>
+        {
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Id).ValueGeneratedNever();
+            entity.HasIndex(item => item.InvoiceId).IsUnique().HasFilter("\"ResumedAtUtc\" IS NULL");
+            entity.HasIndex(item => new { item.ContractId, item.ResumedAtUtc });
         });
 
         modelBuilder.Entity<InvoiceLineItem>(entity =>
@@ -1273,14 +1643,25 @@ public class PaymentContext : DbContext
                   .HasForeignKey(e => e.PaymentId)
                   .OnDelete(DeleteBehavior.SetNull);
 
+            entity.HasOne<LegalEntity>().WithMany().HasForeignKey(e => e.SellerCompanyId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(e => new { e.SellerCompanyId, e.ClientId, e.LegalEntityId })
+                .HasDatabaseName("IX_ClientBalanceTransactions_SellerCounterparty");
             entity.HasIndex(e => new { e.ClientId, e.CreatedAt }).HasDatabaseName("IX_ClientBalanceTransactions_ClientId_CreatedAt");
             entity.HasIndex(e => new { e.LegalEntityId, e.CreatedAt }).HasDatabaseName("IX_ClientBalanceTransactions_LegalEntityId_CreatedAt");
             entity.HasIndex(e => e.PaymentId).HasDatabaseName("IX_ClientBalanceTransactions_PaymentId");
             entity.HasIndex(e => e.InvoiceId).HasDatabaseName("IX_ClientBalanceTransactions_InvoiceId");
             entity.HasIndex(e => e.ExternalKey).IsUnique().HasDatabaseName("IX_ClientBalanceTransactions_ExternalKey");
-            entity.ToTable(t => t.HasCheckConstraint(
-                "CK_ClientBalanceTransactions_Owner",
-                "(\"ClientId\" IS NOT NULL AND \"LegalEntityId\" IS NULL) OR (\"ClientId\" IS NULL AND \"LegalEntityId\" IS NOT NULL)"));
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_ClientBalanceTransactions_Owner",
+                    "(\"ClientId\" IS NOT NULL AND \"LegalEntityId\" IS NULL) OR (\"ClientId\" IS NULL AND \"LegalEntityId\" IS NOT NULL)");
+                t.HasCheckConstraint("CK_ClientBalanceTransactions_LateReceiptCompany",
+                    """
+                    ("Type" NOT IN ('LateReceiptCredit', 'TerminationCredit') OR ("SellerCompanyId" IS NOT NULL AND "Direction" = 'Credit'))
+                    AND ("SellerCompanyId" IS NULL OR "Type" IN ('LateReceiptCredit', 'TerminationCredit', 'CreditApplied')
+                        OR ("Type" = 'AdvanceFromCancelledInvoice' AND "Direction" = 'Credit'))
+                    """);
+            });
         });
 
         // ------------------ MoneyAccount ------------------
@@ -1399,6 +1780,64 @@ public class PaymentContext : DbContext
                 .HasDatabaseName("IX_MoneyBalanceReconciliationResults_ScopeKey_Date");
             entity.HasIndex(e => new { e.CompanyId, e.MoneyAccountId, e.Date })
                 .HasDatabaseName("IX_MoneyBalanceReconciliationResults_Company_Account_Date");
+        });
+
+        modelBuilder.Entity<ClientReconciliationVersion>(entity =>
+        {
+            entity.Property(version => version.ContentSha256).HasMaxLength(64);
+            entity.HasIndex(version => new { version.ReceiptId, version.ContentSha256 }).IsUnique();
+            entity.HasIndex(version => new { version.ClientId, version.CompanyId, version.ContractId, version.PreparedAtUtc });
+            entity.HasOne<BankLateInvoiceReceipt>().WithMany().HasForeignKey(version => version.ReceiptId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<MoneyOperation>().WithMany().HasForeignKey(version => version.RefundId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ClientReconciliationEmailDelivery>(entity =>
+        {
+            entity.HasKey(delivery => delivery.VersionId);
+            entity.Property(delivery => delivery.Recipient).HasMaxLength(320);
+            entity.Property(delivery => delivery.State).HasMaxLength(16);
+            entity.HasOne(delivery => delivery.Version).WithOne(version => version.EmailDelivery)
+                .HasForeignKey<ClientReconciliationEmailDelivery>(delivery => delivery.VersionId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ClientReconciliationSignature>(entity =>
+        {
+            entity.HasKey(signature => signature.VersionId);
+            entity.HasOne(signature => signature.Version).WithOne(version => version.Signature)
+                .HasForeignKey<ClientReconciliationSignature>(signature => signature.VersionId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(signature => signature.Task).WithMany().HasForeignKey(signature => signature.TaskId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne(signature => signature.EscalationTask).WithMany()
+                .HasForeignKey(signature => signature.EscalationTaskId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne(signature => signature.SignedDocument).WithMany()
+                .HasForeignKey(signature => signature.SignedDocumentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(signature => signature.TaskId).IsUnique();
+            entity.HasIndex(signature => signature.EscalationTaskId).IsUnique();
+            entity.HasIndex(signature => signature.SignedDocumentId).IsUnique();
+        });
+
+        modelBuilder.Entity<BankLateInvoiceReceipt>(entity =>
+        {
+            entity.ToTable(table =>
+            {
+                table.HasCheckConstraint("CK_BankLateInvoiceReceipts_RefundRequiresInvoice",
+                    "\"RefundTaskId\" IS NULL OR \"InvoiceId\" IS NOT NULL");
+                table.HasCheckConstraint("CK_BankLateInvoiceReceipts_DebitRequiresRefund",
+                    "\"RefundBankOperationId\" IS NULL OR (\"RefundTaskId\" IS NOT NULL AND \"RefundBankOperationId\" <> \"MoneyOperationId\")");
+                table.HasCheckConstraint("CK_BankLateInvoiceReceipts_CreditNeedsConsent",
+                    "(\"BalanceTransactionId\" IS NULL AND \"ConsentDocumentId\" IS NULL AND \"ConsentDocumentVersion\" IS NULL) OR (\"BalanceTransactionId\" IS NOT NULL AND \"ConsentDocumentId\" IS NOT NULL AND \"ConsentDocumentVersion\" IS NOT NULL AND \"ConsentDocumentVersion\" > 0 AND \"RefundTaskId\" IS NULL AND \"InvoiceId\" IS NOT NULL)");
+            });
+            entity.Property(row => row.CounterpartyAccountKey).HasMaxLength(64);
+            entity.HasKey(row => row.MoneyOperationId);
+            entity.HasOne(row => row.MoneyOperation).WithOne(operation => operation.LateInvoiceReceipt)
+                .HasForeignKey<BankLateInvoiceReceipt>(row => row.MoneyOperationId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(row => row.Invoice).WithMany().HasForeignKey(row => row.InvoiceId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(row => row.RefundTask).WithMany().HasForeignKey(row => row.RefundTaskId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(row => row.RefundTaskId).IsUnique();
+            entity.HasOne(row => row.BalanceTransaction).WithMany().HasForeignKey(row => row.BalanceTransactionId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(row => row.BalanceTransactionId).IsUnique();
+            entity.HasOne(row => row.ConsentDocument).WithMany().HasForeignKey(row => row.ConsentDocumentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(row => row.RefundBankOperation).WithOne(operation => operation.ConfirmedLateReceiptRefund)
+                .HasForeignKey<BankLateInvoiceReceipt>(row => row.RefundBankOperationId).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<BankStatementImportBatch>(entity =>
@@ -3924,6 +4363,7 @@ public class PaymentContext : DbContext
         modelBuilder.Entity<MaxOutboxMessage>(entity =>
         {
             entity.HasKey(item => item.Id);
+            entity.Property(item => item.OverdueTransitionToken).HasMaxLength(32);
             entity.Property(item => item.EventKey).HasMaxLength(64).IsRequired();
             entity.Property(item => item.Scenario).HasMaxLength(32).IsRequired();
             entity.Property(item => item.ProtectedText).HasMaxLength(12000).IsRequired();
@@ -5432,6 +5872,18 @@ public class PaymentContext : DbContext
     /// </summary>
     public DbSet<Contract> Contracts { get; set; }
 
+    public DbSet<ContractTerminationProcess> ContractTerminationProcesses => Set<ContractTerminationProcess>();
+    public DbSet<InvoiceAccrualReversal> InvoiceAccrualReversals => Set<InvoiceAccrualReversal>();
+    public DbSet<TerminationRemainderInvoice> TerminationRemainderInvoices => Set<TerminationRemainderInvoice>();
+    public DbSet<TerminationScheduleReplacement> TerminationScheduleReplacements => Set<TerminationScheduleReplacement>();
+    public DbSet<ContractTerminationRefund> ContractTerminationRefunds => Set<ContractTerminationRefund>();
+    public DbSet<ContractTerminationRefundOrder> ContractTerminationRefundOrders => Set<ContractTerminationRefundOrder>();
+    public DbSet<ContractTerminationBalanceCredit> ContractTerminationBalanceCredits => Set<ContractTerminationBalanceCredit>();
+    public DbSet<TerminationRetiredInstallment> TerminationRetiredInstallments => Set<TerminationRetiredInstallment>();
+    public DbSet<InvoiceAccrualReversalLine> InvoiceAccrualReversalLines => Set<InvoiceAccrualReversalLine>();
+
+    public DbSet<ContractTerminationConfirmationRequest> ContractTerminationConfirmationRequests => Set<ContractTerminationConfirmationRequest>();
+
     /// <summary>
     /// Связи клиентов и договоров.
     /// </summary>
@@ -5451,6 +5903,7 @@ public class PaymentContext : DbContext
     /// Счета.
     /// </summary>
     public DbSet<Invoice> Invoices { get; set; }
+    public DbSet<InvoiceInstallmentSuspension> InvoiceInstallmentSuspensions => Set<InvoiceInstallmentSuspension>();
 
     public DbSet<InvoiceLineItem> InvoiceLineItems { get; set; }
 

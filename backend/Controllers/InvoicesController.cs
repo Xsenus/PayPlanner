@@ -16,6 +16,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Banking;
 using PayPlanner.Api.Services.Companies;
 using PayPlanner.Api.Services.Documents;
 using PayPlanner.Api.Services.Invoices;
@@ -29,7 +30,7 @@ namespace PayPlanner.Api.Controllers;
 [Route("api/[controller]")]
 [Authorize]
 [DocumentSellerExceptionFilter]
-public class InvoicesController : ControllerBase
+public partial class InvoicesController : ControllerBase
 {
     private const string InvoiceNumberStartSettingKey = "invoices.numbering.startNumber";
     private const string InvoiceNumberStrategySettingKey = "invoices.numbering.strategy";
@@ -309,7 +310,7 @@ public class InvoicesController : ControllerBase
                 installmentsOnly);
 
             statusItems = statusItems
-                .Where(item => item.Status == status.Value)
+                .Where(item => MatchesInvoicePaymentStatus(item, status.Value))
                 .ToList();
 
             var orderedStatusItems = ApplyInvoiceSort(statusItems, sortBy, sortDir).ToList();
@@ -432,7 +433,7 @@ public class InvoicesController : ControllerBase
         if (status.HasValue)
         {
             items = items
-                .Where(item => item.Status == status.Value)
+                .Where(item => MatchesInvoicePaymentStatus(item, status.Value))
                 .ToList();
         }
 
@@ -442,7 +443,7 @@ public class InvoicesController : ControllerBase
         decimal overdue61To90 = 0m;
         decimal overdue91Plus = 0m;
 
-        foreach (var row in items.Where(item => item.Status == PaymentStatus.Overdue && item.DueDate.HasValue))
+        foreach (var row in items.Where(item => MatchesInvoicePaymentStatus(item, PaymentStatus.Overdue) && item.DueDate.HasValue))
         {
             var daysOverdue = Math.Max(0, (today - row.DueDate!.Value.Date).Days);
             var outstandingAmount = ResolveOutstandingInvoiceSummaryAmount(row);
@@ -475,14 +476,14 @@ public class InvoicesController : ControllerBase
 
         var includeCancelledInTotal = status == PaymentStatus.Cancelled;
         var totalItems = items.Where(item => includeCancelledInTotal || item.Status != PaymentStatus.Cancelled).ToList();
-        decimal totalAmount = totalItems.Sum(item => item.Amount);
+        decimal totalAmount = totalItems.Sum(item => item.AccrualReversal?.AdjustedAccrual ?? item.Amount);
         int totalCount = totalItems.Count;
 
         var pendingItems = items
-            .Where(item => item.Status is PaymentStatus.Pending or PaymentStatus.Processing)
+            .Where(item => MatchesInvoicePaymentStatus(item, PaymentStatus.Pending) || MatchesInvoicePaymentStatus(item, PaymentStatus.Processing))
             .ToList();
         var paidItems = items.Where(item => item.Status == PaymentStatus.Completed).ToList();
-        var overdueItems = items.Where(item => item.Status == PaymentStatus.Overdue).ToList();
+        var overdueItems = items.Where(item => MatchesInvoicePaymentStatus(item, PaymentStatus.Overdue)).ToList();
 
         var summary = new InvoiceSummaryDto
         {
@@ -716,6 +717,8 @@ public class InvoicesController : ControllerBase
         return Ok(result);
     }
 
+    internal const string LockedTerminationRemainder = "Счёт создан на остаток задолженности по акту. Изменение реквизитов или отмена требуют отдельной выверки.";
+
     [HttpPost("{id:int}/send-to-signing")]
     public async Task<ActionResult<InvoiceDto>> SendToSigning(int id, CancellationToken ct)
     {
@@ -774,10 +777,16 @@ public class InvoicesController : ControllerBase
             return BadRequest(new { message = "У расходного счёта продавец — контрагент, выбрать собственную компанию нельзя." });
         }
 
+        if (await _db.TerminationRemainderInvoices.AsNoTracking().AnyAsync(item => item.PaymentId == id, ct))
+            return Conflict(new { message = LockedTerminationRemainder });
+
+        if (payment.InvoiceId is int invoiceId && await HasTerminationReplacementScheduleAsync(invoiceId, ct))
+            return Conflict(new { message = ContractsController.LockedTerminationSchedule });
         try
         {
             await _documentSeller.UpdateSelectionAsync(payment, request.CompanyId, request.BranchId, ct,
-                token => CanUseInvoiceSellerAsync(id, edit: true, token));
+                async token => await CanUseInvoiceSellerAsync(id, edit: true, token)
+                    && (payment.InvoiceId is not int entityId || !await HasTerminationReplacementScheduleAsync(entityId, token)));
         }
         catch (SellerSelectionException error) { return BadRequest(new { message = error.Message }); }
         catch (SellerSnapshotConflictException error) { return Conflict(new { message = error.Message }); }
@@ -1037,6 +1046,14 @@ public class InvoicesController : ControllerBase
         var originalStatus = payment.Status;
         var originalWorkflowStatus = payment.InvoiceWorkflowStatus;
         await LockInvoiceCancellationAggregateAsync(invoiceEntityId.Value, ct);
+        if (await _db.TerminationRemainderInvoices.AsNoTracking().AnyAsync(item => item.InvoiceId == invoiceEntityId.Value, ct))
+            return Conflict(new { message = LockedTerminationRemainder });
+        if (await HasTerminationReplacementScheduleAsync(invoiceEntityId.Value, ct))
+            return Conflict(new { message = ContractsController.LockedTerminationSchedule });
+        if (await PostedInvoiceAccrualReversal.ExistsAsync(_db, invoiceEntityId.Value, ct))
+            return Conflict(new { message = PostedInvoiceAccrualReversal.LockedInvoiceMessage });
+        if (await InvoiceInstallmentSuspensions.Active(_db).AnyAsync(item => item.InvoiceId == invoiceEntityId.Value, ct))
+            return Conflict(new { message = "Возобновите график рассрочки в черновике расторжения перед аннулированием счёта." });
         if (payment.Status == PaymentStatus.Cancelled || payment.InvoiceWorkflowStatus == InvoiceWorkflowStatus.Cancelled)
             return Ok(await LoadInvoiceDtoAsync(payment.Id, ct));
         if (await HasInvoiceCancellationCompensationAsync(payment.Id, invoiceEntityId.Value, ct))
@@ -1095,6 +1112,10 @@ public class InvoicesController : ControllerBase
             return BadRequest("Оплата счёта не совпадает с оплатой связанных платежей. Сначала сверьте платежи, затем повторите аннулирование.");
         var receivedAmount = NormalizeMoneyAmount(Math.Max(representativePaidAmount, relatedPaidAmount));
         var hasReceivedMoney = receivedPaymentSources.Any(HasReceivedMoney);
+        var scopedCredit = await ReadScopedCancellationCreditAsync(payment, invoiceEntityId.Value, receivedPaymentSources, ct);
+        if (scopedCredit is null || scopedCredit > receivedAmount)
+            return Conflict(new { message = "Зачтённая переплата расходится с оплатой счёта. Проверьте историю расчётов." });
+        var cashAmount = receivedAmount - scopedCredit.Value;
 
         if (hasReceivedMoney)
         {
@@ -1145,6 +1166,13 @@ public class InvoicesController : ControllerBase
             {
                 return BadRequest("Зачесть оплату можно только на счёт того же контрагента.");
             }
+            if (scopedCredit > 0m)
+            {
+                var bankAccess = await BankStatementImportAccess.ResolveAsync(_db, User, ct);
+                if (payment.SellerCompanyId is not int sellerId || reallocationTarget.SellerCompanyId != sellerId
+                    || bankAccess?.AllowedCompanyIds.Contains(sellerId) != true)
+                    return BadRequest(new { message = "Зачтённую переплату можно перенести только на счёт той же компании. Можно также вернуть её на баланс этой компании." });
+            }
 
             if (reallocationTarget.Status == PaymentStatus.Cancelled)
             {
@@ -1155,6 +1183,8 @@ public class InvoicesController : ControllerBase
             if (targetInvoiceEntityId.HasValue && targetInvoiceEntityId.Value > 0)
             {
                 await LockInvoiceCancellationAggregateAsync(targetInvoiceEntityId.Value, ct);
+                if (await PostedInvoiceAccrualReversal.ExistsAsync(_db, targetInvoiceEntityId.Value, ct))
+                    return Conflict(new { message = PostedInvoiceAccrualReversal.ClosedInvoiceMessage });
             }
 
             var targetOutstandingAmount = ResolveOutstandingAmount(reallocationTarget);
@@ -1183,12 +1213,16 @@ public class InvoicesController : ControllerBase
 
         await CancelLinkedActsAsync(payment, reason, now, actorId, ct);
 
-        if (hasReceivedMoney && request.ReceivedMoneyAction is InvoiceCancellationMoneyAction.LeaveAsAdvance or InvoiceCancellationMoneyAction.Reallocate)
+        if (scopedCredit > 0m && !await ClientBalanceService.TryCreateCancelledInvoiceAdvanceAsync(
+                _db, payment, scopedCredit.Value, reason, now, HttpContext, ct, sellerCompanyId: payment.SellerCompanyId))
+            return Conflict(new { message = ExistingCancellationCompensationMessage });
+
+        if (cashAmount > 0m && request.ReceivedMoneyAction is InvoiceCancellationMoneyAction.LeaveAsAdvance or InvoiceCancellationMoneyAction.Reallocate)
         {
             if (!await ClientBalanceService.TryCreateCancelledInvoiceAdvanceAsync(
                 _db,
                 payment,
-                receivedAmount,
+                cashAmount,
                 reason,
                 now,
                 HttpContext,
@@ -1196,13 +1230,13 @@ public class InvoicesController : ControllerBase
         }
 
         MoneyOperation? refundOperation = null;
-        if (hasReceivedMoney && request.ReceivedMoneyAction == InvoiceCancellationMoneyAction.Refund)
+        if (cashAmount > 0m && request.ReceivedMoneyAction == InvoiceCancellationMoneyAction.Refund)
         {
             refundOperation = await CreateInvoiceRefundOperationAsync(
                 payment,
                 receivedPaymentSources,
                 invoiceEntityId.Value,
-                receivedAmount,
+                cashAmount,
                 reason,
                 request,
                 now,
@@ -1225,7 +1259,8 @@ public class InvoicesController : ControllerBase
                 HttpContext,
                 ct,
                 description: reallocationDescription,
-                externalKey: ClientBalanceService.BuildCancelledInvoiceReallocationKey(payment.Id, reallocationTarget.Id));
+                externalKey: ClientBalanceService.BuildCancelledInvoiceReallocationKey(payment.Id, reallocationTarget.Id),
+                allowCompanyCredit: scopedCredit > 0m, companyCreditLimit: scopedCredit);
 
             if (!reallocationResult.Success)
             {
@@ -1268,17 +1303,21 @@ public class InvoicesController : ControllerBase
 
         await ReleaseCancelledInvoiceBillingTasksAsync(payment, reason, now, actorId, actor, ct);
 
+        var restoredCreditNote = scopedCredit > 0m && reallocationTarget is null
+            ? $" Зачтённая переплата возвращена на баланс клиента у той же компании: {scopedCredit.Value:N2}."
+            : string.Empty;
         var advanceNote = refundOperation is not null
-            ? $" Полученная оплата возвращена клиенту денежной операцией #{refundOperation.Id}: {receivedAmount:N2}."
+            ? $" Полученная оплата возвращена клиенту денежной операцией #{refundOperation.Id}: {refundOperation.Amount:N2}."
             : hasReceivedMoney && reallocatedAmount > 0m
             ? $" Полученная оплата зачтена на счёт #{reallocationTarget!.Id}: {reallocatedAmount:N2}. Остаток в авансе: {Math.Max(receivedAmount - reallocatedAmount, 0m):N2}."
-            : hasReceivedMoney
-                ? $" Полученная оплата перенесена в аванс контрагента: {receivedAmount:N2}."
+            : cashAmount > 0m
+                ? $" Полученная оплата перенесена в аванс контрагента: {cashAmount:N2}."
                 : string.Empty;
-        PaymentDomainService.AppendSystemNote(payment, $"Счёт аннулирован. Причина: {reason}{advanceNote}", now, actor, invoiceTimeZone);
+        PaymentDomainService.AppendSystemNote(payment, $"Счёт аннулирован. Причина: {reason}{advanceNote}{restoredCreditNote}", now, actor, invoiceTimeZone);
         await AppendInvoiceCancellationCaseEventsAsync(
             payment,
-            BuildInvoiceCancellationCaseEvent(payment, reason, receivedAmount, hasReceivedMoney, request.ReceivedMoneyAction, refundOperation, reallocationTarget, reallocatedAmount, actor),
+            BuildInvoiceCancellationCaseEvent(payment, reason, cashAmount, hasReceivedMoney, request.ReceivedMoneyAction,
+                refundOperation, reallocationTarget, reallocatedAmount, actor, restoredCreditNote),
             now,
             invoiceTimeZone,
             ct);
@@ -1288,6 +1327,20 @@ public class InvoicesController : ControllerBase
         ApplyPersistedPaymentState(dto, payment);
         scope.AfterCommit = () => NotifyInvoiceChangedAsync(payment, BuildInvoiceStatusChangeLabels(originalStatus, payment.Status, originalWorkflowStatus, payment.InvoiceWorkflowStatus), ct);
         return Ok(dto);
+    }
+
+    private async Task<decimal?> ReadScopedCancellationCreditAsync(Payment payment, int invoiceId,
+        IReadOnlyList<Payment> sources, CancellationToken ct)
+    {
+        var ids = sources.Select(item => item.Id).ToArray();
+        var debit = _db.ClientBalanceTransactions.AsNoTracking().Where(item => item.SellerCompanyId.HasValue
+            && item.Direction == ClientBalanceDirection.Debit && item.Type == ClientBalanceTransactionType.CreditApplied
+            && (item.InvoiceId == invoiceId || item.PaymentId.HasValue && ids.Contains(item.PaymentId.Value)));
+        if (await debit.AnyAsync(item => item.SellerCompanyId != payment.SellerCompanyId
+                || item.ClientId != payment.ClientId || item.LegalEntityId != payment.LegalEntityId || !item.PaymentId.HasValue
+                || !ids.Contains(item.PaymentId.Value), ct))
+            return null;
+        return await debit.SumAsync(item => item.Amount, ct);
     }
 
     private Task LockInvoiceCancellationAggregateAsync(int invoiceId, CancellationToken ct)
@@ -1429,22 +1482,23 @@ public class InvoicesController : ControllerBase
         MoneyOperation? refundOperation,
         Payment? reallocationTarget,
         decimal reallocatedAmount,
-        string actor)
+        string actor,
+        string restoredCreditNote = "")
     {
         var moneyText = hasReceivedMoney
             ? moneyAction switch
             {
                 InvoiceCancellationMoneyAction.Refund when refundOperation is not null
-                    => $" Полученная оплата возвращена клиенту денежной операцией #{refundOperation.Id}: {receivedAmount:N2}.",
+                    => $" Полученная оплата возвращена клиенту денежной операцией #{refundOperation.Id}: {refundOperation.Amount:N2}.",
                 InvoiceCancellationMoneyAction.Reallocate when reallocationTarget is not null
                     => $" Полученная оплата зачтена в счёт {BuildInvoicePaymentReference(reallocationTarget)}: {reallocatedAmount:N2}.",
-                InvoiceCancellationMoneyAction.LeaveAsAdvance
+                InvoiceCancellationMoneyAction.LeaveAsAdvance when receivedAmount > 0m
                     => $" Полученная оплата перенесена в аванс контрагента: {receivedAmount:N2}.",
                 _ => string.Empty,
             }
             : string.Empty;
 
-        return $"Счёт {BuildInvoicePaymentReference(payment)} аннулирован. Причина: {reason}.{moneyText} Инициатор: {actor}.";
+        return $"Счёт {BuildInvoicePaymentReference(payment)} аннулирован. Причина: {reason}.{moneyText}{restoredCreditNote} Инициатор: {actor}.";
     }
 
     private static void AppendCaseEvent(ClientCase clientCase, string eventText, DateTime localNow)
@@ -1461,7 +1515,13 @@ public class InvoicesController : ControllerBase
     }
 
     [HttpPost]
-    public async Task<ActionResult<InvoiceDto>> Create([FromBody] UpsertInvoiceRequest request, CancellationToken ct)
+    public Task<ActionResult<InvoiceDto>> Create([FromBody] UpsertInvoiceRequest request, CancellationToken ct)
+        => request.CreationCredit is { } credit
+            ? CreateWithCreditAsync(request, credit, ct)
+            : CreateInvoiceAsync(request, null, null, ct);
+
+    private async Task<ActionResult<InvoiceDto>> CreateInvoiceAsync(UpsertInvoiceRequest request,
+        InvoiceCreditSource? creditSource, BalanceApplicationLease? creditLease, CancellationToken ct)
     {
         if (await RequireAccountsPermissionAsync(permission => permission.CanCreate, ct) is { } forbidden)
         {
@@ -1548,7 +1608,9 @@ public class InvoicesController : ControllerBase
             .Where(id => id > 0)
             .Distinct()
             .ToList();
-        await using var createTransaction = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await using var createTransaction = creditLease is null
+            ? await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)
+            : null;
         if (_db.Database.IsNpgsql() && billingTaskIds.Count > 0)
         {
             // Both task edits and other billing operations must finish before eligibility is read.
@@ -1601,7 +1663,7 @@ public class InvoicesController : ControllerBase
 
         var payment = new Payment
         {
-            SellerCompanyId = request.SellerCompanyId,
+            SellerCompanyId = creditSource?.CompanyId ?? request.SellerCompanyId,
             SellerBranchId = request.SellerBranchId,
             Account = number,
             DocumentKind = DocumentKind.Invoice,
@@ -1690,7 +1752,15 @@ public class InvoicesController : ControllerBase
             return installmentSyncError;
         }
         await _db.SaveChangesAsync(ct);
-        await createTransaction.CommitAsync(ct);
+        if (creditSource is not null)
+        {
+            if (await PostInvoiceCreationCreditAsync(payment, creditSource, ct) is { } rejected) return rejected;
+            await creditLease!.CommitAsync(ct);
+        }
+        else
+        {
+            await createTransaction!.CommitAsync(ct);
+        }
 
         var dto = await LoadInvoiceDtoAsync(payment.Id, ct);
         ApplyPersistedPaymentState(dto, payment);
@@ -1711,6 +1781,8 @@ public class InvoicesController : ControllerBase
         {
             return forbidden;
         }
+        if (request.CreationCredit is not null)
+            return BadRequest(new { message = "Зачёт при создании применяется только к новому счёту. Для сохранённого счёта используйте оплату с баланса." });
 
         var missingUpdate = await _formRequirements.GetMissingFieldsAsync("contract-invoices", request, ct);
         if (missingUpdate.Count > 0) return BadRequest(new { message = "Не заполнены обязательные поля", missingFields = missingUpdate });
@@ -1744,6 +1816,10 @@ public class InvoicesController : ControllerBase
         {
             return BadRequest("Аннулированный счёт нельзя изменить или вернуть в работу.");
         }
+
+        if (payment.InvoiceId is int remainderInvoiceId && await _db.TerminationRemainderInvoices.AsNoTracking()
+            .AnyAsync(item => item.PaymentId == id && item.InvoiceId == remainderInvoiceId, ct))
+            return await RecordTerminationRemainderPaymentAsync(payment, remainderInvoiceId, request, workflowStatus, ct);
 
         var counterpartyValidationError = await ValidateCounterpartyAsync(request.ClientId, request.LegalEntityId, "counterparty", ct);
         if (counterpartyValidationError is not null) return counterpartyValidationError;
@@ -1812,6 +1888,13 @@ public class InvoicesController : ControllerBase
         if (existingInvoiceEntityId.HasValue && existingInvoiceEntityId.Value > 0)
         {
             await LockInvoiceAggregateAsync(existingInvoiceEntityId.Value, ct);
+            if (await HasTerminationReplacementScheduleAsync(existingInvoiceEntityId.Value, ct))
+                return Conflict(new { message = ContractsController.LockedTerminationSchedule });
+            if (await PostedInvoiceAccrualReversal.ExistsAsync(_db, existingInvoiceEntityId.Value, ct))
+                return Conflict(new { message = PostedInvoiceAccrualReversal.LockedInvoiceMessage });
+            if (await InvoiceInstallmentSuspensions.Active(_db).AnyAsync(item => item.InvoiceId == existingInvoiceEntityId.Value
+                && _db.Payments.Any(current => current.Id == payment.Id && current.ContractId != request.ContractId), ct))
+                return Conflict(new { message = "Возобновите график рассрочки перед сменой договора по счёту." });
         }
         else
         {
@@ -1962,6 +2045,8 @@ public class InvoicesController : ControllerBase
 
         await SyncInvoiceLineItemsAsync(payment, request.LineItems, ct);
         await SyncInvoiceClientCasesAsync(payment, clientCaseValidation.ClientCaseIds, ct);
+        actValidation = await ValidateInvoiceActsAsync(request.ClientId, request.LegalEntityId, request, id, existingInvoiceEntityId, ct);
+        if (actValidation.Error is not null) return actValidation.Error;
         await SyncInvoiceActsAsync(payment, actValidation.ActIds, number, ct, previousInvoiceNumber);
         await SyncLinkedPaymentBindingsAsync(payment, clientCaseValidation.ClientCaseIds, responsibleIds, preservedProtectedPaymentId, ct);
         var installmentSyncError = await SyncInstallmentPaymentsAsync(payment, request, responsibleIds, ct);
@@ -1977,6 +2062,42 @@ public class InvoicesController : ControllerBase
         await NotifyInvoiceChangedAsync(payment, BuildInvoiceStatusChangeLabels(originalStatus, payment.Status, originalWorkflowStatus, payment.InvoiceWorkflowStatus), ct);
 
         return Ok(dto);
+    }
+
+    private async Task<ActionResult<InvoiceDto>> RecordTerminationRemainderPaymentAsync(Payment payment, int invoiceId,
+        UpsertInvoiceRequest request, string workflowStatus, CancellationToken ct)
+    {
+        await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await LockInvoiceAggregateAsync(invoiceId, ct);
+        await _db.Entry(payment).ReloadAsync(ct);
+        if (await RequireAccountsPermissionAsync(permission => permission.CanEdit, ct) is { } forbidden) return forbidden;
+        if (payment.InvoiceId != invoiceId || request.Status != PaymentStatus.Completed || payment.Invoice is not { } invoice
+            || payment.Status == PaymentStatus.Cancelled || request.Type != payment.Type
+            || request.ClientId != payment.ClientId || request.LegalEntityId != payment.LegalEntityId
+            || request.ContractId != payment.ContractId || request.Amount != payment.Amount || Normalize(request.Number) != invoice.Number
+            || request.Date.Date != invoice.Date.Date || request.ReplaceInstallmentPlan || request.InstallmentPlan is not null
+            || NormalizeInvoiceActIds(request).Count > 0 || workflowStatus != payment.InvoiceWorkflowStatus
+            || request.DueDate.HasValue && request.DueDate.Value.Date != payment.Date.Date)
+            return Conflict(new { message = LockedTerminationRemainder });
+        if (payment.Status != PaymentStatus.Completed)
+        {
+            if (payment.PaidAmount != 0m || await _db.MoneyOperations.AsNoTracking()
+                .AnyAsync(item => item.LinkedInvoiceId == invoiceId, ct))
+                return Conflict(new { message = "По счёту уже есть поступления. Сверьте оставшуюся оплату в разделе «Деньги»." });
+            var today = await ResolveInvoiceTodayAsync(ct);
+            var paidAt = request.PaidDate?.Date ?? today;
+            if (paidAt < invoice.Date.Date || paidAt > today)
+                return BadRequest(new { message = "Укажите дату оплаты между датой счёта и сегодняшним днём." });
+            var reason = Normalize(request.ActionReason);
+            var rejected = await ValidateFinancialActionReasonAsync(reason, "изменения статуса счета", ct);
+            if (rejected is not null) return rejected;
+            ApplyAuditReason(reason);
+            payment.Status = PaymentStatus.Completed;
+            ApplyPaidFlags(payment, paidAt, today);
+            await _db.SaveChangesAsync(ct);
+        }
+        await transaction.CommitAsync(ct);
+        return Ok(await LoadInvoiceDtoAsync(payment.Id, ct));
     }
 
     private async Task<bool> ShouldForkProtectedRepresentativeInvoicePaymentAsync(
@@ -2792,6 +2913,8 @@ public class InvoicesController : ControllerBase
             return Forbid();
         }
 
+        if (await HasTerminationReplacementScheduleAsync(invoiceEntityId, ct))
+            return Conflict(new { message = ContractsController.LockedTerminationSchedule });
         if (await _db.Payments.Where(p => p.InvoiceId == invoiceEntityId).HasAmbiguousInvoiceLinksAsync(ct))
             return Conflict(new { message = InvoiceQueryExtensions.ConflictMessage });
 
@@ -3122,6 +3245,18 @@ public class InvoicesController : ControllerBase
         }
 
         var invoiceEntityIds = GetInvoiceEntityIdsToDelete(paymentList);
+        if (invoiceEntityIds.Count > 0 && await _db.TerminationScheduleReplacements.AsNoTracking()
+            .AnyAsync(item => invoiceEntityIds.Contains(item.InvoiceId), ct))
+            return Conflict(new { message = ContractsController.LockedTerminationSchedule });
+        if (invoiceEntityIds.Count > 0 && await _db.TerminationRemainderInvoices.AsNoTracking()
+            .AnyAsync(item => invoiceEntityIds.Contains(item.InvoiceId), ct))
+            return Conflict(new { message = LockedTerminationRemainder });
+        if (invoiceEntityIds.Count > 0 && await PostedInvoiceAccrualReversal.InvoiceIds(_db)
+            .AnyAsync(invoiceId => invoiceEntityIds.Contains(invoiceId), ct))
+            return Conflict(new { message = PostedInvoiceAccrualReversal.LockedInvoiceMessage });
+        if (invoiceEntityIds.Count > 0 && await InvoiceInstallmentSuspensions.Active(_db)
+            .AnyAsync(item => invoiceEntityIds.Contains(item.InvoiceId), ct))
+            return Conflict(new { message = "Возобновите график рассрочки в черновике расторжения перед удалением счёта." });
         var linkedContractCount = await _db.ContractInvoices
             .CountAsync(link => paymentIds.Contains(link.InvoiceId), ct);
         linkedContractCount += paymentList.Count(payment => payment.ContractId.HasValue && payment.ContractId.Value > 0);
@@ -4022,7 +4157,9 @@ public class InvoicesController : ControllerBase
                 : query.OrderBy(x => x.Payment.CreatedAt),
             _ => desc
                 ? query.OrderByDescending(x => x.Payment.Invoice != null ? x.Payment.Invoice.Date : (x.Payment.AccountDate ?? x.Payment.Date))
-                : query.OrderBy(x => x.Payment.Invoice != null ? x.Payment.Invoice.Date : (x.Payment.AccountDate ?? x.Payment.Date)),
+                    .ThenByDescending(x => x.Payment.Id)
+                : query.OrderBy(x => x.Payment.Invoice != null ? x.Payment.Invoice.Date : (x.Payment.AccountDate ?? x.Payment.Date))
+                    .ThenBy(x => x.Payment.Id),
         };
     }
 
@@ -4199,9 +4336,13 @@ public class InvoicesController : ControllerBase
     }
 
     private static decimal ResolveOutstandingInvoiceSummaryAmount(InvoiceDto invoice)
-        => invoice.OutstandingAmount > 0m
+        => invoice.AccrualReversal is not null || invoice.OutstandingAmount > 0m
             ? invoice.OutstandingAmount
             : ResolveOutstandingAmount(invoice.Amount, invoice.PaidAmount, invoice.Status);
+
+    private static bool MatchesInvoicePaymentStatus(InvoiceDto invoice, PaymentStatus status)
+        => invoice.Status == status && (invoice.AccrualReversal is null || invoice.OutstandingAmount > 0m
+            || status is not (PaymentStatus.Pending or PaymentStatus.Processing or PaymentStatus.Overdue));
 
     private static decimal ResolvePaidInvoiceSummaryAmount(InvoiceDto invoice)
         => invoice.PaidAmount > 0m
@@ -4495,6 +4636,13 @@ public class InvoicesController : ControllerBase
             return (BadRequest($"В счёте можно указать не более {rules.MaxActsPerInvoice} акта(ов)."), new List<int>());
         }
 
+        // Both callers run the final association check inside their write transaction.
+        if (_db.Database.CurrentTransaction is not null && _db.Database.IsNpgsql())
+            await _db.Database.SqlQuery<int>($"""SELECT "Id" AS "Value" FROM "Acts" WHERE "Id" = ANY({actIds.ToArray()}) ORDER BY "Id" FOR UPDATE""")
+                .ToArrayAsync(ct);
+        if (await _db.TerminationRemainderInvoices.AsNoTracking().AnyAsync(item => actIds.Contains(item.BasisActId), ct))
+            return (Conflict(new { message = ActsController.LockedTerminationRemainderBasis }), new List<int>());
+
         var acts = await _db.Acts
             .AsNoTracking()
             .Where(x => actIds.Contains(x.Id))
@@ -4756,7 +4904,8 @@ public class InvoicesController : ControllerBase
         dto.IsPaid = payment.IsPaid;
         dto.PaidDate = PaymentDomainService.NormalizeLocalDate(payment.PaidDate);
         dto.PaidAmount = ResolvePaidAmount(payment);
-        dto.OutstandingAmount = ResolveOutstandingAmount(payment);
+        dto.OutstandingAmount = dto.AccrualReversal is { } reversal
+            ? PostedInvoiceAccrualReversal.ResolveOutstanding(reversal, dto.PaidAmount) : ResolveOutstandingAmount(payment);
     }
 
     private async Task<InvoiceDto> SaveAndReloadInvoiceAsync(Payment payment, CancellationToken ct)
@@ -4965,6 +5114,24 @@ public class InvoicesController : ControllerBase
             .Distinct()
             .ToList();
 
+        var reversals = await PostedInvoiceAccrualReversal.ReadAsync(_db,
+            items.Where(item => item.InvoiceEntityId.HasValue).Select(item => item.Id), ct);
+
+        if (invoiceEntityIds.Count > 0)
+        {
+            var basisActs = await _db.TerminationRemainderInvoices.AsNoTracking()
+                .Where(item => invoiceEntityIds.Contains(item.InvoiceId))
+                .ToDictionaryAsync(item => item.PaymentId, item => item.BasisActId, ct);
+            var scheduleIds = await _db.TerminationScheduleReplacements.AsNoTracking()
+                .Where(item => invoiceEntityIds.Contains(item.InvoiceId)).Select(item => item.RepresentativePaymentId).ToArrayAsync(ct);
+            var replacedSchedules = scheduleIds.ToHashSet();
+            foreach (var item in items)
+            {
+                if (basisActs.TryGetValue(item.Id, out var basisActId)) item.TerminationBasisActId = basisActId;
+                item.HasTerminationReplacementSchedule = replacedSchedules.Contains(item.Id);
+            }
+        }
+
         var legacyGroupKeys = items
             .Select(item => BuildLegacyGroupKey(item.Number, item.Date, item.ClientId, item.ClientCaseId, item.Type))
             .Where(value => !string.IsNullOrWhiteSpace(value))
@@ -5035,6 +5202,7 @@ public class InvoicesController : ControllerBase
 
             if (relatedPayments.Count == 0)
             {
+                ApplyPostedReversal(item);
                 continue;
             }
 
@@ -5079,6 +5247,16 @@ public class InvoicesController : ControllerBase
                     sourceOutstandingAmount,
                     relatedPayments.Any(payment => payment.Status == PaymentStatus.Cancelled));
             }
+
+            ApplyPostedReversal(item);
+        }
+
+        void ApplyPostedReversal(InvoiceDto item)
+        {
+            if (!reversals.TryGetValue(item.Id, out var reversal) || reversal.InvoiceId != item.InvoiceEntityId)
+                return;
+            item.AccrualReversal = reversal.Describe(item.Amount, item.PaidAmount, item.OutstandingAmount);
+            item.OutstandingAmount = PostedInvoiceAccrualReversal.ResolveOutstanding(item.AccrualReversal, item.PaidAmount);
         }
     }
 
@@ -5518,6 +5696,7 @@ public class InvoicesController : ControllerBase
             payment.IsPaid = false;
             payment.PaidDate = null;
             payment.LastPaymentDate = null;
+            payment.InvoiceCancelledAt = now;
             PaymentDomainService.AppendSystemNote(payment, $"Неоплаченный платёж рассрочки отменён. Причина: {reason}", now, actor, invoiceTimeZone);
             PaymentDomainService.Normalize(payment);
         }
@@ -5763,7 +5942,7 @@ public class InvoicesController : ControllerBase
         return requestedDueDate.Value;
     }
 
-    private void ApplyInstallmentPayment(
+    internal static void ApplyInstallmentPayment(
         Payment payment,
         Payment invoicePayment,
         UpsertInvoiceRequest request,
@@ -7280,7 +7459,8 @@ public class InvoicesController : ControllerBase
         var invoicePayments = await _db.Payments
             .AsNoTracking()
             .Where(p =>
-                p.InvoiceId == invoiceId.Value)
+                p.InvoiceId == invoiceId.Value
+                && !_db.TerminationRetiredInstallments.Any(item => item.PaymentId == p.Id))
             .Select(p => new { p.Id, p.Date, p.PlannedDate, p.Amount, p.DocumentKind, p.SystemNotes })
             .ToListAsync(ct);
 
@@ -7388,6 +7568,9 @@ public class InvoicesController : ControllerBase
         return await _documentSeller.ResolveAsync(payment, defaultCompany, freeze, ct,
             token => CanUseInvoiceSellerAsync(payment.Id, edit: false, token));
     }
+
+    private Task<bool> HasTerminationReplacementScheduleAsync(int invoiceId, CancellationToken ct)
+        => _db.TerminationScheduleReplacements.AsNoTracking().AnyAsync(item => item.InvoiceId == invoiceId, ct);
 
     private async Task<bool> CanUseInvoiceSellerAsync(int id, bool edit, CancellationToken ct)
     {

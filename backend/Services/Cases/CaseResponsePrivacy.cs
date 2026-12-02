@@ -61,6 +61,7 @@ internal static class CaseResponsePrivacy
         item.IncomeTotal = 0m;
         item.IncomePaid = 0m;
         item.IncomeOutstanding = 0m;
+        item.IncomeAccrualReduction = 0m;
         item.IncomeCount = 0;
         item.ExpenseTotal = 0m;
         item.ExpensePaid = 0m;

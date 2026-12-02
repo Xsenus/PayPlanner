@@ -2121,7 +2121,7 @@ function CaseFinanceReportSection({
                             <div className="text-xs font-normal text-slate-500">{row.marginRate}%</div>
                           </td>
                           <td className="px-4 py-3">
-                            <span className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold ${row.financeState === 'paid' ? 'bg-emerald-50 text-emerald-700' : row.financeState === 'unpaid' ? 'bg-rose-50 text-rose-700' : 'bg-amber-50 text-amber-700'}`}>
+                            <span className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold ${row.financeState === 'paid' ? 'bg-emerald-50 text-emerald-700' : row.financeState === 'unpaid' ? 'bg-rose-50 text-rose-700' : row.financeState === 'closedByReversal' ? 'bg-slate-100 text-slate-600' : 'bg-amber-50 text-amber-700'}`}>
                               {row.financeStateLabel}
                             </span>
                           </td>

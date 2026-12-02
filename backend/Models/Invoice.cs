@@ -9,4 +9,5 @@ public class Invoice
     public DateTime? UpdatedAt { get; set; }
 
     public ICollection<Payment> Payments { get; set; } = new List<Payment>();
+    public TerminationRemainderInvoice? TerminationRemainder { get; set; }
 }

@@ -2,13 +2,14 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Services.Invoices;
 
 namespace PayPlanner.Api.Services.Payments;
 
 internal sealed class PaymentCreditInvariantScope : IDisposable
 {
     public const string RejectionMessage = "Сохранение уменьшило бы оплату связанного платежа или счёта ниже зачтённого баланса. Измените распределение оплаты.";
-    public const string CancellationProtectedMessage = "Платёж связан с аннулированным счётом или компенсацией оплаты. Денежные поля и связи защищены; требуется сверка истории.";
+    public const string CancellationProtectedMessage = "Платёж связан с аннулированным счётом, проведённым сторно или компенсацией оплаты. Денежные поля и связи защищены. Требуется сверка истории.";
     private const decimal Tolerance = 0.009m;
     private readonly PaymentContext db;
     private readonly HashSet<Payment> changed = new(ReferenceEqualityComparer.Instance);
@@ -26,7 +27,9 @@ internal sealed class PaymentCreditInvariantScope : IDisposable
         => CancellationProtectedPayments(db).AnyAsync(payment => payment.Id == paymentId, ct);
 
     public static IQueryable<Payment> CancellationProtectedPayments(PaymentContext db)
-        => db.Payments.Where(payment => ((payment.DocumentKind == DocumentKind.Invoice
+    {
+        var postedInvoiceIds = PostedInvoiceAccrualReversal.InvoiceIds(db);
+        return db.Payments.Where(payment => ((payment.DocumentKind == DocumentKind.Invoice
                     && (payment.Status == PaymentStatus.Cancelled || payment.InvoiceWorkflowStatus == InvoiceWorkflowStatus.Cancelled))
                 || (payment.InvoiceId.HasValue
                     && db.Payments.Any(root => root.InvoiceId == payment.InvoiceId && root.DocumentKind == DocumentKind.Invoice
@@ -35,8 +38,10 @@ internal sealed class PaymentCreditInvariantScope : IDisposable
                         && root.Status != PaymentStatus.Cancelled && root.InvoiceWorkflowStatus != InvoiceWorkflowStatus.Cancelled))
                 || db.ClientBalanceTransactions.Any(item => item.Type == ClientBalanceTransactionType.AdvanceFromCancelledInvoice
                     && (item.PaymentId == payment.Id || payment.InvoiceId.HasValue && item.InvoiceId == payment.InvoiceId))
+                || (payment.InvoiceId.HasValue && postedInvoiceIds.Contains(payment.InvoiceId.Value))
                 || (payment.InvoiceId.HasValue && db.MoneyOperations.Any(item => item.LinkedInvoiceId == payment.InvoiceId
                     && item.Direction == MoneyOperationDirection.Expense && item.MatchComment == ClientBalanceService.CancelledInvoiceRefundComment))));
+    }
 
     private void OnStateChanged(object? sender, EntityStateChangedEventArgs args)
     {
@@ -58,10 +63,16 @@ internal sealed class PaymentCreditInvariantScope : IDisposable
             var applied = await db.ClientBalanceTransactions.AsNoTracking()
                 .Where(t => t.PaymentId.HasValue && ids.Contains(t.PaymentId.Value)
                     && t.Type == ClientBalanceTransactionType.CreditApplied && t.Direction == ClientBalanceDirection.Debit)
-                .GroupBy(t => t.PaymentId!.Value)
-                .Select(group => new { Id = group.Key, Amount = group.Sum(t => t.Amount) }).ToArrayAsync(ct);
-            foreach (var credit in applied)
-                if (!Covers(payments[credit.Id], credit.Amount)) return false;
+                .GroupBy(t => new { Id = t.PaymentId!.Value, t.SellerCompanyId, t.ClientId, t.LegalEntityId })
+                .Select(group => new { group.Key, Amount = group.Sum(t => t.Amount) }).ToArrayAsync(ct);
+            foreach (var credits in applied.GroupBy(item => item.Key.Id))
+            {
+                var payment = payments[credits.Key];
+                if (!Covers(payment, credits.Sum(item => item.Amount))
+                    || credits.Any(item => item.Key.SellerCompanyId.HasValue && (item.Key.SellerCompanyId != payment.SellerCompanyId
+                        || item.Key.ClientId != payment.ClientId || item.Key.LegalEntityId != payment.LegalEntityId)))
+                    return false;
+            }
         }
 
         // A representative includes its child payments. Independent debits on both

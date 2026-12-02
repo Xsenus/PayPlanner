@@ -317,6 +317,7 @@ public static class BankStatementImportRules
                 ? GetDictionaryValue(document, "Получатель") : GetDictionaryValue(document, "Плательщик")),
             NormalizeStatementText(GetDictionaryValue(document, "НазначениеПлатежа")), documentNumber)
         {
+            CounterpartyAccount = direction == MoneyOperationDirection.Expense ? recipientAccount : payerAccount,
             ValidationError = BuildStatementValidationMessage(errors),
         });
     }
@@ -592,6 +593,7 @@ public static class BankStatementImportRules
             NormalizeStatementText(GetOptionalCell(row, map.Purpose)),
             NormalizeStatementText(GetOptionalCell(row, map.DocumentNumber)))
         {
+            CounterpartyAccount = direction == MoneyOperationDirection.Expense ? recipient : payer,
             ValidationError = BuildStatementValidationMessage(errors),
         };
 
@@ -677,8 +679,11 @@ public static class BankStatementImportRules
     public static BankStatementInvoiceCandidate? TryResolveBankStatementInvoiceMatch(
         BankStatementImportItem item,
         IReadOnlyCollection<BankStatementInvoiceCandidate> candidates,
-        IReadOnlyDictionary<int, decimal> reservedByInvoice)
+        IReadOnlyDictionary<int, decimal> reservedByInvoice,
+        out bool referencesPostedReversal, out int? reversedInvoiceId)
     {
+        referencesPostedReversal = false;
+        reversedInvoiceId = null;
         if (item.Direction is not (MoneyOperationDirection.Income or MoneyOperationDirection.Expense))
         {
             return null;
@@ -690,6 +695,18 @@ public static class BankStatementImportRules
         var tokens = ExtractInvoiceNumberTokens(item.Purpose).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (tokens.Count > 0)
         {
+            // An explicit reference to a closed invoice must not fall through
+            // to matching another invoice by counterparty or amount.
+            var numbered = candidates.Where(candidate => candidate.PaymentType == targetPaymentType
+                && candidate.InvoiceNumberTokens.Any(tokens.Contains)).DistinctBy(candidate => candidate.InvoiceId).ToArray();
+            referencesPostedReversal = numbered.Any(candidate => candidate.HasPostedReversal);
+            if (referencesPostedReversal)
+            {
+                if (numbered.Length == 1 && HasExplicitInvoiceNumber(item.Purpose, numbered[0].InvoiceNumber))
+                    reversedInvoiceId = numbered[0].InvoiceId;
+                return null;
+            }
+
             var matchingCandidates = candidates
                 .Where(candidate =>
                     candidate.PaymentType == targetPaymentType &&
@@ -709,6 +726,12 @@ public static class BankStatementImportRules
                 return null;
             }
         }
+
+        referencesPostedReversal = candidates.Any(candidate => candidate.HasPostedReversal
+            && candidate.PaymentType == targetPaymentType && candidate.OutstandingBeforeReversal > 0m
+            && Math.Abs(candidate.OutstandingBeforeReversal - item.Amount) <= 0.009m
+            && NamesLookRelated(item.CounterpartyName, candidate.ClientName ?? candidate.CounterpartyName));
+        if (referencesPostedReversal) return null;
 
         var exactNamedCandidates = candidates
             .Where(candidate =>
@@ -886,6 +909,16 @@ public static class BankStatementImportRules
         => NormalizeNameForMatch(string.Join(' ', new[] { item.Purpose, item.CounterpartyName }
             .Where(value => !string.IsNullOrWhiteSpace(value))));
 
+    // General allocation accepts legacy aliases and contract numbers. A refund request needs a literal invoice reference.
+    internal static bool HasExplicitInvoiceNumber(string? purpose, string number)
+    {
+        if (string.IsNullOrWhiteSpace(purpose) || string.IsNullOrWhiteSpace(number)) return false;
+        var references = Regex.Matches(purpose,
+            @"(?<!\w)(?:сч[её]т(?:а|у|е|ом)?|invoice|inv)(?:\s*[№#]\s*|\s+)([A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9/\-_]*)(?=\s|[.,;)]|$)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+        return references.Count == 1 && string.Equals(references[0].Groups[1].Value, number, StringComparison.Ordinal);
+    }
+
     public static IEnumerable<string> ExtractInvoiceNumberTokens(string? text)
     {
         if (string.IsNullOrWhiteSpace(text))
@@ -1026,7 +1059,10 @@ public static class BankStatementImportRules
     {
         public IEnumerable<string> MatchingNumberTokens => InvoiceNumberTokens.Concat(ContractNumberTokens);
 
-        public decimal OutstandingAmount => CalculateOutstandingAmount(Amount, PaidAmount, Status);
+        public bool HasPostedReversal { get; init; }
+
+        public decimal OutstandingBeforeReversal => CalculateOutstandingAmount(Amount, PaidAmount, Status);
+        public decimal OutstandingAmount => HasPostedReversal ? 0m : OutstandingBeforeReversal;
     }
 
     public sealed record BankStatementIncomeTypeCandidate(
@@ -1178,6 +1214,7 @@ public static class BankStatementImportRules
         public string? ExternalOperationId { get; init; }
         public string? MovementKey { get; init; }
         public bool IsBooked { get; init; } = true;
+        public string? CounterpartyAccount { get; init; }
     }
 
     public static void ApplyAdvanceReviewHint(MoneyOperation operation)

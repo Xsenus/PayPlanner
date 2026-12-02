@@ -4,6 +4,7 @@ using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Cases;
+using PayPlanner.Api.Services.Clients;
 
 namespace PayPlanner.Api.Services.Notifications;
 
@@ -25,6 +26,11 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
     private readonly ISystemJobRunStateService? _jobRunState;
     private readonly SemaphoreSlim _runLock = new(1, 1);
     private int _lastCaseDeadlineSyncId;
+    private int _lastReconciliationEscalationTaskId;
+    private Guid? _lastTerminationSignatureVersionId;
+    private int _lastTerminationRefundTaskId;
+    private int _lastTerminationFinalActTaskId;
+    private int _lastTerminationFinalActSendControlTaskId;
     private DateTime? _lastReminderDueAt;
     private int _lastReminderTaskId;
 
@@ -102,7 +108,36 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
             using var scope = _scopeFactory.CreateScope();
             var context = scope.ServiceProvider.GetRequiredService<PaymentContext>();
             var nowUtc = DateTime.UtcNow;
-            var taskJournalChanged = await SyncUpcomingCaseDeadlineTasksAsync(context, nowUtc, cancellationToken);
+            var taskJournalChanged = false;
+            // Keep automatic writes behind the installer's startup data check.
+            var validationMarker = _configuration["Deployment:ValidationMarkerPath"]
+                ?? Path.Combine(AppContext.BaseDirectory, "..", ".deploy-validation-pending");
+            var validationPending = File.Exists(validationMarker);
+            if (!validationPending)
+            {
+                taskJournalChanged = await SyncUpcomingCaseDeadlineTasksAsync(context, nowUtc, cancellationToken);
+                taskJournalChanged |= await ReconciliationSignatureTasks.SyncAsync(context, cancellationToken);
+                var escalation = await ReconciliationSignatureTasks.EscalateOverdueAsync(
+                    context, nowUtc, _lastReconciliationEscalationTaskId, cancellationToken);
+                taskJournalChanged |= escalation.Changed;
+                _lastReconciliationEscalationTaskId = escalation.LastTaskId;
+                var termination = await TerminationReconciliationSignatureTasks.SyncAsync(
+                    context, nowUtc, _lastTerminationSignatureVersionId, cancellationToken);
+                taskJournalChanged |= termination.Changed;
+                _lastTerminationSignatureVersionId = termination.LastVersionId;
+                var refunds = await TerminationRefundControl.SyncAsync(
+                    context, nowUtc, _lastTerminationRefundTaskId, cancellationToken);
+                taskJournalChanged |= refunds.Changed;
+                _lastTerminationRefundTaskId = refunds.LastTaskId;
+                var finalActs = await TerminationFinalActTasks.SyncAsync(
+                    context, nowUtc, _lastTerminationFinalActTaskId, cancellationToken);
+                taskJournalChanged |= finalActs.Changed;
+                _lastTerminationFinalActTaskId = finalActs.LastTaskId;
+                var finalSendControls = await TerminationFinalActTasks.SyncSendEscalationsAsync(
+                    context, nowUtc, _lastTerminationFinalActSendControlTaskId, cancellationToken);
+                taskJournalChanged |= finalSendControls.Changed;
+                _lastTerminationFinalActSendControlTaskId = finalSendControls.LastTaskId;
+            }
             if (taskJournalChanged)
             {
                 var realtimePublisher = scope.ServiceProvider.GetService<IRealtimeNotificationPublisher>()
@@ -112,6 +147,9 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
 
             var reminderBatchSize = Math.Clamp(
                 _configuration.GetValue("Notifications:TaskReminders:BatchSize", 500), 1, 500);
+            var terminationSignatures = TerminationReconciliationSignatureTasks.Waiting(context).AsNoTracking();
+            var finalSignatures = TerminationFinalActTasks.ScheduledReminders(context);
+            var firstSignatureReminderBefore = nowUtc.AddDays(-3);
             var eligibleTasks = context.TaskJournalItems
                 .AsNoTracking()
                 .Include(task => task.Participants)
@@ -121,6 +159,9 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
                     && task.Status != "done"
                     && task.Status != "cancelled"
                     && (task.DueAt <= nowUtc.AddDays(7)
+                        || terminationSignatures.Any(delivery => delivery.SignatureTaskId == task.Id
+                            && delivery.CheckedAtUtc <= firstSignatureReminderBefore)
+                        || finalSignatures.Any(delivery => delivery.TaskId == task.Id && delivery.SentAt <= firstSignatureReminderBefore)
                         || (task.ApprovalDueAt.HasValue
                             && task.ApprovalDueAt <= nowUtc
                             && (task.Status == "onApproval" || task.Status == "overdueApproval"))));
@@ -165,6 +206,37 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
                     .Select(setting => new { setting.UserId, Value = (string?)setting.Value })
                     .ToDictionaryAsync(setting => setting.UserId, setting => setting.Value, cancellationToken);
             var fallbackTimeZone = CalendarTimeZoneHelper.ResolveTimeZone(null);
+            var taskIds = reminderTasks.Select(task => task.Id).ToArray();
+            var waitingConfirmations = await context.ContractTerminationConfirmationRequests.AsNoTracking()
+                .Where(item => item.TaskId.HasValue && taskIds.Contains(item.TaskId.Value)
+                    && item.DeliveryState != ContractTerminationConfirmationRequest.Unavailable
+                    && item.Process.CompletedAtUtc == null && item.Process.ConfirmationDocumentId == null
+                    && context.Contracts.Any(contract => contract.Id == item.Process.ContractId
+                        && contract.Status != ContractStatus.Cancelled && contract.Status != ContractStatus.Terminated))
+                .ToDictionaryAsync(item => item.TaskId!.Value, item => item.RequestedAtUtc, cancellationToken);
+            var waitingSignatures = await context.ClientReconciliationSignatures.AsNoTracking()
+                .Where(item => item.TaskId.HasValue && taskIds.Contains(item.TaskId.Value) && item.SignedDocumentId == null
+                    && item.Version.EmailDelivery != null && item.Version.EmailDelivery.State == ClientReconciliationEmailDelivery.Sent
+                    && item.Version.EmailDelivery.CheckedAtUtc.HasValue)
+                .Select(item => new { TaskId = item.TaskId!.Value, SentAt = item.Version.EmailDelivery!.CheckedAtUtc!.Value })
+                .ToDictionaryAsync(item => item.TaskId, item => item.SentAt, cancellationToken);
+            var waitingTerminationSignatures = await terminationSignatures
+                .Where(item => item.SignatureTaskId.HasValue && taskIds.Contains(item.SignatureTaskId.Value))
+                .ToDictionaryAsync(item => item.SignatureTaskId!.Value, item => item.CheckedAtUtc!.Value, cancellationToken);
+            var refundRepeatDueBefore = nowUtc.AddDays(-TerminationRefundControl.RepeatAfterDays);
+            HashSet<int> refundRepeatTasks = validationPending || taskIds.Length == 0 ? [] : await TerminationRefundControl.Waiting(context)
+                .Where(refund => taskIds.Contains(refund.RefundTaskId) && refund.RefundTask.DueAt <= refundRepeatDueBefore)
+                .Select(refund => refund.RefundTaskId).ToHashSetAsync(cancellationToken);
+            HashSet<int> heldFinalActTasks = taskIds.Length == 0
+                ? []
+                : await TerminationFinalActTasks.ReadHeldTaskIdsAsync(context, taskIds, cancellationToken);
+            HashSet<int> overdueFinalActSendTasks = validationPending || taskIds.Length == 0
+                ? []
+                : await TerminationFinalActTasks.ReadOverdueSendTaskIdsAsync(context, taskIds, nowUtc, cancellationToken);
+            var waitingFinalSignatures = validationPending || taskIds.Length == 0
+                ? new Dictionary<int, DateTime>()
+                : await finalSignatures.Where(item => taskIds.Contains(item.TaskId) && item.SentAt <= firstSignatureReminderBefore)
+                    .ToDictionaryAsync(item => item.TaskId, item => item.SentAt, cancellationToken);
             var assigneeTimeZones = assigneeUserIds.ToDictionary(
                 userId => userId,
                 userId => assigneeTimeZoneIds.TryGetValue(userId, out var timeZoneId)
@@ -183,13 +255,61 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
 
                 foreach (var reminder in DeserializeList(task.RemindersJson))
                 {
-                    if (!IsReminderDue(task, reminder, nowUtc, assigneeTimeZone))
+                    if (heldFinalActTasks.Contains(task.Id) || validationPending
+                        && (TerminationRefundControl.IsManagedReminder(reminder) || TerminationFinalActTasks.IsSendControlReminder(reminder))
+                        || !IsReminderDue(task, reminder, nowUtc, assigneeTimeZone))
                     {
                         continue;
                     }
 
                     var deliveries = await notificationService.NotifyTaskReminderAsync(task, reminder, nowUtc, cancellationToken);
                     sent += deliveries.Count;
+                }
+                if (refundRepeatTasks.Contains(task.Id))
+                {
+                    var deliveries = await notificationService.NotifyTaskReminderAsync(
+                        task, TerminationRefundControl.RepeatReminder, nowUtc, cancellationToken);
+                    sent += deliveries.Count;
+                }
+                if (overdueFinalActSendTasks.Contains(task.Id))
+                {
+                    var deliveries = await notificationService.NotifyTaskReminderAsync(
+                        task, TerminationFinalActTasks.SendRepeatReminder, nowUtc, cancellationToken);
+                    sent += deliveries.Count;
+                }
+                if (waitingFinalSignatures.TryGetValue(task.Id, out var finalSentAt))
+                {
+                    foreach (var days in TerminationFinalActTasks.SignatureReminderDays)
+                    {
+                        if (nowUtc < finalSentAt.AddDays(days)) continue;
+                        var deliveries = await notificationService.NotifyTaskReminderAsync(task,
+                            $"{TerminationFinalActTasks.SignatureReminderPrefix}{days}d", nowUtc, cancellationToken);
+                        sent += deliveries.Count;
+                    }
+                }
+
+                if (waitingConfirmations.TryGetValue(task.Id, out var requestedAt))
+                {
+                    foreach (var days in new[] { 3, 5, 7 })
+                    {
+                        if (nowUtc < requestedAt.AddDays(days)) continue;
+                        var deliveries = await notificationService.NotifyTaskReminderAsync(
+                            task, $"termination-confirmation-{days}d", nowUtc, cancellationToken);
+                        sent += deliveries.Count;
+                    }
+                }
+                var signatureReminderPrefix = waitingTerminationSignatures.TryGetValue(task.Id, out var sentAt)
+                    ? TerminationReconciliationSignatureTasks.ReminderPrefix
+                    : waitingSignatures.TryGetValue(task.Id, out sentAt) ? ReconciliationSignatureTasks.ReminderPrefix : null;
+                if (signatureReminderPrefix is not null)
+                {
+                    foreach (var days in new[] { 3, 5, 7 })
+                    {
+                        if (nowUtc < sentAt.AddDays(days)) continue;
+                        var deliveries = await notificationService.NotifyTaskReminderAsync(task,
+                            $"{signatureReminderPrefix}{days}d", nowUtc, cancellationToken);
+                        sent += deliveries.Count;
+                    }
                 }
             }
 
@@ -220,14 +340,6 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
         DateTime nowUtc,
         CancellationToken cancellationToken)
     {
-        // Keep the installer's exact startup data check ahead of automatic task updates.
-        var validationMarker = _configuration["Deployment:ValidationMarkerPath"]
-            ?? Path.Combine(AppContext.BaseDirectory, "..", ".deploy-validation-pending");
-        if (File.Exists(validationMarker))
-        {
-            return false;
-        }
-
         var lookAheadDays = Math.Clamp(
             _configuration.GetValue("Notifications:TaskReminders:DeadlineSyncLookAheadDays", DefaultDeadlineSyncLookAheadDays),
             1,
@@ -308,7 +420,8 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
             "before1d" => IsInsideReminderWindow(nowUtc, dueAt, TimeSpan.FromDays(1)),
             "before1h" => IsInsideReminderWindow(nowUtc, dueAt, TimeSpan.FromHours(1)),
             "before15m" => IsInsideReminderWindow(nowUtc, dueAt, TimeSpan.FromMinutes(15)),
-            "atDue" => nowUtc >= dueAt,
+            "atDue" or TerminationRefundControl.EscalationReminder or TerminationRefundControl.OrderEscalationReminder
+                or TerminationFinalActTasks.SendEscalationReminder => nowUtc >= dueAt,
             "dailyOverdue" => CalendarTimeZoneHelper.ToUserLocal(nowUtc, assigneeTimeZone).Date >
                               CalendarTimeZoneHelper.ToUserLocal(dueAt, assigneeTimeZone).Date,
             _ => false

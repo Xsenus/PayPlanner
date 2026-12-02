@@ -54,7 +54,7 @@ public class ClientBalancesController : ControllerBase
     }
 
     [HttpGet]
-    public async Task<IActionResult> GetSummary(int clientId, CancellationToken ct)
+    public async Task<IActionResult> GetSummary(int clientId, CancellationToken ct, [FromQuery] int? paymentId = null)
     {
         if (await RequireVisibleClientAsync(clientId, ct) is { } forbidden)
         {
@@ -66,7 +66,16 @@ public class ClientBalancesController : ControllerBase
             return Forbid();
         }
 
-        var balance = await ClientBalanceService.GetBalanceAsync(_db, clientId, ct);
+        var visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Payments, ct);
+        if (paymentId.HasValue && (paymentId <= 0 || visibility is null || !await _db.Payments.AsNoTracking()
+                .ApplyPaymentVisibility(visibility).ApplyUnambiguousInvoiceLinks().AnyAsync(payment => payment.Id == paymentId
+                    && payment.ClientId == clientId && payment.LegalEntityId == null, ct)))
+            return NotFound();
+
+        var query = await ClientBalanceService.ReadableBalanceRowsAsync(_db, User, clientId, null, paymentId, ct);
+        var balance = paymentId is int targetId
+            ? await ClientBalanceService.GetAvailableForPaymentAsync(_db, User, clientId, null, targetId, ct)
+            : await query.SumAsync(item => item.Direction == ClientBalanceDirection.Credit ? item.Amount : -item.Amount, ct);
         return Ok(new ClientBalanceSummaryDto
         {
             ClientId = clientId,
@@ -87,9 +96,8 @@ public class ClientBalancesController : ControllerBase
             return Forbid();
         }
 
-        var items = await _db.ClientBalanceTransactions
-            .AsNoTracking()
-            .Where(item => item.ClientId == clientId)
+        var query = await ClientBalanceService.ReadableBalanceRowsAsync(_db, User, clientId, null, null, ct);
+        var items = await query
             .OrderByDescending(item => item.CreatedAt)
             .ThenByDescending(item => item.Id)
             .Select(item => new ClientBalanceTransactionDto
@@ -97,6 +105,7 @@ public class ClientBalancesController : ControllerBase
                 Id = item.Id,
                 ClientId = item.ClientId,
                 LegalEntityId = item.LegalEntityId,
+                SellerCompanyId = item.SellerCompanyId,
                 InvoiceId = item.InvoiceId,
                 PaymentId = item.PaymentId,
                 Amount = item.Amount,

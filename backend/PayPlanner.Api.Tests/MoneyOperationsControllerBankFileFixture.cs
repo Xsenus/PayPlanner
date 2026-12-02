@@ -67,7 +67,7 @@ public partial class MoneyOperationsControllerTests
 
     [NonController]
     private sealed class BankImportCaseController(PaymentContext db, int ownCompanyId, int ownAccountId)
-        : MoneyOperationsController(db, NullLogger<MoneyOperationsController>.Instance)
+        : MoneyOperationsController(db, NullLogger<MoneyOperationsController>.Instance, caseDocumentStorage: TerminationEvidenceTestData.Storage)
     {
         public new Task<ActionResult<BankStatementImportResultDto>> ImportBankStatement(
             IFormFile? file, CancellationToken ct, int? companyId = null, int? moneyAccountId = null)

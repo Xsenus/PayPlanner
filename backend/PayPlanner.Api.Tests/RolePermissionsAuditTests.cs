@@ -108,6 +108,43 @@ public class RolePermissionsAuditTests
         Assert.Equal(request.Accounts.CanView, dto.Accounts.CanView); Assert.Equal(request.Acts.CanView, dto.Acts.CanView);
     }
 
+    [Fact]
+    public async Task Update_StornoPostingAndApprovalAreIndependentAndOldPayloadPreservesThem()
+    {
+        await using var db = await CreateContextAsync();
+        var role = new Role { Name = "settlement-accountant" };
+        db.Roles.Add(role);
+        await db.SaveChangesAsync();
+        var admin = await CreateAdminUserAsync(db);
+        var controller = CreateController(db, CreateAdminPrincipal(admin.Id));
+        var request = RolePermissionCatalog.CreateDto(allowRoleManagement: false);
+        Assert.False(request.AccrualReversals!.CanCreate);
+        Assert.False(request.AccrualReversals.CanEdit);
+
+        request.AccrualReversals = new MenuSectionPermissionsDto
+        {
+            CanView = true,
+            CanCreate = true,
+            CanDelete = true,
+            CanExport = true,
+        };
+        Assert.IsType<NoContentResult>(await controller.Update(role.Id, request, default));
+        request.AccrualReversals = null;
+        Assert.IsType<NoContentResult>(await controller.Update(role.Id, request, default));
+
+        var dto = AssertOk<RolePermissionsDto>(await controller.Get(role.Id, default));
+        Assert.True(dto.AccrualReversals!.CanCreate);
+        Assert.False(dto.AccrualReversals.CanEdit);
+        Assert.False(dto.AccrualReversals.CanDelete);
+        Assert.False(dto.AccrualReversals.CanExport);
+        dto.AccrualReversals.CanCreate = false;
+        dto.AccrualReversals.CanEdit = true;
+        Assert.IsType<NoContentResult>(await controller.Update(role.Id, dto, default));
+        var persisted = AssertOk<RolePermissionsDto>(await controller.Get(role.Id, default)).AccrualReversals!;
+        Assert.False(persisted.CanCreate);
+        Assert.True(persisted.CanEdit);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

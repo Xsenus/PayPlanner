@@ -13,6 +13,7 @@ export type MenuSectionKey =
   | 'acts'
   | 'payments'
   | 'contracts'
+  | 'accrualReversals'
   | 'dictionaries'
   | 'notifications'
   | 'roles'
@@ -79,6 +80,7 @@ export const MENU_SECTION_KEYS: MenuSectionKey[] = [
   'acts',
   'payments',
   'contracts',
+  'accrualReversals',
   'dictionaries',
   'notifications',
   'roles',
@@ -138,6 +140,7 @@ export const defaultRolePermissions: RolePermissions = {
   acts: { ...defaultMenuPermissions },
   payments: { ...defaultMenuPermissions },
   contracts: { ...defaultMenuPermissions },
+  accrualReversals: { ...defaultRestrictedMenuPermissions },
   dictionaries: { ...defaultMenuPermissions },
   notifications: { ...defaultRestrictedMenuPermissions },
   roles: { ...defaultRestrictedMenuPermissions },
@@ -171,6 +174,7 @@ export const defaultRestrictedRolePermissions: RolePermissions = {
   acts: { ...defaultRestrictedMenuPermissions },
   payments: { ...defaultRestrictedMenuPermissions },
   contracts: { ...defaultRestrictedMenuPermissions },
+  accrualReversals: { ...defaultRestrictedMenuPermissions },
   dictionaries: { ...defaultRestrictedMenuPermissions },
   notifications: { ...defaultRestrictedMenuPermissions },
   roles: { ...defaultRestrictedMenuPermissions },

@@ -31,8 +31,7 @@ internal static class BalanceApplicationService
             if (!result.Success) return new BadRequestObjectResult(new { message = result.Error });
             await db.SaveChangesAsync(ct);
             if (!await credit.KeepsAppliedCreditAsync(ct)) return new BadRequestObjectResult(new { message = PaymentCreditInvariantScope.RejectionMessage });
-            var balance = clientId.HasValue ? await ClientBalanceService.GetBalanceAsync(db, clientId.Value, ct)
-                : await ClientBalanceService.GetLegalEntityBalanceAsync(db, legalEntityId!.Value, ct);
+            var balance = await ClientBalanceService.GetAvailableForPaymentAsync(db, context.User, clientId, legalEntityId, request.PaymentId, ct);
             await lease.CommitAsync(ct);
             return new OkObjectResult(new { appliedAmount = result.AppliedAmount, balance = Math.Round(balance, 2, MidpointRounding.AwayFromZero) });
         }
@@ -94,7 +93,7 @@ internal static class BalanceApplicationService
             // A pending financial writer must finish before we report any observed state.
             await lease.LockOwnedPaymentAsync(paymentId, clientId, legalEntityId, ct);
             var receipt = await db.BalanceApplicationReceipts.AsNoTracking()
-                .Where(r => r.RequestId == key && r.ActorUserId == actorId.Value && r.PaymentId == paymentId
+                .Where(r => r.RequestId == key && r.CommandVersion == Version && r.ActorUserId == actorId.Value && r.PaymentId == paymentId
                     && r.ClientId == clientId && r.LegalEntityId == legalEntityId)
                 .Select(r => new BalanceApplicationReceipt
                 {
@@ -137,7 +136,8 @@ internal static class BalanceApplicationService
             var receipt = await db.BalanceApplicationReceipts.AsNoTracking().SingleOrDefaultAsync(r => r.RequestId == key, ct);
             if (receipt is not null)
             {
-                if (receipt.ActorUserId != actorId.Value || receipt.ClientId != clientId || receipt.LegalEntityId != legalEntityId || receipt.PaymentId != paymentId)
+                if (receipt.CommandVersion != Version || receipt.ActorUserId != actorId.Value
+                    || receipt.ClientId != clientId || receipt.LegalEntityId != legalEntityId || receipt.PaymentId != paymentId)
                     return new NotFoundResult();
                 // Cancellation never reverses money or rewrites an existing outcome.
                 return new OkObjectResult(Outcome(receipt));
@@ -247,8 +247,7 @@ internal static class BalanceApplicationService
             var result = await SpendAsync(db, clientId, legalEntityId, request, context, externalKey, ct);
             if (!result.Success) return new BadRequestObjectResult(new { message = result.Error });
             await db.SaveChangesAsync(ct);
-            var balance = clientId.HasValue ? await ClientBalanceService.GetBalanceAsync(db, clientId.Value, ct)
-                : await ClientBalanceService.GetLegalEntityBalanceAsync(db, legalEntityId!.Value, ct);
+            var balance = await ClientBalanceService.GetAvailableForPaymentAsync(db, context.User, clientId, legalEntityId, request.PaymentId, ct);
             balance = Math.Round(balance, 2, MidpointRounding.AwayFromZero);
             db.BalanceApplicationReceipts.Add(new BalanceApplicationReceipt
             {

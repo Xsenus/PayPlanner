@@ -19,7 +19,7 @@ public sealed class PaymentOverdueNotificationDispatchProcessor(IServiceScopeFac
         if (db.Database.CurrentTransaction is not null || db.ChangeTracker.HasChanges())
             throw new InvalidOperationException("Overdue recovery requires a clean committed context.");
         var now = Clock.GetUtcNow().UtcDateTime;
-        var ids = await db.PaymentOverdueNotificationOutboxes.AsNoTracking()
+        var ids = await PaymentOverdueNotificationQueue.NotPaused(db).AsNoTracking()
             .Where(row => row.CompletedAt == null && (row.LeaseUntil == null || row.LeaseUntil <= now))
             .OrderBy(row => row.LastAttemptAt).ThenBy(row => row.Id).Select(row => row.Id).Take(50).ToArrayAsync(ct);
         var errors = new List<Exception>();
@@ -51,13 +51,13 @@ public sealed class PaymentOverdueNotificationDispatchProcessor(IServiceScopeFac
             throw new InvalidOperationException("Overdue recovery requires a clean committed context.");
         if (scope.ServiceProvider.GetService<INotificationService>() is not IDurablePaymentOverdueNotificationService) return false;
         var now = Clock.GetUtcNow().UtcDateTime;
-        var attempts = await db.PaymentOverdueNotificationOutboxes.AsNoTracking()
+        var attempts = await PaymentOverdueNotificationQueue.NotPaused(db).AsNoTracking()
             .Where(row => row.Id == id && row.CompletedAt == null && (row.LeaseUntil == null || row.LeaseUntil <= now))
             .Select(row => (int?)row.Attempts).SingleOrDefaultAsync(ct);
         if (!attempts.HasValue) return false;
         var token = Guid.NewGuid().ToString("N");
         var until = now.AddMinutes(Math.Min(60, 2 * (1 << Math.Clamp(attempts.Value, 0, 5))));
-        if (await db.PaymentOverdueNotificationOutboxes.Where(row => row.Id == id && row.CompletedAt == null
+        if (await PaymentOverdueNotificationQueue.NotPaused(db).Where(row => row.Id == id && row.CompletedAt == null
                 && row.Attempts == attempts.Value && (row.LeaseUntil == null || row.LeaseUntil <= now))
             .ExecuteUpdateAsync(set => set.SetProperty(row => row.LeaseToken, token).SetProperty(row => row.LeaseUntil, (DateTime?)until)
                 .SetProperty(row => row.LastAttemptAt, (DateTime?)now).SetProperty(row => row.Attempts, row => row.Attempts < 30 ? row.Attempts + 1 : 30), ct) != 1) return false;
@@ -97,9 +97,14 @@ public sealed class PaymentOverdueNotificationDispatchProcessor(IServiceScopeFac
         if (errors.Count == 1) ExceptionDispatchInfo.Capture(errors[0]).Throw();
         if (errors.Count > 0) throw new AggregateException("Не удалось создать часть уведомлений о просрочке.", errors);
         var finished = Clock.GetUtcNow().UtcDateTime;
-        return await db.PaymentOverdueNotificationOutboxes.Where(row => row.Id == id && row.CompletedAt == null
+        var completed = await PaymentOverdueNotificationQueue.NotPaused(db).Where(row => row.Id == id && row.CompletedAt == null
                 && row.LeaseToken == token && row.LeaseUntil > finished)
             .ExecuteUpdateAsync(set => set.SetProperty(row => row.CompletedAt, (DateTime?)finished)
                 .SetProperty(row => row.LeaseToken, (string?)null).SetProperty(row => row.LeaseUntil, (DateTime?)null), ct) == 1;
+        if (!completed)
+            await db.PaymentOverdueNotificationOutboxes.Where(row => row.Id == id && row.CompletedAt == null && row.LeaseToken == token)
+                .ExecuteUpdateAsync(set => set.SetProperty(row => row.LeaseToken, (string?)null)
+                    .SetProperty(row => row.LeaseUntil, (DateTime?)null), ct);
+        return completed;
     }
 }

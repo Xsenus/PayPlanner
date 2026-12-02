@@ -10,15 +10,18 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Cases;
 using PayPlanner.Api.Services.Clients;
+using PayPlanner.Api.Services.Invoices;
 using PayPlanner.Api.Services.LegalEntities;
+using PayPlanner.Api.Services.Storage;
 
 namespace PayPlanner.Api.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
 [Authorize]
-public class ClientsController : ControllerBase
+public partial class ClientsController : ControllerBase
 {
     private const string CLIENT_PROFILE_NOTES_PREFIX = "__PP_CLIENT_PROFILE_V2__:";
     private const int FullClientListRateLimitWindowSeconds = 60;
@@ -48,6 +51,52 @@ public class ClientsController : ControllerBase
         _enrichment = enrichment;
         _formRequirements = formRequirements;
     }
+
+    [HttpGet("{id:int}/reconciliation/late-receipts")]
+    public Task<ActionResult<PagedResponse<ClientReconciliationLateReceipt>>> GetReconciliationLateReceipts(
+        int id, [FromQuery] int companyId, [FromQuery] int page = 1, [FromQuery] int pageSize = 200, CancellationToken ct = default)
+        => ReadReconciliationLateReceiptsAsync(id, companyId, page, pageSize, ct);
+
+    [HttpGet("{id:int}/reconciliation/versions")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public Task<ActionResult<IReadOnlyList<ClientReconciliationVersionDto>>> GetReconciliationVersions(
+        int id, [FromQuery] int companyId, [FromQuery] int contractId, CancellationToken ct)
+        => ReadReconciliationVersionsAsync(id, companyId, contractId, ct);
+
+    [HttpPost("{id:int}/reconciliation/versions")]
+    [RequestSizeLimit(512 * 1024)]
+    public Task<ActionResult<ClientReconciliationVersionDto>> SaveReconciliationVersion(
+        int id, [FromBody] SaveClientReconciliationVersion request, [FromServices] IInvoiceDocumentPdfService pdf, CancellationToken ct)
+        => SaveReconciliationVersionAsync(id, request, pdf, ct);
+
+    [HttpGet("{id:int}/reconciliation/versions/{versionId:guid}/pdf")]
+    public Task<IActionResult> DownloadReconciliationVersion(int id, Guid versionId,
+        [FromQuery] int companyId, [FromQuery] int contractId, CancellationToken ct)
+        => DownloadReconciliationVersionAsync(id, versionId, companyId, contractId, ct);
+
+    [HttpGet("{id:int}/reconciliation/versions/{versionId:guid}/email-preview")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public Task<ActionResult<ClientReconciliationEmailPreviewDto>> GetReconciliationEmailPreview(
+        int id, Guid versionId, [FromQuery] int companyId, [FromQuery] int contractId, CancellationToken ct)
+        => ReadReconciliationEmailPreviewAsync(id, versionId, companyId, contractId, ct);
+
+    [HttpPost("{id:int}/reconciliation/versions/{versionId:guid}/email")]
+    public Task<ActionResult<ClientReconciliationEmailDeliveryDto>> SendReconciliationEmail(
+        int id, Guid versionId, [FromBody] SendClientReconciliationEmail request, [FromServices] IEmailService email, CancellationToken ct)
+        => SendReconciliationEmailAsync(id, versionId, request, email, ct);
+
+    [HttpGet("{id:int}/reconciliation/versions/{versionId:guid}/signature-cases")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public Task<ActionResult<ContractTerminationCasesDto>> GetReconciliationSignatureCases(
+        int id, Guid versionId, [FromQuery] int companyId, [FromQuery] int contractId, [FromQuery] string? search,
+        [FromQuery] int page = 1, CancellationToken ct = default)
+        => ReadReconciliationSignatureCasesAsync(id, versionId, companyId, contractId, search, page, ct);
+
+    [HttpPost("{id:int}/reconciliation/versions/{versionId:guid}/signature")]
+    public Task<ActionResult<ClientReconciliationSignatureDto>> RecordReconciliationSignature(
+        int id, Guid versionId, [FromBody] RecordClientReconciliationSignature request,
+        [FromServices] ICaseDocumentStorage localStorage, [FromServices] IProductStorageReader productStorage, CancellationToken ct)
+        => RecordReconciliationSignatureAsync(id, versionId, request, localStorage, productStorage, ct);
 
     private IQueryable<Client> BuildVisibleClientsQuery(DataVisibilityAccess? access)
         => _db.Clients.ApplyClientVisibility(access);
@@ -505,55 +554,21 @@ public class ClientsController : ControllerBase
             return Ok(Array.Empty<ClientCaseFinanceSummaryDto>());
         }
 
-        var caseIdSet = caseIds.ToHashSet();
-
-        var payments = await _db.Payments
+        var paymentQuery = _db.Payments
             .AsNoTracking()
             .ApplyPaymentVisibility(paymentsVisibility)
             .Include(p => p.InvoiceClientCases)
-            .Where(p => p.Status != PaymentStatus.Cancelled)
             .Where(p =>
                 (p.Type == PaymentType.Income && p.ClientId == id) ||
                 (p.Type == PaymentType.Expense &&
                     (p.ExpenseClientId == id || (p.ExpenseClientId == null && p.ClientId == id))))
             .Where(p =>
                 (p.ClientCaseId.HasValue && caseIds.Contains(p.ClientCaseId.Value)) ||
-                p.InvoiceClientCases.Any(link => caseIds.Contains(link.ClientCaseId)))
-            .ToListAsync(ct);
+                p.InvoiceClientCases.Any(link => caseIds.Contains(link.ClientCaseId)));
+        var payments = await CaseFinanceAccruals.IncludeCaseAccrualSources(_db, paymentQuery).ToListAsync(ct);
 
-        var visiblePayments = InvoiceManagedPaymentRules.FilterVisiblePayments(payments);
-
-        foreach (var payment in visiblePayments)
-        {
-            var linkedCaseIds = payment.InvoiceClientCases
-                .Select(link => link.ClientCaseId)
-                .Concat(payment.ClientCaseId.HasValue ? new[] { payment.ClientCaseId.Value } : Array.Empty<int>())
-                .Where(caseIdSet.Contains)
-                .Distinct();
-
-            foreach (var caseId in linkedCaseIds)
-            {
-                var summary = summaries[caseId];
-                var outstanding = payment.Amount > payment.PaidAmount
-                    ? Math.Round(payment.Amount - payment.PaidAmount, 2)
-                    : 0m;
-
-                if (payment.Type == PaymentType.Income)
-                {
-                    summary.IncomeTotal += payment.Amount;
-                    summary.IncomePaid += payment.PaidAmount;
-                    summary.IncomeOutstanding += outstanding;
-                    summary.IncomeCount += 1;
-                }
-                else
-                {
-                    summary.ExpenseTotal += payment.Amount;
-                    summary.ExpensePaid += payment.PaidAmount;
-                    summary.ExpenseOutstanding += outstanding;
-                    summary.ExpenseCount += 1;
-                }
-            }
-        }
+        var accruals = await CaseFinanceAccruals.ReadAsync(_db, payments, paymentsVisibility, ct);
+        accruals.ApplySummaries(payments, summaries);
 
         return Ok(caseIds.Select(caseId => summaries[caseId]).ToList());
     }

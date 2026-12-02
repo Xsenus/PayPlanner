@@ -8,6 +8,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Banking;
+using PayPlanner.Api.Services.Cases;
 using PayPlanner.Api.Services.Invoices;
 using static PayPlanner.Api.Services.Reports.ReportQueryPeriodResolver;
 using System.Globalization;
@@ -21,6 +22,8 @@ namespace PayPlanner.Api.Controllers;
 [Authorize]
 public class ReportsController : ControllerBase
 {
+    private const string InvoiceClosedByTermination = PostedInvoiceAccrualReversal.ClosedStatus;
+    private const string InvoiceAccrualReversed = "AccrualReversed";
     private const string CaseInactivityAutomationDaysSettingKey = "tasks.automation.caseControl.inactiveDays";
     private const string CaseInactivityAutomationEscalationDaysSettingKey = "tasks.automation.caseControl.escalationDays";
     private static readonly string[] LegalWorkVisibilitySections =
@@ -2145,12 +2148,7 @@ public class ReportsController : ControllerBase
                     item.PlannedDurationMinutes))
                 .ToListAsync(ct);
 
-        var payments = await BuildLegalWorkPaymentRowsAsync(caseIds, accountsVisibility, paymentsVisibility, PaymentType.Income, ct);
-        var paidByCase = payments
-            .GroupBy(item => item.CaseId)
-            .ToDictionary(
-                group => group.Key,
-                group => group.Sum(item => ResolvePaidAmount(item.Amount, item.PaidAmount, item.Status)));
+        var financeByCase = await ReadManagementCaseFinanceAsync(caseIds, accountsVisibility, paymentsVisibility, PaymentType.Income, ct);
 
         var activeCases = cases.Where(item => !IsFinishedCaseStatus(item.Status)).ToList();
         var openTasks = tasks.Where(item => IsOpenTaskStatus(item.Status)).ToList();
@@ -2195,11 +2193,9 @@ public class ReportsController : ControllerBase
             .ToDictionary(group => group.Key, group => group.Count());
 
         var feeTotal = cases.Sum(item => item.FeeAmount);
-        var paidTotal = paidByCase.Values.Sum();
-        var outstandingTotal = cases.Sum(item => Math.Max(0m, item.FeeAmount - paidByCase.GetValueOrDefault(item.Id)));
         var caseRows = BuildLegalWorkCaseItems(
             cases,
-            paidByCase,
+            financeByCase,
             openTaskCountsByCase,
             overdueTaskCountsByCase,
             onApprovalTaskCountsByCase,
@@ -2225,8 +2221,8 @@ public class ReportsController : ControllerBase
             OverdueTaskCount = overdueTasks.Count,
             OnApprovalTaskCount = onApprovalTasks.Count,
             FeeTotal = feeTotal,
-            PaidTotal = paidTotal,
-            OutstandingTotal = outstandingTotal,
+            PaidTotal = caseRows.Sum(item => item.PaidTotal),
+            OutstandingTotal = caseRows.Sum(item => item.OutstandingTotal),
             CasesByStatus = cases
                 .GroupBy(item => item.Status)
                 .OrderBy(group => group.Key)
@@ -2251,7 +2247,7 @@ public class ReportsController : ControllerBase
                     ActiveTasks = group.Sum(item => openTaskCountsByCase.GetValueOrDefault(item.Id)),
                 })
                 .ToList(),
-            Responsibles = BuildLegalWorkResponsibleItems(cases, openTasks, overdueTasks, onApprovalTasks, overdueDeadlines, paidByCase),
+            Responsibles = BuildLegalWorkResponsibleItems(cases, openTasks, overdueTasks, onApprovalTasks, overdueDeadlines, financeByCase),
             FinanceByStatus = caseRows
                 .GroupBy(item => new { item.Status, item.StatusLabel })
                 .OrderBy(group => group.Key.Status)
@@ -2343,22 +2339,10 @@ public class ReportsController : ControllerBase
                 item.FeeAmount))
             .ToListAsync(ct);
         var caseIds = cases.Select(item => item.Id).Distinct().ToArray();
-        var payments = await BuildCaseFinancePaymentRowsAsync(caseIds, accountsVisibility, paymentsVisibility, ct);
-        var paidByCase = payments
-            .Where(item => item.Type == PaymentType.Income)
-            .GroupBy(item => item.CaseId)
-            .ToDictionary(
-                group => group.Key,
-                group => group.Sum(item => ResolvePaidAmount(item.Amount, item.PaidAmount, item.Status)));
-        var expenseByCase = payments
-            .Where(item => item.Type == PaymentType.Expense)
-            .GroupBy(item => item.CaseId)
-            .ToDictionary(
-                group => group.Key,
-                group => group.Sum(item => ResolvePaidAmount(item.Amount, item.PaidAmount, item.Status)));
+        var financeByCase = await ReadManagementCaseFinanceAsync(caseIds, accountsVisibility, paymentsVisibility, null, ct);
 
         var rows = cases
-            .Select(item => BuildCaseFinanceItem(item, paidByCase.GetValueOrDefault(item.Id), expenseByCase.GetValueOrDefault(item.Id)))
+            .Select(item => BuildCaseFinanceItem(item, financeByCase.GetValueOrDefault(item.Id)))
             .OrderByDescending(item => item.OutstandingTotal)
             .ThenBy(item => item.DueDate ?? DateTime.MaxValue)
             .ThenBy(item => item.CaseTitle)
@@ -2633,15 +2617,16 @@ public class ReportsController : ControllerBase
             _ => ("inProgress", "В работе"),
         };
 
-    private static CaseFinanceItemDto BuildCaseFinanceItem(CaseFinanceQueryRow clientCase, decimal paid, decimal expense)
+    private static CaseFinanceItemDto BuildCaseFinanceItem(CaseFinanceQueryRow clientCase, ManagementCaseFinance finance)
     {
         var fee = Math.Max(0m, clientCase.FeeAmount);
-        var outstanding = Math.Max(0m, fee - paid);
-        var normalizedExpense = Math.Max(0m, expense);
+        var paid = finance.Paid;
+        var outstanding = finance.Debt(fee);
+        var normalizedExpense = Math.Max(0m, finance.Expense);
         var margin = paid - normalizedExpense;
         var paymentRate = CalculatePercent(paid, fee);
         var marginRate = CalculatePercent(margin, paid);
-        var (financeState, financeStateLabel) = ResolveCaseFinanceState(fee, paid, outstanding);
+        var (financeState, financeStateLabel) = ResolveCaseFinanceState(fee, paid, outstanding, finance.IncomeReduction);
 
         return new CaseFinanceItemDto
         {
@@ -2669,16 +2654,21 @@ public class ReportsController : ControllerBase
         };
     }
 
-    private static (string State, string Label) ResolveCaseFinanceState(decimal fee, decimal paid, decimal outstanding)
+    private static (string State, string Label) ResolveCaseFinanceState(decimal fee, decimal paid, decimal outstanding, decimal incomeReduction)
     {
-        if (fee <= 0m)
-        {
-            return ("noFee", "Без гонорара");
-        }
-
-        if (paid > fee)
+        if (fee > 0m && paid > fee && (incomeReduction == 0m || outstanding <= 0m))
         {
             return ("overpaid", "Переплата");
+        }
+
+        if (incomeReduction > 0m && outstanding <= 0m)
+        {
+            return ("closedByReversal", "Закрыто сторно");
+        }
+
+        if (fee <= 0m && incomeReduction == 0m)
+        {
+            return ("noFee", "Без гонорара");
         }
 
         if (outstanding <= 0m)
@@ -2696,7 +2686,7 @@ public class ReportsController : ControllerBase
 
     private static IReadOnlyList<LegalWorkCaseItemDto> BuildLegalWorkCaseItems(
         IReadOnlyCollection<LegalWorkCaseRow> cases,
-        IReadOnlyDictionary<int, decimal> paidByCase,
+        IReadOnlyDictionary<int, ManagementCaseFinance> financeByCase,
         IReadOnlyDictionary<int, int> openTaskCountsByCase,
         IReadOnlyDictionary<int, int> overdueTaskCountsByCase,
         IReadOnlyDictionary<int, int> onApprovalTaskCountsByCase,
@@ -2705,7 +2695,7 @@ public class ReportsController : ControllerBase
         => cases
             .Select(clientCase =>
             {
-                var paid = paidByCase.GetValueOrDefault(clientCase.Id);
+                var finance = financeByCase.GetValueOrDefault(clientCase.Id);
                 return new LegalWorkCaseItemDto
                 {
                     CaseId = clientCase.Id,
@@ -2721,8 +2711,8 @@ public class ReportsController : ControllerBase
                     StartDate = NormalizeReportDate(clientCase.StartDate),
                     DueDate = NormalizeReportDate(clientCase.DueDate),
                     FeeAmount = clientCase.FeeAmount,
-                    PaidTotal = paid,
-                    OutstandingTotal = Math.Max(0m, clientCase.FeeAmount - paid),
+                    PaidTotal = finance.Paid,
+                    OutstandingTotal = finance.Debt(clientCase.FeeAmount),
                     OpenTasks = openTaskCountsByCase.GetValueOrDefault(clientCase.Id),
                     OverdueTasks = overdueTaskCountsByCase.GetValueOrDefault(clientCase.Id),
                     OnApprovalTasks = onApprovalTaskCountsByCase.GetValueOrDefault(clientCase.Id),
@@ -4402,33 +4392,46 @@ public class ReportsController : ControllerBase
             : normalized;
     }
 
-    private async Task<IReadOnlyList<LegalWorkPaymentRow>> BuildLegalWorkPaymentRowsAsync(
+    private async Task<IReadOnlyDictionary<int, ManagementCaseFinance>> ReadManagementCaseFinanceAsync(
         IReadOnlyCollection<int> caseIds,
         DataVisibilityAccess accountsVisibility,
         DataVisibilityAccess paymentsVisibility,
-        PaymentType paymentType,
+        PaymentType? paymentType,
         CancellationToken ct)
     {
         if (caseIds.Count == 0)
         {
-            return [];
+            return new Dictionary<int, ManagementCaseFinance>();
         }
 
-        var paymentQuery = _db.Payments
+        var query = _db.Payments
             .AsNoTracking()
             .ApplyPaymentVisibility(accountsVisibility)
             .ApplyPaymentVisibility(paymentsVisibility)
-            .ExcludeInstallmentParentInvoices(_db)
-            .Where(item => item.Type == paymentType && item.Status != PaymentStatus.Cancelled);
+            .ExcludeInstallmentParentInvoices(_db, keepPostedReversals: true);
+        query = paymentType is PaymentType type ? query.Where(item => item.Type == type)
+            : query.Where(item => item.Type == PaymentType.Income || item.Type == PaymentType.Expense);
+
+        var paymentQuery = CaseFinanceAccruals.IncludeCaseAccrualSources(_db, query)
+            .Select(payment => new Payment
+            {
+                Id = payment.Id,
+                ClientCaseId = payment.ClientCaseId,
+                InvoiceId = payment.InvoiceId,
+                DocumentKind = payment.DocumentKind,
+                Type = payment.Type,
+                Status = payment.Status,
+                InvoiceWorkflowStatus = payment.InvoiceWorkflowStatus,
+                Amount = payment.Amount,
+                PaidAmount = payment.PaidAmount,
+                Date = payment.Date,
+                PlannedDate = payment.PlannedDate,
+                SystemNotes = payment.SystemNotes,
+            });
 
         var directRows = await paymentQuery
-            .Where(item => item.ClientCaseId.HasValue && caseIds.Contains(item.ClientCaseId.Value))
-            .Select(item => new LegalWorkPaymentRow(
-                item.Id,
-                item.ClientCaseId!.Value,
-                item.Amount,
-                item.PaidAmount,
-                item.Status))
+            .Where(payment => payment.ClientCaseId.HasValue && caseIds.Contains(payment.ClientCaseId.Value))
+            .Select(payment => new { CaseId = payment.ClientCaseId!.Value, Payment = payment })
             .ToListAsync(ct);
 
         var linkedRows = await _db.InvoiceClientCases
@@ -4438,73 +4441,35 @@ public class ReportsController : ControllerBase
                 paymentQuery,
                 link => link.PaymentId,
                 payment => payment.Id,
-                (link, payment) => new LegalWorkPaymentRow(
-                    payment.Id,
-                    link.ClientCaseId,
-                    payment.Amount,
-                    payment.PaidAmount,
-                    payment.Status))
+                (link, payment) => new { CaseId = link.ClientCaseId, Payment = payment })
             .ToListAsync(ct);
 
-        return directRows
-            .Concat(linkedRows)
-            .GroupBy(item => new { item.PaymentId, item.CaseId })
-            .Select(group => group.First())
-            .ToList();
-    }
+        var rows = directRows.Concat(linkedRows).DistinctBy(row => (row.CaseId, row.Payment.Id)).ToArray();
+        var accruals = await CaseFinanceAccruals.ReadAsync(_db, rows.Select(row => row.Payment).ToArray(),
+            paymentsVisibility, ct, accountsVisibility);
 
-    private async Task<IReadOnlyList<CaseFinancePaymentRow>> BuildCaseFinancePaymentRowsAsync(
-        IReadOnlyCollection<int> caseIds,
-        DataVisibilityAccess accountsVisibility,
-        DataVisibilityAccess paymentsVisibility,
-        CancellationToken ct)
-    {
-        if (caseIds.Count == 0)
+        return rows.GroupBy(row => row.CaseId).ToDictionary(group => group.Key, group =>
         {
-            return [];
-        }
-
-        var paymentQuery = _db.Payments
-            .AsNoTracking()
-            .ApplyPaymentVisibility(accountsVisibility)
-            .ApplyPaymentVisibility(paymentsVisibility)
-            .ExcludeInstallmentParentInvoices(_db)
-            .Where(item =>
-                (item.Type == PaymentType.Income || item.Type == PaymentType.Expense)
-                && item.Status != PaymentStatus.Cancelled);
-
-        var directRows = await paymentQuery
-            .Where(item => item.ClientCaseId.HasValue && caseIds.Contains(item.ClientCaseId.Value))
-            .Select(item => new CaseFinancePaymentRow(
-                item.Id,
-                item.ClientCaseId!.Value,
-                item.Type,
-                item.Amount,
-                item.PaidAmount,
-                item.Status))
-            .ToListAsync(ct);
-
-        var linkedRows = await _db.InvoiceClientCases
-            .AsNoTracking()
-            .Where(link => caseIds.Contains(link.ClientCaseId))
-            .Join(
-                paymentQuery,
-                link => link.PaymentId,
-                payment => payment.Id,
-                (link, payment) => new CaseFinancePaymentRow(
-                    payment.Id,
-                    link.ClientCaseId,
-                    payment.Type,
-                    payment.Amount,
-                    payment.PaidAmount,
-                    payment.Status))
-            .ToListAsync(ct);
-
-        return directRows
-            .Concat(linkedRows)
-            .GroupBy(item => new { item.PaymentId, item.CaseId })
-            .Select(group => group.First())
-            .ToList();
+            var finance = accruals.Project(group.Select(row => row.Payment));
+            var paid = 0m;
+            var expenses = 0m;
+            var invoiceOutstanding = 0m;
+            foreach (var payment in finance.Payments)
+            {
+                var actual = payment.IsReversedInvoice ? payment.PaidAmount
+                    : ResolvePaidAmount(payment.Amount, payment.PaidAmount, payment.Source.Status);
+                if (payment.Source.Type == PaymentType.Income)
+                {
+                    paid += actual;
+                    invoiceOutstanding += payment.IsReversedInvoice ? payment.OutstandingAmount : Math.Max(0m, payment.Amount - actual);
+                }
+                else
+                {
+                    expenses += actual;
+                }
+            }
+            return new ManagementCaseFinance(paid, expenses, invoiceOutstanding, finance.IncomeReduction);
+        });
     }
 
     private async Task<CaseActivityReportSettings> GetCaseActivityReportSettingsAsync(CancellationToken ct)
@@ -5435,7 +5400,7 @@ public class ReportsController : ControllerBase
         IReadOnlyCollection<LegalWorkTaskRow> overdueTasks,
         IReadOnlyCollection<LegalWorkTaskRow> onApprovalTasks,
         IReadOnlyCollection<LegalWorkDeadlineItemDto> overdueDeadlines,
-        IReadOnlyDictionary<int, decimal> paidByCase)
+        IReadOnlyDictionary<int, ManagementCaseFinance> financeByCase)
     {
         var taskGroups = openTasks
             .Where(item => item.AssigneeUserId.HasValue)
@@ -5462,7 +5427,7 @@ public class ReportsController : ControllerBase
             {
                 var responsibleId = group.Key.ResponsibleUserId;
                 var feeTotal = group.Sum(item => item.FeeAmount);
-                var paidTotal = group.Sum(item => paidByCase.GetValueOrDefault(item.Id));
+                var paidTotal = group.Sum(item => financeByCase.GetValueOrDefault(item.Id).Paid);
                 var openTaskCount = responsibleId.HasValue && taskGroups.TryGetValue(responsibleId.Value, out var responsibleTasks)
                     ? responsibleTasks.Count
                     : 0;
@@ -5480,7 +5445,7 @@ public class ReportsController : ControllerBase
                     OverdueDeadlines = responsibleId.HasValue ? overdueDeadlineGroups.GetValueOrDefault(responsibleId.Value) : 0,
                     FeeTotal = feeTotal,
                     PaidTotal = paidTotal,
-                    OutstandingTotal = Math.Max(0m, feeTotal - paidTotal),
+                    OutstandingTotal = group.Sum(item => financeByCase.GetValueOrDefault(item.Id).Debt(item.FeeAmount)),
                 };
             })
             .OrderByDescending(item => item.ActiveCases + item.OpenTasks + item.OverdueDeadlines)
@@ -6277,10 +6242,12 @@ public class ReportsController : ControllerBase
 
         var openingBalance = openingRows.Sum(item => item.Income - item.Expense);
 
+        var postedReversalInvoiceIds = PostedInvoiceAccrualReversal.InvoiceIds(_db);
         var forecastQuery = _db.Payments
             .AsNoTracking()
             .ApplyPaymentVisibility(paymentsVisibility)
             .ExcludeInstallmentParentInvoices(_db)
+            .Where(item => !item.InvoiceId.HasValue || !postedReversalInvoiceIds.Contains(item.InvoiceId.Value))
             .Where(item => item.Status != PaymentStatus.Completed && item.Status != PaymentStatus.Cancelled)
             .Where(item => item.Amount > item.PaidAmount);
 
@@ -7799,12 +7766,15 @@ public class ReportsController : ControllerBase
                 item.Type,
                 item.Status,
                 WorkflowStatus = item.InvoiceWorkflowStatus,
+                ReversedPaymentId = _db.InvoiceAccrualReversals.Any(reversal => reversal.InvoicePaymentId == item.Id
+                    && reversal.InvoiceId == item.InvoiceId && reversal.Lines.Any()) ? (int?)item.Id : null,
             })
             .Select(group => new InvoiceStatusQueryRow
             {
                 Type = group.Key.Type,
                 Status = group.Key.Status,
                 WorkflowStatus = group.Key.WorkflowStatus,
+                ReversedPaymentId = group.Key.ReversedPaymentId,
                 Amount = group.Sum(item => item.Amount),
                 PaidAmount = group.Sum(item => item.PaidAmount < item.Amount ? item.PaidAmount : item.Amount),
                 OutstandingAmount = group.Sum(item => item.Amount > item.PaidAmount ? item.Amount - item.PaidAmount : 0m),
@@ -7812,6 +7782,7 @@ public class ReportsController : ControllerBase
             })
             .ToListAsync(ct);
 
+        await ApplyPostedInvoiceReversalsAsync(rows, accountsVisibility, ct);
         var totalAmount = rows.Sum(item => item.Amount);
         var statuses = rows
             .Select(item => new
@@ -7836,8 +7807,8 @@ public class ReportsController : ControllerBase
                     InvoiceCount = group.Sum(item => item.Count),
                     IncomeCount = group.Where(item => item.Type == PaymentType.Income).Sum(item => item.Count),
                     ExpenseCount = group.Where(item => item.Type == PaymentType.Expense).Sum(item => item.Count),
-                    PaidCount = group.Where(item => item.Status == PaymentStatus.Completed).Sum(item => item.Count),
-                    OverdueCount = group.Where(item => item.Status == PaymentStatus.Overdue).Sum(item => item.Count),
+                    PaidCount = group.Where(item => item.Status == PaymentStatus.Completed && item.WorkflowStatus != InvoiceClosedByTermination).Sum(item => item.Count),
+                    OverdueCount = group.Where(item => item.Status == PaymentStatus.Overdue && item.WorkflowStatus != InvoiceClosedByTermination).Sum(item => item.Count),
                     TotalAmount = statusTotal,
                     PaidAmount = group.Sum(item => item.PaidAmount),
                     OutstandingAmount = group.Sum(item => item.OutstandingAmount),
@@ -7857,13 +7828,49 @@ public class ReportsController : ControllerBase
             InvoiceCount = rows.Sum(item => item.Count),
             IncomeCount = rows.Where(item => item.Type == PaymentType.Income).Sum(item => item.Count),
             ExpenseCount = rows.Where(item => item.Type == PaymentType.Expense).Sum(item => item.Count),
-            PaidCount = rows.Where(item => item.Status == PaymentStatus.Completed).Sum(item => item.Count),
-            OverdueCount = rows.Where(item => item.Status == PaymentStatus.Overdue).Sum(item => item.Count),
+            PaidCount = statuses.Sum(item => item.PaidCount),
+            OverdueCount = statuses.Sum(item => item.OverdueCount),
             TotalAmount = totalAmount,
             PaidAmount = rows.Sum(item => item.PaidAmount),
             OutstandingAmount = rows.Sum(item => item.OutstandingAmount),
             Statuses = statuses,
         };
+    }
+
+    private async Task ApplyPostedInvoiceReversalsAsync(List<InvoiceStatusQueryRow> rows, DataVisibilityAccess visibility,
+        CancellationToken ct)
+    {
+        var reversals = await PostedInvoiceAccrualReversal.ReadAsync(_db,
+            rows.Where(row => row.ReversedPaymentId.HasValue).Select(row => row.ReversedPaymentId!.Value), ct);
+        if (reversals.Count == 0) return;
+
+        var invoiceIds = reversals.Values.Select(reversal => reversal.InvoiceId).ToArray();
+        var payments = await _db.Payments.AsNoTracking().ApplyPaymentVisibility(visibility).ApplyUnambiguousInvoiceLinks()
+            .Where(payment => payment.InvoiceId.HasValue && invoiceIds.Contains(payment.InvoiceId.Value)).ToListAsync(ct);
+        var byInvoice = payments.ToLookup(payment => payment.InvoiceId!.Value);
+        var now = DateTime.UtcNow;
+        for (var index = 0; index < rows.Count; index++)
+        {
+            var row = rows[index];
+            if (row.ReversedPaymentId is not int paymentId || !reversals.TryGetValue(paymentId, out var reversal))
+                continue;
+
+            var sources = byInvoice[reversal.InvoiceId].ToArray();
+            var invoice = sources.FirstOrDefault(payment => payment.Id == paymentId);
+            var (paid, outstanding, status) = invoice is null
+                ? (row.PaidAmount, row.OutstandingAmount, row.Status)
+                : InvoicePaymentStateService.ResolveInvoiceAmounts(invoice, sources, now);
+            var adjustment = reversal.Describe(row.Amount, paid, outstanding);
+            var balance = PostedInvoiceAccrualReversal.ResolveOutstanding(adjustment, paid);
+            rows[index] = row with
+            {
+                Status = status,
+                WorkflowStatus = balance == 0m ? InvoiceClosedByTermination : InvoiceAccrualReversed,
+                Amount = adjustment.AdjustedAccrual,
+                PaidAmount = paid,
+                OutstandingAmount = balance,
+            };
+        }
     }
 
     private static string NormalizeInvoiceReportStatus(
@@ -7872,6 +7879,8 @@ public class ReportsController : ControllerBase
         decimal paidAmount,
         decimal amount)
     {
+        if (workflowStatus is InvoiceClosedByTermination or InvoiceAccrualReversed)
+            return workflowStatus;
         var normalized = InvoiceWorkflowStatus.Normalize(workflowStatus);
         return normalized ?? InvoiceWorkflowStatus.FromPaymentStatus(paymentStatus, paidAmount, amount);
     }
@@ -7892,6 +7901,8 @@ public class ReportsController : ControllerBase
             InvoiceWorkflowStatus.PartiallyPaid => 10,
             InvoiceWorkflowStatus.Paid => 11,
             InvoiceWorkflowStatus.Cancelled => 12,
+            InvoiceClosedByTermination => 13,
+            InvoiceAccrualReversed => 14,
             _ => 99,
         };
 
@@ -7911,6 +7922,8 @@ public class ReportsController : ControllerBase
             InvoiceWorkflowStatus.PartiallyPaid => "Частично оплачен",
             InvoiceWorkflowStatus.Overdue => "Просрочен",
             InvoiceWorkflowStatus.Cancelled => "Аннулирован",
+            InvoiceClosedByTermination => "Закрыт сторно",
+            InvoiceAccrualReversed => "Сторно проведено",
             _ => status,
         };
 
@@ -9628,12 +9641,12 @@ public class ReportsController : ControllerBase
         DateTime CreatedAt,
         DateTime? UpdatedAt);
 
-    private sealed record LegalWorkPaymentRow(
-        int PaymentId,
-        int CaseId,
-        decimal Amount,
-        decimal PaidAmount,
-        PaymentStatus Status);
+    private readonly record struct ManagementCaseFinance(decimal Paid, decimal Expense, decimal InvoiceOutstanding, decimal IncomeReduction)
+    {
+        public decimal Debt(decimal fee) => IncomeReduction > 0m
+            ? CaseFinanceAccruals.ResolveCaseDebt(fee, Paid, InvoiceOutstanding, IncomeReduction)
+            : Math.Max(0m, fee - Paid);
+    }
 
     private sealed record LegalWorkCaseRow(
         int Id,
@@ -9656,14 +9669,6 @@ public class ReportsController : ControllerBase
         DateTime? AppealDeadlineAt,
         DateTime? MotionDeadlineAt,
         DateTime? ObjectionDeadlineAt);
-
-    private sealed record CaseFinancePaymentRow(
-        int PaymentId,
-        int CaseId,
-        PaymentType Type,
-        decimal Amount,
-        decimal PaidAmount,
-        PaymentStatus Status);
 
     private sealed record LegalWorkReportFilters(
         string? Status,
@@ -9895,11 +9900,12 @@ public class ReportsController : ControllerBase
         public int FirstOperationId { get; init; }
     }
 
-    private sealed class InvoiceStatusQueryRow
+    private sealed record InvoiceStatusQueryRow
     {
         public PaymentType Type { get; init; }
         public PaymentStatus Status { get; init; }
         public string? WorkflowStatus { get; init; }
+        public int? ReversedPaymentId { get; init; }
         public decimal Amount { get; init; }
         public decimal PaidAmount { get; init; }
         public decimal OutstandingAmount { get; init; }

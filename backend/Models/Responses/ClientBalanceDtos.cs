@@ -16,6 +16,7 @@ public sealed class ClientBalanceTransactionDto
     public int Id { get; set; }
     public int? ClientId { get; set; }
     public int? LegalEntityId { get; set; }
+    public int? SellerCompanyId { get; set; }
     public int? InvoiceId { get; set; }
     public int? PaymentId { get; set; }
     public decimal Amount { get; set; }

@@ -128,6 +128,12 @@ public sealed partial class BankStatementImportService(PaymentContext db)
         var incomeTypes = await db.IncomeTypes.AsNoTracking().Where(item => item.IsActive)
             .Select(item => new BankStatementIncomeTypeCandidate(item.Id, item.Name, item.PaymentType)).ToListAsync(ct);
         var seenFacts = new HashSet<string>(StringComparer.Ordinal);
+        var uniqueRefunds = items.Where(item => item.IsBooked && item.ValidationError is null && HasRefundReference(item))
+            .Select(item => ReadRefundReceiptId(item.Purpose)).OfType<int>().GroupBy(id => id)
+            .Where(group => group.Count() == 1).Select(group => group.Key).ToHashSet();
+        var uniqueTerminationRefunds = items.Where(item => item.IsBooked && item.ValidationError is null && HasTerminationRefundReference(item))
+            .Select(item => ReadTerminationRefundId(item.Purpose)).OfType<Guid>().GroupBy(id => id)
+            .Where(group => group.Count() == 1).Select(group => group.Key).ToHashSet();
         foreach (var sourceChunk in items.Chunk(ChunkSize))
         {
             var chunk = await ValidateSqliteAmountsAsync(sourceChunk, ct);
@@ -146,9 +152,19 @@ public sealed partial class BankStatementImportService(PaymentContext db)
             var crossSourceOverlaps = await FindCrossSourceOverlapsAsync(context, processable, ct);
             var candidatesToMatch = processable.Where(item => !crossSourceOverlaps.Contains(item)).ToArray();
             var ambiguousFacts = await FindAmbiguousFactsAsync(context, candidatesToMatch.Where(item => !item.BankStatementOperationId.HasValue).ToArray(), ct);
-            var candidates = await LoadInvoiceCandidatesAsync(context, candidatesToMatch, ct);
+            var refundIds = candidatesToMatch.Where(HasRefundReference).Select(item => ReadRefundReceiptId(item.Purpose))
+                .OfType<int>().Where(uniqueRefunds.Contains).Distinct().ToArray();
+            var refunds = await LoadRefundCandidatesAsync(context, refundIds, ct);
+            var terminationRefundIds = candidatesToMatch.Where(HasTerminationRefundReference).Select(item => ReadTerminationRefundId(item.Purpose))
+                .OfType<Guid>().Where(uniqueTerminationRefunds.Contains).Distinct().ToArray();
+            var terminationRefunds = await LoadTerminationRefundCandidatesAsync(context, terminationRefundIds, ct);
+            var candidates = await LoadInvoiceCandidatesAsync(context, candidatesToMatch
+                .Where(item => !HasRefundReference(item) && !HasTerminationRefundReference(item)).ToArray(), ct);
             var reserved = new Dictionary<int, decimal>();
             var created = new List<MoneyOperation>();
+            var tentativeMatches = new Dictionary<MoneyOperation, BankStatementImportRow>(ReferenceEqualityComparer.Instance);
+            var refundMatches = new List<(BankLateInvoiceReceipt Receipt, MoneyOperation Debit)>();
+            var terminationRefundMatches = new List<(ContractTerminationRefund Refund, MoneyOperation Debit)>();
             foreach (var item in chunk)
             {
                 ct.ThrowIfCancellationRequested();
@@ -289,8 +305,42 @@ public sealed partial class BankStatementImportService(PaymentContext db)
                     Purpose = item.Purpose,
                     MatchStatus = MoneyOperationMatchStatus.ClarificationRequired,
                 };
-                var match = string.Equals(operation.Currency, "RUB", StringComparison.OrdinalIgnoreCase)
-                    ? TryResolveBankStatementInvoiceMatch(item, candidates, reserved) : null;
+                var hasTerminationRefundReference = HasTerminationRefundReference(item);
+                var hasRefundReference = HasRefundReference(item);
+                if (hasTerminationRefundReference)
+                {
+                    operation.MatchComment = RefundDebitReviewMessage;
+                    if (!hasRefundReference && ReadTerminationRefundId(item.Purpose) is Guid refundId
+                        && terminationRefunds.TryGetValue(refundId, out var refund) && MatchesTerminationRefund(context, refund, item))
+                    {
+                        operation.IncomeTypeId = null;
+                        operation.CategoryName = RefundCategory;
+                        operation.MatchStatus = MoneyOperationMatchStatus.Matched;
+                        operation.MatchedAt = DateTime.UtcNow;
+                        operation.MatchComment = TerminationRefundDebitConfirmed;
+                        terminationRefundMatches.Add((refund, operation));
+                    }
+                    row.Message = operation.MatchComment;
+                }
+                else if (hasRefundReference)
+                {
+                    operation.MatchComment = RefundDebitReviewMessage;
+                    if (ReadRefundReceiptId(item.Purpose) is int receiptId && refunds.TryGetValue(receiptId, out var refund)
+                        && IsRefundDebit(context, refund, item))
+                    {
+                        operation.IncomeTypeId = null;
+                        operation.CategoryName = RefundCategory;
+                        operation.MatchStatus = MoneyOperationMatchStatus.Matched;
+                        operation.MatchedAt = DateTime.UtcNow;
+                        operation.MatchComment = RefundDebitConfirmedMessage;
+                        refundMatches.Add((refund.Receipt, operation));
+                    }
+                    row.Message = operation.MatchComment;
+                }
+                var referencesPostedReversal = false;
+                int? reversedInvoiceId = null;
+                var match = !hasRefundReference && !hasTerminationRefundReference && string.Equals(operation.Currency, "RUB", StringComparison.OrdinalIgnoreCase)
+                    ? TryResolveBankStatementInvoiceMatch(item, candidates, reserved, out referencesPostedReversal, out reversedInvoiceId) : null;
                 if (match is not null)
                 {
                     reserved[match.InvoiceId] = reserved.GetValueOrDefault(match.InvoiceId) + item.Amount;
@@ -301,6 +351,18 @@ public sealed partial class BankStatementImportService(PaymentContext db)
                     operation.MatchedAt = DateTime.UtcNow;
                     operation.MatchComment = BuildBankStatementAutoMatchComment(item, match);
                     row.Message = operation.MatchComment;
+                    tentativeMatches.Add(operation, row);
+                }
+                else if (referencesPostedReversal)
+                {
+                    operation.MatchComment = "Есть совпадение со счётом, по которому проведено сторно. Операция требует ручной сверки.";
+                    row.Message = operation.MatchComment;
+                    if (operation.Direction == MoneyOperationDirection.Income)
+                        operation.LateInvoiceReceipt = new BankLateInvoiceReceipt
+                        {
+                            InvoiceId = reversedInvoiceId,
+                            CounterpartyAccountKey = RefundCounterpartyAccountKey(context.CompanyId, item.CounterpartyAccount),
+                        };
                 }
                 ApplyAdvanceReviewHint(operation);
                 db.MoneyOperations.Add(operation);
@@ -310,6 +372,8 @@ public sealed partial class BankStatementImportService(PaymentContext db)
                 result.Created++;
             }
             await db.SaveChangesAsync(ct);
+            await CompleteRefundDebitsAsync(context, refundMatches, ct);
+            await CompleteTerminationRefundsAsync(context, terminationRefundMatches, ct);
             foreach (var pair in previousRows)
             {
                 var old = oldStates.GetValueOrDefault(pair.Key);
@@ -320,7 +384,26 @@ public sealed partial class BankStatementImportService(PaymentContext db)
             }
             foreach (var operation in created.Where(item => item.LinkedInvoiceId.HasValue && item.MatchStatus == MoneyOperationMatchStatus.Matched))
             {
-                await MoneyOperationInvoiceAllocationService.ApplyAsync(db, operation, operation.LinkedInvoiceId!.Value, ct);
+                try
+                {
+                    await MoneyOperationInvoiceAllocationService.ApplyAsync(db, operation, operation.LinkedInvoiceId!.Value, ct);
+                }
+                catch (MoneyInvoiceAllocationException error) when (error.ClosedByReversal && tentativeMatches.TryGetValue(operation, out var row))
+                {
+                    // The reversal committed after candidate selection. Allocation
+                    // rejected before touching any payment, so keep the bank fact.
+                    operation.LinkedInvoiceId = null;
+                    operation.PaidInvoiceNumber = null;
+                    operation.PaidAccountName = null;
+                    operation.MatchedAt = null;
+                    operation.MatchStatus = MoneyOperationMatchStatus.ClarificationRequired;
+                    operation.MatchComment = error.Message;
+                    row.Message = error.Message;
+                    if (operation.Direction == MoneyOperationDirection.Income)
+                        operation.LateInvoiceReceipt = new BankLateInvoiceReceipt();
+                    ApplyAdvanceReviewHint(operation);
+                    continue;
+                }
                 // Allocation has saved and verified this graph. Later rows reload
                 // it under the same locks instead of retaining every invoice in a file.
                 foreach (var entry in db.ChangeTracker.Entries<Payment>().Where(entry => entry.Entity.InvoiceId == operation.LinkedInvoiceId
@@ -340,7 +423,12 @@ public sealed partial class BankStatementImportService(PaymentContext db)
                     MatchStatus = operation.MatchStatus,
                 });
             foreach (var row in db.ChangeTracker.Entries<BankStatementImportRow>().Where(entry => entry.Entity.BatchId == batch.Id).ToArray()) row.State = EntityState.Detached;
-            foreach (var operation in existing.Values) db.Entry(operation).State = EntityState.Detached;
+            foreach (var operation in existing.Values)
+            {
+                if (operation.LateInvoiceReceipt is { } lateReceipt) db.Entry(lateReceipt).State = EntityState.Detached;
+                db.Entry(operation).State = EntityState.Detached;
+            }
+            foreach (var refund in refunds.Values) db.Entry(refund.Receipt).State = EntityState.Detached;
         }
         var trackedBatch = db.BankStatementImportBatches.Local.FirstOrDefault(item => item.Id == batch.Id);
         if (trackedBatch is not null) db.Entry(trackedBatch).State = EntityState.Detached;
@@ -444,15 +532,21 @@ public sealed partial class BankStatementImportService(PaymentContext db)
                 && types.Contains(payment.Type) && payment.Status != PaymentStatus.Cancelled && payment.InvoiceId.HasValue)
             .Include(payment => payment.Invoice).Include(payment => payment.Client).Include(payment => payment.ExpenseClient)
             .Include(payment => payment.ExpenseLegalEntity).Include(payment => payment.Contract).ToListAsync(ct);
+        var invoiceIds = candidates.Select(payment => payment.InvoiceId!.Value).Distinct().ToArray();
+        var postedInvoiceIds = await PostedInvoiceAccrualReversal.InvoiceIds(db)
+            .Where(invoiceId => invoiceIds.Contains(invoiceId)).ToHashSetAsync(ct);
         return candidates.Select(payment => new BankStatementInvoiceCandidate(
             payment.Id, payment.InvoiceId!.Value, payment.Invoice?.Number ?? payment.Account ?? string.Empty, payment.Account,
             payment.Amount, payment.PaidAmount, payment.Status, payment.Type,
             payment.Type == PaymentType.Expense ? payment.ExpenseClientId ?? payment.ClientId : payment.ClientId,
             ResolveInvoiceCandidateCounterpartyName(payment), payment.CounterpartyName,
-            BuildInvoiceNumberTokenSet(payment.Invoice?.Number, payment.Account, payment.LegacyAccountNumber), BuildInvoiceNumberTokenSet(payment.Contract?.Number)))
+            BuildInvoiceNumberTokenSet(payment.Invoice?.Number, payment.Account, payment.LegacyAccountNumber), BuildInvoiceNumberTokenSet(payment.Contract?.Number))
+        {
+            HasPostedReversal = postedInvoiceIds.Contains(payment.InvoiceId.Value),
+        })
             .Where(candidate => tokens.Count == 0 || candidate.MatchingNumberTokens.Any(tokens.Contains)
                 || items.Any(item => item.Direction == MoneyOperationDirection.Income
-                    && Math.Abs(candidate.OutstandingAmount - item.Amount) <= 0.009m && NamesLookRelated(item.CounterpartyName, candidate.ClientName ?? candidate.CounterpartyName))).ToList();
+                    && Math.Abs(candidate.OutstandingBeforeReversal - item.Amount) <= 0.009m && NamesLookRelated(item.CounterpartyName, candidate.ClientName ?? candidate.CounterpartyName))).ToList();
     }
 
     private async Task<HashSet<string>> FindAmbiguousFactsAsync(

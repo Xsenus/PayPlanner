@@ -32,7 +32,7 @@ namespace PayPlanner.Api.Controllers;
 [DocumentSellerExceptionFilter]
 public partial class ActsController : ControllerBase
 {
-    private const string ActDocumentTemplatesSettingKey = "acts.documentTemplates";
+    private const string ActDocumentTemplatesSettingKey = ActDocumentPrint.SettingsKey;
     private const int ActDocumentTemplateHistoryObjectId = 3;
     private const string LegacyMainCompanySettingKey = "legalEntities.mainCompanyId";
     private const string MainCompanyIdsSettingKey = "legalEntities.mainCompanyIds";
@@ -350,6 +350,8 @@ public partial class ActsController : ControllerBase
         {
             invoice = await LoadAvailableActInvoiceAsync(request.InvoiceId.Value, ct);
             if (invoice is null) return (UnavailableActSource(), null, new CounterpartyOwner(null, null));
+            if (await _db.TerminationRemainderInvoices.AsNoTracking().AnyAsync(item => item.PaymentId == invoice.Id, ct))
+                return (Conflict(new { message = InvoicesController.LockedTerminationRemainder }), null, new CounterpartyOwner(null, null));
         }
         var owner = ResolveActOwner(request, invoice);
         var error = await ValidateActOwnerAsync(owner.ClientId, owner.LegalEntityId, invoice, currentAct, ct)
@@ -557,6 +559,11 @@ public partial class ActsController : ControllerBase
         return dto is null ? NotFound() : Ok(dto);
     }
 
+    internal const string LockedTerminationRemainderBasis = "По этому акту уже оформлен счёт на остаток. Изменение акта требует отдельной выверки.";
+
+    private Task<bool> HasTerminationRemainderBasisAsync(int actId, CancellationToken ct)
+        => _db.TerminationRemainderInvoices.AsNoTracking().AnyAsync(item => item.BasisActId == actId, ct);
+
     [HttpPost("{id:int}/send-to-signing")]
     public async Task<ActionResult<ActDto>> SendToSigning(int id, CancellationToken ct)
     {
@@ -565,21 +572,30 @@ public partial class ActsController : ControllerBase
             return forbidden;
         }
 
-        var act = await LoadActForWorkflowAsync(id, ct);
-        if (act is null)
+        return await FinancialSourceLease.RunAsync<ActDto>(_db, async lease =>
         {
-            return NotFound();
-        }
+            await lease.AcquireActRowsAsync([id], ct);
+            if (await RequireActsPermissionAsync(permission => permission.CanEdit, ct) is { } changedPermission)
+                return changedPermission;
+            var act = await LoadActForWorkflowAsync(id, ct);
+            if (act is null)
+            {
+                return NotFound();
+            }
 
-        var originalStatus = act.Status;
-        var originalWorkflowStatus = act.WorkflowStatus;
-        act.Status = ActStatus.Transferred;
-        act.WorkflowStatus = ActWorkflowStatus.OnSigning;
-        act.SentForSigningAt ??= DateTime.UtcNow;
-        act.UpdatedAt = DateTime.UtcNow;
-        await _db.SaveChangesAsync(ct);
-        await NotifyActChangedAsync(act, BuildActStatusChangeLabels(originalStatus, act.Status, originalWorkflowStatus, act.WorkflowStatus), ct);
-        return Ok(Map(act));
+            if (await HasTerminationRemainderBasisAsync(id, ct)) return Conflict(new { message = LockedTerminationRemainderBasis });
+
+            var originalStatus = act.Status;
+            var originalWorkflowStatus = act.WorkflowStatus;
+            act.Status = ActStatus.Transferred;
+            act.WorkflowStatus = ActWorkflowStatus.OnSigning;
+            act.SentForSigningAt ??= DateTime.UtcNow;
+            act.UpdatedAt = DateTime.UtcNow;
+            await _db.SaveChangesAsync(ct);
+            await lease.CommitAsync(ct);
+            await NotifyActChangedAsync(act, BuildActStatusChangeLabels(originalStatus, act.Status, originalWorkflowStatus, act.WorkflowStatus), ct);
+            return Ok(Map(act));
+        }, ct);
     }
 
     /// <summary>
@@ -600,10 +616,12 @@ public partial class ActsController : ControllerBase
             return NotFound();
         }
 
+        if (await HasTerminationRemainderBasisAsync(id, ct)) return Conflict(new { message = LockedTerminationRemainderBasis });
+
         try
         {
             await _documentSeller.UpdateSelectionAsync(act, request.CompanyId, request.BranchId, ct,
-                token => CanUseActSellerAsync(id, edit: true, token));
+                async token => await CanUseActSellerAsync(id, edit: true, token) && !await HasTerminationRemainderBasisAsync(id, token));
         }
         catch (SellerSelectionException error) { return BadRequest(new { message = error.Message }); }
         catch (SellerSnapshotConflictException error) { return Conflict(new { message = error.Message }); }
@@ -645,22 +663,31 @@ public partial class ActsController : ControllerBase
             return forbidden;
         }
 
-        var act = await LoadActForWorkflowAsync(id, ct);
-        if (act is null)
+        return await FinancialSourceLease.RunAsync<ActDto>(_db, async lease =>
         {
-            return NotFound();
-        }
+            await lease.AcquireActRowsAsync([id], ct);
+            if (await RequireActsPermissionAsync(permission => permission.CanEdit, ct) is { } changedPermission)
+                return changedPermission;
+            var act = await LoadActForWorkflowAsync(id, ct);
+            if (act is null)
+            {
+                return NotFound();
+            }
 
-        var originalStatus = act.Status;
-        var originalWorkflowStatus = act.WorkflowStatus;
-        act.Status = ActStatus.Created;
-        act.WorkflowStatus = ActWorkflowStatus.NotSigned;
-        act.SentForSigningAt = null;
-        act.SignedAt = null;
-        act.UpdatedAt = DateTime.UtcNow;
-        await _db.SaveChangesAsync(ct);
-        await NotifyActChangedAsync(act, BuildActStatusChangeLabels(originalStatus, act.Status, originalWorkflowStatus, act.WorkflowStatus), ct);
-        return Ok(Map(act));
+            if (await HasTerminationRemainderBasisAsync(id, ct)) return Conflict(new { message = LockedTerminationRemainderBasis });
+
+            var originalStatus = act.Status;
+            var originalWorkflowStatus = act.WorkflowStatus;
+            act.Status = ActStatus.Created;
+            act.WorkflowStatus = ActWorkflowStatus.NotSigned;
+            act.SentForSigningAt = null;
+            act.SignedAt = null;
+            act.UpdatedAt = DateTime.UtcNow;
+            await _db.SaveChangesAsync(ct);
+            await lease.CommitAsync(ct);
+            await NotifyActChangedAsync(act, BuildActStatusChangeLabels(originalStatus, act.Status, originalWorkflowStatus, act.WorkflowStatus), ct);
+            return Ok(Map(act));
+        }, ct);
     }
 
     [HttpPost("{id:int}/workflow-status")]
@@ -682,78 +709,87 @@ public partial class ActsController : ControllerBase
             return ValidationError(nameof(request.Status), "Unknown act workflow status.");
         }
 
-        var act = await LoadActForWorkflowAsync(id, ct);
-        if (act is null)
+        return await FinancialSourceLease.RunAsync<ActDto>(_db, async lease =>
         {
-            return NotFound();
-        }
-
-        var originalStatus = act.Status;
-        var originalWorkflowStatus = act.WorkflowStatus;
-        var reason = Normalize(request.Reason);
-        var statusChanged = !string.Equals(act.WorkflowStatus, workflowStatus, StringComparison.OrdinalIgnoreCase);
-        if (statusChanged)
-        {
-            var reasonError = await ValidateFinancialActionReasonAsync(reason, "изменения статуса акта", ct);
-            if (reasonError is not null)
+            await lease.AcquireActRowsAsync([id], ct);
+            if (await RequireActsPermissionAsync(permission => permission.CanEdit, ct) is { } changedPermission)
+                return changedPermission;
+            var act = await LoadActForWorkflowAsync(id, ct);
+            if (act is null)
             {
-                return reasonError;
+                return NotFound();
             }
 
-            ApplyAuditReason(reason);
-        }
+            if (workflowStatus != ActWorkflowStatus.Signed && await HasTerminationRemainderBasisAsync(id, ct)) return Conflict(new { message = LockedTerminationRemainderBasis });
 
-        var now = DateTime.UtcNow;
-        act.WorkflowStatus = workflowStatus;
-        act.UpdatedAt = now;
+            var originalStatus = act.Status;
+            var originalWorkflowStatus = act.WorkflowStatus;
+            var reason = Normalize(request.Reason);
+            var statusChanged = !string.Equals(act.WorkflowStatus, workflowStatus, StringComparison.OrdinalIgnoreCase);
+            if (statusChanged)
+            {
+                var reasonError = await ValidateFinancialActionReasonAsync(reason, "изменения статуса акта", ct);
+                if (reasonError is not null)
+                {
+                    return reasonError;
+                }
 
-        switch (workflowStatus)
-        {
-            case ActWorkflowStatus.Draft:
-            case ActWorkflowStatus.NotSigned:
-            case ActWorkflowStatus.RequiresClientSignature:
-            case ActWorkflowStatus.OnApproval:
-            case ActWorkflowStatus.Approved:
-            case ActWorkflowStatus.ApprovalRejected:
-            case ActWorkflowStatus.NeedsCorrection:
-                act.Status = ActStatus.Created;
-                act.SentForSigningAt = null;
-                act.SignedAt = null;
-                act.CancelledAt = null;
-                act.CancelledByUserId = null;
-                act.CancelledReason = null;
-                break;
-            case ActWorkflowStatus.OnSigning:
-                act.Status = ActStatus.Transferred;
-                act.SentForSigningAt ??= now;
-                act.SignedAt = null;
-                act.CancelledAt = null;
-                act.CancelledByUserId = null;
-                act.CancelledReason = null;
-                break;
-            case ActWorkflowStatus.Signed:
-                act.Status = ActStatus.Signed;
-                act.SentForSigningAt ??= now;
-                act.SignedAt ??= now;
-                act.CancelledAt = null;
-                act.CancelledByUserId = null;
-                act.CancelledReason = null;
-                break;
-            case ActWorkflowStatus.Cancelled:
-                act.Status = ActStatus.Terminated;
-                act.CancelledAt ??= now;
-                act.CancelledByUserId ??= User.GetUserId();
-                act.CancelledReason ??= reason ?? "Быстрая смена статуса документа";
-                break;
-        }
+                ApplyAuditReason(reason);
+            }
 
-        await _db.SaveChangesAsync(ct);
-        if (statusChanged)
-        {
-            await NotifyActChangedAsync(act, BuildActStatusChangeLabels(originalStatus, act.Status, originalWorkflowStatus, act.WorkflowStatus), ct);
-        }
+            var now = DateTime.UtcNow;
+            act.WorkflowStatus = workflowStatus;
+            act.UpdatedAt = now;
 
-        return Ok(Map(act));
+            switch (workflowStatus)
+            {
+                case ActWorkflowStatus.Draft:
+                case ActWorkflowStatus.NotSigned:
+                case ActWorkflowStatus.RequiresClientSignature:
+                case ActWorkflowStatus.OnApproval:
+                case ActWorkflowStatus.Approved:
+                case ActWorkflowStatus.ApprovalRejected:
+                case ActWorkflowStatus.NeedsCorrection:
+                    act.Status = ActStatus.Created;
+                    act.SentForSigningAt = null;
+                    act.SignedAt = null;
+                    act.CancelledAt = null;
+                    act.CancelledByUserId = null;
+                    act.CancelledReason = null;
+                    break;
+                case ActWorkflowStatus.OnSigning:
+                    act.Status = ActStatus.Transferred;
+                    act.SentForSigningAt ??= now;
+                    act.SignedAt = null;
+                    act.CancelledAt = null;
+                    act.CancelledByUserId = null;
+                    act.CancelledReason = null;
+                    break;
+                case ActWorkflowStatus.Signed:
+                    act.Status = ActStatus.Signed;
+                    act.SentForSigningAt ??= now;
+                    act.SignedAt ??= now;
+                    act.CancelledAt = null;
+                    act.CancelledByUserId = null;
+                    act.CancelledReason = null;
+                    break;
+                case ActWorkflowStatus.Cancelled:
+                    act.Status = ActStatus.Terminated;
+                    act.CancelledAt ??= now;
+                    act.CancelledByUserId ??= User.GetUserId();
+                    act.CancelledReason ??= reason ?? "Быстрая смена статуса документа";
+                    break;
+            }
+
+            await _db.SaveChangesAsync(ct);
+            await lease.CommitAsync(ct);
+            if (statusChanged)
+            {
+                await NotifyActChangedAsync(act, BuildActStatusChangeLabels(originalStatus, act.Status, originalWorkflowStatus, act.WorkflowStatus), ct);
+            }
+
+            return Ok(Map(act));
+        }, ct);
     }
 
     [HttpPost("{id:int}/cancel")]
@@ -776,26 +812,35 @@ public partial class ActsController : ControllerBase
         }
         ApplyAuditReason(reason);
 
-        var act = await LoadActForWorkflowAsync(id, ct);
-        if (act is null)
+        return await FinancialSourceLease.RunAsync<ActDto>(_db, async lease =>
         {
-            return NotFound();
-        }
+            await lease.AcquireActRowsAsync([id], ct);
+            if (await RequireActsPermissionAsync(permission => permission.CanEdit, ct) is { } changedPermission)
+                return changedPermission;
+            var act = await LoadActForWorkflowAsync(id, ct);
+            if (act is null)
+            {
+                return NotFound();
+            }
 
-        var originalStatus = act.Status;
-        var originalWorkflowStatus = act.WorkflowStatus;
-        var now = DateTime.UtcNow;
-        act.Status = ActStatus.Terminated;
-        act.WorkflowStatus = ActWorkflowStatus.Cancelled;
-        act.CancelledAt ??= now;
-        act.CancelledByUserId ??= User.GetUserId();
-        act.CancelledReason = reason;
-        act.Comment = AppendCancellationComment(act.Comment, reason, now);
-        act.UpdatedAt = now;
+            if (await HasTerminationRemainderBasisAsync(id, ct)) return Conflict(new { message = LockedTerminationRemainderBasis });
 
-        await _db.SaveChangesAsync(ct);
-        await NotifyActChangedAsync(act, BuildActStatusChangeLabels(originalStatus, act.Status, originalWorkflowStatus, act.WorkflowStatus), ct);
-        return Ok(Map(act));
+            var originalStatus = act.Status;
+            var originalWorkflowStatus = act.WorkflowStatus;
+            var now = DateTime.UtcNow;
+            act.Status = ActStatus.Terminated;
+            act.WorkflowStatus = ActWorkflowStatus.Cancelled;
+            act.CancelledAt ??= now;
+            act.CancelledByUserId ??= User.GetUserId();
+            act.CancelledReason = reason;
+            act.Comment = AppendCancellationComment(act.Comment, reason, now);
+            act.UpdatedAt = now;
+
+            await _db.SaveChangesAsync(ct);
+            await lease.CommitAsync(ct);
+            await NotifyActChangedAsync(act, BuildActStatusChangeLabels(originalStatus, act.Status, originalWorkflowStatus, act.WorkflowStatus), ct);
+            return Ok(Map(act));
+        }, ct);
     }
 
     [HttpPost("{id:int}/correction")]
@@ -841,6 +886,8 @@ public partial class ActsController : ControllerBase
         ApplyAuditReason(reason);
 
         await using var correctionTransaction = await DocumentSellerLease.BeginForCreationAsync(_db, ct);
+        await correctionTransaction.LockDocumentAsync(original, ct);
+        if (await HasTerminationRemainderBasisAsync(id, ct)) return Conflict(new { message = LockedTerminationRemainderBasis });
         var now = DateTime.UtcNow;
         var correction = new Act
         {
@@ -1267,6 +1314,7 @@ public partial class ActsController : ControllerBase
                 return NotFound();
             }
 
+            if (await HasTerminationRemainderBasisAsync(id, ct)) return Conflict(new { message = LockedTerminationRemainderBasis });
             var originalStatus = act.Status;
             var originalWorkflowStatus = act.WorkflowStatus;
             var sources = await ResolveAvailableActSourcesAsync(request, act, ct);
@@ -1345,6 +1393,7 @@ public partial class ActsController : ControllerBase
             if (act is null) return NotFound();
             await _db.Entry(act).ReloadAsync(ct);
             if (!await _db.Acts.ApplyActVisibility(visibility).AnyAsync(item => item.Id == id, ct)) return NotFound();
+            if (await HasTerminationRemainderBasisAsync(id, ct)) return Conflict(new { message = LockedTerminationRemainderBasis });
             await new ActAnnualNumberingService(_db).RaiseFloorAsync(act.Date, act.Number, ct);
             if (act.LineItems.Count > 0) _db.RemoveRange(act.LineItems);
 
@@ -1861,23 +1910,11 @@ public partial class ActsController : ControllerBase
         AuditDeletedByUserName = EF.Property<string?>(act, "DeletedByUserName"),
     };
 
-    private async Task<InvoiceDocumentTemplateSettingsDto> GetActDocumentTemplateSettingsAsync(CancellationToken ct)
-    {
-        var rawJson = await _db.SystemSettings
-            .AsNoTracking()
-            .Where(setting => setting.Key == ActDocumentTemplatesSettingKey)
-            .Select(setting => setting.Value)
-            .FirstOrDefaultAsync(ct);
-        var storage = ActDocumentTemplateEngine.Deserialize(rawJson);
-        return storage is null
-            ? ActDocumentTemplateEngine.CreateDefaultSettings()
-            : ActDocumentTemplateEngine.CreateResponse(storage);
-    }
+    private Task<InvoiceDocumentTemplateSettingsDto> GetActDocumentTemplateSettingsAsync(CancellationToken ct)
+        => ActDocumentPrint.ReadSettingsAsync(_db, ct);
 
     private static InvoiceDocumentTemplateDto SelectActDocumentTemplate(InvoiceDocumentTemplateSettingsDto settings)
-        => settings.Templates.FirstOrDefault(template =>
-               string.Equals(template.Key, settings.ActiveTemplateKey, StringComparison.OrdinalIgnoreCase))
-           ?? settings.Templates[0];
+        => ActDocumentPrint.SelectTemplate(settings);
 
     private static string? ValidateActDocumentTemplateSettings(ActDocumentTemplateEngine.ActDocumentTemplateSettingsStorage storage)
     {
@@ -1902,40 +1939,7 @@ public partial class ActsController : ControllerBase
             return null;
         }
 
-        return await _db.Acts
-            .AsNoTracking()
-            .ApplyActVisibility(visibility)
-            .Include(act => act.Client)
-                .ThenInclude(client => client!.Addresses)
-            .Include(act => act.Client)
-                .ThenInclude(client => client!.Passports)
-            .Include(act => act.LegalEntity)
-                .ThenInclude(entity => entity!.Addresses)
-            .Include(act => act.Responsible)
-            .Include(act => act.LineItems)
-            .Include(act => act.Invoice)
-                .ThenInclude(invoice => invoice!.Client)
-                    .ThenInclude(client => client!.Addresses)
-            .Include(act => act.Invoice)
-                .ThenInclude(invoice => invoice!.Client)
-                    .ThenInclude(client => client!.Passports)
-            .Include(act => act.Invoice)
-                .ThenInclude(invoice => invoice!.ExpenseClient)
-                    .ThenInclude(client => client!.Addresses)
-            .Include(act => act.Invoice)
-                .ThenInclude(invoice => invoice!.ExpenseClient)
-                    .ThenInclude(client => client!.Passports)
-            .Include(act => act.Invoice)
-                .ThenInclude(invoice => invoice!.LegalEntity)
-                    .ThenInclude(entity => entity!.Addresses)
-            .Include(act => act.Invoice)
-                .ThenInclude(invoice => invoice!.ExpenseLegalEntity)
-                    .ThenInclude(entity => entity!.Addresses)
-            .Include(act => act.Invoice)
-                .ThenInclude(invoice => invoice!.ClientCase)
-            .Include(act => act.Invoice)
-                .ThenInclude(invoice => invoice!.InvoiceClientCases)
-                    .ThenInclude(link => link.ClientCase)
+        return await ActDocumentPrint.IncludeDetails(_db.Acts.AsNoTracking().ApplyActVisibility(visibility))
             .FirstOrDefaultAsync(act => act.Id == id, ct);
     }
 
