@@ -13,6 +13,13 @@ internal static class ClientPassportAccess
     public static Task<(SectionAccessContext? Access, IActionResult? Failure)> ReadAsync(PaymentContext db, ClaimsPrincipal? actor, CancellationToken ct)
         => ResolveAsync(db, actor, false, ct);
 
+    public static async Task<bool> CanReadClientAsync(PaymentContext db, ClaimsPrincipal? actor, int clientId, CancellationToken ct)
+    {
+        var (access, _) = await ReadAsync(db, actor, ct);
+        return access is not null && await db.Clients.AsNoTracking().ApplyClientVisibility(access.Visibility)
+            .AnyAsync(client => client.Id == clientId, ct);
+    }
+
     private static async Task<(SectionAccessContext? Access, IActionResult? Failure)> ResolveAsync(PaymentContext db, ClaimsPrincipal? actor, bool write, CancellationToken ct)
     {
         var actorId = actor?.GetUserId();

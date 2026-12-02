@@ -130,12 +130,19 @@ public partial class ProviderSpecificSqlTests
     [InlineData("act-rollback-wrong-id")]
     [InlineData("act-rollback-without-id-guard")]
     [InlineData("act-rollback-early-number-scope")]
+    [InlineData("passport-backfill-wrong-provider")]
+    [InlineData("passport-backfill-unbounded")]
+    [InlineData("passport-backfill-wrong-checkpoint")]
+    [InlineData("passport-backfill-missing-checkpoint-lock")]
     public void ForUpdateRegistry_RejectsUnregisteredOrUnguardedSql(string mutation)
     {
         var root = FindRepositoryRoot();
         AssertRepositoryForUpdateSql(root);
         var relativePath = mutation switch
         {
+            "passport-backfill-wrong-provider" or "passport-backfill-unbounded"
+                or "passport-backfill-wrong-checkpoint" or "passport-backfill-missing-checkpoint-lock"
+                => "backend/Services/ClientPassportEncryptionBackfillService.cs",
             "act-delete-without-nowait" or "act-delete-wrong-provider" or "act-delete-without-transaction"
                 or "act-delete-wrong-id" or "act-delete-early-number-scope" => "backend/Controllers/ActsController.cs",
             "act-rollback-without-nowait" or "act-rollback-wrong-provider" or "act-rollback-without-transaction"
@@ -174,6 +181,10 @@ public partial class ProviderSpecificSqlTests
             ? "" : File.ReadAllText(Path.Combine(root, relativePath));
         var changed = mutation switch
         {
+            "passport-backfill-wrong-provider" => original.Replace("var postgres = _db.Database.IsNpgsql();", "var postgres = true;", StringComparison.Ordinal),
+            "passport-backfill-unbounded" => original.Replace("LIMIT {batchSize}", "LIMIT 1000000", StringComparison.Ordinal),
+            "passport-backfill-wrong-checkpoint" => original.Replace("WHERE \"Id\" > {checkpoint}", "WHERE \"Id\" > {checkpoint} OR TRUE", StringComparison.Ordinal),
+            "passport-backfill-missing-checkpoint-lock" => original.Replace("SELECT pg_advisory_xact_lock({BackfillLockNamespace}, hashtext({CheckpointKey}))", "SELECT 1", StringComparison.Ordinal),
             "act-delete-without-nowait" or "act-rollback-without-nowait"
                 => original.Replace("FOR UPDATE NOWAIT", "FOR UPDATE", StringComparison.Ordinal),
             "act-delete-wrong-provider" => original.Replace("if (_db.Database.IsNpgsql())", "if (true)", StringComparison.Ordinal),
@@ -836,9 +847,33 @@ public partial class ProviderSpecificSqlTests
             "challenge.ConsumedAt = now", "_db.ClientPortalSessions.Add(session)", "transaction.CommitAsync(ct)");
         Approve(portalPath, portalSource, "VerifyLoginAsync", verifyStart, verifyEnd, [verifyLock]);
 
-        Assert.Equal(112, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
+        const string passportPath = "backend/Services/ClientPassportEncryptionBackfillService.cs";
+        var passportSource = ReadSource(passportPath);
+        var backfillStart = passportSource.IndexOf("public async Task<ClientPassportEncryptionBackfillResult> RunBatchAsync(", StringComparison.Ordinal);
+        var backfillEnd = passportSource.IndexOf("private async Task<bool> ProtectPassportAsync(", StringComparison.Ordinal);
+        Assert.True(backfillStart >= 0 && backfillEnd > backfillStart);
+        var backfill = passportSource[backfillStart..backfillEnd];
+        const string backfillQueryStart = "? _db.ClientPassports.FromSqlInterpolated($\"\"\"";
+        const string backfillQueryEnd = "\"\"\").OrderBy(item => item.Id)";
+        AssertOrdered(backfill, "_configuration.GetValue(\"FieldEncryption:Enabled\", false)",
+            "_configuration.GetValue(\"FieldEncryption:ClientPassportBackfillEnabled\", false)",
+            "var batchSize = Math.Clamp(", "1,", "200);",
+            "var postgres = _db.Database.IsNpgsql();", "if (!postgres && !_db.Database.IsSqlite())",
+            "BeginTransactionAsync(", "postgres ? IsolationLevel.ReadCommitted : IsolationLevel.Serializable",
+            "if (postgres)", "SELECT pg_advisory_xact_lock({BackfillLockNamespace}, hashtext({CheckpointKey}))",
+            "var checkpoint = await ReadCheckpointAsync(ct);", "var batchQuery = postgres", backfillQueryStart,
+            backfillQueryEnd, "_db.ClientPassports.Where(item => item.Id > checkpoint)", ".Take(batchSize);",
+            "await batchQuery.AsNoTracking().ToListAsync(ct)", "await ProtectPassportAsync(passport, ct)",
+            "await WriteStateAsync", "await _db.SaveChangesAsync(ct)", "await transaction.CommitAsync(ct)");
+        Assert.Equal(
+            [backfillQueryStart, "SELECT *", "FROM \"ClientPassports\"", "WHERE \"Id\" > {checkpoint}",
+                "ORDER BY \"Id\"", "LIMIT {batchSize}", "FOR UPDATE"],
+            Method(backfill, backfillQueryStart, backfillQueryEnd).Trim().Split('\n').Select(line => line.Trim()));
+        Approve(passportPath, passportSource, "RunBatchAsync", backfillStart, backfillEnd, ["FOR UPDATE"]);
+
+        Assert.Equal(113, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
         Assert.Equal(129, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));
-        Assert.Equal(241, approved.Count);
+        Assert.Equal(242, approved.Count);
 
         // Exact identities include owner, method range, line and complete SQL call.
         // An extra statement in any other production file/method remains a failure.

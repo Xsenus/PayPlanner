@@ -1,6 +1,7 @@
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Npgsql;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using Xunit;
@@ -99,6 +100,93 @@ public sealed class ClientPassportEncryptionMigrationTests
             DeleteIfExists(databasePath);
             DeleteIfExists(databasePath + "-shm");
             DeleteIfExists(databasePath + "-wal");
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PostgreSqlPassportsSupportCleanMigrationAndPreserveLegacyValues(bool upgrade)
+    {
+        var configured = Environment.GetEnvironmentVariable("PAYPLANNER_TEST_POSTGRES");
+        Assert.False(string.IsNullOrWhiteSpace(configured));
+        var settings = new NpgsqlConnectionStringBuilder(configured) { Database = "postgres", Pooling = false };
+        Assert.Contains(settings.Host, new[] { "127.0.0.1", "localhost", "::1" });
+        Assert.Equal("payplanner_ci", settings.Username);
+
+        const string previous = "20260731200204_AddSmsProviderDeliveryStatusPostgres";
+        const string encryption = "20260731201635_AddClientPassportEncryptionColumnsPostgres";
+        var database = "pp_passport_migration_" + Guid.NewGuid().ToString("N");
+        await using var admin = new NpgsqlConnection(settings.ConnectionString);
+        await admin.OpenAsync();
+        await using (var role = new NpgsqlCommand("""
+            SELECT rolcreatedb AND NOT rolsuper AND NOT rolcreaterole
+            FROM pg_roles WHERE rolname = current_user;
+            """, admin))
+        {
+            Assert.Equal(true, await role.ExecuteScalarAsync());
+        }
+
+        await using (var create = new NpgsqlCommand($"CREATE DATABASE \"{database}\"", admin))
+            await create.ExecuteNonQueryAsync();
+        try
+        {
+            settings.Database = database;
+            var options = new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+                .UseNpgsql(settings.ConnectionString)
+                .ConfigureWarnings(warnings => warnings.Ignore(RelationalEventId.PendingModelChangesWarning))
+                .Options;
+            await using var context = new PostgreSqlPaymentContext(options);
+            if (upgrade)
+            {
+                await context.Database.MigrateAsync(previous);
+                await context.Database.ExecuteSqlRawAsync("""
+                    INSERT INTO "Clients"
+                        ("Address", "Company", "CreatedAt", "Email", "IsActive", "IsClientAndSupplier", "Name", "Notes", "Phone")
+                    VALUES
+                        ('', '', CURRENT_TIMESTAMP, 'passport-encryption@example.test', true, false, 'Тест шифрования паспорта', '', '');
+                    INSERT INTO "ClientPassports"
+                        ("ClientId", "Series", "Number", "IssuedBy", "IsPrimary", "CreatedAt")
+                    SELECT "Id", '4510', '123456', 'ОВД Тестового района', true, CURRENT_TIMESTAMP
+                    FROM "Clients" WHERE "Email" = 'passport-encryption@example.test';
+                    """);
+            }
+
+            await context.Database.MigrateAsync();
+            Assert.Contains(encryption, await context.Database.GetAppliedMigrationsAsync());
+            Assert.Empty(await context.Database.GetPendingMigrationsAsync());
+            var indexes = await context.Database.SqlQueryRaw<long>("""
+                SELECT count(*) AS "Value"
+                FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'ClientPassports'
+                AND indexname = 'IX_ClientPassports_ClientId_SeriesBlind_NumberBlind'
+                """).SingleAsync();
+            Assert.Equal(1L, indexes);
+
+            if (upgrade)
+            {
+                var passport = await context.ClientPassports.AsNoTracking().SingleAsync();
+                Assert.Equal("4510", passport.Series);
+                Assert.Equal("123456", passport.Number);
+                Assert.Equal("ОВД Тестового района", passport.IssuedBy);
+                Assert.Null(passport.SeriesEncrypted);
+                Assert.Null(passport.SeriesBlindIndex);
+                Assert.Null(passport.NumberEncrypted);
+                Assert.Null(passport.NumberBlindIndex);
+                Assert.Null(passport.IssuedByEncrypted);
+                Assert.Null(passport.IssuedAtEncrypted);
+                Assert.Null(passport.DepartmentCodeEncrypted);
+                Assert.Null(passport.BirthPlacePassportEncrypted);
+                Assert.Null(passport.BirthPlaceFiasEncrypted);
+            }
+            else
+            {
+                Assert.Empty(await context.ClientPassports.AsNoTracking().ToListAsync());
+            }
+        }
+        finally
+        {
+            await using var drop = new NpgsqlCommand($"DROP DATABASE \"{database}\"", admin);
+            await drop.ExecuteNonQueryAsync();
         }
     }
 

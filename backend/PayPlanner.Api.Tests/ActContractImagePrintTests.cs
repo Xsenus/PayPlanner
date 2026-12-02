@@ -147,6 +147,89 @@ public partial class ActContractImagePrintTests
         }
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Http_ActExportUsesLivePassportAccessForTheSelectedCounterparty(bool expenseAct, bool normalizedPassport)
+    {
+        await using var fixture = await CreateFixtureAsync();
+        var db = fixture.Db;
+        var invoice = fixture.Act.Invoice!;
+        var selected = invoice.Client!;
+        var other = new Client { Name = "Другой синтетический клиент", ResponsibleUserId = fixture.User.Id };
+        db.Clients.Add(other);
+        fixture.Act.Client = other;
+        invoice.Type = expenseAct ? PaymentType.Expense : PaymentType.Income;
+        var permission = new RolePermission
+        {
+            RoleId = fixture.User.RoleId,
+            Section = RolePermissionCatalog.Clients,
+            CanView = false,
+            ViewScope = DataVisibilityScope.Own,
+        };
+        db.RolePermissions.Add(permission);
+        await db.SaveChangesAsync();
+
+        const string selectedNumber = "PA-R341";
+        const string alternateNumber = "PA-A529";
+        const string regularAddress = "REGULAR-CLIENT-REGISTRATION";
+        const string protectedAddress = "PASSPORT-PRIVATE-LOCATION";
+        selected.Notes = $$"""__PP_CLIENT_PROFILE_V2__:{"registrationAddress":"LEGACY-CLIENT-ADDRESS","passportEntries":[{"number":"{{selectedNumber}}","registrationAddress":"{{protectedAddress}}","birthPlacePassport":"{{protectedAddress}}"}]}""";
+        other.Notes = $$"""__PP_CLIENT_PROFILE_V2__:{"passportNumber":"{{alternateNumber}}"}""";
+        db.AddressRecords.Add(new AddressRecord
+        {
+            ClientId = selected.Id,
+            IsPrimary = true,
+            Type = AddressType.Registration,
+            Value = regularAddress,
+        });
+        if (normalizedPassport)
+        {
+            db.ClientPassports.AddRange(
+                new ClientPassport { ClientId = selected.Id, Number = selectedNumber, BirthPlacePassport = protectedAddress, IsPrimary = true },
+                new ClientPassport { ClientId = other.Id, Number = alternateNumber, IsPrimary = true });
+        }
+        await db.SaveChangesAsync();
+
+        using var server = Server(fixture);
+        using var client = server.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Print-User", fixture.User.Id.ToString());
+        var passportPath = $"/api/clients/{selected.Id}/passport";
+        using (var denied = await client.GetAsync(passportPath))
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        await AssertExportAsync(false);
+
+        await db.RolePermissions.Where(item => item.Id == permission.Id)
+            .ExecuteUpdateAsync(update => update.SetProperty(item => item.CanView, true));
+        using (var permitted = await client.GetAsync(passportPath))
+            Assert.Equal(normalizedPassport ? HttpStatusCode.OK : HttpStatusCode.NoContent, permitted.StatusCode);
+        await AssertExportAsync(true);
+
+        await db.Clients.Where(item => item.Id == selected.Id)
+            .ExecuteUpdateAsync(update => update.SetProperty(item => item.ResponsibleUserId, (int?)null));
+        using (var hidden = await client.GetAsync(passportPath))
+            Assert.Equal(HttpStatusCode.NotFound, hidden.StatusCode);
+        using (var stillVisible = await client.GetAsync($"/api/clients/{other.Id}/passport"))
+            Assert.Equal(normalizedPassport ? HttpStatusCode.OK : HttpStatusCode.NoContent, stillVisible.StatusCode);
+        await AssertExportAsync(false);
+
+        async Task AssertExportAsync(bool includePassport)
+        {
+            foreach (var format in new[] { "html", "word" })
+            {
+                using var response = await client.GetAsync($"/api/acts/{fixture.Act.Id}/document?format={format}");
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                var html = await response.Content.ReadAsStringAsync();
+                Assert.Contains(regularAddress, html);
+                Assert.DoesNotContain(protectedAddress, html);
+                Assert.DoesNotContain(alternateNumber, html);
+                Assert.Equal(includePassport, html.Contains(selectedNumber, StringComparison.Ordinal));
+            }
+        }
+    }
+
     private static Task<IActionResult> Render(Fixture fixture, string section, string format = "html", bool? logo = null,
         bool? seal = null, bool? signature = null, bool? combined = null, PdfRecorder? pdf = null, CancellationToken ct = default)
     {

@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
@@ -14,6 +15,7 @@ using Microsoft.Extensions.Options;
 using PayPlanner.Api.Controllers;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Documents;
 using PayPlanner.Api.Services.Invoices;
@@ -115,18 +117,7 @@ public partial class InvoiceDocumentTemplateTests
     {
         await using var db = await CreateContextAsync();
         var fixture = await CreateImagePrintFixtureAsync(db);
-        using var server = new TestServer(new WebHostBuilder().ConfigureServices(services =>
-        {
-            services.AddSingleton(db);
-            services.AddSingleton<IEmailService>(new NoopEmailService());
-            services.AddSingleton<IFormRequirementsService>(new NoopFormRequirementsService());
-            services.AddAuthentication("image-test").AddScheme<AuthenticationSchemeOptions, ImagePrintAuthenticationHandler>("image-test", _ => { });
-            services.AddAuthorization();
-            services.AddControllers().AddApplicationPart(typeof(InvoicesController).Assembly);
-        }).Configure(app =>
-        {
-            app.UseRouting(); app.UseAuthentication(); app.UseAuthorization(); app.UseEndpoints(endpoints => endpoints.MapControllers());
-        }));
+        using var server = CreateInvoiceHttpServer(db);
         using var client = server.CreateClient();
         client.DefaultRequestHeaders.Add("X-Image-Test-User", fixture.User.Id.ToString());
         for (var mask = 0; mask < 8; mask++)
@@ -148,6 +139,131 @@ public partial class InvoiceDocumentTemplateTests
         using var anonymous = await client.GetAsync($"/api/invoices/{fixture.Id}/document?format=html&includeLogo=true");
         Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InvoiceDocuments_UseCurrentBuyerPassportPermissionAcrossPreviewAndExport(bool normalizedPassport)
+    {
+        await using var db = await CreateContextAsync();
+        var paymentId = await CreateInvoiceDocumentFixtureAsync(db, normalizedPassport);
+        const string templateKey = "passport-scope";
+        var templates = await CreateController(db, isAdmin: true).UpsertDocumentTemplateSettings(
+            new InvoiceDocumentTemplateSettingsRequest
+            {
+                ActiveTemplateKey = InvoiceDocumentTemplateEngine.DefaultTemplateKey,
+                Templates =
+                [
+                    new InvoiceDocumentTemplateRequest
+                    {
+                        Key = InvoiceDocumentTemplateEngine.DefaultTemplateKey,
+                        Name = "Стандартный счёт",
+                        Html = InvoiceDocumentTemplateEngine.DefaultTemplateHtml,
+                    },
+                    new InvoiceDocumentTemplateRequest
+                    {
+                        Key = templateKey,
+                        Name = "Проверка паспортных реквизитов",
+                        Html = "<html><body>{{buyer.name}}|{{buyer.passport}}|{{buyer.requisites}}|{{buyer.requisitesHtml}}</body></html>",
+                    },
+                ],
+            },
+            CancellationToken.None);
+        Assert.IsType<OkObjectResult>(templates.Result);
+
+        var viewer = await CreateAccountsUserAsync(db, "invoice-passport-own", canExport: true);
+        var permission = await AddInvoicePassportPermissionAsync(db, viewer, canView: false, viewScope: DataVisibilityScope.Own);
+        var buyer = await db.Clients.SingleAsync();
+        const string legacyNumber = "715294";
+        const string normalizedNumber = "963852";
+        buyer.ResponsibleUserId = viewer.Id;
+        buyer.Notes = """__PP_CLIENT_PROFILE_V2__:{"passportSeries":"CK27","passportNumber":"715294"}""";
+        if (normalizedPassport)
+        {
+            var passport = await db.ClientPassports.SingleAsync();
+            passport.Number = normalizedNumber;
+        }
+        await db.SaveChangesAsync();
+
+        using var server = CreateInvoiceHttpServer(db);
+        using var client = server.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Image-Test-User", viewer.Id.ToString());
+        var invoicePath = $"/api/invoices/{paymentId}";
+        var passportPath = $"/api/clients/{buyer.Id}/passport";
+
+        using (var denied = await client.GetAsync(passportPath))
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        await AssertDocumentVisibilityAsync(false);
+
+        await db.RolePermissions.Where(item => item.Id == permission.Id)
+            .ExecuteUpdateAsync(update => update.SetProperty(item => item.CanView, true));
+        using (var permitted = await client.GetAsync(passportPath))
+            Assert.Equal(normalizedPassport ? HttpStatusCode.OK : HttpStatusCode.NoContent, permitted.StatusCode);
+        await AssertDocumentVisibilityAsync(true);
+
+        await db.Clients.Where(item => item.Id == buyer.Id)
+            .ExecuteUpdateAsync(update => update.SetProperty(item => item.ResponsibleUserId, (int?)null));
+        using (var outOfScope = await client.GetAsync(passportPath))
+            Assert.Equal(HttpStatusCode.NotFound, outOfScope.StatusCode);
+        await AssertDocumentVisibilityAsync(false);
+
+        async Task AssertDocumentVisibilityAsync(bool includePassport)
+        {
+            foreach (var path in new[] { "/preview", "/document?format=html", $"/document?format=html&templateKey={templateKey}" })
+            {
+                using var response = await client.GetAsync(invoicePath + path);
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                var html = await response.Content.ReadAsStringAsync();
+                AssertPassportText(html, includePassport);
+                if (path.EndsWith(templateKey, StringComparison.Ordinal))
+                {
+                    var tokenValue = normalizedPassport ? $"Паспорт 1234 № {normalizedNumber}" : $"Паспорт CK27 № {legacyNumber}";
+                    Assert.Equal(includePassport, html.Contains($"|{tokenValue}", StringComparison.Ordinal));
+                }
+            }
+
+            using var word = await client.GetAsync(invoicePath + "/document?format=word");
+            Assert.Equal(HttpStatusCode.OK, word.StatusCode);
+            using var package = new ZipArchive(new MemoryStream(await word.Content.ReadAsByteArrayAsync()));
+            using var reader = new StreamReader(package.GetEntry("word/afchunk.html")!.Open());
+            AssertPassportText(await reader.ReadToEndAsync(), includePassport);
+        }
+
+        void AssertPassportText(string document, bool includePassport)
+        {
+            Assert.Contains("Тестовый клиент", document);
+            Assert.Equal(normalizedPassport && includePassport, document.Contains(normalizedNumber, StringComparison.Ordinal));
+            Assert.Equal(!normalizedPassport && includePassport, document.Contains(legacyNumber, StringComparison.Ordinal));
+        }
+    }
+
+    private static async Task<RolePermission> AddInvoicePassportPermissionAsync(PaymentContext db, User user, bool canView, string viewScope)
+    {
+        var permission = new RolePermission
+        {
+            RoleId = user.RoleId,
+            Section = RolePermissionCatalog.Clients,
+            CanView = canView,
+            ViewScope = viewScope,
+        };
+        db.RolePermissions.Add(permission);
+        await db.SaveChangesAsync();
+        return permission;
+    }
+
+    private static TestServer CreateInvoiceHttpServer(PaymentContext db)
+        => new TestServer(new WebHostBuilder().ConfigureServices(services =>
+        {
+            services.AddSingleton(db);
+            services.AddSingleton<IEmailService>(new NoopEmailService());
+            services.AddSingleton<IFormRequirementsService>(new NoopFormRequirementsService());
+            services.AddAuthentication("image-test").AddScheme<AuthenticationSchemeOptions, ImagePrintAuthenticationHandler>("image-test", _ => { });
+            services.AddAuthorization();
+            services.AddControllers().AddApplicationPart(typeof(InvoicesController).Assembly);
+        }).Configure(app =>
+        {
+            app.UseRouting(); app.UseAuthentication(); app.UseAuthorization(); app.UseEndpoints(endpoints => endpoints.MapControllers());
+        }));
 
     private sealed class ImagePrintPdfRecorder : IInvoiceDocumentPdfService
     {

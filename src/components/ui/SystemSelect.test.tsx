@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { SystemSelect } from './SystemSelect';
@@ -23,6 +24,42 @@ function ControlledSelect({ onValue }: { onValue?: (value: string) => void }) {
 }
 
 describe('SystemSelect', () => {
+  it('не перехватывает фокус после Escape, если пользователь уже открыл другой список', async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <label htmlFor="profile-gender">Пол</label>
+        <SystemSelect id="profile-gender" aria-label="Пол" value=""><option value="">Не указан</option></SystemSelect>
+        <label htmlFor="profile-family">Семейное положение</label>
+        <SystemSelect id="profile-family" aria-label="Семейное положение" value=""><option value="">Не указано</option></SystemSelect>
+      </>,
+    );
+    const callbacks: FrameRequestCallback[] = [];
+    const animationFrame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      callbacks.push(callback);
+      return callbacks.length;
+    });
+    try {
+      const gender = screen.getByRole('combobox', { name: /^Пол\./ });
+      const family = screen.getByRole('combobox', { name: /^Семейное положение\./ });
+      await user.click(screen.getByText('Пол', { selector: 'label' }));
+      expect(gender.getAttribute('aria-expanded')).toBe('true');
+      await user.keyboard('{Escape}');
+      expect(gender.getAttribute('aria-expanded')).toBe('false');
+      expect(callbacks).toHaveLength(1);
+
+      await user.click(screen.getByText('Семейное положение', { selector: 'label' }));
+      expect(family.getAttribute('aria-expanded')).toBe('true');
+      act(() => callbacks.shift()!(performance.now()));
+      expect(document.activeElement).not.toBe(gender);
+
+      await user.keyboard('{Escape}');
+      expect(family.getAttribute('aria-expanded')).toBe('false');
+    } finally {
+      animationFrame.mockRestore();
+    }
+  });
+
   it('показывает системный список и сохраняет интерфейс нативного onChange', () => {
     const onValue = vi.fn();
     render(<ControlledSelect onValue={onValue} />);

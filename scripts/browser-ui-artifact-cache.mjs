@@ -1,31 +1,42 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const schema = 1;
 const digest = value => createHash('sha256').update(value).digest('hex');
 
+function isInside(root, path) {
+  const rel = relative(root, path);
+  return Boolean(rel && rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel));
+}
+
 function ownedPath(root, name) {
   const path = resolve(root, name);
-  const rel = relative(resolve(root), path);
-  assert.ok(rel && rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel), 'Artifact path must stay inside its cache.');
+  assert.ok(isInside(resolve(root), path), 'Artifact path must stay inside its cache.');
   return path;
 }
 
 /** Content hashes, not mtimes: a restored timestamp must not qualify changed code. */
-export async function hashFileTree(root, paths, { excludedDirectories = [] } = {}) {
+export async function hashFileTree(root, paths, { excludedDirectories = [], allowDependencyExecutableLinks = false } = {}) {
   const excluded = new Set(excludedDirectories.map(path => resolve(root, path)));
+  const dependencyRoot = resolve(root, 'node_modules');
   const files = [];
   const directories = [];
   function visit(path, info) {
     if (excluded.has(resolve(path))) return;
-    // npm ci installs ordinary files here. Reject linked dependencies rather than
-    // silently qualifying only a link while its external target can change.
-    assert.ok(!info.isSymbolicLink(), 'Browser build input/output cannot be a symbolic link: ' + relative(root, path));
-    if (info.isDirectory()) directories.push(path);
-    else if (info.isFile()) files.push(path);
+    if (info.isSymbolicLink()) {
+      const parent = dirname(path);
+      // npm on Unix creates file links in nested node_modules/.bin directories.
+      assert.ok(
+        allowDependencyExecutableLinks && isInside(dependencyRoot, path)
+          && basename(parent) === '.bin' && basename(dirname(parent)) === 'node_modules',
+        'Browser build input/output cannot be a symbolic link: ' + relative(root, path),
+      );
+      files.push({ path, link: true });
+    } else if (info.isDirectory()) directories.push(path);
+    else if (info.isFile()) files.push({ path });
   }
   for (const path of [...new Set(paths.map(path => resolve(root, path)))].sort()) {
     let info;
@@ -41,13 +52,25 @@ export async function hashFileTree(root, paths, { excludedDirectories = [] } = {
       for (const entry of await readdir(directory, { withFileTypes: true })) visit(join(directory, entry.name), entry);
     }));
   }
+  const resolvedDependencies = files.some(file => file.link) ? await realpath(dependencyRoot) : null;
   const result = new Array(files.length);
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(12, files.length) }, async () => {
     while (next < files.length) {
       const index = next++;
-      const bytes = await readFile(files[index]);
-      result[index] = { path: relative(root, files[index]).split(sep).join('/'), bytes: bytes.length, sha256: digest(bytes) };
+      const { path, link } = files[index];
+      const entryPath = relative(root, path).split(sep).join('/');
+      let target = path;
+      let linkIdentity;
+      if (link) {
+        const linkTarget = await readlink(path);
+        target = await realpath(resolve(dirname(path), linkTarget));
+        assert.ok(isInside(resolvedDependencies, target) && (await lstat(target)).isFile(),
+          'Browser dependency executable link must target an ordinary file inside node_modules: ' + entryPath);
+        linkIdentity = { linkTarget, resolvedTarget: relative(resolvedDependencies, target).split(sep).join('/') };
+      }
+      const bytes = await readFile(target);
+      result[index] = { path: entryPath, bytes: bytes.length, sha256: digest(bytes), ...linkIdentity };
     }
   }));
   return result.sort((left, right) => left.path.localeCompare(right.path, 'en'));
@@ -59,6 +82,7 @@ export async function fingerprintBrowserInputs(root, extra = {}) {
     'scripts/synthetic-browser-ui.mjs', 'scripts/case-browser-fixture-entry.mjs',
     ...topLevel.filter(name => /^(?:index\.html|package(?:-lock)?\.json|\.npmrc|\.browserslistrc|\.env(?:\..*)?|(?:vite|postcss|tailwind)\.config\.[^.]+|tsconfig(?:\.[^.]+)?\.json)$/.test(name))];
   const files = await hashFileTree(root, paths, {
+    allowDependencyExecutableLinks: true,
     // These are generated caches, never package implementation inputs. In
     // particular the artifact must not recursively fingerprint itself.
     excludedDirectories: ['node_modules/.cache', 'node_modules/.vite', 'node_modules/.vite-temp', 'node_modules/.bin'],

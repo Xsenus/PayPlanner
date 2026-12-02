@@ -571,27 +571,27 @@
     },
     {
       "Path": "backend/Services/Clients/ClientPassportAccess.cs",
-      "SourceSha256": "dc194a29648af69d8e003f925e8303059f76863edc894052e9889390df35c9f5",
+      "SourceSha256": "39e130d79ecb76f8e30c6d86f25d9beb43d6b9fa75629ccc5bcd148b465a2015",
       "HasDirectProviderGuard": true,
       "Statements": [
         {
           "Method": "ResolveAsync",
-          "Line": 31,
+          "Line": 38,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"Roles\\\" WHERE \\\"Id\\\" = (SELECT \\\"RoleId\\\" FROM \\\"Users\\\" WHERE \\\"Id\\\" = {actorId.Value}) FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "WriteAsync",
-          "Line": 60,
+          "Line": 67,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"Clients\\\" WHERE \\\"Id\\\" = {clientId} FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "WriteAsync",
-          "Line": 62,
+          "Line": 69,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"Users\\\" WHERE \\\"Id\\\" = {owner} FOR SHARE NOWAIT\", ct);"
         },
         {
           "Method": "WriteAsync",
-          "Line": 63,
+          "Line": 70,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientPassports\\\" WHERE \\\"ClientId\\\" = {clientId} ORDER BY \\\"Id\\\" FOR UPDATE NOWAIT\", ct);"
         }
       ]

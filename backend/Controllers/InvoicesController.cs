@@ -18,6 +18,7 @@ using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Banking;
+using PayPlanner.Api.Services.Clients;
 using PayPlanner.Api.Services.Companies;
 using PayPlanner.Api.Services.Documents;
 using PayPlanner.Api.Services.Invoices;
@@ -3431,9 +3432,7 @@ public partial class InvoicesController : ControllerBase
         var settings = await GetInvoiceDocumentTemplateSettingsAsync(ct);
         var template = SelectInvoiceDocumentTemplate(settings, null);
         var mainCompany = await ResolveInvoiceSellerAsync(payment, await LoadMainCompanyAsync(ct), false, ct);
-        var html = InvoiceDocumentTemplateEngine.RenderHtml(
-            template.Html, payment, installmentContext.LineItems, mainCompany,
-            false, installmentContext.ScheduleHtml);
+        var html = await RenderInvoiceDocumentAsync(template.Html, payment, installmentContext, mainCompany, false, null, ct);
         return Content(html, "text/html; charset=utf-8");
     }
 
@@ -3514,15 +3513,8 @@ public partial class InvoicesController : ControllerBase
             ? null : await _documentSeller.ReadImagePrintDefaultsAsync(payment, ct);
         var imageOptions = DocumentImagePrintOptions.WithDefaults(defaults, true, documentSettings.PrintWithSignatureAndSealByDefault,
             includeSignatureAndSeal, includeLogo, includeSeal, includeSignature);
-        var documentHtml = imageOptions is null ? InvoiceDocumentTemplateEngine.RenderHtml(
-            template.Html,
-            payment,
-            installmentDocumentContext.LineItems,
-            mainCompany,
-            shouldIncludeSignatureAndSeal,
-            installmentDocumentContext.ScheduleHtml)
-            : InvoiceDocumentTemplateEngine.RenderHtml(template.Html, payment, installmentDocumentContext.LineItems,
-                mainCompany, imageOptions, installmentDocumentContext.ScheduleHtml);
+        var documentHtml = await RenderInvoiceDocumentAsync(template.Html, payment, installmentDocumentContext,
+            mainCompany, shouldIncludeSignatureAndSeal, imageOptions, ct);
 
         if (normalizedFormat == "html")
         {
@@ -3596,15 +3588,8 @@ public partial class InvoicesController : ControllerBase
         var mainCompany = await ResolveInvoiceSellerAsync(payment, await LoadMainCompanyAsync(ct), true, ct);
         var shouldIncludeSignatureAndSeal = includeSignatureAndSeal ?? documentSettings.PrintWithSignatureAndSealByDefault;
         var imageOptions = includeSignatureAndSeal.HasValue ? null : await _documentSeller.ReadImagePrintDefaultsAsync(payment, ct);
-        var documentHtml = imageOptions is null ? InvoiceDocumentTemplateEngine.RenderHtml(
-            template.Html,
-            payment,
-            installmentDocumentContext.LineItems,
-            mainCompany,
-            shouldIncludeSignatureAndSeal,
-            installmentDocumentContext.ScheduleHtml)
-            : InvoiceDocumentTemplateEngine.RenderHtml(template.Html, payment, installmentDocumentContext.LineItems,
-                mainCompany, imageOptions, installmentDocumentContext.ScheduleHtml);
+        var documentHtml = await RenderInvoiceDocumentAsync(template.Html, payment, installmentDocumentContext,
+            mainCompany, shouldIncludeSignatureAndSeal, imageOptions, ct);
 
         var documentNumber = payment.Invoice?.Number ?? payment.Account;
         byte[] bytes;
@@ -3752,15 +3737,8 @@ public partial class InvoicesController : ControllerBase
         var template = SelectInvoiceDocumentTemplate(documentSettings, null);
         var mainCompany = await ResolveInvoiceSellerAsync(payment, await LoadMainCompanyAsync(ct), true, ct);
         var imageOptions = await _documentSeller.ReadImagePrintDefaultsAsync(payment, ct);
-        var documentHtml = imageOptions is null ? InvoiceDocumentTemplateEngine.RenderHtml(
-            template.Html,
-            payment,
-            installmentDocumentContext.LineItems,
-            mainCompany,
-            documentSettings.PrintWithSignatureAndSealByDefault,
-            installmentDocumentContext.ScheduleHtml)
-            : InvoiceDocumentTemplateEngine.RenderHtml(template.Html, payment, installmentDocumentContext.LineItems,
-                mainCompany, imageOptions, installmentDocumentContext.ScheduleHtml);
+        var documentHtml = await RenderInvoiceDocumentAsync(template.Html, payment, installmentDocumentContext,
+            mainCompany, documentSettings.PrintWithSignatureAndSealByDefault, imageOptions, ct);
         byte[] bytes;
         string fileName;
         string contentType;
@@ -3820,6 +3798,16 @@ public partial class InvoicesController : ControllerBase
             contentType);
 
         return Ok(new { sent = true, recipient = email, fileName, format = normalizedFormat });
+    }
+
+    private async Task<string> RenderInvoiceDocumentAsync(string templateHtml, Payment payment,
+        InvoiceDocumentInstallmentContext installmentContext, LegalEntity? mainCompany,
+        bool includeSignatureAndSeal, DocumentImagePrintOptions? imageOptions, CancellationToken ct)
+    {
+        var buyerClientId = InvoiceDocumentTemplateEngine.GetBuyerPassportClientId(payment);
+        var includeBuyerPassport = buyerClientId is int clientId && await ClientPassportAccess.CanReadClientAsync(_db, User, clientId, ct);
+        return InvoiceDocumentTemplateEngine.RenderForBuyer(templateHtml, payment, installmentContext.LineItems,
+            mainCompany, imageOptions is null && includeSignatureAndSeal, installmentContext.ScheduleHtml, imageOptions, includeBuyerPassport);
     }
 
     private Task<byte[]> RenderInvoicePdfAsync(string documentHtml, CancellationToken ct)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Briefcase, Loader2, LogOut, MessageSquare, Search, ShieldCheck, UserRound } from 'lucide-react';
 
 import {
@@ -8,7 +8,7 @@ import {
   type ClientPortalLoginPreview,
   type ClientPortalProfile,
 } from '../../services/api';
-import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { getClientPortalChallengeId } from '../../utils/clientPortalRoute';
 import { formatMediumRussianDate } from '../../utils/dateUtils';
 import { ClientPortalCaseDetails } from './ClientPortalCaseDetails';
@@ -36,23 +36,64 @@ export function ClientPortalPage() {
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
+  const [appliedFilters, setAppliedFilters] = useState({ search: '', status: '' });
   const [profile, setProfile] = useState<ClientPortalProfile | null>(null);
   const [downloadingDocumentId, setDownloadingDocumentId] = useState<string | null>(null);
   const [maxLinking, setMaxLinking] = useState(false);
+  const sessionGeneration = useRef(0);
+  const homeRequest = useRef(0);
+  const caseRequest = useRef(0);
 
-  const loadHome = useCallback(async (nextSearch = '', nextStatus = '') => {
+  const clearSession = useCallback((message: string) => {
+    sessionGeneration.current++;
+    setHome(null);
+    setSelectedCase(null);
+    setProfile(null);
+    setPreview(null);
+    setOtp('');
+    setLoading(false);
+    setDownloadingDocumentId(null);
+    setMaxLinking(false);
+    setError(message);
+  }, []);
+
+  const handleSessionFailure = useCallback((cause: unknown) => {
+    if (!isHttpErrorStatus(cause, 401)) return false;
+    clearSession('Сессия завершилась. Войдите в кабинет ещё раз.');
+    return true;
+  }, [clearSession]);
+
+  const loadHome = useCallback(async (nextSearch = '', nextStatus = '', page = 1) => {
+    const generation = sessionGeneration.current;
+    const request = ++homeRequest.current;
+    const isCurrent = () => generation === sessionGeneration.current && request === homeRequest.current;
+    caseRequest.current++;
+    setSelectedCase(null);
     setLoading(true);
     setError(null);
     try {
-      setHome(await apiService.getClientPortalHome(1, 20, nextSearch, nextStatus));
+      let nextHome = await apiService.getClientPortalHome(page, 20, nextSearch, nextStatus);
+      if (!isCurrent()) return;
+      const lastPage = Math.max(1, Math.ceil(nextHome.total / nextHome.pageSize));
+      if (page > lastPage) {
+        nextHome = await apiService.getClientPortalHome(lastPage, 20, nextSearch, nextStatus);
+        if (!isCurrent()) return;
+      }
+      setHome(nextHome);
+      setAppliedFilters({ search: nextSearch, status: nextStatus });
       setPreview(null);
       window.history.replaceState(null, '', '/portal');
     } catch (err) {
+      if (!isCurrent() || handleSessionFailure(err)) return;
+      if (isHttpErrorStatus(err, 403) || isHttpErrorStatus(err, 404)) {
+        clearSession('Клиентский кабинет недоступен.');
+        return;
+      }
       setError(extractDisplayErrorMessage(err, 'Войдите по ссылке из письма.'));
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, []);
+  }, [clearSession, handleSessionFailure]);
 
   useEffect(() => {
     document.title = 'Клиентский кабинет';
@@ -85,20 +126,36 @@ export function ClientPortalPage() {
   };
 
   const openCase = async (publicId: string) => {
+    const generation = sessionGeneration.current;
+    const request = ++caseRequest.current;
+    const isCurrent = () => generation === sessionGeneration.current && request === caseRequest.current;
+    setSelectedCase(null);
     setError(null);
     try {
-      setSelectedCase(await apiService.getClientPortalCase(publicId));
+      const details = await apiService.getClientPortalCase(publicId);
+      if (isCurrent()) setSelectedCase(details);
     } catch (err) {
+      if (!isCurrent() || handleSessionFailure(err)) return;
+      if (isHttpErrorStatus(err, 403) || isHttpErrorStatus(err, 404)) {
+        setHome((current) => current && {
+          ...current,
+          items: current.items.filter((item) => item.publicId !== publicId),
+          upcomingActions: current.upcomingActions?.filter((item) => item.casePublicId !== publicId),
+        });
+      }
       setError(extractDisplayErrorMessage(err, 'Дело недоступно.'));
     }
   };
 
   const downloadDocument = async (publicId: string, fileName: string) => {
+    const generation = sessionGeneration.current;
     setDownloadingDocumentId(publicId);
     setError(null);
     try {
       const grant = await apiService.createClientPortalDocumentGrant(publicId);
+      if (generation !== sessionGeneration.current) return;
       const blob = await apiService.downloadClientPortalDocument(publicId, grant.grantToken);
+      if (generation !== sessionGeneration.current) return;
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
@@ -107,9 +164,16 @@ export function ClientPortalPage() {
       link.click();
       URL.revokeObjectURL(url);
     } catch (err) {
+      if (generation !== sessionGeneration.current || handleSessionFailure(err)) return;
+      if (isHttpErrorStatus(err, 403) || isHttpErrorStatus(err, 404)) {
+        setSelectedCase((current) => current && {
+          ...current,
+          documents: current.documents.filter((document) => document.publicId !== publicId),
+        });
+      }
       setError(extractDisplayErrorMessage(err, 'Не удалось скачать документ.'));
     } finally {
-      setDownloadingDocumentId(null);
+      if (generation === sessionGeneration.current) setDownloadingDocumentId(null);
     }
   };
 
@@ -118,29 +182,48 @@ export function ClientPortalPage() {
       setProfile(null);
       return;
     }
+    const generation = sessionGeneration.current;
     try {
-      setProfile(await apiService.getClientPortalProfile());
+      const result = await apiService.getClientPortalProfile();
+      if (generation === sessionGeneration.current) setProfile(result);
     } catch (err) {
+      if (generation !== sessionGeneration.current || handleSessionFailure(err)) return;
       setError(extractDisplayErrorMessage(err, 'Не удалось открыть профиль.'));
     }
   };
 
   const connectMax = async () => {
+    const generation = sessionGeneration.current;
     setMaxLinking(true);
     setError(null);
     try {
       const link = await apiService.createClientPortalMaxLink();
+      if (generation !== sessionGeneration.current) return;
       if (!link.deepLinkUrl) throw new Error('Ссылка MAX временно недоступна.');
       window.open(link.deepLinkUrl, '_blank', 'noopener,noreferrer');
     } catch (err) {
+      if (generation !== sessionGeneration.current || handleSessionFailure(err)) return;
       setError(extractDisplayErrorMessage(err, 'Не удалось начать подключение MAX.'));
     } finally {
-      setMaxLinking(false);
+      if (generation === sessionGeneration.current) setMaxLinking(false);
     }
   };
 
-  if (loading) {
-    return <main className="grid min-h-screen place-items-center bg-slate-50"><Loader2 className="h-7 w-7 animate-spin text-blue-600" /></main>;
+  const logout = async (all = false) => {
+    const generation = sessionGeneration.current;
+    try {
+      await (all ? apiService.logoutClientPortal(true) : apiService.logoutClientPortal());
+      if (generation === sessionGeneration.current) {
+        clearSession('Вы вышли из клиентского кабинета. Для входа откройте приглашение.');
+      }
+    } catch (err) {
+      if (generation !== sessionGeneration.current || handleSessionFailure(err)) return;
+      setError(extractDisplayErrorMessage(err, 'Не удалось завершить сессию. Повторите выход.'));
+    }
+  };
+
+  if (!home && loading) {
+    return <main className="grid min-h-screen place-items-center bg-slate-50" aria-busy="true"><Loader2 className="h-7 w-7 animate-spin text-blue-600" /></main>;
   }
 
   if (preview) {
@@ -179,6 +262,9 @@ export function ClientPortalPage() {
     );
   }
 
+  const pageCount = Math.max(1, Math.ceil(home.total / home.pageSize));
+  const displayedStatuses = [...new Set([status, ...home.items.map((item) => item.status)].filter(Boolean))];
+
   return (
     <main className="min-h-screen bg-slate-50 px-3 py-4 sm:px-5">
       <div className="mx-auto max-w-6xl space-y-3">
@@ -186,7 +272,7 @@ export function ClientPortalPage() {
           <div><div className="text-xs font-semibold uppercase tracking-[0.14em] text-blue-600">ЭлитПраво CRM</div><h1 className="text-xl font-semibold text-slate-950">Клиентский кабинет</h1><p className="text-sm text-slate-500">{home.displayName}</p></div>
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={() => void toggleProfile()} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-700"><UserRound className="h-4 w-4" /> Профиль</button>
-            <button type="button" onClick={() => void apiService.logoutClientPortal().finally(() => window.location.reload())} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-700"><LogOut className="h-4 w-4" /> Выйти</button>
+            <button type="button" onClick={() => void logout()} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-700"><LogOut className="h-4 w-4" /> Выйти</button>
           </div>
         </header>
         {profile ? (
@@ -197,7 +283,7 @@ export function ClientPortalPage() {
           {profile.securityNotificationsEnabled ? <div className="mt-1 text-xs text-emerald-700">Уведомления безопасности о новых входах включены.</div> : null}
             <div className="mt-3 flex flex-wrap gap-2">
               <button type="button" disabled={maxLinking} onClick={() => void connectMax()} className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 bg-white px-3 py-2 text-xs font-semibold text-violet-700 disabled:opacity-60"><MessageSquare className="h-3.5 w-3.5" />{maxLinking ? 'Открываем…' : 'Подключить MAX'}</button>
-              <button type="button" onClick={() => void apiService.logoutClientPortal(true).finally(() => window.location.reload())} className="rounded-lg border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-700">Выйти на всех устройствах</button>
+              <button type="button" onClick={() => void logout(true)} className="rounded-lg border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-700">Выйти на всех устройствах</button>
             </div>
           </section>
         ) : null}
@@ -206,7 +292,7 @@ export function ClientPortalPage() {
             <h2 className="text-sm font-semibold text-slate-900">Ближайшие сроки</h2>
             <div className="mt-2 grid gap-2 md:grid-cols-2">
               {home.upcomingActions.map((item) => (
-                <button key={`${item.casePublicId}-${item.dueAt}-${item.title}`} type="button" onClick={() => void openCase(item.casePublicId)} className="rounded-xl bg-white p-3 text-left text-sm shadow-sm">
+                <button key={`${item.casePublicId}-${item.dueAt}-${item.title}`} type="button" disabled={loading} onClick={() => void openCase(item.casePublicId)} className="rounded-xl bg-white p-3 text-left text-sm shadow-sm">
                   <span className="font-semibold text-slate-900">{formatMediumRussianDate(item.dueAt)} · {item.title}</span>
                   <span className="mt-1 block text-xs text-slate-500">{item.caseTitle}</span>
                 </button>
@@ -214,9 +300,9 @@ export function ClientPortalPage() {
             </div>
           </section>
         ) : null}
-        {error ? <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div> : null}
+        {error ? <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div> : null}
         <div className="grid gap-3 lg:grid-cols-[320px_1fr]">
-          <section className="space-y-2 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+          <section aria-busy={loading} className="space-y-2 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
             <h2 className="px-1 text-sm font-semibold text-slate-900">Доступные дела</h2>
             <form className="grid gap-2" onSubmit={(event) => { event.preventDefault(); void loadHome(search, status); }}>
               <label className="relative">
@@ -226,17 +312,26 @@ export function ClientPortalPage() {
               <div className="grid grid-cols-[1fr_auto] gap-2">
                 <select aria-label="Статус дела" value={status} onChange={(event) => setStatus(event.target.value)} className="h-9 rounded-lg border border-slate-200 px-2 text-sm">
                   <option value="">Все статусы</option>
-                  {[...new Set(home.items.map((item) => item.status).filter(Boolean))].map((itemStatus) => <option key={itemStatus} value={itemStatus}>{itemStatus}</option>)}
+                  {displayedStatuses.map((itemStatus) => <option key={itemStatus} value={itemStatus}>{itemStatus}</option>)}
                 </select>
                 <button type="submit" className="rounded-lg bg-slate-900 px-3 text-sm font-semibold text-white">Найти</button>
               </div>
             </form>
-            {home.items.length === 0 ? <p className="p-3 text-sm text-slate-500">Администратор пока не открыл ни одного дела.</p> : home.items.map((item) => (
-              <button key={item.publicId} type="button" onClick={() => void openCase(item.publicId)} className="w-full rounded-xl border border-slate-200 p-3 text-left hover:border-blue-300 hover:bg-blue-50">
+            {home.items.length === 0 ? <p className="p-3 text-sm text-slate-500">
+              {appliedFilters.search || appliedFilters.status ? 'По заданным условиям дела не найдены.' : 'Администратор пока не открыл ни одного дела.'}
+            </p> : home.items.map((item) => (
+              <button key={item.publicId} type="button" disabled={loading} onClick={() => void openCase(item.publicId)} className="w-full rounded-xl border border-slate-200 p-3 text-left hover:border-blue-300 hover:bg-blue-50">
                 <div className="font-semibold text-slate-900">{item.title}</div>
                 <div className="mt-1 text-xs text-slate-500">{item.caseNumber || item.caseType || 'Дело'}</div>
               </button>
             ))}
+            {pageCount > 1 ? (
+              <nav aria-label="Страницы дел" className="flex flex-wrap items-center justify-between gap-2 px-1 text-sm">
+                <button type="button" disabled={loading || home.page <= 1} onClick={() => void loadHome(appliedFilters.search, appliedFilters.status, home.page - 1)} className="rounded-lg border border-slate-200 px-2 py-1 disabled:opacity-50">Предыдущая страница</button>
+                <span role="status">Страница {home.page} из {pageCount}</span>
+                <button type="button" disabled={loading || home.page >= pageCount} onClick={() => void loadHome(appliedFilters.search, appliedFilters.status, home.page + 1)} className="rounded-lg border border-slate-200 px-2 py-1 disabled:opacity-50">Следующая страница</button>
+              </nav>
+            ) : null}
           </section>
           <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
             {!selectedCase ? <div className="grid min-h-64 place-items-center text-center text-slate-500"><div><Briefcase className="mx-auto h-9 w-9" /><p className="mt-2 text-sm">Выберите дело слева.</p></div></div> : (

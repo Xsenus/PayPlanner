@@ -95,6 +95,72 @@ public sealed class ClientPassportControllerTests
     }
 
     [Fact]
+    public async Task UpdatingPassportWithDualWriteMasksProtectedValuesInPersistedAudit()
+    {
+        await using var db = await PassportWireTestSupport.ContextAsync(dualWrite: true);
+        var controller = await AuthenticatedControllerAsync(db);
+        var client = new Client { Name = "Синтетический клиент для проверки аудита" };
+        var passport = PassportWireTestSupport.Plain();
+        passport.Client = client;
+        db.ClientPassports.Add(passport);
+        await db.SaveChangesAsync();
+        var originalCrypto = PassportWireTestSupport.CryptoNames.ToDictionary(
+            field => field,
+            field => Assert.IsType<string>(PassportWireTestSupport.Property(field).GetValue(passport)));
+        db.ChangeTracker.Clear();
+
+        var request = new UpsertClientPassportRequest
+        {
+            Series = "7729",
+            Number = "698271",
+            IssuedBy = "Синтетическое подразделение",
+            IssuedAt = new DateTime(2021, 3, 4, 0, 0, 0, DateTimeKind.Utc),
+            DepartmentCode = "770-091",
+            BirthPlacePassport = "Синтетическое место рождения",
+            BirthPlaceFias = "Синтетическое значение ФИАС",
+        };
+        var saved = Assert.IsType<ClientPassportResponse>(Assert.IsType<OkObjectResult>(
+            await controller.Upsert(client.Id, request, CancellationToken.None)).Value);
+        Assert.Equal(passport.Id, saved.Id);
+        db.ChangeTracker.Clear();
+
+        var stored = await db.ClientPassports.AsNoTracking().SingleAsync(item => item.Id == passport.Id);
+        foreach (var field in PassportWireTestSupport.CryptoNames)
+        {
+            var value = Assert.IsType<string>(PassportWireTestSupport.Property(field).GetValue(stored));
+            Assert.NotEqual(originalCrypto[field], value);
+        }
+
+        var audit = await db.ObjectAuditEvents.AsNoTracking().SingleAsync(item =>
+            item.ObjectType == "client-passport" && item.ObjectId == passport.Id && item.Action == "Updated");
+        using var metadata = JsonDocument.Parse(Assert.IsType<string>(audit.MetadataJson));
+        var changes = metadata.RootElement.GetProperty("changes").EnumerateArray().ToArray();
+        var protectedFields = new[]
+        {
+            nameof(ClientPassport.Series),
+            nameof(ClientPassport.Number),
+            nameof(ClientPassport.IssuedBy),
+            nameof(ClientPassport.IssuedAt),
+            nameof(ClientPassport.DepartmentCode),
+            nameof(ClientPassport.BirthPlacePassport),
+            nameof(ClientPassport.BirthPlaceFias),
+        };
+        foreach (var field in protectedFields.Concat(PassportWireTestSupport.CryptoNames))
+        {
+            var change = Assert.Single(changes, item => item.GetProperty("field").GetString() == field);
+            Assert.Equal("[СКРЫТО]", change.GetProperty("oldValue").GetString());
+            Assert.Equal("[СКРЫТО]", change.GetProperty("newValue").GetString());
+        }
+
+        var authorizedRead = Assert.IsType<ClientPassportResponse>(Assert.IsType<OkObjectResult>(
+            await controller.Get(client.Id, CancellationToken.None)).Value);
+        Assert.Equal(saved, authorizedRead);
+        Assert.Equal(request.Series, authorizedRead.Series);
+        Assert.Equal(request.Number, authorizedRead.Number);
+        PassportWireTestSupport.AssertSafe(authorizedRead);
+    }
+
+    [Fact]
     public async Task UpsertLoadsTargetWithOneSelectAndNormalizesAllowedFields()
     {
         await using var fixture = await Fixture.CreateAsync();

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer, request } from 'node:http';
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
@@ -129,6 +129,60 @@ describe('qualified browser artifact cache', () => {
     assert.equal((await fingerprintBrowserInputs(root)).fingerprint, changed.fingerprint);
     assert.ok(!JSON.stringify(changed).includes('must-not-qualify-or-persist'));
     assert.equal((await hashFileTree(root, ['public'])).length, 1);
+  });
+
+  it('qualifies a nested npm executable link and detects a changed target or link identity', async () => {
+    const root = await temporary();
+    const dependencyPath = 'node_modules/parent/node_modules';
+    const dependency = join(root, dependencyPath);
+    const link = join(dependency, '.bin/tool');
+    await writeFile(join(root, 'package-lock.json'), '{}');
+    await mkdir(join(dependency, '.bin'), { recursive: true });
+    await mkdir(join(dependency, 'tool'));
+    for (const name of ['first.js', 'second.js']) await writeFile(join(dependency, 'tool', name), 'same bytes');
+    await symlink('../tool/first.js', link, 'file');
+
+    const original = await fingerprintBrowserInputs(root);
+    const inputs = await hashFileTree(root, ['node_modules'], { allowDependencyExecutableLinks: true });
+    const executable = inputs.find(file => file.path === dependencyPath + '/.bin/tool');
+    assert.equal(executable.linkTarget.replaceAll('\\', '/'), '../tool/first.js');
+    assert.equal(executable.resolvedTarget, 'parent/node_modules/tool/first.js');
+    assert.equal(executable.sha256, fingerprint('same bytes'));
+
+    await writeFile(join(dependency, 'tool/first.js'), 'changed bytes');
+    assert.notEqual((await fingerprintBrowserInputs(root)).fingerprint, original.fingerprint);
+    await writeFile(join(dependency, 'tool/first.js'), 'same bytes');
+    await rm(link);
+    await symlink('../tool/second.js', link, 'file');
+    assert.notEqual((await fingerprintBrowserInputs(root)).fingerprint, original.fingerprint);
+  });
+
+  it('rejects external, dangling, directory, non-bin and generated-output links', async () => {
+    const root = await temporary();
+    const dependency = join(root, 'node_modules/parent/node_modules');
+    const link = join(dependency, '.bin/tool');
+    const outside = join(root, 'outside.js');
+    await writeFile(join(root, 'package-lock.json'), '{}');
+    await writeFile(outside, 'outside');
+    await mkdir(join(dependency, '.bin'), { recursive: true });
+    await symlink(outside, link, 'file');
+    await assert.rejects(fingerprintBrowserInputs(root), /inside node_modules/);
+    await rm(link);
+    await symlink('../missing.js', link, 'file');
+    await assert.rejects(fingerprintBrowserInputs(root), { code: 'ENOENT' });
+    await rm(link);
+    await symlink(dependency, link, process.platform === 'win32' ? 'junction' : 'dir');
+    await assert.rejects(fingerprintBrowserInputs(root), /ordinary file/);
+    await rm(link);
+    const ordinary = join(dependency, 'ordinary.js');
+    await writeFile(ordinary, 'inside');
+    const packageLink = join(dependency, 'unowned.js');
+    await symlink(ordinary, packageLink, 'file');
+    await assert.rejects(fingerprintBrowserInputs(root), /cannot be a symbolic link/);
+    await rm(packageLink);
+    await mkdir(join(root, 'dist'));
+    await symlink(ordinary, join(root, 'dist/entry.js'), 'file');
+    await assert.rejects(hashFileTree(root, ['dist']), /cannot be a symbolic link/);
   });
 });
 
