@@ -177,6 +177,66 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Equal(MaxOutboxStatuses.Cancelled, queued.Status);
     }
 
+    [Theory]
+    [InlineData(false, "done")]
+    [InlineData(false, "cancelled")]
+    [InlineData(true, "done")]
+    [InlineData(true, "cancelled")]
+    [InlineData(false, " Done ")]
+    [InlineData(true, " CANCELLED ")]
+    public async Task TaskReminder_DeferredDeliveryCancelsAfterTaskCloses(bool retry, string status)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        if (!retry) await fixture.ConfigureLimitsAsync(quietHoursEnabled: true, dailyLimit: 20);
+        var queued = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, UserNotificationTypes.TaskReminder), CancellationToken.None);
+        if (retry)
+        {
+            await fixture.Processor(new RecordingApiClient(transientFailure: true), TaskFrontend).ProcessBatchAsync(CancellationToken.None);
+            Assert.Equal(MaxOutboxStatuses.Failed, queued.Status);
+        }
+        else
+        {
+            Assert.True(queued.NextAttemptAt > fixture.Now);
+        }
+
+        task.Status = status;
+        await fixture.Db.SaveChangesAsync();
+        fixture.MoveTimeTo(new DateTimeOffset(queued.NextAttemptAt, TimeSpan.Zero));
+        var api = new RecordingApiClient();
+
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
+
+        Assert.Empty(api.Messages);
+        Assert.Equal(MaxOutboxStatuses.Cancelled, queued.Status);
+        Assert.Equal("task-no-longer-active", queued.LastErrorCode);
+        Assert.Null(queued.ProviderMessageId);
+        Assert.Null(queued.SentAt);
+    }
+
+    [Theory]
+    [InlineData(UserNotificationTypes.TaskCompleted, "done")]
+    [InlineData(UserNotificationTypes.TaskCompleted, "cancelled")]
+    [InlineData(UserNotificationTypes.TaskComment, "done")]
+    [InlineData(UserNotificationTypes.TaskComment, "cancelled")]
+    [InlineData(UserNotificationTypes.TaskChanged, "done")]
+    [InlineData(UserNotificationTypes.TaskChanged, "cancelled")]
+    public async Task TaskNotification_ClosedTaskRetainsHistoricalEvents(string type, string status)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        var queued = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, type), CancellationToken.None);
+        task.Status = status;
+        await fixture.Db.SaveChangesAsync();
+        var api = new RecordingApiClient();
+
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(CancellationToken.None);
+
+        Assert.Single(api.Messages);
+        Assert.Equal(MaxOutboxStatuses.Sent, queued.Status);
+        Assert.Null(queued.LastErrorCode);
+    }
+
     private sealed class CallbackMaxApi(Func<Task> afterFirstSend) : IMaxApiClient
     {
         public int Calls { get; private set; }

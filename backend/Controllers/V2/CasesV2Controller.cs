@@ -2891,7 +2891,9 @@ public partial class CasesV2Controller : ControllerBase
         [FromQuery] string? courtInstance = null,
         [FromQuery] string? ourCourtRole = null,
         [FromQuery] decimal? minClaimAmount = null,
-        [FromQuery] decimal? maxClaimAmount = null)
+        [FromQuery] decimal? maxClaimAmount = null,
+        [FromQuery] int[]? responsibleUserIds = null,
+        [FromQuery] string? timeZoneId = null)
     {
         if (await RequireCasesPermissionAsync(static permission => permission.CanView, ct) is { } forbidden)
         {
@@ -2909,7 +2911,17 @@ public partial class CasesV2Controller : ControllerBase
             return BadRequest("Укажите корректный диапазон суммы иска в рублях и копейках.");
         }
 
-        var timeZone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, User.GetUserId(), ct);
+        if (!AreValidCalendarResponsibleUserIds(responsibleUserIds))
+        {
+            return BadRequest(new { message = "Выберите не более 500 сотрудников с корректными идентификаторами." });
+        }
+
+        var timeZone = await ResolveCaseCalendarTimeZoneAsync(timeZoneId, ct);
+        if (timeZone is null)
+        {
+            return BadRequest(new { message = "Укажите корректный часовой пояс календаря." });
+        }
+
         var range = ResolveCaseCalendarDateRange(from, to, timeZone);
         if (range.ToDate < range.FromDate)
         {
@@ -2926,7 +2938,7 @@ public partial class CasesV2Controller : ControllerBase
             || maxClaimAmount.HasValue
             ? new CourtCalendarRegistryFilters(search, scope, caseType, courtState, courtInstance, ourCourtRole, minClaimAmount, maxClaimAmount)
             : null;
-        var events = await QueryCaseCalendarEventsAsync(visibility, range, clientCaseId, responsibleUserId, includeTasks, ct, registryFilters);
+        var events = await QueryCaseCalendarEventsAsync(visibility, range, clientCaseId, responsibleUserId, includeTasks, ct, registryFilters, responsibleUserIds);
         return Ok(events);
     }
 
@@ -2937,7 +2949,9 @@ public partial class CasesV2Controller : ControllerBase
         [FromQuery] int? clientCaseId,
         [FromQuery] int? responsibleUserId,
         [FromQuery] bool includeTasks = true,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] int[]? responsibleUserIds = null,
+        [FromQuery] string? timeZoneId = null)
     {
         if (await RequireCasesPermissionAsync(static permission => permission.CanView, ct) is { } forbidden)
         {
@@ -2950,14 +2964,24 @@ public partial class CasesV2Controller : ControllerBase
             return Unauthorized();
         }
 
-        var timeZone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, User.GetUserId(), ct);
+        if (!AreValidCalendarResponsibleUserIds(responsibleUserIds))
+        {
+            return BadRequest(new { message = "Выберите не более 500 сотрудников с корректными идентификаторами." });
+        }
+
+        var timeZone = await ResolveCaseCalendarTimeZoneAsync(timeZoneId, ct);
+        if (timeZone is null)
+        {
+            return BadRequest(new { message = "Укажите корректный часовой пояс календаря." });
+        }
+
         var range = ResolveCaseCalendarDateRange(from, to, timeZone);
         if (range.ToDate < range.FromDate)
         {
             return BadRequest(new { message = "Дата окончания периода не может быть раньше даты начала." });
         }
 
-        var events = await QueryCaseCalendarEventsAsync(visibility, range, clientCaseId, responsibleUserId, includeTasks, ct);
+        var events = await QueryCaseCalendarEventsAsync(visibility, range, clientCaseId, responsibleUserId, includeTasks, ct, responsibleUserIds: responsibleUserIds);
         return Ok(BuildCaseCalendarSummary(events, range));
     }
 
@@ -2969,7 +2993,9 @@ public partial class CasesV2Controller : ControllerBase
         [FromQuery] int? responsibleUserId,
         [FromQuery] bool includeTasks = true,
         [FromQuery] string? reminderMinutes = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] int[]? responsibleUserIds = null,
+        [FromQuery] string? timeZoneId = null)
     {
         if (await RequireCasesPermissionAsync(static permission => permission.CanView, ct) is { } viewForbidden)
         {
@@ -2987,7 +3013,17 @@ public partial class CasesV2Controller : ControllerBase
             return Unauthorized();
         }
 
-        var timeZone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, User.GetUserId(), ct);
+        if (!AreValidCalendarResponsibleUserIds(responsibleUserIds))
+        {
+            return BadRequest(new { message = "Выберите не более 500 сотрудников с корректными идентификаторами." });
+        }
+
+        var timeZone = await ResolveCaseCalendarTimeZoneAsync(timeZoneId, ct);
+        if (timeZone is null)
+        {
+            return BadRequest(new { message = "Укажите корректный часовой пояс календаря." });
+        }
+
         var range = ResolveCaseCalendarDateRange(from, to, timeZone);
         if (range.ToDate < range.FromDate)
         {
@@ -2995,7 +3031,7 @@ public partial class CasesV2Controller : ControllerBase
         }
 
         var reminders = IcsReminderOptions.Normalize(reminderMinutes);
-        var events = await QueryCaseCalendarEventsAsync(visibility, range, clientCaseId, responsibleUserId, includeTasks, ct);
+        var events = await QueryCaseCalendarEventsAsync(visibility, range, clientCaseId, responsibleUserId, includeTasks, ct, responsibleUserIds: responsibleUserIds);
         _db.ObjectAuditEvents.Add(CalendarExportAudit.CreateExportEvent(
             User,
             "cases",
@@ -3008,6 +3044,8 @@ public partial class CasesV2Controller : ControllerBase
                 to = range.ToDate,
                 clientCaseId,
                 responsibleUserId,
+                responsibleUserIds = responsibleUserIds?.Distinct().OrderBy(id => id).ToArray(),
+                timeZoneId = timeZone.Id,
                 includeTasks,
             }));
         await _db.SaveChangesAsync(ct);
@@ -6124,6 +6162,21 @@ public partial class CasesV2Controller : ControllerBase
             nowUtc);
     }
 
+    private async Task<TimeZoneInfo?> ResolveCaseCalendarTimeZoneAsync(string? timeZoneId, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(timeZoneId))
+        {
+            return await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, User.GetUserId(), ct);
+        }
+
+        return timeZoneId.Length <= 128 && CalendarTimeZoneHelper.TryResolveTimeZone(timeZoneId, out var timeZone)
+            ? timeZone
+            : null;
+    }
+
+    private static bool AreValidCalendarResponsibleUserIds(int[]? responsibleUserIds)
+        => responsibleUserIds is null || (responsibleUserIds.Length <= 500 && responsibleUserIds.All(id => id > 0));
+
     private async Task<IReadOnlyList<CaseCalendarEventDto>> QueryCaseCalendarEventsAsync(
         DataVisibilityAccess visibility,
         CaseCalendarDateRange range,
@@ -6131,7 +6184,8 @@ public partial class CasesV2Controller : ControllerBase
         int? responsibleUserId,
         bool includeTasks,
         CancellationToken ct,
-        CourtCalendarRegistryFilters? registryFilters = null)
+        CourtCalendarRegistryFilters? registryFilters = null,
+        int[]? responsibleUserIds = null)
     {
         // Preserve Cases-only access to ordinary task metadata; sales-linked tasks keep their separate live Requests scope.
         var calendarTasks = _db.TaskJournalItems.ApplySalesRequestTaskPrivacy(visibility, _db);
@@ -6163,6 +6217,12 @@ public partial class CasesV2Controller : ControllerBase
         if (responsibleUserId.HasValue)
         {
             caseQuery = caseQuery.Where(item => item.ResponsibleUserId == responsibleUserId.Value);
+        }
+
+        if (responsibleUserIds is { Length: > 0 })
+        {
+            var selectedUserIds = responsibleUserIds.Distinct().ToArray();
+            caseQuery = caseQuery.Where(item => item.ResponsibleUserId.HasValue && selectedUserIds.Contains(item.ResponsibleUserId.Value));
         }
 
         caseQuery = caseQuery.Where(item =>

@@ -5058,7 +5058,7 @@ public class InvoicesController : ControllerBase
             item.IsPaid = item.Status == PaymentStatus.Completed;
             if (statusSourcePayments.Count > 0)
             {
-                item.OutstandingAmount = ResolveEffectiveInvoiceOutstandingAmount(
+                item.OutstandingAmount = InvoicePaymentStateService.ResolveEffectiveOutstandingAmount(
                     item.Amount,
                     item.PaidAmount,
                     item.Status,
@@ -5066,33 +5066,6 @@ public class InvoicesController : ControllerBase
                     relatedPayments.Any(payment => payment.Status == PaymentStatus.Cancelled));
             }
         }
-    }
-
-    private static decimal ResolveEffectiveInvoiceOutstandingAmount(
-        decimal invoiceAmount,
-        decimal paidAmount,
-        PaymentStatus status,
-        decimal sourceOutstandingAmount,
-        bool hasCancelledRelatedPayments)
-    {
-        if (status is PaymentStatus.Completed or PaymentStatus.Cancelled)
-        {
-            return 0m;
-        }
-
-        if (hasCancelledRelatedPayments && sourceOutstandingAmount <= 0m)
-        {
-            return 0m;
-        }
-
-        if (sourceOutstandingAmount > 0m)
-        {
-            return NormalizeMoneyAmount(sourceOutstandingAmount);
-        }
-
-        return NormalizeMoneyAmount(Math.Max(
-            NormalizeMoneyAmount(invoiceAmount) - NormalizeMoneyAmount(paidAmount),
-            0m));
     }
 
     private async Task<List<InvoiceLineItemDto>> LoadInvoiceLineItemsAsync(int paymentId, string? systemNotes, CancellationToken ct)

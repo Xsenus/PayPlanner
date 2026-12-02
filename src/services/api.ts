@@ -2206,6 +2206,12 @@ export interface TaskJournalListParams {
   sortDir?: SortDir;
 }
 
+type TaskJournalExportParams = Pick<TaskJournalListParams,
+  'search' | 'status' | 'type' | 'priority' | 'underControl' | 'assigneeUserId' | 'authorUserId'
+  | 'participantRole' | 'approvalScope' | 'metric' | 'billingStatus' | 'untriaged'
+  | 'from' | 'to' | 'todayFrom' | 'todayTo' | 'clientCaseId' | 'clientId' | 'legalEntityId' | 'calendarView'
+> & { assigneeUserIds?: number[] };
+
 /** Компактные счётчики журнала, рассчитанные сервером без выгрузки карточек. */
 export interface TaskJournalListSummary {
   total?: number;
@@ -2843,6 +2849,32 @@ function buildQuery(params: Record<string, string | number | boolean | ReadonlyA
   }
   const s = q.toString();
   return s ? `?${s}` : '';
+}
+
+function taskJournalExportFilters(params?: TaskJournalExportParams) {
+  return {
+    search: params?.search,
+    status: params?.status,
+    type: params?.type,
+    priority: params?.priority,
+    underControl: params?.underControl,
+    assigneeUserId: params?.assigneeUserId,
+    assigneeUserIds: params?.assigneeUserIds,
+    authorUserId: params?.authorUserId,
+    participantRole: params?.participantRole,
+    approvalScope: params?.approvalScope,
+    metric: params?.metric,
+    billingStatus: params?.billingStatus,
+    untriaged: params?.untriaged,
+    from: params?.from,
+    to: params?.to,
+    todayFrom: params?.todayFrom,
+    todayTo: params?.todayTo,
+    clientCaseId: params?.clientCaseId,
+    clientId: params?.clientId,
+    legalEntityId: params?.legalEntityId,
+    calendarView: params?.calendarView,
+  };
 }
 
 function parseContentDispositionFileName(header: string | null): string | null {
@@ -5262,20 +5294,9 @@ export class ApiService {
     });
   }
 
-  async downloadTaskJournalCalendar(params?: {
-    from?: string;
-    to?: string;
-    clientCaseId?: number;
-    clientId?: number;
-    legalEntityId?: number;
-    reminderMinutes?: number[];
-  }) {
+  async downloadTaskJournalCalendar(params?: TaskJournalExportParams & { reminderMinutes?: number[] }) {
     const q = buildQuery({
-      from: params?.from,
-      to: params?.to,
-      clientCaseId: params?.clientCaseId,
-      clientId: params?.clientId,
-      legalEntityId: params?.legalEntityId,
+      ...taskJournalExportFilters(params),
       reminderMinutes: params?.reminderMinutes,
     });
     const token = getAuthToken();
@@ -5295,32 +5316,11 @@ export class ApiService {
     };
   }
 
-  async downloadTaskPlanningReport(params?: Pick<TaskJournalListParams,
-    'search' | 'status' | 'type' | 'priority' | 'underControl' | 'assigneeUserId' | 'authorUserId'
-    | 'participantRole' | 'approvalScope' | 'metric' | 'billingStatus' | 'untriaged'
-    | 'from' | 'to' | 'todayFrom' | 'todayTo' | 'clientCaseId' | 'clientId' | 'legalEntityId'
-  > & { format?: 'html' | 'word' | 'pdf' }) {
+  async downloadTaskPlanningReport(params?: TaskJournalExportParams & { format?: 'html' | 'word' | 'pdf'; timeZoneId?: string }) {
     const format = params?.format ?? 'html';
     const q = buildQuery({
-      search: params?.search,
-      status: params?.status,
-      type: params?.type,
-      priority: params?.priority,
-      underControl: params?.underControl,
-      assigneeUserId: params?.assigneeUserId,
-      authorUserId: params?.authorUserId,
-      participantRole: params?.participantRole,
-      approvalScope: params?.approvalScope,
-      metric: params?.metric,
-      billingStatus: params?.billingStatus,
-      untriaged: params?.untriaged,
-      from: params?.from,
-      to: params?.to,
-      todayFrom: params?.todayFrom,
-      todayTo: params?.todayTo,
-      clientCaseId: params?.clientCaseId,
-      clientId: params?.clientId,
-      legalEntityId: params?.legalEntityId,
+      ...taskJournalExportFilters(params),
+      timeZoneId: params?.timeZoneId,
     });
     const token = getAuthToken();
     const response = await fetch(`${API_BASE_URL}/tasks/planning-report.${format}${q}`, {
@@ -7890,6 +7890,8 @@ export class ApiService {
     to?: string;
     clientCaseId?: number;
     responsibleUserId?: number;
+    responsibleUserIds?: number[];
+    timeZoneId?: string;
     includeTasks?: boolean;
     reminderMinutes?: number[];
     search?: string;
@@ -7906,6 +7908,8 @@ export class ApiService {
       to: params?.to,
       clientCaseId: params?.clientCaseId,
       responsibleUserId: params?.responsibleUserId,
+      responsibleUserIds: params?.responsibleUserIds,
+      timeZoneId: params?.timeZoneId,
       includeTasks: params?.includeTasks,
       reminderMinutes: params?.reminderMinutes,
       search: params?.search,
@@ -7925,6 +7929,8 @@ export class ApiService {
     to?: string;
     clientCaseId?: number;
     responsibleUserId?: number;
+    responsibleUserIds?: number[];
+    timeZoneId?: string;
     includeTasks?: boolean;
   }) {
     const q = buildQuery({
@@ -7932,6 +7938,8 @@ export class ApiService {
       to: params?.to,
       clientCaseId: params?.clientCaseId,
       responsibleUserId: params?.responsibleUserId,
+      responsibleUserIds: params?.responsibleUserIds,
+      timeZoneId: params?.timeZoneId,
       includeTasks: params?.includeTasks,
     });
     return this.request<CaseCalendarSummary>(`/case-calendar/summary${q}`);
@@ -7942,6 +7950,8 @@ export class ApiService {
     to?: string;
     clientCaseId?: number;
     responsibleUserId?: number;
+    responsibleUserIds?: number[];
+    timeZoneId?: string;
     includeTasks?: boolean;
     reminderMinutes?: number[];
   }) {
@@ -7950,6 +7960,8 @@ export class ApiService {
       to: params?.to,
       clientCaseId: params?.clientCaseId,
       responsibleUserId: params?.responsibleUserId,
+      responsibleUserIds: params?.responsibleUserIds,
+      timeZoneId: params?.timeZoneId,
       includeTasks: params?.includeTasks,
       reminderMinutes: params?.reminderMinutes,
     });
