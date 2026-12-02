@@ -575,6 +575,36 @@ class ReviewedCandidateAdmissionTests(unittest.TestCase):
 
 
 
+class UnifiedRowProtectionTests(unittest.TestCase):
+    def test_rejects_existing_row_changes_and_unexpected_new_data(self):
+        tables = proof.UNIFIED_EXISTING_TABLES
+        baseline = {
+            'schemaColumns': [{'table': table, 'name': 'Id'} for table in tables],
+            'unifiedProjectionColumns': {table: ['Id'] for table in tables},
+            'unifiedFingerprints': [{'table': table, 'count': 1, 'hash': 'a'*32} for table in tables],
+            'unifiedNewTableCounts': {'ContractTerminationProcesses': None},
+            'unifiedNewColumnCounts': {'MaxOutboxMessages.OverduePaymentId': None},
+        }
+        delta = {
+            'relations': {'added': [{'kind': 'r', 'name': 'ContractTerminationProcesses'}], 'removed': []},
+            'columns': {'added': [{'table': 'MaxOutboxMessages', 'name': 'OverduePaymentId'}], 'removed': []},
+        }
+        started = copy.deepcopy(baseline)
+        started['unifiedNewTableCounts']['ContractTerminationProcesses'] = 0
+        started['unifiedNewColumnCounts']['MaxOutboxMessages.OverduePaymentId'] = 0
+        proof.compare_unified_rows(baseline, baseline, delta, False)
+        proof.compare_unified_rows(baseline, started, delta, True)
+        for mutate in [
+            lambda state: state['unifiedFingerprints'][0].update(hash='b'*32),
+            lambda state: state['unifiedNewTableCounts'].update(ContractTerminationProcesses=1),
+            lambda state: state['unifiedNewColumnCounts'].update({'MaxOutboxMessages.OverduePaymentId': 1}),
+        ]:
+            altered = copy.deepcopy(started)
+            mutate(altered)
+            with self.assertRaises(AssertionError):
+                proof.compare_unified_rows(baseline, altered, delta, True)
+
+
 class AnnualActAdmissionTests(unittest.TestCase):
     compare = DatabaseProofTests.compare
 

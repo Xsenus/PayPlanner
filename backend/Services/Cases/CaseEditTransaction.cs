@@ -48,7 +48,7 @@ internal static partial class CaseEditTransaction
             }
             if (deleting)
             {
-                if (await db.ContractTerminationFinalActSignatures.AsNoTracking().AnyAsync(signature => signature.CaseId == id, ct))
+                if (await db.ContractTerminationFinalActSignatures.IgnoreQueryFilters().AsNoTracking().AnyAsync(signature => signature.CaseId == id, ct))
                     return new ConflictObjectResult(new
                     {
                         message = "В деле хранится подписанный итоговый акт сверки при расторжении. Его нужно сохранить."

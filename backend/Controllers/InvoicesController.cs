@@ -779,7 +779,7 @@ public partial class InvoicesController : ControllerBase
             return BadRequest(new { message = "У расходного счёта продавец — контрагент, выбрать собственную компанию нельзя." });
         }
 
-        if (await _db.TerminationRemainderInvoices.AsNoTracking().AnyAsync(item => item.PaymentId == id, ct))
+        if (await _db.TerminationRemainderInvoices.IgnoreQueryFilters().AsNoTracking().AnyAsync(item => item.PaymentId == id, ct))
             return Conflict(new { message = LockedTerminationRemainder });
 
         if (payment.InvoiceId is int invoiceId && await HasTerminationReplacementScheduleAsync(invoiceId, ct))
@@ -1048,7 +1048,7 @@ public partial class InvoicesController : ControllerBase
         var originalStatus = payment.Status;
         var originalWorkflowStatus = payment.InvoiceWorkflowStatus;
         await LockInvoiceCancellationAggregateAsync(invoiceEntityId.Value, ct);
-        if (await _db.TerminationRemainderInvoices.AsNoTracking().AnyAsync(item => item.InvoiceId == invoiceEntityId.Value, ct))
+        if (await _db.TerminationRemainderInvoices.IgnoreQueryFilters().AsNoTracking().AnyAsync(item => item.InvoiceId == invoiceEntityId.Value, ct))
             return Conflict(new { message = LockedTerminationRemainder });
         if (await HasTerminationReplacementScheduleAsync(invoiceEntityId.Value, ct))
             return Conflict(new { message = ContractsController.LockedTerminationSchedule });
@@ -1819,7 +1819,7 @@ public partial class InvoicesController : ControllerBase
             return BadRequest("Аннулированный счёт нельзя изменить или вернуть в работу.");
         }
 
-        if (payment.InvoiceId is int remainderInvoiceId && await _db.TerminationRemainderInvoices.AsNoTracking()
+        if (payment.InvoiceId is int remainderInvoiceId && await _db.TerminationRemainderInvoices.IgnoreQueryFilters().AsNoTracking()
             .AnyAsync(item => item.PaymentId == id && item.InvoiceId == remainderInvoiceId, ct))
             return await RecordTerminationRemainderPaymentAsync(payment, remainderInvoiceId, request, workflowStatus, ct);
 
@@ -3247,10 +3247,10 @@ public partial class InvoicesController : ControllerBase
         }
 
         var invoiceEntityIds = GetInvoiceEntityIdsToDelete(paymentList);
-        if (invoiceEntityIds.Count > 0 && await _db.TerminationScheduleReplacements.AsNoTracking()
+        if (invoiceEntityIds.Count > 0 && await _db.TerminationScheduleReplacements.IgnoreQueryFilters().AsNoTracking()
             .AnyAsync(item => invoiceEntityIds.Contains(item.InvoiceId), ct))
             return Conflict(new { message = ContractsController.LockedTerminationSchedule });
-        if (invoiceEntityIds.Count > 0 && await _db.TerminationRemainderInvoices.AsNoTracking()
+        if (invoiceEntityIds.Count > 0 && await _db.TerminationRemainderInvoices.IgnoreQueryFilters().AsNoTracking()
             .AnyAsync(item => invoiceEntityIds.Contains(item.InvoiceId), ct))
             return Conflict(new { message = LockedTerminationRemainder });
         if (invoiceEntityIds.Count > 0 && await PostedInvoiceAccrualReversal.InvoiceIds(_db)
@@ -4629,7 +4629,7 @@ public partial class InvoicesController : ControllerBase
         if (_db.Database.CurrentTransaction is not null && _db.Database.IsNpgsql())
             await _db.Database.SqlQuery<int>($"""SELECT "Id" AS "Value" FROM "Acts" WHERE "Id" = ANY({actIds.ToArray()}) ORDER BY "Id" FOR UPDATE""")
                 .ToArrayAsync(ct);
-        if (await _db.TerminationRemainderInvoices.AsNoTracking().AnyAsync(item => actIds.Contains(item.BasisActId), ct))
+        if (await _db.TerminationRemainderInvoices.IgnoreQueryFilters().AsNoTracking().AnyAsync(item => actIds.Contains(item.BasisActId), ct))
             return (Conflict(new { message = ActsController.LockedTerminationRemainderBasis }), new List<int>());
 
         var acts = await _db.Acts
@@ -5108,10 +5108,10 @@ public partial class InvoicesController : ControllerBase
 
         if (invoiceEntityIds.Count > 0)
         {
-            var basisActs = await _db.TerminationRemainderInvoices.AsNoTracking()
+            var basisActs = await _db.TerminationRemainderInvoices.IgnoreQueryFilters().AsNoTracking()
                 .Where(item => invoiceEntityIds.Contains(item.InvoiceId))
                 .ToDictionaryAsync(item => item.PaymentId, item => item.BasisActId, ct);
-            var scheduleIds = await _db.TerminationScheduleReplacements.AsNoTracking()
+            var scheduleIds = await _db.TerminationScheduleReplacements.IgnoreQueryFilters().AsNoTracking()
                 .Where(item => invoiceEntityIds.Contains(item.InvoiceId)).Select(item => item.RepresentativePaymentId).ToArrayAsync(ct);
             var replacedSchedules = scheduleIds.ToHashSet();
             foreach (var item in items)
@@ -7567,7 +7567,7 @@ public partial class InvoicesController : ControllerBase
     }
 
     private Task<bool> HasTerminationReplacementScheduleAsync(int invoiceId, CancellationToken ct)
-        => _db.TerminationScheduleReplacements.AsNoTracking().AnyAsync(item => item.InvoiceId == invoiceId, ct);
+        => _db.TerminationScheduleReplacements.IgnoreQueryFilters().AsNoTracking().AnyAsync(item => item.InvoiceId == invoiceId, ct);
 
     private async Task<bool> CanUseInvoiceSellerAsync(int id, bool edit, CancellationToken ct)
     {

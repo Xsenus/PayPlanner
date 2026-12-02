@@ -202,7 +202,7 @@ public partial class ContractsController
             || !IsPositiveMinorAmount(act.Amount) || !IsPositiveMinorAmount(plan.View.Shortfall)
             || act.Amount < plan.View.Shortfall
             || !current.Financial.Preview.Rows.Any(row => row.Kind == "act" && row.SourceId == act.Id && row.Debit == act.Amount)
-            || await _db.TerminationRemainderInvoices.AsNoTracking().AnyAsync(item => item.BasisActId == act.Id, ct))
+            || await _db.TerminationRemainderInvoices.IgnoreQueryFilters().AsNoTracking().AnyAsync(item => item.BasisActId == act.Id, ct))
             return null;
         var rates = await _db.Set<ActLineItem>().AsNoTracking().Where(line => line.ActId == act.Id)
             .Select(line => line.VatRate).Distinct().ToArrayAsync(ct);

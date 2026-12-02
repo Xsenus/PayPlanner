@@ -17,7 +17,7 @@ class DeliveryAdmissionTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.scripts = Path(__file__).parent
-        self.sources = ['deploy-vps.sh', 'deploy-db-proof.py', 'deploy-history-source-proof.py', 'deploy-stopped-source-proof.py', 'deploy-roadmap-candidate-review.json', 'deploy-roadmap-candidate-delta.json', 'deploy-act-annual-review.json', 'deploy-act-annual-delta.json']
+        self.sources = ['deploy-vps.sh', 'deploy-db-proof.py', 'deploy-history-source-proof.py', 'deploy-stopped-source-proof.py', 'deploy-roadmap-candidate-review.json', 'deploy-roadmap-candidate-delta.json', 'deploy-act-annual-review.json', 'deploy-act-annual-delta.json', 'deploy-unified-review.json', 'deploy-unified-delta.json']
         for name in self.sources:
             (self.root/name).write_bytes((self.scripts/name).read_bytes())
         source = (self.scripts/'deploy-vps.sh').read_text()
@@ -189,6 +189,28 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
                 self.assertTrue(self.admission().stdout.startswith(self.revision+'|'+self.plan['previousRevision']+'|'))
                 self.q['backendPackageFiles']['AppReleases/releases.json'] = 'c'*64
                 self.assertIn('Qualified candidate catalog binding differs', self.admission(1).stderr)
+
+    def test_unified_delivery_requires_reviewed_migrations_and_exact_source_baseline(self):
+        self.use_payment_reconciliation_baseline('deployment-baseline-unified.json')
+        original = copy.deepcopy(self.plan)
+        self.assertEqual(len(original['expectedMigration'].split('+')), 37)
+        self.assertEqual(len(original['expectedBaselineMigrations']), 228)
+        self.assertTrue(self.admission().stdout.startswith(self.revision+'|'+original['previousRevision']+'|'))
+        for field, value in [
+            ('expectedMigration', original['expectedMigration'].rsplit('+', 1)[0]),
+            ('expectedReleaseSeeds', original['expectedReleaseSeeds'][1:]),
+            ('expectedPreviousMigrationsSha256', '6' * 64),
+        ]:
+            with self.subTest(field=field):
+                self.plan = copy.deepcopy(original)
+                self.plan[field] = value
+                self.assertIn('Reassess changed production baseline', self.admission(1).stderr)
+        self.plan = original
+        delta_path = self.root/'deploy-unified-delta.json'
+        delta = json.loads(delta_path.read_text(encoding='utf-8'))
+        delta['migrations']['added'].pop()
+        delta_path.write_text(json.dumps(delta), encoding='utf-8')
+        self.assertIn('Reviewed unified schema fixture changed', self.admission(1).stderr)
 
     def test_rejects_changes_to_the_reviewed_current_baseline(self):
         for filename in ['deployment-baseline-act-annual.json', 'deployment-baseline-current.json']:

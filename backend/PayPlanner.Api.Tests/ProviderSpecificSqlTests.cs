@@ -319,13 +319,14 @@ public partial class ProviderSpecificSqlTests
         Approve("backend/Controllers/TasksController.cs", taskSource, "UpdateTask", updateStart, updateEnd,
             ["""await _db.Database.SqlQuery<int>($"SELECT 1 FROM \"TaskJournalItems\" WHERE \"Id\" = {id} FOR UPDATE")"""]);
 
-        var createStart = invoiceSource.IndexOf("public async Task<ActionResult<InvoiceDto>> Create(", StringComparison.Ordinal);
+        var createStart = invoiceSource.IndexOf("private async Task<ActionResult<InvoiceDto>> CreateInvoiceAsync(", StringComparison.Ordinal);
+        Assert.True(createStart >= 0);
         var createEnd = invoiceSource.IndexOf("[HttpPut(\"{id:int}\")]", createStart, StringComparison.Ordinal);
-        Assert.True(createStart >= 0 && createEnd > createStart);
+        Assert.True(createEnd > createStart);
         var createMethod = invoiceSource[createStart..createEnd];
         Assert.Contains("if (_db.Database.IsNpgsql() && billingTaskIds.Count > 0)", createMethod, StringComparison.Ordinal);
         Assert.Equal(1, createMethod.Split("FOR UPDATE", StringSplitOptions.None).Length - 1);
-        Approve("backend/Controllers/InvoicesController.cs", invoiceSource, "Create", createStart, createEnd,
+        Approve("backend/Controllers/InvoicesController.cs", invoiceSource, "CreateInvoiceAsync", createStart, createEnd,
             ["""await _db.Database.SqlQuery<int>($"SELECT \"Id\" FROM \"TaskJournalItems\" WHERE \"Id\" = ANY({billingTaskIds.ToArray()}) ORDER BY \"Id\" FOR UPDATE")"""]);
 
         // Preserve the original seven guarded statements as a separately checked set.
@@ -380,7 +381,7 @@ public partial class ProviderSpecificSqlTests
         Assert.Contains("private const int MaximumRoots = 5000;", leaseSource, StringComparison.Ordinal);
         foreach (var (start, end) in new[]
         {
-            ("private async Task<PaymentRoot[]> PaymentRootsAsync", "private static async Task<ActRoot[]> BoundedActsAsync"),
+            ("private async Task<PaymentRoot[]> PaymentRootsForContractsAsync", "private static async Task<ActRoot[]> BoundedActsAsync"),
             ("private static async Task<ActRoot[]> BoundedActsAsync", "private static async Task<int[]> BoundedIdsAsync"),
             ("private static async Task<int[]> BoundedIdsAsync", "private async Task LockGraphAsync"),
         })
@@ -393,16 +394,17 @@ public partial class ProviderSpecificSqlTests
             "await LockAsync(Root.Payments", "await LockAsync(Root.Acts", "await LockAsync(Root.Contracts",
             "await LockAsync(Root.Clients", "await LockAsync(Root.LegalEntities");
         var terminationLease = Method(leaseSource, "public async Task AcquireContractTerminationAsync", "private static void RequireCleanTracker");
-        AssertOrdered(terminationLease, "await LockAsync(Root.Contracts", "var paymentRoots = await PaymentRootsAsync",
-            "await LockAsync(Root.Invoices", "var current = await PaymentRootsAsync",
-            "await LockAsync(Root.Payments", "current.SequenceEqual(await PaymentRootsAsync", "RefreshCleanTracker()");
+        AssertOrdered(terminationLease, "var contractIds = Ids([contractId, targetContractId ?? 0])",
+            "await LockAsync(Root.Contracts, contractIds", "var paymentRoots = await PaymentRootsForContractsAsync([], contractIds",
+            "await LockAsync(Root.Invoices", "var current = await PaymentRootsForContractsAsync([], contractIds",
+            "await LockAsync(Root.Payments", "current.SequenceEqual(await PaymentRootsForContractsAsync([], contractIds", "RefreshCleanTracker()");
         var lockStart = leaseSource.IndexOf("private async Task LockAsync", StringComparison.Ordinal);
         var lockEnd = leaseSource.IndexOf("private static int[] Ids", lockStart, StringComparison.Ordinal);
         Assert.True(lockStart >= 0 && lockEnd > lockStart);
         var lockMethod = leaseSource[lockStart..lockEnd];
         AssertOrdered(lockMethod, "if (ids.Length == 0 || db.Database.IsSqlite()) return;", "var query = root switch",
             "_ => throw new ArgumentOutOfRangeException(nameof(root))", "await query.ToArrayAsync(ct)");
-        originalKnownUpdates.UnionWith(Approve("backend/Services/Invoices/FinancialSourceLease.cs", leaseSource, "LockAsync", lockStart, lockEnd,
+        var financialGraphLocks = Approve("backend/Services/Invoices/FinancialSourceLease.cs", leaseSource, "LockAsync", lockStart, lockEnd,
             ["""Root.ClientCases => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"ClientCases\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),""",
              """Root.ClientCaseDocuments => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"ClientCaseDocuments\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),""",
              """Root.Invoices => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Invoices\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),""",
@@ -410,13 +412,23 @@ public partial class ProviderSpecificSqlTests
              """Root.Acts => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Acts\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),""",
              """Root.Contracts => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Contracts\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),""",
              """Root.Clients => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Clients\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),""",
-             """Root.LegalEntities => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"LegalEntities\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),"""]));
+             """Root.LegalEntities => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"LegalEntities\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),""",
+             """Root.Tasks => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"TaskJournalItems\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),"""]);
+        originalKnownUpdates.UnionWith(financialGraphLocks.Where(statement => !statement.Contains("Root.Tasks", StringComparison.Ordinal)));
+        var refundLeaseStart = leaseSource.IndexOf("public async Task AcquireTerminationRefundAsync(", StringComparison.Ordinal);
+        Assert.True(refundLeaseStart >= 0);
+        var refundLeaseEnd = leaseSource.IndexOf("public Task AcquireActRowsAsync", refundLeaseStart, StringComparison.Ordinal);
+        Assert.True(refundLeaseEnd > refundLeaseStart);
+        AssertOrdered(leaseSource[refundLeaseStart..refundLeaseEnd], "if (db.Database.IsSqlite()) return;",
+            "db.Database.SqlQuery<Guid>(", "{processId} FOR UPDATE NOWAIT", ".ToArrayAsync(ct)");
+        Approve("backend/Services/Invoices/FinancialSourceLease.cs", leaseSource, "AcquireTerminationRefundAsync", refundLeaseStart, refundLeaseEnd,
+            ["""$"SELECT \"ProcessId\" AS \"Value\" FROM \"ContractTerminationRefunds\" WHERE \"ProcessId\" = {processId} FOR UPDATE NOWAIT")"""]);
         var idsMethod = Method(leaseSource, "private static int[] Ids", "private static void EnsureBound");
         AssertOrdered(idsMethod, "ids.Where(id => id > 0).Distinct().Take(MaximumRoots + 1).OrderBy(id => id).ToArray()",
             "EnsureBound(result.Length)");
         Assert.Contains("if (count > MaximumRoots) throw new SourceGraphTooLargeException();", leaseSource, StringComparison.Ordinal);
         Assert.Equal(16, originalKnownUpdates.Count);
-        Assert.Equal(18, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
+        Assert.Equal(20, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
 
         var sellerSource = ReadSource("backend/Services/Companies/DocumentSellerLease.cs");
         var sellerBegin = Method(sellerSource, "private static async Task<DocumentSellerLease> BeginAsync", "public static void RequireCleanTracker");
@@ -788,13 +800,13 @@ public partial class ProviderSpecificSqlTests
         Approve("backend/Services/Companies/CompanyBankDocumentSelectionService.cs", documentBankSource, "ValidateAsync", documentBankStart, documentBankEnd,
             ["""var connections = await db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"BankConnections\" WHERE \"Id\" = {source.BankConnectionId} AND \"LegalEntityId\" = {company.Id} FOR SHARE NOWAIT").ToArrayAsync(ct);""",
              """await db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"MoneyAccounts\" WHERE \"BankConnectionAccountId\" = {binding.BankConnectionAccountId} AND \"CompanyId\" = {company.Id} ORDER BY \"Id\" FOR SHARE NOWAIT").ToArrayAsync(ct);"""], "FOR SHARE");
-        Assert.Equal(49, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
+        Assert.Equal(51, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
         Assert.Equal(57, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));
-        Assert.Equal(106, approved.Count);
+        Assert.Equal(108, approved.Count);
         ApproveSupplementarySqlLocks(root, ReadSource, approved);
-        Assert.Equal(108, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
+        Assert.Equal(110, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
         Assert.Equal(129, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));
-        Assert.Equal(237, approved.Count);
+        Assert.Equal(239, approved.Count);
 
         var actDeleteSource = ReadSource("backend/Controllers/ActsController.cs");
         var actDeleteStart = actDeleteSource.IndexOf("public async Task<IActionResult> Delete(", StringComparison.Ordinal);
@@ -871,9 +883,20 @@ public partial class ProviderSpecificSqlTests
             Method(backfill, backfillQueryStart, backfillQueryEnd).Trim().Split('\n').Select(line => line.Trim()));
         Approve(passportPath, passportSource, "RunBatchAsync", backfillStart, backfillEnd, ["FOR UPDATE"]);
 
-        Assert.Equal(113, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
+        var validateActsStart = invoiceSource.IndexOf("private async Task<(ActionResult? Error, List<int> ActIds)> ValidateInvoiceActsAsync(", StringComparison.Ordinal);
+        Assert.True(validateActsStart >= 0);
+        var validateActsEnd = invoiceSource.IndexOf("private async Task<", validateActsStart + 1, StringComparison.Ordinal);
+        Assert.True(validateActsEnd > validateActsStart);
+        AssertOrdered(invoiceSource[validateActsStart..validateActsEnd], "NormalizeInvoiceActIds(request)",
+            "actIds.Count > rules.MaxActsPerInvoice", "if (_db.Database.CurrentTransaction is not null && _db.Database.IsNpgsql())",
+            "ANY({actIds.ToArray()}) ORDER BY", "_db.TerminationRemainderInvoices.AsNoTracking().AnyAsync",
+            "var acts = await _db.Acts");
+        Approve("backend/Controllers/InvoicesController.cs", invoiceSource, "ValidateInvoiceActsAsync", validateActsStart, validateActsEnd,
+            [""""await _db.Database.SqlQuery<int>($"""SELECT "Id" AS "Value" FROM "Acts" WHERE "Id" = ANY({actIds.ToArray()}) ORDER BY "Id" FOR UPDATE""")""""]);
+
+        Assert.Equal(116, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
         Assert.Equal(129, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));
-        Assert.Equal(242, approved.Count);
+        Assert.Equal(245, approved.Count);
 
         // Exact identities include owner, method range, line and complete SQL call.
         // An extra statement in any other production file/method remains a failure.

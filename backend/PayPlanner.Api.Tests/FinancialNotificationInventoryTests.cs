@@ -42,10 +42,18 @@ public class FinancialNotificationInventoryTests
     public void DocumentEndpoints_KeepNotificationPaths()
     {
         var invoicesSource = ReadSourceFile("backend", "Controllers", "InvoicesController.cs");
+        var invoiceCreditSource = ReadSourceFile("backend", "Controllers", "InvoicesController.CreationCredit.cs");
         var actsSource = ReadSourceFile("backend", "Controllers", "ActsController.cs");
         var contractsSource = ReadSourceFile("backend", "Controllers", "ContractsController.cs");
 
-        AssertMethodContains(invoicesSource, "Create", "NotifyInvoiceCreatedAsync");
+        // Verify both branches of the expression-bodied endpoint and the shared post-commit path.
+        Assert.Matches(@"public Task<ActionResult<InvoiceDto>> Create\([^\r\n]+\)\s*=>\s*request\.CreationCredit is \{ \} credit\s*\?\s*CreateWithCreditAsync\(request, credit, ct\)\s*:\s*CreateInvoiceAsync\(request, null, null, ct\);", invoicesSource);
+        AssertMethodContains(invoiceCreditSource, "CreateWithCreditAsync", "return await CreateInvoiceAsync(request, new InvoiceCreditSource");
+        var createInvoice = ExtractMethodBody(invoicesSource, "CreateInvoiceAsync");
+        var creditCommit = createInvoice.IndexOf("await creditLease!.CommitAsync(ct);", StringComparison.Ordinal);
+        var ordinaryCommit = createInvoice.IndexOf("await createTransaction!.CommitAsync(ct);", StringComparison.Ordinal);
+        var createdNotification = createInvoice.IndexOf("await NotifyInvoiceCreatedAsync(payment, ct);", StringComparison.Ordinal);
+        Assert.True(creditCommit >= 0 && ordinaryCommit >= 0 && createdNotification > Math.Max(creditCommit, ordinaryCommit));
         AssertMethodContains(invoicesSource, "Update", "NotifyInvoiceChangedAsync");
         AssertMethodContains(invoicesSource, "SendToSigning", "NotifyInvoiceChangedAsync");
         AssertMethodContains(invoicesSource, "MarkSigned", "NotifyInvoiceChangedAsync");

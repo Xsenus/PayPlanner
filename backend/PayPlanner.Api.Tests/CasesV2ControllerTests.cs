@@ -13028,9 +13028,9 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Empty(emptyDto.Items);
         Assert.Equal(0, emptyDto.TotalAmount);
 
-        await db.Entry(clientCase).ReloadAsync();
-        Assert.Contains("Предварительный", clientCase.EventHistory, StringComparison.Ordinal);
-        Assert.Contains("Подготовка заявления", clientCase.EventHistory, StringComparison.Ordinal);
+        var reloadedCase = await db.ClientCases.AsNoTracking().SingleAsync(row => row.Id == clientCase.Id);
+        Assert.Contains("Предварительный", reloadedCase.EventHistory, StringComparison.Ordinal);
+        Assert.Contains("Подготовка заявления", reloadedCase.EventHistory, StringComparison.Ordinal);
 
         var auditEvents = await db.ObjectAuditEvents
             .AsNoTracking()

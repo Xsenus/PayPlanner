@@ -1,3 +1,32 @@
+## Инвентаризация выпуска от 2 декабря 2026
+
+Проверка охватывает 194 операции. Технические блокировки денежного журнала и банковского импорта удерживают существующие счета до проверки доступа. Обновления интервалов завершают учёт времени при удалении сотрудника или закрытии задачи.
+
+- `backend/Controllers/MoneyOperationsController.cs:1954`
+- `backend/Data/PaymentContext.cs:5280`
+- `backend/Data/PaymentContext.cs:5283`
+- `backend/Data/PaymentContext.cs:5291`
+- `backend/Services/Banking/BankStatementImportService.cs:654`
+- `backend/Services/Banking/BankStatementImportService.cs:660`
+
+При зачёте переплаты версия согласования обновляется только у актуального акта и согласованного черновика. Состояние отправки акта записывается по ключу текущей попытки в одной транзакции с событием аудита. Подтверждение банковского возврата связывает списание и задачу только один раз в транзакции импорта.
+
+- `backend/Controllers/ContractsController.TerminationBalanceCredit.cs:232`
+- `backend/Controllers/ContractsController.TerminationFinalActEmail.cs:220`
+- `backend/Services/Banking/BankStatementImportService.TerminationRefunds.cs:132`
+
+Автоконтроль расторжения обновляет только открытые связанные задачи. После отправки акта он фиксирует срок подписи и завершает проверку отправки. Возврат передаётся на контроль руководителю, если задача ещё не назначена, а для подтверждённого поручения эскалация не создаётся.
+
+- `backend/Services/Clients/TerminationFinalActTasks.SendEscalation.cs:167`
+- `backend/Services/Clients/TerminationFinalActTasks.cs:216`
+- `backend/Services/Clients/TerminationFinalActTasks.cs:222`
+- `backend/Services/Clients/TerminationFinalActTasks.cs:227`
+- `backend/Services/Clients/TerminationFinalActTasks.cs:235`
+- `backend/Services/Clients/TerminationReconciliationSignatureTasks.cs:259`
+- `backend/Services/Clients/TerminationRefundControl.cs:159`
+- `backend/Services/Clients/TerminationRefundControl.cs:206`
+- `backend/Services/Clients/TerminationRefundControl.cs:232`
+
 ## Дополнение к инвентаризации ветки расторжения от 1 декабря 2026
 
 В ветке 183 массовые операции. Повторная отправка актов и запись результата обновляют только текущую попытку по её ключу и состоянию. Задачи по подписи завершаются при получении подписанного экземпляра, разногласий или при закрытии договора по решению руководителя с приложенной перепиской. При подтверждении согласованного объёма работ закрывается открытая задача по этому спору в той же транзакции, что и решение с версией файла и записью в журнале. При записи протокола ссылки на файлы и событие аудита сохраняются в одной транзакции. Письменный отказ фиксируется со своим событием аудита.

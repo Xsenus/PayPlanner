@@ -118,7 +118,7 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
   const upload = state.calls.findIndex(call => call.tool === 'scp.exe' && call.args.includes(config.archive));
   const installation = state.calls.findIndex(call => call.args.at(-1).includes('--execute install '));
   for (const name of ['deploy-roadmap-candidate-review.json', 'deploy-roadmap-candidate-delta.json',
-    'deploy-act-annual-review.json', 'deploy-act-annual-delta.json']) {
+    'deploy-act-annual-review.json', 'deploy-act-annual-delta.json', 'deploy-unified-review.json', 'deploy-unified-delta.json']) {
     assert.ok(linuxFiles.includes(name), 'Reviewed candidate data must reach Linux preflight');
     const transfer = state.calls.find(call => call.tool === 'scp.exe' && call.args.at(-1).includes('/tmp/payplanner-control-') && call.args.some(arg => basename(arg) === name));
     assert.ok(transfer, 'Reviewed candidate data must also reach the installer control directory');
@@ -129,7 +129,7 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
   const script = state.calls[preflight].options.input;
   const preflightTransfer = state.calls.find(call => call.tool === 'scp.exe' && call.args.at(-1).includes('/tmp/payplanner-preflight-'));
   assert.ok(preflightTransfer, 'Linux checks must receive their files before they run');
-  for (const name of ['deployment-baseline.json', 'deployment-baseline-current.json', 'deployment-baseline-act-annual.json']) {
+  for (const name of ['deployment-baseline.json', 'deployment-baseline-current.json', 'deployment-baseline-act-annual.json', 'deployment-baseline-unified.json']) {
     assert.ok(preflightTransfer.args.some(arg => basename(arg) === name), name + ' is required by the Linux database proof tests');
     assert.ok(script.includes('  ' + name + '\n'), name + ' must be verified after transfer');
   }

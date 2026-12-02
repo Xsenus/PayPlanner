@@ -351,7 +351,7 @@ public partial class ActsController : ControllerBase
         {
             invoice = await LoadAvailableActInvoiceAsync(request.InvoiceId.Value, ct);
             if (invoice is null) return (UnavailableActSource(), null, new CounterpartyOwner(null, null));
-            if (await _db.TerminationRemainderInvoices.AsNoTracking().AnyAsync(item => item.PaymentId == invoice.Id, ct))
+            if (await _db.TerminationRemainderInvoices.IgnoreQueryFilters().AsNoTracking().AnyAsync(item => item.PaymentId == invoice.Id, ct))
                 return (Conflict(new { message = InvoicesController.LockedTerminationRemainder }), null, new CounterpartyOwner(null, null));
         }
         var owner = ResolveActOwner(request, invoice);
@@ -563,7 +563,7 @@ public partial class ActsController : ControllerBase
     internal const string LockedTerminationRemainderBasis = "По этому акту уже оформлен счёт на остаток. Изменение акта требует отдельной выверки.";
 
     private Task<bool> HasTerminationRemainderBasisAsync(int actId, CancellationToken ct)
-        => _db.TerminationRemainderInvoices.AsNoTracking().AnyAsync(item => item.BasisActId == actId, ct);
+        => _db.TerminationRemainderInvoices.IgnoreQueryFilters().AsNoTracking().AnyAsync(item => item.BasisActId == actId, ct);
 
     [HttpPost("{id:int}/send-to-signing")]
     public async Task<ActionResult<ActDto>> SendToSigning(int id, CancellationToken ct)
