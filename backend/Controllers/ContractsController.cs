@@ -2820,11 +2820,11 @@ public partial class ContractsController : ControllerBase
             }
         }
         if ((actIds.Count > 0 || invoiceIds.Count > 0 || paymentIds.Count > 0)
-            && await _db.TerminationRemainderInvoices.AsNoTracking()
+            && await _db.TerminationRemainderInvoices.IgnoreQueryFilters().AsNoTracking()
                 .AnyAsync(item => (actIds.Contains(item.BasisActId) || invoiceIds.Contains(item.PaymentId) || paymentIds.Contains(item.PaymentId))
                     && _db.ContractTerminationProcesses.Any(process => process.Id == item.ProcessId && process.ContractId != contractId), ct))
             return (Conflict(new { message = ReviewRemainderInvoice }), null, null, false, null, null, [], [], [], [], []);
-        if ((invoiceIds.Count > 0 || paymentIds.Count > 0) && await _db.TerminationScheduleReplacements.AsNoTracking()
+        if ((invoiceIds.Count > 0 || paymentIds.Count > 0) && await _db.TerminationScheduleReplacements.IgnoreQueryFilters().AsNoTracking()
             .AnyAsync(item => (invoiceIds.Contains(item.RepresentativePaymentId) || paymentIds.Contains(item.ReplacementPaymentId)
                     || item.RetiredInstallments.Any(old => paymentIds.Contains(old.PaymentId)))
                 && _db.ContractTerminationProcesses.Any(process => process.Id == item.ProcessId && process.ContractId != contractId), ct))

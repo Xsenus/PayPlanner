@@ -156,6 +156,8 @@ public partial class ContractsController
                 await lease.CommitAsync(ct);
                 return Ok(result.Value! with { DraftVersion = draft.Version });
             }
+            if (await ScopedTerminationRefunds(id).IgnoreQueryFilters().AnyAsync(ct))
+                return Conflict(new { message = "Возврат уже зарегистрирован. Проверьте связанную задачу в журнале." });
             if (!MatchesTerminationDraft(draft, request.DraftId, request.DraftVersion))
                 return Conflict(new { message = TerminationDraftChanged });
             if (await RequireTerminationServiceActAsync(contract, draft, lease, ct) is { } serviceActError)

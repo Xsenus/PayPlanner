@@ -337,7 +337,7 @@
     },
     {
       "Path": "backend/Services/Cases/CaseEditTransaction.cs",
-      "SourceSha256": "42cd94909da259a36eccb0dba064ce079682d2f22920904807286c88ee15692a",
+      "SourceSha256": "64d80884aadb766b536e119bd3e904c38111bf385964b61bcf6952c35d4088c5",
       "HasDirectProviderGuard": true,
       "Statements": [
         {
@@ -347,62 +347,62 @@
         },
         {
           "Method": "RunSingleAsync",
-          "Line": 58,
+          "Line": 63,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"Payments\\\" WHERE \\\"ClientCaseId\\\" = {id} ORDER BY \\\"Id\\\" FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "HasForeignCourtDeletionReferencesAsync",
-          "Line": 97,
+          "Line": 102,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientCaseCourtInstances\\\" WHERE \\\"ClientCaseId\\\" = {id} ORDER BY \\\"Id\\\" FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "HasForeignCourtDeletionReferencesAsync",
-          "Line": 98,
+          "Line": 103,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientCaseCourtComplaints\\\" WHERE \\\"CourtInstanceId\\\" IN (SELECT \\\"Id\\\" FROM \\\"ClientCaseCourtInstances\\\" WHERE \\\"ClientCaseId\\\" = {id}) ORDER BY \\\"Id\\\" FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "HasForeignCourtDeletionReferencesAsync",
-          "Line": 99,
+          "Line": 104,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientCaseDocuments\\\" WHERE \\\"ClientCaseId\\\" = {id} ORDER BY \\\"Id\\\" FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "HasForeignCourtDeletionReferencesAsync",
-          "Line": 100,
+          "Line": 105,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientCaseHearingPreparations\\\" WHERE \\\"Id\\\" IN (SELECT \\\"ClientCaseHearingPreparationId\\\" FROM \\\"ClientCaseHearingPreparationDocuments\\\" WHERE \\\"ClientCaseDocumentId\\\" IN (SELECT \\\"Id\\\" FROM \\\"ClientCaseDocuments\\\" WHERE \\\"ClientCaseId\\\" = {id})) ORDER BY \\\"Id\\\" FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "HasForeignCourtDeletionReferencesAsync",
-          "Line": 101,
+          "Line": 106,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"ClientCaseHearingPreparationId\\\", \\\"ClientCaseDocumentId\\\" FROM \\\"ClientCaseHearingPreparationDocuments\\\" WHERE \\\"ClientCaseDocumentId\\\" IN (SELECT \\\"Id\\\" FROM \\\"ClientCaseDocuments\\\" WHERE \\\"ClientCaseId\\\" = {id}) ORDER BY \\\"ClientCaseHearingPreparationId\\\", \\\"ClientCaseDocumentId\\\" FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "HasForeignCourtDeletionReferencesAsync",
-          "Line": 104,
+          "Line": 109,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientCaseCourtEvents\\\" WHERE \\\"ClientCaseId\\\" = {id} ORDER BY \\\"Id\\\" FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "HasForeignCourtDeletionReferencesAsync",
-          "Line": 105,
+          "Line": 110,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientCaseCourtEventHistory\\\" WHERE \\\"ClientCaseCourtEventId\\\" IN (SELECT \\\"Id\\\" FROM \\\"ClientCaseCourtEvents\\\" WHERE \\\"ClientCaseId\\\" = {id}) ORDER BY \\\"Id\\\" FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "HasForeignCourtDeletionReferencesAsync",
-          "Line": 106,
+          "Line": 111,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientCaseProceduralDeadlines\\\" WHERE \\\"ClientCaseId\\\" = {id} ORDER BY \\\"Id\\\" FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "LockVisibleOwnersAsync",
-          "Line": 137,
+          "Line": 142,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"Clients\\\" WHERE \\\"Id\\\" = {clientId} FOR SHARE NOWAIT\", ct);"
         },
         {
           "Method": "LockVisibleOwnersAsync",
-          "Line": 143,
+          "Line": 148,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"LegalEntities\\\" WHERE \\\"Id\\\" = {legalId} FOR SHARE NOWAIT\", ct);"
         },
         {
           "Method": "LockVisibleOwnersAsync",
-          "Line": 150,
+          "Line": 155,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"Users\\\" WHERE \\\"Id\\\" = ANY ({ids}) ORDER BY \\\"Id\\\" FOR SHARE NOWAIT\", ct);"
         }
       ]

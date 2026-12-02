@@ -179,7 +179,7 @@ public partial class ContractsController
             || unpaid.Sum(item => item.Amount) != outstanding.OutstandingAmount || paid.Sum(item => item.PaidAmount) != outstanding.PaidAmount)
             return null;
         var ids = unpaid.Select(item => item.Id).ToArray();
-        if (await _db.TerminationScheduleReplacements.AsNoTracking().AnyAsync(item => item.InvoiceId == invoiceId, ct)
+        if (await _db.TerminationScheduleReplacements.IgnoreQueryFilters().AsNoTracking().AnyAsync(item => item.InvoiceId == invoiceId, ct)
             || await _db.ClientBalanceTransactions.AsNoTracking().AnyAsync(item => item.PaymentId.HasValue && ids.Contains(item.PaymentId.Value), ct)
             || await _db.CashOrders.AsNoTracking().AnyAsync(item => item.PaymentId.HasValue && ids.Contains(item.PaymentId.Value), ct)
             || await _db.Set<PaymentRemainderTransfer>().AsNoTracking()

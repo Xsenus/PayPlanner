@@ -6055,13 +6055,16 @@ public partial class CasesV2Controller : ControllerBase
         storagePath = document.StoragePath;
         if (await _db.ContractTerminationProcesses.AsNoTracking().AnyAsync(process => process.ConfirmationDocumentId == documentId, ct))
             return Conflict(new { message = "Документ приложен к расторжению договора. Его нужно сохранить." });
-        if (await _db.BankLateInvoiceReceipts.AsNoTracking().AnyAsync(receipt => receipt.ConsentDocumentId == documentId, ct))
+        if (await _db.BankLateInvoiceReceipts.IgnoreQueryFilters().AsNoTracking()
+            .AnyAsync(receipt => receipt.ConsentDocumentId == documentId, ct))
             return Conflict(new { message = "Документ подтверждает зачисление на баланс клиента. Его нужно сохранить." });
         if (await _db.ClientReconciliationSignatures.AsNoTracking().AnyAsync(signature => signature.SignedDocumentId == documentId, ct))
             return Conflict(new { message = "Документ приложен как подписанный экземпляр итогового акта сверки." });
-        if (await _db.ContractTerminationReconciliationSignatures.AsNoTracking().AnyAsync(signature => signature.SignedDocumentId == documentId, ct))
+        if (await _db.ContractTerminationReconciliationSignatures.IgnoreQueryFilters().AsNoTracking()
+            .AnyAsync(signature => signature.SignedDocumentId == documentId, ct))
             return Conflict(new { message = "Документ приложен как подписанный экземпляр акта сверки при расторжении." });
-        if (await _db.ContractTerminationFinalActSignatures.AsNoTracking().AnyAsync(signature => signature.SignedDocumentId == documentId, ct))
+        if (await _db.ContractTerminationFinalActSignatures.IgnoreQueryFilters().AsNoTracking()
+            .AnyAsync(signature => signature.SignedDocumentId == documentId, ct))
             return Conflict(new { message = "Документ приложен как подписанный итоговый акт сверки при расторжении." });
         if (await _db.ContractTerminationReconciliationSignatureExceptions.AsNoTracking().AnyAsync(approval => approval.DocumentId == documentId, ct))
             return Conflict(new { message = "Документ приложен как переписка к решению о расторжении договора." });
@@ -10900,7 +10903,7 @@ public partial class CasesV2Controller : ControllerBase
             if (await _db.ContractTerminationReconciliationDisputeProtocols.AsNoTracking().AnyAsync(protocol =>
                     protocol.SignedCaseId == id || protocol.ProtocolCaseId == id, ct))
                 return Conflict(new { message = "В деле есть акт сверки или протокол разногласий при расторжении. Эти документы нужно сохранить." });
-            if (await _db.BankLateInvoiceReceipts.AsNoTracking().AnyAsync(receipt => receipt.ConsentDocument != null
+            if (await _db.BankLateInvoiceReceipts.IgnoreQueryFilters().AsNoTracking().AnyAsync(receipt => receipt.ConsentDocument != null
                     && receipt.ConsentDocument.ClientCaseId == id, ct))
                 return Conflict(new { message = "В деле есть согласие клиента на зачисление на баланс. Его нужно сохранить." });
             // Soft-deleted cases can be restored from the audit; their document

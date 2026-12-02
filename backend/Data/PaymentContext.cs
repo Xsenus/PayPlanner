@@ -4819,8 +4819,25 @@ public class PaymentContext : DbContext
 
         modelBuilder.Entity<ActLineItem>()
             .HasQueryFilter(item => Acts.Any(parent => parent.Id == item.ActId));
+        modelBuilder.Entity<BankLateInvoiceReceipt>()
+            .HasQueryFilter(item => MoneyOperations.Any(parent => parent.Id == item.MoneyOperationId));
         modelBuilder.Entity<CompanyBranch>()
             .HasQueryFilter(item => LegalEntities.Any(parent => parent.Id == item.LegalEntityId));
+        modelBuilder.Entity<ContractTerminationFinalActSendEscalation>()
+            .HasQueryFilter(item => TaskJournalItems.Any(parent => parent.Id == item.ReviewTaskId));
+        modelBuilder.Entity<ContractTerminationFinalActSignature>()
+            .HasQueryFilter(item => ClientCaseDocuments.Any(parent => parent.Id == item.SignedDocumentId));
+        modelBuilder.Entity<ContractTerminationReconciliationSignature>()
+            .HasQueryFilter(item => ClientCaseDocuments.Any(parent => parent.Id == item.SignedDocumentId));
+        modelBuilder.Entity<ContractTerminationRefund>()
+            .HasQueryFilter(item => TaskJournalItems.Any(parent => parent.Id == item.RefundTaskId));
+        modelBuilder.Entity<ContractTerminationRefundOrder>()
+            .HasQueryFilter(item => TaskJournalItems.Any(parent => parent.Id == item.TaskId));
+        modelBuilder.Entity<TerminationRemainderInvoice>()
+            .HasQueryFilter(item => Invoices.Any(parent => parent.Id == item.InvoiceId)
+                && Payments.Any(parent => parent.Id == item.PaymentId));
+        modelBuilder.Entity<TerminationScheduleReplacement>()
+            .HasQueryFilter(item => Payments.Any(parent => parent.Id == item.ReplacementPaymentId));
         modelBuilder.Entity<ClientCaseCourtComplaint>()
             .HasQueryFilter(item => ClientCases.Any(parent => parent.Id == item.ClientCaseId)
                 && ClientCaseCourtInstances.Any(parent => parent.Id == item.CourtInstanceId));
