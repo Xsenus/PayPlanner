@@ -9,6 +9,9 @@ PAYMENT_AND_HISTORY_DELTA_SHA256='1d53d5c0f92ce1c36fa84d49d0f257328ec7b30d8310db
 CANDIDATE_REVIEW_SHA256='b658e5982d94b6631ea1898a2ce8465651910324fe1c06a2c1a0fb81d7f81c4f'
 ACT_ANNUAL_MIGRATION='20261111140010_AddActAnnualNumberingPostgreSql'
 ACT_ANNUAL_REVIEW_SHA256='9178f693eb92ce8cd66a6825e12f32efbfc2c8ac876a24ed56c890ec9dcce918'
+UNIFIED_FIRST_MIGRATION='20261130180407_AddContractTerminationProcessesPostgreSql'
+UNIFIED_REVIEW_SHA256='39d9555a31fb7aa7bf05014ffe7cc81fffc640814e9d9e7f6758e289d1a6fd2c'
+UNIFIED_EXISTING_TABLES=['ClientBalanceTransactions','MaxOutboxMessages']
 ACT_ANNUAL_NEW_TABLES=['ActAnnualNumberCounters','ActCreateReceipts']
 CHAT_TABLES=['InternalChatAttachments','InternalChatMembers','InternalChatMentions','InternalChatMessages','InternalChatReactions','InternalChatThreads']
 POLICY_TABLES=['Acts','Contracts','Payments']
@@ -51,17 +54,48 @@ def reviewed_act_annual():
  need(review['schemaVersion']==1 and review['migrationIds']==[ACT_ANNUAL_MIGRATION],'Exact reviewed annual-act migration required')
  return review
 
+def is_unified_migration_list(value):
+ return isinstance(value,str) and value.startswith(UNIFIED_FIRST_MIGRATION+'+')
+
+def reviewed_unified():
+ review=read_json(pathlib.Path(__file__).with_name('deploy-unified-review.json'))
+ need(hashlib.sha256(canonical(review).encode()).hexdigest()==UNIFIED_REVIEW_SHA256,'Reviewed unified admission changed')
+ ids=review['migrationIds']
+ need(review['schemaVersion']==1 and ids==sorted(set(ids)) and len(ids)==37 and ids[0]==UNIFIED_FIRST_MIGRATION,
+      'Exact reviewed unified migration set required')
+ return review
+
+def reviewed_unified_delta(review):
+ delta=read_json(pathlib.Path(__file__).with_name('deploy-unified-delta.json'))
+ need(hashlib.sha256(canonical(delta).encode()).hexdigest()==review['schemaDeltaSha256'],'Reviewed unified schema fixture changed')
+ return delta
+
 def reviewed_migration_ids(value):
  if value is None:return []
  if value==ACT_ANNUAL_MIGRATION:return reviewed_act_annual()['migrationIds']
  if value==PAYMENT_ATTEMPT_MIGRATION:return [PAYMENT_ATTEMPT_MIGRATION]
  if value==PAYMENT_AND_HISTORY_MIGRATIONS:return [PAYMENT_ATTEMPT_MIGRATION,CHAT_HISTORY_MIGRATION]
+ if is_unified_migration_list(value):
+  ids=reviewed_unified()['migrationIds']
+  need(value=='+'.join(ids),'Unreviewed unified migration is not authorised')
+  return ids
  ids=reviewed_candidate()['migrationIds']
  need(value=='+'.join(ids),'Unreviewed migration is not authorised')
  return ids
 
 def validate_candidate_plan(plan):
  ids=reviewed_migration_ids(plan['expectedMigration'])
+ if is_unified_migration_list(plan['expectedMigration']):
+  review=reviewed_unified()
+  baseline_keys=('expectedProtectedTables','minimumRemainingBytes','policy','previousRevision',
+    'expectedPreviousApiSha256','expectedPreviousMigrationsSha256','expectedMigration',
+    'expectedAddedProtectedTables','expectedBaselineMigrations','expectedBaselineMigrationRows',
+    'expectedBaselineMigrationIdsSha256','expectedReleaseCatalogSha256','expectedReleaseSeeds')
+  baseline={key:plan[key] for key in baseline_keys}
+  need(hashlib.sha256(canonical(baseline).encode()).hexdigest()==review['baselineCanonicalSha256'],
+       'Reviewed unified baseline differs')
+  reviewed_unified_delta(review)
+  return ids
  annual=ids==[ACT_ANNUAL_MIGRATION]
  baseline_ids=plan.get('expectedBaselineMigrations',[])
  if not ids and (len(baseline_ids)>=228 or ACT_ANNUAL_MIGRATION in baseline_ids):
@@ -171,6 +205,32 @@ def compare_financial_rows(a,b):
    need(a[key][table]==[c['name'] for c in a['schemaColumns'] if c['table']==table],'Candidate projection must include every baseline column: '+table)
  need(len(a['supplementalFingerprints'])==len(SUPPLEMENTAL_TABLES) and {r['table'] for r in a['supplementalFingerprints']}==set(SUPPLEMENTAL_TABLES) and a['supplementalFingerprints']==b['supplementalFingerprints'],'Existing cash and request rows changed')
 
+def unified_new_tables(delta):
+ return sorted(row['name'] for row in delta['relations']['added'] if row['kind']=='r'
+               and row['name'] not in {old['name'] for old in delta['relations']['removed']})
+
+def unified_added_columns(delta):
+ return [(row['table'],row['name']) for row in delta['columns']['added']
+         if row['table'] in UNIFIED_EXISTING_TABLES and (row['table'],row['name']) not in
+         {(old['table'],old['name']) for old in delta['columns']['removed']}]
+
+def compare_unified_rows(a,b,delta,migrated):
+ for table in UNIFIED_EXISTING_TABLES:
+  columns=[column['name'] for column in a['schemaColumns'] if column['table']==table]
+  need(columns and a['unifiedProjectionColumns'].get(table)==columns,'Complete unified row projection required: '+table)
+ need(a['unifiedProjectionColumns']==b['unifiedProjectionColumns']
+      and set(a['unifiedProjectionColumns'])==set(UNIFIED_EXISTING_TABLES)
+      and len(a['unifiedFingerprints'])==len(UNIFIED_EXISTING_TABLES)
+      and {row['table'] for row in a['unifiedFingerprints']}==set(UNIFIED_EXISTING_TABLES)
+      and a['unifiedFingerprints']==b['unifiedFingerprints'],'Existing client balances or message outbox changed')
+ for key,expected in (
+     ('unifiedNewTableCounts',set(unified_new_tables(delta))),
+     ('unifiedNewColumnCounts',{table+'.'+column for table,column in unified_added_columns(delta)})):
+  need(set(a[key])==set(b[key])==expected,'Unexpected unified new table or column scope')
+  need(all(value is None for value in a[key].values()),'Unified baseline contains new structures')
+  need(all(type(value) is int and value==0 if migrated else value is None for value in b[key].values()),
+       'Unexpected data in new unified tables or columns')
+
 def compare_candidate_rows(a,b,migrated):
  compare_financial_rows(a,b)
  for key,expected in [('candidateDefaultCounts',CANDIDATE_DEFAULTS),('candidateNewTableCounts',CANDIDATE_NEW_TABLES)]:
@@ -231,19 +291,21 @@ def compare(plan_path,a_path,b_path,phase):
  admitted_ids=validate_candidate_plan(plan)
  candidate=len(admitted_ids)==18
  annual=admitted_ids==[ACT_ANNUAL_MIGRATION]
+ unified=is_unified_migration_list(plan['expectedMigration'])
  need(a['schemaVersion']==b['schemaVersion']==2 and a['baselineSha256'] is None,'Immutable stopped baseline required')
  need(b['baselineSha256']==digest(a_path),'Later proof not bound to exact baseline bytes')
  need(a['fingerprints']==b['fingerprints'],'Protected rows/counts/all-column contents changed')
  need(a['projectionColumns']==b['projectionColumns'],'Pinned all-column projection changed')
  migrated=phase=='startup' and bool(admitted_ids)
  am=a['controls']['migrations']
- post_annual=not admitted_ids and len(plan['expectedBaselineMigrations'])==228
+ post_annual=(not admitted_ids or unified) and len(plan['expectedBaselineMigrations'])==228
  post_candidate=((not admitted_ids or annual) and len(am)==227) or post_annual
  history=plan['expectedMigration']==PAYMENT_AND_HISTORY_MIGRATIONS or candidate or post_candidate
  if candidate:compare_candidate_rows(a,b,migrated)
  if annual:compare_act_annual_rows(a,b,migrated)
  if post_annual:compare_installed_act_annual_rows(a,b)
  if post_candidate:compare_financial_rows(a,b)
+ if unified:compare_unified_rows(a,b,reviewed_unified_delta(reviewed_unified()),migrated)
  if history:
   need(set(a['chatProjectionColumns'])==set(CHAT_TABLES) and a['chatProjectionColumns']==b['chatProjectionColumns'],'Chat projection scope changed')
   for table in CHAT_TABLES:
@@ -255,7 +317,8 @@ def compare(plan_path,a_path,b_path,phase):
    need(a['chatHistoryNonDefaults'] is None,'Unexpected pre-existing history columns')
    need(b['chatHistoryNonDefaults']==(0 if migrated else None),'Existing personal history state changed')
  if migrated:
-  if annual:expected_schema=reviewed_act_annual()['schemaDeltaSha256']
+  if unified:expected_schema=reviewed_unified()['schemaDeltaSha256']
+  elif annual:expected_schema=reviewed_act_annual()['schemaDeltaSha256']
   elif candidate:expected_schema=reviewed_candidate()['schemaDeltaSha256']
   else:expected_schema=PAYMENT_AND_HISTORY_DELTA_SHA256 if history else PAYMENT_ATTEMPT_DELTA_SHA256
   compare_payment_attempt_schema(a,b,expected_schema)
@@ -315,6 +378,23 @@ def main():
  schema_objects['policies']=query('''SELECT to_jsonb(p) FROM pg_policies p WHERE p.schemaname='public' ORDER BY p.tablename,p.policyname;''')
  schema_objects['types']=query('''SELECT jsonb_build_object('name',t.typname,'kind',t.typtype,'baseType',format_type(t.typbasetype,t.typtypmod),'notNull',t.typnotnull,'default',t.typdefault,'owner',pg_get_userbyid(t.typowner),'enumLabels',(SELECT jsonb_agg(e.enumlabel ORDER BY e.enumsortorder) FROM pg_enum e WHERE e.enumtypid=t.oid)) FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace WHERE n.nspname='public' ORDER BY t.typname;''')
  migration_rows=query('''SELECT to_jsonb(h) FROM "__EFMigrationsHistory" h ORDER BY "MigrationId";''')
+ unified_columns,unified_counts,unified_table_counts={},{},{}
+ if pathlib.Path(__file__).with_name('deploy-unified-review.json').is_file():
+  delta=reviewed_unified_delta(reviewed_unified())
+  # The original 16-table scope stays exact. The newly linked task tables
+  # have their own complete empty-data proof at the startup boundary.
+  known_new_tables=unified_new_tables(delta)
+  tables=sorted(set(tables)-set(known_new_tables))
+  for table in UNIFIED_EXISTING_TABLES:
+   observed=[column['name'] for column in schema_columns if column['table']==table]
+   unified_columns[table]=observed if baseline is None else baseline['unifiedProjectionColumns'][table]
+  for table in known_new_tables:
+   exists=any(row['name']==table and row['kind']=='r' for row in schema_objects['relations'])
+   unified_table_counts[table]=query('SELECT to_json(count(*)) FROM public.'+sql_ident(table)+';')[0] if exists else None
+  for table,column in unified_added_columns(delta):
+   exists=any(row['table']==table and row['name']==column for row in schema_columns)
+   unified_counts[table+'.'+column]=query('SELECT to_json(count(*)) FROM public.'+sql_ident(table)
+      +' WHERE '+sql_ident(column)+' IS NOT NULL;')[0] if exists else None
  projection_columns={t:[c['name'] for c in schema_columns if c['table']==t] for t in tables} if baseline is None else baseline['projectionColumns']
  need(set(projection_columns)==set(tables),'Pinned protected table set differs')
  chat_columns={t:[c['name'] for c in schema_columns if c['table']==t] for t in CHAT_TABLES} if baseline is None else baseline['chatProjectionColumns']
@@ -349,9 +429,12 @@ def main():
  chat_checks=fingerprints(CHAT_TABLES,chat_columns)
  supplemental_checks=fingerprints(SUPPLEMENTAL_TABLES,supplemental_columns)
  act_annual_checks=fingerprints(sorted(act_annual_columns),act_annual_columns)
+ unified_checks=fingerprints(sorted(unified_columns),unified_columns)
  controls=query('''SELECT jsonb_build_object('legacyActive',(SELECT count(*) FROM "TaskJournalItems" WHERE "ClientBillingClassification"='legacy' AND NOT "IsDeleted"),'pendingContractor',(SELECT count(*) FROM "TaskJournalItems" t JOIN "Users" u ON u."Id"=t."AssigneeUserId" WHERE NOT t."IsDeleted" AND t."ContractorPaymentEnabled" AND t."ContractorPaymentId" IS NULL AND u."IsExternalContractor" AND round(t."ContractorPaymentAmount",2)>0 AND ((NOT t."ContractorPaymentOnResult" AND t."ContractorPaymentDueDate" IS NOT NULL) OR (t."ContractorPaymentOnResult" AND lower(t."Status")='done' AND t."ContractorPaymentResultDelayDays" BETWEEN 0 AND 365))),'invalidIndexes',(SELECT count(*) FROM pg_index WHERE NOT indisvalid),'invalidConstraints',(SELECT count(*) FROM pg_constraint WHERE NOT convalidated),'migrations',(SELECT jsonb_agg("MigrationId" ORDER BY "MigrationId") FROM "__EFMigrationsHistory"));''')[0]
  assert controls['legacyActive']==controls['pendingContractor']==controls['invalidIndexes']==controls['invalidConstraints']==0
  out=dict(schemaVersion=2,utc=datetime.datetime.now(datetime.timezone.utc).isoformat(),fingerprints=checks,controls=controls,baselineSha256=baseline_sha,projectionColumns=projection_columns,chatProjectionColumns=chat_columns,chatFingerprints=chat_checks,chatHistoryNonDefaults=history_non_defaults,supplementalProjectionColumns=supplemental_columns,supplementalFingerprints=supplemental_checks,candidateDefaultCounts=candidate_defaults,candidateNewTableCounts=candidate_new_tables,actAnnualNewTableCounts=act_annual_counts,actAnnualProjectionColumns=act_annual_columns,actAnnualFingerprints=act_annual_checks,schemaColumns=schema_columns,schemaObjects=schema_objects,migrationRows=migration_rows,newPolicyNonNullCounts=policy_non_null,releaseRows=release_rows,releaseItems=release_items,releaseSeen=release_seen)
+ out.update(unifiedProjectionColumns=unified_columns,unifiedFingerprints=unified_checks,
+            unifiedNewTableCounts=unified_table_counts,unifiedNewColumnCounts=unified_counts)
  target=pathlib.Path(sys.argv[1]);target.write_text(json.dumps(out,indent=2));os.chmod(target,0o600)
  print(json.dumps(dict(tables=len(checks),tasks=next(t['count'] for t in checks if t['table']=='TaskJournalItems'),calendarLinks=sum(t['count'] for t in checks if t['table'] in ('GoogleCalendarTaskLinks','YandexCalendarTaskLinks')),pendingTaskBackfills=0)))
 

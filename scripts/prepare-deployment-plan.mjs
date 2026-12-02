@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { requireTrustedHost } from './verify-xsenus-runner.mjs';
 import { sha256 } from './prepare-deployment-package.mjs';
@@ -10,6 +10,8 @@ const candidateReviewSha = 'b658e5982d94b6631ea1898a2ce8465651910324fe1c06a2c1a0
 const candidateDeltaFileSha = '9e67d6e315ac1bf11f05ffb324de4584842954844df7e627e0925d550841e386';
 const actAnnualMigration = '20261111140010_AddActAnnualNumberingPostgreSql';
 const actAnnualReviewSha = '9178f693eb92ce8cd66a6825e12f32efbfc2c8ac876a24ed56c890ec9dcce918';
+const unifiedFirstMigration = '20261130180407_AddContractTerminationProcessesPostgreSql';
+const unifiedReviewSha = '39d9555a31fb7aa7bf05014ffe7cc81fffc640814e9d9e7f6758e289d1a6fd2c';
 const canonicalHash = value => sha256(canonicalBytes(value).subarray(0, -1));
 
 export function fileHash(path) {
@@ -57,6 +59,32 @@ export function reviewedActAnnual(root) {
 }
 
 export function validateReviewedBaseline(baseline, root) {
+  if (baseline.expectedMigration?.startsWith(unifiedFirstMigration + '+')) {
+    const reviewPath = join(root, 'scripts/deploy-unified-review.json');
+    const reviewBytes = readFileSync(reviewPath);
+    assert.equal(sha256(reviewBytes), fileHash(reviewPath), 'Reviewed unified admission changed while reading');
+    const review = JSON.parse(reviewBytes.toString('utf8'));
+    assert.equal(canonicalHash(review), unifiedReviewSha, 'Reviewed unified admission changed');
+    assert.equal(review.schemaVersion, 1);
+    assert.equal(review.migrationIds.length, 37);
+    assert.equal(baseline.expectedMigration, review.migrationIds.join('+'), 'Exact reviewed unified migration set required');
+    assert.equal(canonicalHash(baseline), review.baselineUtf8CanonicalSha256, 'Reviewed unified baseline differs');
+    const deltaPath = join(root, 'scripts/deploy-unified-delta.json');
+    const deltaBytes = readFileSync(deltaPath);
+    assert.equal(sha256(deltaBytes), fileHash(deltaPath), 'Reviewed unified schema changed while reading');
+    assert.equal(sha256(Buffer.from(deltaBytes.toString('utf8').replaceAll('\r\n', '\n'))), review.schemaDeltaFileSha256,
+      'Reviewed unified schema fixture changed');
+    for (const [source, expected] of Object.entries(review.migrationSourceFiles)) {
+      safeRelativePath(source);
+      const path = join(root, source);
+      const raw = readFileSync(path);
+      assert.equal(sha256(raw), fileHash(path), 'Reviewed unified migration source changed while reading');
+      assert.equal(sha256(Buffer.from(raw.toString('utf8').replaceAll('\r\n', '\n'))), expected,
+        'Reviewed unified migration source changed: ' + source);
+    }
+    return;
+  }
+
   if (baseline.expectedMigration === actAnnualMigration) {
     const review = reviewedActAnnual(root);
     assert.equal(canonicalHash(baseline), review.baselineUtf8CanonicalSha256, 'Reviewed annual-act baseline differs');
@@ -132,7 +160,9 @@ export function qualifiedContext(env, revision, platform = process.platform) {
 export function createPlan({ root, archive, revision, operator, env = process.env, now = new Date(), platform = process.platform }) {
   const context = qualifiedContext(env, revision, platform);
   assert.equal(operator.authoriseAutomaticMainDelivery, true, 'Private operator authorisation is required');
-  const baseline = JSON.parse(readFileSync(join(root, 'scripts/deployment-baseline-current.json'), 'utf8'));
+  const unifiedBaselinePath = join(root, 'scripts/deployment-baseline-unified.json');
+  const baselinePath = existsSync(unifiedBaselinePath) ? unifiedBaselinePath : join(root, 'scripts/deployment-baseline-current.json');
+  const baseline = JSON.parse(readFileSync(baselinePath, 'utf8'));
   assert.equal(baseline.expectedProtectedTables.length, 16);
   assert.equal(baseline.expectedAddedProtectedTables.length, 0);
   validateReviewedBaseline(baseline, root);

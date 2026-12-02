@@ -63,6 +63,8 @@ if current_baseline:
         '44e2f153634a2d38d8c2a46b78ab278e86c1a7f7':'7f5abb3ce7051e8af8d44a2ae7a3bcbaa6ffe14ac5a15715eebefc672a442966',
         '7b2a1da78b976c3e0b6f8b1e8613d9576e0e0359':'c2c25d37f45baa3952648274eaceeb5b49419e93e313eaa320ce4cb0b0407150',
         '0132ebfd3a296dce168756cf5735f2a25a500d3c':'8e20d2882de30f0bda2da30499d02b86b06ba1f06927e4d99bef78725cb87863'}
+    if isinstance(c['expectedMigration'],str) and c['expectedMigration'].startswith('20261130180407_AddContractTerminationProcessesPostgreSql+'):
+        accepted_baselines={'0132ebfd3a296dce168756cf5735f2a25a500d3c':'3f73be6de4e5c880d0792035a7a8c21ff0e430b7acff7fa7376d559edd8c1cdb'}
     need(old in accepted_baselines and hashlib.sha256(baseline_bytes).hexdigest()==accepted_baselines[old],
         'Reassess changed production baseline')
 need(re.fullmatch('[0-9]{8}T[0-9]{6}Z',c['backupUtc'] or ''),'Explicit backup identity required')
@@ -370,6 +372,9 @@ if [[ "$PHASE" == backup ]]; then
   mkdir -m 700 "$BACKUP"
   cp -a "$PLAN" "$BACKUP/backup-phase-plan.json"
   cp -a "$SELF" "$DB_PROOF" "$HISTORY_PROOF" "$STOPPED_PROOF" "$HERE/deploy-roadmap-candidate-review.json" "$HERE/deploy-roadmap-candidate-delta.json" "$HERE/history-manifest.json" "$HERE/history-offsite-verified.json" "$HERE/ci-qualification.json" "$BACKUP/"
+  if [[ -f "$HERE/deploy-unified-review.json" ]]; then
+    cp -a "$HERE/deploy-unified-review.json" "$HERE/deploy-unified-delta.json" "$BACKUP/"
+  fi
   CHECKPOINT=systemd-inputs
   systemctl show "$SERVICE" -p FragmentPath -p DropInPaths -p EnvironmentFiles > "$BACKUP/unit-inputs.private.txt"
   python3 - "$BACKUP/unit-inputs.private.txt" <<'PY'

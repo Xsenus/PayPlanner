@@ -10,6 +10,17 @@ import { parseWorkflow } from './validate-deploy-workflow.mjs';
 import { canonicalBytes } from './xsenus-artifact-store.mjs';
 
 const revision = 'a'.repeat(40);
+test('admits only the replayed unified migration sources and catalog', () => {
+  const root = resolve('.');
+  const baseline = JSON.parse(readFileSync(join(root, 'scripts/deployment-baseline-unified.json'), 'utf8'));
+  validateReviewedBaseline(baseline, root);
+  assert.throws(() => validateReviewedBaseline({
+    ...baseline, expectedMigration: baseline.expectedMigration.split('+').slice(0, -1).join('+'),
+  }, root), /Exact reviewed unified migration set/);
+  assert.throws(() => validateReviewedBaseline({
+    ...baseline, expectedReleaseSeeds: baseline.expectedReleaseSeeds.slice(1),
+  }, root), /Reviewed unified baseline differs/);
+});
 const env = { COMPUTERNAME: 'XSENUS', GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'Xsenus/PayPlanner',
   GITHUB_REF: 'refs/heads/main', GITHUB_JOB: 'deploy', GITHUB_SHA: revision, GITHUB_WORKFLOW_SHA: revision,
   GITHUB_WORKFLOW_REF: 'Xsenus/PayPlanner/.github/workflows/deploy.yml@refs/heads/main', GITHUB_EVENT_NAME: 'push',
