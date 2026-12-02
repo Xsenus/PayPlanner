@@ -4,10 +4,11 @@ import type { Client, LegalEntitySummary, Payment } from '../../types';
 import { requestPaymentAdvanceReviewFilter } from '../../utils/paymentAdvanceReview';
 import { Payments } from './Payments';
 
-const { confirmMock, rolePermissionsMock, usePaymentsPagedMock } = vi.hoisted(() => ({
+const { confirmMock, rolePermissionsMock, usePaymentsPagedMock, doc04SavedResults } = vi.hoisted(() => ({
   confirmMock: vi.fn(),
   rolePermissionsMock: vi.fn(),
   usePaymentsPagedMock: vi.fn(),
+  doc04SavedResults: [] as Payment[],
 }));
 
 function createPersistedTableSettings(
@@ -139,7 +140,7 @@ vi.mock('../Calendar/PaymentModal', () => ({
     isOpen: boolean;
     payment?: Payment | null;
     onClose: () => void;
-    onSubmit: (payload: { id: number; amount: number; type: 'Expense'; status: 'Completed' }) => Promise<void>;
+    onSubmit: (payload: { id: number; amount: number; type: 'Expense'; status: 'Completed' }) => Promise<Payment>;
   }) =>
     props.isOpen ? (
       <div data-testid="payments-edit-modal">
@@ -149,6 +150,7 @@ vi.mock('../Calendar/PaymentModal', () => ({
           onClick={() => {
             void props
               .onSubmit({ id: props.payment?.id ?? 0, amount: 25_000, type: 'Expense', status: 'Completed' })
+              .then((saved) => { doc04SavedResults.push(saved); })
               .catch(() => undefined);
           }}
         >
@@ -265,6 +267,7 @@ import { apiService } from '../../services/api';
 
 describe('Payments integration', () => {
   beforeEach(() => {
+    doc04SavedResults.length = 0;
     vi.mocked(apiService.getClients).mockReset().mockResolvedValue([]);
     vi.mocked(apiService.getLegalEntities).mockReset().mockResolvedValue([]);
     confirmMock.mockReset();
@@ -1338,8 +1341,12 @@ describe('Payments integration', () => {
         expect.objectContaining({ status: 'Completed' }),
       );
       expect(refresh).toHaveBeenCalledTimes(1);
-      expect(onRoutePaymentExit).toHaveBeenCalledTimes(1);
+      expect(onRoutePaymentExit).not.toHaveBeenCalled();
+      expect(screen.getByTestId('payments-edit-modal')).toBeTruthy();
     });
+    fireEvent.click(screen.getByRole('button', { name: 'close payment edit' }));
+    expect(onRoutePaymentExit).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('payments-edit-modal')).toBeNull();
   });
 
   it('returns to the route origin when route-driven payment editing is cancelled', async () => {
@@ -1541,4 +1548,28 @@ describe('Payments integration', () => {
     expect(onRoutePaymentChange).toHaveBeenCalledWith(null);
     expect(onRoutePaymentExit).toHaveBeenCalledTimes(1);
   });
+  it('retains the confirmed payment response and open editor when the post-save journal refresh fails', async () => {
+    const saved = {
+      id: 9921, amount: 25_000, date: '2026-04-10', plannedDate: '2026-04-10', type: 'Expense',
+      status: 'Completed', description: 'Подтверждённый ответ', notes: '', systemNotes: '', isPaid: true,
+      paidAmount: 25_000, outstandingAmount: 0, hasPartialPayment: false, rescheduleCount: 0,
+      createdAt: '2026-04-10T00:00:00Z', documentKind: 'Payment',
+    } as Payment;
+    const refresh = vi.fn().mockRejectedValue(new Error('Read refresh failed'));
+    usePaymentsPagedMock.mockReturnValue({ ...paymentsPagedResult, refresh });
+    vi.mocked(apiService.getPayment).mockResolvedValue(saved);
+    vi.mocked(apiService.updatePayment).mockResolvedValue(saved);
+    const onRoutePaymentExit = vi.fn();
+    render(<Payments routePaymentId={saved.id} onRoutePaymentChange={vi.fn()} onRoutePaymentExit={onRoutePaymentExit} />);
+    await screen.findByTestId('payments-route-payment-preview');
+    fireEvent.click(screen.getByRole('button', { name: 'Редактировать' }));
+    await screen.findByTestId('payments-edit-modal');
+    fireEvent.click(screen.getByRole('button', { name: 'submit payment edit' }));
+    await waitFor(() => expect(doc04SavedResults).toEqual([saved]));
+    expect(apiService.updatePayment).toHaveBeenCalledTimes(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('payments-edit-modal')).toBeTruthy();
+    expect(onRoutePaymentExit).not.toHaveBeenCalled();
+  });
+
 });
