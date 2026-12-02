@@ -1,6 +1,7 @@
 import { acknowledgePaymentCreate, assertPaymentCreateOwner, fencePaymentCreateAdoption, createPaymentGuarded, inspectPaymentCreate, openCommittedPaymentCreate, paymentCreateTokenMatches,
   type PaymentCreateContext, type PaymentCreateOwner, type PaymentCreatePorts, type PendingPaymentCreate } from './paymentCreateAttempts';
 import { createClientRequestId } from '../utils/clientRequestId';
+import { createActGuarded, type ActCreateOptions } from './actCreateAttempts';
 import { balanceApplicationInspectionPath, parseBalanceApplicationInspection, parseManagedBalanceApplicationResult, prepareBalanceApplicationCommand, type BalanceApplicationOwnerKind } from './balanceApplicationInspection';
 import { API_BASE_URL } from './apiBaseUrl';
 import { parseCompanyBankBindingReceipt, parseCompanyBankMatchReport } from './companyBankBindings';
@@ -94,6 +95,7 @@ type ApiRequestOptions = RequestInit & {
   suppressAuthSessionExpired?: boolean;
   expectedStatus?: number;
   caseGenerationKey?: string;
+  actCreateKey?: string;
   caseUploadActorToken?: string | null;
   paymentCreateActor?: PaymentCreateOwner;
   taskUploadReceipt?: { taskId: number; uploadKey: string; actorToken: string | null };
@@ -3009,7 +3011,7 @@ export class ApiService {
 
   private async request<T>(endpoint: string, options?: ApiRequestOptions): Promise<T> {
     const session = captureAuthSessionIdentity();
-    const { suppressAuthSessionExpired = false, expectedStatus, caseGenerationKey, caseUploadActorToken, paymentCreateActor, taskUploadReceipt, ...fetchOptions } = options ?? {};
+    const { suppressAuthSessionExpired = false, expectedStatus, caseGenerationKey, actCreateKey, caseUploadActorToken, paymentCreateActor, taskUploadReceipt, ...fetchOptions } = options ?? {};
     const url = `${API_BASE_URL}${endpoint}`;
     const isFormData = typeof FormData !== 'undefined' && fetchOptions.body instanceof FormData;
     const headers: Record<string, string> = {
@@ -3056,6 +3058,8 @@ export class ApiService {
       throw new ApiHttpFailure(response.status, `HTTP ${response.status}: результат операции ещё не подтверждён.`);
     }
     const acknowledgedGeneration = response.headers.get("X-Upload-Key");
+    if (actCreateKey && acknowledgedGeneration?.toLowerCase() !== actCreateKey.toLowerCase())
+      throw new ApiHttpFailure(409, 'Ответ не подтверждает исходную попытку создания акта. Проверьте результат сохранения.');
     if (caseGenerationKey && acknowledgedGeneration !== null && acknowledgedGeneration.toLowerCase() !== caseGenerationKey.toLowerCase())
       throw new ApiHttpFailure(409, "Ответ относится к другой попытке формирования документа. Повторите исходный запрос.");
     if (response.status === 204) {
@@ -3669,8 +3673,21 @@ export class ApiService {
     });
   }
 
-  async createAct(payload: ActInput) {
-    return this.request<Act>('/acts', { method: 'POST', body: JSON.stringify(payload) });
+  async createAct(payload: ActInput, options?: ActCreateOptions) {
+    return createActGuarded(payload, options, {
+      commit: (command, key) => this.request<Act>('/acts', {
+        method: 'POST', body: JSON.stringify(command), headers: { 'X-Upload-Key': key }, expectedStatus: 201, actCreateKey: key,
+      }),
+      lookup: (key) => this.getActCreateAttempt(key),
+    });
+  }
+
+  async getActCreateAttempt(key: string) {
+    return this.request<Act>(`/acts/create-attempts/${encodeURIComponent(key)}`, { cache: 'no-store', expectedStatus: 200 });
+  }
+
+  async getActNextNumber(date: string) {
+    return this.request<{ year: number; nextNumber: string }>(`/acts/next-number?date=${encodeURIComponent(date)}`, { cache: 'no-store', expectedStatus: 200 });
   }
 
   async updateAct(id: number, payload: ActInput) {

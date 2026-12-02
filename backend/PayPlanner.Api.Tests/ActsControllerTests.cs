@@ -1786,7 +1786,7 @@ public class ActsControllerTests
         var created = Assert.IsType<CreatedResult>(action.Result);
         var dto = Assert.IsType<ActDto>(created.Value);
 
-        Assert.Equal("ACT-200", dto.Number);
+        Assert.Equal("1", dto.Number);
         Assert.Equal("Ручной акт", dto.Title);
         Assert.Equal(12_345m, dto.Amount);
         Assert.Equal(ActCreationMode.Manual, dto.CreationMode);

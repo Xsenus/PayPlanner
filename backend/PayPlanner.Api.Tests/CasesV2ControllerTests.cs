@@ -13548,7 +13548,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
 
         var created = Assert.IsType<CreatedResult>(result.Result);
         var dto = Assert.IsType<CasesV2Controller.ClientCaseWorkOrderActDto>(created.Value);
-        Assert.Equal("WO-ACT-77", dto.Number);
+        Assert.Equal("1", dto.Number);
         Assert.Equal(new DateTime(2026, 06, 03), dto.Date);
         Assert.Equal(14000, dto.Amount);
         Assert.Equal(1, dto.LineItemCount);

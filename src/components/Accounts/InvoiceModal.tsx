@@ -35,6 +35,9 @@ import { useTranslation } from '../../hooks/useTranslation';
 import { useAuth } from '../../contexts/AuthContext';
 import { useDocumentMenuLayout } from '../../hooks/useDocumentMenuLayout';
 import { useDocumentDeliveryOwner, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
+import { acknowledgeCreatedAct, actCreateSuccessMessage, type ActCreateOptions } from '../../services/actCreateAttempts';
+import { useActCreateRecovery } from '../Acts/ActCreateRecovery';
+import { ActNumberPreview } from '../Acts/ActNumberPreview';
 import { useAsyncOperationOwner } from '../../hooks/useAsyncOperationOwner';
 import { captureAuthSessionIdentity, isAuthSessionIdentityCurrent } from '../../services/authService';
 import { awaitOwnedUiResult, StaleUiOperationError } from '../../utils/StaleUiOperationError';
@@ -1020,7 +1023,6 @@ export function InvoiceModal({
   const [createCaseOpen, setCreateCaseOpen] = useState(false);
   const [createActOpen, setCreateActOpen] = useState(false);
   const [pageViewMode, setPageViewMode] = useState<boolean>(presentation === 'page' && mode === 'edit');
-  const [creatingAct, setCreatingAct] = useState(false);
   const [createActError, setCreateActError] = useState<string | null>(null);
   const [draftAct, setDraftAct] = useState<DraftActForm>({
     number: '',
@@ -2673,44 +2675,20 @@ export function InvoiceModal({
     } finally { operation.finish(); }
   };
 
-  const handleCreateAct = async () => {
-    if (openActCreatePage()) {
-      return;
-    }
-
-    if (!draftAct.number.trim()) {
-      setCreateActError(t('actNumber') ?? 'Номер акта обязателен');
-      return;
-    }
-
-    const actAmount = parseMoneyInput(draftAct.amount || form.amount);
-    if (!Number.isFinite(actAmount) || actAmount < 0) {
-      setCreateActError(t('invoiceAmount') ?? 'Введите корректную сумму');
-      return;
-    }
-
-    setCreatingAct(true);
+  const inlineActScope = JSON.stringify([open, createActOpen, mode, invoice?.id, currentUser?.id, currentUser?.role, currentUser?.departmentId,
+    permissions.acts, form.type, form.clientId, form.legalEntityId, form.expenseClientId, form.expenseLegalEntityId]);
+  const inlineActOwner = useDocumentDeliveryOwner(inlineActScope);
+  const creatingAct = inlineActOwner.busy;
+  const submitInlineAct = async (payload: ActInput, options?: ActCreateOptions) => {
+    const operation = open && createActOpen && (isAdmin || permissions.acts.canCreate) ? inlineActOwner.begin('create') : null;
+    if (!operation) throw new StaleUiOperationError();
     setCreateActError(null);
     try {
-      const linkedInvoiceId = typeof invoice?.id === 'number' && invoice.id > 0 ? invoice.id : undefined;
-      const shouldBuildFromInvoice = Boolean(linkedInvoiceId && (invoice?.lineItems?.length ?? 0) > 0);
-      const created = await apiService.createAct({
-        number: draftAct.number.trim(),
-        title: draftAct.title.trim() || undefined,
-        date: fromInputToApiDate(draftAct.date) ?? draftAct.date,
-        amount: shouldBuildFromInvoice ? 0 : actAmount,
-        creationMode: shouldBuildFromInvoice ? 'Full' : 'Manual',
-        invoiceId: linkedInvoiceId,
-        invoiceNumber: form.number.trim() || undefined,
-        clientId: form.clientId ? Number(form.clientId) : null,
-        legalEntityId: form.legalEntityId ? Number(form.legalEntityId) : null,
-        contractId: form.contractId ? Number(form.contractId) : undefined,
-        responsibleId: selectedResponsibleId ? Number(selectedResponsibleId) : undefined,
-        counterpartyInn: invoice?.counterpartyInn?.trim() || undefined,
-        status: 'Created',
-        comment: draftAct.comment.trim() || undefined,
-      });
-
+      const created = await apiService.createAct(payload, options);
+      if (!operation.isCurrent()) throw new StaleUiOperationError();
+      if (invoice?.id && created.invoiceId !== invoice.id) {
+        throw new Error(`Акт №${created.number} ранее сохранён для другого счёта. Откройте его в журнале актов.`);
+      }
       const option: ActOption = {
         id: created.id,
         number: created.number,
@@ -2744,11 +2722,50 @@ export function InvoiceModal({
         amount: form.amount,
         comment: '',
       });
+      toast.success(actCreateSuccessMessage(created));
+      acknowledgeCreatedAct(created);
+      return created;
     } catch (err) {
+      if (!operation.isCurrent()) throw new StaleUiOperationError();
       setCreateActError(err instanceof Error ? err.message : 'Не удалось создать акт');
+      throw err;
     } finally {
-      setCreatingAct(false);
+      operation.finish();
     }
+  };
+  const restoreInlineActDraft = (command: ActInput) => {
+    if ((command.invoiceId ?? null) !== (invoice?.id ?? null)) throw new Error('Откройте создание акта из исходного счёта, чтобы исправить этот черновик.');
+    setDraftAct({ number: '', title: command.title ?? '', date: command.date.slice(0, 10), amount: String(command.amount), comment: command.comment ?? '' });
+  };
+  const inlineActCreation = useActCreateRecovery(open && createActOpen && !onCreateActPage, inlineActOwner.scope, submitInlineAct, restoreInlineActDraft);
+  const handleCreateAct = async () => {
+    if (openActCreatePage()) return;
+    if (inlineActCreation.blocked || inlineActCreation.busy) return;
+    const actAmount = parseMoneyInput(draftAct.amount || form.amount);
+    if (!Number.isFinite(actAmount) || actAmount < 0) {
+      setCreateActError(t('invoiceAmount') ?? 'Введите корректную сумму');
+      return;
+    }
+    const linkedInvoiceId = typeof invoice?.id === 'number' && invoice.id > 0 ? invoice.id : undefined;
+    const shouldBuildFromInvoice = Boolean(linkedInvoiceId && (invoice?.lineItems?.length ?? 0) > 0);
+    try {
+      await inlineActCreation.submit({
+        number: '',
+        title: draftAct.title.trim() || undefined,
+        date: fromInputToApiDate(draftAct.date) ?? draftAct.date,
+        amount: shouldBuildFromInvoice ? 0 : actAmount,
+        creationMode: shouldBuildFromInvoice ? 'Full' : 'Manual',
+        invoiceId: linkedInvoiceId,
+        invoiceNumber: form.number.trim() || undefined,
+        clientId: form.clientId ? Number(form.clientId) : null,
+        legalEntityId: form.legalEntityId ? Number(form.legalEntityId) : null,
+        contractId: form.contractId ? Number(form.contractId) : undefined,
+        responsibleId: selectedResponsibleId ? Number(selectedResponsibleId) : undefined,
+        counterpartyInn: invoice?.counterpartyInn?.trim() || undefined,
+        status: 'Created',
+        comment: draftAct.comment.trim() || undefined,
+      });
+    } catch { /* The creation panel keeps the original attempt available. */ }
   };
 
   const handleChange = (field: keyof FormState) => (
@@ -3043,7 +3060,6 @@ export function InvoiceModal({
     }
     onCreateActPage(
       {
-        number: draftAct.number.trim() || form.number.trim(),
         title: draftAct.title.trim() || form.description.trim(),
         date: draftAct.date || form.date || defaultDate,
         amount: parseMoneyInput(draftAct.amount || form.amount),
@@ -3069,7 +3085,6 @@ export function InvoiceModal({
     draftAct.amount,
     draftAct.comment,
     draftAct.date,
-    draftAct.number,
     draftAct.title,
     form.amount,
     form.clientId,
@@ -6177,10 +6192,11 @@ export function InvoiceModal({
                 <X className="h-4 w-4" />
               </button>
             </div>
+            {inlineActCreation.panel}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="text-sm">
                 <span className="mb-1 block font-medium text-slate-700">{t('actNumber') ?? 'Номер акта'}</span>
-                <input value={draftAct.number} onChange={(e) => setDraftAct((prev) => ({ ...prev, number: e.target.value }))} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                <ActNumberPreview date={draftAct.date} ownerScope={inlineActOwner.scope} enabled={open && createActOpen} />
               </label>
               <label className="text-sm">
                 <span className="mb-1 block font-medium text-slate-700">{t('actDate') ?? 'Дата'}</span>
@@ -6202,7 +6218,7 @@ export function InvoiceModal({
             {createActError && <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{createActError}</div>}
             <div className="mt-4 flex items-center justify-end gap-2">
               <button type="button" onClick={() => setCreateActOpen(false)} className="rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700">{t('cancel') ?? 'Отмена'}</button>
-              <button type="button" onClick={() => void handleCreateAct()} disabled={creatingAct} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-60">
+              <button type="button" onClick={() => void handleCreateAct()} disabled={creatingAct || inlineActCreation.busy || inlineActCreation.blocked} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-60">
                 {creatingAct && <Loader2 className="h-4 w-4 animate-spin" />}
                 {t('actCreate') ?? 'Создать акт'}
               </button>

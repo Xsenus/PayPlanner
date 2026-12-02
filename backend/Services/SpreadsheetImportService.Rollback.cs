@@ -339,7 +339,9 @@ public sealed partial class SpreadsheetImportService
 
     private async Task<bool> RollbackActAsync(PaymentContext db, SpreadsheetImportBatchOperation operation, CancellationToken cancellationToken)
     {
-        return await RollbackEntityAsync<Act, ActSnapshot>(
+        await using var transaction = db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        var result = await RollbackEntityAsync<Act, ActSnapshot>(
             db,
             operation,
             cancellationToken,
@@ -366,6 +368,15 @@ public sealed partial class SpreadsheetImportService
                     throw new InvalidOperationException(InvoiceQueryExtensions.ConflictMessage);
                 RestoreActSnapshot(db, entity, snapshot);
             });
+        if (operation.EntityId.HasValue)
+        {
+            var restored = await db.Acts.IgnoreQueryFilters().AsNoTracking().Where(act => act.Id == operation.EntityId.Value)
+                .Select(act => new { act.Date, act.Number }).SingleOrDefaultAsync(cancellationToken);
+            if (restored is not null)
+                await new Invoices.ActAnnualNumberingService(db).RaiseFloorAsync(restored.Date, restored.Number, cancellationToken);
+        }
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+        return result;
     }
 
     private async Task<bool> RollbackEntityAsync<TEntity, TSnapshot>(

@@ -3452,12 +3452,12 @@ describe('InvoiceModal integration', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: createActLabel }));
-    fireEvent.change(screen.getByLabelText(actNumberLabel), { target: { value: 'ACT-901' } });
+    expect(screen.getByLabelText(actNumberLabel)).toHaveProperty('readOnly', true);
     fireEvent.click(screen.getAllByRole('button', { name: createActLabel }).at(-1)!);
 
       await waitFor(() => {
         expect(createActMock).toHaveBeenCalledWith(expect.objectContaining({
-          number: 'ACT-901',
+          number: '',
         amount: 0,
         creationMode: 'Full',
         invoiceId: 618,
@@ -3466,9 +3466,39 @@ describe('InvoiceModal integration', () => {
         contractId: 77,
         responsibleId: 9,
         status: 'Created',
-        }));
+        }), expect.objectContaining({ attemptKey: expect.stringMatching(/^[0-9a-f-]{36}$/) }));
       });
+      await screen.findByText('№ACT-901');
+      expect(screen.queryByLabelText(actNumberLabel)).toBeNull();
     });
+
+    it.each(['session', 'permission', 'invoice'].flatMap(boundary => ['success', 'error'].map(outcome => ({ boundary, outcome }))))(
+      'act creation owner: late $outcome cannot follow $boundary', async ({ boundary, outcome }) => {
+        let resolve!: (value: Act) => void;
+        let reject!: (error: Error) => void;
+        vi.mocked(apiService.createAct).mockReturnValue(new Promise<Act>((done, failed) => { resolve = done; reject = failed; }));
+        const invoice = { id: 618, invoiceEntityId: 618, number: '36', date: '2026-04-10', amount: 18000,
+          type: 'Income', status: 'Pending', clientId: 1, responsibles: [], lineItems: [] } as unknown as Invoice;
+        const props = { open: true, mode: 'edit' as const, invoice, onClose: vi.fn(), onSubmit: vi.fn().mockResolvedValue(undefined),
+          submitting: false, clients: [createTestClient(1, 'Тестовый клиент')], responsibles: [], lookupsLoading: false, relatedPayments: [] };
+        const view = render(<InvoiceModal {...props} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Создать акт' }));
+        fireEvent.click(screen.getAllByRole('button', { name: 'Создать акт' }).at(-1)!);
+        await waitFor(() => expect(apiService.createAct).toHaveBeenCalledOnce());
+        if (boundary === 'session') baseAuthSession.replace();
+        if (boundary === 'permission') {
+          permissionState.value = { ...defaultRolePermissions, acts: { ...defaultRolePermissions.acts, canCreate: false } };
+          view.rerender(<InvoiceModal {...props} />);
+        }
+        if (boundary === 'invoice') view.rerender(<InvoiceModal {...props} invoice={{ ...invoice, id: 619, invoiceEntityId: 619, number: 'NEW' }} />);
+        await act(async () => {
+          if (outcome === 'success') resolve({ id: 901, number: 'STALE-ACT-901', date: '2026-04-10', amount: 18000, status: 'Created', invoiceId: 618 } as Act);
+          else reject(new Error('Ошибка старого акта'));
+        });
+        expect(screen.queryByText(/STALE-ACT-901/)).toBeNull();
+        expect(screen.queryByText('Ошибка старого акта')).toBeNull();
+        expect(toastSuccessMock).not.toHaveBeenCalled();
+      });
 
     it('routes act creation to a dedicated page and stores the page draft instead of opening an inline modal', async () => {
       const onCreateActPage = vi.fn();
@@ -3517,7 +3547,6 @@ describe('InvoiceModal integration', () => {
         presentation: 'page',
       });
       expect(onCreateActPage).toHaveBeenCalledWith(expect.objectContaining({
-        number: '36',
         amount: 18000,
         creationMode: 'Full',
         invoiceId: 618,
@@ -3529,6 +3558,7 @@ describe('InvoiceModal integration', () => {
         invoiceId: 618,
         invoiceSeed: expect.objectContaining({ id: 618, number: '36' }),
       }));
+      expect(onCreateActPage.mock.calls[0][0]).not.toHaveProperty('number');
     });
   
   describe('invoice case creation owner', () => {
