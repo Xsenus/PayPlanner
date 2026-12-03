@@ -142,6 +142,7 @@ try {
     const path = '/api/v2/cases/' + settings.caseId + '/work-order/create-' + kind;
     const keys = []; const outside = []; const errors = []; const unexpectedWrites = [];
     let otherWrites = 0; let invoiceId = 0; let checkingInvoiceCard = false; let tablePreferenceWrites = 0; let invoicePrintWrites = 0;
+    let openingInvoiceCard = false; let invoiceViewRequests = 0;
     page.setDefaultTimeout(45000);
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => {
@@ -155,7 +156,9 @@ try {
       if (url.origin === settings.api && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())
         && !['/api/auth/login', '/api/user-activity', '/api/user-activity/heartbeat', '/api/notifications/mark-read',
           '/api/v2/cases/' + settings.caseId + '/activity'].includes(url.pathname)) {
-        if (checkingInvoiceCard && request.method() === 'POST' && url.pathname === '/api/invoices/' + invoiceId + '/print') {
+        if (openingInvoiceCard && request.method() === 'POST' && url.pathname === '/api/invoices/' + invoiceId + '/viewed') {
+          invoiceViewRequests++;
+        } else if (checkingInvoiceCard && request.method() === 'POST' && url.pathname === '/api/invoices/' + invoiceId + '/print') {
           invoicePrintWrites++;
         } else if (checkingInvoiceCard && request.method() === 'PUT' && url.pathname === '/api/user-settings/accounts_table_settings') {
           tablePreferenceWrites++;
@@ -272,7 +275,20 @@ try {
     if (kind === 'invoice' && editor && lost) {
       check(Number.isSafeInteger(invoiceId) && invoiceId > 0, 'Invoice identity is missing');
       checkingInvoiceCard = true;
-      await page.goto(settings.ui + '/invoices/' + invoiceId, { waitUntil: 'domcontentloaded' });
+      openingInvoiceCard = true;
+      const viewResponseReady = page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.origin === settings.api && url.pathname === '/api/invoices/' + invoiceId + '/viewed'
+          && response.request().method() === 'POST';
+      });
+      const [viewResponse] = await Promise.all([
+        viewResponseReady,
+        page.goto(settings.ui + '/invoices/' + invoiceId, { waitUntil: 'domcontentloaded' }),
+      ]);
+      openingInvoiceCard = false;
+      check(invoiceViewRequests === 1, 'Opening the invoice must issue exactly one view check');
+      check(viewResponse.status() === 200 && await viewResponse.json() === false,
+        'Viewing an invoice must leave the default counter mode unrecorded');
       await page.getByRole('button', { name: /^Печать/ }).waitFor();
       // Keep the real popup and native print call. Record that the released handler invokes it.
       await page.evaluate(() => {

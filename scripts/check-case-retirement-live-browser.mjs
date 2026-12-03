@@ -261,7 +261,8 @@ try {
         && message.text().startsWith('Connection disconnected with error');
       const expectedRestartRefusal = restarted && restarting
         && message.text() === 'Failed to load resource: net::ERR_CONNECTION_REFUSED'
-        && [settings.api + '/hubs/notifications/negotiate', settings.api + '/api/notifications/inbox']
+        && [settings.api + '/hubs/notifications/negotiate', settings.api + '/api/notifications/inbox',
+          settings.api + '/api/notifications/inbox/unread-summary']
           .includes(message.location().url.split('?')[0]);
       const expectedRestartPolling = restarted && restarting
         && settings.realtimePollingUrls.includes(message.location().url)

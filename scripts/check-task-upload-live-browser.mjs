@@ -73,7 +73,7 @@ const automationReadPaths = new Set([
   '/api/tasks/settings',
   '/api/profile',
   '/api/notifications/inbox',
-  '/api/notifications/inbox/unread-count',
+  '/api/notifications/inbox/unread-summary',
 ]);
 function readTaskBrowserResourceTiming(request) {
   try {
@@ -140,22 +140,22 @@ async function waitForCardReadsBeforeLeaving() {
     const url = new URL(request.url());
     return request.method() === 'GET' && url.origin === api.origin
       && (url.pathname === '/api/v1/cases' || url.pathname.startsWith('/api/tasks')
-        || url.pathname === '/api/notifications/inbox' || url.pathname === '/api/notifications/inbox/unread-count');
+        || url.pathname === '/api/notifications/inbox' || url.pathname === '/api/notifications/inbox/unread-summary');
   }).map(request => new URL(request.url()).pathname), {
     message: 'Actual task, case and inbox reads must finish before this test leaves the card.',
   }).toEqual([]);
 }
 async function waitForNotificationRefreshBeforeClosing() {
-  // TopBar debounces realtime count refreshes by 800 ms. An empty request map
+  // The shared menu summary debounces realtime refreshes by 800 ms. An empty request map
   // does not mean that this scheduled real GET has started or completed yet.
   // Check dispatch with the usual short poll. Let the dispatched read complete
   // within the page's response budget before closing the browser.
   await expect.poll(() => page.evaluate(() =>
-    window.__taskUploadUnreadCountStartedRevision >= window.__taskUploadNotificationRevision), {
-    message: 'The real unread-count refresh after the latest notification must start before browser close.',
+    window.__taskUploadUnreadSummaryStartedRevision >= window.__taskUploadNotificationRevision), {
+    message: 'The real unread summary refresh after the latest notification must start before browser close.',
   }).toBe(true);
   await page.waitForFunction(() =>
-    window.__taskUploadUnreadCountRefreshRevision >= window.__taskUploadNotificationRevision, undefined, { polling: 100 });
+    window.__taskUploadUnreadSummaryRefreshRevision >= window.__taskUploadNotificationRevision, undefined, { polling: 100 });
 }
 async function waitForInitialTaskCardData(beforeCardReads) {
   const readResponse = async path => {

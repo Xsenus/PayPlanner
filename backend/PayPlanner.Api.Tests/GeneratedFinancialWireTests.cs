@@ -135,6 +135,11 @@ public sealed partial class ManagedCaseDocumentWireTests
             }
         }
         await using var proof = runtime.OpenDatabase();
+        if (kind == "invoice" && editor)
+        {
+            Assert.False(await proof.SystemSettings.AnyAsync(setting => setting.Key == "invoices.menuCounter.trackingStart"));
+            Assert.False(await proof.UserSettings.AnyAsync(setting => setting.Key.StartsWith("invoices.menuCounter.view.")));
+        }
         var document = Assert.Single(await proof.ClientCaseDocuments.ToArrayAsync());
         var attempt = Assert.Single(await proof.GeneratedFinancialDocumentAttempts.ToArrayAsync());
         Assert.Equal(document.Id, attempt.PublishedDocumentId);

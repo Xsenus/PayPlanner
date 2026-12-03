@@ -4,8 +4,9 @@ import vm from 'node:vm';
 import { installTaskNotificationRefreshObserver } from './task-notification-refresh-observer.mjs';
 
 const apiOrigin = 'http://127.0.0.1:5080';
-const countUrl = `${apiOrigin}/api/notifications/inbox/unread-count`;
-function browser(fetchImpl = async () => new Response('1')) {
+const summaryUrl = `${apiOrigin}/api/notifications/inbox/unread-summary`;
+const summaryBody = JSON.stringify({ notifications: 7, newTasks: 2, unreadMessages: 3, newInvoices: 1 });
+function browser(fetchImpl = async () => new Response(summaryBody)) {
   const listeners = new Map();
   const calls = [];
   const window = {
@@ -24,21 +25,21 @@ function browser(fetchImpl = async () => new Response('1')) {
   return {
     window, calls,
     notify: () => listeners.get('payplanner:user-notifications-changed')(),
-    refreshStarted: () => window.__taskUploadUnreadCountStartedRevision >= window.__taskUploadNotificationRevision,
-    refreshed: () => window.__taskUploadUnreadCountRefreshRevision >= window.__taskUploadNotificationRevision,
+    refreshStarted: () => window.__taskUploadUnreadSummaryStartedRevision >= window.__taskUploadNotificationRevision,
+    refreshed: () => window.__taskUploadUnreadSummaryRefreshRevision >= window.__taskUploadNotificationRevision,
   };
 }
 
 test('observes a real successful read after the event and preserves fetch arguments and response', async () => {
-  const response = new Response('7');
+  const response = new Response(summaryBody);
   const b = browser(async () => response);
   b.notify();
   assert.equal(b.refreshStarted(), false);
   assert.equal(b.refreshed(), false);
   const options = { headers: { Authorization: 'synthetic' }, cache: 'no-store' };
-  assert.equal(await b.window.fetch(countUrl, options), response);
-  assert.deepEqual(b.calls, [[countUrl, options]]);
-  assert.equal(await response.text(), '7');
+  assert.equal(await b.window.fetch(summaryUrl, options), response);
+  assert.deepEqual(b.calls, [[summaryUrl, options]]);
+  assert.equal(await response.text(), summaryBody);
   assert.equal(b.refreshStarted(), true);
   assert.equal(b.refreshed(), true);
   b.notify();
@@ -49,9 +50,9 @@ test('observes a real successful read after the event and preserves fetch argume
 test('a response to a request started before the event cannot satisfy the latest refresh', async () => {
   let complete;
   const b = browser(() => new Promise(resolve => { complete = resolve; }));
-  const pending = b.window.fetch(countUrl);
+  const pending = b.window.fetch(summaryUrl);
   b.notify();
-  complete(new Response('1'));
+  complete(new Response(summaryBody));
   await pending;
   assert.equal(b.refreshStarted(), false);
   assert.equal(b.refreshed(), false);
@@ -70,7 +71,7 @@ test('does not mark a pending or failed body as successfully refreshed', async (
   };
   const b = browser(async () => response);
   b.notify();
-  const pending = b.window.fetch(countUrl);
+  const pending = b.window.fetch(summaryUrl);
   await started;
   assert.equal(b.refreshStarted(), true);
   assert.equal(b.refreshed(), false);
@@ -80,18 +81,19 @@ test('does not mark a pending or failed body as successfully refreshed', async (
 });
 
 test('ignores non-success, other endpoints, foreign origins and non-GET requests', async () => {
-  const b = browser(async () => new Response('1'));
+  const b = browser(async () => new Response(summaryBody));
   b.notify();
   for (const [url, options] of [
     [`${apiOrigin}/api/notifications/inbox`, undefined],
-    ['http://127.0.0.1:5081/api/notifications/inbox/unread-count', undefined],
-    [countUrl, { method: 'POST' }],
+    ['http://127.0.0.1:5081/api/notifications/inbox/unread-summary', undefined],
+    [`${apiOrigin}/api/notifications/inbox/unread-count`, undefined],
+    [summaryUrl, { method: 'POST' }],
   ]) await b.window.fetch(url, options);
   assert.equal(b.refreshStarted(), false);
   assert.equal(b.refreshed(), false);
   const denied = browser(async () => new Response('denied', { status: 403 }));
   denied.notify();
-  await denied.window.fetch(countUrl);
+  await denied.window.fetch(summaryUrl);
   assert.equal(denied.refreshed(), false);
 });
 
@@ -99,11 +101,11 @@ test('preserves network rejection and handles Request objects without sending an
   const failure = new Error('synthetic network failure');
   const failed = browser(async () => { throw failure; });
   failed.notify();
-  await assert.rejects(failed.window.fetch(countUrl), error => error === failure);
+  await assert.rejects(failed.window.fetch(summaryUrl), error => error === failure);
   assert.equal(failed.refreshed(), false);
   const b = browser();
   b.notify();
-  await b.window.fetch(new Request(countUrl));
+  await b.window.fetch(new Request(summaryUrl));
   assert.equal(b.refreshed(), true);
   assert.equal(b.calls.length, 1);
 });

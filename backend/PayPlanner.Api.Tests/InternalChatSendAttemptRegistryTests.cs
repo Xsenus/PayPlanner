@@ -368,9 +368,17 @@ public sealed partial class InternalChatControllerTests
         Assert.Equal("recorded", captured.Status);
         await Assert.ThrowsAnyAsync<Exception>(() => migrator.MigrateAsync(migrations[index - 1]));
         Assert.Contains(migrations[index], await f.Db.Database.GetAppliedMigrationsAsync());
-        Assert.Equal(captured.AttemptId, (await registry.ReadOwnedAsync(thread.Id, author.Id, request.ClientRequestId, default))!.Id);
-        Assert.Equal("До обновления", (await f.Db.InternalChatMessages.AsNoTracking().SingleAsync(item => item.Id == legacy.Id)).Text);
         // SQLite may commit a later table-rebuild downgrade before the chat guard rejects its own downgrade.
+        // Read historical columns until the schema can serve the current authorization query again.
+        var preservedAttemptId = await f.Db.Database.SqlQuery<Guid>($"""
+            SELECT "Id" AS "Value" FROM "InternalChatSendAttempts"
+            WHERE "ThreadId" = {thread.Id} AND "ActorId" = {author.Id} AND "ClientRequestId" = {request.ClientRequestId}
+            """).SingleAsync();
+        Assert.Equal(captured.AttemptId, preservedAttemptId);
+        var preservedMessage = await f.Db.Database.SqlQuery<string>($"""
+            SELECT "Text" AS "Value" FROM "InternalChatMessages" WHERE "Id" = {legacy.Id}
+            """).SingleAsync();
+        Assert.Equal("До обновления", preservedMessage);
         await migrator.MigrateAsync();
         Assert.Equal(captured.AttemptId, (await registry.ReadOwnedAsync(thread.Id, author.Id, request.ClientRequestId, default))!.Id);
         Assert.Equal("До обновления", (await f.Db.InternalChatMessages.AsNoTracking().SingleAsync(item => item.Id == legacy.Id)).Text);
