@@ -64,7 +64,7 @@ describe('ContractDocumentTemplateSettings', () => {
     render(<ContractDocumentTemplateSettings />);
 
     expect(await screen.findByText('Печатный шаблон договора')).toBeTruthy();
-    expect(screen.getByText('{{contract.number}}')).toBeTruthy();
+    expect(await screen.findByText('{{contract.number}}')).toBeTruthy();
 
     const htmlEditor = await screen.findByDisplayValue('<html><body>Договор {{contract.number}}</body></html>');
     fireEvent.change(htmlEditor, {
