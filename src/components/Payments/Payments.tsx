@@ -1,3 +1,4 @@
+import { getTabHref } from '../../appRouting';
 import { PaymentCreateAdoptedError } from '../../services/paymentCreateAttempts';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { SystemDateInput } from '../ui/SystemDateInput';
@@ -51,6 +52,7 @@ const noAdvanceContext = () => false;
 interface PaymentsProps {
   onOpenClient?: (clientId: number, caseId?: number) => void;
   onOpenPayment?: (paymentId: number, paymentType: Payment['type']) => void;
+  onOpenMoneyTotals?: () => void;
   routePaymentId?: number | null;
   onRoutePaymentChange?: (paymentId: number | null) => void;
   onRoutePaymentExit?: () => void;
@@ -299,6 +301,7 @@ function downloadBlob(fileName: string, blob: Blob) {
 export function Payments({
   onOpenClient,
   onOpenPayment,
+  onOpenMoneyTotals,
   routePaymentId,
   onRoutePaymentChange,
   onRoutePaymentExit,
@@ -753,7 +756,7 @@ export function Payments({
 
   const effectiveDefaultType: TypeFilter = defaultType ?? 'all';
   const headingText =
-    (titleKey ? t(titleKey) : t('payments')) ?? t('payments') ?? 'Платежи';
+    (titleKey ? t(titleKey) : t('paymentsJournal')) ?? 'Журнал платежей';
   const subtitleText =
     subtitleKey
       ? t(subtitleKey) ?? t('paymentsSubtitle') ?? 'Журнал всех платежей'
@@ -1044,13 +1047,24 @@ export function Payments({
 
   summaryCards.push(
     <div key="balance" className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-      <div className="text-sm font-medium text-slate-600">{t('paymentsSummaryBalance') ?? 'Сальдо'}</div>
+      <div className="text-sm font-medium text-slate-600">{t('paymentsSummaryBalance') ?? 'Разница сумм платежей'}</div>
       <div className={`mt-2 text-2xl font-semibold ${summary.balance >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
         {formatCurrencySmart(summary.balance).full}
       </div>
-      <div className="mt-1 text-xs text-slate-500">
-        {t('paymentsTotalCount') ?? 'Всего платежей'}: {summary.total.toLocaleString('ru-RU')}
-      </div>
+      <p className="mt-1 text-xs text-slate-500">{t('paymentsSummaryBalanceHint')}</p>
+      {paymentsPermissions.canView ? (
+        <a
+          href={getTabHref('moneyTotal')}
+          onClick={(event) => {
+            if (!onOpenMoneyTotals || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            onOpenMoneyTotals();
+          }}
+          className="mt-2 inline-block rounded-sm text-xs font-medium text-blue-700 hover:underline focus-visible:outline focus-visible:outline-blue-500"
+        >
+          Остатки и обороты в «Деньгах»
+        </a>
+      ) : null}
     </div>,
   );
 

@@ -533,7 +533,7 @@ describe('TaskJournal', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Действия с задачей' }));
     fireEvent.click(screen.getByRole('button', { name: 'Добавить подписчика-наблюдателя' }));
-    fireEvent.change(screen.getByLabelText('Наблюдатель'), { target: { value: '8' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Наблюдатель' }));
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
 
     await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(1));
@@ -542,6 +542,34 @@ describe('TaskJournal', () => {
         expect.objectContaining({ role: 'observer', userId: 8, displayName: 'Наблюдатель' }),
       ]),
     }));
+  });
+
+  it.each(['legacy', 'modern'] as const)('reviews a department before saving its observers in the %s task card', async (taskCardWindowMode) => {
+    await renderJournal([createTask()], {
+      assignees: [
+        { id: 7, name: 'Администратор', email: 'admin@example.com' },
+        { id: 8, name: 'Руководитель отдела', email: 'lead@example.com', departmentId: 4, roleName: 'Руководитель' },
+        { id: 9, name: 'Другой отдел', email: 'other@example.com', departmentId: 5 },
+      ],
+      settings: { taskCardWindowMode },
+    });
+    await openFirstTaskForEdit();
+    const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
+    fireEvent.click(within(card).getByRole('button', { name: 'Добавить наблюдателя' }));
+    fireEvent.click(within(card).getByRole('button', { name: 'Руководители' }));
+    expect(await within(card).findByRole('button', { name: 'Руководитель отдела' })).toBeTruthy();
+    expect(apiMock.previewTaskObservers).toHaveBeenCalledWith(expect.objectContaining({ leadersOnly: true }), expect.anything());
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Отделы' }));
+    fireEvent.change(within(card).getByLabelText('Отдел наблюдателей'), { target: { value: '4' } });
+    const listed = await within(card).findByRole('list', { name: 'Наблюдатели из отдела' });
+    expect(within(listed).getByText('Руководитель отдела')).toBeTruthy();
+    expect(within(listed).queryByText('Другой отдел')).toBeNull();
+    fireEvent.click(within(card).getByRole('button', { name: 'Добавить сотрудников отдела (1)' }));
+    fireEvent.click(within(card).getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(101, expect.objectContaining({
+      participants: expect.arrayContaining([expect.objectContaining({ userId: 8, role: 'observer', observerDepartmentId: 4 })]),
+    })));
   });
 
   it('adds extra participants from dropdowns without duplicating the primary executor', async () => {
@@ -753,10 +781,9 @@ describe('TaskJournal', () => {
 
     await openFirstTaskForEdit();
     const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
-    const addObserverLabel = taskCardWindowMode === 'modern' ? 'Добавить наблюдателя' : 'Добавить: Наблюдатели';
-
-    fireEvent.change(within(card).getByLabelText(addObserverLabel), { target: { value: '10' } });
-    fireEvent.change(within(card).getByLabelText(addObserverLabel), { target: { value: '11' } });
+    fireEvent.click(within(card).getByRole('button', { name: 'Добавить наблюдателя' }));
+    fireEvent.click(await within(card).findByRole('button', { name: 'Первый наблюдатель' }));
+    fireEvent.click(await within(card).findByRole('button', { name: 'Второй наблюдатель' }));
     fireEvent.click(within(card).getByRole('button', { name: 'Сохранить' }));
 
     await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(1));
@@ -788,10 +815,9 @@ describe('TaskJournal', () => {
 
     await openFirstTaskForEdit();
     const card = await screen.findByTestId('task-modern-card-window');
-    const addObserverSelect = within(card).getByLabelText('Добавить наблюдателя');
-
-    fireEvent.change(addObserverSelect, { target: { value: '10' } });
-    fireEvent.change(addObserverSelect, { target: { value: '11' } });
+    fireEvent.click(within(card).getByRole('button', { name: 'Добавить наблюдателя' }));
+    fireEvent.click(await within(card).findByRole('button', { name: 'Первый наблюдатель' }));
+    fireEvent.click(await within(card).findByRole('button', { name: 'Второй наблюдатель' }));
 
     const observerList = await within(card).findByTestId('task-modern-observer-list');
     expect(within(observerList).getByText('Первый наблюдатель')).toBeTruthy();
@@ -911,7 +937,6 @@ describe('TaskJournal', () => {
       { id: 10, name: 'Первый наблюдатель', email: 'first-observer@example.com' },
     ];
     const addApproverLabel = taskCardWindowMode === 'modern' ? 'Добавить согласующего' : 'Добавить: Согласующие';
-    const addObserverLabel = taskCardWindowMode === 'modern' ? 'Добавить наблюдателя' : 'Добавить: Наблюдатели';
     const createdTaskTitle = `Проверка участников ${taskCardWindowMode}`;
 
     await renderJournal([], {
@@ -925,7 +950,8 @@ describe('TaskJournal', () => {
 
     fireEvent.change(within(createCard).getByTestId('task-title-input'), { target: { value: createdTaskTitle } });
     fireEvent.change(within(createCard).getByLabelText(addApproverLabel), { target: { value: '8' } });
-    fireEvent.change(within(createCard).getByLabelText(addObserverLabel), { target: { value: '10' } });
+    fireEvent.click(within(createCard).getByRole('button', { name: 'Добавить наблюдателя' }));
+    fireEvent.click(await within(createCard).findByRole('button', { name: 'Первый наблюдатель' }));
     fireEvent.click(within(createCard).getAllByRole('button', { name: 'Создать задачу' }).at(-1)!);
 
     await waitFor(() => expect(apiMock.createTaskJournalItem).toHaveBeenCalledTimes(1));

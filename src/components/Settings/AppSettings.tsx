@@ -1,3 +1,4 @@
+import { InvoiceMenuCounterSettings } from './InvoiceMenuCounterSettings';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { SystemSelect } from '../ui/SystemSelect';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
@@ -1246,6 +1247,8 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
 
                   </div>
                 )}
+
+                {activeFinancialRulesSubsection === 'invoices' && isAdminRole && <InvoiceMenuCounterSettings />}
 
                 {activeFinancialRulesSubsection === 'invoices' && (
                   <Suspense fallback={<SettingsPanelLoading />}>

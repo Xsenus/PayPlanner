@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using PayPlanner.Api.Data;
+using PayPlanner.Api.Services.Tasks;
 
 namespace PayPlanner.Api.Services.Notifications;
 
@@ -13,6 +14,45 @@ public sealed class TaskDeadlineReviewerDispatchProcessor(
 {
     private TimeProvider Clock => timeProvider ?? TimeProvider.System;
     private ILogger Log => logger ?? NullLogger<TaskDeadlineReviewerDispatchProcessor>.Instance;
+
+    public async Task<int> RefreshRoutesAsync(int afterId, CancellationToken ct)
+    {
+        var policy = await TaskDeadlinePolicy.ReadAsync(db, ct);
+        var requests = await db.TaskJournalDeadlineChangeRequests.AsNoTracking()
+            .Where(item => item.Id > afterId && item.Status == "pending" && item.RequestedByUserId.HasValue &&
+                (policy.Restrict || item.CreatedComment != null && item.CreatedComment.MetadataJson.Contains(TaskDeadlinePolicy.IndependentReviewerMarker)))
+            .OrderBy(item => item.Id).Take(25)
+            .Include(item => item.TaskJournalItem).ThenInclude(task => task.Participants)
+            .ToListAsync(ct);
+        foreach (var request in requests)
+        {
+            var reviewer = await policy.ResolveReviewerAsync(db, request.TaskJournalItem, ct, request.RequestedByUserId);
+            if (request.ReviewerUserId == reviewer?.Id) continue;
+            await using var lease = await TaskDeadlineRequestLease.TryAcquireAsync(
+                db, request.RequestedByUserId!.Value, request.TaskJournalItemId, ct);
+            if (lease is null) continue;
+            var latest = await db.TaskJournalDeadlineChangeRequests.AsNoTracking()
+                .Include(item => item.TaskJournalItem).ThenInclude(task => task.Participants)
+                .SingleOrDefaultAsync(item => item.Id == request.Id && item.Status == "pending", ct);
+            var currentPolicy = await TaskDeadlinePolicy.ReadAsync(db, ct);
+            if (latest is null) continue;
+            reviewer = await currentPolicy.ResolveReviewerAsync(db, latest.TaskJournalItem, ct, latest.RequestedByUserId);
+            if (latest.ReviewerUserId == reviewer?.Id) continue;
+            var id = reviewer?.Id;
+            var name = reviewer?.Name ?? string.Empty;
+            var now = Clock.GetUtcNow().UtcDateTime;
+            await db.TaskJournalDeadlineChangeRequests.Where(item => item.Id == latest.Id && item.Status == "pending")
+                .ExecuteUpdateAsync(set => set.SetProperty(item => item.ReviewerUserId, id)
+                    .SetProperty(item => item.ReviewerName, name)
+                    .SetProperty(item => item.UpdatedAt, (DateTime?)now)
+                    .SetProperty(item => item.ReviewerDispatchPending, id.HasValue)
+                    .SetProperty(item => item.ReviewerDispatchLeaseToken, (string?)null)
+                    .SetProperty(item => item.ReviewerDispatchLeaseUntil, (DateTime?)null)
+                    .SetProperty(item => item.ReviewerDispatchAttempts, 0), ct);
+            await lease.CommitAsync(ct);
+        }
+        return requests.Count == 0 ? 0 : requests[^1].Id;
+    }
 
     public async Task<int> ProcessBatchAsync(CancellationToken ct)
     {
@@ -91,12 +131,15 @@ public sealed class TaskDeadlineReviewerDispatchWorker(IServiceScopeFactory scop
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
+        var routeCursor = 0;
         do
         {
             try
             {
                 await using var scope = scopes.CreateAsyncScope();
-                await scope.ServiceProvider.GetRequiredService<TaskDeadlineReviewerDispatchProcessor>().ProcessBatchAsync(stoppingToken);
+                var processor = scope.ServiceProvider.GetRequiredService<TaskDeadlineReviewerDispatchProcessor>();
+                routeCursor = await processor.RefreshRoutesAsync(routeCursor, stoppingToken);
+                await processor.ProcessBatchAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception error) { logger.LogWarning(error, "Deadline reviewer notifications will be retried."); }

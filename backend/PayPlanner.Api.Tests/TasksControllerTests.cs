@@ -4384,7 +4384,88 @@ public partial class TasksControllerTests : IDisposable
         var disabledResult = await controller.UpdateSettings(new TaskJournalSettingsRequest { RequireCompletionApproval = false }, CancellationToken.None);
         var disabled = Assert.IsType<TaskJournalSettingsDto>(Assert.IsType<OkObjectResult>(disabledResult.Result).Value);
         Assert.False(disabled.RequireCompletionApproval);
-        Assert.Null(disabled.CompletionApprovalReviewerUserId);
+        Assert.Equal("off", disabled.CompletionApprovalMode);
+        Assert.Equal(reviewer.Id, disabled.CompletionApprovalReviewerUserId);
+    }
+
+    [Fact]
+    public async Task OverdueEscalationSettingsAreAdminOnlyAndIndependentOfCardModeAndLegacySettings()
+    {
+        await using var db = await CreateContextAsync();
+        var admin = await CreateAdminUserAsync(db, "overdue-admin@example.test", "Администратор");
+        var employee = await CreateTaskUserAsync(db, "overdue-recipient@example.test", "Ответственный", canEdit: false);
+        var department = new DepartmentDictionaryItem { Name = "Отдел", IsActive = true };
+        db.Departments.Add(department);
+        await db.SaveChangesAsync();
+
+        var controller = CreateController(db, new RecordingNotificationService(), admin);
+        var ordinary = CreateController(db, new RecordingNotificationService(), employee);
+        var request = new TaskJournalSettingsRequest
+        {
+            TaskCardWindowMode = "modern",
+            DailyOverdueReminderEnabled = false,
+            OverdueEscalation = new(true, "department", employee.Id, department.Id)
+        };
+        Assert.IsType<ForbidResult>((await ordinary.UpdateSettings(request, default)).Result);
+        Assert.IsType<BadRequestObjectResult>((await controller.UpdateSettings(request, default)).Result);
+
+        employee.DepartmentId = department.Id;
+        await db.SaveChangesAsync();
+        var saved = Assert.IsType<TaskJournalSettingsDto>(Assert.IsType<OkObjectResult>(
+            (await controller.UpdateSettings(request, default)).Result).Value);
+        Assert.Equal(request.OverdueEscalation, saved.OverdueEscalation);
+        Assert.False(saved.DailyOverdueReminderEnabled);
+        Assert.Equal("modern", saved.TaskCardWindowMode);
+        var nonAdmin = Assert.IsType<TaskJournalSettingsDto>(Assert.IsType<OkObjectResult>(
+            (await ordinary.GetSettings(default)).Result).Value);
+        Assert.Null(nonAdmin.OverdueEscalation);
+        Assert.Equal("modern", nonAdmin.TaskCardWindowMode);
+
+        var token = (await db.SystemSettings.SingleAsync(item => item.Key == TaskOverdueEscalation.SettingKey)).Value;
+        var oldClient = Assert.IsType<TaskJournalSettingsDto>(Assert.IsType<OkObjectResult>(
+            (await controller.UpdateSettings(new TaskJournalSettingsRequest { TaskCardWindowMode = "legacy" }, default)).Result).Value);
+        Assert.Equal(saved.OverdueEscalation, oldClient.OverdueEscalation);
+        Assert.Equal("legacy", oldClient.TaskCardWindowMode);
+        Assert.Equal(token, (await db.SystemSettings.AsNoTracking()
+            .SingleAsync(item => item.Key == TaskOverdueEscalation.SettingKey)).Value);
+    }
+
+    [Fact]
+    public async Task CompletionApprovalEmployeeSelectionIsAdminOnlyAndKeepsPreviousClientRequestsCompatible()
+    {
+        await using var db = await CreateContextAsync();
+        var admin = await CreateAdminUserAsync(db, "employee-approval-admin@example.local", "Администратор");
+        var employee = await CreateTaskUserAsync(db, "employee-approval-for@example.local", "Исполнитель", canEdit: true);
+        var viewer = await CreateTaskUserAsync(db, "employee-approval-viewer@example.local", "Наблюдатель", canEdit: false);
+        var ordinary = CreateController(db, new RecordingNotificationService(), viewer);
+        var settings = CreateController(db, new RecordingNotificationService(), admin);
+        var request = new TaskJournalSettingsRequest
+        {
+            CompletionApprovalRequiredUserIds = [employee.Id, employee.Id, 0],
+        };
+
+        Assert.IsType<ForbidResult>((await ordinary.UpdateSettings(request, CancellationToken.None)).Result);
+        var saved = Assert.IsType<TaskJournalSettingsDto>(Assert.IsType<OkObjectResult>(
+            (await settings.UpdateSettings(request, CancellationToken.None)).Result).Value);
+        Assert.Equal([employee.Id], saved.CompletionApprovalRequiredUserIds);
+        var restricted = Assert.IsType<TaskJournalSettingsDto>(Assert.IsType<OkObjectResult>(
+            (await ordinary.GetSettings(CancellationToken.None)).Result).Value);
+        Assert.Empty(restricted.CompletionApprovalRequiredUserIds);
+
+        var oldClient = Assert.IsType<TaskJournalSettingsDto>(Assert.IsType<OkObjectResult>(
+            (await settings.UpdateSettings(new TaskJournalSettingsRequest(), CancellationToken.None)).Result).Value);
+        Assert.Equal([employee.Id], oldClient.CompletionApprovalRequiredUserIds);
+
+        request.CompletionApprovalRequiredUserIds = [int.MaxValue];
+        Assert.IsType<BadRequestObjectResult>((await settings.UpdateSettings(request, CancellationToken.None)).Result);
+        var unchanged = Assert.IsType<TaskJournalSettingsDto>(Assert.IsType<OkObjectResult>(
+            (await settings.GetSettings(CancellationToken.None)).Result).Value);
+        Assert.Equal([employee.Id], unchanged.CompletionApprovalRequiredUserIds);
+
+        request.CompletionApprovalRequiredUserIds = [];
+        var cleared = Assert.IsType<TaskJournalSettingsDto>(Assert.IsType<OkObjectResult>(
+            (await settings.UpdateSettings(request, CancellationToken.None)).Result).Value);
+        Assert.Empty(cleared.CompletionApprovalRequiredUserIds);
     }
 
     [Fact]
@@ -9183,6 +9264,188 @@ public partial class TasksControllerTests : IDisposable
     }
 
     [Fact]
+    public async Task ObserverSelection_NewTaskUsesFinalParticipantsWithoutGrantingTheObserverAccess()
+    {
+        await using var db = await CreateContextAsync();
+        var administrator = await CreateAdminUserAsync(db, "observer-author@example.test", "Постановщик");
+        var executor = await CreateTaskUserAsync(db, "observer-executor@example.test", "Исполнитель", false);
+        var stranger = await CreateTaskUserAsync(db, "observer-outsider@example.test", "Другой отдел", false);
+        var request = new UpsertTaskJournalItemRequest
+        {
+            IsInternal = true,
+            Title = "Общая проверка",
+            DueAt = DateTime.UtcNow.AddDays(1),
+            AssigneeUserId = executor.Id,
+            Participants =
+            [
+                new() { UserId = executor.Id, Role = "observer" },
+                new() { UserId = executor.Id, Role = "observer" },
+                new() { UserId = stranger.Id, Role = "observer" }
+            ]
+        };
+        var controller = CreateController(db, new RecordingNotificationService(), administrator);
+        var result = Assert.IsType<CreatedResult>((await controller.CreateTask(request, default)).Result);
+        var task = Assert.IsType<TaskJournalItemDto>(result.Value);
+        Assert.Equal(executor.Id, Assert.Single(task.Participants.Where(item => item.Role == "observer")).UserId);
+        Assert.Contains(task.Participants, item => item.UserId == executor.Id && item.Role == "assignee");
+        Assert.True(await db.TaskJournalParticipants.AnyAsync(item => item.TaskJournalItemId == task.Id
+            && item.UserId == executor.Id && item.IsObserverSubscription));
+        Assert.IsType<NotFoundResult>((await CreateController(db, new RecordingNotificationService(), stranger).GetTask(task.Id, default)).Result);
+    }
+
+    [Fact]
+    public async Task ObserverSelection_UsesCurrentDepartmentIdsAndKeepsAnExistingRoster()
+    {
+        await using var db = await CreateContextAsync();
+        var admin = await CreateAdminUserAsync(db, "obs-adm@example.test", "Администратор");
+        var moved = await CreateTaskUserAsync(db, "obs-moved@example.test", "Переходит", false, viewScope: DataVisibilityScope.All);
+        var stays = await CreateTaskUserAsync(db, "obs-stays@example.test", "Остаётся", false, viewScope: DataVisibilityScope.All);
+        var joinsLater = await CreateTaskUserAsync(db, "obs-join@example.test", "Позже вступит", false, viewScope: DataVisibilityScope.All);
+        var revoked = await CreateTaskUserAsync(db, "obs-revoked@example.test", "Право будет отозвано", false, viewScope: DataVisibilityScope.All);
+        var first = new DepartmentDictionaryItem { Name = "Отдел 1", IsActive = true };
+        var second = new DepartmentDictionaryItem { Name = "Отдел 2", IsActive = true };
+        db.Departments.AddRange(first, second);
+        await db.SaveChangesAsync();
+        moved.DepartmentId = stays.DepartmentId = revoked.DepartmentId = first.Id;
+        joinsLater.DepartmentId = second.Id;
+        moved.Department = stays.Department = joinsLater.Department = "Старое одинаковое название";
+        await db.SaveChangesAsync();
+        var task = await CreateTaskAsync(db, admin.Id, null, admin.Id);
+        var controller = CreateController(db, new RecordingNotificationService(), admin);
+        var draft = new UpsertTaskJournalItemRequest { IsInternal = true, Title = "Задача отдела", DueAt = DateTime.UtcNow.AddDays(1), AssigneeUserId = admin.Id };
+        var preview = Assert.IsType<OkObjectResult>(await controller.GetObserverCandidates(new()
+        { TaskId = task.Id, DepartmentId = first.Id, Draft = draft }, default));
+        var candidateIds = JsonSerializer.SerializeToElement(preview.Value).GetProperty("Candidates")
+            .EnumerateArray().Select(item => item.GetProperty("Id").GetInt32()).ToArray();
+        Assert.Equal(new[] { moved.Id, stays.Id, revoked.Id }.Order(), candidateIds.Order());
+
+        moved.DepartmentId = second.Id;
+        joinsLater.DepartmentId = first.Id;
+        (await db.RolePermissions.SingleAsync(item => item.RoleId == revoked.RoleId)).CanView = false;
+        await db.SaveChangesAsync();
+        draft.Participants = candidateIds.Select(id => new TaskJournalParticipantRequest
+        { Role = "observer", UserId = id, ObserverDepartmentId = first.Id }).ToList();
+        var result = Assert.IsType<OkObjectResult>((await controller.UpdateTask(task.Id, draft, default)).Result);
+        var saved = Assert.IsType<TaskJournalItemDto>(result.Value);
+        Assert.Equal(stays.Id, Assert.Single(saved.Participants.Where(item => item.Role == "observer")).UserId);
+
+        stays.DepartmentId = second.Id;
+        var permission = await db.RolePermissions.SingleAsync(item => item.RoleId == stays.RoleId);
+        permission.ViewScope = DataVisibilityScope.Own;
+        await db.SaveChangesAsync();
+        Assert.IsType<NotFoundResult>((await CreateController(db, new RecordingNotificationService(), stays).GetTask(task.Id, default)).Result);
+        Assert.True(await db.TaskJournalParticipants.AnyAsync(item => item.TaskJournalItemId == task.Id
+            && item.UserId == stays.Id && item.IsObserverSubscription));
+    }
+
+    [Fact]
+    public async Task ObserverSelection_PreservesLegacyObserversAndProtectsClosedLinkedRequest()
+    {
+        await using var db = await CreateContextAsync();
+        var admin = await CreateAdminUserAsync(db, "obs-close-admin@example.test", "Администратор");
+        var newObserver = await CreateTaskUserAsync(db, "obs-no-sales@example.test", "Нет права на заявку", false, viewScope: DataVisibilityScope.All);
+        var legacy = await CreateTaskUserAsync(db, "obs-legacy@example.test", "Действующий наблюдатель", false);
+        var task = await CreateTaskAsync(db, admin.Id, null, admin.Id);
+        task.Participants.Add(new TaskJournalParticipant { UserId = legacy.Id, Role = "observer", DisplayName = legacy.FullName });
+        await db.SaveChangesAsync();
+
+        var editor = CreateController(db, new RecordingNotificationService(), admin);
+        var draft = new UpsertTaskJournalItemRequest
+        {
+            IsInternal = true,
+            Title = "Редактирование участия",
+            DueAt = DateTime.UtcNow.AddDays(1),
+            AssigneeUserId = admin.Id,
+            Participants = [new() { UserId = legacy.Id, Role = "observer" }]
+        };
+        Assert.IsType<OkObjectResult>((await editor.UpdateTask(task.Id, draft, default)).Result);
+        Assert.IsType<OkObjectResult>((await CreateController(db, new RecordingNotificationService(), legacy).GetTask(task.Id, default)).Result);
+        Assert.False((await db.TaskJournalParticipants.AsNoTracking().SingleAsync(item => item.UserId == legacy.Id)).IsObserverSubscription);
+
+        var status = new SalesRequestStatus { Key = "obs-closed", Title = "Закрыта" };
+        db.SalesRequestStatuses.Add(status);
+        await db.SaveChangesAsync();
+        var sale = new SalesRequest
+        {
+            StatusId = status.Id,
+            ResponsibleUserId = admin.Id,
+            CreatedByUserId = admin.Id,
+            Summary = "Закрытая заявка",
+            ClosedAt = DateTime.UtcNow,
+            FinalKind = SalesRequestFinalKinds.Failure
+        };
+        db.SalesRequests.Add(sale);
+        await db.SaveChangesAsync();
+        task.SalesRequestId = sale.Id;
+        await db.SaveChangesAsync();
+
+        Assert.IsType<NotFoundResult>(await CreateController(db, new RecordingNotificationService(), newObserver).GetObserverCandidates(
+            new() { TaskId = task.Id, Draft = draft }, default));
+        var preview = Assert.IsType<OkObjectResult>(await editor.GetObserverCandidates(new()
+        { TaskId = task.Id, Search = newObserver.FullName, Draft = draft }, default));
+        Assert.Empty(JsonSerializer.SerializeToElement(preview.Value).GetProperty("Candidates").EnumerateArray());
+        draft.Participants.Add(new() { UserId = newObserver.Id, Role = "observer" });
+        Assert.IsType<OkObjectResult>((await editor.UpdateTask(task.Id, draft, default)).Result);
+        Assert.False(await db.TaskJournalParticipants.AnyAsync(item => item.TaskJournalItemId == task.Id && item.UserId == newObserver.Id));
+    }
+
+    [Fact]
+    public async Task ObserverSelection_LeaderFilterUsesAdminManagedRoleIds()
+    {
+        await using var db = await CreateContextAsync();
+        var admin = await CreateAdminUserAsync(db, "observer-lead-author@example.test", "Администратор");
+        var leader = await CreateTaskUserAsync(db, "observer-leader@example.test", "Руководитель", false, viewScope: DataVisibilityScope.All);
+        var other = await CreateTaskUserAsync(db, "observer-staff@example.test", "Другой руководитель по имени", false, viewScope: DataVisibilityScope.All);
+        var administrator = CreateController(db, new RecordingNotificationService(), admin);
+        var ordinary = CreateController(db, new RecordingNotificationService(), other);
+        var settings = new TaskJournalSettingsRequest { ObserverManagerRoleIds = [leader.RoleId] };
+        Assert.IsType<ForbidResult>((await ordinary.UpdateSettings(settings, default)).Result);
+        Assert.IsType<ForbidResult>(await ordinary.GetObserverManagerRoles(default));
+        Assert.IsType<OkObjectResult>((await administrator.UpdateSettings(settings, default)).Result);
+        var result = Assert.IsType<OkObjectResult>(await administrator.GetObserverCandidates(
+            new() { LeadersOnly = true, Draft = new() { IsInternal = true, AssigneeUserId = admin.Id } }, default));
+        var candidates = JsonSerializer.SerializeToElement(result.Value).GetProperty("Candidates").EnumerateArray().ToArray();
+        Assert.Equal(leader.Id, Assert.Single(candidates).GetProperty("Id").GetInt32());
+    }
+
+    [Fact]
+    public async Task ObserverSelection_ClosedAndMissingClientAreIndistinguishableInDraftPreview()
+    {
+        await using var db = await CreateContextAsync();
+        var author = await CreateTaskUserAsync(db, "obs-closed-author@example.test", "Постановщик", false, canCreate: true);
+        var client = await CreateClientAsync(db, "Клиент другой группы");
+        var controller = CreateController(db, new RecordingNotificationService(), author);
+        var hidden = new TaskObserverCandidatesRequest
+        {
+            DepartmentId = -1,
+            Draft = new() { ClientId = client.Id, Participants = [new() { UserId = int.MaxValue, Role = "assignee" }] }
+        };
+        var missing = new TaskObserverCandidatesRequest { Draft = new() { ClientId = int.MaxValue } };
+        var hiddenResponse = Assert.IsType<BadRequestObjectResult>(await controller.GetObserverCandidates(hidden, default));
+        var missingResponse = Assert.IsType<BadRequestObjectResult>(await controller.GetObserverCandidates(missing, default));
+        Assert.Equal(JsonSerializer.Serialize(hiddenResponse.Value), JsonSerializer.Serialize(missingResponse.Value));
+
+        var admin = await CreateAdminUserAsync(db, "obs-closed-owner@example.test", "Владелец связи");
+        var editor = await CreateTaskUserAsync(db, "obs-closed-editor@example.test", "Редактор задач", true,
+            viewScope: DataVisibilityScope.All, canEditOthers: true);
+        var task = await CreateTaskAsync(db, admin.Id, client.Id, admin.Id);
+        var editorController = CreateController(db, new RecordingNotificationService(), editor);
+        var proposed = new UpsertTaskJournalItemRequest
+        {
+            IsInternal = true,
+            AssigneeUserId = admin.Id,
+            Title = "Общая задача",
+            DueAt = DateTime.UtcNow.AddDays(1),
+            Participants = [new() { Role = "observer", UserId = admin.Id }]
+        };
+        var changed = Assert.IsType<BadRequestObjectResult>(await editorController.GetObserverCandidates(
+            new() { TaskId = task.Id, Draft = proposed }, default));
+        Assert.Equal(JsonSerializer.Serialize(missingResponse.Value), JsonSerializer.Serialize(changed.Value));
+        var saved = Assert.IsType<OkObjectResult>((await editorController.UpdateTask(task.Id, proposed, default)).Result);
+        Assert.DoesNotContain(Assert.IsType<TaskJournalItemDto>(saved.Value).Participants, item => item.Role == "observer");
+    }
+
+    [Fact]
     public async Task CreateTask_CreatesParticipantsAndPrimaryAssignee()
     {
         await using var db = await CreateContextAsync();
@@ -10573,13 +10836,14 @@ public partial class TasksControllerTests : IDisposable
     }
 
     [Fact]
-    public async Task UpdateStatus_AdminCanCompleteTaskWithPendingApproversWhenSettingEnabled()
+    public async Task CompletionApprovalExceptionRequiresExplicitPermissionAndReason()
     {
         await using var db = await CreateContextAsync();
         var admin = await CreateAdminUserAsync(db, "admin-force-complete@example.com", "Администратор");
         var approver = await CreateAdminUserAsync(db, "approver-force-complete@example.com", "Согласующий");
+        var executor = await CreateTaskUserAsync(db, "executor-force-complete@example.com", "Исполнитель", canEdit: true);
         var client = await CreateClientAsync(db, "Иванов Иван Иванович");
-        var task = await CreateTaskAsync(db, admin.Id, client.Id, admin.Id, result: null);
+        var task = await CreateTaskAsync(db, admin.Id, client.Id, executor.Id, result: null, status: "onApproval");
         task.Participants.Add(new TaskJournalParticipant
         {
             UserId = approver.Id,
@@ -10597,12 +10861,42 @@ public partial class TasksControllerTests : IDisposable
             Status = "done",
             Result = "Проверено администратором",
         }, CancellationToken.None);
+        Assert.IsType<BadRequestObjectResult>(result.Result);
+
+        var exception = new CompleteTaskWithoutApprovalRequest
+        {
+            Reason = "  Руководитель принял результат вне CRM.  ",
+            Result = "Проверено администратором",
+        };
+        Assert.IsType<ForbidResult>((await controller.CompleteWithoutApproval(task.Id, exception, CancellationToken.None)).Result);
+
+        db.RolePermissions.Add(new RolePermission { RoleId = admin.RoleId, Section = RolePermissionCatalog.Tasks, CanView = true, CanCompleteOthers = true });
+        await db.SaveChangesAsync();
+        Assert.IsType<OkObjectResult>((await controller.UpdateSettings(
+            new TaskJournalSettingsRequest { AllowAdminCompleteAnyTask = false }, CancellationToken.None)).Result);
+        Assert.IsType<ForbidResult>((await controller.CompleteWithoutApproval(task.Id, exception, CancellationToken.None)).Result);
+        Assert.IsType<OkObjectResult>((await controller.UpdateSettings(
+            new TaskJournalSettingsRequest { AllowAdminCompleteAnyTask = true }, CancellationToken.None)).Result);
+        Assert.IsType<BadRequestObjectResult>((await controller.CompleteWithoutApproval(task.Id,
+            new CompleteTaskWithoutApprovalRequest { Reason = "  ", Result = exception.Result }, CancellationToken.None)).Result);
+        Assert.Empty(await db.TaskJournalComments.Where(item => item.TaskJournalItemId == task.Id).ToListAsync());
+        Assert.Empty(notifications.CompletedTaskIds);
+
+        result = await controller.CompleteWithoutApproval(task.Id, exception, CancellationToken.None);
 
         var ok = Assert.IsType<OkObjectResult>(result.Result);
         var dto = Assert.IsType<TaskJournalItemDto>(ok.Value);
         Assert.Equal("done", dto.Status);
         Assert.Equal("Проверено администратором", dto.Result);
         Assert.Contains(task.Id, notifications.CompletedTaskIds);
+        var history = Assert.Single(await db.TaskJournalComments.Where(item => item.TaskJournalItemId == task.Id).ToListAsync());
+        Assert.Equal(admin.Id, history.AuthorUserId);
+        Assert.Contains("Руководитель принял результат вне CRM.", history.Text, StringComparison.Ordinal);
+        using var metadata = JsonDocument.Parse(history.MetadataJson);
+        Assert.Equal("completionException", metadata.RootElement.GetProperty("kind").GetString());
+        Assert.Equal("Руководитель принял результат вне CRM.", metadata.RootElement.GetProperty("reason").GetString());
+        Assert.IsType<ConflictObjectResult>((await controller.CompleteWithoutApproval(task.Id, exception, CancellationToken.None)).Result);
+        Assert.Equal(1, await db.TaskJournalComments.CountAsync(item => item.TaskJournalItemId == task.Id));
     }
 
     [Fact]

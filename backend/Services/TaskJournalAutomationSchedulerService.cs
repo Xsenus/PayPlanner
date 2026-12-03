@@ -476,6 +476,7 @@ public sealed class TaskJournalAutomationSchedulerService : BackgroundService
         {
             UserId = escalationUser.Id,
             Role = "observer",
+            IsObserverSubscription = true,
             DisplayName = DisplayName(escalationUser),
             Email = escalationUser.Email,
             SortOrder = task.Participants.Count,

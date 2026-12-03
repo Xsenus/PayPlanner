@@ -16,6 +16,7 @@ public class UpsertTaskJournalItemRequest
     public string? AssigneeName { get; set; }
     public int? AuthorUserId { get; set; }
     public DateTime DueAt { get; set; }
+    public DateTime? ExpectedDueAt { get; set; }
     public DateTime? ApprovalDueAt { get; set; }
     public int? PlannedDurationMinutes { get; set; }
     public bool ContractorPaymentEnabled { get; set; }
@@ -44,12 +45,22 @@ public class UpsertTaskJournalItemRequest
     public string? RecurrenceTimeZoneId { get; set; }
 }
 
+public sealed class TaskObserverCandidatesRequest
+{
+    public int? TaskId { get; set; }
+    public int? DepartmentId { get; set; }
+    public string? Search { get; set; }
+    public bool LeadersOnly { get; set; }
+    public UpsertTaskJournalItemRequest Draft { get; set; } = new();
+}
+
 public class TaskJournalParticipantRequest
 {
     public int? UserId { get; set; }
     public string? Name { get; set; }
     public string Role { get; set; } = "assignee";
     public int? SortOrder { get; set; }
+    public int? ObserverDepartmentId { get; set; }
     public string? ApprovalStatus { get; set; }
     public string? Resolution { get; set; }
 }
@@ -61,6 +72,7 @@ public class BulkUpdateTaskJournalItemsRequest
     public string? Priority { get; set; }
     public string? Status { get; set; }
     public DateTime? DueAt { get; set; }
+    public Dictionary<int, DateTime>? ExpectedDueAtById { get; set; }
     public string? Result { get; set; }
     public string? BillingClassification { get; set; }
     public bool IncludeCompleted { get; set; }

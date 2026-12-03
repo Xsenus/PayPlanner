@@ -83,7 +83,7 @@ public sealed class InternalChatNotificationRecoveryService(
                     && (member.Thread.Kind != InternalChatThreadKinds.Task || member.Role == "guest"
                         || member.Thread.TaskJournalItem!.AuthorUserId == member.UserId
                         || member.Thread.TaskJournalItem.AssigneeUserId == member.UserId
-                        || member.Thread.TaskJournalItem.Participants.Any(participant => participant.UserId == member.UserId)))
+                        || member.Thread.TaskJournalItem.Participants.Any(participant => !participant.IsObserverSubscription && participant.UserId == member.UserId)))
                 .Select(member => new { member.UserId, member.NotificationMode })
                 .ToListAsync(ct);
             var mentionIds = message.Mentions.Select(item => item.UserId).ToHashSet();

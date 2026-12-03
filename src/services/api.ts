@@ -597,12 +597,30 @@ export interface YandexCalendarSyncLogDto {
   createdAt: string;
 }
 
+export interface YandexCalendarPendingChangeDto {
+  id: number;
+  taskId: number;
+  crmTitle: string;
+  crmVersion: string;
+  calendarName?: string | null;
+  deleted: boolean;
+  title?: string | null;
+  descriptionChanged: boolean;
+  crmDescription?: string | null;
+  description?: string | null;
+  crmStartAt: string;
+  startAt?: string | null;
+  crmDurationMinutes: number;
+  durationMinutes?: number | null;
+}
+
 export interface YandexCalendarStatusDto {
   isAvailable: boolean;
   yandexOAuthReady: boolean;
   callbackUrl: string;
   connection?: YandexCalendarConnectionDto | null;
   recentLogs: YandexCalendarSyncLogDto[];
+  pendingChanges?: YandexCalendarPendingChangeDto[];
 }
 
 export interface UpdateYandexCalendarSettingsRequest {
@@ -1511,6 +1529,13 @@ export interface UserNotificationTypeDto {
   requiresAction: boolean;
 }
 
+export interface MenuUnreadSummaryDto {
+  notifications: number;
+  newTasks: number;
+  unreadMessages: number;
+  newInvoices?: number;
+}
+
 export interface UserNotificationBulkActionResultDto {
   updatedCount: number;
 }
@@ -2138,6 +2163,12 @@ export interface InvoiceNumberingSettingsDto {
   allocationStrategy: 'max-plus-one' | 'first-free';
 }
 
+export type InvoiceMenuCounterMode = 'unreadCreation' | 'unopened';
+export interface InvoiceMenuCounterSettingsDto {
+  mode: InvoiceMenuCounterMode;
+  trackingStartedAt: string | null;
+}
+
 export interface InvoiceRulesSettingsDto {
   maxClientCasesPerInvoice: number;
   maxActsPerInvoice: number;
@@ -2179,14 +2210,50 @@ export interface DocumentTemplateVersionDto {
 
 export type ContractTaskBillingMode = 'retainContractTasks' | 'allowFutureClassification';
 
+export interface TaskOverdueEscalationSettings {
+  enabled: boolean;
+  recipientMode: 'employee' | 'department';
+  recipientUserId?: number | null;
+  departmentId?: number | null;
+}
+
+export interface TaskObserverCandidate {
+  id: number;
+  name: string;
+  departmentId?: number | null;
+  isLeader: boolean;
+}
+
+export interface TaskObserverPreview {
+  candidates: TaskObserverCandidate[];
+  departments: Array<{ id: number; name: string }>;
+  skipped: number;
+}
+
+export interface TaskObserverQuery {
+  taskId?: number;
+  departmentId?: number;
+  search?: string;
+  leadersOnly?: boolean;
+  draft: Partial<TaskJournalUpsertPayload>;
+}
+
 export interface TaskJournalSettingsDto {
   restrictExecutorEditing: boolean;
   allowExecutorDeadlineChangeRequests: boolean;
+  restrictExecutorDeadlineChanges?: boolean;
+  deadlineChangeReviewerUserId?: number | null;
   executorCompletionAllowedUserIds: number[];
   requireCompletionApproval?: boolean;
+  completionApprovalMode?: 'all' | 'selected' | 'off';
+  completionApprovalRequiredForCurrentUser?: boolean;
+  canCompleteWithoutApproval?: boolean;
+  completionApprovalRequiredUserIds?: number[];
   completionApprovalReviewerUserId?: number | null;
   requireCompletionResult: boolean;
   dailyOverdueReminderEnabled: boolean;
+  overdueEscalation?: TaskOverdueEscalationSettings | null;
+  observerManagerRoleIds?: number[] | null;
   birthdayTaskAutomationEnabled: boolean;
   employeeBirthdayTaskAutomationEnabled: boolean;
   birthdayTaskLeadDays: number;
@@ -2345,11 +2412,17 @@ export interface TaskJournalAutomationPreviewDetailsDto {
 export interface UpdateTaskJournalSettingsRequest {
   restrictExecutorEditing: boolean;
   allowExecutorDeadlineChangeRequests: boolean;
+  restrictExecutorDeadlineChanges?: boolean;
+  deadlineChangeReviewerUserId?: number | null;
   executorCompletionAllowedUserIds: number[];
   requireCompletionApproval?: boolean;
+  completionApprovalMode?: 'all' | 'selected' | 'off';
+  completionApprovalRequiredUserIds?: number[];
   completionApprovalReviewerUserId?: number | null;
   requireCompletionResult: boolean;
   dailyOverdueReminderEnabled: boolean;
+  overdueEscalation?: TaskOverdueEscalationSettings | null;
+  observerManagerRoleIds?: number[] | null;
   birthdayTaskAutomationEnabled: boolean;
   employeeBirthdayTaskAutomationEnabled: boolean;
   birthdayTaskLeadDays: number;
@@ -3370,6 +3443,13 @@ export class ApiService {
   async syncYandexCalendarNow() {
     return this.request<YandexCalendarSyncNowResultDto>('/yandex-calendar/sync-now', {
       method: 'POST',
+    });
+  }
+
+  async resolveYandexCalendarChange(id: number, accept: boolean, crmVersion: string) {
+    return this.request<YandexCalendarStatusDto>(`/yandex-calendar/changes/${id}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({ accept, crmVersion }),
     });
   }
 
@@ -5147,6 +5227,21 @@ export class ApiService {
     });
   }
 
+  async getInvoiceMenuCounterSettings(signal?: AbortSignal) {
+    return this.request<InvoiceMenuCounterSettingsDto>('/invoices/menu-counter-settings', { signal });
+  }
+
+  async updateInvoiceMenuCounterSettings(mode: InvoiceMenuCounterMode) {
+    return this.request<InvoiceMenuCounterSettingsDto>('/invoices/menu-counter-settings', {
+      method: 'PUT',
+      body: JSON.stringify({ mode }),
+    });
+  }
+
+  async markInvoiceViewed(invoiceId: number, signal?: AbortSignal) {
+    return this.request<boolean>(`/invoices/${invoiceId}/viewed`, { method: 'POST', signal });
+  }
+
   async getInvoiceRulesSettings() {
     return this.request<InvoiceRulesSettingsDto>('/invoices/rules-settings');
   }
@@ -5670,6 +5765,18 @@ export class ApiService {
     return this.request<TaskJournalListSummary>(`/tasks/summary${q}`, options);
   }
 
+  async getTaskObserverManagerRoles(options?: Pick<RequestInit, 'signal'>) {
+    return this.request<Array<{ id: number; name: string }>>('/tasks/observer-manager-roles', options);
+  }
+
+  async previewTaskObservers(payload: TaskObserverQuery, options?: Pick<RequestInit, 'signal'>) {
+    return this.request<TaskObserverPreview>('/tasks/observer-candidates', {
+      ...options,
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
   async getTaskJournalAssignees(params?: { calendarView?: boolean }, options?: Pick<RequestInit, 'signal'>) {
     const q = buildQuery({
       calendarView: params?.calendarView,
@@ -5889,6 +5996,16 @@ export class ApiService {
     return this.request<number>('/notifications/inbox/unread-count');
   }
 
+  async getMenuUnreadSummary(signal?: AbortSignal) {
+    return this.request<MenuUnreadSummaryDto>('/notifications/inbox/unread-summary', { signal });
+  }
+
+  async markTaskAssignmentRead(taskId: number) {
+    return this.request<UserNotificationBulkActionResultDto>(`/notifications/inbox/tasks/${taskId}/assignment-read`, {
+      method: 'PATCH',
+    });
+  }
+
   async markUserNotificationRead(id: number, options?: { suppressAuthSessionExpired?: boolean }) {
     return this.request<UserNotificationDto>(`/notifications/inbox/${id}/read`, {
       method: 'PATCH',
@@ -6066,10 +6183,17 @@ export class ApiService {
     });
   }
 
-  async updateTaskJournalStatus(id: number, status: TaskJournalStatus, result?: string, dueAt?: string) {
+  async updateTaskJournalStatus(id: number, status: TaskJournalStatus, result?: string, dueAt?: string, expectedDueAt?: string) {
     return this.request<TaskJournalItem>(`/tasks/${id}/status`, {
       method: 'PATCH',
-      body: JSON.stringify({ status, result, dueAt }),
+      body: JSON.stringify({ status, result, dueAt, expectedDueAt }),
+    });
+  }
+
+  async completeTaskWithoutApproval(id: number, reason: string, result?: string) {
+    return this.request<TaskJournalItem>(`/tasks/${id}/completion-exception`, {
+      method: 'POST',
+      body: JSON.stringify({ reason, result }),
     });
   }
 
@@ -9943,12 +10067,18 @@ export class ApiService {
       search?: string;
       page?: number;
       pageSize?: number;
+      balanceScope?: boolean;
+      companyId?: number;
+      currency?: string;
+      rowsOnly?: boolean;
     },
     options?: { signal?: AbortSignal; cache?: RequestCache; expectedStatus?: number },
   ) {
-    const q = buildQuery(params ?? {});
+    const { balanceScope, ...filters } = params ?? {};
+    const q = buildQuery(filters);
+    const path = balanceScope ? '/money-operations/balance/paged' : '/money-operations/paged';
     return this.request<PagedResult<MoneyOperation> & { summary: MoneyOperationsSummary }>(
-      `/money-operations/paged${q}`,
+      `${path}${q}`,
       { signal: options?.signal, cache: options?.cache, expectedStatus: options?.expectedStatus, headers: { 'X-PayPlanner-Currency-Contract': '1' } },
     );
   }
@@ -9964,12 +10094,18 @@ export class ApiService {
     categoryName?: string;
     linkedInvoiceId?: number;
     search?: string;
-  }) {
-    const q = buildQuery(params ?? {});
+    balanceScope?: boolean;
+    companyId?: number;
+    currency?: string;
+  }, options?: { signal?: AbortSignal }) {
+    const { balanceScope, ...filters } = params ?? {};
+    const q = buildQuery(filters);
     const token = getAuthToken();
-    const response = await fetch(`${API_BASE_URL}/money-operations/export.csv${q}`, {
+    const path = balanceScope ? '/money-operations/balance/export.csv' : '/money-operations/export.csv';
+    const response = await fetch(`${API_BASE_URL}${path}${q}`, {
       method: 'GET',
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      ...(options?.signal ? { signal: options.signal } : {}),
     });
 
     if (!response.ok) {
@@ -10294,13 +10430,13 @@ export class ApiService {
     moneyAccountId?: number;
     page?: number;
     pageSize?: number;
-  }) {
+  }, options?: { signal?: AbortSignal }) {
     const q = buildQuery({
       ...(params ?? {}),
       page: params?.page ?? 1,
       pageSize: params?.pageSize ?? 25,
     });
-    return this.request<PagedResult<CashOrder>>(`/cash-orders/paged${q}`);
+    return this.request<PagedResult<CashOrder>>(`/cash-orders/paged${q}`, options);
   }
 
   async getCashBook(

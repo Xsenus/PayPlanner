@@ -16,6 +16,7 @@ using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
+using PayPlanner.Api.Services.Tasks;
 
 namespace PayPlanner.Api.Services;
 
@@ -617,6 +618,12 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
             errors++;
             connection.LastError = Trim(ex.Message, 2000);
             await AddLogAsync(connection.Id, null, null, "google-to-crm", "import", "error", "Не удалось загрузить изменения из Google Calendar.", ex.Message, cancellationToken);
+            if (ex is GoogleDeadlineImportException || (await TaskDeadlinePolicy.ReadAsync(_db, cancellationToken)).Restrict)
+            {
+                // A failed import can hide a proposed deadline. Do not export over it before retrying.
+                await _db.SaveChangesAsync(cancellationToken);
+                return new ConnectionSyncResult(0, importedEvents, errors);
+            }
         }
 
         // Export pages are no-tracking database reads. Preserve imported changes
@@ -996,9 +1003,13 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
                 {
                     // Only display timezones for this page; link/conflict guards run first.
                     var importTimeZones = new Dictionary<int, TimeZoneInfo>();
+                    // Use policy read after the provider response, not before the network round trip.
+                    var deadlinePolicy = await TaskDeadlinePolicy.ReadAsync(_db, cancellationToken);
+                    var completionPolicy = await TaskCompletionApprovalPolicy.ReadAsync(_db, cancellationToken);
                     foreach (var googleEvent in eventPage)
                     {
-                        if (await ApplyGoogleEventAsync(connection, calendar, googleEvent, accessToken, cancellationToken, importTimeZones, visibility))
+                        if (await ApplyGoogleEventAsync(connection, calendar, googleEvent, accessToken, cancellationToken,
+                                importTimeZones, visibility, deadlinePolicy.Restrict, completionPolicy.Mode != "off"))
                         {
                             imported++;
                         }
@@ -1036,7 +1047,9 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
         string accessToken,
         CancellationToken cancellationToken,
         Dictionary<int, TimeZoneInfo> importTimeZones,
-        DataVisibilityAccess visibility)
+        DataVisibilityAccess visibility,
+        bool checkDeadlines,
+        bool checkCompletion)
     {
         var taskId = googleEvent.PayPlannerTaskId;
         GoogleCalendarTaskLink? link = null;
@@ -1106,6 +1119,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
             return false;
         }
 
+        if (link.SyncStatus == TaskDeadlinePolicy.CalendarPendingStatus) return false;
         if (string.Equals(googleEvent.Status, "cancelled", StringComparison.OrdinalIgnoreCase))
         {
             if (string.Equals(link.SyncStatus, "detached", StringComparison.Ordinal))
@@ -1137,77 +1151,179 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
         }
 
         var task = link.TaskJournalItem;
-        var changed = false;
-        var changes = new List<string>();
-        var timeZone = await ResolveTaskTimeZoneAsync(connection, calendar, task, cancellationToken, visibility, importTimeZones: importTimeZones);
         var importedStartAt = googleEvent.StartAt.HasValue ? CalendarTimeZoneHelper.NormalizeUtcInstant(googleEvent.StartAt.Value) : (DateTime?)null;
         var importedEndAt = googleEvent.EndAt.HasValue ? CalendarTimeZoneHelper.NormalizeUtcInstant(googleEvent.EndAt.Value) : (DateTime?)null;
-        if (importedStartAt.HasValue && task.DueAt != importedStartAt.Value)
+        var importedStatus = ResolveStatusFromGoogleSummary(googleEvent.Summary);
+        var mayChangeSchedule = importedStartAt.HasValue && task.DueAt != importedStartAt.Value;
+        var mayChangeStatus = importedStatus is not null && task.Status != importedStatus;
+        await using var lease = (checkDeadlines && mayChangeSchedule) || (checkCompletion && mayChangeStatus)
+            ? await AcquireGoogleDeadlineLeaseAsync(connection.UserId, task.Id, cancellationToken)
+            : null;
+        var changes = new List<string>();
+        var holdDeadline = false;
+        var restoreCrmVersion = false;
+        var canApplyOtherFields = true;
+        var canApplyDeadline = true;
+        var canApplyStatus = true;
+        var timeZone = await ResolveTaskTimeZoneAsync(connection, calendar, task, cancellationToken, visibility, importTimeZones: importTimeZones);
+
+        if (lease is not null)
+        {
+            var freshTask = await _db.TaskJournalItems.AsNoTracking().Include(item => item.Participants)
+                .SingleOrDefaultAsync(item => item.Id == task.Id, cancellationToken);
+            if (freshTask is null) return false;
+            await _db.Entry(task).ReloadAsync(cancellationToken);
+            await _db.Entry(link).ReloadAsync(cancellationToken);
+            if (_db.Entry(link).State == EntityState.Detached || link.GoogleEventId != googleEvent.Id ||
+                link.SyncStatus == TaskDeadlinePolicy.CalendarPendingStatus || link.LastGoogleHash == nextHash) return false;
+
+            if (importedStartAt.HasValue && task.DueAt != importedStartAt.Value)
+            {
+                var policy = await TaskDeadlinePolicy.ReadAsync(_db, cancellationToken);
+                if (policy.Restrict)
+                {
+                    var actor = await TaskDeadlinePolicy.ResolveTaskAccessAsync(_db, connection.UserId, cancellationToken);
+                    var freshCalendar = await ResolveConnectionCalendarVisibilityAsync(connection.UserId, cancellationToken);
+                    if (actor is null || !CanSyncTaskForConnection(connection, freshTask, freshCalendar)
+                        || !await _db.GoogleCalendarConnections.AsNoTracking().AnyAsync(item =>
+                            item.Id == connection.Id && item.UserId == connection.UserId && item.IsEnabled && item.SyncEnabled
+                            && item.CalendarMode == connection.CalendarMode && item.ConflictResolutionMode == connection.ConflictResolutionMode, cancellationToken)
+                        || !await _db.TaskJournalItems.AsNoTracking().ApplyTaskVisibility(actor.Visibility, _db)
+                            .AnyAsync(item => item.Id == task.Id, cancellationToken)) return false;
+
+                    var calendarOwner = await _db.GoogleCalendarSyncCalendars.AsNoTracking().Where(item => item.Id == calendar.Id)
+                        .Select(item => new { item.OwnerUserId }).SingleOrDefaultAsync(cancellationToken);
+                    if (calendarOwner is null) return false;
+                    var isExecutor = TaskDeadlinePolicy.IsExecutor(freshTask, connection.UserId);
+                    var isAuthor = freshTask.AuthorUserId == connection.UserId;
+                    var isDelegated = TaskDeadlinePolicy.IsDelegatedCalendar(connection.UserId, calendarOwner.OwnerUserId);
+                    var restrictEditing = isExecutor && !isAuthor && !actor.Visibility.IsAdmin &&
+                        !string.Equals(await _db.SystemSettings.AsNoTracking()
+                            .Where(item => item.Key == "tasks.restrictExecutorEditing").Select(item => item.Value)
+                            .SingleOrDefaultAsync(cancellationToken), "false", StringComparison.OrdinalIgnoreCase);
+                    canApplyOtherFields = !isDelegated && (actor.Visibility.IsAdmin || (!restrictEditing &&
+                        (isAuthor || isExecutor ? actor.Permission?.CanEdit == true : actor.Permission?.CanEditOthers == true)));
+                    canApplyDeadline = canApplyOtherFields && !isExecutor;
+                    if (isExecutor || isDelegated)
+                    {
+                        holdDeadline = !isDelegated && await policy.QueueCalendarRequestAsync(_db, freshTask, connection.UserId,
+                            importedStartAt.Value, "Google Calendar", cancellationToken);
+                        if (holdDeadline)
+                        {
+                            task.UpdatedAt = freshTask.UpdatedAt;
+                            link.SyncStatus = TaskDeadlinePolicy.CalendarPendingStatus;
+                        }
+                        await AddLogAsync(connection.Id, calendar.Id, task.Id, "google-to-crm", "deadline-request",
+                            holdDeadline ? "success" : "skip", holdDeadline ? "Срок из Google Calendar передан на согласование в задачу."
+                                : isDelegated ? TaskDeadlinePolicy.DelegatedCalendarMessage : TaskDeadlinePolicy.CalendarRequestUnavailable,
+                            null, cancellationToken);
+                    }
+                    restoreCrmVersion = !canApplyDeadline && !holdDeadline;
+                }
+            }
+
+            if (importedStatus is not null && importedStatus != task.Status)
+            {
+                var completion = await TaskCompletionApprovalPolicy.ReadAsync(_db, cancellationToken);
+                canApplyStatus = !completion.Requires(freshTask)
+                    || (task.Status is not ("onApproval" or "overdueApproval" or "approved") &&
+                        importedStatus is not ("done" or "onApproval" or "overdueApproval" or "approved"));
+                restoreCrmVersion |= !canApplyStatus;
+            }
+        }
+
+        if (canApplyDeadline && importedStartAt.HasValue && task.DueAt != importedStartAt.Value)
         {
             changes.Add($"Срок: {FormatLogDateTime(task.DueAt, timeZone)} → {FormatLogDateTime(importedStartAt.Value, timeZone)}");
             task.DueAt = importedStartAt.Value;
-            changed = true;
         }
-
-        if (importedStartAt.HasValue && importedEndAt.HasValue)
+        if (canApplyOtherFields && importedStartAt.HasValue && importedEndAt.HasValue)
         {
             var minutes = Math.Max(15, (int)Math.Round((importedEndAt.Value - importedStartAt.Value).TotalMinutes));
             if (task.PlannedDurationMinutes != minutes)
             {
                 changes.Add($"Длительность: {FormatDuration(task.PlannedDurationMinutes)} → {FormatDuration(minutes)}");
                 task.PlannedDurationMinutes = minutes;
-                changed = true;
             }
         }
 
-        var importedStatus = ResolveStatusFromGoogleSummary(googleEvent.Summary);
-        var importedStatusWouldReopenClosedTask =
-            (string.Equals(task.Status, "done", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(task.Status, "cancelled", StringComparison.OrdinalIgnoreCase)) &&
-            !string.Equals(importedStatus, "done", StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(importedStatus, "cancelled", StringComparison.OrdinalIgnoreCase);
-        if (!string.IsNullOrWhiteSpace(importedStatus) &&
-            task.Status != importedStatus &&
-            !importedStatusWouldReopenClosedTask)
+        var importedStatusWouldReopenClosedTask = task.Status is "done" or "cancelled" && importedStatus is not ("done" or "cancelled");
+        if (canApplyOtherFields && canApplyStatus && importedStatus is not null &&
+            task.Status != importedStatus && !importedStatusWouldReopenClosedTask)
         {
             changes.Add($"Статус: {FormatTaskStatus(task.Status)} → {FormatTaskStatus(importedStatus)}");
             task.Status = importedStatus;
-            changed = true;
         }
-
         var importedTitle = StripStatusPrefix(googleEvent.Summary);
-        if (!string.IsNullOrWhiteSpace(importedTitle) && !string.Equals(task.Title, importedTitle, StringComparison.Ordinal))
+        if (canApplyOtherFields && !string.IsNullOrWhiteSpace(importedTitle) && !string.Equals(task.Title, importedTitle, StringComparison.Ordinal))
         {
             changes.Add($"Название: «{task.Title}» → «{Trim(importedTitle, 500)}»");
             task.Title = Trim(importedTitle, 500);
-            changed = true;
         }
 
-        if (!changed)
+        link.LastGoogleHash = nextHash;
+        if (restoreCrmVersion) link.LastCrmHash = null;
+        if (changes.Count == 0 && !holdDeadline)
         {
-            link.LastGoogleHash = nextHash;
+            if (lease is not null) await CommitGoogleDeadlineAsync(lease, cancellationToken);
             return false;
         }
 
         task.UpdatedAt = DateTime.UtcNow;
         link.GoogleEtag = googleEvent.Etag ?? link.GoogleEtag;
-        link.LastGoogleHash = nextHash;
-        link.LastCrmHash = BuildCrmHash(task, timeZone);
+        if (!restoreCrmVersion && !holdDeadline) link.LastCrmHash = BuildCrmHash(task, timeZone);
         link.LastDirection = "google-to-crm";
         link.LastSyncedAt = DateTime.UtcNow;
         link.UpdatedAt = DateTime.UtcNow;
-        await AddLogAsync(connection.Id, calendar.Id, task.Id, "google-to-crm", "update-task", "success", "Изменения из Google Calendar применены к задаче.", string.Join("; ", changes), cancellationToken);
+        if (changes.Count > 0)
+            await AddLogAsync(connection.Id, calendar.Id, task.Id, "google-to-crm", "update-task", "success",
+                "Изменения из Google Calendar применены к задаче.", string.Join("; ", changes), cancellationToken);
+        if (lease is not null) await CommitGoogleDeadlineAsync(lease, cancellationToken);
         if (_externalCalendarSyncCoordinator is not null)
         {
-            await _db.SaveChangesAsync(cancellationToken);
+            if (lease is null) await _db.SaveChangesAsync(cancellationToken);
             await _externalCalendarSyncCoordinator.SyncTaskForConnectedUsersAsync(
-                task.Id,
-                ExternalCalendarSyncCoordinator.GoogleProvider,
-                cancellationToken);
+                task.Id, ExternalCalendarSyncCoordinator.GoogleProvider, cancellationToken);
         }
-
         return true;
     }
+
+    private async Task<TaskDeadlineRequestLease> AcquireGoogleDeadlineLeaseAsync(int actorId, int taskId, CancellationToken ct)
+    {
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+            return await TaskDeadlineRequestLease.TryAcquireAsync(_db, actorId, taskId, ct)
+                ?? throw new GoogleDeadlineImportException("Задача изменяется. Входящий срок будет проверен при следующей синхронизации.");
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException and not GoogleDeadlineImportException)
+        {
+            throw new GoogleDeadlineImportException("Не удалось заблокировать задачу для проверки входящего срока.", exception);
+        }
+    }
+
+    private async Task CommitGoogleDeadlineAsync(TaskDeadlineRequestLease lease, CancellationToken ct)
+    {
+        var ownedEntries = _db.ChangeTracker.Entries().Where(entry => entry.State is EntityState.Added or EntityState.Modified)
+            .Select(entry => (Entry: entry, entry.State)).ToList();
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+            await lease.CommitAsync(ct);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            await lease.DisposeAsync();
+            foreach (var item in ownedEntries)
+            {
+                if (item.State == EntityState.Added) item.Entry.State = EntityState.Detached;
+                else await item.Entry.ReloadAsync(ct);
+            }
+            throw new GoogleDeadlineImportException("Не удалось сохранить входящий срок. Изменение будет проверено повторно.", error);
+        }
+    }
+
+    private sealed class GoogleDeadlineImportException(string message, Exception? inner = null) : Exception(message, inner);
 
     private async Task UpsertGoogleEventForTaskAsync(
         GoogleCalendarConnection connection,
@@ -1241,6 +1357,13 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
             ? await _db.GoogleCalendarTaskLinks
                 .FirstOrDefaultAsync(item => item.ConnectionId == connection.Id && item.TaskJournalItemId == task.Id, cancellationToken)
             : knownLinks.GetValueOrDefault(task.Id);
+
+        if (link?.SyncStatus == TaskDeadlinePolicy.CalendarPendingStatus)
+        {
+            if (await TaskDeadlinePolicy.HasPendingCalendarRequestAsync(_db, task.Id, connection.UserId, cancellationToken)) return;
+            link.SyncStatus = "active";
+            link.LastCrmHash = null;
+        }
 
         if (link is not null
             && string.Equals(link.LastCrmHash, crmHash, StringComparison.Ordinal)
@@ -1603,7 +1726,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
             {
                 query = query.Where(item =>
                     (item.AssigneeUserId.HasValue && visibleUserIds.Contains(item.AssigneeUserId.Value)) ||
-                    item.Participants.Any(participant => participant.UserId.HasValue && visibleUserIds.Contains(participant.UserId.Value)));
+                    item.Participants.Any(participant => !participant.IsObserverSubscription && participant.UserId.HasValue && visibleUserIds.Contains(participant.UserId.Value)));
             }
         }
 
@@ -2744,12 +2867,12 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
             return true;
         }
 
-        return task.Participants.Any(participant => participant.UserId.HasValue && visibility.VisibleUserIds.Contains(participant.UserId.Value))
+        return task.Participants.Any(participant => !participant.IsObserverSubscription && participant.UserId.HasValue && visibility.VisibleUserIds.Contains(participant.UserId.Value))
             || TaskBelongsToUser(task, connection.UserId);
     }
 
     private static bool TaskBelongsToUser(TaskJournalItem task, int userId)
-        => task.AssigneeUserId == userId || task.Participants.Any(item => item.UserId == userId);
+        => task.AssigneeUserId == userId || task.Participants.Any(item => !item.IsObserverSubscription && item.UserId == userId);
 
     private static DateTime? NormalizeSyncFromDate(DateTime? value)
         => value?.Date;

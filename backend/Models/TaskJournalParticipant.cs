@@ -25,6 +25,9 @@ public class TaskJournalParticipant
 
     public int SortOrder { get; set; }
 
+    // Existing observers retain the access granted when they were appointed.
+    public bool IsObserverSubscription { get; set; }
+
     [MaxLength(32)]
     public string ApprovalStatus { get; set; } = "pending";
 

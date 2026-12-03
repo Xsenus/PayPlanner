@@ -691,7 +691,7 @@ public partial class YandexCalendarSyncServiceTests
     public async Task SyncNowAsync_AppliesYandexMoveAndWritesLocalTimeLog()
     {
         await using var db = await CreateContextAsync();
-        var user = await CreateUserAsync(db, "executor-yandex-move@example.com", "user");
+        var user = await CreateUserAsync(db, "executor-yandex-move@example.com", "admin");
         await SetUserTimeZoneAsync(db, user.Id, "Asia/Kamchatka");
         var connection = await CreateConnectionAsync(db, user.Id);
         var calendar = await CreateCalendarAsync(db, connection.Id, "calendar-yandex-move", "PayPlanner задачи");
@@ -735,15 +735,18 @@ END:VCALENDAR
 
         var result = await service.SyncNowAsync(user.Id, CreateHttpRequest(user.Id), CancellationToken.None);
 
-        Assert.Equal(1, result.ImportedEvents);
+        Assert.Equal(0, result.ImportedEvents);
         Assert.Equal(0, result.ErrorCount);
+        Assert.Equal(new DateTime(2026, 6, 4, 8, 30, 0, DateTimeKind.Utc), task.DueAt);
+        var proposal = Assert.Single(result.Status.PendingChanges);
+        Assert.True(await service.ResolvePendingChangeAsync(user.Id, proposal.Id, true, proposal.CrmVersion, CancellationToken.None));
         var updatedTask = await db.TaskJournalItems.SingleAsync(item => item.Id == task.Id);
         Assert.Equal(new DateTime(2026, 6, 4, 11, 30, 0, DateTimeKind.Utc), updatedTask.DueAt);
         var syncLog = await db.YandexCalendarSyncLogs.SingleAsync(item =>
             item.ConnectionId == connection.Id &&
             item.TaskJournalItemId == task.Id &&
-            item.Operation == "update-task" &&
-            item.Status == "success");
+            item.Operation == "review-external-change" &&
+            item.Status == "accepted");
         Assert.Contains("20:30", syncLog.DetailsJson);
         Assert.Contains("23:30", syncLog.DetailsJson);
     }
@@ -752,7 +755,7 @@ END:VCALENDAR
     public async Task SyncNowAsync_DoesNotReopenCompletedTaskFromStaleYandexSummary()
     {
         await using var db = await CreateContextAsync();
-        var user = await CreateUserAsync(db, "executor-yandex-closed-task@example.com", "user");
+        var user = await CreateUserAsync(db, "executor-yandex-closed-task@example.com", "admin");
         var connection = await CreateConnectionAsync(db, user.Id);
         var calendar = await CreateCalendarAsync(db, connection.Id, "calendar-yandex-closed-task", "PayPlanner задачи");
         var task = await CreateTaskAsync(
@@ -795,8 +798,11 @@ END:VCALENDAR
 
         var result = await service.SyncNowAsync(user.Id, CreateHttpRequest(user.Id), CancellationToken.None);
 
-        Assert.Equal(1, result.ImportedEvents);
+        Assert.Equal(0, result.ImportedEvents);
         Assert.Equal(0, result.ErrorCount);
+        Assert.Equal("pending", (await db.YandexCalendarSyncLogs.SingleAsync(log => log.Operation == "review-external-change")).Status);
+        var proposal = Assert.Single(result.Status.PendingChanges);
+        Assert.True(await service.ResolvePendingChangeAsync(user.Id, proposal.Id, true, proposal.CrmVersion, CancellationToken.None));
         var updatedTask = await db.TaskJournalItems.SingleAsync(item => item.Id == task.Id);
         Assert.Equal("done", updatedTask.Status);
         Assert.Equal(new DateTime(2026, 6, 5, 12, 0, 0, DateTimeKind.Utc), updatedTask.DueAt);
@@ -1411,8 +1417,8 @@ END:VCALENDAR
         db.ChangeTracker.Clear();
         var first = await service.SyncDueConnectionsAsync(1, CancellationToken.None);
         Assert.Equal(0, first.ErrorCount);
-        Assert.Equal(1, first.ImportedEvents);
-        Assert.Equal(dueAt.AddHours(1), await db.TaskJournalItems.AsNoTracking()
+        Assert.Equal(0, first.ImportedEvents);
+        Assert.Equal(dueAt, await db.TaskJournalItems.AsNoTracking()
             .Where(item => item.Id == task.Id).Select(item => item.DueAt).SingleAsync());
 
         switch (change)
@@ -2556,18 +2562,18 @@ END:VCALENDAR
             var result = await service.SyncDueConnectionsAsync(10, CancellationToken.None);
             Assert.Equal(0, result.ErrorCount);
             Assert.Equal(0, result.ProcessedTasks);
-            Assert.Equal(unchanged ? 0 : 502, result.ImportedEvents);
+            Assert.Equal(0, result.ImportedEvents);
             Assert.Equal(1, handler.EventListReads);
             var updatedTasks = await db.TaskJournalItems.AsNoTracking().OrderBy(item => item.Id).ToListAsync();
             Assert.Equal(502, updatedTasks.Count);
-            Assert.All(updatedTasks, task => Assert.Equal(dueAt.AddDays(round + 1), task.DueAt));
+            Assert.All(updatedTasks, task => Assert.Equal(dueAt, task.DueAt));
             Assert.All(updatedTasks, task => Assert.Equal(60, task.PlannedDurationMinutes));
             Assert.All(updatedTasks, task => Assert.Equal("new", task.Status));
             Assert.All(updatedTasks, task => Assert.Equal(owner.Id, task.AssigneeUserId));
             if (!unchanged)
             {
                 var logs = await db.YandexCalendarSyncLogs.AsNoTracking()
-                    .Where(item => item.Direction == "yandex-to-crm" && item.Operation == "update-task")
+                     .Where(item => item.Direction == "yandex-to-crm" && item.Operation == "review-external-change" && item.Status == "pending")
                     .OrderByDescending(item => item.Id).Take(502).ToListAsync();
                 Assert.Equal(502, logs.Count);
                 var zone = CalendarTimeZoneHelper.ResolveTimeZone(round == 0 ? "Europe/Samara" : "America/New_York");
@@ -2575,7 +2581,7 @@ END:VCALENDAR
                 Assert.All(logs, log =>
                 {
                     using var details = JsonDocument.Parse(log.DetailsJson!);
-                    Assert.Contains(expectedTime, details.RootElement.GetProperty("detail").GetString());
+                    Assert.Contains(expectedTime, details.RootElement.GetProperty("timeChange").GetString());
                 });
             }
             Console.WriteLine($"CalendarTimezoneImport provider=Yandex; assignee={assigneeCalendar}; round={round}; unchanged={unchanged}; settings={queryProbe.TimeZoneSelects}");
@@ -2605,10 +2611,10 @@ END:VCALENDAR
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task SyncDueConnectionsAsync_PersistsImportedTaskBeforeReadingExportPage(bool movesOutsideWindow)
+    public async Task SyncDueConnectionsAsync_HoldsOutboundWriteUntilYandexChangeIsReviewed(bool movesOutsideWindow)
     {
         await using var db = await CreateContextAsync();
-        var user = await CreateUserAsync(db, "import-export-owner@example.local", "user");
+        var user = await CreateUserAsync(db, "import-export-owner@example.local", "admin");
         var connection = await CreateConnectionAsync(db, user.Id);
         var calendar = await CreateCalendarAsync(db, connection.Id, "timezone-import", "Synthetic import/export calendar");
         var dueAt = DateTime.UtcNow.Date.AddDays(14).AddHours(9);
@@ -2649,18 +2655,22 @@ END:VCALENDAR
 
         var result = await service.SyncDueConnectionsAsync(10, CancellationToken.None);
         Assert.Equal(0, result.ErrorCount);
-        Assert.Equal(1, result.ImportedEvents);
-        Assert.Equal(movesOutsideWindow ? 0 : 1, result.ProcessedTasks);
+        Assert.Equal(0, result.ImportedEvents);
+        Assert.Equal(1, result.ProcessedTasks);
+        var unchanged = await db.TaskJournalItems.AsNoTracking().SingleAsync();
+        Assert.Equal(dueAt, unchanged.DueAt);
+        Assert.Equal(initialWrites, inner.Requests.Count(request => request.Method == HttpMethod.Put));
+        var proposal = Assert.Single((await service.GetStatusAsync(user.Id, CreateHttpRequest(user.Id))).PendingChanges);
+        Assert.True(await service.ResolvePendingChangeAsync(user.Id, proposal.Id, true, proposal.CrmVersion, CancellationToken.None));
         var saved = await db.TaskJournalItems.AsNoTracking().SingleAsync();
         Assert.Equal(importedDueAt, saved.DueAt);
         Assert.Equal("After import", saved.Title);
-        Assert.Equal(initialWrites, inner.Requests.Count(request => request.Method == HttpMethod.Put));
         db.ChangeTracker.Clear();
         var repeat = await service.SyncDueConnectionsAsync(10, CancellationToken.None);
         Assert.Equal(0, repeat.ErrorCount);
         Assert.Equal(0, repeat.ImportedEvents);
         Assert.Equal(initialWrites, inner.Requests.Count(request => request.Method == HttpMethod.Put));
-        Assert.Equal(1, await db.YandexCalendarSyncLogs.CountAsync(item => item.Direction == "yandex-to-crm" && item.Operation == "update-task"));
+        Assert.Equal(1, await db.YandexCalendarSyncLogs.CountAsync(item => item.Operation == "review-external-change" && item.Status == "accepted"));
     }
 
 
@@ -3134,6 +3144,7 @@ END:VCALENDAR
     {
         private readonly HttpStatusCode _deleteStatusCode;
         public string? ReportResponse { get; set; }
+        public HttpStatusCode ReportStatus { get; set; } = (HttpStatusCode)207;
         private readonly string? _reportCalendarPath;
         private readonly string? _calendarHomeResponse;
         private readonly List<(string Href, string DisplayName)> _createdCalendars = [];
@@ -3185,7 +3196,7 @@ END:VCALENDAR
 
             if (string.Equals(request.Method.Method, "REPORT", StringComparison.Ordinal))
             {
-                return Task.FromResult(new HttpResponseMessage((HttpStatusCode)207)
+                return Task.FromResult(new HttpResponseMessage(ReportStatus)
                 {
                     Content = new StringContent(_reportCalendarPath is null || request.RequestUri?.AbsolutePath == _reportCalendarPath
                         ? ReportResponse ?? string.Empty : string.Empty, Encoding.UTF8, "application/xml"),
@@ -3217,6 +3228,7 @@ END:VCALENDAR
         private static HttpRequestMessage CloneRequest(HttpRequestMessage source)
         {
             var clone = new HttpRequestMessage(source.Method, source.RequestUri);
+            foreach (var etag in source.Headers.IfMatch) clone.Headers.IfMatch.Add(etag);
             if (source.Content is not null)
             {
                 var body = source.Content.ReadAsStringAsync().GetAwaiter().GetResult();

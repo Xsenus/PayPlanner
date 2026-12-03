@@ -26,9 +26,15 @@ public class CalendarNotificationInventoryTests
             "NotifyTaskScheduleConflictIfNeededAsync",
             "SafeSyncExternalCalendarTaskAsync");
 
+        Assert.Matches(
+            """\[HttpPatch\("\{id:int\}/status"\)\]\s+public\s+Task<ActionResult<TaskJournalItemDto>>\s+UpdateStatus\([^)]*\)\s*=>\s*UpdateStatusCoreAsync\(id, request, null, ct\);""",
+            controllerSource);
+        Assert.Matches(
+            """\[HttpPost\("\{id:int\}/completion-exception"\)\]\s+public\s+Task<ActionResult<TaskJournalItemDto>>\s+CompleteWithoutApproval\([^)]*\)\s*=>\s*UpdateStatusCoreAsync\(id, new UpdateTaskJournalStatusRequest \{ Status = "done", Result = request.Result \},\s*request, ct\);""",
+            controllerSource);
         AssertMethodContains(
             controllerSource,
-            "UpdateStatus",
+            "UpdateStatusCoreAsync",
             "NotifyTaskChangedAsync",
             "NotifyTaskCancelledAsync",
             "SafeSyncExternalCalendarTaskAsync");
@@ -48,7 +54,7 @@ public class CalendarNotificationInventoryTests
             "NotifyTaskApprovalDecisionAsync",
             "SafeSyncExternalCalendarTaskAsync");
 
-        foreach (var method in new[] { "CreateTask", "UpdateTask", "UpdateStatus", "BulkUpdateTasks", "UpdateApproval" })
+        foreach (var method in new[] { "CreateTask", "UpdateTask", "UpdateStatusCoreAsync", "BulkUpdateTasks", "UpdateApproval" })
         {
             AssertMethodContains(controllerSource, method,
                 "new TaskStatusNotificationOutbox", "_db.TaskStatusNotificationOutboxes.Add(statusNotification)",
@@ -56,7 +62,7 @@ public class CalendarNotificationInventoryTests
                 "new TaskStatusNotificationDispatchProcessor", "processor.ProcessAsync(");
         }
 
-        foreach (var method in new[] { "UpdateTask", "UpdateStatus", "BulkUpdateTasks" })
+        foreach (var method in new[] { "UpdateTask", "UpdateStatusCoreAsync", "BulkUpdateTasks" })
         {
             AssertMethodContains(controllerSource, method,
                 "TaskCompletionNotificationPolicy.CoalescedEventType",

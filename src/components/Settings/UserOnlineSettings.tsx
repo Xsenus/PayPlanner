@@ -27,6 +27,7 @@ const sectionLabels: Record<string, string> = {
   accounts: 'Счета',
   accountsIncome: 'Доходные счета',
   accountsExpense: 'Расходные счета',
+  tasksWithoutInvoice: 'Задачи без счёта',
   acts: 'Акты',
   contracts: 'Договоры',
   payments: 'Платежи',

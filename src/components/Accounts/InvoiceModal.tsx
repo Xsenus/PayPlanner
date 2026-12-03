@@ -35,6 +35,7 @@ import { useTranslation } from '../../hooks/useTranslation';
 import { useAuth } from '../../contexts/AuthContext';
 import { useDocumentMenuLayout } from '../../hooks/useDocumentMenuLayout';
 import { useDocumentDeliveryOwner, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
+import { emitUserNotificationsChanged } from '../../utils/userNotifications';
 import { acknowledgeCreatedAct, actCreateSuccessMessage, type ActCreateOptions } from '../../services/actCreateAttempts';
 import { useActCreateRecovery } from '../Acts/ActCreateRecovery';
 import { ActNumberPreview } from '../Acts/ActNumberPreview';
@@ -1087,6 +1088,22 @@ export function InvoiceModal({
   const canReadPrint = isAdmin || permissions.accounts.canView;
   const printOwner = useDocumentDeliveryOwner(JSON.stringify([open, invoice?.id, currentUser?.id, currentUser?.role?.id,
     canReadPrint, canExport, permissions.accounts.viewScope]));
+  const captureView = printOwner.capture;
+  const openedInvoiceId = open && mode === 'edit' && currentUser?.id && canReadPrint ? invoice?.id : undefined;
+  useEffect(() => {
+    if (!openedInvoiceId) return;
+    const owner = captureView();
+    if (!owner) return;
+    const controller = new AbortController();
+    const markViewed = async () => {
+      const changed = await apiService.markInvoiceViewed(openedInvoiceId, controller.signal);
+      if (changed && owner.isCurrent() && !controller.signal.aborted) {
+        emitUserNotificationsChanged({ source: 'system', reason: 'invoice-viewed' });
+      }
+    };
+    void markViewed().catch(() => undefined);
+    return () => controller.abort();
+  }, [openedInvoiceId, captureView]);
   const printScope = printOwner.scope;
   const printScopeRef = useRef(printScope);
   printScopeRef.current = printScope;

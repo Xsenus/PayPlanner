@@ -744,6 +744,32 @@ describe('apiService money operations', () => {
     expect(new Headers(options?.headers).get('X-PayPlanner-Currency-Contract')).toBe('1');
   });
 
+  it('uses the same company, account and currency on the balance page and its CSV', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => new Response(
+      String(input).includes('export.csv') ? 'row' : JSON.stringify({ items: [], total: 0, page: 1, pageSize: 25, summary: {} }),
+      { headers: { 'content-type': String(input).includes('export.csv') ? 'text/csv' : 'application/json' } },
+    ));
+    vi.stubGlobal('fetch', fetchMock);
+    const controller = new AbortController();
+    const scope = { balanceScope: true, companyId: 14, moneyAccountId: 28, currency: 'RUB', direction: 'Expense' as const };
+    await apiService.getMoneyOperationsPaged({ ...scope, rowsOnly: true }, { signal: controller.signal });
+    await apiService.exportMoneyOperationsCsv(scope, { signal: controller.signal });
+
+    const [[pageUrl, pageOptions], [csvUrl, csvOptions]] = fetchMock.mock.calls;
+    expect(String(pageUrl)).toContain('/money-operations/balance/paged?');
+    expect(String(pageUrl)).toContain('rowsOnly=true');
+    expect(String(csvUrl)).toContain('/money-operations/balance/export.csv?');
+    for (const url of [pageUrl, csvUrl]) {
+      expect(String(url)).toContain('companyId=14');
+      expect(String(url)).toContain('moneyAccountId=28');
+      expect(String(url)).toContain('currency=RUB');
+      expect(String(url)).toContain('direction=Expense');
+      expect(String(url)).not.toContain('balanceScope=');
+    }
+    expect(pageOptions?.signal).toBe(controller.signal);
+    expect(csvOptions?.signal).toBe(controller.signal);
+  });
+
   it('passes the abort signal to the paged money operations request', async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
       items: [], total: 0, page: 2, pageSize: 25, summary: {},
@@ -1231,6 +1257,22 @@ describe('apiService auth handling', () => {
     expect(result).toEqual(payload);
     const [url] = fetchMock.mock.calls[0];
     expect(String(url)).toContain('/calendar-sync/readiness');
+  });
+
+  it.each([true, false])('sends the Yandex conflict decision (%s) with the reviewed CRM version', async (accept) => {
+    const crmVersion = '2026-12-03T06:30:00Z';
+    const status = { isAvailable: true, yandexOAuthReady: true, callbackUrl: '', recentLogs: [], pendingChanges: [] };
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify(status), {
+      headers: { 'content-type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect(await apiService.resolveYandexCalendarChange(41, accept, crmVersion)).toEqual(status);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(String(url)).toMatch(/\/yandex-calendar\/changes\/41\/decision$/);
+    expect(options?.method).toBe('POST');
+    expect(JSON.parse(String(options?.body))).toEqual({ accept, crmVersion });
   });
 
   it('loads calendar sync settings from the backend', async () => {

@@ -1,3 +1,50 @@
+## Инвентаризация выпуска от 3 декабря 2026
+
+Проверка охватывает 198 операций. Четыре добавленные операции относятся к уведомлениям о задачах и обработке запросов на перенос срока.
+
+- `backend/Controllers/NotificationInboxController.cs:98` отмечает прочитанными только доступные текущему пользователю непрочитанные уведомления о назначении на конкретную задачу. Записываются отметка и время прочтения.
+- `backend/Services/Notifications/TaskDeadlineReviewerDispatchProcessor.cs:45` перепривязывает только ожидающий решения запрос к действующему согласующему после свежей проверки прав и сбрасывает прежнюю попытку доставки. Срок и решение по запросу сохраняются.
+- `backend/Services/Notifications/TaskOverdueEscalation.cs:73` удерживает строку действующей настройки в транзакции для повторной проверки адресата и условий. Значение и время изменения настройки сохраняются.
+- `backend/Services/Notifications/TaskOverdueEscalation.cs:174` удерживает просроченное событие за обработчиком с ещё действующим ключом очереди. Запись в центре уведомлений и отметка доставки фиксируются при сохранении транзакции.
+
+Уже описанные операции находятся на следующих строках после объединения.
+
+- `backend/Controllers/CashOrdersController.cs:580`
+- `backend/Controllers/CashOrdersController.cs:584`
+- `backend/Controllers/CashOrdersController.cs:829`
+- `backend/Controllers/CashOrdersController.cs:833`
+- `backend/Controllers/CashOrdersController.cs:842`
+- `backend/Controllers/CashOrdersController.cs:929`
+- `backend/Controllers/CashOrdersController.cs:932`
+- `backend/Controllers/CashOrdersController.cs:1130`
+- `backend/Controllers/CashOrdersController.cs:1133`
+- `backend/Controllers/CashOrdersController.cs:1138`
+- `backend/Controllers/CashOrdersController.cs:1236`
+- `backend/Controllers/CashOrdersController.cs:1240`
+- `backend/Controllers/CashOrdersController.cs:1245`
+- `backend/Controllers/InternalChatController.cs:587`
+- `backend/Controllers/InternalChatController.cs:784`
+- `backend/Controllers/MoneyOperationsController.cs:2011`
+- `backend/Controllers/TasksController.cs:3670`
+- `backend/Controllers/TasksController.cs:5587`
+- `backend/Controllers/TasksController.cs:5818`
+- `backend/Controllers/TasksController.cs:5978`
+- `backend/Controllers/TasksController.cs:6277`
+- `backend/Data/PaymentContext.cs:5293`
+- `backend/Data/PaymentContext.cs:5296`
+- `backend/Data/PaymentContext.cs:5304`
+- `backend/Services/CalendarSyncLogRetentionService.cs:199`
+- `backend/Services/CalendarSyncLogRetentionService.cs:210`
+- `backend/Services/Clients/TerminationFinalActTasks.cs:223`
+- `backend/Services/Clients/TerminationFinalActTasks.cs:228`
+- `backend/Services/Clients/TerminationFinalActTasks.cs:237`
+- `backend/Services/GoogleCalendarSyncService.cs:193`
+- `backend/Services/Notifications/TaskDeadlineReviewerDispatchProcessor.cs:91`
+- `backend/Services/Notifications/TaskDeadlineReviewerDispatchProcessor.cs:114`
+- `backend/Services/Notifications/TaskStatusNotificationDispatchProcessor.cs:58`
+- `backend/Services/Notifications/TaskStatusNotificationDispatchProcessor.cs:145`
+- `backend/Services/YandexCalendarSyncService.cs:202`
+
 ## Инвентаризация выпуска от 2 декабря 2026
 
 Проверка охватывает 194 операции. Технические блокировки денежного журнала и банковского импорта удерживают существующие счета до проверки доступа. Обновления интервалов завершают учёт времени при удалении сотрудника или закрытии задачи.

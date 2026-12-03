@@ -22,6 +22,7 @@ export const CONTRACT_BILLING_BLOCKS: Record<NonNullable<TaskBillingBulkItemResu
   notIncluded: 'Договорные задачи не были включены в эту попытку.',
   policyDisabled: 'Настройка администратора запретила смену учёта договорных задач.',
   reviewRequired: 'Перед сменой учёта нужна отдельная проверка договора и его связи с задачей.',
+  financialHistory: 'По договору есть счёт, оплата или акт без однозначной привязки к этой работе. Сверьте состав существующего счёта перед сменой учёта.',
 };
 
 export function freezeBillingSelection(tasks: TaskJournalItem[], scopeKey: string, scopeLabel: string): BillingSnapshot {

@@ -18,6 +18,7 @@ const {
   deleteMoneyOperationMock,
   downloadCashOrderPdfMock,
   getCashBookMock,
+  getCashOrdersPagedMock,
   getCashBookPrintHtmlMock,
   getCashInventoriesMock,
   getCashOrderRegisterMock,
@@ -79,6 +80,7 @@ const {
     deleteMoneyOperationMock: vi.fn(),
     downloadCashOrderPdfMock: vi.fn(),
     getCashBookMock: vi.fn(),
+    getCashOrdersPagedMock: vi.fn(),
     getCashBookPrintHtmlMock: vi.fn(),
     getCashInventoriesMock: vi.fn(),
     getCashOrderRegisterMock: vi.fn(),
@@ -233,6 +235,7 @@ vi.mock('../../services/api', () => ({
     deleteMoneyOperation: deleteMoneyOperationMock,
     downloadCashOrderPdf: downloadCashOrderPdfMock,
     getCashBook: getCashBookMock,
+    getCashOrdersPaged: getCashOrdersPagedMock,
     getCashBookPrintHtml: getCashBookPrintHtmlMock,
     getCashInventories: getCashInventoriesMock,
     getCashOrderRegister: getCashOrderRegisterMock,
@@ -431,6 +434,7 @@ describe('MoneyOperations integration', () => {
     deleteMoneyOperationMock.mockReset();
     downloadCashOrderPdfMock.mockReset();
     getCashBookMock.mockReset();
+    getCashOrdersPagedMock.mockReset();
     getCashBookPrintHtmlMock.mockReset();
     getCashInventoriesMock.mockReset();
     getCashOrderPrintHtmlMock.mockReset();
@@ -1725,7 +1729,7 @@ describe('MoneyOperations integration', () => {
     ]);
     render(<MoneyOperations source="Bank" />);
     await screen.findByText('Поставщик А');
-    await user.click(screen.getByRole('button', { name: 'Добавить' }));
+    await user.click(screen.getByRole('button', { name: 'Добавить операцию' }));
     await screen.findByText('Добавить операцию по банку');
     const select = screen.getByLabelText('Банковский счёт') as HTMLSelectElement;
     expect(Array.from(select.options, option => option.value)).toEqual(['', '202']);
@@ -1782,7 +1786,7 @@ describe('MoneyOperations integration', () => {
     ]);
     render(<MoneyOperations source="Bank" />);
     await screen.findByText('Поставщик А');
-    await user.click(screen.getByRole('button', { name: 'Добавить' }));
+    await user.click(screen.getByRole('button', { name: 'Добавить операцию' }));
     await screen.findByText('Добавить операцию по банку');
     const select = screen.getByLabelText('Банковский счёт') as HTMLSelectElement;
     expect(select.value).toBe('');
@@ -1803,7 +1807,7 @@ describe('MoneyOperations integration', () => {
     render(<MoneyOperations source="Bank" />);
     await screen.findByText('Поставщик А');
     await user.selectOptions(screen.getByLabelText('Банковский счёт в заголовке'), '202');
-    await user.click(screen.getByRole('button', { name: 'Добавить' }));
+    await user.click(screen.getByRole('button', { name: 'Добавить операцию' }));
     await screen.findByText('Добавить операцию по банку');
     expect((screen.getByLabelText('Банковский счёт') as HTMLSelectElement).value).toBe('202');
   });
@@ -1814,7 +1818,7 @@ describe('MoneyOperations integration', () => {
     getMoneyAccountsMock.mockReturnValue(new Promise<MoneyAccount[]>(resolve => { resolveAccounts = resolve; }));
     render(<MoneyOperations source="Bank" />);
     await screen.findByText('Поставщик А');
-    await user.click(screen.getByRole('button', { name: 'Добавить' }));
+    await user.click(screen.getByRole('button', { name: 'Добавить операцию' }));
     await screen.findByText('Добавить операцию по банку');
     await user.clear(screen.getByLabelText('Сумма, RUB'));
     await user.type(screen.getByLabelText('Сумма, RUB'), '123');
@@ -1836,7 +1840,7 @@ describe('MoneyOperations integration', () => {
     ] : []);
     render(<MoneyOperations source="Bank" />);
     await screen.findByText('Поставщик А');
-    await user.click(screen.getByRole('button', { name: 'Добавить' }));
+    await user.click(screen.getByRole('button', { name: 'Добавить операцию' }));
     await screen.findByText('Добавить операцию по банку');
     expect(screen.queryByLabelText('Банковский счёт', { selector: 'input' })).toBeNull();
     expect(screen.getByLabelText('Банковский счёт')).toHaveProperty('disabled', true);
@@ -1859,7 +1863,7 @@ describe('MoneyOperations integration', () => {
     await waitFor(() => expect(getIncomeTypesMock).toHaveBeenCalledWith('Income', true));
     await waitFor(() => expect(getIncomeTypesMock).toHaveBeenCalledWith('Expense', true));
 
-    await user.click(screen.getByRole('button', { name: 'Добавить' }));
+    await user.click(screen.getByRole('button', { name: 'Добавить операцию' }));
     await screen.findByText('Добавить операцию по банку');
     const categoryInput = screen
       .getAllByLabelText(/Статья/)
@@ -1915,7 +1919,7 @@ describe('MoneyOperations integration', () => {
     render(<MoneyOperations source="Bank" />);
 
     await screen.findByText('Поставщик А');
-    await user.click(screen.getByRole('button', { name: 'Добавить' }));
+    await user.click(screen.getByRole('button', { name: 'Добавить операцию' }));
     await screen.findByText('Добавить операцию по банку');
 
     const modalSaveButton = screen
@@ -1942,7 +1946,7 @@ describe('MoneyOperations integration', () => {
     render(<MoneyOperations source="Bank" />);
 
     await screen.findByText('Поставщик А');
-    await user.click(screen.getByRole('button', { name: 'Добавить' }));
+    await user.click(screen.getByRole('button', { name: 'Добавить операцию' }));
     await screen.findByText('Добавить операцию по банку');
 
     await user.selectOptions(screen.getByLabelText('Банковский счёт'), '101');
@@ -2011,7 +2015,7 @@ describe('MoneyOperations integration', () => {
     await waitFor(() => expect(getMoneyOperationsPagedMock).toHaveBeenCalled());
     await waitFor(() => expect(getIncomeTypesMock).toHaveBeenCalledWith('Expense', true));
 
-    await user.click(screen.getByRole('button', { name: 'Добавить' }));
+    await user.click(screen.getByRole('button', { name: 'Добавить операцию' }));
     await screen.findByText('Добавить операцию по кассе');
 
     await user.click(screen.getByTestId('money-accountable-advance-preset'));
@@ -2226,9 +2230,9 @@ describe('MoneyOperations integration', () => {
     expect(await screen.findByText('Сервер не подтвердил выбранную кассу для печати.')).toBeTruthy();
   });
 
-  it('keeps an unknown cash order currency empty when editing', async () => {
+  it('keeps an unknown standalone order currency empty and allows manual amount edits', async () => {
     const user = userEvent.setup();
-    const order = { ...(await getCashOrderMock(9)), currency: null };
+    const order = { ...(await getCashOrderMock(9)), currency: null, paymentId: null, invoiceId: null };
     getCashOrderMock.mockResolvedValueOnce(order);
     getCashOrderRegisterMock.mockResolvedValueOnce({ items: [order], total: 1, page: 1, pageSize: 10,
       incomingCount: 1, outgoingCount: 0, draftCount: 0, postedCount: 1, cancelledCount: 0,
@@ -2239,8 +2243,11 @@ describe('MoneyOperations integration', () => {
     expect(currency.value).toBe('');
     expect(currency.disabled).toBe(false);
     expect(screen.getAllByText(/валюта не указана/).length).toBeGreaterThan(0);
+    const amount = screen.getByLabelText('Сумма');
+    await user.clear(amount);
+    await user.type(amount, '26000');
     await user.click(getLastButton('Сохранить'));
-    await waitFor(() => expect(updateCashOrderMock).toHaveBeenCalledWith(9, expect.objectContaining({ currency: '' })));
+    await waitFor(() => expect(updateCashOrderMock).toHaveBeenCalledWith(9, expect.objectContaining({ amount: 26000, currency: '' })));
   });
 
   it('shows the linked cash account and currency as fixed while keeping notes editable', async () => {
@@ -2255,10 +2262,33 @@ describe('MoneyOperations integration', () => {
     expect((await screen.findByLabelText('Валюта') as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByLabelText('Счёт / касса') as HTMLInputElement).disabled).toBe(true);
     expect(screen.getByText('Касса и валюта закреплены за ордером.')).toBeTruthy();
+    expect((screen.getByDisplayValue('Приходный кассовый ордер (ПКО)') as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByLabelText('Сумма') as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getByText('Тип, сумму и валюту можно изменить в исходном платеже или денежной операции.')).toBeTruthy();
     await user.type(screen.getAllByLabelText('Комментарий').find(element => element.tagName === 'TEXTAREA')!, ' Проверка');
     await user.click(getLastButton('Сохранить'));
     await waitFor(() => expect(updateCashOrderMock).toHaveBeenCalledWith(9, expect.objectContaining({
       account: 'Основная касса', currency: 'RUB', comment: expect.stringContaining('Проверка'),
+    })));
+  });
+
+  it('labels a refund using its money operation while retaining the payment reference', async () => {
+    const user = userEvent.setup();
+    const refund = { ...(await getCashOrderMock(28)), number: 'РКО-ВОЗВРАТ', type: 'Outgoing', moneyOperationId: 87, paymentId: 33, originType: 'payment' };
+    getCashOrderMock.mockResolvedValueOnce(refund);
+    getCashOrderRegisterMock.mockResolvedValueOnce({
+      items: [refund], total: 1, page: 1, pageSize: 10, incomingCount: 0,
+      outgoingCount: 1, draftCount: 0, postedCount: 1, cancelledCount: 0, incomingAmount: 0, outgoingAmount: refund.amount,
+    });
+    render(<MoneyOperations source="Cash" />);
+    await user.click(await screen.findByRole('button', { name: refund.number }));
+    expect(screen.getAllByText('Операция денег #87').length).toBeGreaterThan(0);
+    expect((screen.getByDisplayValue('Расходный кассовый ордер (РКО)') as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByLabelText('Сумма') as HTMLInputElement).disabled).toBe(true);
+    await user.type(screen.getAllByLabelText('Комментарий').find(element => element.tagName === 'TEXTAREA')!, ' Сверка возврата');
+    await user.click(getLastButton('Сохранить'));
+    await waitFor(() => expect(updateCashOrderMock).toHaveBeenCalledWith(28, expect.objectContaining({
+      moneyOperationId: 87, paymentId: 33, amount: refund.amount, type: 'Outgoing',
     })));
   });
 
@@ -2268,7 +2298,7 @@ describe('MoneyOperations integration', () => {
     render(<MoneyOperations source="Bank" />);
 
     await screen.findByText('Поставщик А');
-    await user.click(screen.getByRole('button', { name: 'Добавить' }));
+    await user.click(screen.getByRole('button', { name: 'Добавить операцию' }));
     await screen.findByText('Добавить операцию по банку');
 
     await user.click(screen.getByLabelText('Между счетами'));
@@ -2330,6 +2360,55 @@ describe('MoneyOperations integration', () => {
 
     expect(await screen.findByText('Поставщик А')).toBeTruthy();
     expect(screen.getByText('Поставщик Б')).toBeTruthy();
+  });
+
+  it('identifies that the money totals are limited by the current payment scope', () => {
+    permissionsState.paymentsViewScope = 'own';
+    render(<MoneyOperations source="Total" />);
+    expect(screen.getByText('Приход, расход и остатки за период рассчитаны по доступным вам операциям.')).toBeTruthy();
+  });
+
+  it('keeps the company, account and currency when opening a turnover breakdown', async () => {
+    const user = userEvent.setup();
+    getMoneyAccountsMock.mockResolvedValue([
+      { id: 901, companyId: 17, companyName: 'Компания Альфа', name: 'Касса', source: 'Cash', currency: 'RUB', isActive: true },
+      { id: 902, companyId: 18, companyName: 'Компания Бета', name: 'Касса', source: 'Cash', currency: 'USD', isActive: true },
+    ]);
+    operations = [createOperation({ id: 77, source: 'Cash', moneyAccountId: 901, direction: 'Income', currency: 'RUB', amount: 500, purpose: 'Часть оплаты' })];
+    render(<MoneyOperations source="Total" />);
+
+    const company = screen.getByLabelText('Компания', { selector: 'select' });
+    await within(company).findByText('Компания Альфа');
+    await user.selectOptions(company, '17');
+    await user.selectOptions(screen.getByLabelText('Касса или счёт', { selector: 'select' }), '901');
+    const trigger = await screen.findByRole('button', { name: /^Показать операции · Фактический приход · [\d\s]/ });
+    await user.click(trigger);
+    const dialog = await screen.findByRole('dialog', { name: 'Фактический приход · денежные операции' });
+    await within(dialog).findByText('Часть оплаты');
+    expect(getMoneyOperationsPagedMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ companyId: 17, moneyAccountId: 901, currency: 'RUB', direction: 'Income', balanceScope: true, rowsOnly: true }),
+      expectAbortOptions(),
+    );
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Фактический приход · денежные операции' })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('opens opening cash balance with posted orders strictly before the book period', async () => {
+    getCashOrdersPagedMock.mockResolvedValue({
+      items: [{ id: 90, number: 'ПКО-090', type: 'Incoming', status: 'Posted', currency: 'RUB', amount: 500, date: '2026-03-31' }],
+      total: 1, page: 1, pageSize: 25,
+    });
+    render(<MoneyOperations source="Cash" />);
+
+    const trigger = await screen.findByRole('button', { name: /^Показать операции · Остаток на начало кассовой книги/ });
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole('dialog', { name: 'Остаток на начало · проведённые ордера' });
+    await within(dialog).findByText('ПКО-090');
+    expect(getCashOrdersPagedMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ from: undefined, to: '2026-03-31', status: 'Posted', page: 1 }),
+      expectAbortOptions(),
+    );
   });
 
   it('shows total turnover cards across all money sources', async () => {
@@ -3784,9 +3863,8 @@ describe('MoneyOperations integration', () => {
     await waitFor(() => expect(screen.getAllByText('#33').length).toBeGreaterThan(0));
     await waitFor(() => expect(screen.getAllByDisplayValue('Основная касса').length).toBeGreaterThan(0));
 
-    const amountInput = screen.getByDisplayValue('25000');
-    await user.clear(amountInput);
-    await user.type(amountInput, '30000');
+    const amountInput = screen.getByDisplayValue('25000') as HTMLInputElement;
+    expect(amountInput.disabled).toBe(true);
     const appendixInput = screen.getByDisplayValue('Счёт №33');
     await user.clear(appendixInput);
     await user.type(appendixInput, 'Квитанция к счёту №33');
@@ -3794,7 +3872,7 @@ describe('MoneyOperations integration', () => {
     await waitFor(() =>
       expect(updateCashOrderMock).toHaveBeenCalledWith(
         9,
-        expect.objectContaining({ amount: 30000, appendix: 'Квитанция к счёту №33' }),
+        expect.objectContaining({ amount: 25000, paymentId: 33, appendix: 'Квитанция к счёту №33' }),
       ),
     );
 
@@ -4209,7 +4287,7 @@ describe('MoneyOperations integration', () => {
     fireEvent.change(input, { target: { files: [file] } });
 
     await waitFor(() => expect(importBankStatementMock).toHaveBeenCalledWith(file, { companyId: 1, moneyAccountId: 102 }));
-    await screen.findByText('Импорт выписки: прочитано 2, создано 2, пропущено 0');
+    await screen.findByText('Итог пакета выписки: строк 2, создано 2, пропущено 0');
     await screen.findByText('Импорт банковской выписки');
     await user.click(screen.getByRole('button', { name: 'Закрыть импорт' }));
     await screen.findByText('Ахмедова Айтан Рафик Кызы');
@@ -4217,7 +4295,7 @@ describe('MoneyOperations integration', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Открыть операцию импорта 301' }));
     await waitFor(() => expect(getMoneyOperationMock).toHaveBeenCalledWith(301, expect.objectContaining({ aborted: false })));
     await screen.findByText('Редактировать операцию по банку');
-    expect(toastSuccessMock).toHaveBeenCalledWith('Создано операций: 2. Пропущено: 0.', 'Выписка банка');
+    expect(toastSuccessMock).toHaveBeenCalledWith('Итог пакета: создано 2, пропущено 0.', 'Выписка банка');
     await waitFor(() => expect(getMoneyOperationsPagedMock).toHaveBeenCalledTimes(requestsBeforeImport + 1));
   }, 15000);
 
@@ -4304,7 +4382,7 @@ describe('MoneyOperations integration', () => {
     permissionsState.paymentsCanCreate = false;
     rerender(<MoneyOperations source="Bank" />);
     await waitFor(() => expect(screen.queryByText('Импорт банковской выписки')).toBeNull());
-    expect(screen.queryByText(/Импорт выписки: прочитано/)).toBeNull();
+    expect(screen.queryByText(/Итог пакета выписки: строк/)).toBeNull();
   }, 15000);
 
   it('focuses the import dialog, traps keyboard navigation and closes on Escape without changing the batch', async () => {
@@ -5061,7 +5139,7 @@ describe('MoneyOperations integration', () => {
     await selectBankImportAccount(user);
     await user.click(screen.getByRole('button', { name: 'Загрузить выписку' }));
     fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File(['synthetic'], 'statement.csv')] } });
-    await screen.findByText('Импорт выписки: прочитано 1, создано 1, пропущено 0');
+    await screen.findByText('Итог пакета выписки: строк 1, создано 1, пропущено 0');
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Синтетическая ошибка карточки', 'Выписка банка'));
     expect(importBankStatementMock).toHaveBeenCalledTimes(1);
     expect(rollbackBankStatementImportMock).not.toHaveBeenCalled();
@@ -5406,7 +5484,7 @@ describe('MoneyOperations integration', () => {
     expect(toastSuccessMock).not.toHaveBeenCalled();
     expect(toastErrorMock).not.toHaveBeenCalled();
     expect(getMoneyOperationsPagedMock).toHaveBeenCalledTimes(requestsBeforeCompletion);
-    expect(screen.queryByText(/Импорт выписки: прочитано/)).toBeNull();
+    expect(screen.queryByText(/Итог пакета выписки: строк/)).toBeNull();
     expect(screen.queryByText(/Проверено файлов:/)).toBeNull();
   });
 
@@ -5675,6 +5753,6 @@ describe('MoneyOperations integration', () => {
 
     await waitFor(() => expect(reprocessBankStatementImportMock).toHaveBeenCalledWith(1));
     expect(toastSuccessMock).toHaveBeenCalledWith('Повторная обработка: создано 1, пропущено 0.', 'Выписка банка');
-    expect(await screen.findByText('Импорт выписки: прочитано 1, создано 1, пропущено 0')).toBeTruthy();
+    expect(await screen.findByText('Итог пакета выписки: строк 1, создано 1, пропущено 0')).toBeTruthy();
   }, 15000);
 });

@@ -26,12 +26,14 @@ public sealed class ContractTerminationRefundControlMigrationTests(PostgreSqlMig
         const int actorId = 641;
         await TerminationEvidenceTestData.EnableCaseAccessAsync(db, actorId);
         var now = DateTime.UtcNow;
-        var refund = await TerminationRefundTestData.PrepareAsync(db, new TaskJournalItem
+        var refundTask = new TaskJournalItem
         {
             Title = "Синтетический возврат",
             AssigneeUserId = actorId,
             DueAt = now.AddDays(10),
-        }, legacyProcess: true);
+        };
+        await TaskMigrationTestData.InsertHistoricalTaskAsync(db, refundTask);
+        var refund = await TerminationRefundTestData.PrepareAsync(db, refundTask, legacyProcess: true);
         refund.RequestedAtUtc = now;
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO "ContractTerminationRefunds" (
@@ -108,6 +110,8 @@ public sealed class ContractTerminationRefundControlMigrationTests(PostgreSqlMig
         // Remove only this synthetic registration to exercise the earlier rollback separately.
         await db.ContractTerminationRefundOrders.ExecuteDeleteAsync();
         db.ChangeTracker.Clear();
+        // SQLite may already have removed columns from later migrations before the guarded Down failed.
+        await db.Database.MigrateAsync();
         var control = new TaskJournalItem { Title = "Синтетический контроль", DueAt = DateTime.UnixEpoch };
         (await db.ContractTerminationRefunds.SingleAsync()).EscalationTask = control;
         await db.SaveChangesAsync();

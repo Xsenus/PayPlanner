@@ -655,9 +655,10 @@ describe('TaskJournal', () => {
   });
 
   it('sets a new due date when a stale row is returned to revision', async () => {
+    const originalDueAt = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
     await renderJournal([createTask({
       status: 'new',
-      dueAt: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+      dueAt: originalDueAt,
     })]);
 
     const statusSelect = Array.from(document.querySelectorAll('select'))
@@ -671,6 +672,7 @@ describe('TaskJournal', () => {
       'revision',
       undefined,
       expect.any(String),
+      originalDueAt,
     ));
   });
 

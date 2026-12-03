@@ -9,14 +9,15 @@ const formatTaskCount = (count: number) => `${count} ${taskNouns[russianPlural.s
 const activeTasksHelp = 'В этой категории показаны только незавершённые задачи. Выполненные есть в разделе «Все задачи».';
 const billingCategoryHelp: Record<NonNullable<BillingFilter>, string> = {
   fixed: 'Работы уже входят в стоимость договора. После отметки «Готово» задача уйдёт из этой категории и будет доступна в разделе «Все задачи».',
-  unbilled: 'Выполненные работы остаются здесь до включения в счёт. Выберите задачи одного клиента для сверки или подготовки счёта.',
+  unbilled: 'Выполненные работы остаются здесь до включения в счёт. Работы, входящие в фиксированную цену, видны в категории «По фиксированному договору».',
   internal: activeTasksHelp,
   invoiced: activeTasksHelp,
   legacy: activeTasksHelp,
 };
 
-export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, showingAllTasks, responsibleName, selectedCount, canCreateInvoice, canReconcile, showReconciliation, onBillingFilterClick, onShowAllTasks, onCreateInvoice, onReconcile }: {
+export function TaskBillingAnalysisPanel({ billingAnalysis, unbilledEntry = false, billingFilter, showingAllTasks, responsibleName, selectedCount, canCreateInvoice, canReconcile, showReconciliation, onBillingFilterClick, onShowAllTasks, onCreateInvoice, onReconcile }: {
   billingAnalysis: BillingAnalysis;
+  unbilledEntry?: boolean;
   billingFilter: BillingFilter;
   showingAllTasks: boolean;
   responsibleName?: string | null;
@@ -65,7 +66,7 @@ export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, showi
                 <button type="button" onClick={onReconcile} disabled={!canReconcile}
                   title={canReconcile ? undefined : 'Отметьте одну или несколько задач без счёта одного клиента'}
                   className="rounded-xl border border-rose-300 bg-white px-4 py-2.5 text-sm font-semibold text-rose-900 disabled:cursor-not-allowed disabled:opacity-50">
-                  Сверка по клиенту
+                  {unbilledEntry ? 'Привязать к существующему счёту' : 'Сверка по клиенту'}
                 </button>
               ) : null}
               <button
@@ -75,7 +76,7 @@ export function TaskBillingAnalysisPanel({ billingAnalysis, billingFilter, showi
                 className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <WalletCards className="h-4 w-4" />
-                Подготовить счёт{selectedCount > 0 ? ` (${selectedCount})` : ''}
+                {unbilledEntry ? 'Подготовить новый счёт' : 'Подготовить счёт'}{selectedCount > 0 ? ` (${selectedCount})` : ''}
               </button>
               </div>
             ) : null}

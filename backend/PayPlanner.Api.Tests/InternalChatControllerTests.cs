@@ -13,6 +13,7 @@ using Npgsql;
 using PayPlanner.Api.Controllers;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services.Notifications;
 using PayPlanner.Api.Services.Storage;
 using Xunit;
@@ -856,6 +857,47 @@ public sealed partial class InternalChatControllerTests : IClassFixture<PostgreS
     }
 
     [Fact]
+    public async Task ObserverSubscription_DoesNotAuthorizeChatEvenWithAStaleMembership()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var author = await fixture.AddUserAsync("obs-chat-author@example.test", "Постановщик");
+        var executor = await fixture.AddUserAsync("obs-chat-executor@example.test", "Исполнитель");
+        var observer = await fixture.AddUserAsync("obs-chat-recipient@example.test", "Наблюдатель");
+        var task = await fixture.AddTaskAsync(author.Id, executor.Id, observer.Id);
+        var oldThread = Assert.IsType<InternalChatThreadDto>(Assert.IsType<OkObjectResult>(
+            (await fixture.Controller(observer).OpenTaskChat(task.Id, default)).Result).Value);
+        var message = new InternalChatMessage { ThreadId = oldThread.Id, AuthorUserId = author.Id, Text = "История" };
+        fixture.Db.InternalChatMessages.Add(message);
+        await fixture.Db.SaveChangesAsync();
+        var attachment = new InternalChatAttachment
+        {
+            MessageId = message.Id,
+            FileName = "test.txt",
+            Size = 1,
+            StoredFileName = "test.txt",
+            UploadedByUserId = author.Id
+        };
+        fixture.Db.InternalChatAttachments.Add(attachment);
+        var participant = task.Participants.Single(item => item.UserId == observer.Id);
+        participant.IsObserverSubscription = true;
+        await fixture.Db.SaveChangesAsync();
+
+        var chat = fixture.Controller(observer);
+        Assert.IsType<ForbidResult>((await chat.OpenTaskChat(task.Id, default)).Result);
+        Assert.IsType<ForbidResult>((await chat.GetMessages(oldThread.Id, null, null, null, null, null, false, 50, default)).Result);
+        Assert.IsType<ForbidResult>((await chat.SendMessage(oldThread.Id, new SendInternalChatMessageRequest { Text = "Попытка" }, default)).Result);
+        Assert.IsType<ForbidResult>(await chat.DownloadAttachment(attachment.Id, default));
+        await using var stream = new MemoryStream([1]);
+        var file = new Microsoft.AspNetCore.Http.FormFile(stream, 0, 1, "Files", "test.txt");
+        Assert.IsType<ForbidResult>((await chat.SendMessage(oldThread.Id, new SendInternalChatMessageRequest { Files = [file] }, default)).Result);
+
+        Assert.IsType<NoContentResult>(await fixture.Controller(author).UpdateTaskGuests(oldThread.Id,
+            new UpdateInternalChatGuestsRequest { GuestUserIds = [observer.Id] }, default));
+        Assert.IsType<OkObjectResult>((await chat.GetMessages(oldThread.Id, null, null, null, null, null, false, 50, default)).Result);
+        Assert.IsType<CreatedAtActionResult>((await chat.SendMessage(oldThread.Id, new SendInternalChatMessageRequest { Text = "Ответ гостя" }, default)).Result);
+    }
+
+    [Fact]
     public async Task RemovedTaskParticipant_LosesChatAndAttachmentAccessWithoutReopeningTask()
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -1219,12 +1261,22 @@ public sealed partial class InternalChatControllerTests : IClassFixture<PostgreS
         var unread = Assert.IsAssignableFrom<IReadOnlyList<InternalChatThreadDto>>(Assert.IsType<OkObjectResult>(
             (await fixture.Controller(owner).GetThreads(CancellationToken.None)).Result).Value);
         Assert.Equal(1, unread.Single(item => item.Id == first.Id).UnreadCount);
+        var inbox = new NotificationInboxController(fixture.Db)
+        {
+            ControllerContext = fixture.Controller(owner).ControllerContext,
+        };
+        var before = Assert.IsType<MenuUnreadSummaryDto>(Assert.IsType<OkObjectResult>(
+            (await inbox.GetUnreadSummary(CancellationToken.None)).Result).Value);
+        Assert.Equal(2, before.UnreadMessages);
 
         Assert.IsType<NoContentResult>(await fixture.Controller(owner).MarkRead(first.Id,
             new MarkInternalChatReadRequest { MessageId = firstMessage.Id }, CancellationToken.None));
         var read = Assert.IsAssignableFrom<IReadOnlyList<InternalChatThreadDto>>(Assert.IsType<OkObjectResult>(
             (await fixture.Controller(owner).GetThreads(CancellationToken.None)).Result).Value);
         Assert.Equal(0, read.Single(item => item.Id == first.Id).UnreadCount);
+        var after = Assert.IsType<MenuUnreadSummaryDto>(Assert.IsType<OkObjectResult>(
+            (await inbox.GetUnreadSummary(CancellationToken.None)).Result).Value);
+        Assert.Equal(1, after.UnreadMessages);
     }
 
     [Theory]

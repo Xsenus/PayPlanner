@@ -217,6 +217,7 @@ public static partial class TerminationFinalActTasks
                 .SetProperty(task => task.Description, AwaitingSignature).SetProperty(task => task.Result, (string?)null)
                 .SetProperty(task => task.Status, "waiting").SetProperty(task => task.DueAt, due)
                 .SetProperty(task => task.RemindersJson, "[]").SetProperty(task => task.StatusTransitionToken, token)
+                .SetProperty(task => task.OverdueEscalationCycleToken, task => task.DueAt != due ? token : task.OverdueEscalationCycleToken)
                 .SetProperty(task => task.UpdatedAt, now), ct);
             if (updated != 1 || await Awaiting(db).Where(delivery => delivery.ProcessId == state.ProcessId && delivery.SignatureDueAtUtc == null)
                     .ExecuteUpdateAsync(set => set.SetProperty(delivery => delivery.SignatureDueAtUtc, due), ct) != 1)
@@ -229,6 +230,7 @@ public static partial class TerminationFinalActTasks
             .SetProperty(task => task.RemindersJson, task => task.Status == "waiting" ? """["atDue"]""" : task.RemindersJson)
             .SetProperty(task => task.Status, task => task.Status == "waiting" ? "new" : task.Status)
             .SetProperty(task => task.DueAt, due).SetProperty(task => task.StatusTransitionToken, token)
+            .SetProperty(task => task.OverdueEscalationCycleToken, task => task.DueAt != due ? token : task.OverdueEscalationCycleToken)
             .SetProperty(task => task.UpdatedAt, now), ct);
         return activated == 1 && await db.ContractTerminationProcesses.Where(process => process.Id == state.ProcessId
                 && process.CompletedAtUtc.HasValue && process.FinalActSendDueAtUtc == null)

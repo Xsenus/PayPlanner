@@ -219,6 +219,7 @@ public partial class MoneyOperationsControllerTests
         await db.RolePermissions.Where(item => item.RoleId == seed.Actor.RoleId).ExecuteUpdateAsync(setters => setters
             .SetProperty(item => item.CanCreate, true).SetProperty(item => item.CanEdit, true).SetProperty(item => item.CanDelete, true));
         var own = await SeedCompanyCashOrderAsync(db, seed, foreign: false, paymentSource, CashOrderStatus.Draft);
+        var paymentSourceCount = paymentSource ? await db.PaymentSources.CountAsync() : 0;
         if (!paymentSource)
         {
             // A valid source operation has an explicit currency; unknown historical currency must remain rejected.
@@ -258,6 +259,8 @@ public partial class MoneyOperationsControllerTests
         Assert.True(await db.CashOrders.IgnoreQueryFilters().AnyAsync(item => item.Id == copied.Id && item.Number == copied.Number));
         if (paymentSource)
         {
+            Assert.Equal(own.PaymentId, created.PaymentId);
+            Assert.Equal(paymentSourceCount, await db.PaymentSources.CountAsync());
             Assert.Equal(100m, await db.Payments.Where(item => item.Id == own.PaymentId).Select(item => item.PaidAmount).SingleAsync());
             Assert.Equal(1, await db.Payments.CountAsync());
             Assert.Empty(await db.MoneyOperations.ToArrayAsync());

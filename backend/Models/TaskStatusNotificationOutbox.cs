@@ -9,6 +9,8 @@ public sealed class TaskStatusNotificationOutbox
     public string EventKey { get; set; } = string.Empty;
     public string EventType { get; set; } = string.Empty;
     public string StatusTransitionToken { get; set; } = string.Empty;
+    public string? OverdueEscalationRouteToken { get; set; }
+    public DateTime? OverdueEscalationDeliveredAt { get; set; }
     public int? ApprovalParticipantId { get; set; }
     public TaskJournalParticipant? ApprovalParticipant { get; set; }
     public int ActorUserId { get; set; }

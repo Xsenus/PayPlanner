@@ -230,7 +230,7 @@ public sealed class InternalChatSendAttemptRegistry(PaymentContext db, TimeProvi
             && (member.Thread.Kind != InternalChatThreadKinds.Task || member.Role == "guest"
                 || member.Thread.TaskJournalItem!.AuthorUserId == member.UserId
                 || member.Thread.TaskJournalItem.AssigneeUserId == member.UserId
-                || member.Thread.TaskJournalItem.Participants.Any(participant => participant.UserId == member.UserId)));
+                || member.Thread.TaskJournalItem.Participants.Any(participant => !participant.IsObserverSubscription && participant.UserId == member.UserId)));
 
     internal async Task<bool> HasPayloadScopeAsync(InternalChatSendSnapshot snapshot, CancellationToken ct)
     {

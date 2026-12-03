@@ -8,6 +8,7 @@ describe('notification task route', () => {
   const notifications = [
     { id: 505, title: 'Завершённая работа из уведомления', status: 'done', result: 'Документы подготовлены' },
     { id: 506, title: 'Проверить просроченную подпись акта сверки', status: 'new', type: 'control', priority: 'high', clientId: 7 },
+    { id: 507, title: 'Просроченная задача из эскалации', status: 'inProgress', dueDate: '2026-12-01' },
   ] as const;
 
   it.each((['legacy', 'modern'] as const).flatMap(mode => notifications.map(record => ({ mode, record }))))(

@@ -498,6 +498,10 @@ public partial class NotificationsController : ControllerBase
         {
             return BadRequest(new { message = "Повторная отправка доступна только для email и Telegram." });
         }
+        catch (InvalidOperationException ex) when (ex.Message == "NotificationDeliveryObserverAccessRevoked")
+        {
+            return BadRequest(new { message = "У получателя больше нет доступа к этому наблюдению." });
+        }
         catch (InvalidOperationException ex) when (ex.Message == "NotificationDeliveryRecipientMissing")
         {
             return BadRequest(new { message = "Не удалось определить получателя для повторной отправки." });

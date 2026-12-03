@@ -370,6 +370,9 @@ public sealed class ExternalCalendarSyncCoordinatorTests
 
     private sealed class FakeYandexCalendarSyncService : IYandexCalendarSyncService
     {
+        public Task<bool> ResolvePendingChangeAsync(int userId, int proposalId, bool accept, DateTime crmVersion, CancellationToken ct)
+            => throw new NotSupportedException();
+
         public List<int> SyncedTaskIds { get; } = [];
         public List<int> DeletedTaskIds { get; } = [];
         public List<int> CleanedUserIds { get; } = [];

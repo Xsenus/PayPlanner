@@ -83,6 +83,7 @@ public static class UserNotificationDomains
         {
             UserNotificationTypes.TaskAssigned
                 or UserNotificationTypes.TaskReminder
+                or UserNotificationTypes.TaskOverdueEscalation
                 or UserNotificationTypes.TaskChanged
                 or UserNotificationTypes.TaskComment
                 or UserNotificationTypes.TaskCompleted
@@ -198,6 +199,7 @@ public sealed record NotificationPurposeDefinition(
 
 public static class UserNotificationTypes
 {
+    public const string TaskOverdueEscalation = "taskOverdueEscalation";
     public const string TaskAssigned = "taskAssigned";
     public const string TaskReminder = "taskReminder";
     public const string TaskChanged = "taskChanged";
@@ -284,6 +286,7 @@ public static class UserNotificationTypes
     public static readonly IReadOnlyList<UserNotificationTypeDefinition> All =
     [
         new(TaskAssigned, "Новая задача", "Назначение новой задачи исполнителю или участникам.", "blue", NotificationPriorities.High, NotificationChannels.All, true, false),
+        new(TaskOverdueEscalation, "Эскалация просрочки задачи", "Уведомление ответственному о просрочке задачи.", "amber", NotificationPriorities.Silent, [NotificationChannels.InApp], false, false),
         new(TaskReminder, "Напоминание по задаче", "Сроки, просрочки и плановые напоминания по задачам.", "amber", NotificationPriorities.Critical, NotificationChannels.All, true, false),
         new(TaskChanged, "Изменение задачи", "Изменения статусов, сроков, исполнителей и других полей задачи.", "blue", "normal", NotificationChannels.All, false, true),
         new(TaskComment, "Комментарий по задаче", "Новые комментарии и сообщения по задаче.", "emerald", "normal", NotificationChannels.All, true, true),
@@ -1035,7 +1038,8 @@ public sealed record NotificationMessage(
     string? HtmlBody = null,
     bool IsSensitive = false,
     string Purpose = NotificationPurposes.ManualTest,
-    bool IsApprovedSmsCriticalEvent = false);
+    bool IsApprovedSmsCriticalEvent = false,
+    int? ObserverTaskId = null);
 
 public sealed record NotificationRecipient(
     int? UserId,

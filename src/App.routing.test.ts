@@ -465,6 +465,15 @@ describe('App negative deep-link guards', () => {
     expect(canAccessTab(expectedTab, permissions)).toBe(false);
   });
 
+  it('opens unbilled task accounting directly only when both sections are available', () => {
+    const href = getTabHref('tasksWithoutInvoice');
+    window.history.replaceState(null, '', href);
+    expect(getInitialTab()).toBe('tasksWithoutInvoice');
+    expect(canAccessTab('tasksWithoutInvoice', createPermissions())).toBe(true);
+    expect(canAccessTab('tasksWithoutInvoice', createPermissions({ tasks: { ...defaultRolePermissions.tasks, canView: false } }))).toBe(false);
+    expect(canAccessTab('tasksWithoutInvoice', createPermissions({ accounts: { ...defaultRolePermissions.accounts, canView: false } }))).toBe(false);
+  });
+
   it('keeps tab access rules exhaustive for every declared tab', () => {
     expect(Object.keys(TAB_ACCESS_RULES).sort()).toEqual([...ALL_TABS].sort());
   });

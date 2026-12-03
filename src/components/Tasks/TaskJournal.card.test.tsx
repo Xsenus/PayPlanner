@@ -7,6 +7,38 @@ import { TaskJournal } from './TaskJournal';
 describe('TaskJournal', () => {
   setupTaskJournalTests();
 
+  it.each(['legacy', 'modern'] as const)('opens an imported internal event in the %s card selected by settings', async (mode) => {
+    await renderJournal([createTask({
+      title: 'Встреча из Яндекс.Календаря', description: 'Обсудить рабочий план',
+      clientId: null, legalEntityId: null, clientCaseId: null,
+      clientBillingClassification: 'internal', billingStatus: 'internal',
+    })], { settings: { taskCardWindowMode: mode } });
+    await openFirstTaskForEdit();
+    const card = await screen.findByTestId(`task-${mode}-card-window`);
+    expect(within(card).getByTestId('task-title-input')).toHaveProperty('value', 'Встреча из Яндекс.Календаря');
+    expect(within(card).getByDisplayValue('Обсудить рабочий план')).toBeTruthy();
+  });
+
+  it.each(['legacy', 'modern'] as const)('marks a task assignment read only after opening the %s card', async (mode) => {
+    apiMock.markTaskAssignmentRead.mockResolvedValueOnce({ updatedCount: 1 });
+    const onChanged = vi.fn();
+    const eventName = 'payplanner:user-notifications-changed';
+    window.addEventListener(eventName, onChanged);
+    try {
+      const task = createTask();
+      await renderJournal([task], { settings: { taskCardWindowMode: mode } });
+      expect(apiMock.markTaskAssignmentRead).not.toHaveBeenCalled();
+      await openFirstTaskForEdit();
+      await screen.findByTestId(`task-${mode}-card-window`);
+      await waitFor(() => expect(apiMock.markTaskAssignmentRead).toHaveBeenCalledExactlyOnceWith(task.id));
+      expect(onChanged).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.objectContaining({
+        reason: 'task-assignment-viewed', taskJournalItemId: task.id,
+      }) }));
+    } finally {
+      window.removeEventListener(eventName, onChanged);
+    }
+  });
+
   it.each(['legacy', 'modern'] as const)('shows the same actual-time controls in the %s card', async (mode) => {
     await renderJournal([createTask()], { settings: { taskCardWindowMode: mode } });
     await openFirstTaskForEdit();

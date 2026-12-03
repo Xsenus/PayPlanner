@@ -32,6 +32,7 @@ export interface TaskJournalParticipant {
   userId?: number | null;
   role: TaskJournalParticipantRole;
   displayName: string;
+  observerDepartmentId?: number;
   name?: string;
   email?: string;
   sortOrder?: number;
@@ -96,6 +97,7 @@ export interface TaskBillingInvoiceOption {
 }
 
 export interface TaskJournalItem {
+  completionApprovalRequired?: boolean | null;
   id: number;
   clientId?: number | null;
   clientName?: string;
@@ -187,6 +189,7 @@ export type TaskJournalDeadlineChangeRequestStatus = 'pending' | 'approved' | 'r
 
 export interface TaskJournalDeadlineChangeRequest {
   id: number;
+  requiresIndependentReviewer?: boolean;
   taskJournalItemId: number;
   requestedByUserId?: number | null;
   requestedByName: string;
@@ -305,6 +308,7 @@ export type TaskJournalUpsertPayload = Omit<TaskJournalItem,
   'id' | 'createdAt' | 'updatedAt' | 'authorUserId' | 'authorName'
   | 'recurrenceNextAt' | 'recurrencePreviousTaskId' | 'recurrenceSequence'> & {
   changeComment?: string | null;
+  expectedDueAt?: string;
   isInternal?: boolean;
   authorUserId?: number | null;
 };
@@ -315,6 +319,7 @@ export interface TaskJournalBulkUpdatePayload {
   priority?: TaskJournalPriority;
   status?: TaskJournalStatus;
   dueAt?: string;
+  expectedDueAtById?: Record<string, string>;
   billingClassification?: 'billable' | 'internal';
   includeCompleted?: boolean;
   allowContractClassification?: boolean;
@@ -329,7 +334,7 @@ export interface TaskBillingBulkItemResult {
   id: number;
   outcome: 'updated' | 'unchanged' | 'skipped' | 'conflict';
   reason: TaskBillingBulkReason | null;
-  contractBlock?: 'notIncluded' | 'policyDisabled' | 'reviewRequired';
+  contractBlock?: 'notIncluded' | 'policyDisabled' | 'reviewRequired' | 'financialHistory';
   updatedAt: string | null;
 }
 
@@ -355,6 +360,7 @@ export interface TaskJournalBulkUpdateResult {
   requested: number;
   updated: number;
   skipped: number;
+  deadlineSkipped?: number;
   // Legacy status/assignee bulk responses do not contain billing outcomes.
   unchanged?: number;
   conflicted?: number;

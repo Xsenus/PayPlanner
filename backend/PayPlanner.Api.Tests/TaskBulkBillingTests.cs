@@ -74,6 +74,141 @@ public sealed class TaskBulkBillingTests
         Assert.Equal("updated", written.Items.Single(row => row.Id == contractual.Id).Outcome);
     }
 
+    [Fact]
+    public async Task PartiallyPaidContractInvoiceRequiresReconciliationAndNeverConvertsUnassignedWork()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var completed = fixture.AddTask("done");
+        var contract = await fixture.AttachContractAsync(completed, ContractBillingMode.Actual);
+        var contractTasks = new[] { completed }.Concat(Enumerable.Range(0, 10).Select(index =>
+        {
+            var task = fixture.AddTask(index < 8 ? "done" : "new");
+            task.BillingContractId = contract.Id;
+            task.BillingModeSnapshot = ContractBillingMode.Actual;
+            return task;
+        })).ToArray();
+        var independent = fixture.AddTask("done");
+        var stale = fixture.AddTask();
+        var invoice = new Payment
+        {
+            ClientId = completed.ClientId,
+            ClientCaseId = completed.ClientCaseId,
+            ContractId = contract.Id,
+            DocumentKind = DocumentKind.Invoice,
+            Type = PaymentType.Income,
+            Amount = 1000m,
+            PaidAmount = 400m,
+            InvoiceWorkflowStatus = InvoiceWorkflowStatus.PartiallyPaid,
+            Invoice = new Invoice { Number = "1980", Date = DateTime.UtcNow.Date }
+        };
+        fixture.Db.Payments.AddRange(invoice,
+            new Payment { ContractId = contract.Id, DocumentKind = DocumentKind.Payment, Type = PaymentType.Income, Amount = 250m, Status = PaymentStatus.Completed },
+            new Payment { ContractId = contract.Id, DocumentKind = DocumentKind.Payment, Type = PaymentType.Income, Amount = 150m, Status = PaymentStatus.Completed });
+        fixture.Db.TaskJournalComments.Add(new TaskJournalComment
+        {
+            TaskJournalItemId = completed.Id,
+            Kind = "history",
+            AuthorName = "Synthetic",
+            Text = "Оформлен результат работы",
+        });
+        await fixture.SaveAsync();
+        await fixture.SetContractPolicyAsync("allowFutureClassification");
+        var request = await fixture.RequestAsync(contractTasks.Select(task => task.Id).Append(independent.Id).Append(stale.Id));
+        request.IncludeCompleted = true;
+        request.AllowContractClassification = true;
+        request.ExpectedUpdatedAtById![stale.Id] = Token(DateTime.UtcNow.AddDays(-30));
+
+        var exactBefore = await ReadContractBillingStateAsync(fixture.Db);
+        var protectedBefore = await ReadContractBillingStateAsync(fixture.Db, includeTaskChanges: false);
+        var preview = Assert.IsType<TaskBulkBillingPreviewDto>(Assert.IsType<OkObjectResult>(
+            (await fixture.Controller().PreviewTaskBilling(request, CancellationToken.None)).Result).Value);
+        Assert.Equal(11, preview.Items.Count(row => row.Reason == "contractual" && row.ContractBlock == "financialHistory"));
+        Assert.Equal("eligible", preview.Items.Single(row => row.Id == independent.Id).Outcome);
+        Assert.Equal("conflict", preview.Items.Single(row => row.Id == stale.Id).Outcome);
+        Assert.Equal(exactBefore, await ReadContractBillingStateAsync(fixture.Db));
+
+        var result = await fixture.ApplyAsync(request);
+        Assert.Equal(1, result.Updated);
+        Assert.Equal(11, result.Skipped);
+        Assert.Equal(1, result.Conflicted);
+        Assert.All(result.Items.Where(row => row.Reason == "contractual"), row => Assert.Equal("financialHistory", row.ContractBlock));
+        var repeat = await fixture.ApplyAsync(request);
+        Assert.Equal(1, repeat.Unchanged);
+        Assert.Equal(0, repeat.Updated);
+        Assert.Equal(1, fixture.Realtime.ChangeCount);
+        Assert.Equal(2, await fixture.Db.TaskJournalComments.CountAsync());
+
+        var linkSelection = await fixture.RequestAsync([completed.Id]);
+        var versions = await fixture.Db.Payments.AsNoTracking().Where(item => item.Id == invoice.Id)
+            .Select(item => new { Header = EF.Property<DateTime?>(item, "UpdatedAt"), Aggregate = item.Invoice!.UpdatedAt }).SingleAsync();
+        var link = new BulkLinkTaskBillingInvoiceRequest
+        {
+            InvoiceId = invoice.Id,
+            ConfirmedIncludedInInvoice = true,
+            ExpectedUpdatedAtById = linkSelection.ExpectedUpdatedAtById,
+            ExpectedInvoiceUpdatedAt = versions.Header is null || versions.Aggregate > versions.Header ? versions.Aggregate : versions.Header,
+        };
+        Assert.IsType<OkObjectResult>((await fixture.Controller().BulkLinkTaskBillingInvoice(link, CancellationToken.None)).Result);
+        var remainingRequest = await fixture.RequestAsync(contractTasks.Skip(1).Select(task => task.Id));
+        remainingRequest.IncludeCompleted = true;
+        remainingRequest.AllowContractClassification = true;
+        var remaining = await fixture.ApplyAsync(remainingRequest);
+        Assert.Equal(0, remaining.Updated);
+        Assert.All(remaining.Items, row => Assert.Equal("financialHistory", row.ContractBlock));
+        Assert.Equal(protectedBefore, await ReadContractBillingStateAsync(fixture.Db, includeTaskChanges: false));
+        var protectedIds = contractTasks.Select(task => task.Id).ToArray();
+        var persisted = await fixture.Db.TaskJournalItems.AsNoTracking().Where(task => protectedIds.Contains(task.Id)).ToArrayAsync();
+        Assert.All(persisted, task => Assert.Equal(TaskClientBillingClassification.Billable, task.ClientBillingClassification));
+        Assert.Equal(invoice.Id, persisted.Single(task => task.Id == completed.Id).BillingInvoiceId);
+        Assert.All(persisted.Where(task => task.Id != completed.Id), task => Assert.Null(task.BillingInvoiceId));
+        Assert.Equal(9, persisted.Count(task => task.Status == "done"));
+        Assert.Equal("Оформлен результат работы", (await fixture.Db.TaskJournalComments.SingleAsync(item => item.Text == "Оформлен результат работы")).Text);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BlockingFinancialHistoryIsExplainedOnlyWhenTheOperatorCanSeeTheSource(bool canViewAccounts)
+    {
+        await using var fixture = await Fixture.CreateAsync(admin: false, canEditAccounts: canViewAccounts);
+        var task = fixture.AddTask();
+        var contract = await fixture.AttachContractAsync(task, ContractBillingMode.Actual);
+        var roleId = await fixture.Db.Users.Where(user => user.Id == fixture.UserId).Select(user => user.RoleId).SingleAsync();
+        fixture.Db.RolePermissions.Add(new RolePermission
+        {
+            RoleId = roleId,
+            Section = RolePermissionCatalog.Contracts,
+            CanView = true,
+            ViewScope = DataVisibilityScope.All,
+        });
+        fixture.Db.Payments.Add(new Payment
+        {
+            ClientId = task.ClientId,
+            ClientCaseId = task.ClientCaseId,
+            ContractId = contract.Id,
+            DocumentKind = DocumentKind.Invoice,
+            Type = PaymentType.Income,
+            Amount = 1000m,
+            PaidAmount = 400m,
+            Account = "SYNTHETIC-VISIBLE-INVOICE",
+            InvoiceWorkflowStatus = InvoiceWorkflowStatus.PartiallyPaid,
+        });
+        await fixture.SaveAsync();
+        await fixture.SetContractPolicyAsync("allowFutureClassification");
+
+        var request = await fixture.RequestAsync([task.Id]);
+        request.AllowContractClassification = true;
+        var before = await ReadContractBillingStateAsync(fixture.Db);
+        var preview = Assert.IsType<TaskBulkBillingPreviewDto>(Assert.IsType<OkObjectResult>(
+            (await fixture.Controller().PreviewTaskBilling(request, CancellationToken.None)).Result).Value);
+        Assert.Equal(canViewAccounts ? "financialHistory" : "reviewRequired", Assert.Single(preview.Items).ContractBlock);
+        var result = await fixture.ApplyAsync(request);
+        Assert.Equal("contractual", Assert.Single(result.Items).Reason);
+        Assert.Equal(canViewAccounts ? "financialHistory" : "reviewRequired", Assert.Single(result.Items).ContractBlock);
+        Assert.Equal(0, result.Updated);
+        Assert.Equal(before, await ReadContractBillingStateAsync(fixture.Db));
+    }
+
     [Theory]
     [InlineData("wrongCase")]
     [InlineData("staleTask")]

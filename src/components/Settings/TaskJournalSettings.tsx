@@ -9,6 +9,7 @@ import {
   type TaskJournalAutomationPreviewDetailsDto,
   type TaskJournalAutomationPreviewDto,
   type TaskJournalSettingsDto,
+  type TaskOverdueEscalationSettings,
 } from '../../services/api';
 import { useToast } from '../../hooks/useToast';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -22,11 +23,16 @@ import {
   type TaskStickerStyle,
 } from '../../utils/taskStickerStyles';
 
+const DEFAULT_ESCALATION: TaskOverdueEscalationSettings = { enabled: false, recipientMode: 'employee' };
+
 const DEFAULT_SETTINGS: TaskJournalSettingsDto = {
   restrictExecutorEditing: true,
   allowExecutorDeadlineChangeRequests: true,
+  restrictExecutorDeadlineChanges: false,
+  deadlineChangeReviewerUserId: null,
   executorCompletionAllowedUserIds: [],
   requireCompletionApproval: false,
+  completionApprovalRequiredUserIds: [],
   completionApprovalReviewerUserId: null,
   requireCompletionResult: true,
   dailyOverdueReminderEnabled: true,
@@ -215,6 +221,22 @@ export function TaskJournalSettings({
   const toast = useToast();
   const [settings, setSettings] = useState<TaskJournalSettingsDto>(DEFAULT_SETTINGS);
   const [assignees, setAssignees] = useState<TaskJournalAssignee[]>([]);
+  const [escalationDepartments, setEscalationDepartments] = useState<Array<{ id: number; name: string }> | null>(null);
+  const [escalationDepartmentsUnavailable, setEscalationDepartmentsUnavailable] = useState(false);
+  const escalation = settings.overdueEscalation ?? DEFAULT_ESCALATION;
+  const needsEscalationDepartments = escalation.enabled && escalation.recipientMode === 'department';
+  const [observerRoles, setObserverRoles] = useState<Array<{ id: number; name: string }> | null>(null);
+  const [observerRolesError, setObserverRolesError] = useState(false);
+
+  const openObserverRoles = async () => {
+    if (observerRoles !== null) return;
+    setObserverRolesError(false);
+    try {
+      setObserverRoles(await apiService.getTaskObserverManagerRoles());
+    } catch {
+      setObserverRolesError(true);
+    }
+  };
   const [diagnostics, setDiagnostics] = useState<TaskJournalAutomationDiagnosticsDto | null>(null);
   const [preview, setPreview] = useState<TaskJournalAutomationPreviewDto | null>(null);
   const [previewDetails, setPreviewDetails] = useState<TaskJournalAutomationPreviewDetailsDto | null>(null);
@@ -285,11 +307,37 @@ export function TaskJournalSettings({
     };
   }, [toast]);
 
+  useEffect(() => {
+    if (!needsEscalationDepartments || escalationDepartments !== null) return;
+    const controller = new AbortController();
+    setEscalationDepartmentsUnavailable(false);
+    void apiService.getDict('departments', { signal: controller.signal })
+      .then((items) => {
+        if (!controller.signal.aborted) setEscalationDepartments(items.filter((item) => item.isActive));
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setEscalationDepartmentsUnavailable(true);
+      });
+    return () => controller.abort();
+  }, [escalationDepartments, needsEscalationDepartments]);
+
+  const changeEscalation = (patch: Partial<TaskOverdueEscalationSettings>) => setSettings((current) => ({
+    ...current,
+    overdueEscalation: { ...(current.overdueEscalation ?? DEFAULT_ESCALATION), ...patch },
+  }));
+
+  const escalationAssignees = needsEscalationDepartments
+    ? assignees.filter((user) => escalation.departmentId != null && user.departmentId === escalation.departmentId)
+    : assignees;
+
   const save = async () => {
     setSaving(true);
     setMessage(null);
     try {
-      const response = await apiService.updateTaskJournalSettings(settings);
+      const response = await apiService.updateTaskJournalSettings({
+        ...settings,
+        deadlineChangeReviewerUserId: settings.deadlineChangeReviewerUserId ?? 0,
+      });
       setSettings({
         ...response,
         contractTaskBillingMode: response.contractTaskBillingMode === 'allowFutureClassification'
@@ -620,6 +668,33 @@ export function TaskJournalSettings({
           </span>
         </label>
 
+        <details className="rounded-xl border border-gray-200 bg-white p-3 text-sm text-gray-700"
+          onToggle={(event) => { if (event.currentTarget.open) void openObserverRoles(); }}>
+          <summary className="cursor-pointer font-semibold text-gray-900">Руководящие роли для подбора наблюдателей</summary>
+          <p className="mt-1 text-xs text-gray-500">Сотрудники с этими ролями отображаются в фильтре «Руководители».</p>
+          {observerRolesError ? <p role="alert" className="text-xs text-red-700">Не удалось загрузить роли.</p> : null}
+          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-2">
+            {observerRoles?.map((role) => (
+              <label key={role.id} className="flex items-center gap-2">
+                <SystemCheckbox
+                  checked={settings.observerManagerRoleIds?.includes(role.id) ?? false}
+                  disabled={saving || loading}
+                  onChange={(event) => {
+                    const checked = event.target.checked;
+                    setSettings((current) => {
+                      const ids = new Set(current.observerManagerRoleIds ?? []);
+                      if (checked) ids.add(role.id);
+                      else ids.delete(role.id);
+                      return { ...current, observerManagerRoleIds: [...ids] };
+                    });
+                  }}
+                />
+                {role.name}
+              </label>
+            ))}
+          </div>
+        </details>
+
         <label className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-sm text-gray-700">
           <SystemCheckbox
             type="checkbox"
@@ -633,6 +708,69 @@ export function TaskJournalSettings({
             <span className="mt-1 block text-gray-500">Один раз в день после входа CRM покажет сотруднику количество его просроченных задач и предложит сразу открыть их список.</span>
           </span>
         </label>
+
+        <section className="rounded-xl border border-gray-200 bg-white p-3 text-sm text-gray-700">
+          <label className="flex items-start gap-2 font-semibold text-gray-900">
+            <SystemCheckbox
+              checked={escalation.enabled}
+              onChange={(event) => changeEscalation({ enabled: event.target.checked })}
+              disabled={loading || saving}
+            />
+            Эскалация просроченных задач
+          </label>
+          <p className="mt-1 text-xs text-gray-500">
+            Через 24 часа после срока CRM уведомит выбранного сотрудника. Если задача всё ещё просрочена, через 24 часа после первого уведомления CRM напомнит о ней один раз.
+          </p>
+          {escalation.enabled && (
+            <div className="mt-2 grid gap-2 sm:grid-cols-3">
+              <label className="space-y-1">
+                <span className="block">Кому сообщать</span>
+                <SystemSelect
+                  value={escalation.recipientMode}
+                  disabled={loading || saving}
+                  onChange={(event) => changeEscalation({
+                    recipientMode: event.target.value === 'department' ? 'department' : 'employee',
+                    departmentId: null,
+                    recipientUserId: null,
+                  })}
+                >
+                  <option value="employee">Сотруднику</option>
+                  <option value="department">Ответственному отдела</option>
+                </SystemSelect>
+              </label>
+              {needsEscalationDepartments && (
+                <label className="space-y-1">
+                  <span className="block">Отдел</span>
+                  <SystemSelect
+                    value={escalation.departmentId ?? ''}
+                    disabled={loading || saving || escalationDepartments === null}
+                    onChange={(event) => changeEscalation({ departmentId: Number(event.target.value) || null, recipientUserId: null })}
+                  >
+                    <option value="">{escalationDepartmentsUnavailable ? 'Не удалось загрузить отделы' : 'Выберите отдел'}</option>
+                    {escalation.departmentId != null && !escalationDepartments?.some((item) => item.id === escalation.departmentId) && (
+                      <option value={escalation.departmentId}>Сохранённый отдел недоступен</option>
+                    )}
+                    {escalationDepartments?.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                  </SystemSelect>
+                </label>
+              )}
+              <label className="space-y-1">
+                <span className="block">{needsEscalationDepartments ? 'Ответственный отдела' : 'Сотрудник'}</span>
+                <SystemSelect
+                  value={escalation.recipientUserId ?? ''}
+                  disabled={loading || saving || (needsEscalationDepartments && !escalation.departmentId)}
+                  onChange={(event) => changeEscalation({ recipientUserId: Number(event.target.value) || null })}
+                >
+                  <option value="">Выберите сотрудника</option>
+                  {escalation.recipientUserId != null && !escalationAssignees.some((item) => item.id === escalation.recipientUserId) && (
+                    <option value={escalation.recipientUserId}>Сохранённый сотрудник недоступен</option>
+                  )}
+                  {escalationAssignees.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                </SystemSelect>
+              </label>
+            </div>
+          )}
+        </section>
 
         <section className="rounded-xl border border-fuchsia-200 bg-fuchsia-50/70 p-3 text-sm text-gray-700">
           <h5 className="font-semibold text-gray-900">Поздравления с днём рождения</h5>
@@ -714,22 +852,25 @@ export function TaskJournalSettings({
 
         <section className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-3 text-sm text-gray-700">
           <div className="mb-3 space-y-2 rounded-lg border border-slate-200 bg-white p-3">
-            <label className="flex items-start gap-2">
-              <SystemCheckbox
-                type="checkbox"
-                checked={Boolean(settings.requireCompletionApproval)}
-                onChange={(event) => setSettings((prev) => ({ ...prev, requireCompletionApproval: event.target.checked }))}
+            <label className="grid gap-1 font-semibold text-gray-900 sm:max-w-sm">
+              Обязательное согласование результата
+              <SystemSelect
+                aria-label="Обязательное согласование результата"
+                value={settings.completionApprovalMode ?? (settings.requireCompletionApproval ? 'all' : 'off')}
+                onChange={(event) => {
+                  const mode = event.target.value as NonNullable<TaskJournalSettingsDto['completionApprovalMode']>;
+                  setSettings((prev) => ({ ...prev, completionApprovalMode: mode, requireCompletionApproval: mode === 'all' }));
+                }}
                 disabled={loading || saving}
-              />
-              <span>
-                <span className="block font-semibold text-gray-900">Согласовывать результат перед закрытием задач</span>
-                <span className="text-gray-600">
-                  Сотрудники передают результат постановщику. Если постановщик сам выполняет задачу или недоступен,
-                  её получает выбранный руководитель. Это правило действует и для сотрудников из списка ниже.
-                </span>
-              </span>
+                className="form-input"
+              >
+                <option value="off">Выключено</option>
+                <option value="all">Для всех</option>
+                <option value="selected">Для выбранных сотрудников</option>
+              </SystemSelect>
             </label>
-            {settings.requireCompletionApproval ? (
+            <p className="text-gray-600">Результат получает постановщик. Если он сам выполняет задачу или недоступен, её получает выбранный руководитель.</p>
+            {(settings.completionApprovalMode ?? (settings.requireCompletionApproval ? 'all' : 'off')) !== 'off' ? (
               <label className="grid gap-1 text-sm text-gray-700 sm:max-w-sm">
                 Руководитель для согласования задач
                 <SystemSelect
@@ -748,6 +889,43 @@ export function TaskJournalSettings({
                   {assignees.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
                 </SystemSelect>
               </label>
+            ) : null}
+            {settings.completionApprovalMode === 'selected' ? (
+            <fieldset className="space-y-2 border-t border-slate-200 pt-2">
+              <legend className="pr-2 font-semibold text-gray-900">Всегда согласовывать результат перед закрытием</legend>
+              <p className="text-gray-600">Отметьте сотрудников, для задач которых нужно согласование, включая задачи, поставленные себе.</p>
+              <div className="grid max-h-36 gap-2 overflow-y-auto sm:grid-cols-2 xl:grid-cols-3">
+                {assignees.map(({ id, name }) => (
+                  <label key={id} className="flex min-w-0 items-center gap-2 rounded-md border border-slate-200 px-2 py-1.5">
+                    <SystemCheckbox
+                      type="checkbox"
+                      checked={settings.completionApprovalRequiredUserIds?.includes(id) ?? false}
+                      onChange={({ target: { checked } }) => setSettings((prev) => ({
+                        ...prev,
+                        completionApprovalRequiredUserIds: checked
+                          ? [...(prev.completionApprovalRequiredUserIds ?? []), id]
+                          : prev.completionApprovalRequiredUserIds?.filter((userId) => userId !== id) ?? [],
+                      }))}
+                      disabled={loading || saving}
+                    />
+                    <span className="truncate">{name}</span>
+                  </label>
+                ))}
+                {settings.completionApprovalRequiredUserIds?.filter((id) => !assignees.some((user) => user.id === id)).map((id) => (
+                  <label key={id} className="flex items-center gap-2 rounded-md border border-slate-200 px-2 py-1.5">
+                    <SystemCheckbox
+                      type="checkbox"
+                      checked
+                      onChange={() => setSettings((prev) => ({
+                        ...prev, completionApprovalRequiredUserIds: prev.completionApprovalRequiredUserIds?.filter((userId) => userId !== id),
+                      }))}
+                      disabled={loading || saving}
+                    />
+                    <span>Недоступный сотрудник №{id}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
             ) : null}
           </div>
           <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
@@ -813,17 +991,50 @@ export function TaskJournalSettings({
           </div>
         </section>
 
+        <section className="space-y-3 rounded-2xl border border-gray-200 bg-white p-3 text-sm text-gray-700">
+          <label className="flex items-start gap-3">
+            <SystemCheckbox
+              type="checkbox"
+              checked={Boolean(settings.restrictExecutorDeadlineChanges)}
+              onChange={(event) => setSettings((prev) => ({ ...prev, restrictExecutorDeadlineChanges: event.target.checked }))}
+              disabled={loading || saving}
+              className="mt-0.5 h-4 w-4 rounded border-gray-300"
+            />
+            <span>
+              <span className="block font-semibold text-gray-900">Запретить исполнителям менять срок напрямую</span>
+              <span className="mt-1 block text-gray-500">Правило действует и для задач, поставленных себе, и для администратора в числе исполнителей.</span>
+            </span>
+          </label>
+          <label className="block max-w-md">
+            <span className="mb-1 block font-medium">Руководитель по переносам</span>
+            <SystemSelect
+              aria-label="Руководитель по переносам"
+              value={settings.deadlineChangeReviewerUserId ?? ''}
+              onChange={(event) => setSettings((prev) => ({ ...prev, deadlineChangeReviewerUserId: Number(event.target.value) || null }))}
+              disabled={loading || saving}
+              className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2"
+            >
+              <option value="">Не выбран</option>
+              {settings.deadlineChangeReviewerUserId && !assignees.some((user) => user.id === settings.deadlineChangeReviewerUserId) ? (
+                <option value={settings.deadlineChangeReviewerUserId} disabled>Назначенный руководитель недоступен</option>
+              ) : null}
+              {assignees.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
+            </SystemSelect>
+            <span className="mt-1 block text-gray-500">Решает запрос, если постановщик выполняет задачу или потерял к ней доступ.</span>
+          </label>
+        </section>
+
         <label className="flex items-start gap-3 rounded-2xl border border-gray-200 bg-white p-4 text-sm text-gray-700">
           <SystemCheckbox
             type="checkbox"
             checked={settings.allowExecutorDeadlineChangeRequests}
             onChange={(event) => setSettings((prev) => ({ ...prev, allowExecutorDeadlineChangeRequests: event.target.checked }))}
-            disabled={loading || saving || !settings.restrictExecutorEditing}
+            disabled={loading || saving}
             className="mt-0.5 h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-60"
           />
           <span>
             <span className="block font-semibold text-gray-900">Разрешить запрос переноса срока</span>
-            <span className="mt-1 block text-gray-500">Запрос фиксируется в истории задачи для постановщика без прямого изменения срока.</span>
+            <span className="mt-1 block text-gray-500">Новый срок применяется после решения постановщика или руководителя по переносам.</span>
           </span>
         </label>
 
@@ -868,8 +1079,8 @@ export function TaskJournalSettings({
             className="mt-0.5 h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
           />
           <span>
-            <span className="block font-semibold text-gray-900">Администратор может завершать задачи в любом состоянии</span>
-            <span className="mt-1 block text-gray-500">Если включено, администратор может закрыть задачу даже до окончания согласования. Для сотрудников порядок согласования не меняется.</span>
+            <span className="block font-semibold text-gray-900">Разрешить завершение без согласования</span>
+            <span className="mt-1 block text-gray-500">Администратор с правом «Завершать любые задачи» сможет отдельным действием закрыть задачу другого исполнителя. Причина сохранится в истории.</span>
           </span>
         </label>
       </div>

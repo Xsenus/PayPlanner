@@ -333,6 +333,7 @@ builder.Services.AddSingleton<InternalChatNoReplyReminderService>();
 builder.Services.AddSingleton<InternalChatNotificationRecoveryService>();
 builder.Services.AddScoped<TaskDeadlineReviewerDispatchProcessor>();
 builder.Services.AddScoped<TaskStatusNotificationDispatchProcessor>();
+builder.Services.AddScoped<TaskOverdueEscalation>();
 builder.Services.AddScoped<CaseCourtNotificationDispatchProcessor>();
 builder.Services.AddSingleton<StickyNoteReminderNotificationService>();
 builder.Services.AddSingleton<NotificationRetrySchedulerService>();

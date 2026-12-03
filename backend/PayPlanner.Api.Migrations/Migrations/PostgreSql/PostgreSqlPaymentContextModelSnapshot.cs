@@ -9251,6 +9251,9 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Property<DateTime>("NextAttemptAt")
                         .HasColumnType("timestamp without time zone");
 
+                    b.Property<int?>("ObserverTaskId")
+                        .HasColumnType("integer");
+
                     b.Property<int?>("OverduePaymentId")
                         .HasColumnType("integer");
 
@@ -10131,6 +10134,9 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .HasColumnType("character varying(240)");
 
                     b.Property<int?>("NotificationSenderId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("ObserverTaskId")
                         .HasColumnType("integer");
 
                     b.Property<string>("ProviderKey")
@@ -13243,6 +13249,10 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .HasColumnType("integer")
                         .HasDefaultValue(60);
 
+                    b.Property<string>("OverdueEscalationCycleToken")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.Property<string>("Priority")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -13470,6 +13480,11 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .HasMaxLength(320)
                         .HasColumnType("character varying(320)")
                         .HasDefaultValue("");
+
+                    b.Property<bool>("IsObserverSubscription")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
 
                     b.Property<string>("Resolution")
                         .HasMaxLength(4000)
@@ -13790,6 +13805,13 @@ namespace PayPlanner.Api.Migrations.PostgreSql
 
                     b.Property<DateTime?>("LeaseUntil")
                         .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime?>("OverdueEscalationDeliveredAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("OverdueEscalationRouteToken")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
 
                     b.Property<string>("StatusTransitionToken")
                         .IsRequired()
@@ -14854,6 +14876,9 @@ namespace PayPlanner.Api.Migrations.PostgreSql
 
                     b.Property<DateTime?>("ReadAt")
                         .HasColumnType("timestamp without time zone");
+
+                    b.Property<int?>("ObserverTaskId")
+                        .HasColumnType("integer");
 
                     b.Property<int>("RecipientUserId")
                         .HasColumnType("integer");

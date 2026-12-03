@@ -67,7 +67,7 @@ public sealed class InternalChatNoReplyReminderService : BackgroundService
                 && (item.Thread.Kind != InternalChatThreadKinds.Task || item.Role == "guest"
                     || item.Thread.TaskJournalItem!.AuthorUserId == item.UserId
                     || item.Thread.TaskJournalItem.AssigneeUserId == item.UserId
-                    || item.Thread.TaskJournalItem.Participants.Any(participant => participant.UserId == item.UserId)))
+                    || item.Thread.TaskJournalItem.Participants.Any(participant => !participant.IsObserverSubscription && participant.UserId == item.UserId)))
             .Select(item => new { item.ThreadId, item.UserId })
             .ToListAsync(ct)).Select(item => (item.ThreadId, item.UserId)).ToHashSet();
         var threads = await db.InternalChatThreads.AsNoTracking()

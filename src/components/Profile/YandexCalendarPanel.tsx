@@ -3,7 +3,9 @@ import { SystemSelect } from '../ui/SystemSelect';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CalendarCheck, Loader2, Play, RefreshCw, Save, Unlink2 } from 'lucide-react';
 import {
+  ApiHttpFailure,
   apiService,
+  type YandexCalendarPendingChangeDto,
   type UpdateYandexCalendarSettingsRequest,
   type YandexCalendarStatusDto,
 } from '../../services/api';
@@ -39,6 +41,7 @@ export function YandexCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [resolvingId, setResolvingId] = useState<number | null>(null);
   const [form, setForm] = useState<UpdateYandexCalendarSettingsRequest>({
     isEnabled: true,
     syncEnabled: true,
@@ -143,6 +146,32 @@ export function YandexCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
       toast.error(extractDisplayErrorMessage(error, 'Не удалось выполнить синхронизацию Яндекс.Календаря.'));
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const handleReview = async (change: YandexCalendarPendingChangeDto, accept: boolean) => {
+    setResolvingId(change.id);
+    try {
+      if (change.deleted && accept && !await confirm({
+        title: 'Подтвердить удаление события?',
+        description: 'Задача останется в CRM. Синхронизация этого события будет отключена.',
+        confirmLabel: 'Подтвердить',
+        cancelLabel: 'Отмена',
+      })) return;
+
+      setStatus(await apiService.resolveYandexCalendarChange(change.id, accept, change.crmVersion));
+      toast.success(accept ? 'Решение сохранено.' : 'Сохранена версия CRM.');
+    } catch (error) {
+      if (error instanceof ApiHttpFailure && (error.status === 409 || error.status === 404)) {
+        try {
+          setStatus(await apiService.getYandexCalendarStatus());
+        } catch {
+          // Keep the current proposal available if refreshing also failed.
+        }
+      }
+      toast.error(extractDisplayErrorMessage(error, 'Не удалось сохранить решение по событию.'));
+    } finally {
+      setResolvingId(null);
     }
   };
 
@@ -317,18 +346,6 @@ export function YandexCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
               </label>
             ) : null}
             <label className="rounded-2xl border border-slate-200 px-4 py-3 text-sm">
-              <span className="font-semibold text-slate-700">Правило конфликтов</span>
-              <SystemSelect
-                value={form.conflictResolutionMode}
-                onChange={(event) => setForm((current) => ({ ...current, conflictResolutionMode: event.target.value }))}
-                className="mt-2 w-full rounded-xl border border-slate-300 px-3 py-2"
-              >
-                <option value="latestWins">Последнее изменение главное</option>
-                <option value="crmWins">CRM главная</option>
-                <option value="yandexWins">Яндекс.Календарь главный</option>
-              </SystemSelect>
-            </label>
-            <label className="rounded-2xl border border-slate-200 px-4 py-3 text-sm">
               <span className="font-semibold text-slate-700">Синхронизировать задачи с даты</span>
               <SystemDateInput
                 type="date"
@@ -390,6 +407,50 @@ export function YandexCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
             </div>
           ) : null}
 
+          {!!status?.pendingChanges?.length && (
+            <section aria-label="Изменения на подтверждение" className="rounded-xl border border-slate-200">
+              <h4 className="border-b border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold">Изменения на подтверждение</h4>
+              <div className="divide-y divide-slate-200">
+                {status.pendingChanges.map((change) => (
+                  <div key={change.id} className="space-y-2 p-3 text-sm">
+                    <div className="font-semibold">{change.crmTitle} · №{change.taskId}</div>
+                    <div className="text-xs text-slate-600">Яндекс.Календарь{change.calendarName ? ` · ${change.calendarName}` : ''}</div>
+                    {change.deleted ? (
+                      <p>Событие удалено в Яндекс.Календаре. Задача останется в CRM.</p>
+                    ) : (
+                      <dl className="grid gap-2 sm:grid-cols-2">
+                        <div className="min-w-0 space-y-1 break-words rounded bg-slate-50 p-2">
+                          <dt className="font-semibold">Версия CRM</dt>
+                          <dd>{change.crmTitle}</dd>
+                          {change.descriptionChanged && <dd className="whitespace-pre-wrap">{change.crmDescription || 'Без описания'}</dd>}
+                          <dd>{formatDateTime(change.crmStartAt)} · {change.crmDurationMinutes} мин</dd>
+                        </div>
+                        <div className="min-w-0 space-y-1 break-words rounded bg-slate-50 p-2">
+                          <dt className="font-semibold">Версия Яндекс.Календаря</dt>
+                          <dd>{change.title ?? change.crmTitle}</dd>
+                          {change.descriptionChanged && <dd className="whitespace-pre-wrap">{change.description || 'Без описания'}</dd>}
+                          <dd>{formatDateTime(change.startAt ?? change.crmStartAt)} · {change.durationMinutes ?? change.crmDurationMinutes} мин</dd>
+                        </div>
+                      </dl>
+                    )}
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" disabled={resolvingId !== null}
+                        onClick={() => void handleReview(change, true)}
+                        className="rounded-lg bg-sky-700 px-3 py-1.5 font-semibold text-white disabled:opacity-50">
+                        {change.deleted ? 'Подтвердить удаление события' : 'Принять изменения'}
+                      </button>
+                      <button type="button" disabled={resolvingId !== null}
+                        onClick={() => void handleReview(change, false)}
+                        className="rounded-lg border border-slate-300 px-3 py-1.5 font-semibold disabled:opacity-50">
+                        {change.deleted ? 'Восстановить событие' : 'Оставить версию CRM'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
           {status?.recentLogs.length ? (
             <div className="overflow-hidden rounded-2xl border border-slate-200">
               <div className="border-b border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-900">Последние события</div>
@@ -398,7 +459,10 @@ export function YandexCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
                   <div key={log.id} className="grid gap-2 px-4 py-3 text-sm md:grid-cols-[150px_minmax(0,1fr)_120px]">
                     <div className="text-xs text-slate-500">{formatDateTime(log.createdAt)}</div>
                     <div className="min-w-0 truncate text-slate-800">{log.message}</div>
-                    <div className={log.status === 'error' ? 'text-rose-600' : 'text-emerald-600'}>{log.status === 'error' ? 'Ошибка' : 'Успешно'}</div>
+                    <div className={log.status === 'error' ? 'text-rose-600' : 'text-slate-600'}>
+                      {({ error: 'Ошибка', pending: 'На подтверждении', superseded: 'Обновлено',
+                        accepted: 'Подтверждено', rejected: 'Отклонено', skip: 'Пропущено' } as Record<string, string>)[log.status] ?? 'Успешно'}
+                    </div>
                   </div>
                 ))}
               </div>

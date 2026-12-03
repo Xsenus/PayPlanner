@@ -45,6 +45,8 @@ import { fromInputToApiDate, toDateInputValue, todayYMD } from '../../utils/date
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { TextPromptModal } from '../ui/TextPromptModal';
 import { LateReceiptCreditDialog } from './LateReceiptCreditDialog';
+import { BalanceAmountButton, BalanceBreakdownModal } from './MoneyBalanceBreakdown';
+import { balancePartLabels, hasBalancePeriod, type BalancePart } from './moneyBalancePeriod';
 import { ObjectAuditModal } from '../ui/ObjectAuditModal';
 import { TableColumnSettings } from '../ui/TableColumnSettings';
 import { TablePagination } from '../ui/TablePagination';
@@ -144,17 +146,19 @@ const DEFAULT_CASH_LIMIT_SETTINGS: CashLimitSettings = {
 const ACCOUNTABLE_ADVANCE_CATEGORY = 'Подотчетные суммы';
 const ACCOUNTABLE_ADVANCE_PURPOSE = 'Выдача денежных средств под отчет';
 
+const EMPTY_SUMMARY_ACCOUNTS: MoneyAccount[] = [];
+
 const SOURCE_LABELS: Record<MoneyTab, string> = {
   Bank: 'Банк',
   Cash: 'Касса',
   Card: 'Карты',
   EMoney: 'Электронные деньги',
-  Total: 'Итого',
+  Total: 'Остатки и обороты',
 };
 
 const SOURCE_OPERATION_SUBTITLES: Record<MoneyOperationSource, string> = {
-  Bank: 'Операции по банковским счетам',
-  Cash: 'Операции по кассе и наличным',
+  Bank: 'Загрузите выписку и сверьте её строки со счетами на оплату. Уже загруженные операции уточняйте в журнале.',
+  Cash: 'Регистрируйте наличные в нужной кассе. Если платёж уже проведён, сначала сверьте поступление и кассовый ордер.',
   Card: 'Операции по картам',
   EMoney: 'Операции по электронным кошелькам',
 };
@@ -791,12 +795,12 @@ function mapCashOrderToForm(order: CashOrder): CashOrder {
 }
 
 function formatCashOrderOrigin(order: CashOrder) {
-  if (order.originType === 'payment' || order.paymentId) {
-    return order.paymentId ? `Платеж #${order.paymentId}` : 'Платеж';
-  }
-
   if (order.originType === 'moneyOperation' || order.moneyOperationId) {
     return order.moneyOperationId ? `Операция денег #${order.moneyOperationId}` : 'Операция денег';
+  }
+
+  if (order.originType === 'payment' || order.paymentId) {
+    return order.paymentId ? `Платеж #${order.paymentId}` : 'Платеж';
   }
 
   if (order.originType === 'inventory') {
@@ -870,6 +874,7 @@ function CashOrderModal({
   const isCancelled = form.status === 'Cancelled';
   const isDraft = form.status === 'Draft';
   const isPersisted = form.id > 0;
+  const hasSource = Boolean(form.paymentId || form.moneyOperationId);
   const statusLabel = isCancelled ? 'Отменён' : isDraft ? 'Черновик' : 'Проведён';
   const statusClassName = isCancelled
     ? 'bg-rose-50 text-rose-700'
@@ -953,7 +958,7 @@ function CashOrderModal({
               Тип
               <SystemSelect
                 value={form.type}
-                disabled={isCancelled}
+                disabled={isCancelled || hasSource}
                 onChange={(event) => setField('type', event.target.value as CashOrderType)}
                 className="rounded-lg border border-slate-200 px-3 py-2 disabled:bg-slate-100">
                 <option value="Incoming">Приходный кассовый ордер (ПКО)</option>
@@ -977,7 +982,7 @@ function CashOrderModal({
                 min="0"
                 step="0.01"
                 value={form.amount}
-                disabled={isCancelled}
+                disabled={isCancelled || hasSource}
                 onChange={(event) => setField('amount', Number(event.target.value) || 0)}
                 className="rounded-lg border border-slate-200 px-3 py-2 disabled:bg-slate-100"
               />
@@ -986,7 +991,7 @@ function CashOrderModal({
               Валюта
               <input
                 value={form.currency ?? ''}
-                disabled={isCancelled || Boolean(form.hasLinkedCashAccount)}
+                disabled={isCancelled || hasSource || Boolean(form.hasLinkedCashAccount)}
                 onChange={(event) => setField('currency', event.target.value)}
                 className="rounded-lg border border-slate-200 px-3 py-2 disabled:bg-slate-100"
               />
@@ -1010,6 +1015,9 @@ function CashOrderModal({
                 </SystemSelect>
               )}
             </label>
+            {hasSource && (
+              <p className="text-xs text-slate-500 md:col-span-3">Тип, сумму и валюту можно изменить в исходном платеже или денежной операции.</p>
+            )}
             {isPersisted && form.hasLinkedCashAccount && (
               <p className="text-xs text-slate-500 md:col-span-3">Касса и валюта закреплены за ордером.</p>
             )}
@@ -1319,6 +1327,8 @@ function CashOrdersPanel({
 }) {
   const [orders, setOrders] = useState<CashOrder[]>([]);
   const [cashBook, setCashBook] = useState<CashBookSummary | null>(null);
+  const [bookLoadedKey, setBookLoadedKey] = useState('');
+  const [bookBreakdown, setBookBreakdown] = useState<{ part: BalancePart; owner: string } | null>(null);
   const [registerSummary, setRegisterSummary] = useState<CashOrderRegister | null>(null);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -1330,6 +1340,23 @@ function CashOrdersPanel({
   const pageSize = 10;
   const queryScopeKey = JSON.stringify([accountName, moneyAccountId, from, search, statusFilter, to, typeFilter]);
   const queryScopeKeyRef = useRef(queryScopeKey);
+  const bookScope = useMemo(() => cashBook ? {
+    kind: 'cash' as const,
+    from: cashBook.from.slice(0, 10),
+    to: cashBook.to.slice(0, 10),
+    accountName: cashBook.accountName || undefined,
+    moneyAccountId: cashBook.moneyAccountId ?? undefined,
+    currency: cashBook.currency?.trim().toUpperCase() || undefined,
+  } : null, [cashBook]);
+  const bookQueryKey = JSON.stringify([from, to, moneyAccountId, accountName, refreshKey]);
+  const bookOwner = JSON.stringify([bookScope, bookQueryKey]);
+  const canOpenBookBreakdown = bookScope && bookLoadedKey === bookQueryKey
+    && hasBalancePeriod(bookScope.from, bookScope.to) && (moneyAccountId == null || bookScope.moneyAccountId === moneyAccountId);
+
+  const bookAmount = (part: BalancePart, amount: string, className: string) => (
+    <BalanceAmountButton amount={amount} label={balancePartLabels[part] + ' кассовой книги'} className={className}
+      onOpen={canOpenBookBreakdown ? () => setBookBreakdown({ part, owner: bookOwner }) : undefined} />
+  );
 
   const openPrintHtml = (html: string) => {
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
@@ -1415,6 +1442,7 @@ function CashOrdersPanel({
         }
         if (bookResult.status === 'fulfilled' && (moneyAccountId == null || bookResult.value.moneyAccountId === moneyAccountId)) {
           setCashBook(bookResult.value);
+          setBookLoadedKey(bookQueryKey);
         } else {
           setCashBookError(bookResult.status === 'fulfilled' ? 'Обновите сервер для просмотра выбранной кассы.'
             : extractDisplayErrorMessage(bookResult.reason, 'Не удалось загрузить кассовую книгу.'));
@@ -1427,7 +1455,7 @@ function CashOrdersPanel({
     return () => {
       controller.abort();
     };
-  }, [accountName, from, moneyAccountId, page, queryScopeKey, refreshKey, search, statusFilter, to, typeFilter]);
+  }, [accountName, bookQueryKey, from, moneyAccountId, page, queryScopeKey, refreshKey, search, statusFilter, to, typeFilter]);
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const formatCashBookAmount = (amount: number) => formatConfirmedMoney(amount, cashBook?.currencyStatus, cashBook?.currency);
@@ -1554,27 +1582,31 @@ function CashOrdersPanel({
             <div className="inline-flex max-w-full items-center rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-600">
               Касса: {cashBook.accountName || accountName || 'Все кассы'}
             </div>
+            <span className="ml-2 text-xs text-slate-500">Кассовая книга по проведённым ордерам</span>
           </div>
           <div className="min-w-0 rounded-lg border border-slate-200 bg-white p-3">
             <div className="text-xs uppercase text-slate-400">Остаток на начало</div>
-            <div className="mt-1 text-lg font-semibold text-amber-600">{formatCashBookAmount(cashBook.openingBalance)}</div>
+            <div className="mt-1">{bookAmount('opening', formatCashBookAmount(cashBook.openingBalance), 'text-lg font-semibold text-amber-600')}</div>
             <div className="mt-1 text-xs text-slate-400">{formatDate(cashBook.from)}</div>
           </div>
           <div className="min-w-0 rounded-lg border border-slate-200 bg-white p-3">
             <div className="text-xs uppercase text-slate-400">Приход</div>
-            <div className="mt-1 text-lg font-semibold text-emerald-600">{formatCashBookAmount(cashBook.income)}</div>
+            <div className="mt-1">{bookAmount('income', formatCashBookAmount(cashBook.income), 'text-lg font-semibold text-emerald-600')}</div>
             <div className="mt-1 text-xs text-slate-400">Приходных ордеров: {cashBook.incomingCount}</div>
           </div>
           <div className="min-w-0 rounded-lg border border-slate-200 bg-white p-3">
             <div className="text-xs uppercase text-slate-400">Расход</div>
-            <div className="mt-1 text-lg font-semibold text-rose-600">{formatCashBookAmount(cashBook.expense)}</div>
+            <div className="mt-1">{bookAmount('expense', formatCashBookAmount(cashBook.expense), 'text-lg font-semibold text-rose-600')}</div>
             <div className="mt-1 text-xs text-slate-400">Расходных ордеров: {cashBook.outgoingCount}</div>
           </div>
           <div className="min-w-0 rounded-lg border border-slate-200 bg-white p-3">
             <div className="text-xs uppercase text-slate-400">Остаток на конец</div>
-            <div className="mt-1 text-lg font-semibold text-amber-600">{formatCashBookAmount(cashBook.closingBalance)}</div>
+            <div className="mt-1">{bookAmount('closing', formatCashBookAmount(cashBook.closingBalance), 'text-lg font-semibold text-amber-600')}</div>
             <div className="mt-1 text-xs text-slate-400">{formatDate(cashBook.to)}</div>
           </div>
+          {bookScope && canOpenBookBreakdown && bookBreakdown?.owner === bookOwner && (
+            <BalanceBreakdownModal scope={bookScope} part={bookBreakdown.part} onClose={() => setBookBreakdown(null)} />
+          )}
           {cashBook.days.length > 0 && (
             <div className="min-w-0 md:col-span-4">
               <div
@@ -2558,6 +2590,9 @@ export function MoneyOperations({
   const [directionFilter, setDirectionFilter] = useState<'all' | MoneyOperationDirection>('all');
   const [accountingTypeFilter, setAccountingTypeFilter] = useState<'all' | MoneyOperationAccountingType>('all');
   const [totalSourceFilter, setTotalSourceFilter] = useState<'all' | MoneyOperationSource>('all');
+  const [summaryDirectory, setSummaryDirectory] = useState<{ owner: string; accounts: MoneyAccount[]; error: boolean }>();
+  const [summarySelection, setSummarySelection] = useState<{ owner: string; company?: number; account?: number; currency?: string }>();
+  const [balanceBreakdown, setBalanceBreakdown] = useState<{ part: BalancePart; source?: MoneyOperationSource; owner: string } | null>(null);
   const [moneyAccountId, setMoneyAccountId] = useState<number | ''>('');
   const [moneyAccounts, setMoneyAccounts] = useState<MoneyAccount[]>([]);
   const [responsibles, setResponsibles] = useState<ActResponsible[]>([]);
@@ -2726,21 +2761,42 @@ export function MoneyOperations({
     minColumnWidth: 110,
   });
 
-  const apiSource = source === 'Total' ? (totalSourceFilter === 'all' ? undefined : totalSourceFilter) : source;
-  const effectivePageSize = pageSize;
-  const { items, total, summary, loading, error, reload } = useMoneyOperations({
+  const scopedSummary = source === 'Total' && totalTab === 'total';
+  const canViewMoney = permissions.payments.canView;
+  const summaryDirectoryOwner = JSON.stringify([user?.id, user?.role?.id, canViewMoney, permissions.payments.viewScope]);
+  const selection = summarySelection?.owner === summaryDirectoryOwner ? summarySelection : undefined;
+  const summaryCompany = selection?.company;
+  const summaryAccount = selection?.account;
+  const summaryCurrencyFilter = selection?.currency || '';
+  const validBalancePeriod = hasBalancePeriod(from, to);
+  const balanceOwner = JSON.stringify([summaryDirectoryOwner, source, totalTab, from, to,
+    summaryCompany, summaryAccount, summaryCurrencyFilter]);
+  const balanceScope = useMemo(() => ({
+    kind: 'money' as const,
     from,
     to,
-    source: apiSource,
-    direction: directionFilter === 'all' ? undefined : directionFilter,
-    accountingType: accountingTypeFilter === 'all' ? undefined : accountingTypeFilter,
-    moneyAccountId: moneyAccountId === '' ? undefined : moneyAccountId,
-    accountName: accountName || undefined,
-    categoryName: categoryName.trim() || undefined,
-    search: effectiveSearch,
-    page,
-    pageSize: effectivePageSize,
-  });
+    companyId: summaryCompany,
+    moneyAccountId: summaryAccount,
+    currency: summaryCurrencyFilter || undefined,
+    source: balanceBreakdown?.source,
+  }), [from, to, summaryCompany, summaryAccount, summaryCurrencyFilter, balanceBreakdown?.source]);
+
+  const apiSource = source === 'Total' ? (scopedSummary || totalSourceFilter === 'all' ? undefined : totalSourceFilter) : source;
+  const effectivePageSize = pageSize;
+  const { items, total, summary, isCurrent, loading, error, reload } = useMoneyOperations(scopedSummary
+    ? { from, to, page: 1, pageSize: 5, balanceScope: true, companyId: summaryCompany,
+      moneyAccountId: summaryAccount, currency: summaryCurrencyFilter || undefined,
+      requestOwner: summaryDirectoryOwner, enabled: canViewMoney && validBalancePeriod }
+    : {
+      from, to, source: apiSource,
+      direction: directionFilter === 'all' ? undefined : directionFilter,
+      accountingType: accountingTypeFilter === 'all' ? undefined : accountingTypeFilter,
+      moneyAccountId: moneyAccountId === '' ? undefined : moneyAccountId,
+      accountName: accountName || undefined,
+      categoryName: categoryName.trim() || undefined,
+      search: effectiveSearch,
+      page, pageSize: effectivePageSize,
+    });
   const bankImportReloadRef = useRef(reload);
   bankImportReloadRef.current = reload;
   const categoryOptions = useMemo(
@@ -3153,6 +3209,31 @@ export function MoneyOperations({
       cancelled = true;
     };
   }, [modalOpen, responsibles.length]);
+
+  useEffect(() => {
+    if (source !== 'Total' || !canViewMoney || !user?.id) return;
+    let current = true;
+    apiService.getMoneyAccounts({ activeOnly: false }).then((accounts) => {
+      if (current) setSummaryDirectory({ owner: summaryDirectoryOwner, accounts, error: false });
+    }).catch(() => {
+      if (current) setSummaryDirectory({ owner: summaryDirectoryOwner, accounts: [], error: true });
+    });
+    return () => { current = false; };
+  }, [source, user?.id, canViewMoney, summaryDirectoryOwner]);
+
+  const activeSummaryDirectory = summaryDirectory?.owner === summaryDirectoryOwner ? summaryDirectory : undefined;
+  const summaryAccounts = activeSummaryDirectory?.accounts ?? EMPTY_SUMMARY_ACCOUNTS;
+  const summaryCompanies = useMemo(() => Array.from(summaryAccounts.reduce((companies, account) => {
+    if (account.companyId && !companies.has(account.companyId)) {
+      companies.set(account.companyId, account.companyName?.trim() || 'Компания #' + account.companyId);
+    }
+    return companies;
+  }, new Map<number, string>())).sort((a, b) => a[1].localeCompare(b[1], 'ru')), [summaryAccounts]);
+  const companySummaryAccounts = summaryCompany ? summaryAccounts.filter((account) => account.companyId === summaryCompany) : summaryAccounts;
+  const summaryCurrencyOptions = [...new Set(companySummaryAccounts.map((account) => account.currency?.trim().toUpperCase()).filter(Boolean))].sort();
+  const visibleSummaryAccounts = summaryCurrencyFilter
+    ? companySummaryAccounts.filter((account) => account.currency?.trim().toUpperCase() === summaryCurrencyFilter)
+    : companySummaryAccounts;
 
   useEffect(() => {
     if (source === 'Total') {
@@ -3671,6 +3752,7 @@ export function MoneyOperations({
         endBalance: 0,
       };
       return {
+        key: row.key,
         label: row.label,
         start: data.startBalance ?? 0,
         income: data.income ?? 0,
@@ -3679,26 +3761,26 @@ export function MoneyOperations({
       };
     });
 
-    const total = rows.reduce(
-      (acc, row) => ({
-        start: acc.start + row.start,
-        income: acc.income + row.income,
-        expense: acc.expense + row.expense,
-        end: acc.end + row.end,
-      }),
-      { start: 0, income: 0, expense: 0, end: 0 },
-    );
-
-    return { rows, total };
-  }, [summary.bySource]);
+    return { rows, total: { start: summary.startBalance, income: summary.income, expense: summary.expense, end: summary.endBalance } };
+  }, [summary]);
   const summaryCurrency = summary.currencyStatus === 'single' && summary.currency?.trim() ? moneyBalanceCurrencyLabel(summary.currency) : null;
   const validSummaryAmounts = (values: (number | null | undefined)[]) => values.every((value) => typeof value === 'number' && Number.isFinite(value));
   const summaryAvailable = Boolean(summaryCurrency)
     && validSummaryAmounts([summary.startBalance, summary.income, summary.expense, summary.endBalance])
     && summary.bySource.every((row) => validSummaryAmounts([row.startBalance, row.income, row.expense, row.endBalance]));
-  const formatSummaryAmount = (amount: number | null) => summaryAvailable && amount !== null
+  const formatSummaryAmount = (amount: number | null) => (!scopedSummary || isCurrent) && summaryAvailable && amount !== null
     ? `${formatMoney(amount)} ${summaryCurrency}`
-    : summary.currencyStatus === 'empty' && amount === 0 ? '0,00' : '—';
+    : (!scopedSummary || isCurrent) && summary.currencyStatus === 'empty' && amount === 0
+      ? ['0,00', scopedSummary && summaryCurrencyFilter ? moneyBalanceCurrencyLabel(summaryCurrencyFilter) : ''].filter(Boolean).join(' ')
+      : '—';
+
+  const totalAmount = (part: BalancePart, amount: number | null, className = '', row?: { key?: MoneyOperationSource; label: string }) => (
+    <BalanceAmountButton amount={formatSummaryAmount(amount)} label={balancePartLabels[part] + (row ? ' · ' + row.label : '')}
+      className={className}
+      onOpen={scopedSummary && isCurrent && !loading && validBalancePeriod
+        ? () => setBalanceBreakdown({ part, source: row?.key, owner: balanceOwner })
+        : undefined} />
+  );
 
   const journalActionBusy =
     moneyOperationsExporting
@@ -4124,7 +4206,7 @@ export function MoneyOperations({
         errors: result.errors ?? [],
         operations: result.operations ?? [],
       });
-      toast.success(`Создано операций: ${result.created}. Пропущено: ${result.skipped}.`, 'Выписка банка');
+      toast.success(`Итог пакета: создано ${result.created}, пропущено ${result.skipped}.`, 'Выписка банка');
       await bankImportReloadRef.current();
       if (!isCurrentBankImportScope(scope)) return;
       setShowBankImportsJournal(true);
@@ -4751,7 +4833,7 @@ export function MoneyOperations({
                 'px-1 py-3 text-sm font-medium',
                 totalTab === 'total' ? 'border-b-2 border-blue-600 text-blue-600' : 'text-slate-500',
               ].join(' ')}>
-              Итого
+              {SOURCE_LABELS.Total}
             </button>
             <button
               type="button"
@@ -4766,9 +4848,48 @@ export function MoneyOperations({
 
           <div className="flex flex-wrap items-end justify-between gap-3 rounded-xl border border-slate-200 bg-white px-6 py-4">
             <div>
-              <div className="text-lg font-semibold text-slate-900">Обороты</div>
-              <p className="text-sm text-slate-500">Свод по банку, кассе, картам и электронным кошелькам.</p>
+              <h1 className="text-lg font-semibold text-slate-900">Остатки и обороты по деньгам</h1>
+              <p className="text-sm text-slate-500">
+                {canViewFullMoneyBalance
+                  ? 'Фактический приход и расход, остатки на начало и конец периода по банку, кассе, картам и кошелькам.'
+                  : 'Приход, расход и остатки за период рассчитаны по доступным вам операциям.'}
+              </p>
             </div>
+            {scopedSummary && (
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="flex flex-col gap-1 text-xs text-slate-600">
+                  Компания
+                  <SystemSelect aria-label="Компания" value={summaryCompany ?? ''} onChange={(event) => {
+                    setSummarySelection({ owner: summaryDirectoryOwner, company: Number(event.target.value) || undefined });
+                  }} className="max-w-60 rounded-lg border border-slate-200 bg-white px-2 py-2 text-sm">
+                    <option value="">Все доступные</option>
+                    {summaryCompanies.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+                  </SystemSelect>
+                </label>
+                <label className="flex flex-col gap-1 text-xs text-slate-600">
+                  Касса или счёт
+                  <SystemSelect aria-label="Касса или счёт" value={summaryAccount ?? ''} onChange={(event) => {
+                    const account = visibleSummaryAccounts.find((item) => item.id === Number(event.target.value));
+                    setSummarySelection({ owner: summaryDirectoryOwner, account: account?.id,
+                      company: account?.companyId ?? summaryCompany,
+                      currency: account?.currency?.trim().toUpperCase() || summaryCurrencyFilter });
+                  }} className="max-w-64 rounded-lg border border-slate-200 bg-white px-2 py-2 text-sm">
+                    <option value="">Все счета</option>
+                    {visibleSummaryAccounts.map((account) => <option key={account.id} value={account.id}>{moneyAccountLabel(account)}</option>)}
+                  </SystemSelect>
+                </label>
+                <label className="flex flex-col gap-1 text-xs text-slate-600">
+                  Валюта
+                  <SystemSelect aria-label="Валюта" value={summaryCurrencyFilter} onChange={(event) => {
+                    setSummarySelection({ owner: summaryDirectoryOwner, company: summaryCompany, currency: event.target.value });
+                  }} className="rounded-lg border border-slate-200 bg-white px-2 py-2 text-sm">
+                    <option value="">Все валюты</option>
+                    {summaryCurrencyOptions.map((currency) => <option key={currency} value={currency}>{currency}</option>)}
+                  </SystemSelect>
+                </label>
+                {activeSummaryDirectory?.error && <p role="status" className="text-xs text-amber-800">Список счетов не загрузился.</p>}
+              </div>
+            )}
             <div className="flex flex-wrap items-end gap-3">
               <label className="flex flex-col gap-1 text-xs font-medium uppercase tracking-wide text-slate-400">
                 С
@@ -4798,28 +4919,40 @@ export function MoneyOperations({
             </div>
           </div>
 
+          {scopedSummary && !validBalancePeriod && <p role="status" className="text-sm text-slate-600">Укажите начало и конец периода.</p>}
+          {scopedSummary && validBalancePeriod && error && (
+            <p role="alert" className="text-sm text-rose-700">
+              Не удалось загрузить остатки.{' '}
+              <button type="button" className="underline" onClick={() => void reload()}>Повторить</button>
+            </p>
+          )}
+          {scopedSummary && loading && <p role="status" className="text-xs text-slate-500">Загружаем остатки…</p>}
+          {scopedSummary && balanceBreakdown?.owner === balanceOwner && (
+            <BalanceBreakdownModal scope={balanceScope} part={balanceBreakdown.part} canExport={canExportJournal}
+              onClose={() => setBalanceBreakdown(null)} />
+          )}
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <div className="rounded-xl border border-slate-200 bg-white p-4">
               <div className="text-sm text-slate-500">Баланс на начало</div>
-              <div className="mt-1 text-xl font-semibold text-amber-600">{formatSummaryAmount(totalRows.total.start)}</div>
+              <div className="mt-1">{totalAmount('opening', totalRows.total.start, 'text-xl font-semibold text-amber-600')}</div>
               <div className="mt-3 h-0.5 w-full rounded-full bg-amber-400"></div>
               <div className="mt-2 text-xs text-slate-400">{formatDate(from)}</div>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4">
               <div className="text-sm text-slate-500">Приход за период</div>
-              <div className="mt-1 text-xl font-semibold text-emerald-600">{formatSummaryAmount(totalRows.total.income)}</div>
+              <div className="mt-1">{totalAmount('income', totalRows.total.income, 'text-xl font-semibold text-emerald-600')}</div>
               <div className="mt-3 h-0.5 w-full rounded-full bg-emerald-400"></div>
               <div className="mt-2 text-xs text-slate-400">Все источники</div>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4">
               <div className="text-sm text-slate-500">Расход за период</div>
-              <div className="mt-1 text-xl font-semibold text-rose-600">{formatSummaryAmount(totalRows.total.expense)}</div>
+              <div className="mt-1">{totalAmount('expense', totalRows.total.expense, 'text-xl font-semibold text-rose-600')}</div>
               <div className="mt-3 h-0.5 w-full rounded-full bg-rose-400"></div>
               <div className="mt-2 text-xs text-slate-400">Все источники</div>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4">
               <div className="text-sm text-slate-500">Общий баланс</div>
-              <div className="mt-1 text-xl font-semibold text-blue-700">{formatSummaryAmount(totalRows.total.end)}</div>
+              <div className="mt-1">{totalAmount('closing', totalRows.total.end, 'text-xl font-semibold text-blue-700')}</div>
               <div className="mt-3 h-0.5 w-full rounded-full bg-blue-500"></div>
               <div className="mt-2 text-xs text-slate-400">{formatDate(to)}</div>
             </div>
@@ -4849,18 +4982,18 @@ export function MoneyOperations({
                   {totalRows.rows.map((row) => (
                     <tr key={row.label} className="hover:bg-slate-50">
                       <td className="px-4 py-3 font-medium text-slate-800">{row.label}</td>
-                      <td className="px-4 py-3">{formatSummaryAmount(row.start)}</td>
-                      <td className="px-4 py-3">{formatSummaryAmount(row.income)}</td>
-                      <td className="px-4 py-3">{formatSummaryAmount(row.expense)}</td>
-                      <td className="px-4 py-3">{formatSummaryAmount(row.end)}</td>
+                      <td className="px-4 py-3">{totalAmount('opening', row.start, '', row)}</td>
+                      <td className="px-4 py-3">{totalAmount('income', row.income, '', row)}</td>
+                      <td className="px-4 py-3">{totalAmount('expense', row.expense, '', row)}</td>
+                      <td className="px-4 py-3">{totalAmount('closing', row.end, '', row)}</td>
                     </tr>
                   ))}
                   <tr className="bg-slate-50 font-semibold">
                     <td className="px-4 py-3 text-slate-900">Итого</td>
-                    <td className="px-4 py-3">{formatSummaryAmount(totalRows.total.start)}</td>
-                    <td className="px-4 py-3">{formatSummaryAmount(totalRows.total.income)}</td>
-                    <td className="px-4 py-3">{formatSummaryAmount(totalRows.total.expense)}</td>
-                    <td className="px-4 py-3">{formatSummaryAmount(totalRows.total.end)}</td>
+                    <td className="px-4 py-3">{totalAmount('opening', totalRows.total.start, '', { label: 'Все источники' })}</td>
+                    <td className="px-4 py-3">{totalAmount('income', totalRows.total.income, '', { label: 'Все источники' })}</td>
+                    <td className="px-4 py-3">{totalAmount('expense', totalRows.total.expense, '', { label: 'Все источники' })}</td>
+                    <td className="px-4 py-3">{totalAmount('closing', totalRows.total.end, '', { label: 'Все источники' })}</td>
                   </tr>
                 </tbody>
               </table>
@@ -5526,7 +5659,7 @@ export function MoneyOperations({
         <div className="mt-4 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-sm text-blue-900">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="font-medium">
-              Импорт выписки: прочитано {bankStatementImportResult.rowsRead}, создано {bankStatementImportResult.created}, пропущено {bankStatementImportResult.skipped}
+              Итог пакета выписки: строк {bankStatementImportResult.rowsRead}, создано {bankStatementImportResult.created}, пропущено {bankStatementImportResult.skipped}
             </div>
             {bankStatementImportResult.batchId && (
               <button
@@ -5772,7 +5905,7 @@ export function MoneyOperations({
               }}
               className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
               <Plus className="h-4 w-4" />
-              Добавить
+              Добавить операцию
             </button>
           )}
           <button

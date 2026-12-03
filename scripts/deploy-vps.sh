@@ -64,7 +64,8 @@ if current_baseline:
         '7b2a1da78b976c3e0b6f8b1e8613d9576e0e0359':'c2c25d37f45baa3952648274eaceeb5b49419e93e313eaa320ce4cb0b0407150',
         '0132ebfd3a296dce168756cf5735f2a25a500d3c':'8e20d2882de30f0bda2da30499d02b86b06ba1f06927e4d99bef78725cb87863'}
     if isinstance(c['expectedMigration'],str) and c['expectedMigration'].startswith('20261130180407_AddContractTerminationProcessesPostgreSql+'):
-        accepted_baselines={'0132ebfd3a296dce168756cf5735f2a25a500d3c':'61f67ba93a32e57debe9dd873c0ca78ccb744f09c2e3687642981f060db14951'}
+        baseline_hash='df5a49296dcd7c017a2993d1b55f9d6e502ba68e7c7bc3781291328005858b85' if c['expectedMigration'].endswith('+20261203153001_AddTaskObserverSubscriptionsPostgres') else '61f67ba93a32e57debe9dd873c0ca78ccb744f09c2e3687642981f060db14951'
+        accepted_baselines={'0132ebfd3a296dce168756cf5735f2a25a500d3c':baseline_hash}
     need(old in accepted_baselines and hashlib.sha256(baseline_bytes).hexdigest()==accepted_baselines[old],
         'Reassess changed production baseline')
 need(re.fullmatch('[0-9]{8}T[0-9]{6}Z',c['backupUtc'] or ''),'Explicit backup identity required')
@@ -374,6 +375,9 @@ if [[ "$PHASE" == backup ]]; then
   cp -a "$SELF" "$DB_PROOF" "$HISTORY_PROOF" "$STOPPED_PROOF" "$HERE/deploy-roadmap-candidate-review.json" "$HERE/deploy-roadmap-candidate-delta.json" "$HERE/history-manifest.json" "$HERE/history-offsite-verified.json" "$HERE/ci-qualification.json" "$BACKUP/"
   if [[ -f "$HERE/deploy-unified-review.json" ]]; then
     cp -a "$HERE/deploy-unified-review.json" "$HERE/deploy-unified-delta.json" "$BACKUP/"
+  fi
+  if [[ -f "$HERE/deploy-andrey-review.json" ]]; then
+    cp -a "$HERE/deploy-andrey-review.json" "$HERE/deploy-andrey-delta.json" "$BACKUP/"
   fi
   CHECKPOINT=systemd-inputs
   systemctl show "$SERVICE" -p FragmentPath -p DropInPaths -p EnvironmentFiles > "$BACKUP/unit-inputs.private.txt"

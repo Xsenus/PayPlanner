@@ -346,8 +346,9 @@ public partial class ProviderSpecificSqlTests
             ".ExecuteUpdateAsync(", "var freshAccess = await GetTaskAccessAsync(ct)");
         AssertOrdered(bulkMethod, "await using var transaction = preview ? null", "if (request.AllowContractClassification)",
             "preview || await LockTaskContractBillingPolicyAsync(ct, shared: true) == 1", "== AllowFutureContractClassification",
-            "BuildVisibleTaskBaseQuery(access)", "GetEligibleContractTaskIdsAsync(visibleIds, preliminaryContractIds",
-            "contractRoots = preliminary.Where(task => preliminaryEligible.Contains(task.Id))",
+            "BuildVisibleTaskBaseQuery(access)", "ResolveSectionAccessAsync(User, RolePermissionCatalog.Contracts, ct)",
+            "GetContractTaskBillingEligibilityAsync(visibleIds, preliminaryContractIds, contractAccess?.Visibility, ct)",
+            "contractRoots = preliminary.Where(task => preliminaryEligibility.Eligible.Contains(task.Id))",
             ".Distinct().OrderBy(id => id).ToArray()", "if (!preview && _db.Database.IsNpgsql() && contractRoots.Length > 0)",
             "ANY({contractRoots}) ORDER BY", "if (!preview && visibleIds.Length > 0)",
             "if (_db.Database.IsNpgsql() && contractRoots.Length > 0)", "ANY({visibleIds}) ORDER BY",
@@ -360,7 +361,7 @@ public partial class ProviderSpecificSqlTests
         Assert.Equal(8, originalKnownUpdates.Count);
 
         var policyStart = taskSource.IndexOf("private async Task<int> LockTaskContractBillingPolicyAsync", StringComparison.Ordinal);
-        var policyEnd = taskSource.IndexOf("private async Task<HashSet<int>> GetEligibleContractTaskIdsAsync", policyStart, StringComparison.Ordinal);
+        var policyEnd = taskSource.IndexOf("GetContractTaskBillingEligibilityAsync(\n", policyStart, StringComparison.Ordinal);
         Assert.True(policyStart >= 0 && policyEnd > policyStart);
         var policyMethod = taskSource[policyStart..policyEnd];
         Assert.Contains("private const string ContractTaskBillingModeSettingKey = \"tasks.contractTaskBillingMode\";", taskSource, StringComparison.Ordinal);
@@ -635,18 +636,23 @@ public partial class ProviderSpecificSqlTests
 
         var deadlineSource = ReadSource("backend/Services/Tasks/TaskDeadlineRequestLease.cs");
         var deadlineStart = deadlineSource.IndexOf("public static async Task<TaskDeadlineRequestLease?> TryAcquireAsync", StringComparison.Ordinal);
-        var deadlineEnd = deadlineSource.IndexOf("private static bool IsLockConflict", deadlineStart, StringComparison.Ordinal);
-        Assert.True(deadlineStart >= 0 && deadlineEnd > deadlineStart);
-        AssertOrdered(deadlineSource[deadlineStart..deadlineEnd],
+        var deadlineLockStart = deadlineSource.IndexOf("internal static async Task LockTaskAccessOnPostgresAsync", deadlineStart, StringComparison.Ordinal);
+        var deadlineEnd = deadlineSource.IndexOf("private static bool IsLockConflict", deadlineLockStart, StringComparison.Ordinal);
+        Assert.True(deadlineStart >= 0 && deadlineLockStart > deadlineStart && deadlineEnd > deadlineLockStart);
+        AssertOrdered(deadlineSource[deadlineStart..deadlineLockStart],
             "db.Database.CurrentTransaction is not null || db.ChangeTracker.HasChanges()",
             "if (db.Database.IsNpgsql())", "IsolationLevel.ReadCommitted",
-            "else if (db.Database.IsSqlite())", "IsolationLevel.Serializable, deferred: false",
-            "else throw new InvalidOperationException(\"Unsupported provider",
+            "LockTaskAccessOnPostgresAsync(db, userId, taskId, ct)", "else if (db.Database.IsSqlite())",
+            "IsolationLevel.Serializable, deferred: false", "else throw new InvalidOperationException(\"Unsupported provider",
             "if (!await db.Users.AsNoTracking().AnyAsync", "await lease!.DisposeAsync()",
             "catch (Exception error) when (IsLockConflict(error))");
-        Approve("backend/Services/Tasks/TaskDeadlineRequestLease.cs", deadlineSource, "TryAcquireAsync", deadlineStart, deadlineEnd,
+        AssertOrdered(deadlineSource[deadlineLockStart..deadlineEnd], "WHERE \\\"Id\\\" = {userId} FOR SHARE NOWAIT",
+            "FROM \\\"Roles\\\"", "FROM \\\"RolePermissions\\\"", "{taskId} FOR UPDATE NOWAIT",
+            "FROM \\\"TaskJournalParticipants\\\"", "var salesRequestId = await db.TaskJournalItems.AsNoTracking()",
+            "if (salesRequestId.HasValue)", "FROM \\\"SalesRequests\\\"", "UNION SELECT");
+        Approve("backend/Services/Tasks/TaskDeadlineRequestLease.cs", deadlineSource, "LockTaskAccessOnPostgresAsync", deadlineLockStart, deadlineEnd,
             ["""await db.Database.ExecuteSqlInterpolatedAsync($"SELECT \"Id\" FROM \"TaskJournalItems\" WHERE \"Id\" = {taskId} FOR UPDATE NOWAIT", ct);"""]);
-        Approve("backend/Services/Tasks/TaskDeadlineRequestLease.cs", deadlineSource, "TryAcquireAsync", deadlineStart, deadlineEnd,
+        Approve("backend/Services/Tasks/TaskDeadlineRequestLease.cs", deadlineSource, "LockTaskAccessOnPostgresAsync", deadlineLockStart, deadlineEnd,
             ["""await db.Database.ExecuteSqlInterpolatedAsync($"SELECT \"Id\" FROM \"Users\" WHERE \"Id\" = {userId} FOR SHARE NOWAIT", ct);""",
              """await db.Database.ExecuteSqlInterpolatedAsync($"SELECT \"Id\" FROM \"Roles\" WHERE \"Id\" = (SELECT \"RoleId\" FROM \"Users\" WHERE \"Id\" = {userId}) FOR SHARE NOWAIT", ct);""",
              """await db.Database.ExecuteSqlInterpolatedAsync($"SELECT \"Id\" FROM \"RolePermissions\" WHERE \"RoleId\" = (SELECT \"RoleId\" FROM \"Users\" WHERE \"Id\" = {userId}) ORDER BY \"Id\" FOR SHARE NOWAIT", ct);""",
@@ -897,6 +903,54 @@ public partial class ProviderSpecificSqlTests
         Assert.Equal(116, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
         Assert.Equal(129, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));
         Assert.Equal(245, approved.Count);
+
+        var scheduleStart = taskSource.IndexOf("public async Task<ActionResult<object>> BulkUpdateTasks(", StringComparison.Ordinal);
+        var scheduleEnd = taskSource.IndexOf("public async Task<ActionResult<object>> PreviewTaskBilling(", scheduleStart, StringComparison.Ordinal);
+        Assert.True(scheduleStart >= 0 && scheduleEnd > scheduleStart);
+        AssertOrdered(taskSource[scheduleStart..scheduleEnd], ".Take(500)", "var scheduleTransaction = settings.RestrictExecutorDeadlineChanges && hasDueAtChange",
+            "BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)", "if (scheduleTransaction is not null)", "if (_db.Database.IsNpgsql())",
+            "ids = await BuildVisibleTaskBaseQuery(access).Where(task => ids.Contains(task.Id))",
+            ".Select(task => task.Id).ToListAsync(ct)", "if (ids.Count > 0)", "ANY({ids.ToArray()}) ORDER BY",
+            "access = await GetTaskAccessAsync(ct)", "BuildVisibleTasksQuery(access)", ".Where(task => ids.Contains(task.Id))");
+        Approve("backend/Controllers/TasksController.cs", taskSource, "BulkUpdateTasks", scheduleStart, scheduleEnd,
+            ["""await _db.Database.SqlQuery<int>($"SELECT 1 FROM \"TaskJournalItems\" WHERE \"Id\" = ANY({ids.ToArray()}) ORDER BY \"Id\" FOR UPDATE").ToListAsync(ct);"""]);
+
+        const string escalationPath = "backend/Services/Notifications/TaskOverdueEscalation.cs";
+        var escalationSource = ReadSource(escalationPath);
+        var deliverStart = escalationSource.IndexOf("internal async Task<bool> DeliverClaimAsync", StringComparison.Ordinal);
+        Assert.True(deliverStart >= 0);
+        AssertOrdered(escalationSource[deliverStart..], "BeginTransactionAsync(ct)", "LoadLockedEnabledRouteAsync(ct)",
+            "item.LeaseToken == leaseToken && item.LeaseUntil > now", "if (db.Database.IsNpgsql())",
+            "LockTaskAccessOnPostgresAsync(db, userId, item.TaskJournalItemId, ct)", "if (route.Settings.DepartmentId is int departmentId)",
+            "{departmentId} FOR SHARE NOWAIT", "ResolveRecipientAsync(db, route.Settings, ct)", "task.ApplyTaskVisibility(recipient, db)",
+            "StageInboxNotification", "transaction.CommitAsync(ct)");
+        Approve(escalationPath, escalationSource, "DeliverClaimAsync", deliverStart, escalationSource.Length,
+            ["""$"SELECT \"Id\" FROM \"Departments\" WHERE \"Id\" = {departmentId} FOR SHARE NOWAIT", ct);"""], "FOR SHARE");
+
+        const string yandexPath = "backend/Services/YandexCalendarSyncService.Inbound.cs";
+        var yandexSource = ReadSource(yandexPath);
+        var importStart = yandexSource.IndexOf("private async Task<IDbContextTransaction> BeginYandexImportTransactionAsync", StringComparison.Ordinal);
+        var importEnd = yandexSource.IndexOf("private async Task<YandexImportLinks> LoadYandexImportLinksAsync", importStart, StringComparison.Ordinal);
+        Assert.True(importStart >= 0 && importEnd > importStart);
+        AssertOrdered(yandexSource[importStart..importEnd], "BeginTransactionAsync(", "if (_db.Database.IsNpgsql())",
+            "{connectionId} FOR NO KEY UPDATE", "return transaction");
+        Approve(yandexPath, yandexSource, "BeginYandexImportTransactionAsync", importStart, importEnd,
+            ["""$"SELECT \"Id\" FROM \"YandexCalendarConnections\" WHERE \"Id\" = {connectionId} FOR NO KEY UPDATE", ct);"""], "FOR NO KEY UPDATE");
+
+        var reviewStart = yandexSource.IndexOf("public async Task<bool> ResolvePendingChangeAsync", StringComparison.Ordinal);
+        var reviewEnd = yandexSource.IndexOf("private async Task<bool> IsYandexReviewCurrentAsync", reviewStart, StringComparison.Ordinal);
+        Assert.True(reviewStart >= 0 && reviewEnd > reviewStart);
+        AssertOrdered(yandexSource[reviewStart..reviewEnd], "item.UserId == userId", "BeginYandexImportTransactionAsync(connection.Id, ct)",
+            "ResolveYandexTaskAccessAsync(userId, ct)", "log.ConnectionId == connection.Id",
+            "var taskId = proposal.TaskJournalItemId.Value", "if (_db.Database.IsNpgsql())", "{taskId} FOR UPDATE",
+            "_db.TaskJournalItems.ApplyTaskVisibility(taskAccess.Visibility, _db)", "CanSyncTaskForConnection(connection, task, calendarAccess)");
+        Approve(yandexPath, yandexSource, "ResolvePendingChangeAsync", reviewStart, reviewEnd,
+            ["""$"SELECT \"Id\" FROM \"TaskJournalItems\" WHERE \"Id\" = {taskId} FOR UPDATE", ct);"""]);
+
+        Assert.Equal(118, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
+        Assert.Equal(130, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));
+        Assert.Equal(1, approved.Count(statement => statement.Contains("FOR NO KEY UPDATE", StringComparison.Ordinal)));
+        Assert.Equal(249, approved.Count);
 
         // Exact identities include owner, method range, line and complete SQL call.
         // An extra statement in any other production file/method remains a failure.

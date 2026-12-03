@@ -176,7 +176,8 @@ public static class DataVisibilityService
         this PaymentContext db,
         IEnumerable<int> userIds,
         string section,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool requireExplicitView = false)
     {
         var normalizedUserIds = userIds
             .Where(userId => userId > 0)
@@ -256,7 +257,7 @@ public static class DataVisibilityService
         {
             var isAdmin = string.Equals(user.RoleName, "admin", StringComparison.OrdinalIgnoreCase);
             if (!isAdmin
-                && (user.SectionCanView is null && user.HasAnyPermissions || user.SectionCanView is false))
+                && (user.SectionCanView is null && (requireExplicitView || user.HasAnyPermissions) || user.SectionCanView is false))
             {
                 continue;
             }

@@ -12,7 +12,7 @@ public static class NavigationSettingsSeedService
     internal static IReadOnlyList<string> DefaultOrder { get; } =
     [
         "workspace", "calendar", "notifications", "tasks", "notes", "reports", "calculator",
-        "legalEntities", "clients", "cases", "courtCases", "contacts", "accounts", "installments",
+        "legalEntities", "clients", "cases", "courtCases", "contacts", "accounts", "tasksWithoutInvoice", "installments",
         "money", "payments", "acts", "contracts", "payroll", "dictionaries", "users", "roles",
         "audit", "userActivity", "settings",
     ];
@@ -20,7 +20,7 @@ public static class NavigationSettingsSeedService
     private static readonly NavigationGroupSeed[] DefaultGroups =
     [
         new("group-client-work", "Работа с клиентами", ["legalEntities", "clients", "contacts"]),
-        new("group-accounting", "Бухгалтерия", ["accounts", "acts", "contracts", "money", "payments"]),
+        new("group-accounting", "Бухгалтерия", ["accounts", "tasksWithoutInvoice", "acts", "contracts", "money", "payments"]),
         new("group-management", "Управление", ["users", "roles", "audit", "userActivity", "dictionaries", "settings"]),
     ];
 
@@ -48,6 +48,25 @@ public static class NavigationSettingsSeedService
                     .SelectMany(group => group.ItemIds)
                     .ToHashSet(StringComparer.Ordinal);
                 var changed = EnsureRequiredSections(configuredOrder, assignedItemIds);
+                var groups = stored.Groups.ToList();
+                if (!assignedItemIds.Contains("tasksWithoutInvoice") && !configuredOrder.Contains("tasksWithoutInvoice", StringComparer.Ordinal))
+                {
+                    var accountingIndex = groups.FindIndex(group => group.Id == "group-accounting");
+                    if (accountingIndex >= 0)
+                    {
+                        var accounting = groups[accountingIndex];
+                        var items = accounting.ItemIds.ToList();
+                        var accountsIndex = items.IndexOf("accounts");
+                        items.Insert(accountsIndex >= 0 ? accountsIndex + 1 : items.Count, "tasksWithoutInvoice");
+                        groups[accountingIndex] = accounting with { ItemIds = items };
+                    }
+                    else
+                    {
+                        var accountsIndex = configuredOrder.IndexOf("accounts");
+                        configuredOrder.Insert(accountsIndex >= 0 ? accountsIndex + 1 : configuredOrder.Count, "tasksWithoutInvoice");
+                    }
+                    changed = true;
+                }
                 if (!changed)
                 {
                     return false;
@@ -57,7 +76,7 @@ public static class NavigationSettingsSeedService
                     new StoredNavigationSettings(
                         configuredOrder,
                         stored.Labels ?? new Dictionary<string, string>(),
-                        stored.Groups),
+                        groups),
                     JsonOptions);
                 setting.UpdatedAt = DateTime.UtcNow;
                 await db.SaveChangesAsync(ct);

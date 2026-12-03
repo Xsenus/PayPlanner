@@ -47,21 +47,67 @@ public class NotificationInboxController : ControllerBase
         }
 
         var visibility = await ResolveNotificationTargetVisibilityAsync(ct);
-        var preferences = await LoadNotificationPreferencesAsync(userId.Value, ct);
-        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
-        var unreadQuery = _context.UserNotifications
-            .AsNoTracking()
-            .Where(item =>
-                item.RecipientUserId == userId.Value
-                && !item.IsRead
-                && !item.IsArchived
-                && (!item.SnoozedUntil.HasValue || item.SnoozedUntil <= now)
-                && item.DeletedAt == null);
-        unreadQuery = ApplyDisabledTypeFilter(unreadQuery, preferences.DisabledTypes);
-        var count = await WhereNotificationTargetVisible(unreadQuery, _context, visibility)
-            .CountAsync(ct);
+        var query = await BuildVisibleUnreadQueryAsync(userId.Value, visibility, ct);
+        return Ok(await query.CountAsync(ct));
+    }
 
-        return Ok(count);
+    [HttpGet("unread-summary")]
+    public async Task<ActionResult<MenuUnreadSummaryDto>> GetUnreadSummary(CancellationToken ct)
+    {
+        var userId = User.GetUserId();
+        if (!userId.HasValue) return Unauthorized();
+
+        var visibility = await ResolveNotificationTargetVisibilityAsync(ct);
+        var unread = await BuildVisibleUnreadQueryAsync(userId.Value, visibility, ct);
+        var visibleTaskIds = _context.TaskJournalItems.AsNoTracking()
+            .ApplyTaskVisibility(visibility.Tasks, _context).Select(task => (int?)task.Id);
+        var notifications = await unread.GroupBy(_ => 1).Select(group => new
+        {
+            Total = group.Count(),
+            NewTasks = group.Where(item => item.Type == UserNotificationTypes.TaskAssigned
+                    && (item.TaskJournalItemId.HasValue || item.ObjectType == "task")
+                    && visibleTaskIds.Contains(item.TaskJournalItemId ?? item.ObjectId))
+                .Select(item => item.TaskJournalItemId ?? item.ObjectId).Distinct().Count(),
+        }).SingleOrDefaultAsync(ct);
+
+        var memberships = _context.InternalChatMembers.WhereAuthorizedChatMembership().VisibleChatThreadsFor(userId.Value)
+            .Where(member => !member.IsArchived && member.User.IsActive && member.User.IsApproved);
+        var unreadMessages = await _context.InternalChatMessages.UnreadChatMessagesFor(userId.Value)
+            .CountAsync(message => memberships.Any(member => member.ThreadId == message.ThreadId
+                && message.Id > (member.HistoryHiddenThroughMessageId ?? 0)
+                && message.Id > (member.LastReadMessageId ?? 0)), ct);
+        var newInvoices = await InvoiceMenuCounter.CountAsync(_context, visibility.Accounts, userId.Value, unread, ct);
+        return Ok(new MenuUnreadSummaryDto(notifications?.Total ?? 0, notifications?.NewTasks ?? 0, unreadMessages, newInvoices));
+    }
+
+    [HttpPatch("tasks/{taskId:int}/assignment-read")]
+    public async Task<ActionResult<UserNotificationBulkActionResultDto>> MarkTaskAssignmentRead(int taskId, CancellationToken ct)
+    {
+        var userId = User.GetUserId();
+        if (!userId.HasValue) return Unauthorized();
+
+        var visibility = await _context.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Tasks, ct);
+        var visibleTask = _context.TaskJournalItems.AsNoTracking()
+            .ApplyTaskVisibility(visibility, _context).Where(task => task.Id == taskId);
+        var now = DateTime.UtcNow;
+        var changed = await _context.UserNotifications
+            .Where(item => item.RecipientUserId == userId.Value && !item.IsRead && !item.IsArchived && item.DeletedAt == null
+                && item.Type == UserNotificationTypes.TaskAssigned
+                && (item.TaskJournalItemId == taskId || (item.TaskJournalItemId == null && item.ObjectType == "task" && item.ObjectId == taskId))
+                && visibleTask.Any())
+            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.IsRead, true).SetProperty(item => item.ReadAt, now), ct);
+        return Ok(new UserNotificationBulkActionResultDto { UpdatedCount = changed });
+    }
+
+    private async Task<IQueryable<UserNotification>> BuildVisibleUnreadQueryAsync(
+        int userId, NotificationTargetVisibility visibility, CancellationToken ct)
+    {
+        var preferences = await LoadNotificationPreferencesAsync(userId, ct);
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var query = _context.UserNotifications.AsNoTracking().Where(item =>
+            item.RecipientUserId == userId && !item.IsRead && !item.IsArchived && item.DeletedAt == null
+            && (!item.SnoozedUntil.HasValue || item.SnoozedUntil <= now));
+        return WhereNotificationTargetVisible(ApplyDisabledTypeFilter(query, preferences.DisabledTypes), _context, visibility);
     }
 
     [HttpGet]

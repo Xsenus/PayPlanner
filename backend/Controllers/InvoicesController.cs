@@ -551,6 +551,41 @@ public partial class InvoicesController : ControllerBase
         return Ok(dto);
     }
 
+    [HttpPost("{id:int}/viewed")]
+    public async Task<ActionResult<bool>> MarkViewed(int id, CancellationToken ct)
+    {
+        var userId = User.GetUserId();
+        if (!userId.HasValue) return Unauthorized();
+        var access = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Accounts, ct, requireApprovedUser: true);
+        if (access is null) return MissingAccountsVisibilityResult();
+
+        var recorded = await InvoiceMenuCounter.RecordViewAsync(_db, access.Visibility, userId.Value, id, ct);
+        return recorded.HasValue ? Ok(recorded.Value) : NotFound();
+    }
+
+    [HttpGet("menu-counter-settings")]
+    public async Task<ActionResult<InvoiceMenuCounterSettings>> GetMenuCounterSettings(CancellationToken ct)
+    {
+        if (!await CanManageInvoiceMenuCounterAsync(ct)) return Forbid();
+        return Ok(await InvoiceMenuCounter.LoadAsync(_db, ct));
+    }
+
+    [HttpPut("menu-counter-settings")]
+    public async Task<ActionResult<InvoiceMenuCounterSettings>> SetMenuCounterSettings(
+        [FromBody] InvoiceMenuCounterRequest request, CancellationToken ct)
+    {
+        if (!await CanManageInvoiceMenuCounterAsync(ct)) return Forbid();
+        if (request.Mode is not (InvoiceMenuCounter.UnreadCreation or InvoiceMenuCounter.Unopened))
+            return BadRequest("Выберите режим счётчика счетов.");
+        return Ok(await InvoiceMenuCounter.SaveAsync(_db, request.Mode, ct));
+    }
+
+    private async Task<bool> CanManageInvoiceMenuCounterAsync(CancellationToken ct)
+        => (await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Accounts, ct, requireApprovedUser: true))
+            ?.Visibility.IsAdmin == true;
+
+    public sealed record InvoiceMenuCounterRequest(string Mode);
+
     [HttpPost("repair-payment-state")]
     [HttpPost("recalculate-payment-state")]
     public async Task<ActionResult<RepairInvoicePaymentStateResponse>> RepairPaymentState(
@@ -3924,7 +3959,7 @@ public partial class InvoicesController : ControllerBase
             ? payments
             : payments.ApplyPaymentVisibility(visibility);
 
-        return visiblePayments.ApplyUnambiguousInvoiceLinks().ApplyInvoiceRepresentativeFilter(_db.Payments);
+        return visiblePayments.ApplyInvoiceCardFilter(_db.Payments);
     }
 
     private IQueryable<InvoiceQueryItem> ApplyFilters(

@@ -24,6 +24,7 @@ export const ALL_TABS = [
   'accounts',
   'accountsIncome',
   'accountsExpense',
+  'tasksWithoutInvoice',
   'installments',
   'acts',
   'actsIncome',

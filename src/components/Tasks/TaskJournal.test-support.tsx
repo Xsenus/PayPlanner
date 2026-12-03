@@ -13,6 +13,7 @@ const apiMock = vi.hoisted(() => ({
   getCasesV1: vi.fn(),
   getTaskJournalSummary: vi.fn(),
   getTaskJournalAssignees: vi.fn(),
+  previewTaskObservers: vi.fn(),
   getTaskJournalSettings: vi.fn(),
   getCalendarSyncSettings: vi.fn(),
   getFeatureFlags: vi.fn(),
@@ -29,6 +30,7 @@ const apiMock = vi.hoisted(() => ({
   getCaseCalendarEvents: vi.fn(),
   getCaseCalendarSummary: vi.fn(),
   getTaskJournalItem: vi.fn(),
+  markTaskAssignmentRead: vi.fn(),
   getTaskBillingContext: vi.fn(),
   getTaskBillingInvoices: vi.fn(),
   getInvoices: vi.fn(),
@@ -39,8 +41,10 @@ const apiMock = vi.hoisted(() => ({
   createTaskJournalItem: vi.fn(),
   updateTaskJournalItem: vi.fn(),
   updateTaskJournalStatus: vi.fn(),
+  completeTaskWithoutApproval: vi.fn(),
   updateTaskJournalControl: vi.fn(),
   bulkUpdateTaskJournalItems: vi.fn(),
+  previewTaskBilling: vi.fn(),
   bulkDeleteTaskJournalItems: vi.fn(),
   updateTaskJournalApproval: vi.fn(),
   getCurrentTaskTimer: vi.fn(),
@@ -373,6 +377,7 @@ async function renderJournal(
   options: {
     initialView?: 'list' | 'board' | 'calendar' | 'timeline';
     billingAnalysisMode?: boolean;
+    initialBillingFilter?: 'unbilled';
     mode?: 'journal' | 'approvals' | 'untriaged';
     assignees?: TaskJournalAssignee[];
     withRoute?: boolean;
@@ -433,6 +438,21 @@ async function renderJournal(
   apiMock.getTaskJournalAssignees.mockResolvedValue(options.assignees ?? [
     { id: 7, name: 'Администратор', email: 'admin@example.com' },
   ]);
+  apiMock.previewTaskObservers.mockImplementation(async (query: import('../../services/api').TaskObserverQuery) => {
+    const selected = new Set(query.draft.participants?.filter((item) => item.role === 'observer').map((item) => item.userId));
+    const candidates = (options.assignees ?? []).filter((item) =>
+      !selected.has(item.id)
+      && (query.departmentId == null || item.departmentId === query.departmentId)
+      && (!query.leadersOnly || item.roleName === 'Руководитель')
+      && (!query.search || item.name.toLowerCase().includes(query.search.toLowerCase())));
+    return {
+      departments: [{ id: 4, name: 'Юристы' }],
+      candidates: candidates.map((item) => ({
+        id: item.id, name: item.name, departmentId: item.departmentId, isLeader: item.roleName === 'Руководитель',
+      })),
+      skipped: 0,
+    };
+  });
   apiMock.getTaskJournalSettings.mockImplementation(async () => {
     await options.settingsDelay;
     return {
@@ -456,7 +476,9 @@ async function renderJournal(
     };
   });
   const currentUserId = authState.user.id;
-  const filterStorageKey = options.billingAnalysisMode
+  const filterStorageKey = options.initialBillingFilter
+    ? `pp.task_journal.filters.v1.unbilled.user:${currentUserId}`
+    : options.billingAnalysisMode
     ? `pp.task_journal.filters.v1.billing.user:${currentUserId}`
     : options.mode && options.mode !== 'journal'
     ? `pp.task_journal.filters.v1.${options.mode}.user:${currentUserId}`
@@ -481,6 +503,7 @@ async function renderJournal(
       <TaskJournal
         initialView={options.initialView}
         billingAnalysisMode={options.billingAnalysisMode}
+        initialBillingFilter={options.initialBillingFilter}
         mode={options.mode}
         embedded={options.embedded}
         contextFilter={options.contextFilter}
@@ -502,6 +525,7 @@ async function renderJournal(
     <TaskJournal
       initialView={options.initialView}
       billingAnalysisMode={options.billingAnalysisMode}
+      initialBillingFilter={options.initialBillingFilter}
       mode={options.mode}
       embedded={options.embedded}
       contextFilter={options.contextFilter}
@@ -642,6 +666,7 @@ export function setupTaskJournalTests() {
     apiMock.updateTaskBillingClassification.mockResolvedValue(createTask({ clientBillingClassification: 'internal', billingStatus: 'internal' }));
     apiMock.linkTaskBillingInvoice.mockResolvedValue(createTask({ billingStatus: 'invoiced', billingInvoiceId: 901, billingInvoiceNumber: 'INV-901' }));
     apiMock.getTaskJournalItem.mockReset();
+    apiMock.markTaskAssignmentRead.mockReset().mockResolvedValue({ updatedCount: 0 });
     apiMock.getTaskJournalItem.mockResolvedValue(createTask());
     apiMock.getTaskJournalCaseAutomationCandidates.mockResolvedValue([]);
     apiMock.getTaskJournalCaseAutomationSummary.mockResolvedValue({
@@ -680,8 +705,10 @@ export function setupTaskJournalTests() {
     apiMock.createTaskJournalItem.mockResolvedValue(createTask());
     apiMock.updateTaskJournalItem.mockResolvedValue(createTask());
     apiMock.updateTaskJournalStatus.mockResolvedValue(createTask({ status: 'done', result: 'Готово' }));
+    apiMock.completeTaskWithoutApproval.mockResolvedValue(createTask({ status: 'done', result: 'Готово' }));
     apiMock.updateTaskJournalControl.mockResolvedValue(createTask({ isUnderControl: true }));
     apiMock.bulkUpdateTaskJournalItems.mockResolvedValue({ requested: 1, updated: 1, skipped: 0 });
+    apiMock.previewTaskBilling.mockReset();
     apiMock.bulkDeleteTaskJournalItems.mockResolvedValue({ requested: 1, updated: 1, skipped: 0 });
     apiMock.updateTaskJournalApproval.mockResolvedValue(createTask({ status: 'approved' }));
     apiMock.getCurrentTaskTimer.mockResolvedValue(null);

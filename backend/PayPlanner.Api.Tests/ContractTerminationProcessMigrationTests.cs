@@ -275,8 +275,9 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
             Amount = 100m,
         };
         var task = new TaskJournalItem { Title = "Ожидается подпись", ObjectName = "Тестовый акт", DueAt = stamp };
-        db.AddRange(receipt, refund, task);
+        db.AddRange(receipt, refund);
         await db.SaveChangesAsync();
+        await TaskMigrationTestData.InsertHistoricalTaskAsync(db, task);
         var archive = new ClientReconciliationVersion
         {
             Id = Guid.NewGuid(),
@@ -993,8 +994,9 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         var company = new LegalEntity { ShortName = "Синтетическая фирма" };
         var account = new MoneyAccount { Company = company, Name = "Синтетический счёт", Source = MoneyOperationSource.Bank };
         var task = new TaskJournalItem { Title = "Вернуть переплату", ObjectName = contract.Number, DueAt = DateTime.UnixEpoch.AddDays(5) };
-        db.AddRange(contract, account, task);
+        db.AddRange(contract, account);
         await db.SaveChangesAsync();
+        await TaskMigrationTestData.InsertHistoricalTaskAsync(db, task);
         var draft = Draft(contract.Id, "Возврат");
         await SeedPreviousDraftAsync(db, draft);
         var proof = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);

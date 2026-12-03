@@ -142,8 +142,39 @@ public partial class MoneyOperationsController : ControllerBase
         return Ok(list);
     }
 
+    [HttpGet("balance/paged")]
+    public Task<ActionResult<MoneyOperationsPageResponse>> GetBalancePage(
+        [FromQuery] DateTime? from,
+        [FromQuery] DateTime? to,
+        [FromQuery] MoneyOperationSource? source,
+        [FromQuery] MoneyOperationDirection? direction,
+        [FromQuery] int? companyId,
+        [FromQuery] int? moneyAccountId,
+        [FromQuery] string? currency,
+        [FromQuery] string? accountName,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 25,
+        [FromQuery] bool rowsOnly = false,
+        CancellationToken ct = default)
+        => GetPagedCore(from, to, source, direction, MoneyOperationAccountingType.Fact, moneyAccountId,
+            accountName, null, null, null, page, pageSize, ct, companyId, currency, balanceScope: true, rowsOnly: rowsOnly);
+
+    [HttpGet("balance/export.csv")]
+    public Task<IActionResult> ExportBalanceCsv(
+        [FromQuery] DateTime? from,
+        [FromQuery] DateTime? to,
+        [FromQuery] MoneyOperationSource? source,
+        [FromQuery] MoneyOperationDirection? direction,
+        [FromQuery] int? companyId,
+        [FromQuery] int? moneyAccountId,
+        [FromQuery] string? currency,
+        [FromQuery] string? accountName,
+        CancellationToken ct = default)
+        => ExportCsvCore(from, to, source, direction, MoneyOperationAccountingType.Fact, moneyAccountId,
+            accountName, null, null, null, ct, companyId, currency, balanceScope: true);
+
     [HttpGet("paged")]
-    public async Task<ActionResult<MoneyOperationsPageResponse>> GetPaged(
+    public Task<ActionResult<MoneyOperationsPageResponse>> GetPaged(
         [FromQuery] DateTime? from,
         [FromQuery] DateTime? to,
         [FromQuery] MoneyOperationSource? source,
@@ -157,7 +188,19 @@ public partial class MoneyOperationsController : ControllerBase
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 25,
         CancellationToken ct = default)
+        => GetPagedCore(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName,
+            linkedInvoiceId, search, page, pageSize, ct);
+
+    private async Task<ActionResult<MoneyOperationsPageResponse>> GetPagedCore(
+        DateTime? from, DateTime? to, MoneyOperationSource? source, MoneyOperationDirection? direction,
+        MoneyOperationAccountingType? accountingType, int? moneyAccountId, string? accountName, string? categoryName,
+        int? linkedInvoiceId, string? search, int page, int pageSize, CancellationToken ct,
+        int? companyId = null, string? currency = null, bool balanceScope = false, bool rowsOnly = false)
     {
+        currency = NormalizeBalanceCurrency(currency);
+        if (balanceScope && !ValidBalanceFilters(from, to, companyId, currency))
+            return BadRequest("Проверьте компанию, валюту и период.");
+
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 5, 200);
         var visibility = await ResolveMoneyVisibilityAsync(ct);
@@ -177,14 +220,12 @@ public partial class MoneyOperationsController : ControllerBase
             await using var readTransaction = _db.Database.CurrentTransaction is null
                 ? await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken)
                 : null;
-            var query = ApplyMoneyOperationVisibility(
-                    BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search),
-                    visibility)
+            var query = BalanceJournalQuery(from, to, source, direction, accountingType, moneyAccountId,
+                    accountName, categoryName, search, visibility, balanceScope, companyId, currency)
                 .Where(item => !linkedInvoiceId.HasValue || item.LinkedInvoiceId == linkedInvoiceId.Value);
-            var openingQuery = from.HasValue
-                ? ApplyMoneyOperationVisibility(
-                    BuildMoneyOperationsQuery(null, from.Value.Date.AddDays(-1), source, direction, MoneyOperationAccountingType.Fact, moneyAccountId, accountName, categoryName, search),
-                    visibility)
+            var openingQuery = from.HasValue && from.Value.Date > DateTime.MinValue
+                ? BalanceJournalQuery(null, from.Value.Date.AddDays(-1), source, direction, MoneyOperationAccountingType.Fact,
+                    moneyAccountId, accountName, categoryName, search, visibility, balanceScope, companyId, currency)
                 : null;
             if (!supportsCurrencyContract &&
                 (await query.AnyAsync(item => item.Currency == null || item.Currency.Trim().ToUpper() != "RUB", cancellationToken)
@@ -200,6 +241,11 @@ public partial class MoneyOperationsController : ControllerBase
                 .Take(pageSize)
                 .ToListAsync(cancellationToken);
             var items = itemRows.Select(MapMoneyOperationRow).ToList();
+            if (rowsOnly)
+            {
+                if (readTransaction is not null) await readTransaction.CommitAsync(cancellationToken);
+                return new MoneyOperationsPageResponse { Items = items, Total = total, Page = page, PageSize = pageSize };
+            }
 
             var factSummary = await query
                 .Where(item => item.AccountingType == MoneyOperationAccountingType.Fact.ToString())
@@ -349,7 +395,7 @@ public partial class MoneyOperationsController : ControllerBase
     }
 
     [HttpGet("export.csv")]
-    public async Task<IActionResult> ExportCsv(
+    public Task<IActionResult> ExportCsv(
         [FromQuery] DateTime? from,
         [FromQuery] DateTime? to,
         [FromQuery] MoneyOperationSource? source,
@@ -361,7 +407,19 @@ public partial class MoneyOperationsController : ControllerBase
         [FromQuery] int? linkedInvoiceId = null,
         [FromQuery] string? search = null,
         CancellationToken ct = default)
+        => ExportCsvCore(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName,
+            linkedInvoiceId, search, ct);
+
+    private async Task<IActionResult> ExportCsvCore(
+        DateTime? from, DateTime? to, MoneyOperationSource? source, MoneyOperationDirection? direction,
+        MoneyOperationAccountingType? accountingType, int? moneyAccountId, string? accountName, string? categoryName,
+        int? linkedInvoiceId, string? search, CancellationToken ct,
+        int? companyId = null, string? currency = null, bool balanceScope = false)
     {
+        currency = NormalizeBalanceCurrency(currency);
+        if (balanceScope && !ValidBalanceFilters(from, to, companyId, currency))
+            return BadRequest("Проверьте компанию, валюту и период.");
+
         var visibility = await ResolveMoneyVisibilityAsync(ct);
         if (visibility is null)
         {
@@ -376,9 +434,8 @@ public partial class MoneyOperationsController : ControllerBase
         var csv = await SqliteRetryHelper.ExecuteAsync(
             async cancellationToken =>
             {
-                var rows = await ApplyMoneyOperationVisibility(
-                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search),
-                        visibility)
+                var rows = await BalanceJournalQuery(from, to, source, direction, accountingType, moneyAccountId,
+                        accountName, categoryName, search, visibility, balanceScope, companyId, currency)
                     .Where(item => !linkedInvoiceId.HasValue || item.LinkedInvoiceId == linkedInvoiceId.Value)
                     .OrderByDescending(item => item.Date)
                     .ThenByDescending(item => item.Id)

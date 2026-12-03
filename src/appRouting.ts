@@ -81,6 +81,7 @@ export const TAB_ACCESS_RULES = {
   accounts: (permissions) => permissions.accounts.canView,
   accountsIncome: (permissions) => permissions.accounts.canView,
   accountsExpense: (permissions) => permissions.accounts.canView,
+  tasksWithoutInvoice: (permissions) => permissions.accounts.canView && permissions.tasks.canView,
   installments: (permissions) => permissions.accounts.canView,
   acts: (permissions) => permissions.acts.canView,
   actsIncome: (permissions) => permissions.acts.canView,

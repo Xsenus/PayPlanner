@@ -133,7 +133,7 @@ public sealed class CalendarSyncLogRetentionService : BackgroundService
             .SqlQuery<CalendarSyncLogRetentionCountSnapshot>($$"""
                 SELECT
                     CAST((SELECT COUNT(*) FROM "GoogleCalendarSyncLogs" WHERE "CreatedAt" < {{cutoff}}) AS INTEGER) AS "GoogleCount",
-                    CAST((SELECT COUNT(*) FROM "YandexCalendarSyncLogs" WHERE "CreatedAt" < {{cutoff}}) AS INTEGER) AS "YandexCount"
+                    CAST((SELECT COUNT(*) FROM "YandexCalendarSyncLogs" WHERE "CreatedAt" < {{cutoff}} AND ("Status" <> 'pending' OR "Operation" <> 'review-external-change' OR "CalendarSyncCalendarId" IS NULL OR "TaskJournalItemId" IS NULL OR "ConnectionId" IS NULL)) AS INTEGER) AS "YandexCount"
                 """)
             .SingleAsync(cancellationToken);
         return new CalendarSyncLogRetentionCounts(counts.GoogleCount, counts.YandexCount);
@@ -157,7 +157,8 @@ public sealed class CalendarSyncLogRetentionService : BackgroundService
             .Take(settings.BatchSize);
         var yandexCandidates = context.YandexCalendarSyncLogs
             .AsNoTracking()
-            .Where(item => item.CreatedAt < cutoff)
+            .Where(item => item.CreatedAt < cutoff && (item.Status != "pending" || item.Operation != "review-external-change"
+                || item.CalendarSyncCalendarId == null || item.TaskJournalItemId == null || item.ConnectionId == null))
             .OrderBy(item => item.CreatedAt)
             .ThenBy(item => item.Id)
             .Select(item => new { Provider = "yandex", item.Id })

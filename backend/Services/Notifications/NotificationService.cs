@@ -748,7 +748,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             if (enabledChannels.Count > 0 && externalRecipients.TryGetValue(recipientUserId, out var recipient)
                 && await IsTaskReminderSnapshotCurrentAsync(task, recipientUserId, cancellationToken))
             {
-                deliveries.AddRange(await SendAsync(recipient, message, enabledChannels, eventKey, cancellationToken));
+                deliveries.AddRange(await SendAsync(recipient, WithObserverGuard(message, task, recipient.UserId), enabledChannels, eventKey, cancellationToken));
             }
         }
 
@@ -842,7 +842,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             {
                 if (externalDeliveryRecipients.TryGetValue(userId, out var recipient))
                 {
-                    deliveries.AddRange(await SendAsync(recipient, message, enabledChannels, eventKey, cancellationToken));
+                    deliveries.AddRange(await SendAsync(recipient, WithObserverGuard(message, task, recipient.UserId), enabledChannels, eventKey, cancellationToken));
                 }
             }
         }
@@ -975,7 +975,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             {
                 if (deliveryRecipients.TryGetValue(userId, out var recipient))
                 {
-                    deliveries.AddRange(await SendAsync(recipient, message, enabledChannels, eventKey, cancellationToken));
+                    deliveries.AddRange(await SendAsync(recipient, WithObserverGuard(message, task, recipient.UserId), enabledChannels, eventKey, cancellationToken));
                 }
             }
         }
@@ -1028,7 +1028,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             {
                 if (deliveryRecipients.TryGetValue(userId, out var recipient))
                 {
-                    deliveries.AddRange(await SendAsync(recipient, message, enabledChannels, eventKey, cancellationToken));
+                    deliveries.AddRange(await SendAsync(recipient, WithObserverGuard(message, task, recipient.UserId), enabledChannels, eventKey, cancellationToken));
                 }
             }
         }
@@ -1078,7 +1078,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             {
                 if (deliveryRecipients.TryGetValue(userId, out var recipient))
                 {
-                    deliveries.AddRange(await SendAsync(recipient, message, enabledChannels, eventKey, cancellationToken));
+                    deliveries.AddRange(await SendAsync(recipient, WithObserverGuard(message, task, recipient.UserId), enabledChannels, eventKey, cancellationToken));
                 }
             }
         }
@@ -1271,7 +1271,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             {
                 if (deliveryRecipients.TryGetValue(userId, out var recipient))
                 {
-                    deliveries.AddRange(await SendAsync(recipient, message, enabledChannels, eventKey, cancellationToken));
+                    deliveries.AddRange(await SendAsync(recipient, WithObserverGuard(message, task, recipient.UserId), enabledChannels, eventKey, cancellationToken));
                 }
             }
         }
@@ -3439,7 +3439,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             if (enabledChannels.Count > 0
                 && deliveryRecipients.TryGetValue(recipientUserId, out var recipient))
             {
-                deliveries.AddRange(await SendAsync(recipient, message, enabledChannels, eventKey, cancellationToken));
+                deliveries.AddRange(await SendAsync(recipient, WithObserverGuard(message, task, recipient.UserId), enabledChannels, eventKey, cancellationToken));
             }
         }
 
@@ -3537,7 +3537,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 .ToList();
             if (enabledChannels.Count > 0 && deliveryRecipients.TryGetValue(userId, out var recipient))
             {
-                deliveries.AddRange(await SendAsync(recipient, message, enabledChannels, eventKey, cancellationToken));
+                deliveries.AddRange(await SendAsync(recipient, WithObserverGuard(message, task, recipient.UserId), enabledChannels, eventKey, cancellationToken));
             }
         }
 
@@ -3643,7 +3643,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 continue;
             if (enabledChannels.Count > 0 && deliveryRecipients.TryGetValue(userId, out var recipient))
             {
-                deliveries.AddRange(await SendAsync(recipient, message, enabledChannels, eventKey, cancellationToken));
+                deliveries.AddRange(await SendAsync(recipient, WithObserverGuard(message, task, recipient.UserId), enabledChannels, eventKey, cancellationToken));
             }
         }
 
@@ -3820,7 +3820,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             }
             if (enabledChannels.Count > 0 && deliveryRecipients.TryGetValue(userId, out var recipient))
             {
-                deliveries.AddRange(await SendAsync(recipient, message, enabledChannels, eventKey, cancellationToken));
+                deliveries.AddRange(await SendAsync(recipient, WithObserverGuard(message, task, recipient.UserId), enabledChannels, eventKey, cancellationToken));
             }
         }
 
@@ -3880,7 +3880,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         var reviewerId = request.ReviewerUserId.Value;
         IReadOnlyList<int> recipients = [reviewerId];
         var access = await _context.ResolveSectionAccessAsync(CreateNotificationRecipientPrincipal(reviewerId), RolePermissionCatalog.Tasks, cancellationToken, requireApprovedUser: true);
-        if (access?.Permission?.CanView != true
+        if (access is null || (!access.Visibility.IsAdmin && access.Permission?.CanView != true)
             || !await _context.TaskJournalItems.AsNoTracking().Where(item => item.Id == task.Id).ApplyTaskVisibility(access.Visibility, _context).AnyAsync(cancellationToken)
             || !await _context.TaskJournalDeadlineChangeRequests.AsNoTracking().AnyAsync(item => item.Id == request.Id && item.TaskJournalItemId == task.Id && item.Status == "pending" && item.ReviewerUserId == reviewerId && item.UpdatedAt == request.UpdatedAt, cancellationToken))
             return Array.Empty<NotificationDelivery>();
@@ -3977,7 +3977,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 .ToList();
             if (enabledChannels.Count > 0 && deliveryRecipients.TryGetValue(userId, out var recipient))
             {
-                deliveries.AddRange(await SendAsync(recipient, message, enabledChannels, eventKey, cancellationToken));
+                deliveries.AddRange(await SendAsync(recipient, WithObserverGuard(message, task, recipient.UserId), enabledChannels, eventKey, cancellationToken));
             }
         }
 
@@ -4115,7 +4115,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 .ToList();
             if (enabledChannels.Count > 0 && deliveryRecipients.TryGetValue(userId, out var recipient))
             {
-                deliveries.AddRange(await SendAsync(recipient, message, enabledChannels, eventKey, cancellationToken));
+                deliveries.AddRange(await SendAsync(recipient, WithObserverGuard(message, task, recipient.UserId), enabledChannels, eventKey, cancellationToken));
             }
         }
 
@@ -4214,7 +4214,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 .ToList();
             if (enabledChannels.Count > 0 && deliveryRecipients.TryGetValue(userId, out var recipient))
             {
-                deliveries.AddRange(await SendAsync(recipient, message, enabledChannels, eventKey, cancellationToken));
+                deliveries.AddRange(await SendAsync(recipient, WithObserverGuard(message, task, recipient.UserId), enabledChannels, eventKey, cancellationToken));
             }
         }
 
@@ -4328,7 +4328,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 .ToList();
             if (enabledChannels.Count > 0 && deliveryRecipients.TryGetValue(userId, out var recipient))
             {
-                deliveries.AddRange(await SendAsync(recipient, message, enabledChannels, eventKey, cancellationToken));
+                deliveries.AddRange(await SendAsync(recipient, WithObserverGuard(message, task, recipient.UserId), enabledChannels, eventKey, cancellationToken));
             }
         }
 
@@ -4411,12 +4411,16 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 .ToList();
             if (enabledChannels.Count > 0 && deliveryRecipients.TryGetValue(userId, out var recipient))
             {
-                deliveries.AddRange(await SendAsync(recipient, message, enabledChannels, eventKey, cancellationToken));
+                deliveries.AddRange(await SendAsync(recipient, WithObserverGuard(message, task, recipient.UserId), enabledChannels, eventKey, cancellationToken));
             }
         }
 
         return deliveries;
     }
+
+    private static NotificationMessage WithObserverGuard(NotificationMessage message, TaskJournalItem task, int? userId)
+        => userId is int recipientId && TaskObserverAccess.ReliesOnSubscription(task, recipientId)
+            ? message with { ObserverTaskId = task.Id } : message;
 
     public async Task<IReadOnlyList<NotificationDelivery>> SendAsync(
         NotificationRecipient recipient,
@@ -4426,6 +4430,9 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         CancellationToken cancellationToken,
         int? senderId = null)
     {
+        if (message.ObserverTaskId is int observerTaskId
+            && (recipient.UserId is not int observerId || !await TaskObserverAccess.CanDeliverAsync(_context, observerTaskId, observerId, cancellationToken)))
+            return [];
         var normalizedChannels = NormalizeChannels(channels);
         SmsNotificationSettingsDto? smsSettings = null;
         SmsRateLimitPolicy? smsRateLimitPolicy = null;
@@ -4529,6 +4536,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                     NotificationSenderId = target.Id,
                     SenderName = target.Name,
                     RecipientUserId = recipient.UserId,
+                    ObserverTaskId = message.ObserverTaskId,
                     RecipientAddress = ResolveRecipientAddress(recipient, channel),
                     Subject = channelMessage.Subject,
                     BodyPreview = channelMessage.IsSensitive ? "Содержимое скрыто: служебное уведомление." : Truncate(channelMessage.Body, 1000),
@@ -4578,7 +4586,13 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
 
                 try
                 {
-                    await SendDeliveryAsync(delivery, target, recipient, channelMessage, cancellationToken);
+                    if (delivery.ObserverTaskId is int taskId && recipient.UserId is int userId
+                        && !await TaskObserverAccess.CanDeliverAsync(_context, taskId, userId, cancellationToken))
+                    {
+                        delivery.Status = NotificationDeliveryStatus.Skipped;
+                        delivery.BodyPreview = string.Empty;
+                    }
+                    else await SendDeliveryAsync(delivery, target, recipient, channelMessage, cancellationToken);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -4643,9 +4657,14 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             throw new InvalidOperationException("NotificationDeliveryChannelInvalid");
         }
 
+        if (original.ObserverTaskId is int taskId && (original.RecipientUserId is not int userId
+            || !await TaskObserverAccess.CanDeliverAsync(_context, taskId, userId, cancellationToken)))
+            throw new InvalidOperationException("NotificationDeliveryObserverAccessRevoked");
+
         var message = new NotificationMessage(
             string.IsNullOrWhiteSpace(original.Subject) ? "Повтор уведомления PayPlanner" : original.Subject,
-            string.IsNullOrWhiteSpace(original.BodyPreview) ? "Повторная отправка уведомления PayPlanner." : original.BodyPreview);
+            string.IsNullOrWhiteSpace(original.BodyPreview) ? "Повторная отправка уведомления PayPlanner." : original.BodyPreview,
+            ObserverTaskId: original.ObserverTaskId);
         var eventKey = $"{original.EventKey}:retry:{DateTime.UtcNow:yyyyMMddHHmmssfff}:{Guid.NewGuid():N}";
 
         if (original.RecipientUserId.HasValue)
@@ -4969,6 +4988,11 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             return false;
         }
 
+        var observerTaskId = notificationEvent.Task is { } sourceTask
+            && TaskObserverAccess.ReliesOnSubscription(sourceTask, notificationEvent.RecipientUserId) ? sourceTask.Id : (int?)null;
+        if (observerTaskId is int observedTaskId && !await TaskObserverAccess.CanDeliverAsync(
+            _context, observedTaskId, notificationEvent.RecipientUserId, cancellationToken)) return false;
+
         await using var accessLease = replayRealtimeOnRetry && notificationEvent.Task is not null
             ? await TaskDeadlineRequestLease.TryAcquireAsync(_context, notificationEvent.RecipientUserId, notificationEvent.Task.Id, cancellationToken)
             : null;
@@ -5111,21 +5135,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             && !await IsTaskReminderSnapshotCurrentAsync(reminderTask, notificationEvent.RecipientUserId, cancellationToken))
             return false;
 
-        var notification = new UserNotification
-        {
-            RecipientUserId = notificationEvent.RecipientUserId,
-            Type = type,
-            EventKey = notificationEvent.EventKey,
-            Title = Truncate(notificationEvent.Title.Trim(), 300),
-            BodyPreview = Truncate(notificationEvent.BodyPreview.Trim(), 1000),
-            Tone = notificationEvent.EffectiveTone,
-            ObjectType = notificationEvent.ObjectType,
-            ObjectId = notificationEvent.ObjectId,
-            TaskJournalItemId = notificationEvent.TaskJournalItemId,
-            MetadataJson = notificationEvent.Metadata is null ? "{}" : JsonSerializer.Serialize(notificationEvent.Metadata, JsonOptions),
-            CreatedAt = DateTime.UtcNow
-        };
-        _context.UserNotifications.Add(notification);
+        var notification = StageInboxNotification(_context, notificationEvent, type, DateTime.UtcNow, observerTaskId);
         await _context.SaveChangesAsync(cancellationToken);
         if (courtAccessLease is not null)
         {
@@ -5197,6 +5207,29 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         }
 
         return true;
+    }
+
+    // The caller validates eligibility and commits the inbox notification with its business event.
+    internal static UserNotification StageInboxNotification(
+        PaymentContext context, NotificationEventEnvelope notificationEvent, string type, DateTime createdAt, int? observerTaskId = null)
+    {
+        var notification = new UserNotification
+        {
+            RecipientUserId = notificationEvent.RecipientUserId,
+            Type = type,
+            EventKey = notificationEvent.EventKey,
+            Title = Truncate(notificationEvent.Title.Trim(), 300),
+            BodyPreview = Truncate(notificationEvent.BodyPreview.Trim(), 1000),
+            Tone = notificationEvent.EffectiveTone,
+            ObjectType = notificationEvent.ObjectType,
+            ObjectId = notificationEvent.ObjectId,
+            TaskJournalItemId = notificationEvent.TaskJournalItemId,
+            ObserverTaskId = observerTaskId,
+            MetadataJson = notificationEvent.Metadata is null ? "{}" : JsonSerializer.Serialize(notificationEvent.Metadata, JsonOptions),
+            CreatedAt = createdAt
+        };
+        context.UserNotifications.Add(notification);
+        return notification;
     }
 
     private Task PublishDurableRealtimeAsync(UserNotification notification, bool toastEnabled, CancellationToken ct)
@@ -5283,7 +5316,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 string.Empty,
                 taskLink is null ? "Открыть CRM" : "Открыть задачу",
                 (taskLink ?? baseUri).AbsoluteUri,
-                notification.Type), cancellationToken);
+                notification.Type,
+                ObserverTaskId: notification.ObserverTaskId), cancellationToken);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {

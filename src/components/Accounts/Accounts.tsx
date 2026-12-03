@@ -93,6 +93,7 @@ interface AccountsProps {
   onOpenContract?: (contractId: number) => void;
   onOpenPayment?: (paymentId: number, paymentType?: PaymentKind) => void;
   onOpenTaskBilling?: () => void;
+  onCloseTaskBillingInvoiceDraft?: () => void;
   onOpenActPage?: (actId: number, options?: { invoiceId?: number | null }) => void;
   onCreateActPage?: (
     initialValues?: Partial<ActInput> & { amount?: number | null },
@@ -558,6 +559,7 @@ export function Accounts({
   onOpenContract,
   onOpenPayment,
   onOpenTaskBilling,
+  onCloseTaskBillingInvoiceDraft,
   onOpenActPage,
   onCreateActPage,
 }: AccountsProps) {
@@ -1428,6 +1430,7 @@ export function Accounts({
     setSelectedInvoice(null);
     setResumeInvoiceDraft(null);
     setModalError(null);
+    onCloseTaskBillingInvoiceDraft?.();
   };
 
   const closeEditPage = (options?: { restoreClientContext?: boolean }) => {

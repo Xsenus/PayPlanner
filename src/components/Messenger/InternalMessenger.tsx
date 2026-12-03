@@ -39,6 +39,7 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { useToast } from '../../hooks/useToast';
+import { emitUserNotificationsChanged } from '../../utils/userNotifications';
 import {
   internalChatApi,
   type InternalChatHistoryState,
@@ -395,7 +396,11 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     if (!scope) return;
     lastReadMessageIdRef.current = latestId;
     void internalChatApi.markRead(thread.id, latestId)
-      .then(() => { if (editScopeRef.current === scope) onThreadChanged?.(); })
+      .then(() => {
+        if (editScopeRef.current !== scope) return;
+        emitUserNotificationsChanged({ source: 'inbox', reason: 'chat-read' });
+        onThreadChanged?.();
+      })
       .catch((error: unknown) => {
         if (editScopeRef.current !== scope) return;
         if (lastReadMessageIdRef.current === latestId) lastReadMessageIdRef.current = previousReadId;
@@ -1068,6 +1073,7 @@ export function InternalMessenger({ onOpenTask }: { onOpenTask?: (taskId: number
       await internalChatApi.setPersonalState(threadId, state);
       setThreadActionsFor(null);
       if (state === 'hidden') setActiveId(null);
+      emitUserNotificationsChanged({ source: 'inbox', reason: 'chat-visibility' });
       await load();
     } catch (error) { toast.error(errorMessage(error)); }
   };

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { apiService, type ContractTaskBillingMode } from '../../services/api';
 import { isHttpErrorStatus } from '../../utils/errorUtils';
-import type { TaskBillingBulkItemResult, TaskBillingBulkPreview, TaskBillingBulkPreviewItem, TaskBillingBulkReason } from '../../utils/taskJournalStore';
+import type { TaskBillingBulkItemResult, TaskBillingBulkPreview, TaskBillingBulkPreviewItem, TaskBillingBulkReason, TaskJournalItem } from '../../utils/taskJournalStore';
 import { SystemSelect } from '../ui/SystemSelect';
 import { BILLING_REASONS, CONTRACT_BILLING_BLOCKS, billingPreview, billingSummary, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
 
@@ -68,7 +68,7 @@ function describeInspection(row: TaskBillingBulkPreviewItem): string {
   return row.reason ? BILLING_REASONS[row.reason] : '';
 }
 
-export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, readErrors, refreshedTaskIds, retryBlocks, confirmedInvoiceCount, invoiceAccessKey, canReplace, onTarget, onIncludeCompleted, inspection, inspectionError, inspecting, onInspect, onApply, onRefresh, onIncludeContractsInRetry, onIncludeCompletedInRetry, onIncludeBoth, onContinueWithoutContracts, onReplace, onClose }: {
+export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, readErrors, refreshedTaskIds, retryBlocks, confirmedInvoiceCount, invoiceAccessKey, canReplace, onTarget, onIncludeCompleted, inspection, inspectionError, inspecting, requirePreview, onInspect, onApply, onRefresh, onReconcile, onIncludeContractsInRetry, onIncludeCompletedInRetry, onIncludeBoth, onContinueWithoutContracts, onReplace, onClose }: {
   snapshot: BillingSnapshot | null; outcomes: TaskBillingBulkItemResult[]; target: BillingTarget; includeCompleted: boolean;
   policyReady: boolean; policyLoading: boolean; policyError: string; contractMode: ContractTaskBillingMode; allowContracts: boolean;
   onAllowContracts: (value: boolean) => void; onPolicyRetry: () => void;
@@ -76,7 +76,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   refreshedTaskIds: ReadonlySet<number> | null; retryBlocks: ReadonlyMap<number, TaskBillingBulkReason>; confirmedInvoiceCount: number; invoiceAccessKey?: string | null;
   onTarget: (value: BillingTarget) => void; onIncludeCompleted: (value: boolean) => void;
   inspection: TaskBillingBulkPreview | null; inspectionError: string; inspecting: boolean; onInspect?: () => void;
-  onApply: () => void; onRefresh: () => void; onReplace: () => void; onClose: () => void;
+  requirePreview?: boolean; onApply?: () => void; onReconcile?: (task: TaskJournalItem) => void; onRefresh: () => void; onReplace: () => void; onClose: () => void;
   onIncludeContractsInRetry?: () => void;
   onIncludeCompletedInRetry?: () => void;
   onIncludeBoth?: () => void;
@@ -116,6 +116,9 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         {inspection ? <p role="status" className="rounded border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-slate-900">
           Проверено {inspection.requested}. Можно изменить {eligible}. Уже с нужным учётом {unchanged}. С ограничениями {inspection.requested - eligible - unchanged}. При сохранении сервер проверит задачи заново.
         </p> : null}
+        {requirePreview && !inspection && !attempted && !inspecting && !inspectionError ? (
+          <p className="text-sm text-slate-600">Выполните проверку, чтобы увидеть, какие задачи можно перевести.</p>
+        ) : null}
         {inspectionError ? <p role="alert" className="text-sm text-rose-700">{inspectionError}</p> : null}
         {refreshRequired ? <p className="text-sm">Перед повтором оставшихся {remaining} задач обновите их сведения. Уже изменённые и совпадающие строки повторно не отправляются.</p> : null}
         {!refreshRequired && refreshedTaskIds ? <p className="text-sm">
@@ -132,7 +135,10 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
               : (refreshed || !item) ? task.billingInvoiceId != null : item.reason === 'invoiced';
             const retryReason = retryBlocks.get(task.id);
             const contractDetail = item?.contractBlock ? CONTRACT_BILLING_BLOCKS[item.contractBlock] : undefined;
-            const contractReviewStillApplies = item?.contractBlock === 'reviewRequired' && (!retryReason || retryReason === 'contractual');
+            const contractReviewStillApplies = (item?.contractBlock === 'reviewRequired' || item?.contractBlock === 'financialHistory')
+              && (!retryReason || retryReason === 'contractual');
+            const needsInvoiceReview = (inspected ? inspected.contractBlock : item?.contractBlock) === 'financialHistory'
+              && task.billingStatus === 'unbilled' && Boolean(task.clientId) !== Boolean(task.legalEntityId);
             const details = inspected ? describeInspection(inspected) : refreshed
               ? contractReviewStillApplies ? contractDetail : retryReason ? BILLING_REASONS[retryReason] : 'Готова к повторной проверке.'
               : !item ? billingPreview(task, target, includeCompleted, policyReady && allowContracts ? contractMode : 'retainContractTasks')
@@ -142,6 +148,11 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
               <div>{details}</div>
               {invoiceAccessKey && scopeCurrent && !busy && invoiceLinked && !readErrors[task.id] ? (
                 <LinkedInvoiceLookup key={JSON.stringify([invoiceAccessKey, task.updatedAt, task.billingInvoiceId])} taskId={task.id} />
+              ) : null}
+              {needsInvoiceReview && onReconcile && invoiceAccessKey && scopeCurrent && !busy ? (
+                <button type="button" onClick={() => onReconcile(task)} className="mt-1 text-sm font-medium text-blue-700 underline">
+                  Сверить с существующим счётом
+                </button>
               ) : null}
               {readErrors[task.id] ? <div className="text-xs text-amber-800">Обновление перед повтором: {readErrors[task.id]}</div> : null}
             </li>;
@@ -162,7 +173,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         {snapshot && (onInspect || inspecting) ? <button type="button" disabled={busy} onClick={onInspect} className="rounded border px-3 py-1.5 text-sm font-semibold text-blue-700 disabled:opacity-50">
           {inspecting ? 'Проверяем задачи…' : 'Проверить без изменения'}
         </button> : null}
-        <button type="button" disabled={busy || !scopeCurrent || refreshRequired || !readyCount || !policyReady || (allowContracts && contractMode !== 'allowFutureClassification')} onClick={onApply} className="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50">{busy ? 'Ожидание операции…' : attempted ? 'Подтвердить повтор оставшихся' : 'Изменить учёт'}</button>
+        <button type="button" disabled={busy || !onApply} onClick={onApply} className="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50">{busy ? 'Ожидание операции…' : attempted ? 'Подтвердить повтор оставшихся' : 'Изменить учёт'}</button>
       </div>
     </div>
   </div>;

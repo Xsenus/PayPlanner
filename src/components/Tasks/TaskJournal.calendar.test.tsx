@@ -130,6 +130,26 @@ describe('TaskJournal', () => {
     expect(apiMock.updateTaskJournalItem.mock.calls[0][1].dueAt).not.toEqual(createTask().dueAt);
   });
 
+  it('opens the deadline request for the assignee when the calendar drop cannot move a protected task', async () => {
+    const task = createTask({ assigneeUserId: 7, authorUserId: 7 });
+    await renderJournal([task], {
+      initialView: 'calendar',
+      settings: { restrictExecutorEditing: false, restrictExecutorDeadlineChanges: true },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Неделя' }));
+    const targetDay = Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="task-calendar-day-"]'))
+      .find((element) => element.dataset.testid !== `task-calendar-day-${dateKey(new Date(task.dueAt))}`);
+    expect(targetDay).toBeTruthy();
+    const dataTransfer = createDataTransfer();
+
+    fireEvent.dragStart(screen.getByTestId('task-calendar-task-101'), { dataTransfer });
+    fireEvent.dragOver(targetDay!, { dataTransfer });
+    fireEvent.drop(targetDay!, { dataTransfer });
+
+    expect(await screen.findByRole('button', { name: 'Запросить перенос' })).toBeTruthy();
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+  });
+
   it('keeps the local task time when calendar drag-and-drop uses the profile time zone', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.setSystemTime(new Date('2026-06-03T13:30:00.000Z'));

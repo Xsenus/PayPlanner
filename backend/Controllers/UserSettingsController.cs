@@ -9,6 +9,7 @@ using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
+using PayPlanner.Api.Services.Notifications;
 using System.Security.Claims;
 
 namespace PayPlanner.Api.Controllers;
@@ -46,6 +47,7 @@ public class UserSettingsController : ControllerBase, IAsyncActionFilter
     [HttpGet("{key}")]
     public async Task<ActionResult<UserSettingDto>> Get(string key)
     {
+        if (InvoiceMenuCounter.IsReservedUserSetting(key)) return NotFound();
         var userId = GetUserId(User);
         if (userId is null) return Unauthorized();
 
@@ -79,6 +81,7 @@ public class UserSettingsController : ControllerBase, IAsyncActionFilter
     [Authorize(Policy = "Admin")]
     public async Task<ActionResult<UserSettingDto>> GetForUser(int userId, string key)
     {
+        if (InvoiceMenuCounter.IsReservedUserSetting(key)) return NotFound();
         var setting = await _db.UserSettings
             .AsNoTracking()
             .FirstOrDefaultAsync(s => s.UserId == userId && s.Key == key);
@@ -95,6 +98,7 @@ public class UserSettingsController : ControllerBase, IAsyncActionFilter
 
     private async Task<ActionResult<UserSettingDto>> WriteSettingAsync(int userId, string key, UpsertUserSettingRequest request, bool onlyIfMissing)
     {
+        if (InvoiceMenuCounter.IsReservedUserSetting(key)) return BadRequest();
         var exists = await _db.Users.AsNoTracking().AnyAsync(user => user.Id == userId);
         if (!exists) return NotFound();
 

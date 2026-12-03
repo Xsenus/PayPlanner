@@ -77,9 +77,8 @@ public sealed partial class InternalChatController : ControllerBase
         var userId = CurrentUserId();
         if (userId is null) return Unauthorized();
 
-        var rows = await ActiveAuthorizedMembers()
-            .Where(member => member.UserId == userId && member.IsActive && !member.Thread.IsArchived
-                && (member.HiddenAfterMessageId == null || member.Thread.Messages.Any(message => message.Id > member.HiddenAfterMessageId)))
+        var unreadMessages = _db.InternalChatMessages.UnreadChatMessagesFor(userId.Value);
+        var rows = await ActiveAuthorizedMembers().VisibleChatThreadsFor(userId.Value)
             .OrderByDescending(member => member.Thread.LastMessageAt ?? member.Thread.CreatedAt)
             .Select(member => new
             {
@@ -96,15 +95,11 @@ public sealed partial class InternalChatController : ControllerBase
                     .Where(item => item.ThreadId == member.ThreadId && item.Role == "guest")
                     .Select(item => item.UserId)
                     .ToList(),
-                UnreadCount = _db.InternalChatMessages.Count(message => message.ThreadId == member.ThreadId
-                    && message.DeletedAt == null
-                    && message.AuthorUserId != userId
+                UnreadCount = unreadMessages.Count(message => message.ThreadId == member.ThreadId
                     && message.Id > (member.HistoryHiddenThroughMessageId ?? 0)
                     && message.Id > (member.LastReadMessageId ?? 0)),
-                FirstUnreadMessageId = _db.InternalChatMessages
+                FirstUnreadMessageId = unreadMessages
                     .Where(message => message.ThreadId == member.ThreadId
-                        && message.DeletedAt == null
-                        && message.AuthorUserId != userId
                         && message.Id > (member.HistoryHiddenThroughMessageId ?? 0)
                         && message.Id > (member.LastReadMessageId ?? 0))
                     .OrderBy(message => message.Id)
@@ -1043,11 +1038,7 @@ public sealed partial class InternalChatController : ControllerBase
     private int? CurrentUserId() => User.GetUserId();
 
     private IQueryable<InternalChatMember> ActiveAuthorizedMembers()
-        => _db.InternalChatMembers.AsNoTracking().Where(member => member.IsActive
-            && (member.Thread.Kind != InternalChatThreadKinds.Task || member.Role == "guest"
-                || member.Thread.TaskJournalItem!.AuthorUserId == member.UserId
-                || member.Thread.TaskJournalItem.AssigneeUserId == member.UserId
-                || member.Thread.TaskJournalItem.Participants.Any(participant => participant.UserId == member.UserId)));
+        => _db.InternalChatMembers.WhereAuthorizedChatMembership();
 
     private Task<bool> IsMemberAsync(int threadId, int userId, CancellationToken ct)
         => ActiveAuthorizedMembers().AnyAsync(member => member.ThreadId == threadId && member.UserId == userId, ct);
@@ -1127,7 +1118,7 @@ public sealed partial class InternalChatController : ControllerBase
 
     private static HashSet<int> TaskMemberIds(TaskJournalItem task)
     {
-        var ids = task.Participants.Where(participant => participant.UserId.HasValue).Select(participant => participant.UserId!.Value).ToHashSet();
+        var ids = task.Participants.Where(participant => !participant.IsObserverSubscription && participant.UserId.HasValue).Select(participant => participant.UserId!.Value).ToHashSet();
         if (task.AuthorUserId.HasValue) ids.Add(task.AuthorUserId.Value);
         if (task.AssigneeUserId.HasValue) ids.Add(task.AssigneeUserId.Value);
         return ids;
@@ -1173,10 +1164,8 @@ public sealed partial class InternalChatController : ControllerBase
 
     private async Task<(int Count, int? FirstMessageId)> GetUnreadSummaryAsync(int threadId, int userId, int? lastReadMessageId, int? hiddenThroughMessageId, CancellationToken ct)
     {
-        var summary = await _db.InternalChatMessages.AsNoTracking()
+        var summary = await _db.InternalChatMessages.UnreadChatMessagesFor(userId)
             .Where(message => message.ThreadId == threadId
-                && message.DeletedAt == null
-                && message.AuthorUserId != userId
                 && message.Id > (hiddenThroughMessageId ?? 0)
                 && message.Id > (lastReadMessageId ?? 0))
             .GroupBy(message => message.ThreadId)

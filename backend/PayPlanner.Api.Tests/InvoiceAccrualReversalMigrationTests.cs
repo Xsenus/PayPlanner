@@ -75,18 +75,12 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         await db.Database.MigrateAsync(previous);
         var now = DateTime.UtcNow;
         var invoice = new Invoice { Number = "SYN-REFUND-DEBIT", Date = now.Date };
-        var task = new TaskJournalItem
-        {
-            Title = "Synthetic refund",
-            ObjectName = invoice.Number,
-            DueAt = now.AddDays(1),
-            CreatedAt = now,
-            UpdatedAt = now,
-        };
         var receipt = Movement(MoneyOperationDirection.Income);
         var debit = Movement(MoneyOperationDirection.Expense);
-        db.AddRange(invoice, task, receipt, debit);
+        db.AddRange(invoice, receipt, debit);
         await db.SaveChangesAsync();
+        var task = new TaskJournalItem { Title = "Synthetic refund", ObjectName = invoice.Number, DueAt = now.AddDays(1) };
+        await TaskMigrationTestData.InsertHistoricalTaskAsync(db, task);
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO "BankLateInvoiceReceipts" ("MoneyOperationId", "InvoiceId", "RefundTaskId")
             VALUES ({receipt.Id}, {invoice.Id}, {task.Id})

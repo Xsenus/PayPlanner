@@ -15,6 +15,9 @@ type Params = {
   invoiceAccessKey?: string | null;
   loading?: boolean;
   resetOnClose?: boolean;
+  requirePreview?: boolean;
+  includeCompletedByDefault?: boolean;
+  onReconcile?: (task: TaskJournalItem) => void;
   onApplied: (result: TaskBillingBulkResult) => void;
 };
 
@@ -138,12 +141,16 @@ export function useTaskBulkBilling(params: Params) {
   const currentInspection = inspection?.operationId === snapshot?.operationId && inspection?.authorityRevision === authorityRef.current.revision ? inspection : null;
   const canSubmit = Boolean(snapshot && candidates.length && !refreshRequired && currentScope() && policyReady
     && (!allowContracts || contractMode === 'allowFutureClassification'));
+  const inspectedItems = currentInspection?.result?.items;
+  const eligibleIds = new Set(inspectedItems?.filter((item) => item.outcome === 'eligible').map((item) => item.id));
+  const approvable = params.requirePreview ? candidates.filter((task) => eligibleIds.has(task.id)) : candidates;
+  const canApply = canSubmit && approvable.length > 0;
   const startSelection = (selection: BillingSnapshot, identityKey: string) => {
     policyRequest.current += 1;
     setPolicy(null);
     setSnapshot({ ...selection, identityKey, operationId: ++operationId.current });
     setTarget('internal');
-    setIncludeCompleted(false);
+    setIncludeCompleted(live.current.includeCompletedByDefault ?? false);
     setAllowContracts(false);
     setOutcomes([]);
     setAttempted(false);
@@ -196,14 +203,15 @@ export function useTaskBulkBilling(params: Params) {
     }
   };
   const apply = async () => {
-    if (saving.current || !snapshot || !canSubmit) return;
+    if (saving.current || !snapshot || !canApply) return;
     saving.current = true; setBusy(true); setError('');
-    const fixed = candidates.map((task) => ({ ...task }));
+    const fixed = approvable.map((task) => ({ ...task }));
+    const excluded = params.requirePreview ? inspectedItems?.filter((item) => item.outcome !== 'eligible') : undefined;
     const owner = snapshot; const revision = authorityRef.current.revision;
     const fixedTarget = target; const fixedCompleted = includeCompleted; const fixedAllowContracts = allowContracts;
     try {
       if (!await confirm({ title: `Изменить учёт выбранных задач (${fixed.length})?`,
-        description: `Тип: ${fixedTarget === 'billable' ? 'платная' : 'неоплачиваемая / внутренняя'}. ${fixedCompleted ? 'Завершённые включены явно.' : 'Завершённые исключены.'} ${fixedAllowContracts ? 'Договорные задачи включены явно: меняется только дальнейший учёт; договор, его сумма и способ расчёта сохраняются. Задачи по фиксированной сумме не включаются в отдельный счёт.' : 'Договорные задачи исключены.'} Сервер проверит права, версии, счета и выплаты каждой строки.`, confirmLabel: 'Изменить учёт' })) return;
+        description: `Тип: ${fixedTarget === 'billable' ? 'платная' : 'неоплачиваемая / внутренняя'}. ${fixedCompleted ? 'Завершённые включены.' : 'Завершённые исключены.'} ${fixedAllowContracts ? 'Договорные задачи включены явно: меняется только дальнейший учёт; договор, его сумма и способ расчёта сохраняются. Задачи по фиксированной сумме не включаются в отдельный счёт.' : 'Договорные задачи исключены.'} Сервер проверит права, версии, счета и выплаты каждой строки.`, confirmLabel: 'Изменить учёт' })) return;
       if (!currentScope() || revision !== authorityRef.current.revision) return;
       // Recheck after confirmation: the administrator can revoke the policy while the question is open.
       const freshPolicy = await loadPolicy(owner);
@@ -216,6 +224,9 @@ export function useTaskBulkBilling(params: Params) {
       const result = checkedBillingResult(await apiService.bulkUpdateTaskJournalItems(billingPayload(fixed, fixedTarget, fixedCompleted, fixedAllowContracts)), fixed.map((task) => task.id));
       if (!mounted.current) return;
       const merged = new Map(outcomes.map((item) => [item.id, item]));
+      for (const item of excluded ?? []) {
+        if (item.outcome !== 'eligible') merged.set(item.id, { ...item, outcome: item.outcome });
+      }
       result.items.forEach((item) => merged.set(item.id, item));
       const unresolved = snapshot.tasks.filter((task) => {
         const outcome = merged.get(task.id)?.outcome;
@@ -317,7 +328,14 @@ export function useTaskBulkBilling(params: Params) {
       onIncludeCompleted={(value) => { setInspection(null); setIncludeCompleted(value); }}
       inspection={visibleIdentity ? currentInspection?.result ?? null : null}
       inspectionError={visibleIdentity ? currentInspection?.error ?? '' : ''} inspecting={inspecting}
-      onInspect={canSubmit ? () => void inspect() : undefined} onApply={() => void apply()} onRefresh={() => void refresh()}
+      requirePreview={params.requirePreview} onInspect={canSubmit ? () => void inspect() : undefined}
+      onApply={canApply ? () => void apply() : undefined} onRefresh={() => void refresh()}
+      onReconcile={params.onReconcile ? (task) => {
+        if (saving.current || !currentScope()) return;
+        policyRequest.current += 1;
+        setPolicy(null); setOpen(false); setInspection(null);
+        live.current.onReconcile?.(task);
+      } : undefined}
       onIncludeContractsInRetry={canIncludeContractsInRetry ? () => void refresh('includeContracts') : undefined}
       onIncludeCompletedInRetry={canIncludeCompletedInRetry ? () => void refresh('includeCompleted') : undefined}
       onIncludeBoth={canIncludeBoth ? includeBoth : undefined}

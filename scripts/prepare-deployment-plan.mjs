@@ -12,6 +12,8 @@ const actAnnualMigration = '20261111140010_AddActAnnualNumberingPostgreSql';
 const actAnnualReviewSha = '9178f693eb92ce8cd66a6825e12f32efbfc2c8ac876a24ed56c890ec9dcce918';
 const unifiedFirstMigration = '20261130180407_AddContractTerminationProcessesPostgreSql';
 const unifiedReviewSha = '7c59cd1631149441035d240fc2f50a6b928e99052100c6e07f064adfc0f0e3bc';
+const andreyReviewSha = '53a0947304176aebb049b8b87f200d5425635a4a435357d246747c3ca9c097a8';
+const andreyLastMigration = '20261203153001_AddTaskObserverSubscriptionsPostgres';
 const canonicalHash = value => sha256(canonicalBytes(value).subarray(0, -1));
 
 export function fileHash(path) {
@@ -60,16 +62,18 @@ export function reviewedActAnnual(root) {
 
 export function validateReviewedBaseline(baseline, root) {
   if (baseline.expectedMigration?.startsWith(unifiedFirstMigration + '+')) {
-    const reviewPath = join(root, 'scripts/deploy-unified-review.json');
+    const andrey = baseline.expectedMigration.endsWith('+' + andreyLastMigration);
+    const profile = andrey ? 'andrey' : 'unified';
+    const reviewPath = join(root, `scripts/deploy-${profile}-review.json`);
     const reviewBytes = readFileSync(reviewPath);
     assert.equal(sha256(reviewBytes), fileHash(reviewPath), 'Reviewed unified admission changed while reading');
     const review = JSON.parse(reviewBytes.toString('utf8'));
-    assert.equal(canonicalHash(review), unifiedReviewSha, 'Reviewed unified admission changed');
+    assert.equal(canonicalHash(review), andrey ? andreyReviewSha : unifiedReviewSha, 'Reviewed unified admission changed');
     assert.equal(review.schemaVersion, 1);
-    assert.equal(review.migrationIds.length, 37);
+    assert.equal(review.migrationIds.length, andrey ? 39 : 37);
     assert.equal(baseline.expectedMigration, review.migrationIds.join('+'), 'Exact reviewed unified migration set required');
     assert.equal(canonicalHash(baseline), review.baselineUtf8CanonicalSha256, 'Reviewed unified baseline differs');
-    const deltaPath = join(root, 'scripts/deploy-unified-delta.json');
+    const deltaPath = join(root, `scripts/deploy-${profile}-delta.json`);
     const deltaBytes = readFileSync(deltaPath);
     assert.equal(sha256(deltaBytes), fileHash(deltaPath), 'Reviewed unified schema changed while reading');
     assert.equal(sha256(Buffer.from(deltaBytes.toString('utf8').replaceAll('\r\n', '\n'))), review.schemaDeltaFileSha256,
@@ -162,7 +166,11 @@ export function createPlan({ root, archive, revision, operator, env = process.en
   assert.equal(operator.authoriseAutomaticMainDelivery, true, 'Private operator authorisation is required');
   const unifiedBaselinePath = join(root, 'scripts/deployment-baseline-unified.json');
   const baselinePath = existsSync(unifiedBaselinePath) ? unifiedBaselinePath : join(root, 'scripts/deployment-baseline-current.json');
-  const baseline = JSON.parse(readFileSync(baselinePath, 'utf8'));
+  const andreyBaselinePath = join(root, 'scripts/deployment-baseline-andrey.json');
+  const candidateCatalog = join(root, env.OUT_DIR || 'out', 'be', 'AppReleases', 'releases.json');
+  const andrey = existsSync(andreyBaselinePath) ? JSON.parse(readFileSync(andreyBaselinePath, 'utf8')) : null;
+  const baseline = andrey && existsSync(candidateCatalog) && fileHash(candidateCatalog) === andrey.expectedReleaseCatalogSha256
+    ? andrey : JSON.parse(readFileSync(baselinePath, 'utf8'));
   assert.equal(baseline.expectedProtectedTables.length, 16);
   assert.equal(baseline.expectedAddedProtectedTables.length, 0);
   validateReviewedBaseline(baseline, root);

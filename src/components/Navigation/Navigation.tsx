@@ -55,6 +55,8 @@ import {
 } from 'lucide-react';
 import { useTranslation } from '../../hooks/useTranslation';
 import { useToast } from '../../hooks/useToast';
+import { getAuthOperationEpoch } from '../../services/authService';
+import { placeMessenger, useMessengerPosition } from './useMessengerPosition';
 import { useAuth } from '../../contexts/AuthContext';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { Tab } from '../../types/tabs';
@@ -68,6 +70,7 @@ import {
 interface NavigationProps {
   activeTab: Tab;
   onTabChange: (tab: Tab) => void;
+  unreadSummary?: { newTasks: number; unreadMessages: number; newInvoices?: number };
 }
 
 const LS_KEY = 'pp.sidebar_collapsed';
@@ -150,7 +153,7 @@ function readSidebarExpanded(storageKey: string | null): Record<string, boolean>
   }
 }
 
-export default function Navigation({ activeTab, onTabChange }: NavigationProps) {
+export default function Navigation({ activeTab, onTabChange, unreadSummary }: NavigationProps) {
   const { t } = useTranslation();
   const toast = useToast();
   const { user, isAdmin } = useAuth();
@@ -389,6 +392,15 @@ export default function Navigation({ activeTab, onTabChange }: NavigationProps) 
         children: accountChildren,
       });
 
+      if (permissions.tasks.canView) {
+        items.push({
+          id: 'tasksWithoutInvoice',
+          tab: 'tasksWithoutInvoice',
+          label: 'Задачи без счёта',
+          icon: ClipboardList,
+        });
+      }
+
       items.push({
         id: 'installments',
         tab: 'installments' as Tab,
@@ -403,7 +415,7 @@ export default function Navigation({ activeTab, onTabChange }: NavigationProps) 
         { id: 'moneyCash' as Tab, label: 'Касса', icon: Banknote },
         { id: 'moneyCards' as Tab, label: 'Карты', icon: WalletCards },
         { id: 'moneyEMoney' as Tab, label: 'Электронные деньги', icon: WalletCards },
-        { id: 'moneyTotal' as Tab, label: 'Итого', icon: CircleDollarSign },
+        { id: 'moneyTotal' as Tab, label: t('moneyBalances') ?? 'Остатки и обороты', icon: CircleDollarSign },
       ];
 
       items.push({
@@ -434,7 +446,7 @@ export default function Navigation({ activeTab, onTabChange }: NavigationProps) 
       items.push({
         id: 'payments',
         tab: 'payments' as Tab,
-        label: 'Платежи',
+        label: t('paymentsJournal') ?? 'Журнал платежей',
         icon: Banknote,
         children: paymentsChildren,
       });
@@ -554,23 +566,6 @@ export default function Navigation({ activeTab, onTabChange }: NavigationProps) 
   const sidebarItems = useMemo(() => {
     return availableSidebarItems.map((item) => ({ ...item, label: customLabels[item.id]?.trim() || item.label }));
   }, [availableSidebarItems, customLabels]);
-  const navigationNodes = useMemo<SidebarNode[]>(() => {
-    const itemMap = new Map(sidebarItems.map((item) => [item.id, item]));
-    const groupMap = new Map(navigationGroups.map((group) => [group.id, group]));
-    return normalizeNavigationRootOrder(globalOrderIds, availableSidebarItemIds, navigationGroups)
-      .map((entryId): SidebarNode | null => {
-        const group = groupMap.get(entryId);
-        if (group) {
-          const items = group.itemIds
-            .map((itemId) => itemMap.get(itemId))
-            .filter((item): item is SidebarItem => item !== undefined && !hiddenItemIds.includes(item.id));
-          return items.length > 0 ? { type: 'group', id: group.id, label: group.name, items } : null;
-        }
-        const item = itemMap.get(entryId);
-        return item && !hiddenItemIds.includes(item.id) ? { type: 'item', item } : null;
-      })
-      .filter((node): node is SidebarNode => node !== null);
-  }, [availableSidebarItemIds, globalOrderIds, hiddenItemIds, navigationGroups, sidebarItems]);
 
   const [expandedSections, setExpandedSections] = useState(() => readSidebarExpanded(expandedStorageKey));
 
@@ -682,6 +677,41 @@ export default function Navigation({ activeTab, onTabChange }: NavigationProps) 
     // только фильтрует уже загруженный каталог и не должно повторять API-запросы.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id]);
+
+  const messengerPositionOwner = sidebarOwnerId === null ? null : `${sidebarOwnerId}:${getAuthOperationEpoch() ?? ''}`;
+  const { ready: messengerPositionReady, position: messengerPosition, save: saveMessengerPosition } = useMessengerPosition(messengerPositionOwner);
+  const navigationNodes = useMemo<SidebarNode[]>(() => {
+    const itemMap = new Map(sidebarItems.map((item) => [item.id, item]));
+    const groupMap = new Map(navigationGroups.map((group) => [group.id, group]));
+    const rootOrder = normalizeNavigationRootOrder(globalOrderIds, availableSidebarItemIds, navigationGroups);
+    return placeMessenger(rootOrder, messengerPosition)
+      .map((entryId): SidebarNode | null => {
+        const group = groupMap.get(entryId);
+        if (group) {
+          const items = placeMessenger(group.itemIds, messengerPosition)
+            .map((itemId) => itemMap.get(itemId))
+            .filter((item): item is SidebarItem => item !== undefined && !hiddenItemIds.includes(item.id));
+          return items.length > 0 ? { type: 'group', id: group.id, label: group.name, items } : null;
+        }
+        const item = itemMap.get(entryId);
+        return item && !hiddenItemIds.includes(item.id) ? { type: 'item', item } : null;
+      })
+      .filter((node): node is SidebarNode => node !== null);
+  }, [availableSidebarItemIds, globalOrderIds, hiddenItemIds, messengerPosition, navigationGroups, sidebarItems]);
+
+  const messengerGroup = navigationNodes.find((node) => node.type === 'group' && node.items.some((item) => item.id === 'messenger'));
+  const messengerSiblings = messengerGroup?.type === 'group'
+    ? messengerGroup.items.map((item) => item.id)
+    : navigationNodes.map((node) => node.type === 'group' ? node.id : node.item.id);
+  const messengerIndex = messengerSiblings.indexOf('messenger');
+
+  const moveMessenger = (offset: -1 | 1) => {
+    const anchorId = messengerSiblings[messengerIndex + offset];
+    if (!messengerPositionReady || messengerIndex < 0 || !anchorId) return;
+    void saveMessengerPosition({ anchorId, side: offset === -1 ? 'before' : 'after' }, () => {
+      toast.error('Не удалось сохранить положение мессенджера.', 'Меню');
+    });
+  };
 
   useEffect(() => {
     if (sidebarOwnerId === null || hiddenPreferencesOwnerId !== sidebarOwnerId) return;
@@ -974,7 +1004,16 @@ export default function Navigation({ activeTab, onTabChange }: NavigationProps) 
     const isChildActive = childItems.some((child) => child.id === activeTab);
     const isActive = isParentActive || isChildActive;
     const isExpanded = expandedSections[item.id] ?? false;
-    const badgeCount = item.id === 'payments' ? advanceDecisionCount : 0;
+    const badge = item.id === 'payments'
+      ? { count: advanceDecisionCount, label: 'Платежи, требующие разбора аванса', testId: 'advance-review-nav-badge' }
+      : item.id === 'tasks'
+        ? { count: unreadSummary?.newTasks ?? 0, label: 'Новые задачи', testId: 'new-tasks-nav-badge' }
+        : item.id === 'messenger'
+          ? { count: unreadSummary?.unreadMessages ?? 0, label: 'Непрочитанные сообщения', testId: 'unread-messages-nav-badge' }
+          : item.id === 'accounts'
+            ? { count: unreadSummary?.newInvoices ?? 0, label: 'Новые счета', testId: 'new-invoices-nav-badge' }
+            : null;
+    const badgeLabel = badge && badge.count > 0 ? `${badge.label}: ${badge.count}` : null;
 
     return (
       <li key={item.id} className="space-y-1">
@@ -993,7 +1032,8 @@ export default function Navigation({ activeTab, onTabChange }: NavigationProps) 
               if (hasChildren) toggleSection(item.id);
             }}
             aria-current={isActive ? 'page' : undefined}
-            title={item.label}
+            title={badgeLabel ? `${item.label} · ${badgeLabel}` : item.label}
+            aria-label={badgeLabel ? `${item.label}, ${badgeLabel}` : undefined}
             className={[
               'w-full flex items-center rounded-xl transition-all duration-200 select-none group relative',
               collapsed ? 'justify-center p-3' : nested ? 'gap-3 py-2.5 pl-9 pr-4' : 'gap-3 px-4 py-3',
@@ -1003,16 +1043,16 @@ export default function Navigation({ activeTab, onTabChange }: NavigationProps) 
             ].join(' ')}>
             <Icon className={['shrink-0 transition-transform group-hover:scale-110', collapsed ? 'h-6 w-6' : 'h-5 w-5'].join(' ')} />
             {!collapsed ? <span className="truncate text-sm font-medium">{item.label}</span> : null}
-            {badgeCount > 0 ? (
+            {badge && badgeLabel ? (
               <span
                 className={[
-                  'inline-flex min-w-5 items-center justify-center rounded-full bg-rose-500 px-1.5 text-[11px] font-bold leading-5 text-white shadow-sm shadow-rose-950/30',
-                  collapsed ? 'absolute right-2 top-2' : 'ml-auto mr-7',
+                  'inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-rose-600 px-1 text-[11px] font-bold leading-none tabular-nums text-white',
+                  collapsed ? 'absolute right-1 top-1' : hasChildren ? 'ml-auto mr-6' : 'ml-auto',
                 ].join(' ')}
-                title={`Платежи, требующие разбора аванса: ${badgeCount}`}
-                aria-label={`Платежи, требующие разбора аванса: ${badgeCount}`}
-                data-testid="advance-review-nav-badge">
-                {formatBadgeCount(badgeCount)}
+                title={badgeLabel}
+                aria-hidden="true"
+                data-testid={badge.testId}>
+                {formatBadgeCount(badge.count)}
               </span>
             ) : null}
             {isActive && !collapsed ? <div className="absolute right-0 top-1/2 h-8 w-1 -translate-y-1/2 rounded-l-full bg-white" /> : null}
@@ -1215,7 +1255,7 @@ export default function Navigation({ activeTab, onTabChange }: NavigationProps) 
                   const trigger = event.currentTarget;
                   if (collapsed) setCollapsed(false);
                   setMoreSectionsOpen((value) => {
-                    const next = !value;
+                    const next = collapsed || !value;
                     if (next) {
                       window.setTimeout(() => {
                         if (typeof trigger.scrollIntoView === 'function') {
@@ -1247,18 +1287,37 @@ export default function Navigation({ activeTab, onTabChange }: NavigationProps) 
                       const ItemIcon = item.icon;
                       const visible = !hiddenItemIds.includes(item.id);
                       return (
-                        <label
-                          key={item.id}
-                          className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-slate-200 hover:bg-slate-800">
-                          <SystemCheckbox
-                            type="checkbox"
-                            checked={visible}
-                            onChange={() => toggleItemVisibility(item.id)}
-                            className="h-4 w-4 rounded border-slate-500 bg-slate-800 text-blue-600 focus:ring-blue-500"
-                          />
-                          <ItemIcon className="h-4 w-4 shrink-0 text-slate-400" />
-                          <span className="truncate">{item.label}</span>
-                        </label>
+                        <div key={item.id} className="flex min-w-0 items-center rounded-lg text-sm text-slate-200 hover:bg-slate-800">
+                          <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-2 py-1.5">
+                            <SystemCheckbox
+                              type="checkbox"
+                              checked={visible}
+                              onChange={() => toggleItemVisibility(item.id)}
+                              className="h-4 w-4 rounded border-slate-500 bg-slate-800 text-blue-600 focus:ring-blue-500"
+                            />
+                            <ItemIcon className="h-4 w-4 shrink-0 text-slate-400" />
+                            <span className="truncate">{item.label}</span>
+                          </label>
+                          {item.id === 'messenger' && sidebarOwnerId !== null ? (
+                            <div className="flex shrink-0 items-center gap-0.5 pr-1" role="group" aria-label="Положение мессенджера">
+                              <button type="button" onClick={() => moveMessenger(-1)}
+                                disabled={!messengerPositionReady || messengerIndex <= 0}
+                                className="rounded p-1.5 text-slate-200 hover:bg-slate-700 focus-visible:outline focus-visible:outline-blue-400 disabled:opacity-35"
+                                aria-label="Поднять «Мессенджер»" title="Поднять">
+                                <ArrowUp className="h-4 w-4" aria-hidden="true" />
+                              </button>
+                              <button type="button" onClick={() => moveMessenger(1)}
+                                disabled={!messengerPositionReady || messengerIndex < 0 || messengerIndex >= messengerSiblings.length - 1}
+                                className="rounded p-1.5 text-slate-200 hover:bg-slate-700 focus-visible:outline focus-visible:outline-blue-400 disabled:opacity-35"
+                                aria-label="Опустить «Мессенджер»" title="Опустить">
+                                <ArrowDown className="h-4 w-4" aria-hidden="true" />
+                              </button>
+                              <span className="sr-only" role="status">
+                                {messengerIndex >= 0 && messengerPositionReady ? `Мессенджер: позиция ${messengerIndex + 1} из ${messengerSiblings.length}` : ''}
+                              </span>
+                            </div>
+                          ) : null}
+                        </div>
                       );
                     })}
                   </div>

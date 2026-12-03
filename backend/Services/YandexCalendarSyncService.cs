@@ -15,12 +15,16 @@ using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
+using PayPlanner.Api.Services.Tasks;
+using PayPlanner.Api.Services.Notifications;
 
 namespace PayPlanner.Api.Services;
 
-public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
+public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncService
 {
     // Keep this stored phase prefix stable so previously failed links remain recoverable.
+    // Prefix the stored CRM hash for a CalDAV-native event so writes can retain its iCalendar properties.
+    private const string NativeYandexHashPrefix = "native:";
     private const string DuplicateCleanupErrorPrefix = "Очистка дублей не завершена: ";
     private const string YandexEnabledKey = "auth.yandex.enabled";
     private const string YandexClientIdKey = "auth.yandex.clientId";
@@ -43,6 +47,7 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IDataProtector _tokenProtector;
     private readonly IExternalCalendarSyncCoordinator? _externalCalendarSyncCoordinator;
+    private readonly IRealtimeNotificationPublisher? _realtimePublisher;
     private readonly ILogger<YandexCalendarSyncService> _logger;
     private readonly HashSet<string> _calendarTimeZoneEnsured = [];
     private readonly HashSet<string> _calendarUrlsRefreshed = [];
@@ -64,13 +69,15 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
         IHttpClientFactory httpClientFactory,
         IDataProtectionProvider dataProtectionProvider,
         IExternalCalendarSyncCoordinator? externalCalendarSyncCoordinator,
-        ILogger<YandexCalendarSyncService> logger)
+        ILogger<YandexCalendarSyncService> logger,
+        IRealtimeNotificationPublisher? realtimePublisher = null)
     {
         _db = db;
         _configuration = configuration;
         _httpClientFactory = httpClientFactory;
         _tokenProtector = dataProtectionProvider.CreateProtector("PayPlanner.YandexCalendar.Tokens.v1");
         _externalCalendarSyncCoordinator = externalCalendarSyncCoordinator;
+        _realtimePublisher = realtimePublisher;
         _logger = logger;
     }
 
@@ -560,24 +567,37 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
             await AddLogAsync(connection.Id, null, null, "system", "ensure-calendars", "error", "Не удалось подготовить календари сотрудников в Яндекс.Календаре.", ex.Message, cancellationToken);
             // Don't fan a connection-wide failure out into one error per task.
             connection.UpdatedAt = DateTime.UtcNow;
-            await _db.SaveChangesAsync(cancellationToken);
+            await SaveYandexConnectionBatchAsync(connection.Id, cancellationToken);
             return new ConnectionSyncResult(0, 0, errors);
         }
 
         try
         {
-            importedEvents += await ImportYandexChangesAsync(connection, forceFull, visibility, cancellationToken);
+            importedEvents += await ImportYandexChangesAsync(connection, visibility, cancellationToken);
+            if (importedEvents > 0 && _realtimePublisher is not null)
+            {
+                await _realtimePublisher.PublishTaskJournalChangedAsync(cancellationToken);
+            }
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             errors++;
             connection.LastError = Trim(ex.Message, 2000);
             await AddLogAsync(connection.Id, null, null, "yandex-to-crm", "import", "error", "Не удалось загрузить изменения из Яндекс.Календаря.", ex.Message, cancellationToken);
+            connection.LastIncrementalSyncAt = DateTime.UtcNow;
+            connection.UpdatedAt = DateTime.UtcNow;
+            await SaveYandexConnectionBatchAsync(connection.Id, cancellationToken);
+            return new ConnectionSyncResult(0, importedEvents, errors);
         }
 
         // Export pages are no-tracking database reads. Preserve imported changes
         // before reading them back for export.
-        await _db.SaveChangesAsync(cancellationToken);
+        await SaveYandexConnectionBatchAsync(connection.Id, cancellationToken);
+        visibility = await ResolveConnectionCalendarVisibilityAsync(connection.UserId, cancellationToken);
+        if (visibility is null || !await IsYandexConnectionActiveAsync(connection.Id, cancellationToken))
+        {
+            return new ConnectionSyncResult(0, importedEvents, errors);
+        }
         var settings = await LoadCalendarSyncSettingsAsync(cancellationToken);
         errors += await DeleteLinksOutsideSyncWindowAsync(connection, cancellationToken);
 
@@ -634,7 +654,7 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
             }
 
             // Preserve successful batches before a later failure or cancellation.
-            await _db.SaveChangesAsync(cancellationToken);
+            await SaveYandexConnectionBatchAsync(connection.Id, cancellationToken);
             foreach (var link in CalendarSyncTaskPager.DetachSavedBatch<YandexCalendarTaskLink, YandexCalendarSyncLog>(_db, preservedTracking, ownedEntities))
             {
                 link.Connection?.TaskLinks.Remove(link);
@@ -658,8 +678,25 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
             }
         }
         connection.UpdatedAt = now;
-        await _db.SaveChangesAsync(cancellationToken);
+        await SaveYandexConnectionBatchAsync(connection.Id, cancellationToken);
         return new ConnectionSyncResult(processedTasks, importedEvents, errors);
+    }
+
+    private async Task SaveYandexConnectionBatchAsync(int connectionId, CancellationToken cancellationToken)
+    {
+        if (!_db.Database.IsSqlite())
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+            return;
+        }
+
+        if (!_db.ChangeTracker.HasChanges()) return;
+
+        // Acquire the SQLite write lock before flushing a batch. A concurrent
+        // import uses the same transaction mode for its task and event link.
+        await using var transaction = await BeginYandexImportTransactionAsync(connectionId, cancellationToken);
+        await _db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
     }
 
     private async Task SyncSingleTaskAsync(int userId, int taskId, CancellationToken cancellationToken)
@@ -801,7 +838,7 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
         }
     }
 
-    private async Task<int> ImportYandexChangesAsync(YandexCalendarConnection connection, bool forceFull, DataVisibilityAccess? visibility, CancellationToken cancellationToken)
+    private async Task<int> ImportYandexChangesAsync(YandexCalendarConnection connection, DataVisibilityAccess? visibility, CancellationToken cancellationToken)
     {
         if (visibility is null) return 0;
         var imported = 0;
@@ -811,14 +848,19 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
             // Access cleanup can delete a tracked calendar before the import phase.
             if (_db.Entry(calendar).State == EntityState.Deleted) continue;
             var events = await ListYandexEventsAsync(accessToken, calendar, cancellationToken);
-            foreach (var eventPage in events.Chunk(CalendarSyncTaskPager.PageSize))
+            var knownEvents = await ReadMissingYandexEventsAsync(connection, calendar, accessToken, events, cancellationToken);
+            foreach (var eventPage in events.Concat(knownEvents).Chunk(CalendarSyncTaskPager.PageSize))
             {
+                visibility = await ResolveConnectionCalendarVisibilityAsync(connection.UserId, cancellationToken);
+                if (visibility is null || !await IsYandexConnectionActiveAsync(connection.Id, cancellationToken)) return imported;
+                var taskAccess = await ResolveYandexTaskAccessAsync(connection.UserId, cancellationToken);
                 // Resolve only after the existing link/conflict guards. This lookup
                 // belongs to at most 500 events and never survives the import page.
                 var importTimeZones = new Dictionary<int, TimeZoneInfo>();
+                var links = await LoadYandexImportLinksAsync(connection, calendar, eventPage, cancellationToken);
                 foreach (var yandexEvent in eventPage)
                 {
-                    if (await ApplyYandexEventAsync(connection, calendar, yandexEvent, accessToken, cancellationToken, importTimeZones, visibility))
+                    if (await ApplyYandexEventAsync(connection, calendar, yandexEvent, accessToken, cancellationToken, importTimeZones, visibility, taskAccess, links))
                     {
                         imported++;
                     }
@@ -841,22 +883,22 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
         string accessToken,
         CancellationToken cancellationToken,
         Dictionary<int, TimeZoneInfo> importTimeZones,
-        DataVisibilityAccess visibility)
+        DataVisibilityAccess visibility,
+        YandexTaskAccess? taskAccess,
+        YandexImportLinks links)
     {
-        var taskId = yandexEvent.PayPlannerTaskId;
-        YandexCalendarTaskLink? link = null;
-        if (taskId.HasValue)
+        var link = links.ByEvent.GetValueOrDefault(yandexEvent.Id);
+        if (link is null && yandexEvent.PayPlannerTaskId is int taskId &&
+            links.ByTask.TryGetValue(taskId, out var markedLink))
         {
-            link = await _db.YandexCalendarTaskLinks
-                .Include(item => item.TaskJournalItem)
-                .ThenInclude(item => item!.Participants)
-                .FirstOrDefaultAsync(item => item.ConnectionId == connection.Id && item.TaskJournalItemId == taskId.Value, cancellationToken);
+            link = markedLink;
 
             if (link?.TaskJournalItem is not null && !CanSyncTaskForConnection(connection, link.TaskJournalItem, visibility))
             {
                 return false;
             }
-            if (link is not null && !IsLinkedYandexEvent(link, calendar.YandexCalendarId, yandexEvent.Id))
+            if (link is not null && yandexEvent.PayPlannerHash is not null &&
+                !IsLinkedYandexEvent(link, calendar.YandexCalendarId, yandexEvent.Id))
             {
                 if (yandexEvent.Deleted)
                 {
@@ -897,117 +939,25 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
             }
         }
 
-        link ??= await _db.YandexCalendarTaskLinks
-            .Include(item => item.TaskJournalItem)
-            .ThenInclude(item => item!.Participants)
-            .FirstOrDefaultAsync(item =>
-                item.YandexCalendarId == calendar.YandexCalendarId &&
-                item.YandexEventId == yandexEvent.Id &&
-                item.ConnectionId == connection.Id,
-                cancellationToken);
+        if (link is not null && !IsLinkedYandexEvent(link, calendar.YandexCalendarId, yandexEvent.Id))
+        {
+            link = null;
+        }
 
-        if (link?.TaskJournalItem is null || !CanSyncTaskForConnection(connection, link.TaskJournalItem, visibility))
+        if (link is null)
+        {
+            return await TryCreateTaskFromYandexAsync(connection, calendar, yandexEvent, taskAccess,
+                visibility, importTimeZones, cancellationToken);
+        }
+
+        if (link.TaskJournalItem is null || !CanSyncTaskForConnection(connection, link.TaskJournalItem, visibility))
         {
             return false;
         }
 
-        if (yandexEvent.Deleted)
-        {
-            link.SyncStatus = "detached";
-            link.LastDirection = "yandex-to-crm";
-            link.LastSyncedAt = DateTime.UtcNow;
-            link.UpdatedAt = DateTime.UtcNow;
-            await AddLogAsync(connection.Id, calendar.Id, link.TaskJournalItemId, "yandex-to-crm", "detach", "success", "Событие удалено в Яндекс.Календаре, связь с задачей помечена как отключённая.", null, cancellationToken);
-            return true;
-        }
-
-        var nextHash = BuildYandexHash(yandexEvent);
-        if (string.Equals(link.LastYandexHash, nextHash, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        if (connection.ConflictResolutionMode == "crmWins")
-        {
-            link.LastYandexHash = nextHash;
-            link.LastDirection = "yandex-to-crm";
-            link.LastSyncedAt = DateTime.UtcNow;
-            link.UpdatedAt = DateTime.UtcNow;
-            await AddLogAsync(connection.Id, calendar.Id, link.TaskJournalItemId, "yandex-to-crm", "skip", "success", "Изменения в Яндекс.Календаре прочитаны, но правило конфликтов оставляет CRM главным источником.", null, cancellationToken);
-            return false;
-        }
-
-        var task = link.TaskJournalItem;
-        var changed = false;
-        var changes = new List<string>();
-        var timeZone = await ResolveTaskTimeZoneAsync(connection, calendar, task, cancellationToken, importTimeZones: importTimeZones, knownVisibility: visibility);
-        var importedStartAt = yandexEvent.StartAt.HasValue ? CalendarTimeZoneHelper.NormalizeUtcInstant(yandexEvent.StartAt.Value) : (DateTime?)null;
-        var importedEndAt = yandexEvent.EndAt.HasValue ? CalendarTimeZoneHelper.NormalizeUtcInstant(yandexEvent.EndAt.Value) : (DateTime?)null;
-        if (importedStartAt.HasValue && task.DueAt != importedStartAt.Value)
-        {
-            changes.Add($"Срок: {FormatLogDateTime(task.DueAt, timeZone)} → {FormatLogDateTime(importedStartAt.Value, timeZone)}");
-            task.DueAt = importedStartAt.Value;
-            changed = true;
-        }
-
-        if (importedStartAt.HasValue && importedEndAt.HasValue)
-        {
-            var minutes = Math.Max(15, (int)Math.Round((importedEndAt.Value - importedStartAt.Value).TotalMinutes));
-            if (task.PlannedDurationMinutes != minutes)
-            {
-                changes.Add($"Длительность: {FormatDuration(task.PlannedDurationMinutes)} → {FormatDuration(minutes)}");
-                task.PlannedDurationMinutes = minutes;
-                changed = true;
-            }
-        }
-
-        var importedStatus = ResolveStatusFromSummary(yandexEvent.Summary);
-        var importedStatusWouldReopenClosedTask =
-            (string.Equals(task.Status, "done", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(task.Status, "cancelled", StringComparison.OrdinalIgnoreCase)) &&
-            !string.Equals(importedStatus, "done", StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(importedStatus, "cancelled", StringComparison.OrdinalIgnoreCase);
-        if (!string.IsNullOrWhiteSpace(importedStatus) &&
-            task.Status != importedStatus &&
-            !importedStatusWouldReopenClosedTask)
-        {
-            changes.Add($"Статус: {FormatTaskStatus(task.Status)} → {FormatTaskStatus(importedStatus)}");
-            task.Status = importedStatus;
-            changed = true;
-        }
-
-        var importedTitle = StripStatusPrefix(yandexEvent.Summary);
-        if (!string.IsNullOrWhiteSpace(importedTitle) && !string.Equals(task.Title, importedTitle, StringComparison.Ordinal))
-        {
-            changes.Add($"Название: «{task.Title}» → «{Trim(importedTitle, 500)}»");
-            task.Title = Trim(importedTitle, 500);
-            changed = true;
-        }
-
-        if (!changed)
-        {
-            link.LastYandexHash = nextHash;
-            return false;
-        }
-
-        task.UpdatedAt = DateTime.UtcNow;
-        link.YandexEtag = yandexEvent.Etag ?? link.YandexEtag;
-        link.LastYandexHash = nextHash;
-        link.LastCrmHash = BuildCrmHash(task, timeZone);
-        link.LastDirection = "yandex-to-crm";
-        link.LastSyncedAt = DateTime.UtcNow;
-        link.UpdatedAt = DateTime.UtcNow;
-        await AddLogAsync(connection.Id, calendar.Id, task.Id, "yandex-to-crm", "update-task", "success", "Изменения из Яндекс.Календаря применены к задаче.", string.Join("; ", changes), cancellationToken);
-        if (_externalCalendarSyncCoordinator is not null)
-        {
-            await _db.SaveChangesAsync(cancellationToken);
-            await _externalCalendarSyncCoordinator.SyncTaskForConnectedUsersAsync(
-                task.Id,
-                ExternalCalendarSyncCoordinator.YandexProvider,
-                cancellationToken);
-        }
-
-        return true;
+        await QueueYandexReviewAsync(connection, calendar, link, yandexEvent,
+            links.PendingVersions.GetValueOrDefault(link.TaskJournalItemId), importTimeZones, visibility, cancellationToken);
+        return false;
     }
 
     private async Task UpsertYandexEventForTaskAsync(
@@ -1037,6 +987,21 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
                 .FirstOrDefaultAsync(item => item.ConnectionId == connection.Id && item.TaskJournalItemId == task.Id, cancellationToken)
             : knownLinks.GetValueOrDefault(task.Id);
 
+        if (link?.SyncStatus == TaskDeadlinePolicy.CalendarPendingStatus)
+        {
+            if (await TaskDeadlinePolicy.HasPendingCalendarRequestAsync(_db, task.Id, connection.UserId, cancellationToken)) return;
+            link.SyncStatus = "active";
+            link.LastCrmHash = IsNativeYandexLink(link) ? NativeYandexHashPrefix : null;
+        }
+
+        if (link is not null && link.SyncStatus is (YandexReviewStatus or YandexDetachedStatus))
+        {
+            return;
+        }
+
+        var native = link?.SyncStatus == "active" && IsNativeYandexLink(link);
+        if (native) crmHash = NativeYandexHashPrefix + crmHash;
+
         if (link is not null
             && string.Equals(link.LastCrmHash, crmHash, StringComparison.Ordinal)
             && string.Equals(link.SyncStatus, "active", StringComparison.Ordinal))
@@ -1055,9 +1020,12 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
             eventId = $"payplanner-task-{task.Id}-{GenerateToken(10)}";
         }
 
-        var eventUrl = BuildEventUrl(calendar.CalendarUrl, eventId);
-        var ics = BuildIcsEvent(connection, task, externalComments, eventId, crmHash, timeZone);
-        var result = await PutYandexEventAsync(accessToken, eventUrl, ics, cancellationToken);
+        var eventUrl = link?.SyncStatus == "active" && IsYandexEventInCalendar(calendar.CalendarUrl, link.YandexEventUrl)
+            ? link.YandexEventUrl!
+            : BuildEventUrl(calendar.CalendarUrl, eventId);
+        var nativeEvent = native ? await PrepareNativeYandexWriteAsync(calendar, link!, accessToken, task, timeZone, cancellationToken) : null;
+        var ics = nativeEvent?.RawIcs ?? BuildIcsEvent(connection, task, externalComments, eventId, crmHash, timeZone);
+        var result = await PutYandexEventAsync(accessToken, eventUrl, ics, link?.SyncStatus == "active" ? link.YandexEtag : null, cancellationToken);
         var created = link is null || link.SyncStatus == "detached" || string.IsNullOrWhiteSpace(link.YandexEventUrl);
         if (link is null)
         {
@@ -1091,7 +1059,9 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
         link.YandexEventUrl = eventUrl;
         link.YandexEtag = result.Etag;
         link.LastCrmHash = crmHash;
-        link.LastYandexHash = BuildYandexHashFromTask(task, externalComments, eventId, timeZone);
+        link.LastYandexHash = nativeEvent is null
+            ? BuildYandexHashFromTask(task, externalComments, eventId, timeZone)
+            : BuildYandexVersion(nativeEvent);
         link.LastDirection = "crm-to-yandex";
         link.SyncStatus = "active";
         link.LastError = null;
@@ -1342,7 +1312,7 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
             {
                 query = query.Where(item =>
                     (item.AssigneeUserId.HasValue && visibleUserIds.Contains(item.AssigneeUserId.Value)) ||
-                    item.Participants.Any(participant => participant.UserId.HasValue && visibleUserIds.Contains(participant.UserId.Value)));
+                    item.Participants.Any(participant => !participant.IsObserverSubscription && participant.UserId.HasValue && visibleUserIds.Contains(participant.UserId.Value)));
             }
         }
 
@@ -1649,7 +1619,8 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
             ? []
             : await _db.YandexCalendarSyncLogs
                 .AsNoTracking()
-                .Where(item => item.ConnectionId == connection.Id)
+                .Where(item => item.ConnectionId == connection.Id &&
+                    (item.Operation != YandexReviewOperation || item.Status == "accepted" || item.Status == "rejected"))
                 .OrderByDescending(item => item.CreatedAt)
                 .Take(20)
                 .Select(item => new YandexCalendarSyncLogDto
@@ -1675,6 +1646,7 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
             CallbackUrl = BuildAbsoluteUrl(request, "/api/yandex-calendar/auth/callback"),
             Connection = connection is null ? null : MapConnection(connection, calendarSettings),
             RecentLogs = logs,
+            PendingChanges = connection is null ? [] : await LoadYandexReviewsAsync(connection, cancellationToken),
         };
     }
 
@@ -1992,9 +1964,13 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
         return await SendYandexDeleteAsync(request, cancellationToken);
     }
 
-    private async Task<YandexEventWriteResult> PutYandexEventAsync(string accessToken, string eventUrl, string ics, CancellationToken cancellationToken)
+    private async Task<YandexEventWriteResult> PutYandexEventAsync(string accessToken, string eventUrl, string ics, string? etag, CancellationToken cancellationToken)
     {
         using var request = BuildYandexRequest(HttpMethod.Put, eventUrl, accessToken, ics, "text/calendar; charset=utf-8");
+        if (EntityTagHeaderValue.TryParse(etag, out var expectedVersion) && expectedVersion != EntityTagHeaderValue.Any)
+        {
+            request.Headers.IfMatch.Add(expectedVersion);
+        }
         var client = _httpClientFactory.CreateClient();
         using var response = await client.SendAsync(request, cancellationToken);
         var payload = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -2304,7 +2280,7 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
                 continue;
             }
 
-            var properties = ParseIcsProperties(data);
+            var properties = ParseYandexEventProperties(data);
             var uid = properties.GetValueOrDefault("UID");
             if (string.IsNullOrWhiteSpace(uid))
             {
@@ -2314,16 +2290,20 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
             var eventUrl = href is null
                 ? BuildEventUrl(fallbackCalendarUrl, uid)
                 : href.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? href : $"{CalDavBaseUrl}{href}";
+            if (!IsYandexEventInCalendar(fallbackCalendarUrl, eventUrl) || uid.Length > 256)
+            {
+                continue;
+            }
+
             result.Add(new YandexEventItem(
-                uid,
-                eventUrl,
-                etag,
+                uid, eventUrl, etag,
                 string.Equals(properties.GetValueOrDefault("STATUS"), "CANCELLED", StringComparison.OrdinalIgnoreCase),
                 properties.GetValueOrDefault("SUMMARY"),
-                ReadIcsDate(properties.GetValueOrDefault("DTSTART")),
-                ReadIcsDate(properties.GetValueOrDefault("DTEND")),
+                ReadYandexEventDate(properties, "DTSTART"),
+                ReadYandexEventDate(properties, "DTEND"),
                 ReadPayPlannerTaskId(properties),
-                properties.GetValueOrDefault("X-PAYPLANNER-HASH")));
+                properties.GetValueOrDefault("X-PAYPLANNER-HASH"),
+                properties.GetValueOrDefault("DESCRIPTION"), data));
         }
 
         return result;
@@ -2500,7 +2480,7 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
         }
 
         var description = properties.GetValueOrDefault("DESCRIPTION");
-        var match = description is null ? null : Regex.Match(description, @"PayPlanner Task #(?<id>\d+)", RegexOptions.IgnoreCase);
+        var match = description is null ? null : Regex.Match(description, @"\APayPlanner Task #(?<id>\d+)(?:\r?\n|$)", RegexOptions.IgnoreCase);
         return match?.Success == true && int.TryParse(match.Groups["id"].Value, out id) ? id : null;
     }
 
@@ -2543,15 +2523,16 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
         return Sha256($"{task.Id}|{task.Title}|{task.Description}|{task.Result}|{task.Status}|{task.Priority}|{CalendarTimeZoneHelper.ToExternalUtc(task.DueAt, timeZone):O}|{task.PlannedDurationMinutes}|{task.AssigneeUserId}|{task.AssigneeName}|{timeZone.Id}|{commentsHash}");
     }
 
-    private static string BuildYandexHash(YandexEventItem item)
-        => Sha256($"{item.Id}|{item.Summary}|{item.Deleted}|{item.StartAt:O}|{item.EndAt:O}|{item.PayPlannerHash}");
-
-    private static string BuildYandexHashFromTask(
-        TaskJournalItem task,
-        IReadOnlyCollection<TaskJournalComment> externalComments,
-        string eventId,
-        TimeZoneInfo timeZone)
-        => Sha256($"{eventId}|[{StatusLabel(task.Status)}] {task.Title}|False|{CalendarTimeZoneHelper.ToExternalUtc(task.DueAt, timeZone):O}|{CalendarTimeZoneHelper.ToExternalUtc(task.DueAt, timeZone).AddMinutes(Math.Max(15, task.PlannedDurationMinutes)):O}|{BuildCrmHash(task, timeZone, externalComments)}");
+    private static string BuildYandexHashFromTask(TaskJournalItem task,
+        IReadOnlyCollection<TaskJournalComment> externalComments, string eventId, TimeZoneInfo timeZone)
+    {
+        var dueAt = CalendarTimeZoneHelper.ToExternalUtc(task.DueAt, timeZone);
+        var start = new DateTime(dueAt.Ticks - dueAt.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+        return BuildYandexVersion(new YandexEventItem(eventId, "", null, false,
+            $"[{StatusLabel(task.Status)}] {task.Title}", new(start, true, null),
+            new(start.AddMinutes(Math.Max(15, task.PlannedDurationMinutes)), true, null),
+            task.Id, BuildCrmHash(task, timeZone, externalComments), BuildEventDescription(task, externalComments)));
+    }
 
     private static string Sha256(string value)
         => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
@@ -2766,12 +2747,12 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
             return true;
         }
 
-        return task.Participants.Any(participant => participant.UserId.HasValue && visibility.VisibleUserIds.Contains(participant.UserId.Value))
+        return task.Participants.Any(participant => !participant.IsObserverSubscription && participant.UserId.HasValue && visibility.VisibleUserIds.Contains(participant.UserId.Value))
             || TaskBelongsToUser(task, connection.UserId);
     }
 
     private static bool TaskBelongsToUser(TaskJournalItem task, int userId)
-        => task.AssigneeUserId == userId || task.Participants.Any(item => item.UserId == userId);
+        => task.AssigneeUserId == userId || task.Participants.Any(item => !item.IsObserverSubscription && item.UserId == userId);
 
     private static DateTime? NormalizeSyncFromDate(DateTime? value)
         => value?.Date;
@@ -3145,7 +3126,7 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
             $"Подключение: {(connection.IsEnabled ? "включено" : "выключено")}",
             $"Синхронизация: {(connection.SyncEnabled ? "включена" : "выключена")}",
             $"Режим календарей: {FormatCalendarMode(connection.CalendarMode)}",
-            $"Правило конфликтов: {FormatYandexConflictMode(connection.ConflictResolutionMode)}",
+            "Правки связанных событий требуют подтверждения в CRM",
         };
 
         parts.Add(connection.SyncFromDate.HasValue
@@ -3227,6 +3208,6 @@ public sealed class YandexCalendarSyncService : IYandexCalendarSyncService
     {
         public bool IsSuccessStatusCode => (int)StatusCode is >= 200 and <= 299;
     }
-    private sealed record YandexEventItem(string Id, string EventUrl, string? Etag, bool Deleted, string? Summary, DateTime? StartAt, DateTime? EndAt, int? PayPlannerTaskId, string? PayPlannerHash);
+    private sealed record YandexEventItem(string Id, string EventUrl, string? Etag, bool Deleted, string? Summary, YandexEventDate? Start, YandexEventDate? End, int? PayPlannerTaskId, string? PayPlannerHash, string? Description, string? RawIcs = null);
     private sealed record ConnectionSyncResult(int ProcessedTasks, int ImportedEvents, int ErrorCount);
 }

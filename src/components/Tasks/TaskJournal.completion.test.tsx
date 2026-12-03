@@ -407,7 +407,8 @@ describe('TaskJournal', () => {
       assigneeName: 'Исполнитель',
       result,
       participants: [{ userId: 7, role: 'assignee', displayName: 'Исполнитель', approvalStatus: 'pending' }],
-    })], { settings: { taskCardWindowMode, requireCompletionApproval: true, completionApprovalReviewerUserId: 8,
+      completionApprovalRequired: true,
+    })], { settings: { taskCardWindowMode, completionApprovalMode: 'selected', completionApprovalReviewerUserId: 8,
       executorCompletionAllowedUserIds: [7] } });
 
     await openFirstTaskForEdit();
@@ -420,6 +421,45 @@ describe('TaskJournal', () => {
       status: 'onApproval', result,
     })));
     expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+  });
+
+  it.each(['legacy', 'modern'] as const)('requires an explicit reason for the exception in the %s card', async (taskCardWindowMode) => {
+    authState.isAdmin = true;
+    authState.user = { id: 1, fullName: 'Администратор', email: 'admin@example.com' };
+    await renderJournal([createTask({
+      status: 'inProgress', authorUserId: 1, assigneeUserId: 7, result: 'Результат готов.',
+      completionApprovalRequired: true,
+    })], { settings: { taskCardWindowMode, completionApprovalMode: 'selected', canCompleteWithoutApproval: true } });
+
+    await openFirstTaskForEdit();
+    const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
+    expect(within(card).getAllByRole('button', { name: 'Отправить на согласование' }).length).toBeGreaterThan(0);
+    fireEvent.click(within(card).getByRole('button', { name: 'Завершить без согласования' }));
+    const confirm = await screen.findByRole('button', { name: 'Подтвердить завершение без согласования' });
+    fireEvent.click(confirm);
+    expect(await screen.findByText('Укажите причину завершения без согласования.')).toBeTruthy();
+    expect(apiMock.completeTaskWithoutApproval).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Причина завершения без согласования'), { target: { value: ' Решение принято лично. ' } });
+    fireEvent.click(confirm);
+    await waitFor(() => expect(apiMock.completeTaskWithoutApproval).toHaveBeenCalledExactlyOnceWith(
+      101, 'Решение принято лично.', 'Результат готов.',
+    ));
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+  });
+
+  it.each(['legacy', 'modern'] as const)('keeps an administrator executor in approval in the %s card', async (taskCardWindowMode) => {
+    authState.isAdmin = true;
+    authState.user = { id: 1, fullName: 'Администратор', email: 'admin@example.com' };
+    await renderJournal([createTask({
+      status: 'inProgress', authorUserId: 1, assigneeUserId: 1, result: 'Результат готов.',
+      completionApprovalRequired: true,
+    })], { settings: { taskCardWindowMode, completionApprovalMode: 'selected', canCompleteWithoutApproval: true } });
+
+    await openFirstTaskForEdit();
+    const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
+    expect(within(card).queryByRole('button', { name: 'Завершить без согласования' })).toBeNull();
+    expect(within(card).getAllByRole('button', { name: 'Отправить на согласование' }).length).toBeGreaterThan(0);
+    expect(within(card).queryByRole('option', { name: 'Готово' })).toBeNull();
   });
 
   it('sends a self-assigned task to approval from the journal despite direct completion permission', async () => {

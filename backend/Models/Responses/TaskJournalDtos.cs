@@ -29,6 +29,7 @@ public class TaskJournalItemDto
     public string AuthorName { get; set; } = string.Empty;
     public string DueAt { get; set; } = string.Empty;
     public string? ApprovalDueAt { get; set; }
+    public bool? CompletionApprovalRequired { get; set; }
     public int PlannedDurationMinutes { get; set; } = 60;
     public bool ContractorPaymentEnabled { get; set; }
     public decimal? ContractorPaymentAmount { get; set; }
@@ -163,6 +164,7 @@ public class TaskJournalCommentDto
 public class TaskJournalDeadlineChangeRequestDto
 {
     public int Id { get; set; }
+    public bool RequiresIndependentReviewer { get; set; }
     public int TaskJournalItemId { get; set; }
     public int? RequestedByUserId { get; set; }
     public string RequestedByName { get; set; } = string.Empty;
@@ -334,10 +336,18 @@ public class TaskJournalSettingsDto
 {
     public bool RestrictExecutorEditing { get; set; } = true;
     public bool AllowExecutorDeadlineChangeRequests { get; set; } = true;
+    public bool RestrictExecutorDeadlineChanges { get; set; }
+    public int? DeadlineChangeReviewerUserId { get; set; }
     public List<int> ExecutorCompletionAllowedUserIds { get; set; } = [];
     public bool RequireCompletionApproval { get; set; }
+    public string CompletionApprovalMode { get; set; } = "off";
+    public bool CompletionApprovalRequiredForCurrentUser { get; set; }
+    public bool CanCompleteWithoutApproval { get; set; }
+    public List<int> CompletionApprovalRequiredUserIds { get; set; } = [];
     public int? CompletionApprovalReviewerUserId { get; set; }
     public bool RequireCompletionResult { get; set; } = true;
+    public TaskOverdueEscalationSettingsDto? OverdueEscalation { get; set; }
+    public List<int>? ObserverManagerRoleIds { get; set; }
     public bool DailyOverdueReminderEnabled { get; set; } = true;
     public bool BirthdayTaskAutomationEnabled { get; set; }
     public bool EmployeeBirthdayTaskAutomationEnabled { get; set; }

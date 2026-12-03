@@ -10,6 +10,7 @@ using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Banking;
 using PayPlanner.Api.Services.Invoices;
+using PayPlanner.Api.Services.Payments;
 
 namespace PayPlanner.Api.Controllers;
 
@@ -697,72 +698,72 @@ public class CashOrdersController : ControllerBase
     public async Task<IActionResult> CreateFromPayment(int paymentId, CancellationToken ct)
     {
         if (await RequirePaymentsPermissionAsync(static permission => permission.CanCreate, ct) is { } forbidden)
-        {
             return forbidden;
-        }
+        if (User.GetUserId() is not int actorId || actorId <= 0) return Unauthorized();
 
-        var visibility = await ResolvePaymentsVisibilityAsync(ct);
-        if (visibility is null)
+        try
         {
-            return Forbid();
+            await using var lease = await BalanceApplicationLease.BeginAsync(_db, actorId, ct);
+            if (await RequirePaymentsPermissionAsync(static permission => permission.CanCreate, ct) is { } changedPermission)
+                return changedPermission;
+            var visibility = await ResolvePaymentsVisibilityAsync(ct);
+            if (visibility is null) return Forbid();
+
+            var payments = CompanyPayments.AsNoTracking().ApplyPaymentVisibility(visibility);
+            if (!await payments.AnyAsync(item => item.Id == paymentId, ct)) return NotFound();
+            await lease.LockPaymentAsync(paymentId, ct);
+
+            var payment = await payments
+                .Include(item => item.Client)
+                .Include(item => item.ExpenseClient)
+                .Include(item => item.LegalEntity)
+                .Include(item => item.ExpenseLegalEntity)
+                .Include(item => item.PaymentSource)
+                .FirstOrDefaultAsync(item => item.Id == paymentId, ct);
+            if (payment is null) return NotFound();
+
+            if (payment.Status != PaymentStatus.Completed || payment.PaidAmount <= 0m || !IsCashPayment(payment))
+                return BadRequest("Кассовый ордер можно создать по выполненному наличному платежу с фактической оплатой.");
+
+            var existing = await CompanyCashOrders.AsNoTracking().ApplyCashOrderVisibility(visibility)
+                .Where(order => order.PaymentId == paymentId && order.MoneyOperationId == null && order.Status != CashOrderStatus.Cancelled)
+                .OrderByDescending(order => order.Id).FirstOrDefaultAsync(ct);
+            if (existing is not null) return Ok(Map(existing));
+
+            if (await _db.CashOrders.AnyAsync(order => order.PaymentId == paymentId && order.MoneyOperationId == null && order.Status != CashOrderStatus.Cancelled, ct))
+                return Conflict("По этому платежу уже есть действующий ордер. Проверьте связи и доступ.");
+
+            var order = BuildCashOrderPrintPreview(payment);
+            var clientName = order.Client?.Name;
+            // The preview carries related entities for printing; creation persists only their keys.
+            order.Client = null;
+            order.Payment = null;
+            order.Number = await GenerateNumberAsync(order.Type, order.Date, ct);
+            order.CreatedAt = DateTime.UtcNow;
+            order.CreatedByUserId = actorId;
+            order.CreatedByUserName = User.GetDisplayName();
+            _db.CashOrders.Add(order);
+            await _db.SaveChangesAsync(ct);
+            await lease.CommitAsync(ct);
+            return Created($"/api/cash-orders/{order.Id}", Map(order, clientName));
         }
-
-        var payment = await CompanyPayments
-            .Include(item => item.Client)
-            .Include(item => item.PaymentSource)
-            .ApplyPaymentVisibility(visibility)
-            .FirstOrDefaultAsync(item => item.Id == paymentId, ct);
-
-        if (payment is null)
+        catch (Exception error) when (!ct.IsCancellationRequested &&
+            (BalanceApplicationLease.IsConflict(error) || IsCashOrderNumberConflict(error)))
         {
-            return NotFound();
+            return Conflict("Кассовый ордер изменился одновременно с другим запросом. Обновите данные и повторите действие.");
         }
+    }
 
-        if (payment.Status != PaymentStatus.Completed || payment.PaidAmount <= 0m)
+    private static bool IsCashOrderNumberConflict(Exception error)
+    {
+        for (Exception? cause = error; cause is not null; cause = cause.InnerException)
         {
-            return BadRequest("ПКО можно создать только по выполненному наличному платежу с фактической оплатой.");
+            if (cause is Npgsql.PostgresException
+                { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation, ConstraintName: "IX_CashOrders_Number" }
+                || cause is Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 19 } sqlite
+                && sqlite.Message.Contains("CashOrders.Number", StringComparison.Ordinal)) return true;
         }
-
-        if (!IsCashPayment(payment))
-        {
-            return BadRequest("ПКО создается только для платежей с источником оплаты наличными.");
-        }
-
-        var existing = await CompanyCashOrders
-            .Where(order => order.PaymentId == payment.Id && order.Status != CashOrderStatus.Cancelled)
-            .OrderByDescending(order => order.Id)
-            .FirstOrDefaultAsync(ct);
-        if (existing is not null)
-        {
-            return Ok(Map(existing));
-        }
-
-        var orderType = payment.Type == PaymentType.Expense ? CashOrderType.Outgoing : CashOrderType.Incoming;
-        var orderDate = (payment.PaymentDocumentDate ?? payment.LastPaymentDate ?? payment.PaidDate ?? payment.Date).Date;
-        var order = new CashOrder
-        {
-            Number = await GenerateNumberAsync(orderType, orderDate, ct),
-            Type = orderType,
-            Status = CashOrderStatus.Posted,
-            Date = orderDate,
-            Amount = payment.PaidAmount,
-            Currency = "RUB",
-            ClientId = payment.ClientId ?? payment.ExpenseClientId,
-            PaymentId = payment.Id,
-            InvoiceId = payment.InvoiceId,
-            Account = payment.Account,
-            PayerName = payment.CounterpartyName ?? payment.Client?.Name,
-            ReceiverName = payment.Type == PaymentType.Expense ? payment.CounterpartyName ?? payment.Client?.Name : null,
-            Basis = BuildBasis(payment),
-            CreatedAt = DateTime.UtcNow,
-            CreatedByUserId = User.GetUserId(),
-            CreatedByUserName = User.GetDisplayName(),
-        };
-
-        _db.CashOrders.Add(order);
-        await _db.SaveChangesAsync(ct);
-
-        return Created($"/api/cash-orders/{order.Id}", Map(order));
+        return false;
     }
 
     [HttpPost("from-money-operation/{operationId:int}")]
@@ -896,6 +897,9 @@ public class CashOrdersController : ControllerBase
         if (model.Client is not null || model.Payment is not null || model.MoneyOperation is not null || model.Invoice is not null)
             return BadRequest("Связанные платежи, денежные операции, счета и клиентов создавайте отдельно. Для ордера по существующему документу используйте действие в исходной записи.");
 
+        if (model.PaymentId.HasValue || model.MoneyOperationId.HasValue)
+            return BadRequest("Для кассового ордера по платежу или денежной операции используйте действие в исходной записи.");
+
         if (model.Amount <= 0m)
         {
             return BadRequest("Сумма кассового ордера должна быть больше нуля.");
@@ -911,8 +915,7 @@ public class CashOrdersController : ControllerBase
             : null;
         if (model.SelectedMoneyAccountId.HasValue)
         {
-            if (model.PaymentId.HasValue || model.MoneyOperationId.HasValue || model.InvoiceId.HasValue || model.ClientId.HasValue
-                || model.Payment is not null || model.MoneyOperation is not null || model.Client is not null)
+            if (model.InvoiceId.HasValue || model.ClientId.HasValue)
                 return BadRequest("Для связанного документа используйте создание ордера из исходной операции.");
             if (await ResolvePaymentsVisibilityAsync(ct) is null || _companyAccess is null) return Forbid();
             var selected = await BankStatementImportAccess.CoherentAccounts(_db,
@@ -997,23 +1000,30 @@ public class CashOrdersController : ControllerBase
             return BadRequest("Сумма кассового ордера должна быть больше нуля.");
         }
 
-        if (order.MoneyAccountId.HasValue && (Normalize(model.Account) != Normalize(order.Account)
-            || model.MoneyOperationId != order.MoneyOperationId || model.PaymentId != order.PaymentId || model.InvoiceId != order.InvoiceId))
-        {
-            return BadRequest("Нельзя изменить кассу или связанные документы у ордера с подтверждённой кассой.");
-        }
-        if (order.MoneyAccountId.HasValue && !string.Equals(Normalize(model.Currency), Normalize(order.Currency), StringComparison.OrdinalIgnoreCase))
+        var hasSource = order.MoneyOperationId.HasValue || order.PaymentId.HasValue;
+        var hasConfirmedAccount = order.MoneyAccountId.HasValue;
+        if (model.MoneyOperationId != order.MoneyOperationId || model.PaymentId != order.PaymentId
+            || ((hasSource || hasConfirmedAccount) && Normalize(model.Account) != Normalize(order.Account))
+            || ((hasSource || hasConfirmedAccount) && model.InvoiceId != order.InvoiceId)
+            || (hasSource && model.ClientId != order.ClientId))
+            return BadRequest("Кассу и документы связанного ордера меняют в исходной записи.");
+
+        var currencyChanged = !string.Equals(Normalize(model.Currency), Normalize(order.Currency), StringComparison.OrdinalIgnoreCase);
+        if (hasSource && (model.Type != order.Type || model.Amount != order.Amount || currencyChanged))
+            return BadRequest("Тип, сумму и валюту связанного ордера меняют в исходном платеже или денежной операции.");
+        if (hasConfirmedAccount && currencyChanged)
             return BadRequest("Нельзя изменить валюту ордера с подтверждённой кассой.");
 
-        order.Type = model.Type;
+        if (!hasSource)
+        {
+            order.Type = model.Type;
+            order.Amount = model.Amount;
+            order.Currency = Normalize(model.Currency);
+            order.ClientId = model.ClientId;
+            order.InvoiceId = model.InvoiceId;
+            order.Account = Normalize(model.Account);
+        }
         order.Date = model.Date == default ? order.Date : model.Date.Date;
-        order.Amount = model.Amount;
-        order.Currency = string.IsNullOrWhiteSpace(model.Currency) ? null : model.Currency.Trim();
-        order.ClientId = model.ClientId;
-        order.PaymentId = model.PaymentId;
-        order.MoneyOperationId = model.MoneyOperationId;
-        order.InvoiceId = model.InvoiceId;
-        order.Account = Normalize(model.Account);
         order.PayerName = Normalize(model.PayerName);
         order.ReceiverName = Normalize(model.ReceiverName);
         order.Basis = Normalize(model.Basis);
@@ -1332,14 +1342,16 @@ public class CashOrdersController : ControllerBase
             return NotFound();
         }
 
+        var paymentOrderType = payment.Type == PaymentType.Expense ? CashOrderType.Outgoing : CashOrderType.Incoming;
         var order = await CompanyCashOrders
             .Include(item => item.Client)
             .Include(item => item.Payment)
             .Include(item => item.MoneyOperation)
             .AsNoTracking()
             .ApplyCashOrderVisibility(visibility)
-            .Where(item => item.PaymentId == paymentId && item.Status != CashOrderStatus.Cancelled)
-            .OrderByDescending(item => item.Id)
+            .Where(item => item.PaymentId == paymentId && item.Type == paymentOrderType && item.Status != CashOrderStatus.Cancelled)
+            .OrderBy(item => item.MoneyOperationId.HasValue)
+            .ThenByDescending(item => item.Id)
             .FirstOrDefaultAsync(ct)
             ?? BuildCashOrderPrintPreview(payment);
 
@@ -1582,8 +1594,11 @@ public class CashOrdersController : ControllerBase
         }
         postedOrders = ApplyCashBookFilters(postedOrders, counterpartyName, clientId, caseId, contractId, incomeTypeId);
 
+        var upperBound = toDate < DateTime.MaxValue.Date ? toDate.AddDays(1) : (DateTime?)null;
+        if (upperBound.HasValue)
+            postedOrders = postedOrders.Where(order => order.Date < upperBound.Value);
+
         var aggregateGroups = await postedOrders
-            .Where(order => order.Date <= toDate)
             .GroupBy(order => new
             {
                 IsOpening = order.Date < fromDate,
@@ -1769,9 +1784,10 @@ public class CashOrdersController : ControllerBase
             query = query.Where(order => order.Date >= from.Value.Date);
         }
 
-        if (to.HasValue)
+        if (to.HasValue && to.Value.Date < DateTime.MaxValue.Date)
         {
-            query = query.Where(order => order.Date <= to.Value.Date);
+            var upperBound = to.Value.Date.AddDays(1);
+            query = query.Where(order => order.Date < upperBound);
         }
 
         if (type.HasValue)
@@ -1910,10 +1926,10 @@ public class CashOrdersController : ControllerBase
         PaymentId = order.PaymentId,
         MoneyOperationId = order.MoneyOperationId,
         InvoiceId = order.InvoiceId,
-        OriginType = order.PaymentId.HasValue
-            ? "payment"
-            : order.MoneyOperationId.HasValue
-                ? "moneyOperation"
+        OriginType = order.MoneyOperationId.HasValue
+            ? "moneyOperation"
+            : order.PaymentId.HasValue
+                ? "payment"
                 : (order.Basis ?? string.Empty).ToLower().Contains("inventory") ||
                     (order.Comment ?? string.Empty).ToLower().Contains("inventory")
                     ? "inventory"
@@ -1936,6 +1952,9 @@ public class CashOrdersController : ControllerBase
     };
 
     private static CashOrderDto Map(CashOrder order)
+        => Map(order, order.Client?.Name);
+
+    private static CashOrderDto Map(CashOrder order, string? clientName)
         => new()
         {
             Id = order.Id,
@@ -1946,7 +1965,7 @@ public class CashOrdersController : ControllerBase
             Amount = order.Amount,
             Currency = order.Currency,
             ClientId = order.ClientId,
-            ClientName = order.Client?.Name,
+            ClientName = clientName,
             PaymentId = order.PaymentId,
             MoneyOperationId = order.MoneyOperationId,
             InvoiceId = order.InvoiceId,
@@ -1970,14 +1989,14 @@ public class CashOrdersController : ControllerBase
 
     private static string ResolveCashOrderOriginType(CashOrder order)
     {
-        if (order.PaymentId.HasValue)
-        {
-            return "payment";
-        }
-
         if (order.MoneyOperationId.HasValue)
         {
             return "moneyOperation";
+        }
+
+        if (order.PaymentId.HasValue)
+        {
+            return "payment";
         }
 
         if ((order.Basis ?? string.Empty).Contains("inventory", StringComparison.OrdinalIgnoreCase) ||

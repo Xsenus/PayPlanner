@@ -6,10 +6,16 @@ public class TaskJournalSettingsRequest
 {
     public bool RestrictExecutorEditing { get; set; } = true;
     public bool AllowExecutorDeadlineChangeRequests { get; set; } = true;
+    public bool? RestrictExecutorDeadlineChanges { get; set; }
+    public int? DeadlineChangeReviewerUserId { get; set; }
     public List<int> ExecutorCompletionAllowedUserIds { get; set; } = [];
     public bool? RequireCompletionApproval { get; set; }
+    public string? CompletionApprovalMode { get; set; }
+    public List<int>? CompletionApprovalRequiredUserIds { get; set; }
     public int? CompletionApprovalReviewerUserId { get; set; }
     public bool RequireCompletionResult { get; set; } = true;
+    public TaskOverdueEscalationSettingsDto? OverdueEscalation { get; set; }
+    public List<int>? ObserverManagerRoleIds { get; set; }
     public bool DailyOverdueReminderEnabled { get; set; } = true;
     public bool BirthdayTaskAutomationEnabled { get; set; }
     public bool EmployeeBirthdayTaskAutomationEnabled { get; set; }
@@ -18,7 +24,7 @@ public class TaskJournalSettingsRequest
     public int? BirthdayTaskAssigneeUserId { get; set; }
     public int? CaseFinalReportAssigneeUserId { get; set; }
     public int? CourtEventLeaderUserId { get; set; }
-    public bool AllowAdminCompleteAnyTask { get; set; } = true;
+    public bool? AllowAdminCompleteAnyTask { get; set; }
     public int? FinancialDocumentsResponsibleUserId { get; set; }
     public int ApprovalDueDays { get; set; } = 5;
     public string? TaskCardWindowMode { get; set; } = "legacy";

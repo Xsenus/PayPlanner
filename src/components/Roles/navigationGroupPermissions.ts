@@ -6,7 +6,7 @@ const SECTION_BY_ITEM: Record<string, MenuSectionKey[]> = {
   calendar: ['calendar'], tasks: ['tasks'], notes: ['notes'], reports: ['reports'],
   calculator: ['calculator'], legalEntities: ['legalEntities'], clients: ['clients'],
   cases: ['cases'], courtCases: ['cases'], contacts: ['clients', 'legalEntities'],
-  accounts: ['accounts'], installments: ['accounts'], money: ['payments'], payments: ['payments'],
+  accounts: ['accounts'], tasksWithoutInvoice: ['accounts'], installments: ['accounts'], money: ['payments'], payments: ['payments'],
   acts: ['acts'], contracts: ['contracts'], dictionaries: ['dictionaries'], roles: ['roles'],
   audit: ['audit'], settings: ['audit', 'notifications', 'integrations', 'yandexDisk', 's3Storage'],
   requests: ['requests'],

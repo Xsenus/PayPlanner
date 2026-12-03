@@ -23,6 +23,7 @@ public sealed class YandexCalendarStatusDto
     public string CallbackUrl { get; set; } = string.Empty;
     public YandexCalendarConnectionDto? Connection { get; set; }
     public List<YandexCalendarSyncLogDto> RecentLogs { get; set; } = [];
+    public List<YandexCalendarPendingChangeDto> PendingChanges { get; set; } = [];
 }
 
 public sealed class YandexCalendarConnectionDto
@@ -69,6 +70,10 @@ public sealed class YandexCalendarSyncLogDto
     public string Message { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; }
 }
+
+public sealed record YandexCalendarPendingChangeDto(int Id, int TaskId, string CrmTitle, DateTime CrmVersion,
+    string? CalendarName, bool Deleted, string? Title, bool DescriptionChanged, string? CrmDescription,
+    string? Description, DateTime CrmStartAt, DateTime? StartAt, int CrmDurationMinutes, int? DurationMinutes);
 
 public sealed class YandexCalendarSyncNowResultDto
 {

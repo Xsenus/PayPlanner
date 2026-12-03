@@ -10,6 +10,7 @@ public class NotificationDelivery
     public string SenderName { get; set; } = string.Empty;
     public int? RecipientUserId { get; set; }
     public User? RecipientUser { get; set; }
+    public int? ObserverTaskId { get; set; }
     public string RecipientAddress { get; set; } = string.Empty;
     public string Subject { get; set; } = string.Empty;
     public string BodyPreview { get; set; } = string.Empty;

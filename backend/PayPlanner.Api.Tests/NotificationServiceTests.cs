@@ -1577,6 +1577,7 @@ public partial class NotificationServiceTests
             [UserNotificationTypes.TaskDeadlineChangeApproved] = (NotificationPriorities.Normal, false, true, true),
             [UserNotificationTypes.TaskDeadlineChangeRejected] = (NotificationPriorities.High, false, true, true),
             [UserNotificationTypes.TaskApprovalOverdue] = (NotificationPriorities.Critical, true, true, true),
+            [UserNotificationTypes.TaskOverdueEscalation] = (NotificationPriorities.Silent, false, false, false),
         };
         var actual = UserNotificationTypes.All
             .Where(item => string.Equals(item.Domain, UserNotificationDomains.Task, StringComparison.OrdinalIgnoreCase))
@@ -10674,6 +10675,95 @@ public partial class NotificationServiceTests
         Assert.Single(sent);
         Assert.Equal(NotificationDeliveryStatus.Sent, sent[0].Status);
         Assert.Equal(222333, telegramService.Messages.Single().ChatId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ObserverSubscription_RechecksNotificationAndRetryAfterAccessOrMembershipChanges(bool removeObserver)
+    {
+        await using var db = await CreateContextAsync();
+        await SeedEmailSettingsAsync(db);
+        var author = await CreateUserAsync(db, "obs-message-author@example.test");
+        var observer = new User
+        {
+            Email = "obs-message-recipient@example.test",
+            FullName = "Наблюдатель",
+            PasswordHash = "test",
+            IsActive = true,
+            IsApproved = true
+        };
+        var permission = new RolePermission
+        {
+            Section = RolePermissionCatalog.Tasks,
+            CanView = true,
+            ViewScope = DataVisibilityScope.All
+        };
+        observer.Role = new Role { Name = "observer-notification-test", Permissions = [permission] };
+        var participant = new TaskJournalParticipant
+        {
+            User = observer,
+            Role = "observer",
+            DisplayName = "Наблюдатель",
+            IsObserverSubscription = true
+        };
+        var task = new TaskJournalItem
+        {
+            Title = "Задача для уведомления",
+            AuthorUserId = author.Id,
+            AuthorName = author.FullName,
+            DueAt = DateTime.UtcNow.AddDays(1),
+            ChannelsJson = """["inApp","email"]""",
+            Participants = [participant]
+        };
+        db.TaskJournalItems.Add(task);
+        await db.SaveChangesAsync();
+        db.UserSettings.Add(new UserSetting
+        {
+            UserId = observer.Id,
+            Key = UserNotificationPreferenceSettings.SettingKey,
+            Value = UserNotificationPreferenceSettings.Serialize(
+                new UserNotificationPreferenceSnapshot([], new Dictionary<string, IReadOnlyList<string>>()))
+        });
+        await db.SaveChangesAsync();
+
+        var smtp = new RecordingEmailService();
+        var service = CreateService(db, smtp, new RecordingTelegramService());
+        var comment = new TaskJournalComment
+        {
+            Id = 501,
+            TaskJournalItemId = task.Id,
+            AuthorUserId = author.Id,
+            AuthorName = author.FullName,
+            Text = "Тестовое изменение"
+        };
+        await service.NotifyTaskCommentAsync(task, comment, CancellationToken.None);
+        Assert.Equal(task.Id, (await db.UserNotifications.SingleAsync(item => item.RecipientUserId == observer.Id)).ObserverTaskId);
+        var delivery = await db.NotificationDeliveries.SingleAsync(item => item.RecipientUserId == observer.Id);
+        Assert.Equal(task.Id, delivery.ObserverTaskId);
+        Assert.Equal(NotificationDeliveryStatus.Sent, delivery.Status);
+        Assert.Single(smtp.Messages);
+        delivery.Status = NotificationDeliveryStatus.Failed;
+        if (removeObserver) db.TaskJournalParticipants.Remove(participant);
+        else permission.CanView = false;
+        await db.SaveChangesAsync();
+
+        var stale = new TaskJournalItem
+        {
+            Id = task.Id,
+            Title = task.Title,
+            AuthorUserId = author.Id,
+            DueAt = task.DueAt,
+            ChannelsJson = task.ChannelsJson,
+            Participants = [new() { UserId = observer.Id, DisplayName = "Наблюдатель", Role = "observer", IsObserverSubscription = true }]
+        };
+        comment.Id++;
+        await service.NotifyTaskCommentAsync(stale, comment, CancellationToken.None);
+        Assert.Single(smtp.Messages);
+        Assert.Single(await db.UserNotifications.Where(item => item.RecipientUserId == observer.Id).ToListAsync());
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => service.RetryDeliveryAsync(delivery.Id));
+        Assert.Equal("NotificationDeliveryObserverAccessRevoked", error.Message);
+        Assert.Single(smtp.Messages);
     }
 
     [Fact]

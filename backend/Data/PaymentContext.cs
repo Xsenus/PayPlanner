@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Companies;
+using PayPlanner.Api.Services.Notifications;
 using System.Globalization;
 using System.Linq.Expressions;
 using System.Security.Claims;
@@ -3843,6 +3844,7 @@ public class PaymentContext : DbContext
         modelBuilder.Entity<TaskJournalItem>(entity =>
         {
             entity.HasKey(e => e.Id);
+            entity.Property(e => e.OverdueEscalationCycleToken).HasMaxLength(32);
             entity.Property(e => e.StatusTransitionToken).HasMaxLength(32).HasDefaultValue("").IsRequired();
             entity.HasIndex(e => e.SalesRequestId).HasDatabaseName("IX_TaskJournalItems_SalesRequestId");
             entity.HasOne(e => e.Client)
@@ -3952,6 +3954,7 @@ public class PaymentContext : DbContext
         modelBuilder.Entity<TaskJournalParticipant>(entity =>
         {
             entity.HasKey(e => e.Id);
+            entity.Property(e => e.IsObserverSubscription).HasDefaultValue(false);
             entity.Property(e => e.Role).HasMaxLength(32).HasDefaultValue("assignee").IsRequired();
             entity.Property(e => e.DisplayName).HasMaxLength(256).IsRequired();
             entity.Property(e => e.Email).HasMaxLength(320).HasDefaultValue("").IsRequired();
@@ -4415,6 +4418,7 @@ public class PaymentContext : DbContext
             entity.HasKey(item => item.Id);
             entity.Property(item => item.EventKey).HasMaxLength(160).IsRequired();
             entity.Property(item => item.EventType).HasMaxLength(24).IsRequired();
+            entity.Property(item => item.OverdueEscalationRouteToken).HasMaxLength(32);
             entity.Property(item => item.StatusTransitionToken).HasMaxLength(32).IsRequired();
             entity.Property(item => item.ActorName).HasMaxLength(256).IsRequired();
             entity.Property(item => item.LeaseToken).HasMaxLength(64);
@@ -5154,14 +5158,23 @@ public class PaymentContext : DbContext
 
     private void CaptureTaskStatusTransitions()
     {
-        var transitions = ChangeTracker.Entries<TaskJournalItem>()
-            .Where(entry => entry.State == EntityState.Modified && entry.Property(task => task.Status).IsModified
+        var modifiedTasks = ChangeTracker.Entries<TaskJournalItem>()
+            .Where(entry => entry.State == EntityState.Modified).ToArray();
+        // Returning to a previous date must not revive a queued notification for that date.
+        foreach (var entry in modifiedTasks)
+        {
+            var deadline = entry.Property(task => task.DueAt);
+            if (deadline.IsModified && deadline.OriginalValue != deadline.CurrentValue)
+                entry.Property(task => task.OverdueEscalationCycleToken).CurrentValue = Guid.NewGuid().ToString("N");
+        }
+        var transitions = modifiedTasks
+            .Where(entry => entry.Property(task => task.Status).IsModified
                 && !string.Equals(entry.Property(task => task.Status).OriginalValue, entry.Entity.Status, StringComparison.OrdinalIgnoreCase)
                 && !(IsApprovalCycleStatus(entry.Property(task => task.Status).OriginalValue) && IsApprovalCycleStatus(entry.Entity.Status)))
             .ToArray();
         if (transitions.Length == 0) return;
         var pending = ChangeTracker.Entries<TaskStatusNotificationOutbox>()
-            .Where(item => item.State == EntityState.Added).ToArray();
+            .Where(item => item.State == EntityState.Added && !TaskOverdueEscalation.IsEvent(item.Entity.EventType)).ToArray();
         var pendingById = pending.Where(item => item.Entity.TaskJournalItemId > 0)
             .ToLookup(item => item.Entity.TaskJournalItemId);
         var pendingByTask = pending.Where(item => item.Entity.TaskJournalItem is not null)

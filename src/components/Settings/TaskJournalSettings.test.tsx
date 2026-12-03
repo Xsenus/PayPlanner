@@ -8,6 +8,7 @@ import { TaskJournalSettings } from './TaskJournalSettings';
 const apiMock = vi.hoisted(() => ({
   getTaskJournalSettings: vi.fn(),
   getTaskJournalAssignees: vi.fn(),
+  getDict: vi.fn(),
   getTaskJournalAutomationDiagnostics: vi.fn(),
   previewTaskJournalCaseAutomation: vi.fn(),
   getTaskJournalAutomationPreviewDetails: vi.fn(),
@@ -103,6 +104,37 @@ describe('TaskJournalSettings', () => {
     apiMock.updateTaskJournalSettings.mockImplementation(async (payload: TaskJournalSettingsDto) => payload);
   });
 
+  it('saves escalation for one department officer independently of the daily reminder', async () => {
+    apiMock.getTaskJournalAssignees.mockResolvedValue([
+      { id: 7, name: 'Ответственный', departmentId: 4 },
+      { id: 8, name: 'Другой сотрудник', departmentId: 5 },
+    ]);
+    apiMock.getDict.mockResolvedValue([
+      { id: 4, name: 'Юристы', isActive: true },
+      { id: 5, name: 'Бухгалтерия', isActive: true },
+      { id: 6, name: 'Закрытый отдел', isActive: false },
+    ]);
+    render(<TaskJournalSettings />);
+    const escalation = await screen.findByRole('checkbox', { name: 'Эскалация просроченных задач' });
+    await waitFor(() => expect(escalation).toHaveProperty("disabled", false));
+    expect(apiMock.getDict).not.toHaveBeenCalled();
+    fireEvent.click(escalation);
+    fireEvent.change(screen.getByLabelText('Кому сообщать'), { target: { value: 'department' } });
+    const department = await screen.findByLabelText('Отдел');
+    await waitFor(() => expect(within(department).getByText('Юристы')).toBeTruthy());
+    expect(within(department).queryByText('Закрытый отдел')).toBeNull();
+    fireEvent.change(department, { target: { value: '4' } });
+    const officer = screen.getByLabelText('Ответственный отдела');
+    expect(within(officer).queryByText('Другой сотрудник')).toBeNull();
+    fireEvent.change(officer, { target: { value: '7' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledWith(expect.objectContaining({
+      dailyOverdueReminderEnabled: true,
+      taskCardWindowMode: 'modern',
+      overdueEscalation: { enabled: true, recipientMode: 'department', departmentId: 4, recipientUserId: 7 },
+    })));
+  });
+
   it('lets an administrator choose employees who may complete assigned tasks', async () => {
     render(<TaskJournalSettings />);
 
@@ -151,21 +183,90 @@ describe('TaskJournalSettings', () => {
     ));
   });
 
+  it('saves the selected employees separately from the fallback reviewer and direct completion access', async () => {
+    apiMock.getTaskJournalSettings.mockResolvedValueOnce({
+      ...settings, completionApprovalMode: 'selected', completionApprovalReviewerUserId: 8,
+      completionApprovalRequiredUserIds: [8],
+    });
+    apiMock.updateTaskJournalSettings.mockResolvedValueOnce({
+      ...settings, completionApprovalMode: 'selected', completionApprovalReviewerUserId: 8,
+      completionApprovalRequiredUserIds: [7],
+    });
+    render(<TaskJournalSettings />);
+
+    const selection = within(await screen.findByRole('group', { name: 'Всегда согласовывать результат перед закрытием' }));
+    const executor = await selection.findByRole('checkbox', { name: 'Наталья Кузьминова' });
+    const reviewer = selection.getByRole('checkbox', { name: 'Иван Петров' });
+    expect(reviewer).toHaveProperty('checked', true);
+    expect(executor).toHaveProperty('checked', false);
+    fireEvent.click(reviewer);
+    fireEvent.click(executor);
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+
+    await waitFor(() => expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledWith(expect.objectContaining({
+      completionApprovalRequiredUserIds: [7],
+      completionApprovalReviewerUserId: 8,
+      executorCompletionAllowedUserIds: [7],
+    })));
+  });
+
+  it('saves the independent deadline restriction and reviewer with requests available while editing is allowed', async () => {
+    apiMock.getTaskJournalSettings.mockResolvedValueOnce({ ...settings, restrictExecutorEditing: false });
+    render(<TaskJournalSettings />);
+    const restriction = await screen.findByRole('checkbox', { name: /Запретить исполнителям менять срок напрямую/ });
+    await waitFor(() => expect(restriction).not.toHaveProperty('disabled', true));
+    expect(screen.getByRole('checkbox', { name: /Разрешить запрос переноса срока/ })).not.toHaveProperty('disabled', true);
+
+    fireEvent.click(restriction);
+    fireEvent.click(screen.getByRole('combobox', { name: /Руководитель по переносам/ }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Иван Петров' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+
+    await waitFor(() => expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledWith(expect.objectContaining({
+      restrictExecutorEditing: false, restrictExecutorDeadlineChanges: true, deadlineChangeReviewerUserId: 8,
+      allowExecutorDeadlineChangeRequests: true,
+    })));
+  });
+
   it('saves the completion approval requirement and fallback reviewer', async () => {
     render(<TaskJournalSettings />);
-    const approval = await screen.findByRole('checkbox', { name: /Согласовывать результат перед закрытием задач/ });
-    await waitFor(() => expect((approval as HTMLInputElement).disabled).toBe(false));
+    const approval = await screen.findByRole('combobox', { name: /Обязательное согласование результата/ });
+    await waitFor(() => expect(approval).not.toHaveProperty('disabled', true));
     fireEvent.click(approval);
+    fireEvent.click(await screen.findByRole('option', { name: 'Для всех' }));
     fireEvent.click(await screen.findByRole('combobox', { name: /Руководитель для согласования задач/ }));
     fireEvent.click(await screen.findByRole('option', { name: 'Иван Петров' }));
     apiMock.updateTaskJournalSettings.mockResolvedValueOnce({
-      ...settings, requireCompletionApproval: true, completionApprovalReviewerUserId: 8,
+      ...settings, requireCompletionApproval: true, completionApprovalMode: 'all', completionApprovalReviewerUserId: 8,
     });
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
     await waitFor(() => expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledWith(
-      expect.objectContaining({ requireCompletionApproval: true, completionApprovalReviewerUserId: 8,
+      expect.objectContaining({ requireCompletionApproval: true, completionApprovalMode: 'all', completionApprovalReviewerUserId: 8,
         executorCompletionAllowedUserIds: [7] }),
     ));
+  });
+
+  it('preserves the employee selection when changing modes and saves the separate exception switch', async () => {
+    apiMock.getTaskJournalSettings.mockResolvedValueOnce({
+      ...settings, completionApprovalMode: 'selected', completionApprovalRequiredUserIds: [8],
+      completionApprovalReviewerUserId: 7, allowAdminCompleteAnyTask: true,
+    });
+    render(<TaskJournalSettings />);
+    const group = await screen.findByRole('group', { name: 'Всегда согласовывать результат перед закрытием' });
+    expect(within(group).getByRole('checkbox', { name: 'Иван Петров' })).toHaveProperty('checked', true);
+    const mode = screen.getByRole('combobox', { name: /Обязательное согласование результата/ });
+    fireEvent.click(mode);
+    fireEvent.click(await screen.findByRole('option', { name: 'Выключено' }));
+    expect(screen.queryByRole('group', { name: 'Всегда согласовывать результат перед закрытием' })).toBeNull();
+    fireEvent.click(mode);
+    fireEvent.click(await screen.findByRole('option', { name: 'Для выбранных сотрудников' }));
+    expect(screen.getByRole('group', { name: 'Всегда согласовывать результат перед закрытием' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Разрешить завершение без согласования/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledWith(expect.objectContaining({
+      completionApprovalMode: 'selected', completionApprovalRequiredUserIds: [8],
+      completionApprovalReviewerUserId: 7, allowAdminCompleteAnyTask: false,
+    })));
   });
 
   it.each([undefined, 'unknown-contract-policy'])('retains contractual tasks when the server mode is %s', async mode => {

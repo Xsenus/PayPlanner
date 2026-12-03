@@ -11,17 +11,24 @@ public sealed class TaskStatusNotificationDispatchProcessor(
     PaymentContext db,
     IDurableTaskStatusNotificationService notifications,
     TimeProvider? timeProvider = null,
-    ILogger<TaskStatusNotificationDispatchProcessor>? logger = null)
+    ILogger<TaskStatusNotificationDispatchProcessor>? logger = null,
+    TaskOverdueEscalation? overdueEscalation = null)
 {
     private TimeProvider Clock => timeProvider ?? TimeProvider.System;
     private ILogger Log => logger ?? NullLogger<TaskStatusNotificationDispatchProcessor>.Instance;
+
+    private IQueryable<TaskStatusNotificationOutbox> DispatchableEvents() =>
+        db.TaskStatusNotificationOutboxes.IgnoreQueryFilters().Where(item =>
+            item.EventType == TaskOverdueEscalation.FirstEvent || item.EventType == TaskOverdueEscalation.RepeatEvent
+            // IgnoreQueryFilters also applies to the task subquery. Keep deleted ordinary events out of the batch.
+            || db.TaskJournalItems.Any(task => task.Id == item.TaskJournalItemId && !EF.Property<bool>(task, "IsDeleted")));
 
     public async Task<int> ProcessBatchAsync(CancellationToken ct)
     {
         if (db.Database.CurrentTransaction is not null || db.ChangeTracker.HasChanges())
             throw new InvalidOperationException("Task status recovery requires a clean, committed context.");
         var now = Clock.GetUtcNow().UtcDateTime;
-        var ids = await db.TaskStatusNotificationOutboxes.AsNoTracking()
+        var ids = await DispatchableEvents().AsNoTracking()
             .Where(item => item.CompletedAt == null && (item.LeaseUntil == null || item.LeaseUntil <= now))
             .OrderBy(item => item.LeaseUntil).ThenBy(item => item.Id).Select(item => item.Id).Take(50).ToArrayAsync(ct);
         var completed = 0;
@@ -38,14 +45,15 @@ public sealed class TaskStatusNotificationDispatchProcessor(
         if (db.Database.CurrentTransaction is not null || db.ChangeTracker.HasChanges())
             throw new InvalidOperationException("Task status recovery requires a clean, committed context.");
         var now = Clock.GetUtcNow().UtcDateTime;
-        var attempts = await db.TaskStatusNotificationOutboxes.AsNoTracking()
+        var pending = DispatchableEvents();
+        var claimSnapshot = await pending.AsNoTracking()
             .Where(item => item.Id == id && item.CompletedAt == null && (item.LeaseUntil == null || item.LeaseUntil <= now))
-            .Select(item => (int?)item.Attempts).SingleOrDefaultAsync(ct);
-        if (!attempts.HasValue) return false;
+            .Select(item => new { item.Attempts, item.EventType }).SingleOrDefaultAsync(ct);
+        if (claimSnapshot is null) return false;
         var token = Guid.NewGuid().ToString("N");
-        var leaseUntil = now.AddMinutes(Math.Min(60, 2 * (1 << Math.Clamp(attempts.Value, 0, 5))));
-        var claimed = await db.TaskStatusNotificationOutboxes
-            .Where(item => item.Id == id && item.CompletedAt == null && item.Attempts == attempts.Value
+        var leaseUntil = now.AddMinutes(Math.Min(60, 2 * (1 << Math.Clamp(claimSnapshot.Attempts, 0, 5))));
+        var claimed = await pending
+            .Where(item => item.Id == id && item.CompletedAt == null && item.Attempts == claimSnapshot.Attempts
                 && (item.LeaseUntil == null || item.LeaseUntil <= now))
             .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.LeaseToken, token)
                 .SetProperty(item => item.LeaseUntil, (DateTime?)leaseUntil)
@@ -54,6 +62,9 @@ public sealed class TaskStatusNotificationDispatchProcessor(
 
         try
         {
+            if (TaskOverdueEscalation.IsEvent(claimSnapshot.EventType))
+                return overdueEscalation is not null && await overdueEscalation.DeliverClaimAsync(id, token, ct);
+
             var item = await db.TaskStatusNotificationOutboxes.AsNoTracking()
                 .Include(entry => entry.TaskJournalItem).ThenInclude(task => task.Participants).ThenInclude(participant => participant.User)
                 .SingleOrDefaultAsync(entry => entry.Id == id && entry.CompletedAt == null && entry.LeaseToken == token, ct);
@@ -67,7 +78,8 @@ public sealed class TaskStatusNotificationDispatchProcessor(
             }
             var stale = !string.Equals(task.StatusTransitionToken, item.StatusTransitionToken, StringComparison.Ordinal)
                 || await db.TaskStatusNotificationOutboxes.AsNoTracking()
-                .AnyAsync(other => other.TaskJournalItemId == item.TaskJournalItemId && other.Id > item.Id, ct);
+                .AnyAsync(other => other.TaskJournalItemId == item.TaskJournalItemId && other.Id > item.Id
+                    && other.EventType != TaskOverdueEscalation.FirstEvent && other.EventType != TaskOverdueEscalation.RepeatEvent, ct);
             if (item.EventType == "approval")
             {
                 var currentApproverId = task.Participants
@@ -179,6 +191,8 @@ public sealed class TaskStatusNotificationDispatchWorker(IServiceScopeFactory sc
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
+        TaskOverdueEscalation.Cursor? cursor = null;
+        var ticks = 0;
         do
         {
             try
@@ -188,6 +202,14 @@ public sealed class TaskStatusNotificationDispatchWorker(IServiceScopeFactory sc
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception error) { logger.LogWarning(error, "Task status notifications will be retried."); }
+            if (ticks++ % 4 != 0) continue;
+            try
+            {
+                await using var scope = scopes.CreateAsyncScope();
+                cursor = await scope.ServiceProvider.GetRequiredService<TaskOverdueEscalation>().StageBatchAsync(cursor, stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+            catch (Exception error) { logger.LogWarning(error, "Overdue task escalation staging will be retried."); }
         } while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 }

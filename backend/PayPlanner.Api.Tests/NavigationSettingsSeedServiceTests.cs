@@ -25,6 +25,8 @@ public sealed class NavigationSettingsSeedServiceTests
         Assert.Equal(["legalEntities", "clients", "contacts"], groups[0].GetProperty("itemIds").EnumerateArray().Select(item => item.GetString()));
         var order = json.RootElement.GetProperty("order").EnumerateArray().Select(item => item.GetString()).ToArray();
         Assert.Equal("workspace", order[0]);
+        Assert.Contains("tasksWithoutInvoice", groups[1].GetProperty("itemIds").EnumerateArray().Select(item => item.GetString()));
+        Assert.DoesNotContain("tasksWithoutInvoice", order);
         Assert.Contains("courtCases", order);
         Assert.Equal(Array.IndexOf(order, "group-accounting") + 1, Array.IndexOf(order, "payroll"));
     }
@@ -52,6 +54,25 @@ public sealed class NavigationSettingsSeedServiceTests
         Assert.Contains("payroll", json.RootElement.GetProperty("order").EnumerateArray().Select(item => item.GetString()));
         Assert.Contains("courtCases", json.RootElement.GetProperty("order").EnumerateArray().Select(item => item.GetString()));
 
+        Assert.False(await NavigationSettingsSeedService.EnsureDefaultGroupsAsync(db));
+    }
+
+    [Fact]
+    public async Task EnsureDefaultGroupsAsync_InsertsUnbilledTasksInExistingAccountingGroupOnce()
+    {
+        await using var db = await CreateContextAsync();
+        db.SystemSettings.Add(new SystemSetting
+        {
+            Key = NavigationSettingsSeedService.SettingKey,
+            Value = """{"order":["group-accounting","notes"],"labels":{"accounts":"Мои счета"},"groups":[{"id":"group-accounting","name":"Бухгалтерия","itemIds":["acts","accounts","contracts"]}]}""",
+        });
+        await db.SaveChangesAsync();
+
+        Assert.True(await NavigationSettingsSeedService.EnsureDefaultGroupsAsync(db));
+        using var json = JsonDocument.Parse((await db.SystemSettings.SingleAsync()).Value);
+        Assert.Equal(["acts", "accounts", "tasksWithoutInvoice", "contracts"],
+            json.RootElement.GetProperty("groups")[0].GetProperty("itemIds").EnumerateArray().Select(item => item.GetString()));
+        Assert.Equal("Мои счета", json.RootElement.GetProperty("labels").GetProperty("accounts").GetString());
         Assert.False(await NavigationSettingsSeedService.EnsureDefaultGroupsAsync(db));
     }
 

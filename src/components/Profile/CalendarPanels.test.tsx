@@ -9,6 +9,7 @@ const apiMock = vi.hoisted(() => ({
   getYandexCalendarStatus: vi.fn(),
   syncGoogleCalendarNow: vi.fn(),
   syncYandexCalendarNow: vi.fn(),
+  resolveYandexCalendarChange: vi.fn(),
 }));
 const toastMock = vi.hoisted(() => ({
   error: vi.fn(),
@@ -18,7 +19,8 @@ const dialogMock = vi.hoisted(() => ({
   confirm: vi.fn(),
 }));
 
-vi.mock('../../services/api', () => ({
+vi.mock('../../services/api', async (loadActual) => ({
+  ...await loadActual<typeof import('../../services/api')>(),
   apiService: apiMock,
 }));
 
@@ -94,6 +96,33 @@ describe('calendar profile panels', () => {
     await waitFor(() => expect(apiMock.getGoogleCalendarStatus).toHaveBeenCalledTimes(1));
     expect(await screen.findByText('Интеграция отключена администратором и сейчас недоступна для подключения.')).toBeTruthy();
     expect(screen.getByText('Google Calendar')).toBeTruthy();
+  });
+
+  it.each([false, true])('submits an explicit Yandex decision (deletion: %s)', async (deleted) => {
+    const crmVersion = '2026-12-03T13:42:21.123456Z';
+    const status = {
+      isAvailable: true, yandexOAuthReady: true, recentLogs: [],
+      connection: { isEnabled: true, syncEnabled: true, calendars: [] },
+      pendingChanges: [{ id: 41, taskId: 17, crmTitle: 'Версия до правки', title: 'Версия после правки',
+        deleted, crmVersion, crmStartAt: crmVersion, crmDurationMinutes: 60,
+        descriptionChanged: !deleted, crmDescription: 'Старое описание', description: 'Новое описание' }],
+    };
+    apiMock.getYandexCalendarStatus.mockResolvedValue(status);
+    apiMock.resolveYandexCalendarChange.mockResolvedValue({ ...status, pendingChanges: [] });
+    dialogMock.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    render(<YandexCalendarPanel />);
+
+    const button = await screen.findByRole('button', { name: deleted ? 'Подтвердить удаление события' : 'Принять изменения' });
+    if (deleted) {
+      fireEvent.click(button);
+      await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+      expect(apiMock.resolveYandexCalendarChange).not.toHaveBeenCalled();
+    } else {
+      expect(screen.getByText('Новое описание')).toBeTruthy();
+    }
+    fireEvent.click(button);
+    await waitFor(() => expect(apiMock.resolveYandexCalendarChange).toHaveBeenCalledWith(41, true, crmVersion));
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Изменения на подтверждение' })).toBeNull());
   });
 
   it('explains why Yandex Calendar is unavailable when disabled by admin', async () => {

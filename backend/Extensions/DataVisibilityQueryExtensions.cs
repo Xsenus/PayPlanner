@@ -113,14 +113,14 @@ public static class DataVisibilityQueryExtensions
             return query.Where(task =>
                 (task.AssigneeUserId.HasValue && visibleUserIds.Contains(task.AssigneeUserId.Value))
                 || task.Participants.Any(participant =>
-                    participant.UserId.HasValue && visibleUserIds.Contains(participant.UserId.Value)));
+                    !participant.IsObserverSubscription && participant.UserId.HasValue && visibleUserIds.Contains(participant.UserId.Value)));
         }
 
         return query.Where(task =>
             (task.AssigneeUserId.HasValue && visibleUserIds.Contains(task.AssigneeUserId.Value))
             || (task.AuthorUserId.HasValue && visibleUserIds.Contains(task.AuthorUserId.Value))
             || task.Participants.Any(participant =>
-                participant.UserId.HasValue && visibleUserIds.Contains(participant.UserId.Value)));
+                !participant.IsObserverSubscription && participant.UserId.HasValue && visibleUserIds.Contains(participant.UserId.Value)));
     }
 
     public static IQueryable<Payment> ApplyPaymentVisibility(

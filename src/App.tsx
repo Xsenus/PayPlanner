@@ -22,6 +22,7 @@ import type { Tab } from './types/tabs';
 import { useAuth } from './contexts/AuthContext';
 import { useRolePermissions, useRolePermissionsLoaded } from './hooks/useRolePermissions';
 import { useTaskAccessRevision } from './hooks/useTaskAccessRevision';
+import { useMenuUnreadSummary } from './hooks/useMenuUnreadSummary';
 import { TabProvider } from './contexts/TabContext';
 import { useActivityLogger } from './hooks/useActivityLogger';
 import { useToast } from './hooks/useToast';
@@ -33,7 +34,7 @@ import { ForcedTaskRevisionModal } from './components/Notifications/ForcedTaskRe
 import { DailyOverdueTaskReminder } from './components/Tasks/DailyOverdueTaskReminder';
 import { TomorrowCourtHearingsDialog } from './components/Cases/TomorrowCourtHearingsDialog';
 import { AppealDeadlineDialog } from './components/Cases/AppealDeadlineDialog';
-import type { User as AppUser } from './services/authService';
+import { getAuthOperationEpoch, type User as AppUser } from './services/authService';
 import { apiService, type ContactScope } from './services/api';
 import { extractDisplayErrorMessage } from './utils/errorUtils';
 import { ExternalWorkOrderApprovalPage } from './components/Public/ExternalWorkOrderApprovalPage';
@@ -100,6 +101,7 @@ const TABS_WITH_QUERY_ROUTE = new Set<Tab>([
   'requests',
   'accountsIncome',
   'accountsExpense',
+  'tasksWithoutInvoice',
   'actsIncome',
   'actsExpense',
   'paymentsIncome',
@@ -250,6 +252,7 @@ function ActiveTabContent({ render }: { render: () => ReactNode }) {
 
 function AppContent() {
   const { user, loading, signOut } = useAuth();
+  const unreadSummary = useMenuUnreadSummary(user?.id, user?.role?.id, getAuthOperationEpoch());
   const permissions = useRolePermissions(user?.role?.id);
   const permissionsLoaded = useRolePermissionsLoaded(user?.role?.id);
   const taskAccessRevision = useTaskAccessRevision();
@@ -290,6 +293,7 @@ function AppContent() {
       accounts: 'Счета',
       accountsIncome: 'Доходные счета',
       accountsExpense: 'Расходные счета',
+      tasksWithoutInvoice: 'Задачи без счёта',
       installments: 'Рассрочка',
       acts: 'Акты',
       actsIncome: 'Доходные акты',
@@ -298,12 +302,12 @@ function AppContent() {
       actDetail: 'Акт',
       paymentsIncome: 'Доходные платежи',
       paymentsExpense: 'Расходные платежи',
-      payments: 'Платежи',
+      payments: 'Журнал платежей',
       moneyBank: 'Деньги: банк',
       moneyCash: 'Деньги: касса',
       moneyCards: 'Деньги: карты',
       moneyEMoney: 'Деньги: электронные деньги',
-      moneyTotal: 'Деньги: итого',
+      moneyTotal: 'Деньги: остатки и обороты',
       payroll: 'Зарплата',
       contracts: 'Договоры',
       contractCreate: 'Новый договор',
@@ -360,6 +364,7 @@ function AppContent() {
   const [actCreateInvoiceSeed, setActCreateInvoiceSeed] = useState<Invoice | null>(null);
   const [invoiceReturnContext, setInvoiceReturnContext] = useState<InvoiceReturnContext | null>(null);
   const [caseInvoiceCreateDraft, setCaseInvoiceCreateDraft] = useState<CaseInvoiceCreateDraft | null>(null);
+  const [billingInvoiceDraftOwnerId, setBillingInvoiceDraftOwnerId] = useState<number | null>(null);
   const [casePaymentCreateDraft, setCasePaymentCreateDraft] = useState<CasePaymentCreateDraft | null>(null);
   const [contractReturnTab, setContractReturnTab] = useState<Tab | null>(getInitialContractReturnTab);
   const [clientReturnTab, setClientReturnTab] = useState<{
@@ -367,6 +372,16 @@ function AppContent() {
     contractId?: number | null;
     actId?: number | null;
   } | null>(null);
+  const billingReturnTab = activeTab === 'caseDetail' ? caseReturnTab
+    : activeTab === 'clientDetail' ? (clientReturnTab?.tab === 'caseDetail' ? caseReturnTab : clientReturnTab?.tab)
+      : activeTab;
+  const returningToUnbilledFromInvoice = activeTab === 'accountsIncome' && billingInvoiceDraftOwnerId === user?.id;
+  const canReturnToUnbilledRef = useRef(false);
+  canReturnToUnbilledRef.current = returningToUnbilledFromInvoice && permissions.accounts.canView && permissions.tasks.canView;
+  const directBillingEntry = billingReturnTab === 'tasksWithoutInvoice' || returningToUnbilledFromInvoice;
+  const currentBillingTab = activeTab === 'tasksWithoutInvoice'
+    || (activeTab === 'accountsIncome' && taskBillingAnalysis?.ownerId === user?.id && taskBillingAnalysis?.open === true);
+  const billingOrganizationOpen = permissions.legalEntities.canView && taskBillingOrganization?.ownerId === user?.id;
   const [appVersionOpenSignal, setAppVersionOpenSignal] = useState(0);
   const [tomorrowCourtReminderDone, setTomorrowCourtReminderDone] = useState(false);
   const finishTomorrowCourtReminder = useCallback(() => setTomorrowCourtReminderDone(true), []);
@@ -397,6 +412,7 @@ function AppContent() {
         { tab: 'accounts' as Tab, allowed: permissions.accounts.canView },
         { tab: 'accountsIncome' as Tab, allowed: permissions.accounts.canView },
         { tab: 'accountsExpense' as Tab, allowed: permissions.accounts.canView },
+        { tab: 'tasksWithoutInvoice' as Tab, allowed: permissions.accounts.canView && permissions.tasks.canView },
         { tab: 'installments' as Tab, allowed: permissions.accounts.canView },
         { tab: 'acts' as Tab, allowed: permissions.acts.canView },
         { tab: 'actsIncome' as Tab, allowed: permissions.acts.canView },
@@ -475,9 +491,9 @@ function AppContent() {
   );
 
   const getTaskReturnTab = useCallback(
-    (): Tab => (activeTab === 'accountsIncome' && taskBillingAnalysis?.open ? 'accountsIncome'
+    (): Tab => (currentBillingTab ? activeTab
       : activeTab === 'tasksApprovals' || activeTab === 'tasksCalendar' || activeTab === 'tasksControl' || activeTab === 'tasksUntriaged' ? activeTab : 'tasks'),
-    [activeTab, taskBillingAnalysis?.open],
+    [activeTab, currentBillingTab],
   );
 
   const handleOpenTaskClient = useCallback(
@@ -757,9 +773,10 @@ function AppContent() {
 
     setSelectedInvoiceId(null);
     setTaskBillingAnalysis((current) => current ? { ...current, open: false } : null);
+    setBillingInvoiceDraftOwnerId(activeTab === 'tasksWithoutInvoice' ? user?.id ?? null : null);
     setCaseInvoiceCreateDraft({ key: Date.now(), draft });
     setActiveTab('accountsIncome');
-  }, [permissions.accounts.canCreate, toast]);
+  }, [activeTab, permissions.accounts.canCreate, toast, user?.id]);
 
   const applyActReturnContext = useCallback((context: ActReturnContext) => {
     setActReturnContext(context);
@@ -884,6 +901,8 @@ function AppContent() {
       if (tab !== 'accounts' && tab !== 'accountsIncome' && tab !== 'accountsExpense') {
         setSelectedInvoiceId(null);
       }
+      if (tab !== 'accountsIncome') setBillingInvoiceDraftOwnerId(null);
+      if (tab !== activeTab) setTaskBillingOrganization(null);
 
       if (tab !== 'payments' && tab !== 'paymentsIncome' && tab !== 'paymentsExpense') {
         setSelectedPaymentId(null);
@@ -1550,7 +1569,8 @@ function AppContent() {
               setActiveTab(caseReturnTab === 'caseDetail' ? 'cases' : caseReturnTab);
               setCaseReturnTab('cases');
             }}
-            backLabel={caseReturnTab === 'accountsIncome' && taskBillingAnalysis?.open ? 'К анализу оплаты задач' : undefined}
+            backLabel={caseReturnTab === 'tasksWithoutInvoice' ? 'К задачам без счёта'
+              : caseReturnTab === 'accountsIncome' && taskBillingAnalysis?.open ? 'К анализу оплаты задач' : undefined}
             onOpenClient={(clientId, caseId) =>
               handleOpenClient(clientId, caseId, { returnTo: { tab: 'caseDetail' } })
             }
@@ -1738,6 +1758,11 @@ function AppContent() {
             )
           : renderNoAccess('Раздел счетов недоступен для вашей роли.');
 
+      case 'tasksWithoutInvoice':
+        return permissions.accounts.canView && permissions.tasks.canView
+          ? null
+          : renderNoAccess('Для просмотра задач без счёта нужен доступ к счетам и журналу задач.');
+
       case 'accountsIncome':
         return permissions.accounts.canView
           ? (
@@ -1750,6 +1775,11 @@ function AppContent() {
                 defaultType="Income"
                 lockType
                 onOpenTaskBilling={permissions.tasks.canView ? () => setTaskBillingAnalysis({ ownerId: user.id, open: true }) : undefined}
+                onCloseTaskBillingInvoiceDraft={returningToUnbilledFromInvoice ? () => {
+                  if (!canReturnToUnbilledRef.current) return;
+                  setBillingInvoiceDraftOwnerId(null);
+                  setActiveTab('tasksWithoutInvoice');
+                } : undefined}
                 initialCreateDraft={caseInvoiceCreateDraft}
                 onInitialCreateDraftHandled={(key) => {
                   setCaseInvoiceCreateDraft((current) => (current?.key === key ? null : current));
@@ -1891,6 +1921,7 @@ function AppContent() {
                   handleOpenClient(id, undefined, { returnTo: { tab: 'contractDetail', contractId: selectedContractId } })
                 }
                 onOpenPayment={openPaymentPage}
+                onOpenMoneyTotals={() => handleTabChange('moneyTotal')}
                 routePaymentId={selectedPaymentId}
                 onRoutePaymentChange={setSelectedPaymentId}
                 onRoutePaymentExit={paymentReturnContext ? handlePaymentRouteExit : undefined}
@@ -1915,6 +1946,7 @@ function AppContent() {
                   handleOpenClient(id, undefined, { returnTo: { tab: 'contractDetail', contractId: selectedContractId } })
                 }
                 onOpenPayment={openPaymentPage}
+                onOpenMoneyTotals={() => handleTabChange('moneyTotal')}
                 routePaymentId={selectedPaymentId}
                 onRoutePaymentChange={setSelectedPaymentId}
                 onRoutePaymentExit={paymentReturnContext ? handlePaymentRouteExit : undefined}
@@ -1937,6 +1969,7 @@ function AppContent() {
               <Payments
                 onOpenClient={handleOpenClient}
                 onOpenPayment={openPaymentPage}
+                onOpenMoneyTotals={() => handleTabChange('moneyTotal')}
                 routePaymentId={selectedPaymentId}
                 onRoutePaymentChange={setSelectedPaymentId}
                 onRoutePaymentExit={paymentReturnContext ? handlePaymentRouteExit : undefined}
@@ -2174,10 +2207,11 @@ function AppContent() {
           onOpenTask={permissions.tasks.canView ? (taskId) => openTaskDetail(taskId, { returnTo: activeTab }) : undefined}
         />
         <DoubleHorizontalScrollbars />
-        <Navigation activeTab={activeTab} onTabChange={handleTabChange} />
+        <Navigation activeTab={activeTab} onTabChange={handleTabChange} unreadSummary={unreadSummary} />
         <div className="flex min-h-screen flex-col">
           <TopBar
             title={tabNames[activeTab] ?? ''}
+            unreadCount={unreadSummary.notifications}
             onSignOut={signOut}
             onOpenProfile={handleOpenProfile}
             onOpenNotifications={handleOpenNotifications}
@@ -2190,22 +2224,23 @@ function AppContent() {
             >
               <Suspense fallback={renderPageLoader()}>
                 <ActiveTabContent render={renderContent} />
-                {permissions.accounts.canView && permissions.tasks.canView && taskBillingAnalysis?.ownerId === user.id && (
-                  activeTab === 'accountsIncome'
-                  || (activeTab === 'caseDetail' && caseReturnTab === 'accountsIncome')
-                  || (activeTab === 'clientDetail' && (clientReturnTab?.tab === 'accountsIncome'
-                    || (clientReturnTab?.tab === 'caseDetail' && caseReturnTab === 'accountsIncome')))
-                ) && (
-                  <div hidden={activeTab !== 'accountsIncome' || !taskBillingAnalysis.open || Boolean(permissions.legalEntities.canView && taskBillingOrganization?.ownerId === user.id)}>
+                {permissions.accounts.canView && permissions.tasks.canView
+                  && (directBillingEntry || (billingReturnTab === 'accountsIncome' && taskBillingAnalysis?.ownerId === user.id)) && (
+                  <div hidden={!currentBillingTab || billingOrganizationOpen}>
                     <div className="px-3 pt-3 lg:px-4">
-                      <button type="button" onClick={() => setTaskBillingAnalysis({ ownerId: user.id, open: false })}
+                      <button type="button" onClick={() => {
+                        setTaskBillingAnalysis({ ownerId: user.id, open: false });
+                        closeBillingOrganization();
+                        handleTabChange('accountsIncome');
+                      }}
                         className="rounded border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50">
                         К доходным счетам
                       </button>
                     </div>
                     <TaskJournal
-                      key={`accounting-billing-${user.id}`}
+                      key={`accounting-billing-${user.id}-${directBillingEntry}`}
                       billingAnalysisMode
+                      initialBillingFilter={directBillingEntry ? 'unbilled' : undefined}
                       onOpenClient={handleOpenTaskClient}
                       onOpenCase={openRelatedCase}
                       onOpenLegalEntity={handleOpenBillingOrganization}
@@ -2213,7 +2248,7 @@ function AppContent() {
                     />
                   </div>
                 )}
-                {activeTab === 'accountsIncome' && permissions.accounts.canView && permissions.tasks.canView && permissions.legalEntities.canView && taskBillingAnalysis?.ownerId === user.id && taskBillingAnalysis.open && taskBillingOrganization?.ownerId === user.id && (
+                {currentBillingTab && permissions.accounts.canView && permissions.tasks.canView && billingOrganizationOpen && taskBillingOrganization && (
                   <LegalEntities initialLegalEntityId={taskBillingOrganization.id} detailOnly onDetailClose={closeBillingOrganization} />
                 )}
               </Suspense>

@@ -86,13 +86,9 @@ internal sealed class CalendarBatchQueryProbe(string provider) : DbCommandInterc
         {
             LogMetadataSelects++;
         }
-        if (sql.Contains("FROM \"TaskJournalItems\"", StringComparison.Ordinal))
+        if (Regex.Match(sql, @"FROM ""([^""]+)""").Groups[1].Value == "TaskJournalItems" && pageLimit.Success)
         {
-            var limit = Regex.Match(sql, @"LIMIT\s+([@$]\w+)");
-            if (limit.Success)
-            {
-                TaskPageLimits.Add(Convert.ToInt32(command.Parameters[limit.Groups[1].Value].Value));
-            }
+            TaskPageLimits.Add(limitValue);
         }
         if (sql.Contains($"FROM \"{provider}CalendarTaskLinks\"", StringComparison.Ordinal)
             && !sql.Contains("COUNT(", StringComparison.Ordinal))

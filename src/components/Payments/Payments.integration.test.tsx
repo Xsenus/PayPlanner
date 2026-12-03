@@ -1,3 +1,4 @@
+import { getTabHref } from '../../appRouting';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { Client, LegalEntitySummary, Payment } from '../../types';
@@ -613,6 +614,22 @@ describe('Payments integration', () => {
     createObjectUrl.mockRestore();
     revokeObjectUrl.mockRestore();
     anchorClick.mockRestore();
+  });
+
+  it('links journal totals to the existing money balance route for users with payment access', () => {
+    const openMoneyTotals = vi.fn();
+    const view = render(<Payments onOpenMoneyTotals={openMoneyTotals} />);
+
+    const link = screen.getByRole('link', { name: 'Остатки и обороты в «Деньгах»' });
+    expect(link.getAttribute('href')).toBe(getTabHref('moneyTotal'));
+    expect(screen.getByText('Разница сумм платежей')).toBeTruthy();
+    fireEvent.click(link);
+    expect(openMoneyTotals).toHaveBeenCalledTimes(1);
+
+    const permissions = rolePermissionsMock.mock.results.at(-1)!.value;
+    rolePermissionsMock.mockReturnValue({ ...permissions, payments: { ...permissions.payments, canView: false } });
+    view.rerender(<Payments onOpenMoneyTotals={openMoneyTotals} />);
+    expect(screen.queryByRole('link', { name: 'Остатки и обороты в «Деньгах»' })).toBeNull();
   });
 
   it('exposes payment toolbar actions with accessible names', () => {

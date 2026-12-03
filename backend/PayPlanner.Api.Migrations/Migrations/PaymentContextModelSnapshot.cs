@@ -9084,6 +9084,9 @@ namespace PayPlanner.Api.Migrations
                     b.Property<DateTime>("NextAttemptAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<int?>("ObserverTaskId")
+                        .HasColumnType("INTEGER");
+
                     b.Property<int?>("OverduePaymentId")
                         .HasColumnType("INTEGER");
 
@@ -9948,6 +9951,9 @@ namespace PayPlanner.Api.Migrations
                         .HasColumnType("TEXT");
 
                     b.Property<int?>("NotificationSenderId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("ObserverTaskId")
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("ProviderKey")
@@ -12978,6 +12984,10 @@ namespace PayPlanner.Api.Migrations
                         .HasColumnType("INTEGER")
                         .HasDefaultValue(60);
 
+                    b.Property<string>("OverdueEscalationCycleToken")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("Priority")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -13203,6 +13213,11 @@ namespace PayPlanner.Api.Migrations
                         .HasMaxLength(320)
                         .HasColumnType("TEXT")
                         .HasDefaultValue("");
+
+                    b.Property<bool>("IsObserverSubscription")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(false);
 
                     b.Property<string>("Resolution")
                         .HasMaxLength(4000)
@@ -13516,6 +13531,13 @@ namespace PayPlanner.Api.Migrations
                         .HasColumnType("TEXT");
 
                     b.Property<DateTime?>("LeaseUntil")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("OverdueEscalationDeliveredAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("OverdueEscalationRouteToken")
+                        .HasMaxLength(32)
                         .HasColumnType("TEXT");
 
                     b.Property<string>("StatusTransitionToken")
@@ -14558,6 +14580,9 @@ namespace PayPlanner.Api.Migrations
 
                     b.Property<DateTime?>("ReadAt")
                         .HasColumnType("TEXT");
+
+                    b.Property<int?>("ObserverTaskId")
+                        .HasColumnType("INTEGER");
 
                     b.Property<int>("RecipientUserId")
                         .HasColumnType("INTEGER");

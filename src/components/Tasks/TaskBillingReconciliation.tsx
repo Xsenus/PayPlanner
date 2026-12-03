@@ -16,6 +16,7 @@ const amountFormatter = new Intl.NumberFormat('ru-RU', { style: 'currency', curr
 type Props = {
   anchor: TaskJournalItem;
   initialIds: number[];
+  requireBillingPreview?: boolean;
   identityKey: string;
   canLink: boolean;
   canCreate: boolean;
@@ -30,7 +31,7 @@ const isActiveIncomeInvoice = (invoice: Invoice) =>
   invoice.type === 'Income' && invoice.status !== 'Cancelled'
   && invoice.workflowStatus !== 'Cancelled' && !invoice.auditIsDeleted;
 
-export function TaskBillingReconciliation({ anchor, initialIds, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
+export function TaskBillingReconciliation({ anchor, initialIds, requireBillingPreview, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
   const { confirm } = useDialog();
   const root = useRef<HTMLDivElement>(null);
   const active = useRef(false);
@@ -86,6 +87,8 @@ export function TaskBillingReconciliation({ anchor, initialIds, identityKey, can
     invoiceAccessKey: identityKey,
     loading: busy || tasks === null,
     resetOnClose: true,
+    requirePreview: requireBillingPreview,
+    includeCompletedByDefault: requireBillingPreview,
     onApplied: (response) => {
       const ids = response.items.filter(item => item.outcome === 'updated' || item.outcome === 'unchanged').map(item => item.id);
       if (ids.length) reloadRows(ids);

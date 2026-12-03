@@ -1,16 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { restoredPhotoUrl } from '../../services/restoredRealtime';
 import { Bell, Building2, Info, LogOut, User } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTabNavigation } from '../../contexts/TabContext';
 import { useDialog } from '../../hooks/useDialog';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
-import { apiService } from '../../services/api';
 import { setStoredCompanyProfileCompanyId, setStoredCompanyProfileMode } from '../../utils/companyProfileBridge';
-import { USER_NOTIFICATIONS_EVENT, type UserNotificationsChangedDetail } from '../../utils/userNotifications';
 
 type TopBarProps = {
   title: string;
+  unreadCount?: number;
   onSignOut: () => Promise<void>;
   onOpenProfile: () => void;
   onOpenNotifications: () => void;
@@ -26,60 +25,21 @@ const getInitials = (fullName?: string | null) =>
     .join('')
     .toUpperCase();
 
-export default function TopBar({ title, onSignOut, onOpenProfile, onOpenNotifications, onOpenAppVersion }: TopBarProps) {
+export default function TopBar({ title, unreadCount = 0, onSignOut, onOpenProfile, onOpenNotifications, onOpenAppVersion }: TopBarProps) {
   const { user, isAdmin } = useAuth();
   const isAdminUser = isAdmin();
   const permissions = useRolePermissions(isAdminUser ? null : user?.role?.id);
   const { setActiveTab } = useTabNavigation();
   const { confirm } = useDialog();
   const [userMenuOpen, setUserMenuOpen] = useState(false);
-  const [unreadCount, setUnreadCount] = useState(0);
   const [avatarLoadFailed, setAvatarLoadFailed] = useState(false);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
-  const refreshUnreadTimerRef = useRef<number | null>(null);
 
   const initials = useMemo(() => getInitials(user?.fullName), [user?.fullName]);
-
-  const refreshUnreadCount = useCallback(() => {
-    apiService.getUnreadUserNotificationCount()
-      .then((count) => setUnreadCount(count))
-      .catch(() => setUnreadCount(0));
-  }, []);
 
   useEffect(() => {
     setAvatarLoadFailed(false);
   }, [user?.photoUrl]);
-
-  useEffect(() => {
-    refreshUnreadCount();
-    const timer = window.setInterval(refreshUnreadCount, 60_000);
-    const handleNotificationsChanged = (event: Event) => {
-      const detail = (event as CustomEvent<UserNotificationsChangedDetail>).detail;
-
-      if (detail?.unreadDelta) {
-        setUnreadCount((current) => Math.max(0, current + detail.unreadDelta!));
-      }
-
-      if (refreshUnreadTimerRef.current !== null) {
-        window.clearTimeout(refreshUnreadTimerRef.current);
-      }
-
-      refreshUnreadTimerRef.current = window.setTimeout(
-        refreshUnreadCount,
-        detail?.source === 'realtime' ? 800 : 0,
-      );
-    };
-
-    window.addEventListener(USER_NOTIFICATIONS_EVENT, handleNotificationsChanged);
-
-    return () => {
-      window.clearInterval(timer);
-      if (refreshUnreadTimerRef.current !== null) {
-        window.clearTimeout(refreshUnreadTimerRef.current);
-      }
-      window.removeEventListener(USER_NOTIFICATIONS_EVENT, handleNotificationsChanged);
-    };
-  }, [refreshUnreadCount]);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {

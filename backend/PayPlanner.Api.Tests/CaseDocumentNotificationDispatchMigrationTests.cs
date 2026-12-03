@@ -81,7 +81,19 @@ public sealed class CaseDocumentNotificationDispatchMigrationTests
                 Title = "До обновления",
                 BodyPreview = "Синтетическое событие"
             };
-            db.UserNotifications.Add(old); await db.SaveChangesAsync();
+            db.Users.Add(old.RecipientUser);
+            await db.SaveChangesAsync();
+            // Insert the historical row before the observer subscription column exists.
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO "UserNotifications" ("RecipientUserId", "Type", "EventKey", "Title", "BodyPreview",
+                    "Tone", "ObjectType", "MetadataJson", "IsRead", "IsArchived")
+                VALUES ({old.RecipientUser.Id}, {old.Type}, {old.EventKey}, {old.Title}, {old.BodyPreview},
+                    {old.Tone}, {old.ObjectType}, {old.MetadataJson}, {old.IsRead}, {old.IsArchived})
+                """);
+            old.Id = await db.Database.SqlQuery<int>($"""
+                SELECT "Id" AS "Value" FROM "UserNotifications"
+                WHERE "RecipientUserId" = {old.RecipientUser.Id} AND "EventKey" = {old.EventKey}
+                """).SingleAsync();
         }
         await db.Database.MigrateAsync();
         Assert.False(db.Database.HasPendingModelChanges());

@@ -1,0 +1,1741 @@
+{
+  "expectedProtectedTables": [
+    "Acts",
+    "ClientCaseAppealDecisions",
+    "ClientCaseProceduralDeadlines",
+    "Contracts",
+    "GoogleCalendarTaskLinks",
+    "Invoices",
+    "MoneyOperations",
+    "PaymentRemainderTransfers",
+    "PaymentResponsibles",
+    "Payments",
+    "TaskJournalComments",
+    "TaskJournalDeadlineChangeRequests",
+    "TaskJournalFiles",
+    "TaskJournalItems",
+    "TaskJournalParticipants",
+    "YandexCalendarTaskLinks"
+  ],
+  "minimumRemainingBytes": 3221225472,
+  "policy": {
+    "automaticDatabaseRestore": false,
+    "credentialInThisPlan": false,
+    "localEvidenceIsCI": false,
+    "productionDataRepair": false,
+    "sendRealNotificationsForSmoke": false,
+    "sourceOrArtifactRebuild": false
+  },
+  "previousRevision": "0132ebfd3a296dce168756cf5735f2a25a500d3c",
+  "expectedPreviousApiSha256": "fee69219a03a97b15c36c3a84fd2ab5c8576fa61ea5e89ce14b032031c1ca9aa",
+  "expectedPreviousMigrationsSha256": "0a24c707ad31eeed60948ad0a39adc08be74917158c48ef790e3152a8da05540",
+  "expectedMigration": "20261130180407_AddContractTerminationProcessesPostgreSql+20261130182016_AddTerminationWrittenConfirmationPostgreSql+20261130185041_AddTerminationConfirmationDeliveryPostgreSql+20261130192738_AddTerminationInstallmentDecisionPlanPostgreSql+20261130194858_AddInvoiceInstallmentSuspensionsPostgreSql+20261130203813_AddInvoiceAccrualReversalsPostgreSql+20261130230700_AddBankLateInvoiceReceipts+20261130233029_ConfirmBankLateReceiptRefunds+20261130235606_CreditLateReceiptWithConsent+20261201004239_ArchiveClientReconciliationVersionPostgres+20261201010646_TrackClientReconciliationEmailPostgres+20261201014009_TrackClientReconciliationSignaturePostgres+20261201022156_EscalateClientReconciliationSignaturePostgres+20261201031749_ArchiveContractTerminationReconciliationPostgres+20261201035012_SaveTerminationReconciliationEmailPostgres+20261201041602_RecordTerminationReconciliationSignaturePostgres+20261201050411_RecordTerminationReconciliationObjectionsPostgres+20261201060128_TrackTerminationReconciliationSignaturePostgres+20261201120003_EscalateTerminationReconciliationObjectionsPostgres+20261201122128_RecordTerminationReconciliationRejectionsPostgres+20261201123557_RecordTerminationReconciliationDisputeProtocolsPostgres+20261201130259_RecordTerminationReconciliationAcceptancesPostgres+20261201133514_ContractTerminationSignatureExceptionPostgres+20261201150303_RecordContractTerminationWorkReviewPostgres+20261201170821_RecordTerminationRemainderInvoicePostgres+20261201174839_RecordTerminationScheduleReplacementPostgres+20261201181212_RecordContractTerminationRefundPostgres+20261201190122_RecordContractTerminationBalanceCreditPostgres+20261201192539_RecordTerminationContractOffsetPostgres+20261201200722_RecordTerminationFinalActDeliveryPostgres+20261201204531_AllowScopedCancelledInvoiceAdvancePostgres+20261201210502_RecordTerminationFinalActSignaturePostgres+20261201214502_TrackTerminationRefundEscalationPostgres+20261201220403_TrackTerminationFinalActSignatureDeadlinePostgres+20261201223912_TrackFinalActSendEscalationPostgres+20261201230331_PrepareTerminationRefundOrderPostgres+20261201233003_TrackTerminationRefundOrderEscalationPostgres+20261203095501_AddTaskOverdueEscalationPostgres+20261203153001_AddTaskObserverSubscriptionsPostgres",
+  "expectedAddedProtectedTables": [],
+  "expectedBaselineMigrations": [
+    "20260401081905_InitialPostgreSqlBaseline",
+    "20260401165131_AddExternalAuthSupport",
+    "20260403042518_AddRoleManagementAuditAndPermissions",
+    "20260406074652_AddExternalAuthLinkingAndProfileFlows",
+    "20260407103411_AddContactsDirectory",
+    "20260408045602_AddExpenseClientAttribution",
+    "20260408071611_AddInvoiceLineItems",
+    "20260408111047_AddObjectAuditMetadata",
+    "20260408155452_AddObjectAuditEvents",
+    "20260409011619_AddUserAndRoleAuditMetadata",
+    "20260410004943_ExpandInvoiceLineItemNameLength",
+    "20260410121435_AddAreaAndSettlementToAddressRecords",
+    "20260413060351_AddUserCompanyAccesses",
+    "20260413081212_AddBanksDirectory",
+    "20260414103148_AddServiceCategoriesAndServiceFields",
+    "20260414160832_AddContractBillingModeAndOpenEndedFlag",
+    "20260414185429_AddActLineItemsAndCreationModes",
+    "20260414194537_AddInvoicePrintOptions",
+    "20260415154738_AddInvoiceLineItemServiceReference",
+    "20260417052543_AddSpreadsheetImportBatches",
+    "20260424034051_AddPaymentDocumentMetadata",
+    "20260424082356_AddClientStatusSystemKey",
+    "20260428075947_AddClientBalanceTransactions",
+    "20260428193743_AddCashOrders",
+    "20260429102114_AddCashOrderDocumentFields",
+    "20260429104933_AddMoneyOperationInvoiceMatching",
+    "20260429112034_AddBankStatementImportBatches",
+    "20260430032746_AddMoneyOperationAccountingTypeIndex",
+    "20260430045509_AddMoneyAccounts",
+    "20260430073824_BackfillMoneyAccountsFromOperations",
+    "20260430102735_LinkMoneyOperationsToIncomeTypesPostgres",
+    "20260502114300_AddDocumentWorkflowStatusesPostgres",
+    "20260502132156_AddDocumentSigningWorkflowPostgres",
+    "20260502133417_AddInvoiceCancellationFieldsPostgres",
+    "20260502140343_AddActCancellationFieldsPostgres",
+    "20260502195448_AddMoneyBalanceReconciliationResultsPostgres",
+    "20260503100030_AddMoneyOperationVatFieldsPostgres",
+    "20260504024859_SyncPostgreSqlModelSnapshot",
+    "20260504094814_RepairPostgreSqlMoneySchema",
+    "20260504110423_AddTaskJournalPostgres",
+    "20260504190603_AddLegalEntityDocumentOwnersPostgres",
+    "20260505033827_AddLegalEntityBalanceTransactionsPostgres",
+    "20260505080331_AddLegalEntityContractsPostgres",
+    "20260505204535_AddNotificationDeliveriesPostgres",
+    "20260505211117_AddNotificationSendersPostgres",
+    "20260506035403_AddNotificationBotSubscriptionsPostgres",
+    "20260507110101_AddPaymentRemainderTransfersPostgres",
+    "20260508074227_AddTaskClientLinksPostgres",
+    "20260508101215_AddTaskJournalParticipantsPostgres",
+    "20260508143247_AddTaskJournalCommentsPostgres",
+    "20260508145720_AddTaskJournalFilesPostgres",
+    "20260510125000_AddTaskJournalDurationPostgres",
+    "20260512055059_AddCounterpartyDualRolePostgres",
+    "20260512071821_AddTaskLegalEntityLinksPostgres",
+    "20260512180103_AddFinancialActionReasonSettingPostgres",
+    "20260512190023_AddDocumentStatusDictionaryPostgres",
+    "20260513120000_AddRoleVisibilityScopesAndUserDepartmentsPostgres",
+    "20260513185108_AddDepartmentDictionaryPostgres",
+    "20260515151139_ExpandServiceDictionaryNameLengthPostgres",
+    "20260515173000_ExpandServiceDictionaryTextFieldsPostgres",
+    "20260515185307_AddUserNotificationsPostgres",
+    "20260517173131_AddClientCaseRegistryFieldsPostgres",
+    "20260517190944_AddClientCaseDetailFieldsPostgres",
+    "20260517194755_AddClientCaseDocumentsPostgres",
+    "20260517231301_AddClientCaseActivityFieldsPostgres",
+    "20260518002437_AddClientCaseRelatedPartiesPostgres",
+    "20260518012203_AddClientCaseProceduralDeadlinesPostgres",
+    "20260519062530_AddTaskApprovalDueAtPostgres",
+    "20260519122626_AddClientCaseHiddenAccessFieldsPostgres",
+    "20260520071340_AddClientCaseWorkOrdersPostgres",
+    "20260520083207_AddClientCaseWorkOrderApprovalPostgres",
+    "20260520085946_AddClientCaseRelatedPartyArchivePostgres",
+    "20260521093030_AddClientCaseProceduralDeadlineEntitiesPostgres",
+    "20260521120030_AddClientCaseCourtEventsPostgres",
+    "20260521133030_AddClientCaseCourtPartiesPostgres",
+    "20260521150030_AddClientCaseCourtEventHistoryPostgres",
+    "20260521162030_AddClientCaseCourtDirectoryPostgres",
+    "20260521170130_AddAppReleasesPostgres",
+    "20260521173030_AddClientCaseCalendarAuditColumnsPostgres",
+    "20260521190030_AddTaskContractorPaymentsPostgres",
+    "20260522025030_AddMoneyOperationResponsibleUserPostgres",
+    "20260524093337_AddClientCaseCourtInstancesPostgres",
+    "20260525074224_AddTaskContractorPaymentResultDelayPostgres",
+    "20260525092434_AddUserPresenceFieldsPostgres",
+    "20260529064455_ExpandActCommentLengthPostgres",
+    "20260601013100_AddYandexDiskCrmSyncStatesPostgres",
+    "20260601144644_AddGoogleCalendarSyncPostgres",
+    "20260602041322_AddYandexCalendarSyncPostgres",
+    "20260602053100_AddCalendarSyncFromDatePostgres",
+    "20260611064918_AddManualControlFlagsPostgres",
+    "20260611151100_SetCalendarViewScopeForRolesPostgres",
+    "20260612032104_AddPaymentAdvanceReviewPostgres",
+    "20260614141716_AddActCorrectionLinksPostgres",
+    "20260616045521_AddStickyNotes",
+    "20260617043730_AddRoleCalendarVisibleUsersPostgres",
+    "20260617054207_RepairPostgresUserExternalContractorColumn",
+    "20260617054605_RepairPostgresTaskContractorPaymentColumns",
+    "20260617085422_AddUserPushSubscriptionsPostgres",
+    "20260617145326_AddStickyNoteAssignmentsPostgres",
+    "20260709091323_AddTaskDeadlineChangeRequestsPostgres",
+    "20260709162712_AddTaskJournalTemplatesPostgres",
+    "20260713160212_AddStickyNoteAppearancePostgres",
+    "20260714032100_EnhanceStickyNoteFormattingPostgres",
+    "20260715161542_AddTaskClientBillingPostgres",
+    "20260716072736_AddTaskOtherPermissionsPostgres",
+    "20260716173640_AddCalendarSyncLogCreatedAtIndexesPostgres",
+    "20260716185521_AddTaskJournalReadIndexesPostgres",
+    "20260716195737_AddActJournalReadIndexPostgres",
+    "20260716201802_AddPaymentJournalReadIndexesPostgres",
+    "20260716223532_AddCashOrderReadIndexesPostgres",
+    "20260716234145_OptimizePaymentStatusUpdaterIndexPostgres",
+    "20260717010239_OptimizeStickyNoteReminderIndexPostgres",
+    "20260729120612_AddCourtEventExternalKeys",
+    "20260729133331_AddCourtSyncProvenance",
+    "20260730035123_AddNotificationDeliveryChannelCreatedAtIndexPostgres",
+    "20260730060909_AddTaskInactivityControlCycleStatePostgres",
+    "20260730095232_AddCaseInactivityDisabledReasonPostgres",
+    "20260730105653_AddNotificationSnoozePostgres",
+    "20260731015057_AddExternalWorkOrderApprovalPostgres",
+    "20260731071501_AddClientPortalPostgres",
+    "20260731090614_AddExternalCalendarCommentVisibilityPostgres",
+    "20260731093753_AddMessengerDocumentDeliveriesPostgres",
+    "20260731095249_AddMessengerDocumentDeliveryOutboxPostgres",
+    "20260731105832_AddElectronicSignatureCorePostgres",
+    "20260731112535_AddMaxMessengerLinkingPostgres",
+    "20260731114224_AddMaxMessengerOutboxPostgres",
+    "20260731115644_AddExternalWorkOrderExpirationNotificationPostgres",
+    "20260731122051_AddExternalWorkOrderApprovalAttachmentsPostgres",
+    "20260731141306_AddMaxInboundCorrespondencePostgres",
+    "20260731200204_AddSmsProviderDeliveryStatusPostgres",
+    "20260731201635_AddClientPassportEncryptionColumnsPostgres",
+    "20260804213832_AddAuthTokenVersionPostgres",
+    "20260805123714_AddExternalCalendarTaskSyncOutboxPostgres",
+    "20260810062118_AddInvoiceDocumentTemplateKeyPostgreSql",
+    "20260813154419_UnifyContactsDirectoryPostgres",
+    "20260815194547_LinkContractsToClientCasesPostgres",
+    "20260816010000_AlignLegacyTimestamptzColumnsWithUtcStoragePostgres",
+    "20260914153730_AddJudicialUidTrackingPostgreSql",
+    "20260921101641_AddTaskRecurrencePostgres",
+    "20260921112150_AddClientBirthdayAutomationPostgres",
+    "20260921130903_ExpandInvoiceDescriptionForTaskEvidencePostgres",
+    "20260921152240_AddInternalChatPostgres",
+    "20260922052737_AddStorageCatalogPostgres",
+    "20260923075121_AddClientCaseAppealDecisionPostgres",
+    "20260923110958_AddCourtSyncHealthStatePostgres",
+    "20260923125903_AddCaseWritMilestonesPostgres",
+    "20260923144837_AddCasePositionReviewPostgres",
+    "20260923152458_AddAppealComplaintFiledByPostgres",
+    "20260923184012_AddCourtHearingOutcomePostgres",
+    "20260923193454_AddNextHearingConfirmationPostgres",
+    "20260923230145_AddClientCaseOurCourtRolePostgres",
+    "20260923233153_AddClientCasePartyIdentifiersPostgres",
+    "20260924002727_AddClientCaseCourtAmountsPostgres",
+    "20260924022633_AddCaseWritSubmissionPostgres",
+    "20260924033011_AddCaseCourtRecoveryPaymentsPostgres",
+    "20260924105659_AddCourtHearingPreviousSchedulePostgres",
+    "20260924120629_AddInternalChatPersonalStatePostgres",
+    "20260924174244_AddInternalChatNoReplyReminderPostgres",
+    "20260924185041_AddCaseHearingPreparationPostgres",
+    "20260924222802_ReclassifySudrfCourtSummariesPostgres",
+    "20260925113001_ReleaseTasksFromCancelledInvoicesPostgres",
+    "20260925140001_AddCasePositionTemplatesPostgres",
+    "20260925150001_AddCaseFinalReportMarkerPostgres",
+    "20260927052814_AddCourtRegistrationDatePostgres",
+    "20260927183105_AddDatabaseBackupCatalogPostgres",
+    "20260928004704_IndexDatabaseBackupCatalogPagingPostgres",
+    "20260928044359_AddDatabaseBackupAttemptsPostgres",
+    "20260928201537_AddStorageProductBindingsPostgres",
+    "20260928220550_AddTaskFileCaseDocumentLinksPostgres",
+    "20260929080553_AddTaskUploadDiscoveryPrefixIndexPostgres",
+    "20260929184130_AddStorageCapacityReservationsPostgres",
+    "20260929223428_AddInternalChatSendRequestIdPostgres",
+    "20260929225710_AddInternalChatNotificationRecoveryPostgres",
+    "20260930073631_AddStorageUploadProductContextsPostgres",
+    "20260930110843_AddCaseDocumentNotificationDispatchPostgres",
+    "20260930152428_AddPendingCaseUploadDiscoveryPrefixIndexPostgres",
+    "20260930174624_AddCasePublicationQueuePagingIndexesPostgres",
+    "20260930191728_AddCaseDocumentUploadRetirementsPostgres",
+    "20261001095344_ExpandGeneratedCaseDocumentKeysPostgres",
+    "20261001183645_AddCourtDeadlineSourceIdentityPostgres",
+    "20261001205522_AddCourtDocumentSourceClaimsPostgres",
+    "20261001213238_AddCourtDocumentSourceContentPostgres",
+    "20261002053002_AddGeneratedFinancialDocumentAttemptsPostgres",
+    "20261002063941_AddGeneratedFinancialClaimsPostgres",
+    "20261002124144_AddGeneratedFinancialRegistryLifecyclePostgres",
+    "20261002134415_AddGeneratedFinancialAttemptRecoveryPostgres",
+    "20261002203603_AddGeneratedCaseReservationRecoveryPostgres",
+    "20261003062921_AddInternalChatSendAttemptsPostgres",
+    "20261004160240_AddStageWriterAdmissionPostgres",
+    "20261005084510_AddStageFileReceiptPostgres",
+    "20261005183010_AddStageWriterMarkerIdentityPostgres",
+    "20261005194510_AddStageRootIdentityPostgres",
+    "20261009104024_AddCompanyBranchesPostgres",
+    "20261009121033_AddDocumentSellerSelectionPostgres",
+    "20261009125621_AddContractSellerSelectionPostgres",
+    "20261009132451_AddBankConnectionsPostgres",
+    "20261009182414_AddLineItemVatRatePostgres",
+    "20261009202808_ExtendBankConnectionsPostgres",
+    "20261009210536_AddTaxRegisterPostgres",
+    "20261010031710_TaxRegisterUniqueCorrectionPostgres",
+    "20261010062233_AddSalesRequestsPostgres",
+    "20261010083529_SalesRequestResultCasePostgres",
+    "20261010103657_SalesRequestStatusAutoAdvancePostgres",
+    "20261010125412_SalesRequestConditionsAndSlaPostgres",
+    "20261011031732_AddCompanyBrandImageVersionsPostgres",
+    "20261011035748_AddSalesRequestNotificationOutboxPostgres",
+    "20261016101256_AddBankImportProvenancePostgreSql",
+    "20261016132320_AddMoneyBalanceScopePostgreSql",
+    "20261024110001_AddDocumentSellerSnapshotPolicyPostgres",
+    "20261027005432_AddPaymentCreateAttempts",
+    "20261027014154_AddPersonalChatHistory",
+    "20261027031752_AddTaskTimeTracking",
+    "20261027130010_AddSalesRequestServiceInvoice",
+    "20261028020010_ProtectStickyNoteVersion",
+    "20261028030010_ProtectDeadlineDecision",
+    "20261028040010_AddDeadlineReviewerDispatch",
+    "20261028050010_AddTaskStatusNotificationOutbox",
+    "20261028060010_AddTaskStatusTransitionToken",
+    "20261028070010_BindApprovalNotificationStage",
+    "20261028080010_CashInventoryAccountIdentityPostgreSql",
+    "20261030224445_AddBalanceApplicationReceiptsPostgreSql",
+    "20261030232554_FenceCancelledBalanceApplicationsPostgreSql",
+    "20261031125252_AddPaymentOverdueNotificationOutboxPostgreSql",
+    "20261031233007_AddCompanyBankAccountBindingsPostgreSql",
+    "20261101000834_IndexCompanyBankBindingHistoryPostgreSql",
+    "20261105040010_AddCourtDocumentAcceptedControlsPostgreSql",
+    "20261105070010_AddCaseCourtNotificationOutboxPostgreSql",
+    "20261111140010_AddActAnnualNumberingPostgreSql"
+  ],
+  "expectedBaselineMigrationRows": [
+    {
+      "MigrationId": "20260401081905_InitialPostgreSqlBaseline",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260401165131_AddExternalAuthSupport",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260403042518_AddRoleManagementAuditAndPermissions",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260406074652_AddExternalAuthLinkingAndProfileFlows",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260407103411_AddContactsDirectory",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260408045602_AddExpenseClientAttribution",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260408071611_AddInvoiceLineItems",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260408111047_AddObjectAuditMetadata",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260408155452_AddObjectAuditEvents",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260409011619_AddUserAndRoleAuditMetadata",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260410004943_ExpandInvoiceLineItemNameLength",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260410121435_AddAreaAndSettlementToAddressRecords",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260413060351_AddUserCompanyAccesses",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260413081212_AddBanksDirectory",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260414103148_AddServiceCategoriesAndServiceFields",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260414160832_AddContractBillingModeAndOpenEndedFlag",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260414185429_AddActLineItemsAndCreationModes",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260414194537_AddInvoicePrintOptions",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260415154738_AddInvoiceLineItemServiceReference",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260417052543_AddSpreadsheetImportBatches",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260424034051_AddPaymentDocumentMetadata",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260424082356_AddClientStatusSystemKey",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260428075947_AddClientBalanceTransactions",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260428193743_AddCashOrders",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260429102114_AddCashOrderDocumentFields",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260429104933_AddMoneyOperationInvoiceMatching",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260429112034_AddBankStatementImportBatches",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260430032746_AddMoneyOperationAccountingTypeIndex",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260430045509_AddMoneyAccounts",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260430073824_BackfillMoneyAccountsFromOperations",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260430102735_LinkMoneyOperationsToIncomeTypesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260502114300_AddDocumentWorkflowStatusesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260502132156_AddDocumentSigningWorkflowPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260502133417_AddInvoiceCancellationFieldsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260502140343_AddActCancellationFieldsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260502195448_AddMoneyBalanceReconciliationResultsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260503100030_AddMoneyOperationVatFieldsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260504024859_SyncPostgreSqlModelSnapshot",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260504094814_RepairPostgreSqlMoneySchema",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260504110423_AddTaskJournalPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260504190603_AddLegalEntityDocumentOwnersPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260505033827_AddLegalEntityBalanceTransactionsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260505080331_AddLegalEntityContractsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260505204535_AddNotificationDeliveriesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260505211117_AddNotificationSendersPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260506035403_AddNotificationBotSubscriptionsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260507110101_AddPaymentRemainderTransfersPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260508074227_AddTaskClientLinksPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260508101215_AddTaskJournalParticipantsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260508143247_AddTaskJournalCommentsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260508145720_AddTaskJournalFilesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260510125000_AddTaskJournalDurationPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260512055059_AddCounterpartyDualRolePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260512071821_AddTaskLegalEntityLinksPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260512180103_AddFinancialActionReasonSettingPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260512190023_AddDocumentStatusDictionaryPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260513120000_AddRoleVisibilityScopesAndUserDepartmentsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260513185108_AddDepartmentDictionaryPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260515151139_ExpandServiceDictionaryNameLengthPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260515173000_ExpandServiceDictionaryTextFieldsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260515185307_AddUserNotificationsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260517173131_AddClientCaseRegistryFieldsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260517190944_AddClientCaseDetailFieldsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260517194755_AddClientCaseDocumentsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260517231301_AddClientCaseActivityFieldsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260518002437_AddClientCaseRelatedPartiesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260518012203_AddClientCaseProceduralDeadlinesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260519062530_AddTaskApprovalDueAtPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260519122626_AddClientCaseHiddenAccessFieldsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260520071340_AddClientCaseWorkOrdersPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260520083207_AddClientCaseWorkOrderApprovalPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260520085946_AddClientCaseRelatedPartyArchivePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260521093030_AddClientCaseProceduralDeadlineEntitiesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260521120030_AddClientCaseCourtEventsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260521133030_AddClientCaseCourtPartiesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260521150030_AddClientCaseCourtEventHistoryPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260521162030_AddClientCaseCourtDirectoryPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260521170130_AddAppReleasesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260521173030_AddClientCaseCalendarAuditColumnsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260521190030_AddTaskContractorPaymentsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260522025030_AddMoneyOperationResponsibleUserPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260524093337_AddClientCaseCourtInstancesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260525074224_AddTaskContractorPaymentResultDelayPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260525092434_AddUserPresenceFieldsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260529064455_ExpandActCommentLengthPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260601013100_AddYandexDiskCrmSyncStatesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260601144644_AddGoogleCalendarSyncPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260602041322_AddYandexCalendarSyncPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260602053100_AddCalendarSyncFromDatePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260611064918_AddManualControlFlagsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260611151100_SetCalendarViewScopeForRolesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260612032104_AddPaymentAdvanceReviewPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260614141716_AddActCorrectionLinksPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260616045521_AddStickyNotes",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260617043730_AddRoleCalendarVisibleUsersPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260617054207_RepairPostgresUserExternalContractorColumn",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260617054605_RepairPostgresTaskContractorPaymentColumns",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260617085422_AddUserPushSubscriptionsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260617145326_AddStickyNoteAssignmentsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260709091323_AddTaskDeadlineChangeRequestsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260709162712_AddTaskJournalTemplatesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260713160212_AddStickyNoteAppearancePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260714032100_EnhanceStickyNoteFormattingPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260715161542_AddTaskClientBillingPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260716072736_AddTaskOtherPermissionsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260716173640_AddCalendarSyncLogCreatedAtIndexesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260716185521_AddTaskJournalReadIndexesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260716195737_AddActJournalReadIndexPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260716201802_AddPaymentJournalReadIndexesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260716223532_AddCashOrderReadIndexesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260716234145_OptimizePaymentStatusUpdaterIndexPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260717010239_OptimizeStickyNoteReminderIndexPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260729120612_AddCourtEventExternalKeys",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260729133331_AddCourtSyncProvenance",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260730035123_AddNotificationDeliveryChannelCreatedAtIndexPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260730060909_AddTaskInactivityControlCycleStatePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260730095232_AddCaseInactivityDisabledReasonPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260730105653_AddNotificationSnoozePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731015057_AddExternalWorkOrderApprovalPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731071501_AddClientPortalPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731090614_AddExternalCalendarCommentVisibilityPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731093753_AddMessengerDocumentDeliveriesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731095249_AddMessengerDocumentDeliveryOutboxPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731105832_AddElectronicSignatureCorePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731112535_AddMaxMessengerLinkingPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731114224_AddMaxMessengerOutboxPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731115644_AddExternalWorkOrderExpirationNotificationPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731122051_AddExternalWorkOrderApprovalAttachmentsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731141306_AddMaxInboundCorrespondencePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731200204_AddSmsProviderDeliveryStatusPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731201635_AddClientPassportEncryptionColumnsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260804213832_AddAuthTokenVersionPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260805123714_AddExternalCalendarTaskSyncOutboxPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260810062118_AddInvoiceDocumentTemplateKeyPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260813154419_UnifyContactsDirectoryPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260815194547_LinkContractsToClientCasesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260816010000_AlignLegacyTimestamptzColumnsWithUtcStoragePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260914153730_AddJudicialUidTrackingPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260921101641_AddTaskRecurrencePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260921112150_AddClientBirthdayAutomationPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260921130903_ExpandInvoiceDescriptionForTaskEvidencePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260921152240_AddInternalChatPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260922052737_AddStorageCatalogPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260923075121_AddClientCaseAppealDecisionPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260923110958_AddCourtSyncHealthStatePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260923125903_AddCaseWritMilestonesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260923144837_AddCasePositionReviewPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260923152458_AddAppealComplaintFiledByPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260923184012_AddCourtHearingOutcomePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260923193454_AddNextHearingConfirmationPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260923230145_AddClientCaseOurCourtRolePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260923233153_AddClientCasePartyIdentifiersPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260924002727_AddClientCaseCourtAmountsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260924022633_AddCaseWritSubmissionPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260924033011_AddCaseCourtRecoveryPaymentsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260924105659_AddCourtHearingPreviousSchedulePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260924120629_AddInternalChatPersonalStatePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260924174244_AddInternalChatNoReplyReminderPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260924185041_AddCaseHearingPreparationPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260924222802_ReclassifySudrfCourtSummariesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260925113001_ReleaseTasksFromCancelledInvoicesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260925140001_AddCasePositionTemplatesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260925150001_AddCaseFinalReportMarkerPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260927052814_AddCourtRegistrationDatePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260927183105_AddDatabaseBackupCatalogPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260928004704_IndexDatabaseBackupCatalogPagingPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260928044359_AddDatabaseBackupAttemptsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260928201537_AddStorageProductBindingsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260928220550_AddTaskFileCaseDocumentLinksPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260929080553_AddTaskUploadDiscoveryPrefixIndexPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260929184130_AddStorageCapacityReservationsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260929223428_AddInternalChatSendRequestIdPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260929225710_AddInternalChatNotificationRecoveryPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260930073631_AddStorageUploadProductContextsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260930110843_AddCaseDocumentNotificationDispatchPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260930152428_AddPendingCaseUploadDiscoveryPrefixIndexPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260930174624_AddCasePublicationQueuePagingIndexesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260930191728_AddCaseDocumentUploadRetirementsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261001095344_ExpandGeneratedCaseDocumentKeysPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261001183645_AddCourtDeadlineSourceIdentityPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261001205522_AddCourtDocumentSourceClaimsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261001213238_AddCourtDocumentSourceContentPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261002053002_AddGeneratedFinancialDocumentAttemptsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261002063941_AddGeneratedFinancialClaimsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261002124144_AddGeneratedFinancialRegistryLifecyclePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261002134415_AddGeneratedFinancialAttemptRecoveryPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261002203603_AddGeneratedCaseReservationRecoveryPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261003062921_AddInternalChatSendAttemptsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261004160240_AddStageWriterAdmissionPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261005084510_AddStageFileReceiptPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261005183010_AddStageWriterMarkerIdentityPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261005194510_AddStageRootIdentityPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261009104024_AddCompanyBranchesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261009121033_AddDocumentSellerSelectionPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261009125621_AddContractSellerSelectionPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261009132451_AddBankConnectionsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261009182414_AddLineItemVatRatePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261009202808_ExtendBankConnectionsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261009210536_AddTaxRegisterPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261010031710_TaxRegisterUniqueCorrectionPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261010062233_AddSalesRequestsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261010083529_SalesRequestResultCasePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261010103657_SalesRequestStatusAutoAdvancePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261010125412_SalesRequestConditionsAndSlaPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261011031732_AddCompanyBrandImageVersionsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261011035748_AddSalesRequestNotificationOutboxPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261016101256_AddBankImportProvenancePostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261016132320_AddMoneyBalanceScopePostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261024110001_AddDocumentSellerSnapshotPolicyPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261027005432_AddPaymentCreateAttempts",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261027014154_AddPersonalChatHistory",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261027031752_AddTaskTimeTracking",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261027130010_AddSalesRequestServiceInvoice",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261028020010_ProtectStickyNoteVersion",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261028030010_ProtectDeadlineDecision",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261028040010_AddDeadlineReviewerDispatch",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261028050010_AddTaskStatusNotificationOutbox",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261028060010_AddTaskStatusTransitionToken",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261028070010_BindApprovalNotificationStage",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261028080010_CashInventoryAccountIdentityPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261030224445_AddBalanceApplicationReceiptsPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261030232554_FenceCancelledBalanceApplicationsPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261031125252_AddPaymentOverdueNotificationOutboxPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261031233007_AddCompanyBankAccountBindingsPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261101000834_IndexCompanyBankBindingHistoryPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261105040010_AddCourtDocumentAcceptedControlsPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261105070010_AddCaseCourtNotificationOutboxPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261111140010_AddActAnnualNumberingPostgreSql",
+      "ProductVersion": "9.0.9"
+    }
+  ],
+  "expectedBaselineMigrationIdsSha256": "bf2b5530e4ad9c54a2b91d110c65a52df453d22a971daabae9495184d1b9e55a",
+  "expectedReleaseCatalogSha256": "c5721c06b80654d58f15645faba1fa5fb632d12240f75704cbbf561558cb0453",
+  "expectedReleaseSeeds": [
+    {
+      "releaseId": "2026-12-02-unified-release",
+      "version": "1.14.953",
+      "releasedAt": "2026-12-02T05:00:00Z",
+      "title": "Расторжение, рассрочка и клиентский кабинет",
+      "summary": "В карточке договора можно оформить расторжение и сверить расчёты. В счёте можно задать свой график взносов. В клиентском кабинете уточнены права доступа к срокам и документам.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "new",
+          "text": "При возврате переплаты CRM назначает бухгалтеру отдельную задачу на подготовку платёжного поручения. Номер и дату готового поручения можно внести в карточке договора, в разделе возврата. CRM напоминает о сроке подготовки и передаёт просрочку руководителю через два дня. Регистрация поручения или подтверждение списания по выписке закрывает задачу контроля."
+        },
+        {
+          "type": "improved",
+          "text": "Если отправка итогового акта при расторжении просрочена, CRM повторно напоминает бухгалтеру через три дня. Через семь дней она передаёт просрочку руководителю. Подтверждённая отправка или прикрепление подписанного акта закрывают задачу контроля."
+        },
+        {
+          "type": "improved",
+          "text": "Срок отправки итогового акта начинается после завершения всех расчётов. Когда почтовый сервер подтверждает отправку, задача бухгалтера переключается на получение подписи, а CRM напоминает о ней через 3, 5 и 7 дней."
+        },
+        {
+          "type": "improved",
+          "text": "При просрочке возврата по расторгнутому договору CRM повторно напоминает бухгалтеру через три дня. Через семь дней она передаёт просрочку руководителю с предупреждением о риске претензий. После подтверждения списания по выписке CRM закрывает задачу контроля."
+        },
+        {
+          "type": "improved",
+          "text": "В комплекте документов расторгнутого договора теперь есть сохранённый PDF итогового акта, если отправку подтвердил почтовый сервер, и подписанный экземпляр, если его приложили в карточке."
+        },
+        {
+          "type": "new",
+          "text": "Подписанный итоговый акт сверки теперь можно приложить в карточке расторгнутого договора. CRM сохранит выбранный экземпляр, завершит задачу бухгалтера и передаст акт на контроль руководителю, если он настроен для подразделения."
+        },
+        {
+          "type": "new",
+          "text": "При создании входящего счёта можно использовать переплату клиента у выбранной компании. Отметьте зачёт и укажите сумму целиком или частично. В рассрочке переплата сначала закроет ближайшие платежи."
+        },
+        {
+          "type": "new",
+          "text": "После завершения расчётов при расторжении итоговый акт сверки можно отправить из карточки договора. CRM покажет адрес клиента перед отправкой, сохранит PDF и сообщит, принял ли письмо почтовый сервер."
+        },
+        {
+          "type": "new",
+          "text": "При расторжении договоров можно назначить бухгалтеру возврат подтверждённой переплаты. После списания по банковской выписке в карточке договора появятся подтверждение возврата и итоговый акт сверки."
+        },
+        {
+          "type": "new",
+          "text": "При расторжении можно зачислить переплату на баланс клиента. Приложите письменное согласие и выберите ответственного за итоговый акт. Сумма появится на балансе при закрытии договора, и её можно будет использовать для оплаты счетов той же компании."
+        },
+        {
+          "type": "new",
+          "text": "В черновике расторжения можно выбрать зачёт переплаты по счёту другого действующего договора клиента у той же компании. Приложите письменное согласие на этот зачёт. При закрытии договора CRM уменьшит остаток по выбранному счёту и покажет зачёт в итоговом акте сверки."
+        },
+        {
+          "type": "new",
+          "text": "Переплату при расторжении можно разделить. Укажите сумму денежного возврата и приложите согласие клиента на зачисление остатка на баланс или на его зачёт по другому договору. Итоговый акт будет доступен после закрытия договора и подтверждения возврата по банковской выписке."
+        },
+        {
+          "type": "new",
+          "text": "В мастере расторжения можно заменить неоплаченные взносы по счёту одним платежом на подтверждённый остаток. Укажите новый срок в выверке задолженности. Прежние взносы сохранятся в истории, а новый платёж будет виден в графике счёта."
+        },
+        {
+          "type": "new",
+          "text": "Если работы уже оформлены одним подписанным актом, в мастере расторжения можно создать счёт на недостающую часть подтверждённого долга. Укажите срок оплаты в разделе выверки задолженности. Сумма работ в акте сверки учтётся один раз."
+        },
+        {
+          "type": "new",
+          "text": "При расторжении CRM показывает, какая часть долга покрыта действующими счетами и взносами. Если они полностью покрывают подтверждённый остаток, после согласования акта сверки их можно оставить к оплате по прежним срокам."
+        },
+        {
+          "type": "new",
+          "text": "Если клиент спорит с объёмом работ, зафиксируйте возражения в расчёте расторжения. Из черновика можно отправить клиенту детализацию, поставить задачу на созвон или передать вопрос руководителю. После согласования приложите подтверждение клиента из дела и возобновите расторжение."
+        },
+        {
+          "type": "new",
+          "text": "По подтверждённому расчёту работ можно подготовить черновик акта оказанных услуг прямо в мастере расторжения. Если счёт уже содержит нужное начисление, мастер свяжет акт с этим счётом. Готовый акт можно открыть и проверить в разделе «Акты»."
+        },
+        {
+          "type": "new",
+          "text": "В черновике расторжения можно сверить выполненные задачи, указать цену или выбрать тариф и рассчитать стоимость работ. Почасовая стоимость учитывает завершённые интервалы и исправления времени. Подтверждённый расчёт сохраняется в черновике, а CRM показывает задолженность или переплату."
+        },
+        {
+          "type": "new",
+          "text": "Комплект документов по расторжению можно скачать одним архивом. В сохранённом черновике доступен проект соглашения. После закрытия договора архив содержит соглашение, акт сверки, приложения, акты оказанных услуг из расчёта и реестр сторно и корректировок."
+        },
+        {
+          "type": "new",
+          "text": "Если клиент больше 14 дней не отвечает на отправленный акт сверки, руководитель может разрешить закрытие договора по переписке. Приложите полный PDF или скан переписки из дела. Для закрытия также нужно письменное подтверждение клиента о расторжении. CRM сохранит отметку в истории дела."
+        },
+        {
+          "type": "improved",
+          "text": "В черновике расторжения по счёту можно посмотреть связанные акты, их статусы и предварительный расчёт сторно по неоплаченному остатку обычного счёта или взносов рассрочки. Оплаты, отражённые в CRM, показаны отдельно."
+        },
+        {
+          "type": "new",
+          "text": "В расчёте по счёту можно провести сторно неоплаченного остатка, если в черновике сохранено письменное подтверждение клиента и по счёту нет закрывающих документов. Право проведения настраивается отдельно. Сумма списания, основание и автор сохраняются в истории."
+        },
+        {
+          "type": "improved",
+          "text": "После сторно в карточке счёта и при сверке договора видны исходная сумма, списанная часть и новый остаток. Фактически поступившие оплаты сохраняются в истории."
+        },
+        {
+          "type": "fixed",
+          "text": "В акте сверки связанный акт виден рядом со счётом, а начисление учитывается один раз. Сторно показано отдельной строкой. В Excel и PDF сохраняются начальное сальдо, операции за период и конечный остаток."
+        },
+        {
+          "type": "fixed",
+          "text": "Поступление по счёту с проведённым сторно остаётся в разделе «Деньги» на ручной сверке. Такой счёт больше не участвует в автоматическом разнесении оплаты и напоминаниях о долге."
+        },
+        {
+          "type": "new",
+          "text": "Если в выписке указан счёт с проведённым сторно, из денежного журнала можно создать задачу на подготовку возврата. CRM ставит срок в один рабочий день и указывает в задаче номер исходного поступления."
+        },
+        {
+          "type": "new",
+          "text": "В денежном журнале можно скопировать код возврата для платёжного поручения. Когда в выписке появится списание с этим кодом, CRM сверит сумму и получателя и отметит подтверждённый возврат. Если данные расходятся, списание останется на ручной сверке."
+        },
+        {
+          "type": "new",
+          "text": "Поступление после сторно можно зачислить на баланс клиента прямо из денежного журнала. Выберите файл письменного согласия из дела. Сумма будет доступна при зачёте в счета той же компании."
+        },
+        {
+          "type": "fixed",
+          "text": "Акт сверки показывает поступления после сторно и подтверждённые возвраты по датам выписки. Зачисление на баланс учитывается один раз. В акте можно выбрать компанию, для которой сверяются расчёты."
+        },
+        {
+          "type": "new",
+          "text": "После подтверждения возврата по выписке CRM ставит ответственному с нужными правами внутреннюю задачу на подготовку итогового акта сверки. Срок составляет один рабочий день с момента подтверждения."
+        },
+        {
+          "type": "new",
+          "text": "В акте сверки по договору с подтверждённым возвратом можно сохранить проверенный итоговый PDF. Сохранённые версии доступны там же и сохраняют суммы, даты и строки на момент подготовки."
+        },
+        {
+          "type": "new",
+          "text": "Сохранённый итоговый акт сверки можно отправить по email из карточки клиента. Перед отправкой CRM покажет адрес, а рядом с PDF будет виден статус письма."
+        },
+        {
+          "type": "new",
+          "text": "К версии итогового акта можно приложить подписанный PDF или скан из документов дела. После отправки акта CRM контролирует срок получения подписи и закрывает связанную задачу, когда приложен подписанный экземпляр."
+        },
+        {
+          "type": "improved",
+          "text": "Если срок подписи итогового акта истёк, в журнале задач появится поручение для руководителя подразделения или администратора. Рядом с сохранённым актом будет видно, когда его передали на контроль. После прикрепления подписанного экземпляра обе задачи закроются."
+        },
+        {
+          "type": "new",
+          "text": "В окне расторжения можно рассчитать предварительный акт сверки на выбранную дату. В нём видны счета, акты, оплаты, сторно, возвраты и остаток по договору. Если данные расходятся, CRM подскажет, какие записи нужно сверить."
+        },
+        {
+          "type": "new",
+          "text": "Из черновика расторжения можно сохранить проверенный акт сверки в PDF. Список сохранённых версий доступен в том же окне при повторном открытии. Если расчёт изменился, его можно проверить и сохранить новой версией."
+        },
+        {
+          "type": "new",
+          "text": "Предварительный акт сверки можно отправить из черновика расторжения на email контрагента. Перед отправкой CRM покажет адрес и проверит, что суммы в сохранённом PDF актуальны. Результат отправки виден рядом с актом."
+        },
+        {
+          "type": "new",
+          "text": "К сохранённой версии акта сверки в черновике расторжения можно приложить подписанный PDF или скан из дела по договору. Подписанный экземпляр виден рядом с исходным актом и доступен для скачивания при наличии прав на дело."
+        },
+        {
+          "type": "important",
+          "text": "Для закрытия договора нужен подписанный акт сверки на дату расторжения. CRM проверяет расчёт и файл перед закрытием. Если дата, суммы или операции изменились, сохраните и подпишите актуальную версию акта."
+        },
+        {
+          "type": "new",
+          "text": "В сохранённой версии акта сверки можно записать, с чем не согласен клиент. Открытые разногласия приостанавливают закрытие договора. Когда клиент согласится с расчётом, приложите подписанный актуальный акт и подтвердите урегулирование в версии с разногласиями."
+        },
+        {
+          "type": "improved",
+          "text": "В версии акта с разногласиями кнопка «Сверить строки акта» открывает начисления и оплаты, которые вошли в этот акт. Можно проверить дату, документ, сумму, дебет и кредит по каждой операции."
+        },
+        {
+          "type": "new",
+          "text": "В черновике расторжения спор по акту сверки можно передать руководителю. CRM создаст задачу руководителю подразделения или администратору с доступом к договору. Отметка о передаче видна рядом с актом. Когда разногласия урегулированы, задача завершается автоматически."
+        },
+        {
+          "type": "new",
+          "text": "При разногласиях по акту сверки можно записать письменное обоснование отказа. CRM подготовит письмо с номером договора и периодом сверки. Его можно скачать и отправить клиенту. Письмо остаётся в истории спорного акта, а закрытие договора ждёт урегулирования."
+        },
+        {
+          "type": "new",
+          "text": "Если клиент подписал акт с разногласиями, приложите акт и протокол к сохранённой версии. Подойдёт один общий PDF или два файла из дел по договору. Можно указать сумму спора. CRM сохраняет файлы в истории и ставит задачу руководителю с доступом к договору. Закрытие остаётся на паузе до урегулирования."
+        },
+        {
+          "type": "new",
+          "text": "В спорном акте можно отправить пересчёт по позиции клиента на согласование. Руководитель видит прежнее и новое сальдо и все строки расчёта. Он может подтвердить пересчёт или вернуть его на уточнение. Если после запроса изменились счета, акты или оплаты, CRM попросит подготовить новый расчёт. Для урегулирования потребуется подписанный акт по согласованным данным."
+        },
+        {
+          "type": "new",
+          "text": "После отправки акта сверки по почте CRM ставит задачу на получение подписи со сроком пять рабочих дней. В черновике расторжения видны срок и передача просрочки руководителю. Напоминания приходят через 3, 5 и 7 дней. Когда приложен подписанный акт или записаны разногласия, ожидание подписи по этой версии завершается."
+        },
+        {
+          "type": "fixed",
+          "text": "В прогнозе денег остатки, списанные при расторжении, больше не показываются как ожидаемые поступления."
+        },
+        {
+          "type": "fixed",
+          "text": "В отчёте по статусам счетов счета без долга после списания попадают в группу «Закрыт сторно». В отчёте и его выгрузке видны начисления после списания, фактические оплаты и текущий остаток."
+        },
+        {
+          "type": "fixed",
+          "text": "В финансах дела, клиента и организации остатки по счетам показаны с учётом сторно. В календаре оплат списанные взносы помечены отдельно, а открытые счета по тому же делу остаются к оплате."
+        },
+        {
+          "type": "fixed",
+          "text": "Финансовый отчёт по делам и отчёт по юридической работе учитывают сторно в суммах долга. В финансовом отчёте дела без остатка после списания помечаются «Закрыто сторно». Выгрузки используют те же суммы, что и отчёты на экране."
+        },
+        {
+          "type": "improved",
+          "text": "Если письменного подтверждения ещё нет, из карточки договора можно отправить клиенту письмо. CRM сохранит черновик, поставит задачу на три рабочих дня и напомнит через 3, 5 и 7 дней. После получения ответа приложите письмо или соглашение из дела."
+        },
+        {
+          "type": "fixed",
+          "text": "В журнале и карточке задачи, созданной фоновым автоконтролем, сразу видна категория «Неоплачиваемая». Даже при действующем договоре такая задача не включается в счёт клиенту."
+        },
+        {
+          "type": "new",
+          "text": "При создании счёта можно вручную указать даты и суммы взносов. Суммы должны в точности складываться в сумму счёта. Сохранённый график виден при повторном открытии счёта."
+        },
+        {
+          "type": "fixed",
+          "text": "Журнал задач сохраняет выбранный календарь, если при очередной проверке доступ не изменился."
+        },
+        {
+          "type": "fixed",
+          "text": "Если давно открытая форма не может сохранить платёж, CRM объясняет, как перенести введённые данные в обновлённую форму."
+        },
+        {
+          "type": "fixed",
+          "text": "Если закрыть список клавишей Esc и сразу открыть другой, фокус остаётся в новом списке. Его можно закрыть той же клавишей."
+        },
+        {
+          "type": "fixed",
+          "text": "Правки в паспорте сохраняются, даже если CRM уже обрабатывает его данные. После временного сбоя обработка возобновляется с учётом уже выполненной работы."
+        },
+        {
+          "type": "fixed",
+          "text": "В счетах и актах паспортные реквизиты клиента видны сотрудникам с правом просмотра паспорта этого клиента."
+        },
+        {
+          "type": "fixed",
+          "text": "Разрешение «Сроки» теперь также учитывается для даты завершения дела в списке, карточке и предпросмотре клиентского кабинета."
+        },
+        {
+          "type": "improved",
+          "text": "В списке дел можно перейти на следующую страницу, сохранив поиск и фильтр."
+        },
+        {
+          "type": "fixed",
+          "text": "Кабинет скрывает дело или документ после отзыва доступа и показывает экран входа после завершения сессии."
+        },
+        {
+          "type": "fixed",
+          "text": "В клиентском кабинете можно скачивать разрешённые документы из нового хранилища CRM. Если проверенная копия временно недоступна, кабинет предлагает повторить скачивание позже."
+        },
+        {
+          "type": "new",
+          "text": "CRM поддерживает обновление совместимой телефонной книги Yealink на хостинге. Синхронизация начинает работать после настройки подключения и берёт только отмеченные для неё контакты."
+        }
+      ]
+    },
+    {
+      "releaseId": "2026-12-01-invoice-export-access-hint",
+      "version": "1.14.952",
+      "releasedAt": "2026-12-01T10:06:00Z",
+      "title": "Доступ к печати и скачиванию счетов",
+      "summary": "В карточке счёта видно, когда для печати и скачивания не хватает права «Экспорт».",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Если роль позволяет открыть счёт, но не позволяет выгружать его, кнопки «Печать» и «Скачать» выглядят недоступными. Рядом указано, какое право нужно для этих действий."
+        }
+      ]
+    },
+    {
+      "releaseId": "2026-12-01-case-overview-layout",
+      "version": "1.14.951",
+      "releasedAt": "2026-12-01T08:30:00Z",
+      "title": "Обновлённый обзор дела",
+      "summary": "Основные сведения, сроки и ближайшее заседание собраны на вкладке «Обзор». Разделы дела и внешние сервисы доступны в быстром доступе.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "improved",
+          "text": "В карточке дела в меню «Действия» можно создать задачу, подготовить документ или открыть управление делом. ЕФРСБ и отслеживание Почты России открываются из быстрого доступа в новой вкладке. Финансы и сведения о задачах отображаются по вашим правам."
+        }
+      ]
+    },
+    {
+      "releaseId": "2026-12-01-remainder-cash-receipt",
+      "version": "1.14.950",
+      "releasedAt": "2026-12-01T07:40:00Z",
+      "title": "Оплата перенесённого остатка и печать ПКО",
+      "summary": "Перенесённый остаток по счёту можно сохранить с фактической датой оплаты и распечатать ПКО после сохранения.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "При сохранении доплаты по перенесённому остатку CRM сохраняет связь со счётом. Если дата или реквизиты ПКО ещё не сохранены, программа предлагает сначала сохранить платёж."
+        }
+      ]
+    },
+    {
+      "releaseId": "2026-11-30-task-payment-analysis",
+      "version": "1.14.949",
+      "releasedAt": "2026-11-30T16:53:00Z",
+      "title": "Рабочие списки в анализе оплаты задач",
+      "summary": "При выборе категории оплаты сохраняются период и другие фильтры. Кнопка «Все задачи» открывает общий список, включая выполненные работы.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "new",
+          "text": "В настройках журнала задач можно включить согласование перед закрытием. Результат получает постановщик. Если постановщик сам выполняет задачу или недоступен, результат получает выбранный руководитель."
+        },
+        {
+          "type": "improved",
+          "text": "В разделе «Анализ оплаты задач» выполненная работа по фиксированному договору уходит из рабочей категории. Платная работа по факту остаётся в категории «Без счёта» до включения в счёт. К общему списку можно вернуться, даже если в выбранной категории больше нет задач."
+        },
+        {
+          "type": "improved",
+          "text": "При массовой смене учёта завершённые и договорные задачи можно включить одной кнопкой, если настройка разрешает. После пропуска можно обновить тот же набор и повторить операцию. CRM покажет оставшиеся ограничения, а изменения сохранит после подтверждения."
+        },
+        {
+          "type": "improved",
+          "text": "Если смену учёта блокирует связанный счёт, его можно проверить из результатов и открыть в новой вкладке при наличии доступа. CRM исключает из повтора задачи, которые всё ещё связаны со счётом."
+        },
+        {
+          "type": "improved",
+          "text": "В результатах массовой смены учёта видно, почему пропущена договорная задача. CRM сообщает, когда задачи по договору не были включены, когда их изменение запрещено настройкой и когда нужна отдельная проверка договора."
+        },
+        {
+          "type": "fixed",
+          "text": "Когда выбираете следующую группу задач, начните смену учёта через кнопку «Изменить учёт выбранных». После подтверждения CRM откроет новый список с типом «Неоплачиваемая / внутренняя». Завершённые и договорные задачи можно включить отдельно для новой группы."
+        },
+        {
+          "type": "improved",
+          "text": "В окне массовой смены учёта можно нажать «Проверить без изменения». CRM покажет, какие задачи подходят, где учёт уже нужный и почему остальные задачи пропускаются. Само изменение выполняется после отдельного подтверждения."
+        }
+      ]
+    },
+    {
+      "releaseId": "2026-12-03-invoice-menu-counter",
+      "version": "1.14.965",
+      "releasedAt": "2026-12-03T08:00:11Z",
+      "title": "Счётчик счетов в левом меню",
+      "summary": "Администратор может выбрать, какие счета показывать как новые.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "new",
+          "text": "Рядом с пунктом «Счета» видно, сколько новых счетов ждут внимания. По умолчанию счёт считается новым у ответственного, пока не прочитано последнее уведомление о его создании."
+        },
+        {
+          "type": "important",
+          "text": "В настройках счетов администратор может включить другой режим для всех сотрудников. В нём счёт исчезает из вашего счётчика после открытия карточки. Учитываются счета с первого включения режима. При переключении дата начала и ваши отметки сохраняются."
+        }
+      ]
+    },
+    {
+      "releaseId": "2026-12-03-task-observer-selection",
+      "version": "1.14.964",
+      "releasedAt": "2026-12-03T08:00:10Z",
+      "title": "Подбор наблюдателей задачи",
+      "summary": "В обеих карточках задачи можно найти наблюдателя по имени, выбрать руководителя или добавить сотрудников отдела.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "new",
+          "text": "Перед добавлением отдела виден список сотрудников с доступом к задаче. CRM перепроверяет список при сохранении. Сотрудники, принятые в отдел позже, автоматически наблюдателями не становятся. Руководящие роли выбирает администратор в настройках журнала задач."
+        },
+        {
+          "type": "important",
+          "text": "Новое наблюдение позволяет получать уведомления о доступной задаче. Доступ к карточке и чату определяется действующими правами. Ранее предоставленное участие сохраняется."
+        }
+      ]
+    },
+    {
+      "releaseId": "2026-12-03-task-overdue-escalation",
+      "version": "1.14.963",
+      "releasedAt": "2026-12-03T08:00:09Z",
+      "title": "Эскалация просроченных задач",
+      "summary": "В настройках журнала задач можно выбрать сотрудника или ответственного отдела, которому CRM сообщит о просрочке.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "new",
+          "text": "Первое уведомление появляется в центре уведомлений через 24 часа после срока. Если задача всё ещё просрочена, CRM отправит один повтор через 24 часа после первого уведомления. Карточку задачи можно открыть из уведомления."
+        },
+        {
+          "type": "important",
+          "text": "Уведомление получает только выбранный сотрудник с доступом к задаче. Если задачу закрыли или перенесли срок, уведомление о прежней просрочке отменяется."
+        }
+      ]
+    },
+    {
+      "releaseId": "2026-12-03-task-deadline-direct-policy",
+      "version": "1.14.962",
+      "releasedAt": "2026-12-03T08:00:08Z",
+      "title": "Перенос срока задачи через запрос",
+      "summary": "В настройках журнала задач можно отдельно запретить исполнителям прямой перенос срока и выбрать руководителя по переносам.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "new",
+          "text": "Запрет действует для основных и дополнительных исполнителей, включая администратора и задачи, поставленные себе. Если запросы разрешены, новую дату можно предложить из карточки задачи."
+        },
+        {
+          "type": "important",
+          "text": "Срок меняется после одобрения постановщиком. Если он выполняет задачу или не может её открыть, запрос получает назначенный руководитель. Изменения срока из связанных календарей проходят ту же проверку."
+        }
+      ]
+    },
+    {
+      "releaseId": "2026-12-03-cash-order-sources",
+      "version": "1.14.961",
+      "releasedAt": "2026-12-03T08:00:07Z",
+      "title": "Точное отражение ПКО и РКО",
+      "summary": "Кассовый ордер по платежу или денежной операции открывается из своего источника. ПКО по оплате и РКО по возврату показываются отдельно.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Повторное открытие ордера из платежа или денежной операции использует существующий документ. В связанном ордере тип, сумма и валюта берутся из источника. Печать расходного платежа использует его получателя."
+        }
+      ]
+    },
+    {
+      "releaseId": "2026-12-03-money-cash-balance-breakdown",
+      "version": "1.14.960",
+      "releasedAt": "2026-12-03T08:00:06Z",
+      "title": "Расшифровка остатков по деньгам и кассе",
+      "summary": "В разделе «Деньги» можно выбрать компанию, кассу или счёт, валюту и период и открыть операции по каждому итогу.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "improved",
+          "text": "В «Деньги → Итого» нажмите на начальный остаток, приход, расход или конечный остаток, чтобы увидеть операции и выгрузить их в CSV. В кассовой книге суммы раскрываются до проведённых ордеров."
+        }
+      ]
+    },
+    {
+      "releaseId": "2026-12-03-money-and-payments-navigation",
+      "version": "1.14.959",
+      "releasedAt": "2026-12-03T08:00:05Z",
+      "title": "Где смотреть деньги и платежи",
+      "summary": "В «Деньгах» появился понятный пункт «Остатки и обороты». В журнале платежей уточнено, как считается разница сумм, и добавлен переход к остаткам.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "improved",
+          "text": "В «Журнале платежей» смотрите сроки и исполнение. Карточка «Разница сумм платежей» показывает итог по выбранным строкам. За остатками по банку, кассам, картам и кошелькам переходите в «Деньги → Остатки и обороты». При загрузке выписки CRM показывает итог пакета, в том числе если этот файл уже был загружен."
+        }
+      ]
+    },
+    {
+      "releaseId": "2026-12-03-personal-messenger-menu-position",
+      "version": "1.14.958",
+      "releasedAt": "2026-12-03T08:00:04Z",
+      "title": "Положение мессенджера в левом меню",
+      "summary": "В разделе «Ещё разделы» можно поднять или опустить «Мессенджер» стрелками рядом с его названием. Положение сохраняется для вашей учётной записи.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "new",
+          "text": "Откройте «Ещё разделы» и воспользуйтесь стрелками рядом с «Мессенджером». Кнопки доступны с клавиатуры. После перезагрузки меню открывается с сохранённым положением пункта."
+        }
+      ]
+    },
+    {
+      "releaseId": "2026-12-03-menu-unread-counters",
+      "version": "1.14.957",
+      "releasedAt": "2026-12-03T08:00:03Z",
+      "title": "Новые задачи и сообщения в меню",
+      "summary": "В левом меню появились красные счётчики новых назначений и непрочитанных сообщений.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "new",
+          "text": "Счётчик рядом с «Задачами» показывает доступные задачи с непрочитанным уведомлением о назначении. Когда вы открываете карточку такой задачи, счётчик уменьшается."
+        },
+        {
+          "type": "new",
+          "text": "Счётчик рядом с «Мессенджером» показывает непрочитанные сообщения из ваших диалогов вне архива. Оба счётчика видны и в свёрнутом меню."
+        }
+      ]
+    },
+    {
+      "releaseId": "2026-12-03-personal-task-approval",
+      "version": "1.14.956",
+      "releasedAt": "2026-12-03T08:00:02Z",
+      "title": "Обязательное согласование задач по сотрудникам",
+      "summary": "В настройках журнала задач можно включить согласование результата для всех сотрудников, только для выбранных или выключить автоматическое правило.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "new",
+          "text": "В режиме «Для выбранных сотрудников» согласование требуется и для задач, которые исполнитель поставил себе. Список сотрудников сохраняется при смене режима. Если постановщик сам выполняет задачу или недоступен, результат получает выбранный руководитель."
+        },
+        {
+          "type": "important",
+          "text": "Отдельное разрешение позволяет администратору с правом «Завершать любые задачи» закрыть задачу другого исполнителя. Причина сохраняется в истории задачи. Если по собственной задаче требуется согласование, администратор передаёт результат другому сотруднику."
+        }
+      ]
+    },
+    {
+      "releaseId": "2026-12-03-yandex-calendar-review",
+      "version": "1.14.955",
+      "releasedAt": "2026-12-03T08:00:01Z",
+      "title": "Задачи из Яндекс.Календаря",
+      "summary": "События из подключённого Яндекс.Календаря появляются в журнале задач, а изменения связанных событий можно подтвердить в профиле.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "new",
+          "text": "Новое событие в подключённом календаре появляется в журнале как внутренняя задача без клиента, дела, договора и счёта. Изменение названия, описания или времени связанного события можно принять в профиле, в разделе «Яндекс.Календарь»."
+        },
+        {
+          "type": "important",
+          "text": "Удаление события ждёт подтверждения. Можно оставить задачу в CRM и отключить связь или восстановить событие по данным CRM."
+        }
+      ]
+    },
+    {
+      "releaseId": "2026-12-03-unbilled-tasks",
+      "version": "1.14.954",
+      "releasedAt": "2026-12-03T08:00:00Z",
+      "title": "Задачи без счёта в бухгалтерии",
+      "summary": "Раздел «Бухгалтерия → Задачи без счёта» показывает отдельные платные работы, включая выполненные.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "improved",
+          "text": "Выберите несколько работ и проверьте их перед переводом во внутренние. CRM покажет, какие задачи можно изменить и что мешает перевести остальные."
+        },
+        {
+          "type": "important",
+          "text": "Если по договору уже есть финансовые документы или оплаты и нужно сверить состав работ, CRM защитит учёт задачи. Из результата можно перейти к сверке с существующим счётом."
+        }
+      ]
+    }
+  ]
+}

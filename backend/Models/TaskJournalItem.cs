@@ -84,6 +84,7 @@ public class TaskJournalItem
     public string Status { get; set; } = "new";
 
     [MaxLength(32)]
+    public string? OverdueEscalationCycleToken { get; set; }
     public string StatusTransitionToken { get; set; } = Guid.NewGuid().ToString("N");
 
     public bool IsUnderControl { get; set; }

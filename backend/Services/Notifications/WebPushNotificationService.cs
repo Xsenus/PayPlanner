@@ -6,6 +6,8 @@ using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using WebPush;
 
+using PayPlanner.Api.Services.Tasks;
+
 namespace PayPlanner.Api.Services.Notifications;
 
 public sealed record WebPushPublicKeyStatus(
@@ -113,6 +115,7 @@ public class WebPushNotificationService : IWebPushNotificationService
                 Channel = NotificationChannels.WebPush,
                 SenderName = "Web Push",
                 RecipientUserId = notification.RecipientUserId,
+                ObserverTaskId = notification.ObserverTaskId,
                 RecipientAddress = subscription.Endpoint,
                 Subject = pushTitle,
                 BodyPreview = pushBodyPreview,
@@ -137,6 +140,15 @@ public class WebPushNotificationService : IWebPushNotificationService
             {
                 delivery.Status = NotificationDeliveryStatus.Skipped;
                 delivery.Error = "Судебное уведомление устарело или больше не разрешено получателю.";
+                continue;
+            }
+
+            if (notification.ObserverTaskId is int observedTaskId && !await TaskObserverAccess.CanDeliverAsync(
+                _context, observedTaskId, notification.RecipientUserId, cancellationToken))
+            {
+                delivery.Status = NotificationDeliveryStatus.Skipped;
+                delivery.BodyPreview = string.Empty;
+                await _context.SaveChangesAsync(cancellationToken);
                 continue;
             }
 
@@ -275,6 +287,7 @@ public class WebPushNotificationService : IWebPushNotificationService
             Channel = NotificationChannels.WebPush,
             SenderName = "Web Push",
             RecipientUserId = original.RecipientUserId,
+            ObserverTaskId = original.ObserverTaskId,
             RecipientAddress = subscription.Endpoint,
             Subject = pushTitle,
             BodyPreview = pushBodyPreview,
@@ -288,6 +301,15 @@ public class WebPushNotificationService : IWebPushNotificationService
         {
             retry.Status = NotificationDeliveryStatus.Skipped;
             retry.Error = ResolveNotReadyReason(config);
+            await _context.SaveChangesAsync(cancellationToken);
+            return retry;
+        }
+
+        if (notification.ObserverTaskId is int observedTaskId && !await TaskObserverAccess.CanDeliverAsync(
+            _context, observedTaskId, notification.RecipientUserId, cancellationToken))
+        {
+            retry.Status = NotificationDeliveryStatus.Skipped;
+            retry.BodyPreview = string.Empty;
             await _context.SaveChangesAsync(cancellationToken);
             return retry;
         }

@@ -13,6 +13,7 @@ public class UserNotification
     public string ObjectType { get; set; } = string.Empty;
     public int? ObjectId { get; set; }
     public int? TaskJournalItemId { get; set; }
+    public int? ObserverTaskId { get; set; }
     public TaskJournalItem? TaskJournalItem { get; set; }
     public string MetadataJson { get; set; } = "{}";
     public bool IsRead { get; set; }

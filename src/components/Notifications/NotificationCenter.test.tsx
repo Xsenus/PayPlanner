@@ -502,10 +502,11 @@ describe('NotificationCenter', () => {
     }
   });
 
-  it('opens linked task notification from the inbox action', async () => {
+  it.each(['taskAssigned', 'taskOverdueEscalation'])('opens %s from the inbox action', async (type) => {
     const onOpenTask = vi.fn();
     const item = createNotification({
       id: 88,
+      type,
       title: 'Новая задача: проверить документы',
       objectType: 'task',
       objectId: 479,

@@ -1,7 +1,6 @@
 import { render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import TopBar from './TopBar';
-import { apiService } from '../../services/api';
 
 vi.mock('../../contexts/AuthContext', () => ({
   useAuth: () => ({
@@ -18,20 +17,12 @@ vi.mock('../../hooks/useDialog', () => ({
   useDialog: () => ({ confirm: vi.fn().mockResolvedValue(false) }),
 }));
 
-vi.mock('../../services/api', () => ({
-  apiService: {
-    getUnreadUserNotificationCount: vi.fn(),
-  },
-}));
-
-const apiMock = vi.mocked(apiService);
-
 describe('TopBar', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    apiMock.getUnreadUserNotificationCount.mockResolvedValue(0);
+  it('displays the shared unread total in the notification bell', () => {
+    render(<TopBar title="Журнал задач" unreadCount={13} onSignOut={vi.fn()}
+      onOpenProfile={vi.fn()} onOpenNotifications={vi.fn()} onOpenAppVersion={vi.fn()} />);
+    expect(screen.getByText('9+')).toBeTruthy();
   });
-
   it('reserves mobile space for the menu button and truncates a long title safely', () => {
     render(
       <TopBar

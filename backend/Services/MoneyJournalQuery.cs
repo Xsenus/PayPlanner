@@ -506,22 +506,22 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                 IsReadonly = true,
                 RelatedPaymentId = payment.Id,
                 CashOrderId = _db.CashOrders
-                    .Where(order => order.PaymentId == payment.Id && order.Status != CashOrderStatus.Cancelled)
+                    .Where(order => order.PaymentId == payment.Id && order.MoneyOperationId == null && order.Status != CashOrderStatus.Cancelled)
                     .OrderByDescending(order => order.Id)
                     .Select(order => (int?)order.Id)
                     .FirstOrDefault(),
                 CashOrderNumber = _db.CashOrders
-                    .Where(order => order.PaymentId == payment.Id && order.Status != CashOrderStatus.Cancelled)
+                    .Where(order => order.PaymentId == payment.Id && order.MoneyOperationId == null && order.Status != CashOrderStatus.Cancelled)
                     .OrderByDescending(order => order.Id)
                     .Select(order => order.Number)
                     .FirstOrDefault(),
                 CashOrderDate = _db.CashOrders
-                    .Where(order => order.PaymentId == payment.Id && order.Status != CashOrderStatus.Cancelled)
+                    .Where(order => order.PaymentId == payment.Id && order.MoneyOperationId == null && order.Status != CashOrderStatus.Cancelled)
                     .OrderByDescending(order => order.Id)
                     .Select(order => (DateTime?)order.Date)
                     .FirstOrDefault(),
                 CashOrderStatus = _db.CashOrders
-                    .Where(order => order.PaymentId == payment.Id && order.Status != CashOrderStatus.Cancelled)
+                    .Where(order => order.PaymentId == payment.Id && order.MoneyOperationId == null && order.Status != CashOrderStatus.Cancelled)
                     .OrderByDescending(order => order.Id)
                     .Select(order => order.Status == CashOrderStatus.Posted
                         ? nameof(CashOrderStatus.Posted)
@@ -536,7 +536,7 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                      payment.PaymentSource.Name.Contains(CashSourceTitleToken) ||
                      payment.PaymentSource.Name.Contains(CashSourceAlternativeToken) ||
                      payment.PaymentSource.Name.Contains(CashSourceAlternativeTitleToken)) &&
-                    !_db.CashOrders.Any(order => order.PaymentId == payment.Id && order.Status != CashOrderStatus.Cancelled),
+                    !_db.CashOrders.Any(order => order.PaymentId == payment.Id && order.MoneyOperationId == null && order.Status != CashOrderStatus.Cancelled),
             });
 
         var combinedQuery = customOperations.Concat(paymentOperations);

@@ -25,6 +25,10 @@ public static class InvoiceQueryExtensions
                             || other.Type != document.Type || other.SellerCompanyId != document.SellerCompanyId
                             || other.SellerBranchId != document.SellerBranchId))))));
 
+    public static IQueryable<Payment> ApplyInvoiceCardFilter(
+        this IQueryable<Payment> visiblePayments, IQueryable<Payment> allPayments)
+        => visiblePayments.ApplyUnambiguousInvoiceLinks().ApplyInvoiceRepresentativeFilter(allPayments);
+
     // Keep the established editor identity independent of registry display aggregation and search.
     public static IQueryable<Payment> ApplyInvoiceRepresentativeFilter(
         this IQueryable<Payment> visiblePayments, IQueryable<Payment> allPayments)

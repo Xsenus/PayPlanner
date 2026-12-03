@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Navigation from './Navigation';
+import { MESSENGER_POSITION_KEY } from './useMessengerPosition';
 import { getTabHref } from '../../appRouting';
 import { ALL_TABS, type Tab } from '../../types/tabs';
 import { apiService } from '../../services/api';
@@ -445,6 +446,97 @@ describe('Navigation links', () => {
     expect(topLevelLinks[2] ?? '').toContain('Уведомления');
   });
 
+  it('moves Messenger by keyboard for a non-admin and restores each account order after remount', async () => {
+    setFreshNonAdminRole('Пользователь мессенджера');
+    apiMock.getRolePermissions.mockResolvedValue(defaultRestrictedRolePermissions);
+    apiMock.getNavigationSettings.mockResolvedValue({ order: ['notifications', 'messenger'], labels: {}, groups: [], updatedAt: null });
+    const saved = new Map<number, string>();
+    apiMock.getUserSetting.mockImplementation(async (key) => {
+      const value = authState.userId === null ? null : saved.get(authState.userId);
+      return key === MESSENGER_POSITION_KEY && value ? { key, value } : null;
+    });
+    apiMock.upsertUserSetting.mockImplementation(async (key, value) => {
+      if (key === MESSENGER_POSITION_KEY && authState.userId !== null) saved.set(authState.userId, value);
+      return { key, value };
+    });
+    const keyboard = userEvent.setup();
+    const navigation = <Navigation activeTab="messenger" onTabChange={vi.fn()} unreadSummary={{ newTasks: 2, unreadMessages: 9 }} />;
+    const first = render(navigation);
+    const linkOrder = () => {
+      const menu = screen.getByRole('navigation', { name: 'Навигация' });
+      return Array.from(menu.querySelectorAll(':scope > ul > li > div > a'), (link) => link.getAttribute('href'));
+    };
+    await waitFor(() => expect(linkOrder().slice(0, 2)).toEqual([getTabHref('notifications'), getTabHref('messenger')]));
+    await keyboard.click(screen.getByRole('button', { name: 'Ещё разделы' }));
+    const up = screen.getByRole('button', { name: 'Поднять «Мессенджер»' });
+    await waitFor(() => expect(up).toHaveProperty('disabled', false));
+    up.focus();
+    await keyboard.keyboard('{Enter}');
+    expect(linkOrder().slice(0, 2)).toEqual([getTabHref('messenger'), getTabHref('notifications')]);
+    expect(findLinkByHref(getTabHref('messenger'))?.querySelector('[data-testid="unread-messages-nav-badge"]')?.textContent).toBe('9');
+    expect(up).toHaveProperty('disabled', true);
+    await waitFor(() => expect(saved.get(1)).toBe(JSON.stringify({ anchorId: 'notifications', side: 'before' })));
+    expect(apiMock.upsertUserSetting).toHaveBeenCalledTimes(1);
+    expect(apiMock.updateNavigationSettings).not.toHaveBeenCalled();
+    expect(findLinkByHref(getTabHref('roles'))).toBeUndefined();
+
+    const down = screen.getByRole('button', { name: 'Опустить «Мессенджер»' });
+    down.focus();
+    await keyboard.keyboard(' ');
+    await waitFor(() => expect(saved.get(1)).toBe(JSON.stringify({ anchorId: 'notifications', side: 'after' })));
+    expect(linkOrder().slice(0, 2)).toEqual([getTabHref('notifications'), getTabHref('messenger')]);
+    up.focus();
+    await keyboard.keyboard('{Enter}');
+    await waitFor(() => expect(saved.get(1)).toBe(JSON.stringify({ anchorId: 'notifications', side: 'before' })));
+
+    first.unmount();
+    const restored = render(navigation);
+    await waitFor(() => expect(linkOrder().slice(0, 2)).toEqual([getTabHref('messenger'), getTabHref('notifications')]));
+    expect(findLinkByHref(getTabHref('messenger'))?.querySelector('[data-testid="unread-messages-nav-badge"]')?.textContent).toBe('9');
+    authState.userId = 2;
+    restored.rerender(<Navigation activeTab="messenger" onTabChange={vi.fn()} />);
+    await waitFor(() => expect(linkOrder().slice(0, 2)).toEqual([getTabHref('notifications'), getTabHref('messenger')]));
+    expect(saved.has(2)).toBe(false);
+  });
+
+  it('restores the last Messenger position in a collapsed sidebar and stops at the lower boundary', async () => {
+    apiMock.getNavigationSettings.mockResolvedValue({ order: ['messenger'], labels: {}, groups: [], updatedAt: null });
+    apiMock.getUserSetting.mockImplementation(async (key) => key === MESSENGER_POSITION_KEY
+      ? { key, value: JSON.stringify({ anchorId: 'settings', side: 'after' }) } : null);
+    localStorage.setItem('pp.sidebar_collapsed.1', '1');
+    renderNavigation();
+    const linkOrder = () => Array.from(screen.getByRole('navigation', { name: 'Навигация' })
+      .querySelectorAll(':scope > ul > li > div > a'), (link) => link.getAttribute('href'));
+    await waitFor(() => expect(linkOrder().at(-1)).toBe(getTabHref('messenger')));
+    expect(screen.getByRole('button', { name: 'Развернуть меню' })).toBeTruthy();
+    const messenger = findLinkByHref(getTabHref('messenger'));
+    expect(messenger?.getAttribute('title')).toBe('Мессенджер');
+    expect(messenger?.textContent).toBe('');
+    fireEvent.click(screen.getByRole('button', { name: 'Ещё разделы' }));
+    expect(await screen.findByRole('button', { name: 'Опустить «Мессенджер»' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: 'Поднять «Мессенджер»' })).toHaveProperty('disabled', false);
+    expect(apiMock.upsertUserSetting).not.toHaveBeenCalled();
+  });
+
+  it('moves Messenger among the visible items of its folder when one is configured', async () => {
+    apiMock.getNavigationSettings.mockResolvedValue({
+      order: ['group-team'], labels: {}, groups: [{ id: 'group-team', name: 'Команда', itemIds: ['calendar', 'messenger', 'tasks'] }], updatedAt: null,
+    });
+    renderNavigation();
+    const group = await screen.findByTestId('navigation-group-group-team');
+    const groupedHrefs = () => Array.from(group.querySelectorAll(':scope > ul > li > div > a'), (link) => link.getAttribute('href'));
+    expect(groupedHrefs()).toEqual([getTabHref('calendar'), getTabHref('messenger'), getTabHref('tasks')]);
+    fireEvent.click(screen.getByRole('button', { name: 'Ещё разделы' }));
+    const down = await screen.findByRole('button', { name: 'Опустить «Мессенджер»' });
+    await waitFor(() => expect(down).toHaveProperty('disabled', false));
+    fireEvent.click(down);
+    expect(groupedHrefs()).toEqual([getTabHref('calendar'), getTabHref('tasks'), getTabHref('messenger')]);
+    expect(down).toHaveProperty('disabled', true);
+    await waitFor(() => expect(apiMock.upsertUserSetting).toHaveBeenCalledWith(
+      MESSENGER_POSITION_KEY, JSON.stringify({ anchorId: 'tasks', side: 'after' }), expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    ));
+  });
+
   it('lets a user hide and restore only available sections', async () => {
     const user = userEvent.setup();
     renderNavigation();
@@ -630,31 +722,37 @@ describe('Navigation links', () => {
     expect(screen.queryByRole('button', { name: 'Группы и порядок' })).toBeNull();
   });
 
-  it.each([false, true])('limits grouped accounting and management for a secretary, invoice access: %s', async (canViewAccounts) => {
+  it.each([[false, true], [true, false], [true, true]])('limits grouped accounting and management for a secretary with invoice access %s and task access %s', async (canViewAccounts, canViewTasks) => {
     setFreshNonAdminRole('Секретарь');
     apiMock.getRolePermissions.mockResolvedValueOnce({
       ...defaultRestrictedRolePermissions,
       calendar: { ...defaultRestrictedRolePermissions.calendar, canView: true },
-      tasks: { ...defaultRestrictedRolePermissions.tasks, canView: true },
+      tasks: { ...defaultRestrictedRolePermissions.tasks, canView: canViewTasks },
       accounts: { ...defaultRestrictedRolePermissions.accounts, canView: canViewAccounts },
     });
     apiMock.getNavigationSettings.mockResolvedValueOnce({
       order: ['group-accounting', 'group-management'],
       labels: {},
       groups: [
-        { id: 'group-accounting', name: 'Бухгалтерия', itemIds: ['accounts', 'money', 'payments', 'acts', 'contracts'] },
+        { id: 'group-accounting', name: 'Бухгалтерия', itemIds: ['accounts', 'tasksWithoutInvoice', 'money', 'payments', 'acts', 'contracts'] },
         { id: 'group-management', name: 'Управление', itemIds: ['users', 'roles', 'audit', 'userActivity', 'settings'] },
       ],
       updatedAt: null,
     });
 
     renderNavigation();
-    await waitFor(() => expect(findLinkByHref(getTabHref('tasks'))).toBeTruthy());
+    await waitForNavigationPermissions();
     expect(apiMock.getRolePermissions).toHaveBeenCalledWith(authState.roleId);
     if (canViewAccounts) await screen.findByRole('button', { name: /Бухгалтерия/i });
 
     expect(Boolean(screen.queryByRole('button', { name: /Бухгалтерия/i }))).toBe(canViewAccounts);
     expect(Boolean(findLinkByHref(getTabHref('accounts')))).toBe(canViewAccounts);
+    expect(Boolean(findLinkByHref(getTabHref('tasks')))).toBe(canViewTasks);
+    expect(Boolean(findLinkByHref(getTabHref('tasksWithoutInvoice')))).toBe(canViewAccounts && canViewTasks);
+    if (canViewAccounts && canViewTasks) {
+      fireEvent.click(screen.getByRole('button', { name: /Бухгалтерия/i }));
+      expect(findLinkByHref(getTabHref('tasksWithoutInvoice'))).toBeUndefined();
+    }
     for (const tab of ['moneyBank', 'payments', 'acts', 'contracts', 'users', 'roles', 'audit', 'userActivity', 'settings'] as Tab[]) {
       expect(findLinkByHref(getTabHref(tab)), `secretary menu must hide ${tab}`).toBeFalsy();
     }
@@ -855,6 +953,26 @@ describe('Navigation links', () => {
     fireEvent.click(link!, { button: 1 });
 
     expect(onTabChange).not.toHaveBeenCalled();
+  });
+
+  it('shows compact counters on expanded, collapsed, and mobile menu entries', async () => {
+    const onTabChange = vi.fn();
+    const { rerender } = render(<Navigation activeTab="tasks" onTabChange={onTabChange}
+      unreadSummary={{ newTasks: 4, unreadMessages: 1234, newInvoices: 100 }} />);
+    expect((await screen.findByTestId('new-tasks-nav-badge')).textContent).toBe('4');
+    expect(screen.getByTestId('unread-messages-nav-badge')).toHaveProperty('textContent', '99+');
+    expect(screen.getByTestId('new-invoices-nav-badge')).toHaveProperty('textContent', '99+');
+    expect(screen.getByRole('link', { name: /Счета, Новые счета: 100/u })).toBeTruthy();
+    expect(screen.getByRole('link', { name: /Мессенджер, Непрочитанные сообщения: 1234/u })).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Свернуть меню' }));
+    await waitFor(() => expect(screen.getByTestId('unread-messages-nav-badge').className).toContain('absolute'));
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle menu' }));
+    expect(screen.getByTestId('new-tasks-nav-badge').closest('aside')?.className).toContain('translate-x-0');
+
+    rerender(<Navigation activeTab="tasks" onTabChange={onTabChange} unreadSummary={{ newTasks: 0, unreadMessages: 0 }} />);
+    expect(screen.queryByTestId('new-tasks-nav-badge')).toBeNull();
+    expect(screen.queryByTestId('unread-messages-nav-badge')).toBeNull();
+    expect(screen.queryByTestId('new-invoices-nav-badge')).toBeNull();
   });
 
   it('shows a payments badge for advance payments that require a decision', async () => {

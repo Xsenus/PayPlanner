@@ -13,7 +13,7 @@ const revision = 'a'.repeat(40);
 test('admits only the replayed unified migration sources and catalog', () => {
   const root = resolve('.');
   const baseline = JSON.parse(readFileSync(join(root, 'scripts/deployment-baseline-unified.json'), 'utf8'));
-  validateReviewedBaseline(baseline, root);
+  assert.throws(() => validateReviewedBaseline(baseline, root), /Reviewed unified migration source changed/u);
   assert.throws(() => validateReviewedBaseline({
     ...baseline, expectedMigration: baseline.expectedMigration.split('+').slice(0, -1).join('+'),
   }, root), /Exact reviewed unified migration set/);
@@ -385,4 +385,26 @@ test('rejects reordered or substituted installed migrations and incomplete histo
     writeFileSync(path, JSON.stringify(changed));
     assert.throws(() => createPlan(input), /Expected (?:exact|full|ordered) installed annual-act migration/);
   }
+});
+
+
+test('admits the exact Andrey migration baseline and rejects changed release or migration lists', () => {
+  const root = resolve('.');
+  const baseline = JSON.parse(readFileSync(join(root, 'scripts/deployment-baseline-andrey.json'), 'utf8'));
+  assert.doesNotThrow(() => validateReviewedBaseline(baseline, root));
+  assert.equal(baseline.expectedMigration.split('+').length, 39);
+  const releases = JSON.parse(readFileSync(join(root, 'backend/AppReleases/releases.json'), 'utf8'));
+  const entries = releases.slice(0, 12);
+  assert.equal(entries[0].version, '1.14.965');
+  assert.ok(entries.every(entry => entry.isActive));
+  const published = releases.filter(entry => entry.isActive)
+    .sort((left, right) => Date.parse(right.releasedAt) - Date.parse(left.releasedAt));
+  assert.deepEqual(published.slice(0, entries.length), entries);
+  assert.throws(() => validateReviewedBaseline({
+    ...baseline, expectedReleaseSeeds: baseline.expectedReleaseSeeds.slice(0, -1),
+  }, root), /baseline differs/u);
+  const incomplete = baseline.expectedMigration.split('+');
+  incomplete.splice(-2, 1);
+  assert.throws(() => validateReviewedBaseline({ ...baseline, expectedMigration: incomplete.join('+') }, root),
+    /Exact reviewed unified migration set required/u);
 });

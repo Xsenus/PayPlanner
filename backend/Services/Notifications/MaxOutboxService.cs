@@ -11,6 +11,8 @@ using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Clients;
 using PayPlanner.Api.Services.Invoices;
 
+using PayPlanner.Api.Services.Tasks;
+
 namespace PayPlanner.Api.Services.Notifications;
 
 public sealed record MaxQueueRequest(
@@ -21,7 +23,8 @@ public sealed record MaxQueueRequest(
     string? ActionText = null,
     string? ActionUrl = null,
     string? NotificationType = null,
-    int? RecipientPortalAccountId = null);
+    int? RecipientPortalAccountId = null,
+    int? ObserverTaskId = null);
 
 public interface IMaxOutboxService
 {
@@ -266,6 +269,7 @@ public sealed class MaxOutboxService(
             Scenario = scenario,
             RecipientLinkId = link.Id,
             RecipientUserId = request.RecipientUserId,
+            ObserverTaskId = request.ObserverTaskId,
             OverduePaymentId = overdue?.PaymentId,
             OverdueTransitionToken = overdue?.TransitionToken,
             ProtectedText = _protector.Protect(notificationType is null
@@ -670,6 +674,13 @@ public sealed class MaxOutboxProcessor(
                     await CancelAsync(message, "recipient-unlinked", ct);
                     continue;
                 }
+                if (message.ObserverTaskId is int observedTaskId && (message.RecipientUserId is not int observerId
+                    || !await TaskObserverAccess.CanDeliverAsync(db, observedTaskId, observerId, ct)))
+                {
+                    await CancelAsync(message, "observer-access-revoked", ct);
+                    continue;
+                }
+
                 if (notificationType is not null)
                 {
                     var current = await MaxNotificationRecipientPolicy.LoadAsync(db, [message.RecipientUserId!.Value], ct);
