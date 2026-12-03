@@ -357,7 +357,7 @@ public partial class YandexCalendarSyncServiceTests
         db.ChangeTracker.Clear();
 
         await service.SyncTaskForConnectedUsersAsync(task.Id);
-        var write = Assert.Single(handler.Requests.Where(request => request.Method == HttpMethod.Put));
+        var write = Assert.Single(handler.Requests, request => request.Method == HttpMethod.Put);
         Assert.Equal($"{calendar.CalendarUrl}native-uid.ics", write.RequestUri!.AbsoluteUri);
         Assert.Equal("\"etag-native-uid\"", Assert.Single(write.Headers.IfMatch).Tag);
         var ics = await write.Content!.ReadAsStringAsync();

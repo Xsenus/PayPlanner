@@ -9286,7 +9286,7 @@ public partial class TasksControllerTests : IDisposable
         var controller = CreateController(db, new RecordingNotificationService(), administrator);
         var result = Assert.IsType<CreatedResult>((await controller.CreateTask(request, default)).Result);
         var task = Assert.IsType<TaskJournalItemDto>(result.Value);
-        Assert.Equal(executor.Id, Assert.Single(task.Participants.Where(item => item.Role == "observer")).UserId);
+        Assert.Equal(executor.Id, Assert.Single(task.Participants, item => item.Role == "observer").UserId);
         Assert.Contains(task.Participants, item => item.UserId == executor.Id && item.Role == "assignee");
         Assert.True(await db.TaskJournalParticipants.AnyAsync(item => item.TaskJournalItemId == task.Id
             && item.UserId == executor.Id && item.IsObserverSubscription));
@@ -9327,7 +9327,7 @@ public partial class TasksControllerTests : IDisposable
         { Role = "observer", UserId = id, ObserverDepartmentId = first.Id }).ToList();
         var result = Assert.IsType<OkObjectResult>((await controller.UpdateTask(task.Id, draft, default)).Result);
         var saved = Assert.IsType<TaskJournalItemDto>(result.Value);
-        Assert.Equal(stays.Id, Assert.Single(saved.Participants.Where(item => item.Role == "observer")).UserId);
+        Assert.Equal(stays.Id, Assert.Single(saved.Participants, item => item.Role == "observer").UserId);
 
         stays.DepartmentId = second.Id;
         var permission = await db.RolePermissions.SingleAsync(item => item.RoleId == stays.RoleId);

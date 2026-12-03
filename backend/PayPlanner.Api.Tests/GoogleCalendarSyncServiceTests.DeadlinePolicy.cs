@@ -84,8 +84,8 @@ public partial class GoogleCalendarSyncServiceTests
         await db.TaskJournalDeadlineChangeRequests.Where(item => item.Id == pending.Id)
             .ExecuteUpdateAsync(set => set.SetProperty(item => item.Status, "rejected"));
         await Sync();
-        Assert.Single(handler.Requests.Where(request => request.Method == HttpMethod.Put &&
-            request.RequestUri!.AbsolutePath.EndsWith("/events/event-1", StringComparison.Ordinal)));
+        Assert.Single(handler.Requests, request => request.Method == HttpMethod.Put &&
+            request.RequestUri!.AbsolutePath.EndsWith("/events/event-1", StringComparison.Ordinal));
         handler.EventItems = [EventAt(original, "[Готово] Новое название")];
         await Sync();
         Assert.Equal("rejected", (await db.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync()).Status);
