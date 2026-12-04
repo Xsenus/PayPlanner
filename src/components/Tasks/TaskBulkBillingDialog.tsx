@@ -126,13 +126,15 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         {!scopeCurrent ? <p role="alert" className="text-sm text-amber-800">Изменилась страница, компания или право редактирования. Отправка исходного набора заблокирована. Вернитесь к исходной области либо явно замените выбор.</p> : null}
         {outcomes.length ? <p role="status" className="text-sm font-semibold">{billingSummary(outcomes)}</p> : null}
         {inspection ? <p role="status" className="rounded border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-slate-900">
-          Проверено {inspection.requested}. Можно изменить {eligible}. Уже с нужным учётом {unchanged}. С ограничениями {inspection.requested - eligible - unchanged}. При сохранении сервер проверит задачи заново.
+          {refreshRequired ? 'Предыдущая проверка. ' : ''}Проверено {inspection.requested}. Можно изменить {eligible}. Уже с нужным учётом {unchanged}. С ограничениями {inspection.requested - eligible - unchanged}. При сохранении сервер проверит задачи заново.
         </p> : null}
         {requirePreview && !inspection && !attempted && !inspecting && !inspectionError ? (
           <p className="text-sm text-slate-600">Выполните проверку, чтобы увидеть, какие задачи можно перевести.</p>
         ) : null}
         {inspectionError ? <p role="alert" className="text-sm text-rose-700">{inspectionError}</p> : null}
-        {refreshRequired ? <p className="text-sm">Перед повтором оставшихся {remaining} задач обновите их сведения. Уже изменённые и совпадающие строки повторно не отправляются.</p> : null}
+        {refreshRequired ? <p className="text-sm">{attempted
+          ? `Перед повтором оставшихся ${remaining} задач обновите их сведения. Уже изменённые и совпадающие строки повторно не отправляются.`
+          : 'Обновите сведения выбранных задач перед новой проверкой.'}</p> : null}
         {!refreshRequired && refreshedTaskIds ? <p className="text-sm">
           {attempted ? 'Готово к повтору после свежего чтения' : 'Готово к отправке после обновления'}: {readyCount}. Сервер повторно проверит каждую задачу.
         </p> : null}

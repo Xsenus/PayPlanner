@@ -122,6 +122,7 @@ const permissionsState = vi.hoisted(() => ({
   caseCanExport: true,
   clientCanView: true,
   caseCanView: true,
+  accountCanView: true,
   legalEntityCanView: true,
   yandexDiskCanCreate: true,
   taskViewScope: 'all' as 'own' | 'department' | 'all',
@@ -220,7 +221,7 @@ vi.mock('../../hooks/useRolePermissions', () => ({
       legalEntities: { ...section, canView: permissionsState.legalEntityCanView },
       clients: { ...section, canView: permissionsState.clientCanView },
       cases: { ...section, canView: permissionsState.caseCanView, canExport: permissionsState.caseCanExport },
-      accounts: { ...section },
+      accounts: { ...section, canView: permissionsState.accountCanView },
       acts: { ...section },
       payments: { ...section },
       contracts: { ...section },
@@ -586,6 +587,7 @@ export function setupTaskJournalTests() {
     window.localStorage.clear();
     authState.user = { id: 7, fullName: 'Администратор', email: 'admin@example.com' };
     authState.isAdmin = true;
+    permissionsState.accountCanView = true;
     permissionsState.taskCanView = true;
     permissionsState.taskCanCreate = true;
     permissionsState.taskCanEdit = true;

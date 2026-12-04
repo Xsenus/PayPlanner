@@ -2839,7 +2839,13 @@ export function TaskJournal({
   const [calendarMovingTaskId, setCalendarMovingTaskId] = useState<number | null>(null);
   const [calendarResizingTaskId, setCalendarResizingTaskId] = useState<number | null>(null);
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<number>>(() => new Set());
-  const [billingReconciliation, setBillingReconciliation] = useState<{ anchor: TaskJournalItem; initialIds: number[]; scope: string; fixedSelection?: TaskJournalItem[] } | null>(null);
+  const [billingReconciliation, setBillingReconciliation] = useState<{
+    anchor: TaskJournalItem;
+    initialIds: number[];
+    scope: string;
+    fixedSelection?: TaskJournalItem[];
+    review?: { billingScope: string; resume: () => void };
+  } | null>(null);
   const [bulkAssigneeUserId, setBulkAssigneeUserId] = useState('');
   const [bulkPriority, setBulkPriority] = useState<TaskJournalPriority | ''>('');
   const [bulkStatus, setBulkStatus] = useState<TaskJournalStatus | ''>('');
@@ -5107,18 +5113,31 @@ export function TaskJournal({
   const reconciliationScope = JSON.stringify([modalBillingReadScope, permissions.accounts, billingAnalysisMode, isApprovalsMode]);
   const canReadReconciliation = Boolean(currentUserId && !offlineCalendarSnapshot && billingAnalysisMode && !isApprovalsMode
     && (isAdminUser || (permissions.tasks.canView && permissions.accounts.canView)));
-  const openBillingReconciliation = (anchor: TaskJournalItem, initialIds: number[], fixedSelection?: TaskJournalItem[]) => {
-    if (canReadReconciliation && Boolean(anchor.clientId) !== Boolean(anchor.legalEntityId)) {
-      setBillingReconciliation({ anchor, initialIds, scope: reconciliationScope, fixedSelection });
+  const unbilledEntry = initialBillingFilter === 'unbilled';
+  const listBillingScope = `${currentUserId}:${listFilterKey}:${taskPage}:${viewMode}:${isRouteTaskPage}`;
+  const bulkBillingScope = unbilledEntry ? JSON.stringify([listBillingScope, reconciliationScope]) : listBillingScope;
+  const isCurrentReconciliation = (value: typeof billingReconciliation) =>
+    value?.scope === reconciliationScope && (!value.review || value.review.billingScope === bulkBillingScope);
+  const activeReconciliation = canReadReconciliation && isCurrentReconciliation(billingReconciliation) ? billingReconciliation : null;
+  const hasCounterparty = (task: TaskJournalItem) => Boolean(task.clientId) !== Boolean(task.legalEntityId);
+  const openBillingReconciliation = (anchor: TaskJournalItem, initialIds: number[]) => {
+    if (canReadReconciliation && hasCounterparty(anchor)) {
+      setBillingReconciliation({ anchor, initialIds, scope: reconciliationScope });
     }
   };
 
   const bulkBilling = useTaskBulkBilling({
     tasks: selectedTasksForBulk,
-    requirePreview: initialBillingFilter === 'unbilled',
-    includeCompletedByDefault: initialBillingFilter === 'unbilled',
-    onReconcile: canReadReconciliation ? (task) => openBillingReconciliation(task, [task.id]) : undefined,
-    scopeKey: `${currentUserId}:${listFilterKey}:${taskPage}:${viewMode}:${isRouteTaskPage}`,
+    requirePreview: unbilledEntry,
+    includeCompletedByDefault: unbilledEntry,
+    onReconcile: !unbilledEntry && canReadReconciliation ? (task) => openBillingReconciliation(task, [task.id]) : undefined,
+    onReviewInvoice: unbilledEntry ? (task, resume) => {
+      if (!canReadReconciliation || !hasCounterparty(task)) return false;
+      setBillingReconciliation({ anchor: task, initialIds: [task.id], scope: reconciliationScope, fixedSelection: [task],
+        review: { billingScope: bulkBillingScope, resume } });
+      return true;
+    } : undefined,
+    scopeKey: bulkBillingScope,
     scopeLabel: `Журнал задач, страница ${taskPage}`,
     identityKey: String(currentUserId),
     canEdit: Boolean(currentUserId && (isAdminUser || permissions.tasks.canEdit || permissions.tasks.canEditOthers) && !offlineCalendarSnapshot && !isRouteTaskPage),
@@ -5131,8 +5150,9 @@ export function TaskJournal({
   });
 
   useEffect(() => {
-    setBillingReconciliation(previous => previous?.scope === reconciliationScope ? previous : null);
-  }, [reconciliationScope]);
+    setBillingReconciliation(previous => previous?.scope === reconciliationScope
+      && (!previous.review || previous.review.billingScope === bulkBillingScope) ? previous : null);
+  }, [reconciliationScope, bulkBillingScope]);
   const reconciliationAnchor = selectedTasksForInvoice[0];
   const canReconcile = canReadReconciliation && Boolean(reconciliationAnchor
     && Boolean(reconciliationAnchor.clientId) !== Boolean(reconciliationAnchor.legalEntityId)
@@ -7413,20 +7433,24 @@ export function TaskJournal({
             }}
           />
         ) : null}
-        {canReadReconciliation && billingReconciliation?.scope === reconciliationScope ? (
+        {activeReconciliation ? (
           <TaskBillingReconciliation
-            anchor={billingReconciliation.anchor}
-            initialIds={billingReconciliation.initialIds}
-            fixedSelection={billingReconciliation.fixedSelection}
+            anchor={activeReconciliation.anchor}
+            initialIds={activeReconciliation.initialIds}
+            fixedSelection={activeReconciliation.fixedSelection}
             requireBillingPreview={Boolean(initialBillingFilter)}
             identityKey={reconciliationScope}
-            canLink={isAdminUser || permissions.accounts.canEdit}
-            canCreate={Boolean(onCreateInvoiceDraft)}
-            canEdit={isAdminUser || permissions.tasks.canEdit || permissions.tasks.canEditOthers}
+            canLink={!activeReconciliation.review && (isAdminUser || permissions.accounts.canEdit)}
+            canCreate={!activeReconciliation.review && Boolean(onCreateInvoiceDraft)}
+            canEdit={!activeReconciliation.review && (isAdminUser || permissions.tasks.canEdit || permissions.tasks.canEditOthers)}
             canEditTask={task => !isTaskReadOnlyForCurrentUser(task, currentUserId, isAdminUser, taskSettings, permissions.tasks)}
+            returningToBilling={Boolean(activeReconciliation.review)}
             onChanged={onTaskBillingChanged}
             onCreate={selection => { if (createInvoiceFromTasks(selection)) setBillingReconciliation(null); }}
-            onClose={() => setBillingReconciliation(null)}
+            onClose={() => {
+              setBillingReconciliation(null);
+              activeReconciliation.review?.resume();
+            }}
           />
         ) : null}
         {billingAnalysisMode && !isApprovalsMode && !loading && !taskListLoadError && categorizedBillingTaskCount === 0 ? (
@@ -7457,11 +7481,7 @@ export function TaskJournal({
             onApply={handleBulkUpdate}
             onDelete={handleBulkDelete}
             onClear={clearBulkSelection}
-            onBilling={() => {
-              if (initialBillingFilter === 'unbilled' && canReconcile && reconciliationAnchor) {
-                openBillingReconciliation(reconciliationAnchor, selectedTasks.map(task => task.id), selectedTasks);
-              } else bulkBilling.beginSelection();
-            }}
+            onBilling={bulkBilling.beginSelection}
           />
         ) : null}
 
@@ -7704,7 +7724,7 @@ export function TaskJournal({
         )}
       </div>
 
-      {bulkBilling.hasDraft ? <button type="button" onClick={bulkBilling.begin} disabled={bulkBilling.busy}
+      {bulkBilling.hasDraft && !activeReconciliation?.review ? <button type="button" onClick={bulkBilling.begin} disabled={bulkBilling.busy}
         className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Открыть зафиксированный учёт задач</button> : null}
       {bulkBilling.error ? <p role="alert" className="text-sm text-rose-700">{bulkBilling.error}</p> : null}
       {bulkBilling.dialog}

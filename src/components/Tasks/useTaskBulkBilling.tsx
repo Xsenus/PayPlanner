@@ -18,6 +18,7 @@ type Params = {
   requirePreview?: boolean;
   includeCompletedByDefault?: boolean;
   onReconcile?: (task: TaskJournalItem) => void;
+  onReviewInvoice?: (task: TaskJournalItem, resume: () => void) => boolean;
   onApplied: (result: TaskBillingBulkResult) => void;
 };
 
@@ -323,32 +324,51 @@ export function useTaskBulkBilling(params: Params) {
   };
 
   const visibleIdentity = !snapshot || (snapshot.identityKey === params.identityKey && params.canEdit);
+  const visibleSnapshot = visibleIdentity && (!params.onReviewInvoice || !snapshot || snapshot.scopeKey === params.scopeKey);
+  const reviewInvoice = (task: TaskJournalItem) => {
+    if (saving.current || !snapshot || !currentScope() || !live.current.invoiceAccessKey) return;
+    if (live.current.onReviewInvoice) {
+      const owner = snapshot;
+      const revision = authorityRef.current.revision;
+      const resume = () => {
+        if (snapshotRef.current?.operationId === owner.operationId && currentOrigin()
+          && revision === authorityRef.current.revision) setOpen(true);
+      };
+      if (!live.current.onReviewInvoice(task, resume)) return;
+      // The previous result remains visible, but the remaining rows need fresh versions and a new preview.
+      setRefreshRequired(true);
+      setFreshRead(null);
+    } else {
+      setInspection(null);
+      if (params.resetOnClose) setSnapshot(null);
+      live.current.onReconcile?.(task);
+    }
+    policyRequest.current += 1;
+    setPolicy(null);
+    setOpen(false);
+  };
   return {
     begin, busy, hasDraft: Boolean(snapshot),
     beginSelection: () => { if (snapshot) void replace(); else begin(); },
     dialog: snapshot && open ? <TaskBulkBillingDialog
-      snapshot={visibleIdentity ? snapshot : null} outcomes={visibleIdentity ? outcomes : []} target={target} includeCompleted={includeCompleted}
+      snapshot={visibleSnapshot ? snapshot : null} outcomes={visibleSnapshot ? outcomes : []} target={target} includeCompleted={includeCompleted}
       policyReady={policyReady} policyLoading={policy?.status === 'loading'} policyError={policy?.error ?? ''}
       contractMode={contractMode} allowContracts={allowContracts} onAllowContracts={(value) => { setInspection(null); setAllowContracts(value); }}
       onPolicyRetry={() => { if (!saving.current && snapshot && currentScope()) void loadPolicy(snapshot); }}
-      busy={busy} attempted={attempted} error={visibleIdentity ? error : snapshot.identityKey !== params.identityKey
-        ? 'Сотрудник изменился. Исходный набор недоступен в этой сессии.' : 'Право редактирования отозвано. Исходный набор сохранён, отправка заблокирована.'}
+      busy={busy} attempted={attempted} error={visibleSnapshot ? error : visibleIdentity
+        ? 'Изменилась область или права. Вернитесь к исходной области либо выберите задачи заново.'
+        : snapshot.identityKey !== params.identityKey ? 'Сотрудник изменился. Исходный набор недоступен в этой сессии.'
+          : 'Право редактирования отозвано. Исходный набор сохранён, отправка заблокирована.'}
       scopeCurrent={currentScope()} refreshRequired={refreshRequired} remaining={remaining.length} readyCount={candidates.length} readErrors={freshReadExpired ? {} : readErrors}
       refreshedTaskIds={retryIds} retryBlocks={retryBlocks} confirmedInvoiceCount={confirmedInvoiceCount} invoiceAccessKey={params.invoiceAccessKey}
       canReplace={params.canEdit && !params.loading && params.tasks.length > 0}
       onTarget={(value) => { setInspection(null); setTarget(value); }}
       onIncludeCompleted={(value) => { setInspection(null); setIncludeCompleted(value); }}
-      inspection={visibleIdentity ? currentInspection?.result ?? null : null}
-      inspectionError={visibleIdentity ? currentInspection?.error ?? '' : ''} inspecting={inspecting}
+      inspection={visibleSnapshot ? currentInspection?.result ?? null : null}
+      inspectionError={visibleSnapshot ? currentInspection?.error ?? '' : ''} inspecting={inspecting}
       requirePreview={params.requirePreview} onInspect={canSubmit ? () => void inspect() : undefined}
       onApply={canApply ? () => void apply() : undefined} onRefresh={() => void refresh()}
-      onReconcile={params.onReconcile ? (task) => {
-        if (saving.current || !currentScope()) return;
-        policyRequest.current += 1;
-        setPolicy(null); setOpen(false); setInspection(null);
-        if (params.resetOnClose) setSnapshot(null);
-        live.current.onReconcile?.(task);
-      } : undefined}
+      onReconcile={params.onReviewInvoice || params.onReconcile ? reviewInvoice : undefined}
       onIncludeContractsInRetry={canIncludeContractsInRetry ? () => void refresh('includeContracts') : undefined}
       onIncludeCompletedInRetry={canIncludeCompletedInRetry ? () => void refresh('includeCompleted') : undefined}
       onIncludeBoth={canIncludeBoth ? includeBoth : undefined}

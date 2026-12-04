@@ -18,6 +18,7 @@ type Props = {
   initialIds: number[];
   fixedSelection?: TaskJournalItem[];
   requireBillingPreview?: boolean;
+  returningToBilling?: boolean;
   identityKey: string;
   canLink: boolean;
   canCreate: boolean;
@@ -32,7 +33,7 @@ const isActiveIncomeInvoice = (invoice: Invoice) =>
   invoice.type === 'Income' && invoice.status !== 'Cancelled'
   && invoice.workflowStatus !== 'Cancelled' && !invoice.auditIsDeleted;
 
-export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, requireBillingPreview, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
+export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, requireBillingPreview, returningToBilling, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
   const { confirm } = useDialog();
   const root = useRef<HTMLDivElement>(null);
   const invoiceSearchInput = useRef<HTMLInputElement>(null);
@@ -104,7 +105,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
     },
   });
   const close = () => { if (!saving.current && !bulk.busy) onClose(); };
-  const keyDown = useModalFocusTrap(root, !bulk.dialog, close);
+  const keyDown = useModalFocusTrap(root, !bulk.dialog, close, returningToBilling ? invoiceSearchInput : undefined);
 
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   useEffect(() => {
@@ -205,13 +206,16 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
 
   return <>
     <div hidden={Boolean(bulk.dialog)} className="fixed inset-0 z-[2200] items-center justify-center bg-slate-950/50 p-3" style={bulk.dialog ? undefined : { display: 'flex' }}>
-      <div ref={root} role="dialog" aria-modal="true" aria-label="Сверка по клиенту" tabIndex={-1} onKeyDown={keyDown}
+      <div ref={root} role="dialog" aria-modal="true" aria-label="Сверка по клиенту" tabIndex={-1} onKeyDown={(event) => {
+        if (returningToBilling && event.key === 'Escape') event.stopPropagation();
+        keyDown(event);
+      }}
         className="max-h-[calc(100dvh-1.5rem)] w-full max-w-6xl space-y-3 overflow-y-auto rounded-xl bg-white p-3 text-slate-900 shadow-xl">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div><h2 className="text-lg font-bold">Сверка по клиенту</h2><p className="text-sm">{anchor.clientName || anchor.legalEntityName || anchor.objectName}</p></div>
           <div className="flex gap-2">
             {!fixedSelection ? <button type="button" className="rounded border px-3 py-1.5 text-sm" disabled={busy} onClick={refresh}>Обновить</button> : null}
-            <button type="button" className="rounded border px-3 py-1.5 text-sm" disabled={busy} onClick={close}>Закрыть</button>
+            <button type="button" className="rounded border px-3 py-1.5 text-sm" disabled={busy} onClick={close}>{returningToBilling ? 'Вернуться к проверке учёта' : 'Закрыть'}</button>
           </div>
         </div>
         <div className="grid gap-3 lg:grid-cols-2">

@@ -66,7 +66,7 @@ export function TaskBillingAnalysisPanel({ billingAnalysis, unbilledEntry = fals
                 <button type="button" onClick={onReconcile} disabled={!canReconcile}
                   title={canReconcile ? undefined : 'Отметьте одну или несколько задач без счёта одного клиента'}
                   className="rounded-xl border border-rose-300 bg-white px-4 py-2.5 text-sm font-semibold text-rose-900 disabled:cursor-not-allowed disabled:opacity-50">
-                  {unbilledEntry ? 'Привязать к существующему счёту' : 'Сверка по клиенту'}
+                  Сверка по клиенту
                 </button>
               ) : null}
               <button
