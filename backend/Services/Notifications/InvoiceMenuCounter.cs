@@ -178,6 +178,12 @@ internal static class InvoiceMenuCounter
             ? payment.Invoice.CreatedAt >= start
             : payment.CreatedAt >= start);
 
+    // A new invoice can be linked to a payment whose representative ID predates the list.
+    internal static IQueryable<Payment> CreatedThrough(IQueryable<Payment> cards, DateTime end)
+        => cards.Where(payment => payment.Invoice != null
+            ? payment.Invoice.CreatedAt <= end
+            : payment.CreatedAt <= end);
+
     private static object StoreTimestamp(PaymentContext db, string name, DateTime utc)
     {
         var value = DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);

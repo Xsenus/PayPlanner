@@ -97,7 +97,7 @@ public partial class NotificationInboxControllerTests
         var boundary = await SetInvoiceMenuMode(InvoiceMenuController(db, manager.Id), "unopened");
         Assert.IsType<ConflictObjectResult>((await controller.ReadMenuUnreadRegister("invoices",
             new(snapshot.Cutoff, snapshot.InvoiceMode), default)).Result);
-        var cards = Enumerable.Range(1, 251).Select(i => InvoiceMenuPayment($"view-{i}", boundary.AddMinutes(1), user.Id)).ToArray();
+        var cards = Enumerable.Range(1, 251).Select(i => InvoiceMenuPayment($"view-{i}", boundary, user.Id)).ToArray();
         db.Payments.AddRange(cards);
         await db.SaveChangesAsync();
         var unopened = await ReadRegisterPage(controller, "invoices", pageSize: 2);
@@ -114,6 +114,55 @@ public partial class NotificationInboxControllerTests
             .CountAsync(setting => setting.UserId == user.Id && setting.Key.StartsWith("invoices.menuCounter.view.")));
         Assert.Equal(254, await db.Payments.CountAsync());
         Assert.False(await db.CashOrders.AnyAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MenuRegisterKeepsAnInvoiceAttachedToAnOlderPaymentAfterSnapshotUnopened(bool postgres)
+    {
+        await using var templates = new CurrentModelDatabaseTemplates();
+        await using var lease = postgres ? await templates.PostgreSql.CreateDatabaseAsync("pp_invoice_snapshot_") : null;
+        await using var db = postgres ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+            .UseNpgsql(lease!.ConnectionString).Options) : await CreateContextAsync();
+        var manager = await AddInvoiceMenuUser(db, "invoice-snapshot-admin", DataVisibilityScope.All);
+        (await db.Roles.SingleAsync(role => role.Id == manager.RoleId)).Name = "admin";
+        var user = await AddInvoiceMenuUser(db, "invoice-snapshot-user", DataVisibilityScope.Own);
+        var legacy = InvoiceMenuPayment("201", DateTime.UtcNow.AddDays(-1), user.Id);
+        legacy.DocumentKind = DocumentKind.Payment;
+        db.Payments.Add(legacy);
+        await db.SaveChangesAsync();
+        var start = await SetInvoiceMenuMode(InvoiceMenuController(db, manager.Id), "unopened");
+
+        var earlier = InvoiceMenuPayment("202", start, user.Id);
+        var later = InvoiceMenuPayment("203", start, user.Id);
+        db.Payments.AddRange(earlier, later);
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, user.Id);
+        var snapshot = await ReadRegisterPage(controller, "invoices", pageSize: 1);
+        Assert.Equal(later.Id, Assert.Single(snapshot.Items).Id);
+        Assert.True(legacy.Id < earlier.Id && earlier.Id < snapshot.Cutoff);
+        var creationBoundary = Assert.IsType<DateTimeOffset>(snapshot.InvoiceCreatedThrough);
+
+        var createdAt = DateTime.UtcNow;
+        Assert.True(createdAt > creationBoundary.UtcDateTime);
+        legacy.DocumentKind = DocumentKind.Invoice;
+        legacy.Invoice = new Invoice { Number = "201", CreatedAt = createdAt, Date = createdAt.Date };
+        await db.SaveChangesAsync();
+        Assert.Equal(3, (await MenuSummary(controller)).NewInvoices);
+
+        var pageTwo = await ReadRegisterPage(controller, "invoices", snapshot.Cutoff, snapshot.NextBefore, pageSize: 2,
+            invoiceMode: snapshot.InvoiceMode, invoiceCreatedThrough: snapshot.InvoiceCreatedThrough);
+        Assert.Equal(earlier.Id, Assert.Single(pageTwo.Items).Id);
+        Assert.Null(pageTwo.NextBefore);
+        Assert.IsType<ConflictObjectResult>((await controller.GetMenuUnreadRegister("invoices", snapshot.Cutoff,
+            before: earlier.Id, invoiceMode: snapshot.InvoiceMode)).Result);
+        Assert.IsType<ConflictObjectResult>((await controller.ReadMenuUnreadRegister("invoices",
+            new(snapshot.Cutoff, snapshot.InvoiceMode), default)).Result);
+        Assert.Equal(2, await SetMenuRegisterRead(controller, "invoices", snapshot));
+        Assert.Equal(1, (await MenuSummary(controller)).NewInvoices);
+        var fresh = await ReadRegisterPage(controller, "invoices");
+        Assert.Equal(legacy.Id, Assert.Single(fresh.Items).Id);
     }
 
     [Theory]
@@ -160,11 +209,13 @@ public partial class NotificationInboxControllerTests
     }
 
     private static async Task<MenuUnreadRegisterDto> ReadRegisterPage(NotificationInboxController controller,
-        string section, int? cutoff = null, int? before = null, int pageSize = 25)
+        string section, int? cutoff = null, int? before = null, int pageSize = 25,
+        string? invoiceMode = null, DateTimeOffset? invoiceCreatedThrough = null)
         => Assert.IsType<MenuUnreadRegisterDto>(Assert.IsType<OkObjectResult>(
-            (await controller.GetMenuUnreadRegister(section, cutoff, before, pageSize)).Result).Value);
+            (await controller.GetMenuUnreadRegister(section, cutoff, before, pageSize, invoiceMode, invoiceCreatedThrough)).Result).Value);
 
     private static async Task<int> SetMenuRegisterRead(NotificationInboxController controller, string section, MenuUnreadRegisterDto snapshot)
         => Assert.IsType<UserNotificationBulkActionResultDto>(Assert.IsType<OkObjectResult>(
-            (await controller.ReadMenuUnreadRegister(section, new(snapshot.Cutoff, snapshot.InvoiceMode), default)).Result).Value).UpdatedCount;
+            (await controller.ReadMenuUnreadRegister(section,
+                new(snapshot.Cutoff, snapshot.InvoiceMode, snapshot.InvoiceCreatedThrough), default)).Result).Value).UpdatedCount;
 }

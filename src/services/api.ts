@@ -1543,6 +1543,7 @@ export interface MenuUnreadRegisterDto {
   cutoff: number;
   nextBefore: number | null;
   invoiceMode: 'unreadCreation' | 'unopened' | null;
+  invoiceCreatedThrough?: string | null;
 }
 
 export interface UserNotificationBulkActionResultDto {
@@ -6012,16 +6013,24 @@ export class ApiService {
 
   async getMenuUnreadRegister(
     section: MenuUnreadSection,
-    params: { cutoff?: number; before?: number; invoiceMode?: MenuUnreadRegisterDto['invoiceMode'] },
+    params: { cutoff?: number; before?: number; invoiceMode?: MenuUnreadRegisterDto['invoiceMode']; invoiceCreatedThrough?: string | null },
     signal?: AbortSignal,
   ) {
     return this.request<MenuUnreadRegisterDto>(`/notifications/inbox/unread-register/${section}${buildQuery(params)}`, { signal });
   }
 
-  async readMenuUnreadRegister(section: MenuUnreadSection, snapshot: Pick<MenuUnreadRegisterDto, 'cutoff' | 'invoiceMode'>, signal?: AbortSignal) {
+  async readMenuUnreadRegister(
+    section: MenuUnreadSection,
+    snapshot: Pick<MenuUnreadRegisterDto, 'cutoff' | 'invoiceMode' | 'invoiceCreatedThrough'>,
+    signal?: AbortSignal,
+  ) {
     return this.request<UserNotificationBulkActionResultDto>(`/notifications/inbox/unread-register/${section}/read`, {
       method: 'POST',
-      body: JSON.stringify({ cutoff: snapshot.cutoff, invoiceMode: snapshot.invoiceMode }),
+      body: JSON.stringify({
+        cutoff: snapshot.cutoff,
+        invoiceMode: snapshot.invoiceMode,
+        invoiceCreatedThrough: snapshot.invoiceCreatedThrough,
+      }),
       signal,
     });
   }

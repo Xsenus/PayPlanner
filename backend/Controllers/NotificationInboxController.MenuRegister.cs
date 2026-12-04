@@ -14,12 +14,13 @@ public partial class NotificationInboxController
     private const string InvoiceRegister = "invoices";
     private const string MessageRegister = "messages";
 
-    public sealed record MenuUnreadReadRequest(int Cutoff, string? InvoiceMode);
+    public sealed record MenuUnreadReadRequest(int Cutoff, string? InvoiceMode, DateTimeOffset? InvoiceCreatedThrough = null);
 
     [HttpGet("unread-register/{section}")]
     public async Task<ActionResult<MenuUnreadRegisterDto>> GetMenuUnreadRegister(
         string section, [FromQuery] int? cutoff = null, [FromQuery] int? before = null,
-        [FromQuery] int pageSize = 25, [FromQuery] string? invoiceMode = null, CancellationToken ct = default)
+        [FromQuery] int pageSize = 25, [FromQuery] string? invoiceMode = null,
+        [FromQuery] DateTimeOffset? invoiceCreatedThrough = null, CancellationToken ct = default)
     {
         var userId = User.GetUserId();
         if (!userId.HasValue) return Unauthorized();
@@ -67,19 +68,30 @@ public partial class NotificationInboxController
             return Conflict("Режим счётчика счетов изменился. Обновите список.");
         }
         var isUnopened = settings.Mode == InvoiceMenuCounter.Unopened;
-        if (!cutoff.HasValue && !isUnopened)
+        var now = DateTime.UtcNow;
+        if (isUnopened)
+        {
+            if (!cutoff.HasValue) invoiceCreatedThrough = new DateTimeOffset(now);
+            if (!IsInvoiceCreationBoundaryValid(invoiceCreatedThrough, settings, now))
+            {
+                return Conflict("Граница просмотра счетов устарела. Обновите список.");
+            }
+        }
+        else if (!cutoff.HasValue)
         {
             cutoff = await InvoiceMenuCounter.CreationNotifications(unread).Select(item => (int?)item.Id).MaxAsync(ct) ?? 0;
         }
 
         var registerUnread = isUnopened ? unread : unread.Where(item => item.Id <= cutoff);
         var invoices = InvoiceMenuCounter.CountedCards(_context, visibility.Accounts, userId.Value, registerUnread, settings);
+        if (isUnopened) invoices = InvoiceMenuCounter.CreatedThrough(invoices, invoiceCreatedThrough!.Value.UtcDateTime);
         cutoff ??= await invoices.Select(item => (int?)item.Id).MaxAsync(ct) ?? 0;
         if (isUnopened) invoices = invoices.Where(item => item.Id <= cutoff);
         if (before.HasValue) invoices = invoices.Where(item => item.Id < before);
         var invoiceRows = invoices.OrderByDescending(item => item.Id).Select(item => new MenuUnreadRegisterItem(
             item.Id, item.Invoice != null ? item.Invoice.Number : item.Account!, 1));
-        return Ok(await ReadMenuPageAsync(invoiceRows, cutoff.Value, pageSize, settings.Mode, ct));
+        return Ok(await ReadMenuPageAsync(invoiceRows, cutoff.Value, pageSize, settings.Mode, ct,
+            isUnopened ? invoiceCreatedThrough : null));
     }
 
     [HttpPost("unread-register/{section}/read")]
@@ -126,8 +138,13 @@ public partial class NotificationInboxController
 
         if (settings.Mode == InvoiceMenuCounter.Unopened)
         {
+            if (!IsInvoiceCreationBoundaryValid(request.InvoiceCreatedThrough, settings, now))
+            {
+                return Conflict("Граница просмотра счетов устарела. Обновите список.");
+            }
             var cards = InvoiceMenuCounter.CountedCards(_context, visibility.Accounts, userId.Value, unread, settings)
                 .Where(item => item.Id <= request.Cutoff);
+            cards = InvoiceMenuCounter.CreatedThrough(cards, request.InvoiceCreatedThrough!.Value.UtcDateTime);
             return Ok(new UserNotificationBulkActionResultDto
             {
                 UpdatedCount = await InvoiceMenuCounter.RecordViewsAsync(_context, userId.Value, cards, ct),
@@ -171,11 +188,17 @@ public partial class NotificationInboxController
             .SetProperty(item => item.SnoozedUntil, (DateTime?)null), ct);
 
     private static async Task<MenuUnreadRegisterDto> ReadMenuPageAsync(
-        IQueryable<MenuUnreadRegisterItem> rows, int cutoff, int pageSize, string? invoiceMode, CancellationToken ct)
+        IQueryable<MenuUnreadRegisterItem> rows, int cutoff, int pageSize, string? invoiceMode, CancellationToken ct,
+        DateTimeOffset? invoiceCreatedThrough = null)
     {
         var items = await rows.Take(pageSize + 1).ToListAsync(ct);
         var hasMore = items.Count > pageSize;
         if (hasMore) items.RemoveAt(pageSize);
-        return new(items, cutoff, hasMore ? items[^1].Id : null, invoiceMode);
+        return new(items, cutoff, hasMore ? items[^1].Id : null, invoiceMode, invoiceCreatedThrough);
     }
+
+    private static bool IsInvoiceCreationBoundaryValid(
+        DateTimeOffset? boundary, InvoiceMenuCounterSettings settings, DateTime now)
+        => boundary is { } time && settings.TrackingStartedAt is { } start
+            && time.UtcDateTime >= start && time.UtcDateTime <= now;
 }

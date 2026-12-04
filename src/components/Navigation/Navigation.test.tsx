@@ -1003,7 +1003,7 @@ describe('Navigation links', () => {
 
   it('preserves the invoice snapshot across pages and resets only that snapshot on explicit read', async () => {
     const keyboard = userEvent.setup();
-    const snapshot = { cutoff: 80, invoiceMode: 'unopened' as const };
+    const snapshot = { cutoff: 80, invoiceMode: 'unopened' as const, invoiceCreatedThrough: '2026-12-04T02:00:00.1234567+00:00' };
     apiMock.getMenuUnreadRegister
       .mockResolvedValueOnce({ ...snapshot, nextBefore: 8, items: [{ id: 8, title: '103', unreadCount: 1 }] })
       .mockResolvedValueOnce({ ...snapshot, nextBefore: null, items: [{ id: 7, title: '102', unreadCount: 1 }] })

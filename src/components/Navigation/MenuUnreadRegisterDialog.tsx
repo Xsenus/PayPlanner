@@ -11,7 +11,7 @@ interface Props {
   onOpenRecord: (section: MenuUnreadSection, id: number) => void;
 }
 
-type PageQuery = { cutoff?: number; before?: number; invoiceMode?: MenuUnreadRegisterDto['invoiceMode'] };
+type PageQuery = Partial<Pick<MenuUnreadRegisterDto, 'cutoff' | 'invoiceMode' | 'invoiceCreatedThrough'>> & { before?: number };
 type Result =
   | { query: PageQuery; page: MenuUnreadRegisterDto }
   | { query: PageQuery; error: string };
@@ -94,7 +94,11 @@ export function MenuUnreadRegisterDialog({ section, onClose, onOpenRecord }: Pro
     const nextBefore = page?.nextBefore;
     if (!page || !nextBefore) return;
     setQueries((currentQueries) => {
-      const snapshot = { cutoff: page.cutoff, invoiceMode: page.invoiceMode };
+      const snapshot = {
+        cutoff: page.cutoff,
+        invoiceMode: page.invoiceMode,
+        invoiceCreatedThrough: page.invoiceCreatedThrough,
+      };
       const previous = currentQueries.slice(0, -1);
       return [...previous, { ...currentQueries[currentQueries.length - 1], ...snapshot }, { ...snapshot, before: nextBefore }];
     });
