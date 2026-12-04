@@ -4,7 +4,7 @@ import { apiService, type ContractTaskBillingMode } from '../../services/api';
 import { isHttpErrorStatus } from '../../utils/errorUtils';
 import type { TaskBillingBulkItemResult, TaskBillingBulkPreview, TaskBillingBulkPreviewItem, TaskBillingBulkReason, TaskJournalItem } from '../../utils/taskJournalStore';
 import { SystemSelect } from '../ui/SystemSelect';
-import { BILLING_REASONS, CONTRACT_BILLING_BLOCKS, billingPreview, billingSummary, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
+import { BILLING_REASONS, CONTRACT_BILLING_BLOCKS, taskBillingDecisionLabel, billingPreview, billingSummary, hasTaskBillingContract, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
 
 function LinkedInvoiceLookup({ taskId }: { taskId: number }) {
   const request = useRef<AbortController | null>(null);
@@ -88,6 +88,8 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const inspectedById = new Map(inspection?.items.map((item) => [item.id, item]));
   const eligible = inspection?.items.filter((item) => item.outcome === 'eligible').length ?? 0;
   const unchanged = inspection?.items.filter((item) => item.outcome === 'unchanged').length ?? 0;
+  const classifyWithoutInvoice = requirePreview && target === 'internal';
+  const showContractChoice = !requirePreview || Boolean(snapshot?.tasks.some(hasTaskBillingContract));
   const canRefresh = refreshRequired || Object.keys(readErrors).length > 0 || retryBlocks.size > 0
     || inspection?.items.some((item) => item.outcome === 'conflict');
   // The existing DialogProvider confirmation is z=2400; keep this caller below its portal.
@@ -98,19 +100,29 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
       {snapshot ? <>
         <p className="text-sm">Зафиксировано: {snapshot.tasks.length}. {snapshot.scopeLabel}. Изменение текущих фильтров не добавляет задачи в этот набор.</p>
         <label className="block text-sm">Новый тип учёта<SystemSelect aria-label="Новый тип учёта выбранных задач" value={target} disabled={busy || attempted} onChange={(event) => onTarget(event.target.value as BillingTarget)}>
-          <option value="internal">Неоплачиваемая / внутренняя</option><option value="billable">Платная</option>
+          <option value="internal">{requirePreview ? 'Внутренняя (без договора)' : 'Неоплачиваемая / внутренняя'}</option><option value="billable">Платная</option>
         </SystemSelect></label>
         <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={includeCompleted} disabled={busy || attempted} onChange={(event) => onIncludeCompleted(event.target.checked)} />Также включить выбранные завершённые задачи без счёта</label>
         {policyLoading ? <p className="text-sm">Проверяем настройку учёта договорных задач…</p> : null}
         {policyError ? <p role="alert" className="text-sm text-rose-700">{policyError}</p> : null}
-        <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={allowContracts} disabled={busy || attempted || (!allowContracts && (!policyReady || contractMode !== 'allowFutureClassification'))} onChange={(event) => onAllowContracts(event.target.checked)} />Также включить договорные задачи без счетов и выплат, сохранив договор и его сумму</label>
+        {showContractChoice ? <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" checked={allowContracts} disabled={busy || attempted || (!allowContracts && (!policyReady || contractMode !== 'allowFutureClassification'))}
+            onChange={(event) => onAllowContracts(event.target.checked)} />
+          {classifyWithoutInvoice ? 'Включить договорные задачи без счетов и выплат → «Неоплачиваемая по договору»'
+            : 'Также включить договорные задачи без счетов и выплат, сохранив договор и его сумму'}
+        </label> : null}
         {onIncludeBoth ? (
           <button type="button" disabled={busy || !scopeCurrent || (!attempted && refreshRequired)} onClick={onIncludeBoth}
             className="rounded border border-blue-300 px-3 py-1.5 text-sm font-semibold text-blue-700 disabled:opacity-50">
             Включить договорные и завершённые задачи
           </button>
         ) : null}
-        <p className="text-xs text-slate-600">{policyReady && contractMode === 'allowFutureClassification' ? 'Договорные задачи включаются только по отдельной отметке выше. Меняется дальнейший учёт; договор, его сумма, способ расчёта и прежние начисления сохраняются. Задачи по фиксированной сумме не включаются в отдельный счёт.' : 'Включение договорных задач отключено или ещё не подтверждено.'} Задачи со счётом или созданной выплатой, завершённые задачи с выплатой по результату, отменённые и недоступные задачи будут пропущены. Договорные задачи также пропускаются, если предусмотрена выплата исполнителю или её расчёт требует отдельной проверки. Суммы, счета, выплаты, статус, результат и файлы не меняются. Предварительная оценка ниже не гарантирует изменение.</p>
+        {classifyWithoutInvoice ? <div className="space-y-1 text-xs text-slate-600">
+          <p>Разовые задачи станут внутренними. Для смены учёта дело не требуется.</p>
+          {showContractChoice ? <p>У неоплачиваемых задач по договору сохраняются договор, его сумма и прошлые начисления.
+            {policyReady && contractMode !== 'allowFutureClassification' ? ' Смена договорного учёта выключена в настройках журнала задач.' : ''}</p> : null}
+          <p>Сначала выполните проверку. Изменения применятся только после подтверждения.</p>
+        </div> : <p className="text-xs text-slate-600">{policyReady && contractMode === 'allowFutureClassification' ? 'Договорные задачи включаются только по отдельной отметке выше. Меняется дальнейший учёт; договор, его сумма, способ расчёта и прежние начисления сохраняются. Задачи по фиксированной сумме не включаются в отдельный счёт.' : 'Включение договорных задач отключено или ещё не подтверждено.'} Задачи со счётом или созданной выплатой, завершённые задачи с выплатой по результату, отменённые и недоступные задачи будут пропущены. Договорные задачи также пропускаются, если предусмотрена выплата исполнителю или её расчёт требует отдельной проверки. Суммы, счета, выплаты, статус, результат и файлы не меняются. Предварительная оценка ниже не гарантирует изменение.</p>}
         {!scopeCurrent ? <p role="alert" className="text-sm text-amber-800">Изменилась страница, компания или право редактирования. Отправка исходного набора заблокирована. Вернитесь к исходной области либо явно замените выбор.</p> : null}
         {outcomes.length ? <p role="status" className="text-sm font-semibold">{billingSummary(outcomes)}</p> : null}
         {inspection ? <p role="status" className="rounded border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-slate-900">
@@ -139,13 +151,22 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
               && (!retryReason || retryReason === 'contractual');
             const needsInvoiceReview = (inspected ? inspected.contractBlock : item?.contractBlock) === 'financialHistory'
               && task.billingStatus === 'unbilled' && Boolean(task.clientId) !== Boolean(task.legalEntityId);
-            const details = inspected ? describeInspection(inspected) : refreshed
+            const contractDisabled = policyReady && contractMode !== 'allowFutureClassification';
+            const contractNextStep = contractDisabled ? 'Смена договорного учёта выключена в настройках журнала задач.'
+              : 'Выберите «Неоплачиваемая по договору» выше и повторите проверку.';
+            const isExcludedContract = (inspected ? inspected.contractBlock : item?.contractBlock) === 'notIncluded';
+            const decision = taskBillingDecisionLabel(task, target);
+            const details = classifyWithoutInvoice && isExcludedContract ? contractNextStep
+              : inspected?.outcome === 'eligible' && requirePreview ? `Можно перевести → «${decision}».`
+                : inspected ? describeInspection(inspected) : refreshed
               ? contractReviewStillApplies ? contractDetail : retryReason ? BILLING_REASONS[retryReason] : 'Готова к повторной проверке.'
               : !item ? billingPreview(task, target, includeCompleted, policyReady && allowContracts ? contractMode : 'retainContractTasks')
-                : item.outcome === 'updated' ? 'Учёт изменён.' : item.outcome === 'unchanged' ? 'Уже установлен нужный учёт.'
+                : item.outcome === 'updated' ? (requirePreview ? `Учёт изменён → «${decision}».` : 'Учёт изменён.')
+                  : item.outcome === 'unchanged' ? 'Уже установлен нужный учёт.'
                   : contractDetail ?? (item.reason ? BILLING_REASONS[item.reason] : 'Не изменена; причина не указана.');
             return <li key={task.id} className="rounded border border-slate-200 p-2"><span className="font-semibold">#{task.id} · {task.title}</span>
-              <div>{details}</div>
+              {!inspected && !item && classifyWithoutInvoice && !allowContracts && hasTaskBillingContract(task)
+                ? <div>{contractNextStep}</div> : <div>{details}</div>}
               {invoiceAccessKey && scopeCurrent && !busy && invoiceLinked && !readErrors[task.id] ? (
                 <LinkedInvoiceLookup key={JSON.stringify([invoiceAccessKey, task.updatedAt, task.billingInvoiceId])} taskId={task.id} />
               ) : null}

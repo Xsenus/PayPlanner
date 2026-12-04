@@ -16,6 +16,7 @@ const amountFormatter = new Intl.NumberFormat('ru-RU', { style: 'currency', curr
 type Props = {
   anchor: TaskJournalItem;
   initialIds: number[];
+  fixedSelection?: TaskJournalItem[];
   requireBillingPreview?: boolean;
   identityKey: string;
   canLink: boolean;
@@ -31,9 +32,10 @@ const isActiveIncomeInvoice = (invoice: Invoice) =>
   invoice.type === 'Income' && invoice.status !== 'Cancelled'
   && invoice.workflowStatus !== 'Cancelled' && !invoice.auditIsDeleted;
 
-export function TaskBillingReconciliation({ anchor, initialIds, requireBillingPreview, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
+export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, requireBillingPreview, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
   const { confirm } = useDialog();
   const root = useRef<HTMLDivElement>(null);
+  const invoiceSearchInput = useRef<HTMLInputElement>(null);
   const active = useRef(false);
   const saving = useRef(false);
   const [selectedIds, setSelectedIds] = useState(() => new Set(initialIds));
@@ -43,7 +45,9 @@ export function TaskBillingReconciliation({ anchor, initialIds, requireBillingPr
   const [reload, setReload] = useState(0);
   const [search, setSearch] = useState('');
   const [invoiceSearch, setInvoiceSearch] = useState('');
-  const [tasks, setTasks] = useState<{ items: TaskJournalItem[]; total: number } | null>(null);
+  const [tasks, setTasks] = useState<{ items: TaskJournalItem[]; total: number } | null>(
+    () => fixedSelection ? { items: fixedSelection, total: fixedSelection.length } : null,
+  );
   const [invoices, setInvoices] = useState<{ items: Invoice[]; total: number } | null>(null);
   const [invoice, setInvoice] = useState<Invoice | null>(null);
   const [taskError, setTaskError] = useState('');
@@ -72,7 +76,11 @@ export function TaskBillingReconciliation({ anchor, initialIds, requireBillingPr
     const changed = new Set(ids);
     setSelectedIds(previous => new Set([...previous].filter(id => !changed.has(id))));
     setTaskPage(1);
-    setTasks(null);
+    if (fixedSelection) setTasks(previous => {
+      const items = previous?.items.filter(task => !changed.has(task.id)) ?? [];
+      return { items, total: items.length };
+    });
+    else setTasks(null);
     setInvoice(null);
     setInvoices(null);
     setReload(value => value + 1);
@@ -89,6 +97,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, requireBillingPr
     resetOnClose: true,
     requirePreview: requireBillingPreview,
     includeCompletedByDefault: requireBillingPreview,
+    onReconcile: () => requestAnimationFrame(() => invoiceSearchInput.current?.focus()),
     onApplied: (response) => {
       const ids = response.items.filter(item => item.outcome === 'updated' || item.outcome === 'unchanged').map(item => item.id);
       if (ids.length) reloadRows(ids);
@@ -99,6 +108,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, requireBillingPr
 
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   useEffect(() => {
+    if (fixedSelection) return;
     const controller = new AbortController();
     setTaskError('');
     void apiService.getTaskJournalItems({ clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
@@ -111,7 +121,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, requireBillingPr
       })
       .catch(error => { if (!controller.signal.aborted) setTaskError(extractDisplayErrorMessage(error, 'Не удалось загрузить задачи.')); });
     return () => controller.abort();
-  }, [clientId, legalEntityId, taskPage, reload]);
+  }, [clientId, legalEntityId, fixedSelection, taskPage, reload]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -200,13 +210,13 @@ export function TaskBillingReconciliation({ anchor, initialIds, requireBillingPr
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div><h2 className="text-lg font-bold">Сверка по клиенту</h2><p className="text-sm">{anchor.clientName || anchor.legalEntityName || anchor.objectName}</p></div>
           <div className="flex gap-2">
-            <button type="button" className="rounded border px-3 py-1.5 text-sm" disabled={busy} onClick={refresh}>Обновить</button>
+            {!fixedSelection ? <button type="button" className="rounded border px-3 py-1.5 text-sm" disabled={busy} onClick={refresh}>Обновить</button> : null}
             <button type="button" className="rounded border px-3 py-1.5 text-sm" disabled={busy} onClick={close}>Закрыть</button>
           </div>
         </div>
         <div className="grid gap-3 lg:grid-cols-2">
           <section className="space-y-2 rounded-lg border p-3">
-            <h3 className="font-semibold">Платные задачи без счёта{tasks ? ` (${tasks.total})` : ''}</h3>
+            <h3 className="font-semibold">{fixedSelection ? 'Задачи из вашего выбора' : 'Платные задачи без счёта'}{tasks ? ` (${tasks.total})` : ''}</h3>
             {taskError ? <p role="alert" className="text-sm text-rose-700">{taskError}</p> : null}
             {!tasks && !taskError ? <p role="status" className="text-sm">Загружаем задачи…</p> : null}
             {tasks?.items.length === 0 ? <p className="text-sm">На этой странице задач без счёта нет.</p> : null}
@@ -240,7 +250,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, requireBillingPr
                 </div>;
               })}
             </div> : null}
-            {tasks && (taskPage > 1 || tasks.total > taskPageSize) ? <div className="flex items-center gap-2 text-sm">
+            {tasks && !fixedSelection && (taskPage > 1 || tasks.total > taskPageSize) ? <div className="flex items-center gap-2 text-sm">
               <button type="button" className="rounded border px-2 py-1" disabled={busy || taskPage === 1} onClick={() => changeTaskPage(taskPage - 1)}>Предыдущие задачи</button>
               <span>{taskPage}</span>
               <button type="button" className="rounded border px-2 py-1" disabled={busy || taskPage * taskPageSize >= tasks.total} onClick={() => changeTaskPage(taskPage + 1)}>Следующие задачи</button>
@@ -254,7 +264,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, requireBillingPr
               changeInvoicePage(1);
               setInvoiceSearch(search.trim());
             }}>
-              <input aria-label="Поиск по номеру счёта" className="form-input min-w-0 flex-1" placeholder="Номер счёта" value={search} disabled={busy} onChange={event => setSearch(event.target.value)} />
+              <input ref={invoiceSearchInput} aria-label="Поиск по номеру счёта" className="form-input min-w-0 flex-1" placeholder="Номер счёта" value={search} disabled={busy} onChange={event => setSearch(event.target.value)} />
               <button type="submit" className="rounded border px-2 text-sm" disabled={busy}>Найти</button>
             </form>
             {invoiceError ? <p role="alert" className="text-sm text-rose-700">{invoiceError}</p> : null}
@@ -277,10 +287,14 @@ export function TaskBillingReconciliation({ anchor, initialIds, requireBillingPr
                 {invoice.lineItems.map((item, index) => <li key={item.id ?? index}>{item.name} · {item.quantity} {item.unit}</li>)}
               </ol> : <p className="whitespace-pre-wrap">{invoice.description || 'У счёта нет описания или позиций.'}</p>}
             </div> : null}
+            {selected.length > 0 && !hasCases && (canLink || canCreate) ? (
+              <p className="text-sm text-slate-600">Для подготовки или привязки счёта выберите задачи с делом.</p>
+            ) : null}
+            {selected.length > 0 && invoice && hasCases && !matchesInvoice ? (
+              <p className="text-sm text-amber-800">Выбранный счёт относится к другому делу.</p>
+            ) : null}
           </section>
         </div>
-        {selected.length > 0 && !hasCases ? <p className="text-sm text-amber-800">Для работы со счётом у каждой выбранной задачи должно быть указано дело.</p> : null}
-        {selected.length > 0 && invoice && hasCases && !matchesInvoice ? <p className="text-sm text-amber-800">Выбранный счёт относится к другому делу.</p> : null}
         {writeError || bulk.error ? <p role="alert" className="text-sm text-rose-700">{writeError || bulk.error}</p> : null}
         {result ? <p role="status" className="text-sm text-emerald-800">{result}</p> : null}
         <div className="flex flex-wrap items-center justify-end gap-2 text-sm">
@@ -289,7 +303,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, requireBillingPr
             disabled={busy || !invoice || !allEditable || !matchesInvoice || Boolean(writeError)} onClick={() => void linkSelected()}>Привязать к счёту</button> : null}
           {canCreate ? <button type="button" className="rounded bg-blue-700 px-3 py-1.5 text-white disabled:opacity-50"
             disabled={busy || !hasCases} onClick={() => onCreate(selected)}>Подготовить новый счёт</button> : null}
-          {canEdit ? <button type="button" className="rounded border px-3 py-1.5 disabled:opacity-50" disabled={busy || !allEditable} onClick={bulk.begin}>Отметить как внутренние</button> : null}
+          {canEdit ? <button type="button" className="rounded border px-3 py-1.5 disabled:opacity-50" disabled={busy || selected.length === 0} onClick={bulk.begin}>Изменить учёт выбранных задач</button> : null}
         </div>
       </div>
     </div>

@@ -18,6 +18,13 @@ export const BILLING_REASONS: Record<TaskBillingBulkReason, string> = {
   versionConflict: 'Задача изменилась. Сначала обновите сведения и подтвердите заново.',
 };
 
+export const hasTaskBillingContract = (task: TaskJournalItem) => task.billingContractId != null || Boolean(task.billingMode);
+
+export function taskBillingDecisionLabel(task: TaskJournalItem, target: BillingTarget): string {
+  if (target === 'billable') return 'Платная';
+  return hasTaskBillingContract(task) ? 'Неоплачиваемая по договору' : 'Внутренняя';
+}
+
 export const CONTRACT_BILLING_BLOCKS: Record<NonNullable<TaskBillingBulkItemResult['contractBlock']>, string> = {
   notIncluded: 'Договорные задачи не были включены в эту попытку.',
   policyDisabled: 'Настройка администратора запретила смену учёта договорных задач.',
@@ -57,7 +64,7 @@ export function getBillingPreviewReason(task: TaskJournalItem, target: BillingTa
   if (task.contractorPaymentId != null || task.contractorPaymentStatus) return 'contractorPaymentProtected';
   // Updating a completed result-triggered task also shifts delayed payout backfill, even before a payment exists.
   if (status === 'done' && task.contractorPaymentEnabled && task.contractorPaymentOnResult) return 'contractorPaymentProtected';
-  if (task.billingContractId != null || task.billingMode) {
+  if (hasTaskBillingContract(task)) {
     // Inactive zero defaults are not an obligation; nonzero/malformed saved configuration stays protected.
     if (task.contractorPaymentEnabled || task.contractorPaymentOnResult
       || (task.contractorPaymentAmount != null && task.contractorPaymentAmount !== 0)

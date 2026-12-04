@@ -17,6 +17,7 @@ import { submitTaskFileUpload, TaskFileUploadWaitingError } from '../../services
 import { SystemDateInput } from '../ui/SystemDateInput';
 import { SystemSelect } from '../ui/SystemSelect';
 import { useTaskBulkBilling } from './useTaskBulkBilling';
+import { hasTaskBillingContract } from './taskBulkBilling';
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import {
   AlarmClock,
@@ -2837,7 +2838,7 @@ export function TaskJournal({
   const [calendarMovingTaskId, setCalendarMovingTaskId] = useState<number | null>(null);
   const [calendarResizingTaskId, setCalendarResizingTaskId] = useState<number | null>(null);
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<number>>(() => new Set());
-  const [billingReconciliation, setBillingReconciliation] = useState<{ anchor: TaskJournalItem; initialIds: number[]; scope: string } | null>(null);
+  const [billingReconciliation, setBillingReconciliation] = useState<{ anchor: TaskJournalItem; initialIds: number[]; scope: string; fixedSelection?: TaskJournalItem[] } | null>(null);
   const [bulkAssigneeUserId, setBulkAssigneeUserId] = useState('');
   const [bulkPriority, setBulkPriority] = useState<TaskJournalPriority | ''>('');
   const [bulkStatus, setBulkStatus] = useState<TaskJournalStatus | ''>('');
@@ -5105,9 +5106,9 @@ export function TaskJournal({
   const reconciliationScope = JSON.stringify([modalBillingReadScope, permissions.accounts, billingAnalysisMode, isApprovalsMode]);
   const canReadReconciliation = Boolean(currentUserId && !offlineCalendarSnapshot && billingAnalysisMode && !isApprovalsMode
     && (isAdminUser || (permissions.tasks.canView && permissions.accounts.canView)));
-  const openBillingReconciliation = (anchor: TaskJournalItem, initialIds: number[]) => {
+  const openBillingReconciliation = (anchor: TaskJournalItem, initialIds: number[], fixedSelection?: TaskJournalItem[]) => {
     if (canReadReconciliation && Boolean(anchor.clientId) !== Boolean(anchor.legalEntityId)) {
-      setBillingReconciliation({ anchor, initialIds, scope: reconciliationScope });
+      setBillingReconciliation({ anchor, initialIds, scope: reconciliationScope, fixedSelection });
     }
   };
 
@@ -5414,8 +5415,13 @@ export function TaskJournal({
       return false;
     }
 
+    if (selection.some(task => !task.clientCaseId)) {
+      toast.error('Для подготовки счёта выберите задачи с делом.', 'Платные задачи');
+      return false;
+    }
+
     const first = selection[0];
-    if (selection.some((task) => (task.clientId ?? null) !== (first.clientId ?? null) || (task.legalEntityId ?? null) !== (first.legalEntityId ?? null))) {
+    if (Boolean(first.clientId) === Boolean(first.legalEntityId) || selection.some((task) => (task.clientId ?? null) !== (first.clientId ?? null) || (task.legalEntityId ?? null) !== (first.legalEntityId ?? null))) {
       toast.error('В один счёт можно собрать задачи только одного клиента.', 'Платные задачи');
       return false;
     }
@@ -7410,6 +7416,7 @@ export function TaskJournal({
           <TaskBillingReconciliation
             anchor={billingReconciliation.anchor}
             initialIds={billingReconciliation.initialIds}
+            fixedSelection={billingReconciliation.fixedSelection}
             requireBillingPreview={Boolean(initialBillingFilter)}
             identityKey={reconciliationScope}
             canLink={isAdminUser || permissions.accounts.canEdit}
@@ -7449,7 +7456,11 @@ export function TaskJournal({
             onApply={handleBulkUpdate}
             onDelete={handleBulkDelete}
             onClear={clearBulkSelection}
-            onBilling={bulkBilling.beginSelection}
+            onBilling={() => {
+              if (initialBillingFilter === 'unbilled' && canReconcile && reconciliationAnchor) {
+                openBillingReconciliation(reconciliationAnchor, selectedTasks.map(task => task.id), selectedTasks);
+              } else bulkBilling.beginSelection();
+            }}
           />
         ) : null}
 
@@ -9496,6 +9507,7 @@ function TaskBillingBadge({
   compact?: boolean;
 }) {
   const billingStatus = task.billingStatus;
+  const unpaidContract = billingStatus === 'internal' && hasTaskBillingContract(task);
   const stickerKey: TaskStickerKey = billingStatus === 'unbilled'
     ? 'billing.unbilled'
     : billingStatus === 'invoiced'
@@ -9517,6 +9529,8 @@ function TaskBillingBadge({
       compact={compact}
       className={className}
       labelSuffix={invoiceSuffix}
+      label={unpaidContract ? (compact ? 'НЕОПЛ. ПО ДОГОВОРУ' : 'НЕОПЛАЧИВАЕМАЯ ПО ДОГОВОРУ') : undefined}
+      title={unpaidContract ? 'Неоплачиваемая по договору' : undefined}
       testId={`task-billing-badge-${task.id}`}
       icon={<WalletCards className={`${compact ? 'h-3 w-3' : 'h-3.5 w-3.5'} shrink-0`} />}
     />
@@ -9541,7 +9555,7 @@ function TaskBillingEditDialog({
   const toast = useToast();
   // The decision uses the version explicitly opened by the user, never a silently refreshed card token.
   const [task] = useState(() => ({ ...initialTask }));
-  const hasContractContext = task.billingContractId != null || Boolean(task.billingMode);
+  const hasContractContext = hasTaskBillingContract(task);
   const [preserveContractConfirmed, setPreserveContractConfirmed] = useState(false);
   const contractModeAllowed = taskSettings.contractTaskBillingMode === 'allowFutureClassification';
   const mounted = useRef(false);
@@ -9682,7 +9696,7 @@ function TaskBillingEditDialog({
           <section className="space-y-2 rounded-xl border border-slate-200 p-3">
             <div className="text-sm font-semibold text-slate-800">Изменить тип оплаты</div>
             <SystemSelect aria-label="Тип оплаты задачи" value={classification} onChange={(event) => setClassification(event.target.value as 'billable' | 'internal')} className="form-input w-full">
-              <option value="internal">Неоплачиваемая / внутренняя</option>
+              <option value="internal">{hasContractContext ? 'Неоплачиваемая по договору' : 'Неоплачиваемая / внутренняя'}</option>
               <option value="billable" disabled={!task.clientCaseId}>Платная</option>
             </SystemSelect>
             {hasContractContext ? <div className="space-y-2 text-xs text-slate-700">
@@ -9696,7 +9710,7 @@ function TaskBillingEditDialog({
                 {context?.contracts.map((contract) => <option key={contract.id} value={contract.id}>№{contract.number} · {contract.billingMode === 'Fixed' ? 'фиксированная оплата' : 'по факту'}</option>)}
               </SystemSelect>
             ) : null}
-            {!task.clientCaseId ? <p className="text-xs text-amber-700">Чтобы сделать задачу платной, сначала привяжите её к клиенту и делу.</p> : null}
+            {!task.clientCaseId ? <p className="text-xs text-slate-600">Клиент и дело нужны для платного учёта и выставления счёта.</p> : null}
             <button type="button" onClick={() => void saveClassification()} disabled={!canEdit || !classificationChanged || saving || (hasContractContext && (!contractModeAllowed || !preserveContractConfirmed)) || (!hasContractContext && classification === 'billable' && (contextLoading || !context))} className="rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">Сохранить тип оплаты</button>
           </section>
         )}

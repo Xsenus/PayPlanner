@@ -5742,7 +5742,7 @@ public class TasksController : ControllerBase
                 }
 
                 var previousClassification = entity.ClientBillingClassification;
-                var previousStatus = ResolveTaskBillingStatus(entity);
+                var previousStatus = DescribeTaskBillingStatus(ResolveTaskBillingStatus(entity), entity.BillingContractId.HasValue);
                 var previousDecisionAt = entity.BillingDecisionAt;
                 var mutation = entity;
                 if (tracked.TryGetValue(entity.Id, out var entry))
@@ -5758,7 +5758,7 @@ public class TasksController : ControllerBase
                 mutation.BillingDecisionAt = now;
                 mutation.UpdatedAt = now;
                 AddTaskHistory(mutation, access,
-                    $"Учёт задачи изменён: {DescribeTaskBillingStatus(previousStatus)} → {DescribeTaskBillingStatus(ResolveTaskBillingStatus(mutation))}.",
+                    $"Учёт задачи изменён: {previousStatus} → {DescribeTaskBillingStatus(ResolveTaskBillingStatus(mutation), mutation.BillingContractId.HasValue)}.",
                     new { previousClassification, previousDecisionAt, classification, mutation.BillingContractId, mutation.BillingModeSnapshot });
                 changedIds.Add(entity.Id);
                 result.Outcome = "updated";
@@ -5873,10 +5873,16 @@ public class TasksController : ControllerBase
             && task.BillingContractId.HasValue && contractIds.Contains(task.BillingContractId.Value)
             && (task.BillingModeSnapshot == ContractBillingMode.Fixed || task.BillingModeSnapshot == ContractBillingMode.Actual)
             && (task.ClientBillingClassification == TaskClientBillingClassification.Billable || task.ClientBillingClassification == TaskClientBillingClassification.Internal)
-            && task.ClientCaseId.HasValue
-            && _db.ClientCases.Any(clientCase => clientCase.Id == task.ClientCaseId.Value
-                && (task.ClientId.HasValue && !task.LegalEntityId.HasValue && clientCase.ClientId == task.ClientId
-                    || task.LegalEntityId.HasValue && !task.ClientId.HasValue && clientCase.LegalEntityId == task.LegalEntityId))
+            // Retaining an existing contract does not need a new case. An existing
+            // case must still belong to the same counterparty; billable targets
+            // additionally require a case in validBillableIds.
+            && (task.ClientId.HasValue && !task.LegalEntityId.HasValue
+                    && _db.Clients.Any(client => client.Id == task.ClientId.Value)
+                || task.LegalEntityId.HasValue && !task.ClientId.HasValue
+                    && _db.LegalEntities.Any(company => company.Id == task.LegalEntityId.Value))
+            && (!task.ClientCaseId.HasValue || _db.ClientCases.Any(clientCase => clientCase.Id == task.ClientCaseId.Value
+                && (task.ClientId.HasValue && clientCase.ClientId == task.ClientId
+                    || task.LegalEntityId.HasValue && clientCase.LegalEntityId == task.LegalEntityId)))
             && visibleContracts.Any(contract => contract.Id == task.BillingContractId.Value
                 && contract.BillingMode == task.BillingModeSnapshot
                 && eligibleStatuses.Contains(contract.Status) && !contract.CancelledAt.HasValue && !contract.TerminationDate.HasValue
@@ -8086,9 +8092,10 @@ public class TasksController : ControllerBase
         return entity.BillingModeSnapshot == ContractBillingMode.Fixed ? "fixed" : "unbilled";
     }
 
-    private static string DescribeTaskBillingStatus(string status)
+    private static string DescribeTaskBillingStatus(string status, bool hasContract = false)
         => status switch
         {
+            "internal" when hasContract => "неоплачиваемая по договору",
             "internal" => "неоплачиваемая",
             "invoiced" => "включена в счёт",
             "fixed" => "по фиксированному договору",

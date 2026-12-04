@@ -74,6 +74,60 @@ public sealed class TaskBulkBillingTests
         Assert.Equal("updated", written.Items.Single(row => row.Id == contractual.Id).Outcome);
     }
 
+    [Theory]
+    [InlineData(ContractBillingMode.Actual)]
+    [InlineData(ContractBillingMode.Fixed)]
+    public async Task WithoutCase_InternalAndContractUnpaidAreDistinctAndNeverAttachCaseOrChangeFinances(string mode)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var contractual = fixture.AddTask();
+        contractual.ClientCaseId = null;
+        var contract = await fixture.AttachContractAsync(contractual, mode);
+        await fixture.SetContractPolicyAsync("allowFutureClassification");
+        var oneOff = fixture.AddTask("done");
+        oneOff.ClientCaseId = null;
+        var unselected = fixture.AddTask();
+        await fixture.SaveAsync();
+
+        var request = await fixture.RequestAsync([oneOff.Id, contractual.Id]);
+        request.IncludeCompleted = true;
+        var previewWithoutOptIn = Assert.IsType<TaskBulkBillingPreviewDto>(Assert.IsType<OkObjectResult>(
+            (await fixture.Controller().PreviewTaskBilling(request, CancellationToken.None)).Result).Value);
+        Assert.Equal("notIncluded", Assert.Single(previewWithoutOptIn.Items, row => row.Id == contractual.Id).ContractBlock);
+        Assert.Equal("eligible", Assert.Single(previewWithoutOptIn.Items, row => row.Id == oneOff.Id).Outcome);
+
+        request.AllowContractClassification = true;
+        var before = await ReadContractBillingStateAsync(fixture.Db);
+        var protectedBefore = await ReadContractBillingStateAsync(fixture.Db, includeTaskChanges: false);
+        var preview = Assert.IsType<TaskBulkBillingPreviewDto>(Assert.IsType<OkObjectResult>(
+            (await fixture.Controller().PreviewTaskBilling(request, CancellationToken.None)).Result).Value);
+        Assert.All(preview.Items, row => Assert.Equal("eligible", row.Outcome));
+        Assert.Equal(before, await ReadContractBillingStateAsync(fixture.Db));
+        Assert.Equal(0, fixture.Realtime.ChangeCount);
+
+        var updated = await fixture.ApplyAsync(request);
+        Assert.Equal(2, updated.Updated);
+        Assert.Equal(2, (await fixture.ApplyAsync(request)).Unchanged);
+        Assert.Equal(1, fixture.Realtime.ChangeCount);
+        var rows = await fixture.Db.TaskJournalItems.AsNoTracking().ToDictionaryAsync(row => row.Id);
+        Assert.Equal(TaskClientBillingClassification.Internal, rows[oneOff.Id].ClientBillingClassification);
+        Assert.Null(rows[oneOff.Id].ClientCaseId);
+        Assert.Null(rows[oneOff.Id].BillingContractId);
+        Assert.Equal("done", rows[oneOff.Id].Status);
+        Assert.Equal(TaskClientBillingClassification.Internal, rows[contractual.Id].ClientBillingClassification);
+        Assert.Equal(contract.Id, rows[contractual.Id].BillingContractId);
+        Assert.Equal(mode, rows[contractual.Id].BillingModeSnapshot);
+        Assert.Null(rows[contractual.Id].ClientCaseId);
+        Assert.Equal(TaskClientBillingClassification.Billable, rows[unselected.Id].ClientBillingClassification);
+        Assert.Contains(await fixture.Db.TaskJournalComments.ToArrayAsync(), row =>
+            row.TaskJournalItemId == contractual.Id && row.Text.Contains("неоплачиваемая по договору", StringComparison.Ordinal));
+        Assert.Equal(protectedBefore, await ReadContractBillingStateAsync(fixture.Db, includeTaskChanges: false));
+
+        var billable = await fixture.RequestAsync([contractual.Id], TaskClientBillingClassification.Billable);
+        billable.AllowContractClassification = true;
+        Assert.Equal("clientCaseRequired", Assert.Single((await fixture.ApplyAsync(billable)).Items).Reason);
+    }
+
     [Fact]
     public async Task PartiallyPaidContractInvoiceRequiresReconciliationAndNeverConvertsUnassignedWork()
     {
@@ -1026,6 +1080,7 @@ public sealed class TaskBulkBillingTests
     [InlineData("wrong-case")]
     [InlineData("changed-contract-mode")]
     [InlineData("foreign-owner")]
+    [InlineData("foreign-case")]
     [InlineData("cancelled")]
     [InlineData("expired")]
     [InlineData("legacy")]
@@ -1048,6 +1103,9 @@ public sealed class TaskBulkBillingTests
             case "wrong-case": stored.BillingModeSnapshot = "fixed"; break;
             case "changed-contract-mode": storedContract.BillingMode = ContractBillingMode.Actual; break;
             case "foreign-owner": fixture.Db.ClientContracts.RemoveRange(await fixture.Db.ClientContracts.ToArrayAsync()); break;
+            case "foreign-case":
+                stored.ClientCase = new ClientCase { Title = "Other case", Client = new Client { Name = "Other client" } };
+                break;
             case "cancelled": storedContract.Status = ContractStatus.Cancelled; break;
             case "expired": storedContract.ValidUntil = DateTime.UtcNow.Date.AddDays(-1); break;
             case "legacy": stored.ClientBillingClassification = TaskClientBillingClassification.Legacy; break;

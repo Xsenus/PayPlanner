@@ -4,7 +4,7 @@ import { useDialog } from '../../hooks/useDialog';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { type TaskBillingBulkItemResult, type TaskBillingBulkPreview, type TaskBillingBulkReason, type TaskBillingBulkResult, type TaskJournalItem } from '../../utils/taskJournalStore';
 import { TaskBulkBillingDialog } from './TaskBulkBillingDialog';
-import { billingPayload, checkedBillingPreview, checkedBillingResult, freezeBillingSelection, getBillingPreviewReason, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
+import { billingPayload, checkedBillingPreview, checkedBillingResult, freezeBillingSelection, getBillingPreviewReason, hasTaskBillingContract, type BillingSnapshot, type BillingTarget } from './taskBulkBilling';
 
 type Params = {
   tasks: TaskJournalItem[];
@@ -210,8 +210,14 @@ export function useTaskBulkBilling(params: Params) {
     const owner = snapshot; const revision = authorityRef.current.revision;
     const fixedTarget = target; const fixedCompleted = includeCompleted; const fixedAllowContracts = allowContracts;
     try {
+      const contractCount = fixed.filter(hasTaskBillingContract).length;
+      const internalDecisions = [
+        fixed.length > contractCount ? `Внутренние без договора — ${fixed.length - contractCount}.` : '',
+        contractCount ? `Неоплачиваемые по договору — ${contractCount}. Договор, его сумма и способ расчёта сохраняются.` : '',
+      ].filter(Boolean).join(' ');
+      const decisions = fixedTarget === 'billable' ? 'Тип: платная.' : internalDecisions;
       if (!await confirm({ title: `Изменить учёт выбранных задач (${fixed.length})?`,
-        description: `Тип: ${fixedTarget === 'billable' ? 'платная' : 'неоплачиваемая / внутренняя'}. ${fixedCompleted ? 'Завершённые включены.' : 'Завершённые исключены.'} ${fixedAllowContracts ? 'Договорные задачи включены явно: меняется только дальнейший учёт; договор, его сумма и способ расчёта сохраняются. Задачи по фиксированной сумме не включаются в отдельный счёт.' : 'Договорные задачи исключены.'} Сервер проверит права, версии, счета и выплаты каждой строки.`, confirmLabel: 'Изменить учёт' })) return;
+        description: `${decisions} ${fixedCompleted ? 'Завершённые включены.' : 'Завершённые исключены.'} Сервер проверит права, версии, счета и выплаты каждой строки.`, confirmLabel: 'Изменить учёт' })) return;
       if (!currentScope() || revision !== authorityRef.current.revision) return;
       // Recheck after confirmation: the administrator can revoke the policy while the question is open.
       const freshPolicy = await loadPolicy(owner);
@@ -334,6 +340,7 @@ export function useTaskBulkBilling(params: Params) {
         if (saving.current || !currentScope()) return;
         policyRequest.current += 1;
         setPolicy(null); setOpen(false); setInspection(null);
+        if (params.resetOnClose) setSnapshot(null);
         live.current.onReconcile?.(task);
       } : undefined}
       onIncludeContractsInRetry={canIncludeContractsInRetry ? () => void refresh('includeContracts') : undefined}
