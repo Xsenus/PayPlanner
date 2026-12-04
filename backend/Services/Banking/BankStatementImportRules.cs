@@ -19,6 +19,9 @@ public static class BankStatementImportRules
 
     public const string CashSourceAlternativeTitleToken = "\u041D\u0430\u043B\u0438\u0447";
 
+    public const string CashSourceEnglishToken = "cash";
+    public const string NonCashSourceToken = "безнал";
+
     public const string CardSourceToken = "\u043A\u0430\u0440\u0442";
 
     public const string CardSourceTitleToken = "\u041A\u0430\u0440\u0442";
@@ -121,12 +124,16 @@ public static class BankStatementImportRules
         ]),
     ];
 
+    public static bool IsCashPaymentSource(string? sourceName)
+        => !string.IsNullOrWhiteSpace(sourceName)
+            && !sourceName.Contains(NonCashSourceToken, StringComparison.OrdinalIgnoreCase)
+            && (sourceName.Contains(CashSourceToken, StringComparison.OrdinalIgnoreCase)
+                || sourceName.Contains(CashSourceAlternativeToken, StringComparison.OrdinalIgnoreCase)
+                || sourceName.Contains(CashSourceEnglishToken, StringComparison.OrdinalIgnoreCase));
+
     public static bool IsBankPaymentSource(string? sourceName)
         => string.IsNullOrWhiteSpace(sourceName) ||
-           (!sourceName.Contains(CashSourceToken) &&
-            !sourceName.Contains(CashSourceTitleToken) &&
-           !sourceName.Contains(CashSourceAlternativeToken) &&
-           !sourceName.Contains(CashSourceAlternativeTitleToken) &&
+           (!IsCashPaymentSource(sourceName) &&
             !sourceName.Contains(CardSourceToken) &&
             !sourceName.Contains(CardSourceTitleToken) &&
             !sourceName.Contains(EMoneySourceToken) &&

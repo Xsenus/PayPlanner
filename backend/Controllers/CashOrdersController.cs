@@ -20,8 +20,6 @@ namespace PayPlanner.Api.Controllers;
 public class CashOrdersController : ControllerBase
 {
     private const string CurrencyContractHeader = "X-PayPlanner-Currency-Contract";
-    private const string CashSourceToken = "налич";
-    private const string CashRegisterSourceToken = "кас";
     private readonly PaymentContext _db;
     private readonly IInvoiceDocumentPdfService? _pdfService;
     private readonly IConfiguration? _configuration;
@@ -722,7 +720,8 @@ public class CashOrdersController : ControllerBase
                 .FirstOrDefaultAsync(item => item.Id == paymentId, ct);
             if (payment is null) return NotFound();
 
-            if (payment.Status != PaymentStatus.Completed || payment.PaidAmount <= 0m || !IsCashPayment(payment))
+            if (payment.Status != PaymentStatus.Completed || payment.PaidAmount <= 0m
+                || !BankStatementImportRules.IsCashPaymentSource(payment.PaymentSource?.Name))
                 return BadRequest("Кассовый ордер можно создать по выполненному наличному платежу с фактической оплатой.");
 
             var existing = await CompanyCashOrders.AsNoTracking().ApplyCashOrderVisibility(visibility)
@@ -1433,10 +1432,6 @@ public class CashOrdersController : ControllerBase
             PayPlanner.Api.Services.Documents.HtmlWordDocumentBuilder.ContentType,
             $"cash-order-{SanitizeFilePart(order.Number)}.docx");
     }
-
-    private static bool IsCashPayment(Payment payment)
-        => payment.PaymentSource?.Name?.Contains(CashSourceToken, StringComparison.OrdinalIgnoreCase) == true ||
-           payment.PaymentSource?.Name?.Contains(CashRegisterSourceToken, StringComparison.OrdinalIgnoreCase) == true;
 
     private static CashOrder BuildCashOrderPrintPreview(Payment payment)
     {

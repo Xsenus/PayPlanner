@@ -14,6 +14,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Banking;
 using PayPlanner.Api.Services.Companies;
 using PayPlanner.Api.Services.Notifications;
 using PayPlanner.Api.Services.Payments;
@@ -3630,9 +3631,7 @@ public class PaymentsController : ControllerBase
 
     private static MoneyOperationSource ResolveMoneyOperationSource(string? sourceName)
     {
-        if (ContainsPaymentSourceToken(sourceName, "кас") ||
-            ContainsPaymentSourceToken(sourceName, "налич") ||
-            ContainsPaymentSourceToken(sourceName, "cash"))
+        if (BankStatementImportRules.IsCashPaymentSource(sourceName))
         {
             return MoneyOperationSource.Cash;
         }

@@ -5861,8 +5861,7 @@ public partial class InvoicesController : ControllerBase
 
     private static MoneyOperationSource ResolveMoneyOperationSource(string? sourceName)
     {
-        if (ContainsPaymentSourceToken(sourceName, "кас") ||
-            ContainsPaymentSourceToken(sourceName, "налич"))
+        if (BankStatementImportRules.IsCashPaymentSource(sourceName))
         {
             return MoneyOperationSource.Cash;
         }

@@ -381,47 +381,35 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                     !_db.CashOrders.Any(order => order.MoneyOperationId == operation.Id && order.Status != CashOrderStatus.Cancelled),
             };
 
-        var paymentOperations = ApplyPaymentFilters(
-                _sources.PaymentOperations,
-                from,
-                to,
-                source,
-                direction,
-                accountingType,
-                moneyAccountId,
-                accountName,
-                categoryName,
-                search,
-                contractReferences)
-            .Select(payment => new MoneyOperationQueryRow
+        var filteredPayments = ApplyPaymentFilters(_sources.PaymentOperations, from, to, direction, accountingType,
+            moneyAccountId, accountName, categoryName, search, contractReferences);
+        var paymentOperations =
+            from payment in filteredPayments
+            let sourceName = payment.PaymentSource == null ? "" : payment.PaymentSource.Name ?? ""
+            // SQLite LOWER does not case-fold Cyrillic. Use the same explicit non-cash check on both providers.
+            let nonCashName = sourceName.Replace("Б", "б").Replace("Е", "е").Replace("З", "з")
+                .Replace("Н", "н").Replace("А", "а").Replace("Л", "л")
+            let isCash = (sourceName.Contains(CashSourceToken) || sourceName.Contains(CashSourceTitleToken)
+                    || sourceName.Contains(CashSourceAlternativeToken) || sourceName.Contains(CashSourceAlternativeTitleToken)
+                    || sourceName.ToLower().Contains(CashSourceEnglishToken))
+                && !nonCashName.Contains(NonCashSourceToken)
+            let isCard = sourceName.Contains(CardSourceToken) || sourceName.Contains(CardSourceTitleToken)
+            let isEMoney = sourceName.Contains(EMoneySourceToken) || sourceName.Contains(EMoneySourceTitleToken)
+                || sourceName.Contains(EMoneySourceCompactToken) || sourceName.Contains(EMoneySourceCompactTitleToken)
+                || sourceName.Contains(EMoneySourceRussianToken) || sourceName.Contains(EMoneySourceRussianTitleToken)
+                || sourceName.Contains(EMoneySourceYuMoneyToken) || sourceName.Contains(EMoneySourceYooMoneyToken)
+                || sourceName.Contains(EMoneySourceYandexToken)
+            where !source.HasValue
+                || (source == MoneyOperationSource.Cash && isCash)
+                || (source == MoneyOperationSource.Card && isCard)
+                || (source == MoneyOperationSource.EMoney && isEMoney)
+                || (source == MoneyOperationSource.Bank && !isCash && !isCard && !isEMoney)
+            select new MoneyOperationQueryRow
             {
                 Id = -payment.Id,
-                Source =
-                    payment.PaymentSource != null &&
-                    payment.PaymentSource.Name != null &&
-                    (payment.PaymentSource.Name.Contains(CashSourceToken) ||
-                     payment.PaymentSource.Name.Contains(CashSourceTitleToken) ||
-                     payment.PaymentSource.Name.Contains(CashSourceAlternativeToken) ||
-                     payment.PaymentSource.Name.Contains(CashSourceAlternativeTitleToken))
-                        ? nameof(MoneyOperationSource.Cash)
-                        : payment.PaymentSource != null &&
-                          payment.PaymentSource.Name != null &&
-                          (payment.PaymentSource.Name.Contains(CardSourceToken) ||
-                           payment.PaymentSource.Name.Contains(CardSourceTitleToken))
-                            ? nameof(MoneyOperationSource.Card)
-                            : payment.PaymentSource != null &&
-                              payment.PaymentSource.Name != null &&
-                              (payment.PaymentSource.Name.Contains(EMoneySourceToken) ||
-                               payment.PaymentSource.Name.Contains(EMoneySourceTitleToken) ||
-                               payment.PaymentSource.Name.Contains(EMoneySourceCompactToken) ||
-                               payment.PaymentSource.Name.Contains(EMoneySourceCompactTitleToken) ||
-                               payment.PaymentSource.Name.Contains(EMoneySourceRussianToken) ||
-                               payment.PaymentSource.Name.Contains(EMoneySourceRussianTitleToken) ||
-                               payment.PaymentSource.Name.Contains(EMoneySourceYuMoneyToken) ||
-                               payment.PaymentSource.Name.Contains(EMoneySourceYooMoneyToken) ||
-                               payment.PaymentSource.Name.Contains(EMoneySourceYandexToken))
-                                ? nameof(MoneyOperationSource.EMoney)
-                                : nameof(MoneyOperationSource.Bank),
+                Source = isCash ? nameof(MoneyOperationSource.Cash)
+                    : isCard ? nameof(MoneyOperationSource.Card)
+                    : isEMoney ? nameof(MoneyOperationSource.EMoney) : nameof(MoneyOperationSource.Bank),
                 Direction = payment.Type == PaymentType.Income
                     ? nameof(MoneyOperationDirection.Income)
                     : nameof(MoneyOperationDirection.Expense),
@@ -446,9 +434,9 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                     .FirstOrDefault(),
                 IncomeTypeId = payment.IncomeTypeId,
                 CategoryName = payment.IncomeType != null
-                    ? payment.IncomeType.Name
+                    ? payment.IncomeType!.Name
                     : payment.ClientCase != null
-                        ? payment.ClientCase.Title
+                        ? payment.ClientCase!.Title
                         : null,
                 Amount =
                     payment.Status == PaymentStatus.Completed && payment.PaidAmount > 0m
@@ -466,8 +454,8 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                 Purpose = payment.Description,
                 PaidInvoiceNumber = payment.Account,
                 PaidAmount = payment.PaidAmount,
-                ProjectName = payment.ClientCase != null ? payment.ClientCase.Title : null,
-                DirectionName = payment.PaymentSource != null ? payment.PaymentSource.Name : null,
+                ProjectName = payment.ClientCase != null ? payment.ClientCase!.Title : null,
+                DirectionName = payment.PaymentSource != null ? payment.PaymentSource!.Name : null,
                 SalesPointName = null,
                 PaymentPriority = null,
                 PaidAccountName = payment.Account,
@@ -479,8 +467,8 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                 LateReceiptRefundConfirmed = false,
                 LateReceiptBalanceCredited = false,
                 IsLateReceiptRefundDebit = false,
-                LinkedInvoiceNumber = payment.Invoice != null ? payment.Invoice.Number : payment.Account,
-                LinkedInvoiceDate = payment.Invoice != null ? payment.Invoice.Date : payment.AccountDate,
+                LinkedInvoiceNumber = payment.Invoice != null ? payment.Invoice!.Number : payment.Account,
+                LinkedInvoiceDate = payment.Invoice != null ? payment.Invoice!.Date : payment.AccountDate,
                 LinkedContractId = contractReferences.Where(reference => reference.PaymentId == payment.Id)
                     .Select(reference => reference.ContractId).FirstOrDefault(),
                 LinkedContractNumber = contractReferences.Where(reference => reference.PaymentId == payment.Id)
@@ -529,15 +517,9 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                             ? nameof(CashOrderStatus.Draft)
                             : nameof(CashOrderStatus.Cancelled))
                     .FirstOrDefault(),
-                CanCreateCashOrder =
-                    payment.PaymentSource != null &&
-                    payment.PaymentSource.Name != null &&
-                    (payment.PaymentSource.Name.Contains(CashSourceToken) ||
-                     payment.PaymentSource.Name.Contains(CashSourceTitleToken) ||
-                     payment.PaymentSource.Name.Contains(CashSourceAlternativeToken) ||
-                     payment.PaymentSource.Name.Contains(CashSourceAlternativeTitleToken)) &&
-                    !_db.CashOrders.Any(order => order.PaymentId == payment.Id && order.MoneyOperationId == null && order.Status != CashOrderStatus.Cancelled),
-            });
+                CanCreateCashOrder = isCash
+                    && !_db.CashOrders.Any(order => order.PaymentId == payment.Id && order.MoneyOperationId == null && order.Status != CashOrderStatus.Cancelled),
+            };
 
         var combinedQuery = customOperations.Concat(paymentOperations);
 
@@ -659,7 +641,6 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
         IQueryable<Payment> query,
         DateTime? from,
         DateTime? to,
-        MoneyOperationSource? source,
         MoneyOperationDirection? direction,
         MoneyOperationAccountingType? accountingType,
         int? moneyAccountId,
@@ -688,56 +669,6 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
         {
             var toDate = to.Value.Date;
             query = query.Where(payment => (payment.LastPaymentDate ?? payment.PaidDate ?? payment.Date) <= toDate);
-        }
-
-        if (source.HasValue)
-        {
-            query = source.Value switch
-            {
-                MoneyOperationSource.Cash => query.Where(payment =>
-                    payment.PaymentSource != null &&
-                    payment.PaymentSource.Name != null &&
-                    (payment.PaymentSource.Name.Contains(CashSourceToken) ||
-                     payment.PaymentSource.Name.Contains(CashSourceTitleToken) ||
-                     payment.PaymentSource.Name.Contains(CashSourceAlternativeToken) ||
-                     payment.PaymentSource.Name.Contains(CashSourceAlternativeTitleToken))),
-                MoneyOperationSource.Card => query.Where(payment =>
-                    payment.PaymentSource != null &&
-                    payment.PaymentSource.Name != null &&
-                    (payment.PaymentSource.Name.Contains(CardSourceToken) ||
-                     payment.PaymentSource.Name.Contains(CardSourceTitleToken))),
-                MoneyOperationSource.EMoney => query.Where(payment =>
-                    payment.PaymentSource != null &&
-                    payment.PaymentSource.Name != null &&
-                    (payment.PaymentSource.Name.Contains(EMoneySourceToken) ||
-                     payment.PaymentSource.Name.Contains(EMoneySourceTitleToken) ||
-                     payment.PaymentSource.Name.Contains(EMoneySourceCompactToken) ||
-                     payment.PaymentSource.Name.Contains(EMoneySourceCompactTitleToken) ||
-                     payment.PaymentSource.Name.Contains(EMoneySourceRussianToken) ||
-                     payment.PaymentSource.Name.Contains(EMoneySourceRussianTitleToken) ||
-                     payment.PaymentSource.Name.Contains(EMoneySourceYuMoneyToken) ||
-                     payment.PaymentSource.Name.Contains(EMoneySourceYooMoneyToken) ||
-                     payment.PaymentSource.Name.Contains(EMoneySourceYandexToken))),
-                MoneyOperationSource.Bank => query.Where(payment =>
-                    payment.PaymentSource == null ||
-                    payment.PaymentSource.Name == null ||
-                    (!payment.PaymentSource.Name.Contains(CashSourceToken) &&
-                     !payment.PaymentSource.Name.Contains(CashSourceTitleToken) &&
-                     !payment.PaymentSource.Name.Contains(CashSourceAlternativeToken) &&
-                     !payment.PaymentSource.Name.Contains(CashSourceAlternativeTitleToken) &&
-                     !payment.PaymentSource.Name.Contains(CardSourceToken) &&
-                     !payment.PaymentSource.Name.Contains(CardSourceTitleToken) &&
-                     !payment.PaymentSource.Name.Contains(EMoneySourceToken) &&
-                     !payment.PaymentSource.Name.Contains(EMoneySourceTitleToken) &&
-                     !payment.PaymentSource.Name.Contains(EMoneySourceCompactToken) &&
-                     !payment.PaymentSource.Name.Contains(EMoneySourceCompactTitleToken) &&
-                     !payment.PaymentSource.Name.Contains(EMoneySourceRussianToken) &&
-                     !payment.PaymentSource.Name.Contains(EMoneySourceRussianTitleToken) &&
-                     !payment.PaymentSource.Name.Contains(EMoneySourceYuMoneyToken) &&
-                     !payment.PaymentSource.Name.Contains(EMoneySourceYooMoneyToken) &&
-                     !payment.PaymentSource.Name.Contains(EMoneySourceYandexToken))),
-                _ => query.Where(_ => false),
-            };
         }
 
         if (direction.HasValue)

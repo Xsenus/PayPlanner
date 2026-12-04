@@ -69,7 +69,7 @@ type LinkedInvoiceContext = {
 };
 
 function isCashPaymentSourceName(name?: string | null): boolean {
-  return Boolean(name && /кас|налич|cash/i.test(name));
+  return Boolean(name && !/безнал/i.test(name) && /кас|налич|cash/i.test(name));
 }
 
 function isBankPaymentSourceName(name?: string | null): boolean {
