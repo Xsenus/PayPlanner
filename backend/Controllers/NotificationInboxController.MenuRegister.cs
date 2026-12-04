@@ -107,7 +107,9 @@ public partial class NotificationInboxController
         {
             var messages = _context.InternalChatMessages.UnreadChatMessagesFor(userId.Value)
                 .Where(item => item.Id <= request.Cutoff);
-            var changed = await CountedChatMemberships(userId.Value)
+            var eligibleThreadIds = CountedChatMemberships(userId.Value).Select(member => member.ThreadId);
+            var changed = await _context.InternalChatMembers
+                .Where(member => member.UserId == userId && eligibleThreadIds.Contains(member.ThreadId))
                 .Where(member => messages.Any(item => item.ThreadId == member.ThreadId
                     && item.Id > (member.HistoryHiddenThroughMessageId ?? 0) && item.Id > (member.LastReadMessageId ?? 0)))
                 .ExecuteUpdateAsync(setters => setters
