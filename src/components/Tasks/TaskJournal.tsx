@@ -1903,6 +1903,7 @@ function taskDeadlineMoveRestriction(
   settings: TaskJournalSettingsDto,
   permissions: TaskSectionPermissions,
 ) {
+  if (!isTaskJournalActive(task.status)) return 'Перенос из календаря доступен для активных задач.';
   const executor = isTaskExecutorForUser(task, userId);
   const readOnly = isTaskReadOnlyForCurrentUser(task, userId, isAdmin, settings, permissions);
   if (!readOnly && !(executor && settings.restrictExecutorDeadlineChanges)) return null;
@@ -1910,7 +1911,7 @@ function taskDeadlineMoveRestriction(
     return 'У вас нет права менять срок этой задачи.';
   }
   return settings.allowExecutorDeadlineChangeRequests
-    ? 'Исполнитель может запросить перенос срока в карточке задачи.'
+    ? 'Откройте карточку задачи и нажмите «Запросить перенос срока».'
     : 'Прямой перенос запрещён. Запросы переноса отключены.';
 }
 
@@ -12158,11 +12159,10 @@ function TaskModal({
   const [deadlineChangeRequests, setDeadlineChangeRequests] = useState<TaskJournalDeadlineChangeRequest[]>([]);
   const [deadlineChangeRequestsLoading, setDeadlineChangeRequestsLoading] = useState(false);
   const [changeComment, setChangeComment] = useState('');
-  const [deadlineRequestDueAt, setDeadlineRequestDueAt] = useState(() => state?.task ? toLocalInputValue(state.task.dueAt) : '');
-  const [deadlineRequestReasonDialogOpen, setDeadlineRequestReasonDialogOpen] = useState(false);
+  const [deadlineRequestDueAt, setDeadlineRequestDueAt] = useState('');
+  const [deadlineRequestDialogScope, setDeadlineRequestDialogScope] = useState<string | null>(null);
   const [deadlineRequestReasonDraft, setDeadlineRequestReasonDraft] = useState('');
   const [deadlineRequestReasonError, setDeadlineRequestReasonError] = useState<string | null>(null);
-  const [deadlineRequestSaving, setDeadlineRequestSaving] = useState(false);
   const [files, setFiles] = useState<TaskJournalFile[]>([]);
   const [filesReload, setFilesReload] = useState(0);
   const fileListAuthority = useRef({ taskId, currentUserId, revision: 0 });
@@ -12299,9 +12299,16 @@ function TaskModal({
   const directDeadlineBlocked = Boolean(taskId && currentUserId && taskSettings.restrictExecutorDeadlineChanges &&
     (isPersistedDeadlineExecutor || form.assigneeUserId === currentUserId ||
       form.participants?.some((participant) => participant.role === 'assignee' && participant.userId === currentUserId)));
-  const canRequestDeadlineChange = Boolean(taskId && isPersistedDeadlineExecutor && taskSettings.allowExecutorDeadlineChangeRequests &&
-    (taskSettings.restrictExecutorDeadlineChanges || (isReadOnly && state?.task?.authorUserId !== currentUserId)));
-  const deadlineRestrictionHint = directDeadlineBlocked ? (
+  const deadlineTaskIsActive = Boolean(state?.task && isTaskJournalActive(state.task.status));
+  const canRequestDeadlineChange = Boolean(deadlineTaskIsActive && state?.task
+    && isPersistedDeadlineExecutor && taskSettings.allowExecutorDeadlineChangeRequests
+    && (taskSettings.restrictExecutorDeadlineChanges || (isReadOnly && state.task.authorUserId !== currentUserId)));
+  const deadlineRequestOwner = useDocumentDeliveryOwner(JSON.stringify([
+    currentUserId, taskId, state?.task?.status, state?.task?.dueAt, isAdminUser, canSwitchToEdit, canRequestDeadlineChange,
+  ]));
+  const deadlineRequestSaving = deadlineRequestOwner.busy;
+  useEffect(() => setDeadlineRequestDialogScope(null), [deadlineRequestOwner.scope]);
+  const deadlineRestrictionHint = directDeadlineBlocked && deadlineTaskIsActive ? (
     <p className="mt-1 text-xs text-slate-600">
       {taskSettings.allowExecutorDeadlineChangeRequests
         ? 'Исполнитель меняет срок через запрос переноса.'
@@ -13153,49 +13160,48 @@ function TaskModal({
   };
 
   const openDeadlineRequestReasonDialog = () => {
-    if (!deadlineRequestDueAt) {
-      toast.error('Укажите новый срок для запроса переноса.', 'Журнал задач');
-      return;
-    }
-
+    if (!canRequestDeadlineChange || deadlineRequestSaving) return;
+    setDeadlineRequestDueAt('');
     setDeadlineRequestReasonDraft('');
     setDeadlineRequestReasonError(null);
-    setDeadlineRequestReasonDialogOpen(true);
+    setDeadlineRequestDialogScope(deadlineRequestOwner.scope);
   };
 
   const closeDeadlineRequestReasonDialog = () => {
     if (deadlineRequestSaving) return;
-    setDeadlineRequestReasonDialogOpen(false);
-    setDeadlineRequestReasonDraft('');
-    setDeadlineRequestReasonError(null);
+    setDeadlineRequestDialogScope(null);
   };
 
   const handleDeadlineRequest = async () => {
+    if (!taskId || !canRequestDeadlineChange || deadlineRequestDialogScope !== deadlineRequestOwner.scope || !deadlineRequestDueAt) return;
     const requestedDueAt = fromLocalInputValue(deadlineRequestDueAt);
-    if (!taskId || !deadlineRequestDueAt) return;
     const reason = deadlineRequestReasonDraft.trim();
     if (!reason) {
       setDeadlineRequestReasonError('Укажите причину переноса срока.');
       return;
     }
 
-    setDeadlineRequestSaving(true);
+    const operation = deadlineRequestOwner.begin('deadlineChangeRequest');
+    if (!operation) return;
     try {
       const created = await apiService.createTaskJournalDeadlineChangeRequest(taskId, {
         requestedDueAt,
         reason,
       });
+      if (!operation.isCurrent()) return;
       setComments((previous) => [created, ...previous]);
-      const requests = await apiService.getTaskJournalDeadlineChangeRequests(taskId);
-      setDeadlineChangeRequests(requests);
-      setDeadlineRequestReasonDialogOpen(false);
-      setDeadlineRequestReasonDraft('');
-      setDeadlineRequestReasonError(null);
+      setDeadlineRequestDialogScope(null);
       toast.success('Запрос переноса срока добавлен в историю задачи.', 'Журнал задач');
+      try {
+        const requests = await apiService.getTaskJournalDeadlineChangeRequests(taskId);
+        if (operation.isCurrent()) setDeadlineChangeRequests(requests);
+      } catch (error) {
+        if (operation.isCurrent()) toast.error(extractDisplayErrorMessage(error, 'Не удалось обновить список запросов переноса.'), 'Журнал задач');
+      }
     } catch (error) {
-      setDeadlineRequestReasonError(extractDisplayErrorMessage(error, 'Не удалось отправить запрос переноса срока.'));
+      if (operation.isCurrent()) setDeadlineRequestReasonError(extractDisplayErrorMessage(error, 'Не удалось отправить запрос переноса срока.'));
     } finally {
-      setDeadlineRequestSaving(false);
+      operation.finish();
     }
   };
 
@@ -13648,7 +13654,19 @@ function TaskModal({
     </div>
   ) : null;
 
-  const deadlineRequestReasonDialog = deadlineRequestReasonDialogOpen ? (
+  const deadlineRequestAction = canRequestDeadlineChange ? (
+    <button
+      type="button"
+      onClick={openDeadlineRequestReasonDialog}
+      disabled={deadlineRequestSaving}
+      className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-orange-300 bg-orange-100 px-3 py-2 text-sm font-semibold text-orange-900 transition hover:bg-orange-200 disabled:opacity-60"
+    >
+      <CalendarClock className="h-4 w-4 shrink-0" />
+      Запросить перенос срока
+    </button>
+  ) : null;
+
+  const deadlineRequestReasonDialog = canRequestDeadlineChange && deadlineRequestDialogScope === deadlineRequestOwner.scope ? (
     <div className="fixed inset-0 z-[70] flex items-start justify-center overflow-y-auto bg-slate-950/45 px-3 py-4 backdrop-blur-sm sm:items-center sm:px-4 sm:py-6">
       <div
         className="max-h-[calc(100vh-2rem)] w-full max-w-[min(40rem,calc(100vw-1.5rem))] overflow-y-auto rounded-2xl border border-amber-200 bg-white p-4 shadow-2xl sm:p-5"
@@ -13659,9 +13677,8 @@ function TaskModal({
       >
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <div className="text-xs font-semibold uppercase tracking-[0.16em] text-amber-700">Запрос переноса срока</div>
-            <h2 id="deadline-request-reason-title" className="mt-2 text-lg font-semibold text-slate-950">
-              Укажите причину переноса срока
+            <h2 id="deadline-request-reason-title" className="text-lg font-semibold text-slate-950">
+              Запрос переноса срока
             </h2>
             <p className="mt-2 line-clamp-2 text-sm text-slate-600">{state?.task?.title}</p>
           </div>
@@ -13670,14 +13687,25 @@ function TaskModal({
             onClick={closeDeadlineRequestReasonDialog}
             disabled={deadlineRequestSaving}
             className="rounded-lg p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 disabled:cursor-wait disabled:opacity-60"
-            aria-label="Закрыть окно причины переноса срока"
+            aria-label="Закрыть запрос переноса срока"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
-        <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-          Новый срок: {deadlineRequestDueAt ? formatDateTime(fromLocalInputValue(deadlineRequestDueAt)) : 'не выбран'}
-        </div>
+        <p className="mt-3 text-sm text-slate-600">Текущий срок: {state?.task && formatDateTime(state.task.dueAt)}</p>
+        <Field label="Новый срок" className="mt-3">
+          <SystemDateInput
+            type="datetime-local"
+            aria-label="Новый срок для запроса переноса"
+            value={deadlineRequestDueAt}
+            onChange={(event) => {
+              setDeadlineRequestDueAt(event.target.value);
+              setDeadlineRequestReasonError(null);
+            }}
+            disabled={deadlineRequestSaving}
+            className="form-input"
+          />
+        </Field>
         <label className="mt-4 block text-sm font-semibold text-slate-700" htmlFor="deadline-request-reason">
           Причина запроса
         </label>
@@ -13694,11 +13722,10 @@ function TaskModal({
           maxLength={1000}
           disabled={deadlineRequestSaving}
           placeholder="Например: жду документы от клиента, нужно дополнительное время на проверку."
-          autoFocus
         />
         <div className="mt-2 flex items-center justify-between gap-3 text-xs">
           <span className={deadlineRequestReasonError ? 'font-semibold text-rose-600' : 'text-slate-500'}>
-            {deadlineRequestReasonError ?? 'Без причины запрос не будет отправлен постановщику.'}
+            {deadlineRequestReasonError ?? 'Срок изменится после согласования запроса.'}
           </span>
           <span className="shrink-0 text-slate-400">{deadlineRequestReasonDraft.trim().length}/1000</span>
         </div>
@@ -13714,7 +13741,7 @@ function TaskModal({
           <button
             type="button"
             onClick={() => void handleDeadlineRequest()}
-            disabled={deadlineRequestSaving || !deadlineRequestReasonDraft.trim()}
+            disabled={deadlineRequestSaving || !deadlineRequestDueAt || !deadlineRequestReasonDraft.trim()}
             className="rounded-xl bg-amber-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
             {deadlineRequestSaving ? 'Отправляем...' : 'Отправить запрос'}
@@ -13954,6 +13981,7 @@ function TaskModal({
                   {state.task.status === 'revision' ? 'Продолжить работу' : 'Принять в работу'}
                 </button>
               ) : null}
+              {deadlineRequestAction}
               {quickTaskActions}
               {isLockedViewWithEditAccess ? (
                 <button
@@ -14813,16 +14841,6 @@ function TaskModal({
                 ) : null}
               </section>
 
-              {canRequestDeadlineChange ? (
-                <section className="rounded-xl border border-amber-200 bg-amber-50 p-3">
-                  <div className="mb-2 text-sm font-semibold text-amber-900">Запрос переноса срока</div>
-                  <SystemDateInput type="datetime-local" aria-label="Новый срок для запроса переноса" value={deadlineRequestDueAt} onChange={(event) => setDeadlineRequestDueAt(event.target.value)} className="w-full rounded-lg border border-amber-200 bg-white px-2 py-2 text-sm" />
-                  <button type="button" onClick={openDeadlineRequestReasonDialog} disabled={deadlineRequestSaving || !deadlineRequestDueAt} className="mt-2 w-full rounded-lg bg-amber-500 px-3 py-2 text-sm font-semibold text-white transition hover:bg-amber-600 disabled:opacity-60">
-                    {deadlineRequestSaving ? 'Отправляем...' : 'Запросить перенос'}
-                  </button>
-                </section>
-              ) : null}
-
               <section className="rounded-xl border border-slate-200 bg-white p-3 text-sm text-slate-500">
                 <div>Создано: {state?.task ? formatDateTime(state.task.createdAt) : 'после сохранения'}</div>
                 <div className="mt-1">Создатель: {taskAuthorLabel}</div>
@@ -14902,6 +14920,7 @@ function TaskModal({
           <div className="flex shrink-0 flex-wrap items-start justify-end gap-2">
             {state?.task ? (
               <>
+                {deadlineRequestAction}
                 {quickTaskActions}
                 {(state.task.status === 'new' || state.task.status === 'waiting' || state.task.status === 'revision') ? (
                   <button
@@ -15611,30 +15630,6 @@ function TaskModal({
               onChange={(patch) => setForm((previous) => ({ ...previous, ...patch }))}
             />
           </section>
-
-          {canRequestDeadlineChange ? (
-            <section className="mt-5 rounded-2xl border border-amber-200 bg-amber-50/60 p-4">
-              <div className="grid gap-4 lg:grid-cols-[220px_auto] lg:items-end">
-                <Field label="Новый срок">
-                  <SystemDateInput
-                    type="datetime-local"
-                    aria-label="Новый срок для запроса переноса"
-                    value={deadlineRequestDueAt}
-                    onChange={(event) => setDeadlineRequestDueAt(event.target.value)}
-                    className="form-input bg-white"
-                  />
-                </Field>
-                <button
-                  type="button"
-                  onClick={openDeadlineRequestReasonDialog}
-                  disabled={deadlineRequestSaving || !deadlineRequestDueAt}
-                  className="inline-flex h-11 items-center justify-center rounded-xl border border-amber-300 bg-white px-4 text-sm font-semibold text-amber-800 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  {deadlineRequestSaving ? 'Отправляем...' : 'Запросить перенос'}
-                </button>
-              </div>
-            </section>
-          ) : null}
 
           {deadlineChangeRequestsSection ? (
             <div className="mt-5">

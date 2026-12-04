@@ -144,15 +144,16 @@ describe('TaskJournal', () => {
 
     const card = screen.getByTestId('task-calendar-task-101');
     expect(card.getAttribute('draggable')).toBe('false');
-    expect(card.getAttribute('title')).toContain('Исполнитель может запросить перенос срока в карточке задачи.');
+    expect(card.getAttribute('title')).toContain('Откройте карточку задачи и нажмите «Запросить перенос срока».');
     fireEvent.dragStart(card, { dataTransfer });
     expect(dataTransfer.getData('application/x-task-id')).toBe('');
     fireEvent.dragOver(targetDay!, { dataTransfer });
     fireEvent.drop(targetDay!, { dataTransfer });
 
-    expect(screen.queryByRole('button', { name: 'Запросить перенос' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Запросить перенос срока', exact: true })).toBeNull();
     fireEvent.click(card);
-    expect(await screen.findByRole('button', { name: 'Запросить перенос' })).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Запросить перенос срока', exact: true }));
+    expect(await screen.findByRole('dialog', { name: 'Запрос переноса срока' })).toBeTruthy();
     expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
   });
 

@@ -199,22 +199,28 @@ describe('TaskJournal', () => {
         assigneeName: 'Исполнитель',
         authorUserId: 8,
         authorName: 'Постановщик',
+        status: 'inProgress',
         participants: [
           { userId: 7, role: 'assignee', displayName: 'Исполнитель', approvalStatus: 'pending' },
         ],
       }),
-    ], { settings: { taskCardWindowMode } });
+    ], { settings: { taskCardWindowMode, restrictExecutorDeadlineChanges: true, completionApprovalRequiredUserIds: [7] } });
 
     fireEvent.click(screen.getByTitle('Просмотр'));
     const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
 
-    fireEvent.change(within(card).getByLabelText('Новый срок для запроса переноса'), { target: { value: '2026-05-15T10:30' } });
-    fireEvent.click(within(card).getByRole('button', { name: 'Запросить перенос' }));
+    expect(within(card).getByTestId('task-due-at-input')).toHaveProperty('disabled', true);
+    expect(within(card).getAllByRole('button', { name: 'Отправить на согласование', exact: true }).length).toBeGreaterThan(0);
+    fireEvent.click(within(card).getByRole('button', { name: 'Запросить перенос срока', exact: true }));
 
     const reasonDialog = await screen.findByTestId('deadline-request-reason-dialog');
+    const send = within(reasonDialog).getByRole('button', { name: 'Отправить запрос' });
+    expect(send).toHaveProperty('disabled', true);
     expect(apiMock.createTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
+    fireEvent.change(within(reasonDialog).getByLabelText('Новый срок для запроса переноса'), { target: { value: '2026-05-15T10:30' } });
+    expect(send).toHaveProperty('disabled', true);
     fireEvent.change(within(reasonDialog).getByLabelText('Причина запроса'), { target: { value: 'Нужны документы от клиента' } });
-    fireEvent.click(within(reasonDialog).getByRole('button', { name: 'Отправить запрос' }));
+    fireEvent.click(send);
 
     await waitFor(() => expect(apiMock.createTaskJournalDeadlineChangeRequest).toHaveBeenCalledWith(101, {
       requestedDueAt: expect.any(String),
@@ -223,6 +229,7 @@ describe('TaskJournal', () => {
     const requestPayload = apiMock.createTaskJournalDeadlineChangeRequest.mock.calls.at(-1)?.[1];
     expect(toDatetimeLocalInputValue(new Date(requestPayload.requestedDueAt))).toBe('2026-05-15T10:30');
     expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
   });
 
   it.each(['legacy', 'modern'] as const)('shows deadline change request to an executor with edit access in the %s task card', async (taskCardWindowMode) => {
@@ -236,7 +243,7 @@ describe('TaskJournal', () => {
     const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
 
     expect(within(card).getAllByRole('button', { name: 'Редактировать задачу' }).length).toBeGreaterThan(0);
-    expect(within(card).getByRole('button', { name: 'Запросить перенос' })).toBeTruthy();
+    expect(within(card).getByRole('button', { name: 'Запросить перенос срока', exact: true })).toBeTruthy();
   });
 
   it.each(['legacy', 'modern'] as const)('does not offer deadline change request to the task author in the %s task card', async (taskCardWindowMode) => {
@@ -248,7 +255,7 @@ describe('TaskJournal', () => {
 
     fireEvent.click(screen.getByTitle('Просмотр'));
     const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
-    expect(within(card).queryByRole('button', { name: 'Запросить перенос' })).toBeNull();
+    expect(within(card).queryByRole('button', { name: 'Запросить перенос срока', exact: true })).toBeNull();
   });
 
   it.each(['legacy', 'modern'] as const)('only lets an administrator assigned to their own task request a deadline in the %s card', async (taskCardWindowMode) => {
@@ -265,9 +272,9 @@ describe('TaskJournal', () => {
 
     expect(within(card).getByTestId('task-due-at-input')).toHaveProperty('disabled', true);
     expect(within(card).getByText('Исполнитель меняет срок через запрос переноса.')).toBeTruthy();
-    fireEvent.change(within(card).getByLabelText('Новый срок для запроса переноса'), { target: { value: '2026-05-15T10:30' } });
-    fireEvent.click(within(card).getByRole('button', { name: 'Запросить перенос' }));
+    fireEvent.click(within(card).getByRole('button', { name: 'Запросить перенос срока', exact: true }));
     const dialog = await screen.findByTestId('deadline-request-reason-dialog');
+    fireEvent.change(within(dialog).getByLabelText('Новый срок для запроса переноса'), { target: { value: '2026-05-15T10:30' } });
     fireEvent.change(within(dialog).getByLabelText('Причина запроса'), { target: { value: 'Жду исходные данные' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Отправить запрос' }));
 
@@ -275,6 +282,25 @@ describe('TaskJournal', () => {
       requestedDueAt: expect.any(String), reason: 'Жду исходные данные',
     }));
     expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['legacy', 'inProgress', false, 7],
+    ['modern', 'inProgress', true, 9],
+    ['legacy', 'done', true, 7],
+    ['modern', 'cancelled', true, 7],
+  ] as const)('does not show a transfer action in the %s card for status %s, requests %s and assignee %s', async (taskCardWindowMode, status, allowExecutorDeadlineChangeRequests, assigneeUserId) => {
+    authState.isAdmin = false;
+    window.localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({ quickFilter: 'all', periodMode: 'all', statusFilter: 'all' }));
+    await renderJournal([createTask({ assigneeUserId, status })], {
+      settings: { taskCardWindowMode, restrictExecutorDeadlineChanges: true, allowExecutorDeadlineChangeRequests },
+    });
+    fireEvent.click(screen.getByTitle('Просмотр'));
+    const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
+    expect(within(card).queryByRole('button', { name: 'Запросить перенос срока', exact: true })).toBeNull();
+    if (!allowExecutorDeadlineChangeRequests) {
+      expect(within(card).getByText('Прямой перенос исполнителем запрещён. Запросы переноса отключены в настройках.')).toBeTruthy();
+    }
   });
 
   it('shows deadline change requests in the task card', async () => {

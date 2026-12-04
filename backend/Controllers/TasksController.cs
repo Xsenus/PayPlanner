@@ -2813,6 +2813,11 @@ public class TasksController : ControllerBase
             return Forbid();
         }
 
+        if (NormalizeOptional(entity.Status)?.ToLowerInvariant() is "done" or "cancelled")
+        {
+            return Conflict(new { message = "Задача уже завершена или отменена." });
+        }
+
         if (request.RequestedDueAt == default)
         {
             return BadRequest(new { message = "Укажите новый срок задачи." });

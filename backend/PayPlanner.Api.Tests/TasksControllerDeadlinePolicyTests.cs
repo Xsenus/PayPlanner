@@ -10,6 +10,29 @@ namespace PayPlanner.Api.Tests;
 
 public partial class TasksControllerTests
 {
+    [Theory]
+    [InlineData("done")]
+    [InlineData("CANCELLED")]
+    public async Task DirectDeadlinePolicy_RejectsNewRequestForClosedTask(string status)
+    {
+        await using var db = await CreateContextAsync();
+        var executor = await CreateAdminUserAsync(db, "closed-deadline-executor@example.test", "Исполнитель");
+        var reviewer = await CreateAdminUserAsync(db, "closed-deadline-reviewer@example.test", "Руководитель");
+        var task = await CreateTaskAsync(db, executor.Id, null, executor.Id, status: status);
+        await EnableDirectDeadlinePolicyAsync(db, reviewer.Id);
+        var original = task.DueAt;
+        var controller = CreateController(db, new RecordingNotificationService(), executor);
+
+        var result = await controller.CreateDeadlineChangeRequest(task.Id, new CreateTaskJournalDeadlineChangeRequest
+        {
+            RequestedDueAt = original.AddHours(2), Reason = "Ожидаю документы.",
+        }, default);
+
+        Assert.IsType<ConflictObjectResult>(result.Result);
+        Assert.Empty(await db.TaskJournalDeadlineChangeRequests.ToListAsync());
+        Assert.Equal(original, task.DueAt);
+    }
+
     [Fact]
     public async Task DirectDeadlinePolicy_SelfAssignedAdministratorMustRequestAndCannotDecide()
     {
