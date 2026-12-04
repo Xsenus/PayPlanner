@@ -60,7 +60,7 @@ internal static class CaseRelatedPartyTransaction
             }
             var owners = new HashSet<int>();
             if (!access.Visibility.SeesAll && owner.HasValue) owners.Add(owner.Value);
-            if (contact?.ParentContactId is int parentId && parentId != contact.Id)
+            if (linkedLegalId is null && contact?.ParentContactId is int parentId && parentId != contact.Id)
             {
                 contact.ParentContact = await db.ExternalContacts.AsNoTracking()
                     .Where(x => x.Id == parentId && x.IsActive && x.ContactType == "Organization"
