@@ -25,7 +25,8 @@ public partial class TasksControllerTests
 
         var result = await controller.CreateDeadlineChangeRequest(task.Id, new CreateTaskJournalDeadlineChangeRequest
         {
-            RequestedDueAt = original.AddHours(2), Reason = "Ожидаю документы.",
+            RequestedDueAt = original.AddHours(2),
+            Reason = "Ожидаю документы.",
         }, default);
 
         Assert.IsType<ConflictObjectResult>(result.Result);

@@ -452,12 +452,14 @@ class DeploymentValidationMarkerTests(unittest.TestCase):
         validation = self.source.index('\nwait_for_local_api validation\n')
         proof = self.source.index('same_db "$BACKUP/database-before.json" "$BACKUP/database-started.json" startup')
         front = self.source.index('\npublic_check\n')
-        stopped = self.source.index('CHECKPOINT=stop-validation-service\n')
         cleared = self.source.index('\ndeployment_validation_marker clear\n')
-        normal_start = self.source.index('CHECKPOINT=start-normal-service\n')
         normal_health = self.source.index('\nwait_for_local_api normal\n')
-        self.assertEqual(sorted((validation, proof, front, stopped, cleared, normal_start, normal_health)),
-                         [validation, proof, front, stopped, cleared, normal_start, normal_health])
+        same_pid = self.source.index('"$validation_pid" == "$normal_pid"')
+        phases = [validation, proof, front, cleared, normal_health, same_pid]
+        self.assertEqual(sorted(phases), phases)
+        installed = self.source[self.source.index('\nSWITCHED=true\n'):]
+        self.assertEqual(installed.count('\nsystemctl start "$SERVICE"\n'), 1)
+        self.assertNotIn('systemctl restart', installed)
 
     def test_health_requires_the_expected_startup_mode(self):
         probe = self.source.split('python3 - "$body" "$headers" "$mode" <<\'PY\'\n', 1)[1].split('\nPY', 1)[0]

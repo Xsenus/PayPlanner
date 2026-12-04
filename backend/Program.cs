@@ -27,7 +27,8 @@ using System.Text;
 using System.Text.Json.Serialization;
 
 var builder = WebApplication.CreateBuilder(args);
-var deploymentValidationPending = DeploymentStartupValidationGuard.IsPending(builder.Configuration, AppContext.BaseDirectory);
+var deploymentStartupValidation = new DeploymentStartupValidationBarrier(builder.Configuration, AppContext.BaseDirectory);
+var deploymentValidationPending = deploymentStartupValidation.IsPending;
 var urlsEnv = Environment.GetEnvironmentVariable("ASPNETCORE_URLS");
 var urlsCfg = builder.Configuration["urls"] ?? builder.Configuration["Urls"];
 var effectiveUrls = !string.IsNullOrWhiteSpace(urlsEnv)
@@ -356,7 +357,8 @@ builder.Services.AddSingleton<ClientCaseCourtSyncSchedulerService>();
 builder.Services.AddSingleton<UserActivityRetentionService>();
 builder.Services.AddSingleton<YandexDiskCrmSyncSchedulerService>();
 
-if (!deploymentValidationPending && builder.Configuration.GetValue("BackgroundServices:Enabled", true))
+var firstBackgroundService = builder.Services.Count;
+if (builder.Configuration.GetValue("BackgroundServices:Enabled", true))
 {
     builder.Services.AddHostedService<DatabaseBackupSchedulerService>();
     builder.Services.AddHostedService<StorageOperationWorker>();
@@ -396,6 +398,12 @@ if (!deploymentValidationPending && builder.Configuration.GetValue("BackgroundSe
     builder.Services.AddHostedService<SalesRequestAutomationService>();
 }
 
+var storageWorkerAvailability = StorageWorkerAvailability.Capture(builder.Services);
+if (deploymentValidationPending)
+{
+    deploymentStartupValidation.DeferHostedServices(builder.Services, firstBackgroundService);
+}
+
 builder.Services.AddCors(options =>
     CorsPolicyConfiguration.ConfigureDefaultPolicy(options, builder.Configuration, builder.Environment));
 
@@ -415,7 +423,7 @@ builder.Services.Configure<GzipCompressionProviderOptions>(options =>
     options.Level = CompressionLevel.Fastest;
 });
 
-builder.Services.AddSingleton(StorageWorkerAvailability.Capture(builder.Services));
+builder.Services.AddSingleton(storageWorkerAvailability);
 
 var jwtSection = builder.Configuration.GetSection("Jwt");
 var jwtSecret = JwtConfiguration.GetRequiredSecret(builder.Configuration);
@@ -500,7 +508,7 @@ await RestoredRuntimeDataProtection.VerifyAsync(app.Services, builder.Configurat
 
 if (deploymentValidationPending)
 {
-    app.UseMiddleware<DeploymentStartupValidationGuard>();
+    app.UseMiddleware<DeploymentStartupValidationGuard>(deploymentStartupValidation);
 }
 
 if (app.Environment.IsDevelopment() && !builder.Configuration.GetValue(RestoredRuntimeIsolation.EnabledKey, false))

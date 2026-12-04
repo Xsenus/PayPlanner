@@ -279,12 +279,15 @@ def get(url):
   assert response.status==200 and response.geturl()==url
   assert response.headers.get('Content-Encoding','identity')=='identity'
   return response.read(),response.headers
-for url in ['http://127.0.0.1:5080/api/health','https://api.elitpravo.com/api/health']:
- body,headers=get(url);assert json.loads(body)['status']=='ok'
- if mode=='normal-health':assert headers.get('X-PayPlanner-Startup-Validation') is None
+health_urls=['http://127.0.0.1:5080/api/health','https://api.elitpravo.com/api/health']
 if mode=='normal-health':
+ for url in health_urls:
+  body,headers=get(url);assert json.loads(body)['status']=='ok'
+  assert headers.get('X-PayPlanner-Startup-Validation') is None
  print(json.dumps({'status':'passed-public-normal-health','releaseSha':rev}))
  sys.exit(0)
+for url in health_urls:
+ body,_=get(url);assert json.loads(body)['status']=='ok'
 for rel,digest in expected.items():
  path=pathlib.PurePosixPath(rel);assert not path.is_absolute() and '..' not in path.parts
  body,_=get('https://crm.elitpravo.com/'+urllib.parse.quote(rel,safe='/')+'?deployment='+rev)
@@ -296,29 +299,6 @@ assert all(name in expected for name in ['payplanner-app-cache.js','payplanner-p
 print(json.dumps({'status':'passed-public-maps-health-readonly','publicRawAssetCount':len(expected),'workerCount':3,'releaseSha':rev}))
 PY
 }
-wait_for_local_api() {
-  local mode="$1"
-  local body="$BACKUP/health-local.$mode.private.json"
-  local headers="$BACKUP/health-local.$mode.headers.private.txt"
-  local attempt
-  for attempt in $(seq 1 60); do
-    if curl -fsS --max-time 5 -D "$headers" -o "$body" http://127.0.0.1:5080/api/health; then
-      python3 - "$body" "$headers" "$mode" <<'PY'
-import json,pathlib,sys
-body,headers,mode=sys.argv[1:]
-assert mode in ('validation','normal')
-assert json.loads(pathlib.Path(body).read_bytes())['status']=='ok'
-lines=[line.partition(':') for line in pathlib.Path(headers).read_text(encoding='iso-8859-1').splitlines()]
-values=[value.strip() for name,separator,value in lines if separator and name.lower()=='x-payplanner-startup-validation']
-assert values==(['pending'] if mode=='validation' else []),'Unexpected startup validation mode'
-PY
-      return $?
-    fi
-    sleep 2
-  done
-  return 1
-}
-
 prove_service_process() {
   local evidence="$1"
   systemctl show "$SERVICE" -p ActiveState -p SubState -p ExecMainStatus -p NRestarts -p MainPID > "$evidence"
@@ -373,7 +353,7 @@ on_failure() {
     "$PHASE" "$CHECKPOINT" "$line" "$result" "$STOPPED" "$SWITCHED" "$STARTUP_ATTEMPTED" >&2
   if [[ "$SWITCHED" == true && "$STARTUP_ATTEMPTED" == true ]]; then
     if systemctl stop "$SERVICE" && service_inactive; then
-      if [[ "$NORMAL_RUNTIME_ATTEMPTED" == true ]]; then
+      if [[ "$NORMAL_RUNTIME_ATTEMPTED" == true && ! -e "$VALIDATION_MARKER" && ! -L "$VALIDATION_MARKER" ]]; then
         deployment_validation_marker create || printf '%s\n' 'Could not restore the validation marker; manual recovery required.' >&2
       fi
       printf '%s\n' 'Startup attempted: service stopped; retain current code/schema/evidence for manual recovery. No old-code restart or database restore.' >&2
@@ -599,6 +579,34 @@ STARTUP_ATTEMPTED=true
 systemctl start "$SERVICE"
 STOPPED=false
 CHECKPOINT=local-api-health-validation
+wait_for_local_api() {
+  local mode="$1"
+  local body="$BACKUP/health-local.$mode.private.json"
+  local headers="$BACKUP/health-local.$mode.headers.private.txt"
+  local attempt
+  validate_response() {
+    python3 - "$body" "$headers" "$mode" <<'PY'
+import json,pathlib,sys
+body,headers,mode=sys.argv[1:]
+assert mode in ('validation','normal')
+assert json.loads(pathlib.Path(body).read_bytes())['status']=='ok'
+lines=[line.partition(':') for line in pathlib.Path(headers).read_text(encoding='iso-8859-1').splitlines()]
+values=[value.strip() for name,separator,value in lines if separator and name.lower()=='x-payplanner-startup-validation']
+assert values==(['pending'] if mode=='validation' else []),'Unexpected startup validation mode'
+PY
+  }
+  for attempt in $(seq 1 60); do
+    if curl -fsS --max-time 5 http://127.0.0.1:5080/api/health -D "$headers" -o "$body"; then
+      if [[ "$mode" == validation ]]; then
+        validate_response
+        return $?
+      fi
+      if validate_response; then return 0; fi
+    fi
+    sleep 2
+  done
+  return 1
+}
 wait_for_local_api validation
 CHECKPOINT=startup-database-proof
 db_proof "$BACKUP/database-started.json"
@@ -618,21 +626,17 @@ if grep -Eiq 'fail:|crit:|Unhandled exception' "$BACKUP/startup-validation-journ
 fi
 CHECKPOINT=public-readiness
 public_check
-CHECKPOINT=stop-validation-service
-systemctl stop "$SERVICE"
-service_inactive
-STOPPED=true
 CHECKPOINT=clear-startup-validation-marker
+NORMAL_RUNTIME_ATTEMPTED=true
 deployment_validation_marker clear
 VALIDATION_MARKER_CREATED=false
-NORMAL_RUNTIME_ATTEMPTED=true
-CHECKPOINT=start-normal-service
-systemctl start "$SERVICE"
-STOPPED=false
 CHECKPOINT=local-api-health
 wait_for_local_api normal
 CHECKPOINT=startup-service-proof
 prove_service_process "$BACKUP/service.private.txt"
+validation_pid="$(sed -n 's/^MainPID=//p' "$BACKUP/service-validation.private.txt")"
+normal_pid="$(sed -n 's/^MainPID=//p' "$BACKUP/service.private.txt")"
+[[ "$validation_pid" =~ ^[1-9][0-9]*$ && "$validation_pid" == "$normal_pid" ]]
 CHECKPOINT=public-normal-health
 public_check normal-health
 CHECKPOINT=startup-journal
