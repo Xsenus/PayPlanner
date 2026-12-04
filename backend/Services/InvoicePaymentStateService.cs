@@ -515,6 +515,7 @@ public static class InvoicePaymentStateService
     private static Payment CloneState(Payment payment)
         => new()
         {
+            Id = payment.Id,
             Account = payment.Account,
             AccountDate = payment.AccountDate,
             InvoiceId = payment.InvoiceId,
