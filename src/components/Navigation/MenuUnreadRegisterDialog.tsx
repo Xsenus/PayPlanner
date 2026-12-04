@@ -132,17 +132,22 @@ export function MenuUnreadRegisterDialog({ section, onClose, onOpenRecord }: Pro
           {page && page.items.length === 0 ? <p className="text-sm text-slate-600">В этом списке больше ничего нет.</p> : null}
           {page && page.items.length > 0 ? (
             <ul className="space-y-1.5">
-              {page.items.map((item) => (
-                <li key={item.id}>
-                  <button type="button" disabled={reading} onClick={() => onOpenRecord(section, item.id)}
-                    className="flex w-full items-center justify-between gap-3 rounded-md bg-slate-100 px-3 py-2 text-left text-sm text-slate-800 hover:bg-slate-200 disabled:opacity-60">
-                    <span className="min-w-0 break-words">{section === 'invoices' ? `Счёт №${item.title}` : item.title}</span>
-                    <span className="shrink-0 text-xs text-slate-600">
-                      {section === 'messages' ? `Непрочитанных: ${item.unreadCount}` : invoicesViewed ? 'Не просмотрен' : 'Не прочитано'}
-                    </span>
-                  </button>
-                </li>
-              ))}
+              {page.items.map((item) => {
+                const titleId = `menu-unread-${section}-${item.id}-title`;
+                const statusId = `menu-unread-${section}-${item.id}-status`;
+                return (
+                  <li key={item.id}>
+                    <button type="button" disabled={reading} onClick={() => onOpenRecord(section, item.id)}
+                      aria-labelledby={titleId} aria-describedby={statusId}
+                      className="flex w-full items-center justify-between gap-3 rounded-md bg-slate-100 px-3 py-2 text-left text-sm text-slate-800 hover:bg-slate-200 disabled:opacity-60">
+                      <span id={titleId} className="min-w-0 break-words">{section === 'invoices' ? `Счёт №${item.title}` : item.title}</span>
+                      <span id={statusId} className="shrink-0 text-xs text-slate-600">
+                        {section === 'messages' ? `Непрочитанных: ${item.unreadCount}` : invoicesViewed ? 'Не просмотрен' : 'Не прочитано'}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           ) : null}
         </div>

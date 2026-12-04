@@ -989,7 +989,7 @@ describe('Navigation links', () => {
     await keyboard.click(await screen.findByRole('button', { name: /Новые задачи: 1/u }));
     expect(onTabChange).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog', { name: 'Новые задачи' })).toBeTruthy();
-    const row = await screen.findByRole('button', { name: 'Новая задача Не прочитано' });
+    const row = await screen.findByRole('button', { name: 'Новая задача', description: 'Не прочитано' });
     expect(row.className).toContain('bg-slate-100');
     await keyboard.click(row);
     expect(onOpenUnreadRecord).toHaveBeenCalledWith('tasks', 25);
@@ -1012,10 +1012,10 @@ describe('Navigation links', () => {
     render(<Navigation activeTab="accounts" onTabChange={vi.fn()}
       unreadSummary={{ newTasks: 0, unreadMessages: 0, newInvoices: 2 }} />);
     await keyboard.click(await screen.findByRole('button', { name: /Новые счета: 2/u }));
-    expect(await screen.findByRole('button', { name: 'Счёт №103 Не просмотрен' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Счёт №103', description: 'Не просмотрен' })).toBeTruthy();
     expect(apiMock.readMenuUnreadRegister).not.toHaveBeenCalled();
     await keyboard.click(screen.getByRole('button', { name: 'Дальше' }));
-    expect(await screen.findByRole('button', { name: 'Счёт №102 Не просмотрен' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Счёт №102', description: 'Не просмотрен' })).toBeTruthy();
     expect(apiMock.getMenuUnreadRegister).toHaveBeenLastCalledWith('invoices', { ...snapshot, before: 8 }, expect.any(AbortSignal));
     await keyboard.click(screen.getByRole('button', { name: 'Отметить всё просмотренным' }));
     expect(apiMock.readMenuUnreadRegister).toHaveBeenCalledWith('invoices', expect.objectContaining(snapshot), expect.any(AbortSignal));
