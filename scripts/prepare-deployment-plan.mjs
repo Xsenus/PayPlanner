@@ -15,7 +15,7 @@ const unifiedReviewSha = '7c59cd1631149441035d240fc2f50a6b928e99052100c6e07f064a
 const andreyReviewSha = '53a0947304176aebb049b8b87f200d5425635a4a435357d246747c3ca9c097a8';
 const andreyLastMigration = '20261203153001_AddTaskObserverSubscriptionsPostgres';
 export const andreyInstalledRevision = '0ebcb3ca06ef55dcc81df6cf7d9b1d8701c15c60';
-const andreyInstalledBaselineSha = 'ee899cfa5791d73c8c0d555ed1a05d9d45a3007294608c106b2e9861243aadda';
+const andreyInstalledBaselineSha = 'dbd001b013aaf9b98db2337f53bdbede7aebe704965b3e8261cbf221d71afc14';
 const canonicalHash = value => sha256(canonicalBytes(value).subarray(0, -1));
 
 export function fileHash(path) {
