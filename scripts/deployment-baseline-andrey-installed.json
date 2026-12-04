@@ -1371,7 +1371,7 @@
     }
   ],
   "expectedBaselineMigrationIdsSha256": "03adb4fc95dd6f072ef001a74b4058b22c2a3d3b6573a39302364c5117ed2e94",
-  "expectedReleaseCatalogSha256": "8727284671e8683d96a55f9f5f3947fa8f8177a9941f76ad8a592e5cac32870f",
+  "expectedReleaseCatalogSha256": "69f91474d15e06c84804d4386627d4082453547e9a7faa8a7ad072ade3285130",
   "expectedReleaseSeeds": [
     {
       "releaseId": "2026-12-04-crm-follow-up",
@@ -1401,6 +1401,10 @@
         {
           "type": "fixed",
           "text": "В карточке платежа с перенесённым остатком можно исправить дату ПКО. Исходный ордер и его связи сохраняются."
+        },
+        {
+          "type": "fixed",
+          "text": "Оплату со способом «Безналичная оплата» CRM учитывает в банковском журнале. Кассовый ордер формируется для наличных платежей."
         },
         {
           "type": "improved",
