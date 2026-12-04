@@ -7,7 +7,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { createGunzip } from 'node:zlib';
-import { andreyInstalledRevision, createPlan, fileHash, qualifiedContext } from './prepare-deployment-plan.mjs';
+import { createPlan, fileHash, isAndreyInstalledRevision, qualifiedContext } from './prepare-deployment-plan.mjs';
 import { contextFromEnvironment, validateInspection, windowsAdapter } from './xsenus-artifact-store.mjs';
 
 export const linuxFiles = Object.freeze([
@@ -20,7 +20,7 @@ export const linuxFiles = Object.freeze([
   'deploy-roadmap-candidate-review.json', 'deploy-roadmap-candidate-delta.json',
   'deploy-act-annual-review.json', 'deploy-act-annual-delta.json',
   'deployment-baseline-unified.json', 'deploy-unified-review.json', 'deploy-unified-delta.json',
-  'deployment-baseline-andrey.json', 'deployment-baseline-andrey-installed.json',
+  'deployment-baseline-andrey.json', 'deployment-baseline-andrey-installed.json', 'deployment-baseline-crm-follow-up.json',
   'deploy-andrey-review.json', 'deploy-andrey-delta.json',
   'deploy-stopped-archive.py', 'deploy-stopped-archive.test.py',
   'deploy-history-source-proof.py', 'deploy-stopped-source-proof.py',
@@ -291,7 +291,7 @@ export async function deploy(config, options = {}) {
       const controlFiles = ['deploy-vps.sh', 'deploy-db-proof.py', 'deploy-history-source-proof.py', 'deploy-stopped-source-proof.py',
         'deploy-roadmap-candidate-review.json', 'deploy-roadmap-candidate-delta.json',
         'deploy-act-annual-review.json', 'deploy-act-annual-delta.json', 'deploy-unified-review.json', 'deploy-unified-delta.json'];
-      if (prepared.plan.previousRevision === andreyInstalledRevision ||
+      if (isAndreyInstalledRevision(prepared.plan.previousRevision) ||
           prepared.plan.expectedMigration?.endsWith('+20261203153001_AddTaskObserverSubscriptionsPostgres')) {
         controlFiles.push('deploy-andrey-review.json', 'deploy-andrey-delta.json');
       }

@@ -27,6 +27,7 @@ using System.Text;
 using System.Text.Json.Serialization;
 
 var builder = WebApplication.CreateBuilder(args);
+var deploymentValidationPending = DeploymentStartupValidationGuard.IsPending(builder.Configuration);
 var urlsEnv = Environment.GetEnvironmentVariable("ASPNETCORE_URLS");
 var urlsCfg = builder.Configuration["urls"] ?? builder.Configuration["Urls"];
 var effectiveUrls = !string.IsNullOrWhiteSpace(urlsEnv)
@@ -355,7 +356,7 @@ builder.Services.AddSingleton<ClientCaseCourtSyncSchedulerService>();
 builder.Services.AddSingleton<UserActivityRetentionService>();
 builder.Services.AddSingleton<YandexDiskCrmSyncSchedulerService>();
 
-if (builder.Configuration.GetValue("BackgroundServices:Enabled", true))
+if (!deploymentValidationPending && builder.Configuration.GetValue("BackgroundServices:Enabled", true))
 {
     builder.Services.AddHostedService<DatabaseBackupSchedulerService>();
     builder.Services.AddHostedService<StorageOperationWorker>();
@@ -496,6 +497,11 @@ Console.WriteLine(
 var app = builder.Build();
 await RestoredRuntimeDataProtection.VerifyAsync(app.Services, builder.Configuration, databaseProvider,
     restoredDataProtection, CancellationToken.None);
+
+if (deploymentValidationPending)
+{
+    app.UseMiddleware<DeploymentStartupValidationGuard>();
+}
 
 if (app.Environment.IsDevelopment() && !builder.Configuration.GetValue(RestoredRuntimeIsolation.EnabledKey, false))
 {

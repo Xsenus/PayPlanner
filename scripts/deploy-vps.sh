@@ -63,7 +63,8 @@ if current_baseline:
         '44e2f153634a2d38d8c2a46b78ab278e86c1a7f7':'7f5abb3ce7051e8af8d44a2ae7a3bcbaa6ffe14ac5a15715eebefc672a442966',
         '7b2a1da78b976c3e0b6f8b1e8613d9576e0e0359':'c2c25d37f45baa3952648274eaceeb5b49419e93e313eaa320ce4cb0b0407150',
         '0132ebfd3a296dce168756cf5735f2a25a500d3c':'8e20d2882de30f0bda2da30499d02b86b06ba1f06927e4d99bef78725cb87863',
-        '0ebcb3ca06ef55dcc81df6cf7d9b1d8701c15c60':'86f9fa9d19c39a372a45a608fe1ed8493189b95e5adccf0d1d4742c5536d3c0d'}
+        '0ebcb3ca06ef55dcc81df6cf7d9b1d8701c15c60':'86f9fa9d19c39a372a45a608fe1ed8493189b95e5adccf0d1d4742c5536d3c0d',
+        'cb0acfda16708b0077b5d7bb0b0ab3dbe3f4dc66':'a5175e1b0ead3e9b829fc66a1055a3516d4a2840acae583cc244af40e13a9c2e'}
     if isinstance(c['expectedMigration'],str) and c['expectedMigration'].startswith('20261130180407_AddContractTerminationProcessesPostgreSql+'):
         baseline_hash='df5a49296dcd7c017a2993d1b55f9d6e502ba68e7c7bc3781291328005858b85' if c['expectedMigration'].endswith('+20261203153001_AddTaskObserverSubscriptionsPostgres') else '61f67ba93a32e57debe9dd873c0ca78ccb744f09c2e3687642981f060db14951'
         accepted_baselines={'0132ebfd3a296dce168756cf5735f2a25a500d3c':baseline_hash}
@@ -162,7 +163,7 @@ if p['baselineSha256'] is None:
  assert all(type(v) is int and v>=0 for v in p['newPolicyNonNullCounts'].values()),'Expected installed nullable policy columns required'
  spec=importlib.util.spec_from_file_location('database_proof',proof_path)
  proof=importlib.util.module_from_spec(spec);spec.loader.exec_module(proof)
- if c['previousRevision']==proof.ANDREY_INSTALLED_REVISION:
+ if c['previousRevision'] in proof.ANDREY_INSTALLED_BASELINE_SHA256:
   proof.validate_installed_andrey_source(p)
 assert all(p['controls'][n]==0 for n in ['legacyActive','pendingContractor','invalidIndexes','invalidConstraints'])
 PY
@@ -265,9 +266,10 @@ history_check() {
 }
 public_check() {
   # Reuse the existing verifier HTTP/hash checks while the existing startup ERR/HUP HALT stays armed.
-  python3 - "$PLAN" "$HERE" "$REV" <<'PY'
+  python3 - "$PLAN" "$HERE" "$REV" "${1:-validation}" <<'PY'
 import hashlib,json,pathlib,sys,urllib.request,urllib.parse
-plan=json.load(open(sys.argv[1],encoding='utf-8'));here=pathlib.Path(sys.argv[2]);rev=sys.argv[3]
+plan=json.load(open(sys.argv[1],encoding='utf-8'));here=pathlib.Path(sys.argv[2]);rev,mode=sys.argv[3:]
+assert mode in ("validation","normal-health")
 raw=(here/plan['qualificationReceipt']['serverRelativePath']).read_bytes()
 assert hashlib.sha256(raw).hexdigest()==plan['qualificationReceipt']['sha256']
 q=json.loads(raw);expected=q['frontendRawFiles'];assert len(expected)==plan['expectedFrontendRawFileCount']
@@ -278,7 +280,11 @@ def get(url):
   assert response.headers.get('Content-Encoding','identity')=='identity'
   return response.read(),response.headers
 for url in ['http://127.0.0.1:5080/api/health','https://api.elitpravo.com/api/health']:
- body,_=get(url);assert json.loads(body)['status']=='ok'
+ body,headers=get(url);assert json.loads(body)['status']=='ok'
+ if mode=='normal-health':assert headers.get('X-PayPlanner-Startup-Validation') is None
+if mode=='normal-health':
+ print(json.dumps({'status':'passed-public-normal-health','releaseSha':rev}))
+ sys.exit(0)
 for rel,digest in expected.items():
  path=pathlib.PurePosixPath(rel);assert not path.is_absolute() and '..' not in path.parts
  body,_=get('https://crm.elitpravo.com/'+urllib.parse.quote(rel,safe='/')+'?deployment='+rev)
@@ -290,10 +296,45 @@ assert all(name in expected for name in ['payplanner-app-cache.js','payplanner-p
 print(json.dumps({'status':'passed-public-maps-health-readonly','publicRawAssetCount':len(expected),'workerCount':3,'releaseSha':rev}))
 PY
 }
+wait_for_local_api() {
+  local mode="$1"
+  local body="$BACKUP/health-local.$mode.private.json"
+  local headers="$BACKUP/health-local.$mode.headers.private.txt"
+  local attempt
+  for attempt in $(seq 1 60); do
+    if curl -fsS --max-time 5 -D "$headers" -o "$body" http://127.0.0.1:5080/api/health; then
+      python3 - "$body" "$headers" "$mode" <<'PY'
+import json,pathlib,sys
+body,headers,mode=sys.argv[1:]
+assert mode in ('validation','normal')
+assert json.loads(pathlib.Path(body).read_bytes())['status']=='ok'
+lines=[line.partition(':') for line in pathlib.Path(headers).read_text(encoding='iso-8859-1').splitlines()]
+values=[value.strip() for name,separator,value in lines if separator and name.lower()=='x-payplanner-startup-validation']
+assert values==(['pending'] if mode=='validation' else []),'Unexpected startup validation mode'
+PY
+      return $?
+    fi
+    sleep 2
+  done
+  return 1
+}
+
+prove_service_process() {
+  local evidence="$1"
+  systemctl show "$SERVICE" -p ActiveState -p SubState -p ExecMainStatus -p NRestarts -p MainPID > "$evidence"
+  python3 - "$evidence" "$BE/PayPlanner.Api.dll" <<'PY'
+import pathlib,sys
+s=dict(line.rstrip('\n').split('=',1) for line in open(sys.argv[1],encoding='utf-8'))
+assert (s['ActiveState'],s['SubState'],s['ExecMainStatus'],s['NRestarts'])==('active','running','0','0')
+assert sys.argv[2].encode() in (pathlib.Path('/proc')/s['MainPID']/'cmdline').read_bytes()
+PY
+}
+
 STOPPED=false
 SWITCHED=false
 STARTUP_ATTEMPTED=false
 VALIDATION_MARKER_CREATED=false
+NORMAL_RUNTIME_ATTEMPTED=false
 CHECKPOINT=phase-entry
 service_inactive() {
   [[ "$(systemctl show "$SERVICE" -p ActiveState --value)" == inactive ]] &&
@@ -332,6 +373,9 @@ on_failure() {
     "$PHASE" "$CHECKPOINT" "$line" "$result" "$STOPPED" "$SWITCHED" "$STARTUP_ATTEMPTED" >&2
   if [[ "$SWITCHED" == true && "$STARTUP_ATTEMPTED" == true ]]; then
     if systemctl stop "$SERVICE" && service_inactive; then
+      if [[ "$NORMAL_RUNTIME_ATTEMPTED" == true ]]; then
+        deployment_validation_marker create || printf '%s\n' 'Could not restore the validation marker; manual recovery required.' >&2
+      fi
       printf '%s\n' 'Startup attempted: service stopped; retain current code/schema/evidence for manual recovery. No old-code restart or database restore.' >&2
     else
       printf '%s\n' 'Startup attempted: stop/inactive/MainPID=0 not confirmed; manual recovery required; no files or DB overwritten.' >&2
@@ -554,19 +598,8 @@ CHECKPOINT=start-service
 STARTUP_ATTEMPTED=true
 systemctl start "$SERVICE"
 STOPPED=false
-CHECKPOINT=local-api-health
-healthy=false
-for attempt in $(seq 1 60); do
-  if curl -fsS --max-time 5 http://127.0.0.1:5080/api/health > "$BACKUP/health-local.private.json"; then
-    if python3 - "$BACKUP/health-local.private.json" <<'PY'
-import json,sys
-assert json.load(open(sys.argv[1],encoding='utf-8'))['status']=='ok'
-PY
-    then healthy=true; break; fi
-  fi
-  sleep 2
-done
-[[ "$healthy" == true ]]
+CHECKPOINT=local-api-health-validation
+wait_for_local_api validation
 CHECKPOINT=startup-database-proof
 db_proof "$BACKUP/database-started.json"
 same_db "$BACKUP/database-before.json" "$BACKUP/database-started.json" startup
@@ -575,16 +608,33 @@ preserved_tree "$BACKUP/preserved-started.private.json"
 cmp -s "$BACKUP/preserved-before.private.json" "$BACKUP/preserved-started.private.json"
 installed_check
 revision_is "$REV"
-CHECKPOINT=startup-service-proof
-systemctl show "$SERVICE" -p ActiveState -p SubState -p ExecMainStatus -p NRestarts -p MainPID > "$BACKUP/service.private.txt"
-python3 - "$BACKUP/service.private.txt" "$BE/PayPlanner.Api.dll" <<'PY'
-import pathlib,sys
-s=dict(line.rstrip('\n').split('=',1) for line in open(sys.argv[1],encoding='utf-8'))
-assert (s['ActiveState'],s['SubState'],s['ExecMainStatus'],s['NRestarts'])==('active','running','0','0')
-assert sys.argv[2].encode() in (pathlib.Path('/proc')/s['MainPID']/'cmdline').read_bytes()
-PY
+CHECKPOINT=startup-validation-service-proof
+prove_service_process "$BACKUP/service-validation.private.txt"
+CHECKPOINT=startup-validation-journal
+journalctl -u "$SERVICE" --since "$START_UTC" --no-pager -o short-iso > "$BACKUP/startup-validation-journal.private.log"
+if grep -Eiq 'fail:|crit:|Unhandled exception' "$BACKUP/startup-validation-journal.private.log"; then
+  printf '%s\n' 'Validation startup error detected: halt for review; no database restore.' >&2
+  false
+fi
 CHECKPOINT=public-readiness
 public_check
+CHECKPOINT=stop-validation-service
+systemctl stop "$SERVICE"
+service_inactive
+STOPPED=true
+CHECKPOINT=clear-startup-validation-marker
+deployment_validation_marker clear
+VALIDATION_MARKER_CREATED=false
+NORMAL_RUNTIME_ATTEMPTED=true
+CHECKPOINT=start-normal-service
+systemctl start "$SERVICE"
+STOPPED=false
+CHECKPOINT=local-api-health
+wait_for_local_api normal
+CHECKPOINT=startup-service-proof
+prove_service_process "$BACKUP/service.private.txt"
+CHECKPOINT=public-normal-health
+public_check normal-health
 CHECKPOINT=startup-journal
 journalctl -u "$SERVICE" --since "$START_UTC" --no-pager -o short-iso > "$BACKUP/startup-journal.private.log"
 if grep -Eiq 'fail:|crit:|Unhandled exception' "$BACKUP/startup-journal.private.log"; then
@@ -593,10 +643,6 @@ if grep -Eiq 'fail:|crit:|Unhandled exception' "$BACKUP/startup-journal.private.
 fi
 CHECKPOINT=final-install-disk-reserve
 space_at_least "$RESERVE"
-# Resume ordinary task synchronization only after all startup preservation checks passed.
-CHECKPOINT=clear-startup-validation-marker
-deployment_validation_marker clear
-VALIDATION_MARKER_CREATED=false
 trap - ERR INT TERM HUP
 printf '%s\n' 'INSTALLED_LOCAL_CHECKS_PASSED: existing public/assets/readiness and private startup review still required.'
 printf '%s\n' 'Do not claim complete production delivery until those checks and offsite evidence are qualified.'

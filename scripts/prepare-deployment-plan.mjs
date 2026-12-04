@@ -15,7 +15,15 @@ const unifiedReviewSha = '7c59cd1631149441035d240fc2f50a6b928e99052100c6e07f064a
 const andreyReviewSha = '53a0947304176aebb049b8b87f200d5425635a4a435357d246747c3ca9c097a8';
 const andreyLastMigration = '20261203153001_AddTaskObserverSubscriptionsPostgres';
 export const andreyInstalledRevision = '0ebcb3ca06ef55dcc81df6cf7d9b1d8701c15c60';
-const andreyInstalledBaselineSha = 'ef4a954f0ada717df78a0fe5d3548134e70079774fd125a02601eff97476c949';
+export const crmFollowUpInstalledRevision = 'cb0acfda16708b0077b5d7bb0b0ab3dbe3f4dc66';
+const andreyInstalledBaselines = new Map([
+  [andreyInstalledRevision, { file: 'deployment-baseline-andrey-installed.json', sha256: 'ef4a954f0ada717df78a0fe5d3548134e70079774fd125a02601eff97476c949' }],
+  [crmFollowUpInstalledRevision, { file: 'deployment-baseline-crm-follow-up.json', sha256: 'd9a721693cc5a2defdcff74059e5a4f042a90feb55ee53c9e00cf221a569abfd' }],
+]);
+
+export function isAndreyInstalledRevision(revision) {
+  return andreyInstalledBaselines.has(revision);
+}
 const canonicalHash = value => sha256(canonicalBytes(value).subarray(0, -1));
 
 export function fileHash(path) {
@@ -63,8 +71,9 @@ export function reviewedActAnnual(root) {
 }
 
 export function validateReviewedBaseline(baseline, root) {
-  if (baseline.previousRevision === andreyInstalledRevision) {
-    assert.equal(canonicalHash(baseline), andreyInstalledBaselineSha, 'Reviewed installed Andrey baseline differs');
+  const reviewedInstalled = andreyInstalledBaselines.get(baseline.previousRevision);
+  if (reviewedInstalled) {
+    assert.equal(canonicalHash(baseline), reviewedInstalled.sha256, 'Reviewed installed Andrey baseline differs');
     assert.equal(baseline.expectedMigration, null, 'Installed Andrey baseline requires a release without new migrations');
     return;
   }
@@ -177,8 +186,9 @@ export function createPlan({ root, archive, revision, operator, env = process.en
   const candidateCatalog = join(root, env.OUT_DIR || 'out', 'be', 'AppReleases', 'releases.json');
   const andrey = existsSync(andreyBaselinePath) ? JSON.parse(readFileSync(andreyBaselinePath, 'utf8')) : null;
   let baseline;
-  if (operator.expectedPreviousRevision === andreyInstalledRevision) {
-    const path = join(root, 'scripts/deployment-baseline-andrey-installed.json');
+  const installed = andreyInstalledBaselines.get(operator.expectedPreviousRevision);
+  if (installed) {
+    const path = join(root, 'scripts', installed.file);
     baseline = JSON.parse(readFileSync(path, 'utf8'));
     assert.equal(baseline.previousRevision, operator.expectedPreviousRevision, 'Reviewed installed revision differs');
   } else {

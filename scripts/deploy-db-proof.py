@@ -15,7 +15,10 @@ ANDREY_REVIEW_SHA256='53a0947304176aebb049b8b87f200d5425635a4a435357d246747c3ca9
 ANDREY_LAST_MIGRATION='20261203153001_AddTaskObserverSubscriptionsPostgres'
 ANDREY_POSTGRES18_DELTA_SHA256='f9a33d0fc8e7036e86420a6f7342d21620581d9d3e642044db559c81725461c7'
 ANDREY_INSTALLED_REVISION='0ebcb3ca06ef55dcc81df6cf7d9b1d8701c15c60'
-ANDREY_INSTALLED_BASELINE_SHA256='86f9fa9d19c39a372a45a608fe1ed8493189b95e5adccf0d1d4742c5536d3c0d'
+ANDREY_INSTALLED_BASELINE_SHA256={
+ ANDREY_INSTALLED_REVISION:'86f9fa9d19c39a372a45a608fe1ed8493189b95e5adccf0d1d4742c5536d3c0d',
+ 'cb0acfda16708b0077b5d7bb0b0ab3dbe3f4dc66':'a5175e1b0ead3e9b829fc66a1055a3516d4a2840acae583cc244af40e13a9c2e',
+}
 ANDREY_INSTALLED_SCHEMA_SHA256='96f9898d796d9b2d58be0b22d60a86a31817cff168bbd458f5525e40dabd6b66'
 BASELINE_KEYS=('expectedProtectedTables','minimumRemainingBytes','policy','previousRevision',
  'expectedPreviousApiSha256','expectedPreviousMigrationsSha256','expectedMigration',
@@ -102,9 +105,9 @@ def reviewed_migration_ids(value):
  return ids
 
 def validate_candidate_plan(plan):
- if plan.get('previousRevision')==ANDREY_INSTALLED_REVISION:
+ if plan.get('previousRevision') in ANDREY_INSTALLED_BASELINE_SHA256:
   baseline={key:plan[key] for key in BASELINE_KEYS}
-  need(hashlib.sha256(canonical(baseline).encode()).hexdigest()==ANDREY_INSTALLED_BASELINE_SHA256,
+  need(hashlib.sha256(canonical(baseline).encode()).hexdigest()==ANDREY_INSTALLED_BASELINE_SHA256[plan['previousRevision']],
        'Reviewed installed Andrey baseline differs')
   need(plan['expectedMigration'] is None,'Installed Andrey baseline requires a release without new migrations')
   reviewed_unified_delta(reviewed_unified('+'+ANDREY_LAST_MIGRATION))
@@ -336,7 +339,7 @@ def compare(plan_path,a_path,b_path,phase):
  candidate=len(admitted_ids)==18
  annual=admitted_ids==[ACT_ANNUAL_MIGRATION]
  unified=is_unified_migration_list(plan['expectedMigration'])
- andrey_installed=plan.get('previousRevision')==ANDREY_INSTALLED_REVISION
+ andrey_installed=plan.get('previousRevision') in ANDREY_INSTALLED_BASELINE_SHA256
  need(a['schemaVersion']==b['schemaVersion']==2 and a['baselineSha256'] is None,'Immutable stopped baseline required')
  need(b['baselineSha256']==digest(a_path),'Later proof not bound to exact baseline bytes')
  need(a.get('serverVersionNum')==b.get('serverVersionNum'),'PostgreSQL version changed during delivery')
@@ -401,7 +404,7 @@ def main():
  need(len(sys.argv) in [2,3],'Expected output path and optional immutable baseline')
  baseline=read_json(sys.argv[2]) if len(sys.argv)==3 else None
  baseline_sha=digest(sys.argv[2]) if baseline is not None else None
- andrey_installed=os.environ.get('PAYPLANNER_DEPLOY_SOURCE_REVISION')==ANDREY_INSTALLED_REVISION
+ andrey_installed=os.environ.get('PAYPLANNER_DEPLOY_SOURCE_REVISION') in ANDREY_INSTALLED_BASELINE_SHA256
 
  def sql_literal(value):return "'"+value.replace("'","''")+"'"
  def sql_ident(value):return '"'+value.replace('"','""')+'"'

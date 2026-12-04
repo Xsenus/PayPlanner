@@ -212,6 +212,17 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
         delta_path.write_text(json.dumps(delta), encoding='utf-8')
         self.assertIn('Reviewed unified schema fixture changed', self.admission(1).stderr)
 
+    def test_installed_crm_follow_up_accepts_only_the_next_reviewed_release(self):
+        self.use_payment_reconciliation_baseline('deployment-baseline-crm-follow-up.json')
+        original = copy.deepcopy(self.plan)
+        self.assertIsNone(original['expectedMigration'])
+        self.assertEqual(len(original['expectedBaselineMigrationRows']), 267)
+        seed, = original['expectedReleaseSeeds']
+        self.assertEqual((seed['version'], len(seed['items'])), ('1.14.967', 2))
+        self.assertTrue(self.admission().stdout.startswith(self.revision+'|'+original['previousRevision']+'|'))
+        self.plan['expectedReleaseSeeds'] = []
+        self.assertIn('Reassess changed production baseline', self.admission(1).stderr)
+
     def test_installed_andrey_delivery_requires_exact_source_and_one_reviewed_release_seed(self):
         self.use_payment_reconciliation_baseline('deployment-baseline-andrey-installed.json')
         original = copy.deepcopy(self.plan)
@@ -436,6 +447,38 @@ class DeploymentValidationMarkerTests(unittest.TestCase):
         self.assertLess(proof, public)
         self.assertLess(public, clear)
         self.assertIn('"$VALIDATION_MARKER_CREATED" == true && "$STARTUP_ATTEMPTED" == false', self.source)
+
+    def test_validating_startup_finishes_before_normal_runtime(self):
+        validation = self.source.index('\nwait_for_local_api validation\n')
+        proof = self.source.index('same_db "$BACKUP/database-before.json" "$BACKUP/database-started.json" startup')
+        front = self.source.index('\npublic_check\n')
+        stopped = self.source.index('CHECKPOINT=stop-validation-service\n')
+        cleared = self.source.index('\ndeployment_validation_marker clear\n')
+        normal_start = self.source.index('CHECKPOINT=start-normal-service\n')
+        normal_health = self.source.index('\nwait_for_local_api normal\n')
+        self.assertEqual(sorted((validation, proof, front, stopped, cleared, normal_start, normal_health)),
+                         [validation, proof, front, stopped, cleared, normal_start, normal_health])
+
+    def test_health_requires_the_expected_startup_mode(self):
+        probe = self.source.split('python3 - "$body" "$headers" "$mode" <<\'PY\'\n', 1)[1].split('\nPY', 1)[0]
+        with tempfile.TemporaryDirectory(prefix='pp-validation-health-') as temp:
+            body = Path(temp)/'health.json'
+            headers = Path(temp)/'headers.txt'
+            body.write_text('{"status":"ok"}', encoding='utf-8')
+            marker = 'X-PayPlanner-Startup-Validation: pending\n'
+            for mode, response, expected in [
+                ('validation', marker, 0),
+                ('validation', '', 1),
+                ('validation', marker + marker, 1),
+                ('normal', '', 0),
+                ('normal', marker, 1),
+                ('unknown', '', 1)
+            ]:
+                with self.subTest(mode=mode, response=response):
+                    headers.write_text('HTTP/1.1 200 OK\n'+response+'\n', encoding='utf-8')
+                    result = subprocess.run([sys.executable, '-c', probe, str(body), str(headers), mode],
+                                            text=True, capture_output=True, check=False)
+                    self.assertEqual(expected, result.returncode, result.stderr)
 
 
 if __name__ == '__main__':

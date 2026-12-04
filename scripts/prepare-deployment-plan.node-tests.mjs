@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { preparePackage, sha256 } from './prepare-deployment-package.mjs';
-import { andreyInstalledRevision, createPlan, qualifiedContext, reviewedCandidate, reviewedActAnnual, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
+import { andreyInstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext, reviewedCandidate, reviewedActAnnual, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
 import { parseWorkflow } from './validate-deploy-workflow.mjs';
 import { canonicalBytes } from './xsenus-artifact-store.mjs';
 
@@ -415,7 +415,10 @@ test('admits the exact Andrey migration baseline and rejects changed release or 
 });
 
 test('selects the reviewed 267-row Andrey source only for the pinned operator revision', t => {
-  const catalog = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const current = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const oldCatalog = current.indexOf(Buffer.from('\n  {\n    "releaseId": "2026-12-04-crm-follow-up",'));
+  assert.ok(oldCatalog > 0);
+  const catalog = Buffer.concat([Buffer.from('['), current.subarray(oldCatalog)]);
   const input = fixture(t, false, false, catalog);
   const path = join(input.root, 'scripts/deployment-baseline-andrey-installed.json');
   const raw = readFileSync(resolve('scripts/deployment-baseline-andrey-installed.json'));
@@ -460,4 +463,28 @@ test('selects the reviewed 267-row Andrey source only for the pinned operator re
   assert.throws(() => createPlan(changedCatalog), /Review all release catalog changes/u);
   changedCatalog.operator.expectedPreviousRevision = 'e'.repeat(40);
   assert.throws(() => createPlan(changedCatalog), /No reviewed baseline for the requested source revision/u);
+});
+
+
+test('selects the verified CRM follow-up revision and its exact next release', t => {
+  const catalog = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const input = fixture(t, false, false, catalog);
+  const file = 'scripts/deployment-baseline-crm-follow-up.json';
+  const baseline = JSON.parse(readFileSync(resolve(file)));
+  writeFileSync(join(input.root, file), JSON.stringify(baseline));
+  input.operator.expectedPreviousRevision = crmFollowUpInstalledRevision;
+
+  const { plan, qualificationRaw } = createPlan(input);
+  assert.equal(plan.previousRevision, crmFollowUpInstalledRevision);
+  assert.equal(plan.expectedMigration, null);
+  assert.equal(plan.expectedBaselineMigrationRows.length, 267);
+  const approved = JSON.parse(catalog)[0];
+  assert.equal(approved.version, '1.14.967');
+  assert.equal(approved.items.length, 2);
+  assert.deepEqual(plan.expectedReleaseSeeds, [approved]);
+  assert.deepEqual(JSON.parse(qualificationRaw).expectedReleaseSeeds, [approved]);
+
+  baseline.expectedPreviousApiSha256 = 'b'.repeat(64);
+  writeFileSync(join(input.root, file), JSON.stringify(baseline));
+  assert.throws(() => createPlan(input), /Reviewed installed Andrey baseline differs/u);
 });
