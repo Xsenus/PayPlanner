@@ -168,13 +168,15 @@ export function isCaseBoundaryRead(request, apiOrigin, caseId) {
     || (request.method() === 'POST' && url.pathname === '/api/v2/cases/' + caseId + '/activity'));
 }
 
-export function createCaseReadLifecycle(page, isOwnedRead, timeoutMs) {
-  const pending = new Set();
+export function createCaseReadLifecycle(page, isOwnedRead, timeoutMs, describeRead) {
+  const pending = new Map();
   let draining = false;
   let failuresDuringDrain = 0;
   let disposed = false;
   const check = (condition, message) => { if (!condition) throw new Error(message); };
-  const begin = request => { if (isOwnedRead(request)) pending.add(request); };
+  const begin = request => {
+    if (isOwnedRead(request)) pending.set(request, { stage: 'awaiting-response', status: null, started: Date.now() });
+  };
   const finish = request => pending.delete(request);
   const fail = request => { if (pending.delete(request) && draining) failuresDuringDrain++; };
   page.on('request', begin);
@@ -187,7 +189,7 @@ export function createCaseReadLifecycle(page, isOwnedRead, timeoutMs) {
       check(['client-navigation', 'server-restart', 'editor-open', 'retirement-confirmation', 'document-tab', 'document-upload', 'browser-close'].includes(phase), 'Unknown case read boundary');
       draining = true;
       let active = true;
-      let waitingForFrame = false;
+      let waitingAt = 'prerequisite';
       let timer;
       try {
         await Promise.race([
@@ -196,26 +198,41 @@ export function createCaseReadLifecycle(page, isOwnedRead, timeoutMs) {
             if (beforeReadDrain) await beforeReadDrain();
             if (!active) return;
             do {
-              await Promise.all([...pending].map(async request => {
+              waitingAt = 'reads';
+              await Promise.all([...pending].map(async ([request, observation]) => {
                 const response = await request.response();
                 check(response !== null, 'An existing case read failed before ' + phase);
+                observation.stage = 'awaiting-body';
+                observation.status = response.status();
                 if (request.method() === 'POST')
-                  check(response.status() === 200, 'The owned case activity write must succeed before ' + phase);
+                  check(observation.status === 200, 'The owned case activity write must succeed before ' + phase);
                 check(await response.finished() === null, 'An existing case response body failed before ' + phase);
+                observation.stage = 'awaiting-terminal-event';
               }));
               if (!active) return;
+              waitingAt = 'bring-to-front';
               await page.bringToFront();
               if (!active) return;
-              waitingForFrame = true;
+              waitingAt = 'awaiting-frame';
               await page.evaluate(() => new Promise(resolveFrame => requestAnimationFrame(() => resolveFrame())));
-              waitingForFrame = false;
               if (!active) return;
               check(failuresDuringDrain === 0, 'An existing case read was interrupted before ' + phase);
             } while (pending.size);
           })(),
           new Promise((_, reject) => {
-            timer = setTimeout(() => reject(new Error('Existing case reads did not complete before ' + phase + ' within ' + timeoutMs
-              + 'ms (pending=' + pending.size + ', frame=' + waitingForFrame + ')')), timeoutMs);
+            timer = setTimeout(() => {
+              const stage = waitingAt === 'reads'
+                ? ([...pending.values()].find(read => read.stage !== 'awaiting-terminal-event')?.stage ?? 'awaiting-terminal-event')
+                : waitingAt;
+              const diagnostic = describeRead ? ' CASE_READ_TIMEOUT ' + JSON.stringify({
+                stage,
+                pending: [...pending].slice(0, 8).map(([request, read]) => ({
+                  kind: describeRead(request), stage: read.stage, status: read.status, ageMs: Date.now() - read.started,
+                })),
+              }) : '';
+              reject(new Error('Existing case reads did not complete before ' + phase + ' within ' + timeoutMs
+                + 'ms (pending=' + pending.size + ', frame=' + (waitingAt === 'awaiting-frame') + ')' + diagnostic));
+            }, timeoutMs);
           }),
         ]);
         check(pending.size === 0, 'Owned boundary must not abort existing case reads');

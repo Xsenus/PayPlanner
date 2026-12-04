@@ -71,6 +71,23 @@ async function closeFinancialBrowser() {
 let control;
 let controlUrl;
 const phase = name => console.log('PP_FINANCIAL_BROWSER_PHASE ' + name);
+function describeFinancialRead(request) {
+  const url = new URL(request.url());
+  const path = url.pathname.toLowerCase();
+  if (/^\/api\/invoices\/\d+\/document$/.test(path)) {
+    const format = url.searchParams.get('format');
+    return format === 'pdf' || format === 'word' ? 'invoice-document-' + format : 'invoice-document';
+  }
+  if (/^\/api\/invoices\/\d+\/image-print-defaults$/.test(path)) return 'invoice-print-defaults';
+  if (/^\/api\/invoices\/\d+$/.test(path)) return 'invoice-details';
+  if (path === '/api/notifications/inbox') return 'notification-inbox';
+  if (path.startsWith('/api/notifications/inbox/')) return 'notification-counter-or-settings';
+  if (/^\/api\/v2\/cases\/\d+\/activity$/.test(path)) return 'case-activity';
+  if (/^\/api\/v2\/cases\/\d+(?:\/|$)/.test(path)) return 'case-read';
+  if (path === '/api/form-requirements') return 'form-requirements';
+  if (path.startsWith('/api/payments/') || path === '/api/payments') return 'payments';
+  return 'other-api-read';
+}
 try {
   if (process.env.CASE_RETIREMENT_BOUNDARY === 'true') {
     let applied = false;
@@ -132,7 +149,7 @@ try {
     // Wait for response bodies and the next render frame, using the same
     // five-second budget. Periodic inbox refreshes need no artificial quiet gap.
     const reads = (${createCaseReadLifecycle})(page,
-      request => (${isCaseBoundaryRead})(request, settings.api, settings.caseId), 5000);
+      request => (${isCaseBoundaryRead})(request, settings.api, settings.caseId), 5000, (${describeFinancialRead}));
     const initialReads = (${createCaseReadLifecycle})(page,
       request => (${isCaseBoundaryRead})(request, settings.api, settings.caseId), 45000);
     const startupTrace = (${createCaseStartupReadTrace})(page, settings.api, settings.caseId);

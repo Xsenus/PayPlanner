@@ -327,7 +327,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-function fixture(timeoutMs = 20000) {
+function fixture(timeoutMs = 20000, describeRead) {
   const page = new EventEmitter();
   page.bringToFront = async () => {};
   page.evaluate = async () => {};
@@ -339,14 +339,22 @@ function fixture(timeoutMs = 20000) {
     clearTimeout: callback => timers.delete(callback),
   });
   const predicate = runInNewContext('(' + isCaseBoundaryRead.toString() + ')', { URL });
-  const lifecycle = create(page, request => predicate(request, 'http://127.0.0.1:1234', 7), timeoutMs);
+  const lifecycle = create(page, request => predicate(request, 'http://127.0.0.1:1234', 7), timeoutMs, describeRead);
   const request = (path = '/api/tasks/settings', method = 'GET', status = 200) => {
     const headers = deferred();
     const body = deferred();
+    const bodyObserved = deferred();
     const value = { url: () => 'http://127.0.0.1:1234' + path, method: () => method, response: () => headers.promise };
     return {
       value,
-      headers: () => headers.resolve({ status: () => status, finished: () => body.promise }),
+      headers: () => headers.resolve({
+        status: () => status,
+        finished: () => {
+          bodyObserved.resolve();
+          return body.promise;
+        },
+      }),
+      bodyObserved: bodyObserved.promise,
       missing: () => headers.resolve(null),
       finish: () => { body.resolve(null); page.emit('requestfinished', value); },
       failBody: () => { body.resolve(new Error('owned response failure')); page.emit('requestfailed', value); },
@@ -528,8 +536,56 @@ describe('owned case read boundary', () => {
     lifecycle.dispose();
   });
 
+  it.each(['awaiting-response', 'awaiting-body'])('reports %s under the unchanged close deadline', async stage => {
+    const { page, lifecycle, request, timers } = fixture(5000, () => 'notification-inbox');
+    const read = request('/api/notifications/inbox?owned-test-value=private');
+    page.emit('request', read.value);
+    const drain = lifecycle.drain('browser-close');
+    if (stage === 'awaiting-body') {
+      read.headers();
+      await read.bodyObserved;
+    }
+    [...timers][0]();
+    await assert.rejects(drain, error => {
+      assert.match(error.message, /within 5000ms \(pending=1, frame=false\)/);
+      const diagnostic = JSON.parse(error.message.split(' CASE_READ_TIMEOUT ')[1]);
+      assert.equal(diagnostic.stage, stage);
+      assert.equal(diagnostic.pending[0].kind, 'notification-inbox');
+      assert.equal(diagnostic.pending[0].status, stage === 'awaiting-body' ? 200 : null);
+      assert.doesNotMatch(error.message, /owned-test-value|private/);
+      return true;
+    });
+    read.headers();
+    read.finish();
+    lifecycle.dispose();
+  });
+
+  it('identifies a read that starts while the tab is being brought to front', async () => {
+    const { page, lifecycle, request, timers } = fixture(5000, () => 'notification-inbox');
+    const entered = deferred();
+    const activation = deferred();
+    const read = request('/api/notifications/inbox');
+    page.bringToFront = () => {
+      page.emit('request', read.value);
+      entered.resolve();
+      return activation.promise;
+    };
+    const drain = lifecycle.drain('browser-close');
+    await entered.promise;
+    [...timers][0]();
+    await assert.rejects(drain, error => {
+      assert.match(error.message, /within 5000ms \(pending=1, frame=false\)/);
+      const diagnostic = JSON.parse(error.message.split(' CASE_READ_TIMEOUT ')[1]);
+      assert.equal(diagnostic.stage, 'bring-to-front');
+      assert.equal(diagnostic.pending[0].stage, 'awaiting-response');
+      return true;
+    });
+    activation.resolve();
+    lifecycle.dispose();
+  });
+
   it('distinguishes an unresponsive render frame from unfinished response bodies without exposing request details', async () => {
-    const { page, lifecycle, timers } = fixture(5000);
+    const { page, lifecycle, timers } = fixture(5000, () => 'notification-inbox');
     const entered = deferred();
     const frame = deferred();
     let activated = false;
@@ -538,7 +594,12 @@ describe('owned case read boundary', () => {
     const drain = lifecycle.drain('browser-close');
     await entered.promise;
     [...timers][0]();
-    await assert.rejects(drain, /within 5000ms \(pending=0, frame=true\)/);
+    await assert.rejects(drain, error => {
+      assert.match(error.message, /within 5000ms \(pending=0, frame=true\)/);
+      const diagnostic = JSON.parse(error.message.split(' CASE_READ_TIMEOUT ')[1]);
+      assert.deepEqual(diagnostic, { stage: 'awaiting-frame', pending: [] });
+      return true;
+    });
     assert.equal(timers.size, 0);
     frame.resolve();
     lifecycle.dispose();
