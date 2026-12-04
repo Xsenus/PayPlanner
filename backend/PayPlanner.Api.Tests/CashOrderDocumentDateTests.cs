@@ -209,7 +209,7 @@ public sealed class CashOrderDocumentDateTests(PostgreSqlModelTemplate databases
             payment.DocumentKind = invoiceSource ? DocumentKind.Invoice : DocumentKind.Payment;
             payment.Account = "ТЕСТ-345 / прежнее обозначение";
             payment.AccountDate = new DateTime(2098, 11, 9);
-            payment.Date = payment.LastPaymentDate!.Value;
+            payment.Date = invoiceSource ? new DateTime(2098, 12, 29) : payment.LastPaymentDate!.Value;
             await db.SaveChangesAsync();
 
             var remainderDate = new DateTime(2099, 3, 1);

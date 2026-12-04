@@ -2025,12 +2025,21 @@ public class PaymentsController : ControllerBase
             return BadRequest(new { message = "Сумма платежа не может быть меньше зачтённого баланса контрагента." });
         PaymentDomainService.Normalize(e);
 
+        var preserveTransferredReceiptPayment = e.DocumentKind == DocumentKind.Invoice
+            && e.Status == PaymentStatus.Completed && model.PaymentDocumentDate.HasValue
+            && model.IsPaid == originalTransferPayment.IsPaid && e.PaymentSourceId == originalTransferPayment.PaymentSourceId
+            && model.Amount == originalTransferPayment.Amount && rawPaidAmount == originalPaidAmount
+            && InvoicePaymentStateService.StatesEqual(
+                InvoicePaymentStateService.CaptureState(originalTransferPayment), InvoicePaymentStateService.CaptureState(e))
+            && await PaymentRemainderWriteRules.IsLinkedAsync(_db, originalTransferPayment, ct);
+
         if (e.LastPaymentDate is null && e.PaidAmount > 0m)
         {
             e.LastPaymentDate = (model.LastPaymentDate ?? model.PaidDate)?.Date;
         }
 
-        PaymentDomainService.ApplyStatusRules(e, now, paymentTimeZone);
+        if (!preserveTransferredReceiptPayment)
+            PaymentDomainService.ApplyStatusRules(e, now, paymentTimeZone);
         SyncInstallmentScheduleMetadataDate(e);
 
         var rescheduleCount = originalRescheduleCount;
@@ -2095,7 +2104,9 @@ public class PaymentsController : ControllerBase
         if (e.PaidAmount + AmountTolerance < appliedCreditAmount)
             return BadRequest(new { message = "Оплата не может быть меньше зачтённого баланса контрагента." });
         await SyncPaymentCashOrderAsync(e, now, ct);
-        await InvoicePaymentStateService.RefreshAfterPaymentChangeAsync(_db, e, now, ct);
+        // Receipt dates do not enter invoice totals or the transferred payment schedule.
+        if (!preserveTransferredReceiptPayment)
+            await InvoicePaymentStateService.RefreshAfterPaymentChangeAsync(_db, e, now, ct);
         if (await PaymentRemainderWriteRules.ValidateUpdateAsync(_db, originalTransferPayment, e, ct) is { } normalizedTransferError)
             return Conflict(new { message = normalizedTransferError });
 
