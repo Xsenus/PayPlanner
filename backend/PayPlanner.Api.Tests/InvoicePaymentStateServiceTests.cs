@@ -60,6 +60,22 @@ public class InvoicePaymentStateServiceTests
         Assert.Equal(PaymentStatus.Completed, evaluation.Suggested.Status);
     }
 
+    [Fact]
+    public void EvaluateInvoiceAggregate_PaidInvoiceStillUsesThePlannedDate()
+    {
+        var invoice = CreateInvoiceRow(8, 25_000m, PaymentStatus.Completed, paidAmount: 25_000m);
+        invoice.PaidDate = new DateTime(2026, 2, 4);
+        invoice.LastPaymentDate = invoice.PaidDate;
+        invoice.Date = invoice.PaidDate.Value;
+
+        var evaluation = InvoicePaymentStateService.EvaluateInvoiceAggregate([invoice], new DateTime(2026, 2, 6));
+
+        Assert.NotNull(evaluation);
+        Assert.Equal(new DateTime(2026, 2, 5), evaluation.Suggested.Date);
+        Assert.Equal(invoice.PlannedDate, evaluation.Suggested.PlannedDate);
+        Assert.Equal(invoice.PaidDate, evaluation.Suggested.PaidDate);
+    }
+
     private static Payment CreateInvoiceRow(
         int id,
         decimal amount,

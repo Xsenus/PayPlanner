@@ -2234,6 +2234,11 @@ public class InvoicesControllerCrudTests
         linkedPayments = linkedPayments.OrderBy(payment => payment.Amount).ToList();
         Assert.Equal(2, linkedPayments.Count);
         Assert.Equal(new[] { 35_000m, 50_000m }, linkedPayments.Select(payment => payment.Amount).ToArray());
+        var plannedDates = new[] { new DateTime(2026, 5, 10), new DateTime(2026, 6, 10) };
+        Assert.Equal(plannedDates, linkedPayments.Select(payment => payment.PlannedDate));
+        var reopened = await controller.GetById(createdDto.Id, CancellationToken.None);
+        var reopenedInvoice = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>(reopened.Result).Value);
+        Assert.Equal(plannedDates[1], reopenedInvoice.DueDate);
         Assert.Equal(0m, linkedPayments[0].PaidAmount);
         Assert.Equal(50_000m, linkedPayments[1].PaidAmount);
         Assert.True(linkedPayments[1].IsPaid);
@@ -2257,6 +2262,93 @@ public class InvoicesControllerCrudTests
             .Distinct()
             .ToListAsync();
         Assert.Equal(new[] { responsibleId2 }, linkedResponsibleIds);
+    }
+
+    [Fact]
+    public async Task GetById_UnpaidInvoiceShowsSavedDueDateWhenItsPlannedDateIsOutdated()
+    {
+        await using var db = await CreateContextAsync();
+        await ConfigureInvoiceRulesAsync(db, maxClientCases: 2, maxActs: 2);
+
+        var adminId = await CreateUserAsync(db, "Admin User", roleName: "admin");
+        var readerId = await CreateUserAsync(db, "Invoice Reader", roleName: "invoice-reader");
+        var readerRoleId = await db.Users.Where(user => user.Id == readerId).Select(user => user.RoleId).SingleAsync();
+        db.RolePermissions.Add(new RolePermission
+        {
+            RoleId = readerRoleId,
+            Section = RolePermissionCatalog.Accounts,
+            CanView = true,
+            ViewScope = DataVisibilityScope.All,
+        });
+        await db.SaveChangesAsync();
+
+        var invoiceDate = new DateTime(2026, 12, 4);
+        var dueDate = new DateTime(2027, 3, 25);
+        var request = CreateRequest("INV-STALE-PLAN", await CreateClientAsync(db, "Synthetic Client"), invoiceDate, 10_000m);
+        request.DueDate = dueDate;
+        var admin = CreateController(db, isAdmin: true, userId: adminId);
+        var created = await admin.Create(request, CancellationToken.None);
+        var invoice = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(created.Result).Value);
+        var payment = await db.Payments.SingleAsync(row => row.Id == invoice.Id);
+        payment.PlannedDate = invoiceDate;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var reader = CreateController(db, isAdmin: false, userId: readerId);
+        var result = await reader.GetById(invoice.Id, CancellationToken.None);
+        var saved = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(invoiceDate, saved.Date);
+        Assert.Equal(dueDate, saved.DueDate);
+        Assert.Null(saved.PaidDate);
+
+        var preview = Assert.IsType<ContentResult>(await reader.GetPreview(invoice.Id));
+        Assert.Contains("Срок оплаты:</strong> 25.03.2027", preview.Content);
+        request.DueDate = dueDate.AddDays(1);
+        Assert.IsType<ForbidResult>((await reader.Update(invoice.Id, request, CancellationToken.None)).Result);
+
+        var persisted = await db.Payments.AsNoTracking().SingleAsync(row => row.Id == invoice.Id);
+        Assert.Equal(dueDate, persisted.Date);
+        Assert.Equal(invoiceDate, persisted.PlannedDate);
+        Assert.Null(persisted.PaidDate);
+
+        var reconciliation = InvoicePaymentStateService.EvaluateInvoiceAggregate([persisted], invoiceDate.AddDays(1));
+        Assert.NotNull(reconciliation);
+        Assert.Equal(dueDate, reconciliation.Suggested.Date);
+        Assert.Equal(invoiceDate, reconciliation.Suggested.PlannedDate);
+    }
+
+    [Theory]
+    [InlineData(DateTimeKind.Utc)]
+    [InlineData(DateTimeKind.Unspecified)]
+    public async Task Update_SavesInvoiceDueDateInBothFieldsAsTheSameCalendarDay(DateTimeKind dateKind)
+    {
+        await using var db = await CreateContextAsync();
+        await ConfigureInvoiceRulesAsync(db, maxClientCases: 2, maxActs: 2);
+
+        var adminId = await CreateUserAsync(db, "Admin User", roleName: "admin");
+        var invoiceDate = new DateTime(2026, 12, 4);
+        var request = CreateRequest("INV-CHANGE-DUE", await CreateClientAsync(db, "Synthetic Client"), invoiceDate, 10_000m);
+        var controller = CreateController(db, isAdmin: true, userId: adminId);
+        var created = await controller.Create(request, CancellationToken.None);
+        var invoice = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(created.Result).Value);
+
+        request.DueDate = new DateTime(2027, 3, 25, 0, 30, 0, dateKind);
+        var update = await controller.Update(invoice.Id, request, CancellationToken.None);
+        var updated = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>(update.Result).Value);
+        Assert.Equal(new DateTime(2027, 3, 25), updated.DueDate);
+        Assert.Null(updated.PaidDate);
+        db.ChangeTracker.Clear();
+
+        var persisted = await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == invoice.Id);
+        Assert.Equal(invoiceDate, persisted.AccountDate);
+        Assert.Equal(new DateTime(2027, 3, 25), persisted.Date);
+        Assert.Equal(persisted.Date, persisted.PlannedDate);
+        Assert.Null(persisted.PaidDate);
+
+        var result = await controller.GetById(invoice.Id, CancellationToken.None);
+        var reopened = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(updated.DueDate, reopened.DueDate);
+        Assert.Equal(DateTimeKind.Unspecified, reopened.DueDate!.Value.Kind);
     }
 
     [Fact]

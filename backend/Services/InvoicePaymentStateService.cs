@@ -329,6 +329,19 @@ public static class InvoicePaymentStateService
     public static DateTime EffectivePlannedDate(Payment payment)
         => payment.PlannedDate == default ? payment.Date.Date : payment.PlannedDate.Date;
 
+    internal static bool UsesOwnDueDateForUnpaidInvoice(
+        IReadOnlyCollection<Payment> statusSources,
+        int representativePaymentId)
+        => statusSources.Count == 1 && statusSources.First() is
+        {
+            DocumentKind: DocumentKind.Invoice,
+            Status: PaymentStatus.Pending or PaymentStatus.Overdue or PaymentStatus.Processing,
+            PaidAmount: 0m,
+            IsPaid: false,
+            PaidDate: null,
+            LastPaymentDate: null,
+        } invoice && invoice.Id == representativePaymentId;
+
     private static void RefreshRepresentativeFromSources(
         Payment representative,
         IReadOnlyCollection<Payment> statusSources,
@@ -352,12 +365,16 @@ public static class InvoicePaymentStateService
             return;
         }
 
+        var usesOwnDueDate = UsesOwnDueDateForUnpaidInvoice(statusSources, representative.Id);
+        var dueDate = usesOwnDueDate
+            ? representative.Date.Date
+            : statusSources.Max(EffectivePlannedDate);
         representative.PaidAmount = NormalizeMoneyAmount(statusSources.Sum(ResolvePaidAmount));
         representative.Status = DeriveInvoiceStatus(
             statusSources,
             representative.Amount,
             representative.Status,
-            statusSources.Select(EffectivePlannedDate).DefaultIfEmpty(representative.Date).Max(),
+            dueDate,
             utcNow);
         representative.InvoiceWorkflowStatus = ResolveWorkflowStatus(
             representative,
@@ -365,12 +382,11 @@ public static class InvoicePaymentStateService
             representative.PaidAmount);
         representative.IsPaid = representative.Status == PaymentStatus.Completed;
 
-        var lastPlannedDate = statusSources
-            .Select(EffectivePlannedDate)
-            .DefaultIfEmpty(representative.Date)
-            .Max();
-        representative.Date = lastPlannedDate;
-        representative.PlannedDate = lastPlannedDate;
+        if (!usesOwnDueDate)
+        {
+            representative.Date = dueDate;
+            representative.PlannedDate = dueDate;
+        }
 
         representative.PaidDate = statusSources
             .Where(payment => payment.PaidDate.HasValue)

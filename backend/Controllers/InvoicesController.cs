@@ -2017,6 +2017,7 @@ public partial class InvoicesController : ControllerBase
         payment.Invoice.UpdatedAt = now;
         payment.InvoiceId = payment.Invoice.Id == 0 ? null : payment.Invoice.Id;
         payment.Date = resolvedDueDate;
+        payment.PlannedDate = resolvedDueDate;
         payment.Amount = request.Amount;
         payment.Status = request.Status;
         payment.InvoiceWorkflowStatus = workflowStatus;
@@ -5241,9 +5242,12 @@ public partial class InvoicesController : ControllerBase
             {
                 item.PaidAmount = NormalizeMoneyAmount(statusSourcePayments.Sum(InvoicePaymentStateService.ResolvePaidAmount));
                 sourceOutstandingAmount = NormalizeMoneyAmount(statusSourcePayments.Sum(InvoicePaymentStateService.ResolveOutstandingAmount));
-                item.DueDate = statusSourcePayments
-                    .Select(InvoicePaymentStateService.EffectivePlannedDate)
-                    .Max();
+                if (!InvoicePaymentStateService.UsesOwnDueDateForUnpaidInvoice(statusSourcePayments, item.Id))
+                {
+                    item.DueDate = statusSourcePayments
+                        .Select(InvoicePaymentStateService.EffectivePlannedDate)
+                        .Max();
+                }
 
                 var paidDates = statusSourcePayments
                     .Where(payment => payment.PaidDate.HasValue)
