@@ -30,6 +30,7 @@ public class UpsertTaskJournalItemRequest
     public bool IsUnderControl { get; set; }
     public string? Result { get; set; }
     public string? ChangeComment { get; set; }
+    public string? CancellationReason { get; set; }
     public List<string> Reminders { get; set; } = [];
     public List<string> Channels { get; set; } = [];
     public List<string> Tags { get; set; } = [];
@@ -74,6 +75,7 @@ public class BulkUpdateTaskJournalItemsRequest
     public DateTime? DueAt { get; set; }
     public Dictionary<int, DateTime>? ExpectedDueAtById { get; set; }
     public string? Result { get; set; }
+    public string? CancellationReason { get; set; }
     public string? BillingClassification { get; set; }
     public bool IncludeCompleted { get; set; }
     public bool AllowContractClassification { get; set; }

@@ -1669,11 +1669,11 @@ public partial class TasksControllerTests : IDisposable
         if (!empty)
         {
             await CreateTaskAsync(db, current.Id, client.Id, current.Id, clientCase.Id, status: "done");
-            await CreateTaskAsync(db, current.Id, client.Id, current.Id, clientCase.Id, status: "cancelled");
+            await CreateTaskAsync(db, current.Id, client.Id, current.Id, clientCase.Id, status: "CANCELLED");
             await CreateTaskAsync(db, current.Id, client.Id, current.Id, clientCase.Id, dueAt: DateTime.UtcNow.AddDays(-1));
         }
         await CreateTaskAsync(db, current.Id, client.Id, current.Id, otherCase.Id, status: "done");
-        await CreateTaskAsync(db, other.Id, client.Id, other.Id, clientCase.Id, status: "done");
+        await CreateTaskAsync(db, other.Id, client.Id, other.Id, clientCase.Id, status: "cancelled");
         db.ChangeTracker.Clear();
         var controller = CreateController(db, new RecordingNotificationService(), current);
         interceptor.Commands.Clear();
@@ -1686,10 +1686,44 @@ public partial class TasksControllerTests : IDisposable
         var json = JsonSerializer.SerializeToElement(summary, new JsonSerializerOptions(JsonSerializerDefaults.Web));
         Assert.Equal(empty ? 0 : 3, json.GetProperty("total").GetInt32());
         Assert.Equal(empty ? 0 : 2, json.GetProperty("completed").GetInt32());
+        Assert.Equal(empty ? 0 : 1, json.GetProperty("cancelled").GetInt32());
         Assert.Equal(empty ? 0 : 1, summary.Active);
         Assert.Equal(empty ? 0 : 1, summary.Overdue);
         Assert.Equal(2, interceptor.Commands.Count(command =>
             command.Contains("FROM \"TaskJournalItems\"", StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData("all", false)]
+    [InlineData("cancelled", false)]
+    [InlineData("all", true)]
+    [InlineData("cancelled", true)]
+    public async Task GetTasks_FindsOldCancellationsWithinTheVisibleClientScope(string status, bool filterByCase)
+    {
+        await using var db = await CreateContextAsync();
+        var current = await CreateTaskUserAsync(db, "cancel-scope-current@example.test", "Сотрудник", canEdit: false);
+        var other = await CreateTaskUserAsync(db, "cancel-scope-other@example.test", "Другой сотрудник", canEdit: false);
+        var client = await CreateClientAsync(db, "Клиент с отменой");
+        var otherClient = await CreateClientAsync(db, "Другой клиент");
+        var clientCase = await CreateCaseAsync(db, client.Id, "Основное дело");
+        var otherCase = await CreateCaseAsync(db, client.Id, "Другое дело");
+        var old = await CreateTaskAsync(db, current.Id, client.Id, current.Id, clientCase.Id,
+            status: "CANCELLED", dueAt: DateTime.UtcNow.AddYears(-1));
+        var active = await CreateTaskAsync(db, current.Id, client.Id, current.Id, clientCase.Id);
+        var differentCase = await CreateTaskAsync(db, current.Id, client.Id, current.Id, otherCase.Id, status: "cancelled");
+        await CreateTaskAsync(db, other.Id, client.Id, other.Id, clientCase.Id, status: "cancelled");
+        await CreateTaskAsync(db, current.Id, otherClient.Id, current.Id, status: "cancelled");
+        var controller = CreateController(db, new RecordingNotificationService(), current);
+
+        var result = await controller.GetTasks(null, status, null, null, null, null,
+            clientCaseId: filterByCase ? clientCase.Id : null, clientId: client.Id, ct: CancellationToken.None);
+
+        var page = Assert.IsType<PagedResponse<TaskJournalItemDto>>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        var expected = new List<int> { old.Id };
+        if (status == "all") expected.Add(active.Id);
+        if (!filterByCase) expected.Add(differentCase.Id);
+        Assert.Equal(expected.Order(), page.Items.Select(task => task.Id).Order());
+        Assert.Equal("cancelled", Assert.Single(page.Items, task => task.Id == old.Id).Status);
     }
 
     [Fact]
@@ -11691,7 +11725,7 @@ public partial class TasksControllerTests : IDisposable
     }
 
     [Fact]
-    public async Task UpdateStatus_CancelledSendsCancellationNotification()
+    public async Task UpdateStatus_CancelledRecordsRequiredReasonAndSendsCancellationNotificationOnce()
     {
         await using var db = await CreateContextAsync();
         var author = await CreateAdminUserAsync(db, "author-status-cancel@example.com", "Автор");
@@ -11700,18 +11734,75 @@ public partial class TasksControllerTests : IDisposable
         var notificationService = new RecordingNotificationService();
         var controller = CreateController(db, notificationService, author);
 
-        var result = await controller.UpdateStatus(task.Id, new UpdateTaskJournalStatusRequest
+        foreach (var reason in new[] { null, "  ", new string('а', 2001) })
+        {
+            var invalid = await controller.UpdateStatus(task.Id, new UpdateTaskJournalStatusRequest
+            {
+                Status = "cancelled", CancellationReason = reason,
+            }, CancellationToken.None);
+            Assert.IsType<BadRequestObjectResult>(invalid.Result);
+            Assert.Equal("new", task.Status);
+            Assert.Empty(notificationService.CancelledTaskIds);
+        }
+
+        var request = new UpdateTaskJournalStatusRequest
         {
             Status = "cancelled",
-        }, CancellationToken.None);
+            CancellationReason = "  Задачу поставили по ошибке  ",
+        };
+        var result = await controller.UpdateStatus(task.Id, request, CancellationToken.None);
+        var repeat = await controller.UpdateStatus(task.Id, request, CancellationToken.None);
 
         var ok = Assert.IsType<OkObjectResult>(result.Result);
         var dto = Assert.IsType<TaskJournalItemDto>(ok.Value);
         Assert.Equal("cancelled", dto.Status);
+        Assert.IsType<OkObjectResult>(repeat.Result);
         Assert.Empty(notificationService.ChangedTasks);
         var cancelled = Assert.Single(notificationService.CancelledTaskIds);
         Assert.Equal(task.Id, cancelled.TaskId);
         Assert.Equal("Отменена", cancelled.Action);
+        var comments = await controller.GetComments(task.Id, CancellationToken.None);
+        var history = Assert.IsAssignableFrom<IReadOnlyList<TaskJournalCommentDto>>(
+            Assert.IsType<OkObjectResult>(comments.Result).Value);
+        var reasonEntry = Assert.Single(history, comment => comment.Text.Contains("Причина:", StringComparison.Ordinal));
+        Assert.Equal("Задача отменена. Причина: Задачу поставили по ошибке", reasonEntry.Text);
+    }
+
+    [Fact]
+    public async Task BulkUpdateTasks_RecordsOneCancellationReasonPerTaskAcrossRetries()
+    {
+        await using var db = await CreateContextAsync();
+        var author = await CreateAdminUserAsync(db, "bulk-cancel-author@example.test", "Автор");
+        var client = await CreateClientAsync(db, "Клиент массовой отмены");
+        var first = await CreateTaskAsync(db, author.Id, client.Id, author.Id);
+        var second = await CreateTaskAsync(db, author.Id, client.Id, author.Id);
+        var legacy = await CreateTaskAsync(db, author.Id, client.Id, author.Id, status: "cancelled");
+        List<int> ids = [first.Id, second.Id, legacy.Id];
+        var notifications = new RecordingNotificationService();
+        var controller = CreateController(db, notifications, author);
+
+        var invalid = await controller.BulkUpdateTasks(new BulkUpdateTaskJournalItemsRequest
+        {
+            Ids = ids, Status = "cancelled",
+        }, CancellationToken.None);
+        Assert.IsType<BadRequestObjectResult>(invalid.Result);
+        Assert.Equal("new", first.Status);
+        Assert.Equal("new", second.Status);
+
+        var request = new BulkUpdateTaskJournalItemsRequest
+        {
+            Ids = ids, Status = "cancelled", CancellationReason = "Закрыли проект",
+        };
+        var result = await controller.BulkUpdateTasks(request, CancellationToken.None);
+        var retry = await controller.BulkUpdateTasks(request, CancellationToken.None);
+
+        Assert.Equal(2, GetAnonymousInt(Assert.IsType<OkObjectResult>(result.Result).Value, "updated"));
+        Assert.Equal(0, GetAnonymousInt(Assert.IsType<OkObjectResult>(retry.Result).Value, "updated"));
+        var history = await db.TaskJournalComments
+            .Where(comment => comment.Text == "Задача отменена. Причина: Закрыли проект")
+            .Select(comment => comment.TaskJournalItemId).OrderBy(id => id).ToArrayAsync();
+        Assert.Equal(new[] { first.Id, second.Id }, history);
+        Assert.Equal(2, notifications.CancelledTaskIds.Count);
     }
 
     [Fact]

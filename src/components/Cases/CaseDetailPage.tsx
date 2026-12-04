@@ -471,6 +471,7 @@ const CASE_TASK_FILTERS: Array<{ value: CaseTaskFilter; label: string }> = [
   { value: 'active', label: 'Активные' },
   { value: 'overdue', label: 'Просроченные' },
   { value: 'done', label: 'Закрытые' },
+  { value: 'cancelled', label: 'Отменённые' },
   { value: 'all', label: 'Все' },
 ];
 

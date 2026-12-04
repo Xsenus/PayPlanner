@@ -90,6 +90,49 @@ describe('TaskJournal', () => {
     expect(within(card).queryByRole('button', { name: 'Завершить' })).toBeNull();
   });
 
+  it.each(['legacy', 'modern'] as const)('preserves assignee approval and comments after edit rights are removed from the open %s task card', async (taskCardWindowMode) => {
+    authState.isAdmin = false;
+    authState.user = { ...authState.user, role: { id: 42 } };
+    const task = createTask({ status: 'inProgress', assigneeUserId: 7, authorUserId: 8 });
+    await renderJournal([task], {
+      withRoute: true, withRoleRerender: true,
+      settings: { taskCardWindowMode, restrictExecutorEditing: false },
+    });
+
+    fireEvent.click(screen.getByTitle('Просмотр'));
+    const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
+    fireEvent.click(within(card).getAllByRole('button', { name: 'Редактировать задачу' })[0]);
+    expect(within(card).getByRole('button', { name: 'Сохранить', exact: true })).toBeTruthy();
+
+    permissionsState.taskCanEdit = false;
+    permissionsState.taskCanEditOthers = false;
+    permissionsState.taskCanCompleteOthers = false;
+    authState.user = { ...authState.user, role: { id: 43 } };
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить роль для теста' }));
+
+    await waitFor(() => expect(within(card).queryByRole('button', { name: 'Сохранить', exact: true })).toBeNull());
+    expect(within(card).queryByRole('button', { name: 'Редактировать задачу', exact: true })).toBeNull();
+    expect(within(card).queryByRole('button', { name: 'Завершить', exact: true })).toBeNull();
+    const instructions = within(card).getByTestId('task-executor-workflow-hint');
+    fireEvent.click(within(instructions).getByRole('button', { name: 'Как работать?' }));
+    expect(within(instructions).getByRole('button', { name: 'Написать комментарий' })).toBeTruthy();
+    expect(within(instructions).getByRole('button', { name: 'Работа выполнена — отправить на согласование' })).toBeTruthy();
+  });
+
+  it.each(['legacy', 'modern'] as const)('does not offer direct completion to a task author with view-only rights in the %s task card', async (taskCardWindowMode) => {
+    authState.isAdmin = false;
+    permissionsState.taskCanEdit = false;
+    permissionsState.taskCanEditOthers = false;
+    permissionsState.taskCanCompleteOthers = false;
+    await renderJournal([createTask({ status: 'inProgress', authorUserId: 7, assigneeUserId: 9 })], { settings: { taskCardWindowMode } });
+
+    fireEvent.click(screen.getByTitle('Просмотр'));
+    const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
+
+    expect(within(card).queryByRole('button', { name: 'Завершить', exact: true })).toBeNull();
+    expect(within(card).queryByRole('button', { name: 'Редактировать задачу', exact: true })).toBeNull();
+  });
+
   it.each(['legacy', 'modern'] as const)('separately allows completing another user task in the %s task card', async (taskCardWindowMode) => {
     authState.isAdmin = false;
     permissionsState.taskCanEdit = false;

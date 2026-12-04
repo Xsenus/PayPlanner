@@ -2332,6 +2332,7 @@ type TaskJournalExportParams = Pick<TaskJournalListParams,
 export interface TaskJournalListSummary {
   total?: number;
   completed?: number;
+  cancelled?: number;
   active: number;
   overdue: number;
   today: number;
@@ -6208,10 +6209,10 @@ export class ApiService {
     });
   }
 
-  async updateTaskJournalStatus(id: number, status: TaskJournalStatus, result?: string, dueAt?: string, expectedDueAt?: string) {
+  async updateTaskJournalStatus(id: number, status: TaskJournalStatus, result?: string, dueAt?: string, expectedDueAt?: string, cancellationReason?: string) {
     return this.request<TaskJournalItem>(`/tasks/${id}/status`, {
       method: 'PATCH',
-      body: JSON.stringify({ status, result, dueAt, expectedDueAt }),
+      body: JSON.stringify({ status, result, dueAt, expectedDueAt, cancellationReason }),
     });
   }
 

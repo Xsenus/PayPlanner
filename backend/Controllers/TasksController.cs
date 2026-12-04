@@ -1040,6 +1040,7 @@ public class TasksController : ControllerBase
                 Completed = group.Count(task =>
                     task.Status != null &&
                     (task.Status.ToLower() == "done" || task.Status.ToLower() == "cancelled")),
+                Cancelled = group.Count(task => task.Status != null && task.Status.ToLower() == "cancelled"),
                 Active = group.Count(task =>
                     (task.Status == null || task.Status.ToLower() != "done") &&
                     (task.Status == null || task.Status.ToLower() != "cancelled")),
@@ -1090,6 +1091,7 @@ public class TasksController : ControllerBase
         {
             Total = aggregate?.Total ?? 0,
             Completed = aggregate?.Completed ?? 0,
+            Cancelled = aggregate?.Cancelled ?? 0,
             Active = aggregate?.Active ?? 0,
             Overdue = aggregate?.Overdue ?? 0,
             Today = aggregate?.Today ?? 0,
@@ -3809,6 +3811,8 @@ public class TasksController : ControllerBase
 
         var nextStatus = NormalizeEnumValue(request.Status, AllowedStatuses, "new");
         var settings = await GetTaskJournalSettingsAsync(ct);
+        var cancellation = ResolveCancellation(null, nextStatus, request.CancellationReason);
+        if (cancellation.Error is not null) return cancellation.Error;
         var requiresApproval = IsCompletionApprovalRequired(settings, CompletionAssigneeIds(participants));
         if (CompletionApprovalPreventsStatusChange(null, nextStatus, requiresApproval))
             return BadRequest(new { message = CompletionApprovalRequiredMessage });
@@ -3877,6 +3881,7 @@ public class TasksController : ControllerBase
         ApplyRecurrenceConfiguration(entity, request, normalizedDueAt > createdAt ? normalizedDueAt : createdAt);
 
         AddTaskHistory(entity, access, "Задача создана.");
+        AddCancellationHistory(entity, access, cancellation.Reason);
         if (approvalFallback.Added)
         {
             AddTaskHistory(entity, access, requiresApproval
@@ -4466,6 +4471,8 @@ public class TasksController : ControllerBase
 
         var previousStatus = entity.Status;
         var nextStatus = NormalizeEnumValue(request.Status, AllowedStatuses, "new");
+        var cancellation = ResolveCancellation(previousStatus, nextStatus, request.CancellationReason);
+        if (cancellation.Error is not null) return cancellation.Error;
         var originalExecutorIds = CompletionAssigneeIds(entity).ToHashSet();
         var requestedExecutorIds = CompletionAssigneeIds(participants).ToHashSet();
         var requiresApproval = IsCompletionApprovalRequired(settings, originalExecutorIds.Concat(requestedExecutorIds));
@@ -4651,6 +4658,7 @@ public class TasksController : ControllerBase
         {
             AddTaskHistory(entity, access, $"Изменены поля: {string.Join(", ", changeLabels)}.");
         }
+        AddCancellationHistory(entity, access, cancellation.Reason);
 
         if (approvalQueueRestarted)
         {
@@ -4835,6 +4843,8 @@ public class TasksController : ControllerBase
         {
             return Forbid();
         }
+        var cancellation = ResolveCancellation(entity.Status, nextStatus, request.CancellationReason);
+        if (cancellation.Error is not null) return cancellation.Error;
         // The same completed result may be retried after the server committed
         // but its response was lost. Do not rewrite the task or re-trigger work.
         if (!access.IsAdmin && IsTaskExecutor(entity, access.UserId) && !IsTaskAuthor(entity, access.UserId)
@@ -4968,6 +4978,7 @@ public class TasksController : ControllerBase
                     reason = exceptionReason,
                     previousStatus = oldStatus
                 });
+            AddCancellationHistory(entity, access, cancellation.Reason);
         }
 
         var nextRecurringTask = becameDone
@@ -5189,6 +5200,8 @@ public class TasksController : ControllerBase
         {
             return BadRequest(new { message = "Массовое согласование задач запрещено. Согласующий должен принимать решение по каждой задаче отдельно." });
         }
+        var cancellation = ResolveCancellation(null, nextStatus, request.CancellationReason);
+        if (cancellation.Error is not null) return cancellation.Error;
 
         if (hasDueAtChange && request.DueAt == default)
         {
@@ -5196,10 +5209,10 @@ public class TasksController : ControllerBase
         }
 
         var settings = await GetTaskJournalSettingsAsync(ct);
-        await using var scheduleTransaction = settings.RestrictExecutorDeadlineChanges && hasDueAtChange
+        await using var updateTransaction = (settings.RestrictExecutorDeadlineChanges && hasDueAtChange) || cancellation.Reason is not null
             ? await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)
             : null;
-        if (scheduleTransaction is not null)
+        if (updateTransaction is not null)
         {
             if (_db.Database.IsNpgsql())
             {
@@ -5360,6 +5373,7 @@ public class TasksController : ControllerBase
 
             entity.UpdatedAt = now;
             AddTaskHistory(entity, access, $"Массовое изменение: {string.Join(", ", changes)}.");
+            if (becameCancelled) AddCancellationHistory(entity, access, cancellation.Reason);
             TaskStatusNotificationOutbox? statusNotification = null;
             if (approvalRequested || becameDone)
             {
@@ -5384,10 +5398,10 @@ public class TasksController : ControllerBase
         }
 
         await _db.SaveChangesAsync(ct);
-        if (scheduleTransaction is not null)
+        if (updateTransaction is not null)
         {
-            await scheduleTransaction.CommitAsync(ct);
-            await scheduleTransaction.DisposeAsync();
+            await updateTransaction.CommitAsync(ct);
+            await updateTransaction.DisposeAsync();
         }
         await SynchronizeExistingTaskChatMembersAsync(notifications.Select(item => item.Task).ToList(), ct);
         await AppendTaskChatSystemMessagesAsync(
@@ -6722,6 +6736,10 @@ public class TasksController : ControllerBase
                 query = query.Where(task => task.Status != null &&
                     (task.Status.ToLower() == "done" || task.Status.ToLower() == "cancelled"));
             }
+            else if (string.Equals(status, "cancelled", StringComparison.OrdinalIgnoreCase))
+            {
+                query = query.Where(task => task.Status != null && task.Status.ToLower() == "cancelled");
+            }
             else
             {
                 var normalizedStatus = NormalizeEnumValue(status, AllowedStatuses, "new");
@@ -7271,7 +7289,9 @@ public class TasksController : ControllerBase
                 },
             Type = task.Type,
             Priority = task.Priority,
-            Status = task.Status,
+            Status = string.Equals(task.Status, "cancelled", StringComparison.OrdinalIgnoreCase)
+                ? "cancelled"
+                : task.Status,
             IsUnderControl = task.IsUnderControl,
             ControlMarkedAt = task.ControlMarkedAt,
             ControlMarkedByUserId = task.ControlMarkedByUserId,
@@ -9620,6 +9640,27 @@ public class TasksController : ControllerBase
 
     private static string BuildUserDisplayName(string? fullName, string email)
         => string.IsNullOrWhiteSpace(fullName) ? email : fullName.Trim();
+
+    private static (string? Reason, BadRequestObjectResult? Error) ResolveCancellation(
+        string? currentStatus, string? nextStatus, string? reason)
+    {
+        if (!string.Equals(nextStatus, "cancelled", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(currentStatus, "cancelled", StringComparison.OrdinalIgnoreCase))
+        {
+            return (null, null);
+        }
+
+        var normalized = NormalizeOptional(reason);
+        return normalized is not null && normalized.Length <= 2000
+            ? (normalized, null)
+            : (null, new BadRequestObjectResult(new { message = "Укажите причину отмены задачи (до 2000 символов)." }));
+    }
+
+    private void AddCancellationHistory(TaskJournalItem task, TaskAccess access, string? reason)
+    {
+        if (reason is null) return;
+        AddTaskHistory(task, access, $"Задача отменена. Причина: {reason}", new { kind = "cancellation", reason });
+    }
 
     private void AddTaskHistory(TaskJournalItem entity, TaskAccess access, string text, object? metadata = null)
     {

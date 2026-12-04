@@ -130,7 +130,7 @@ describe('TaskJournal', () => {
     expect(apiMock.updateTaskJournalItem.mock.calls[0][1].dueAt).not.toEqual(createTask().dueAt);
   });
 
-  it('opens the deadline request for the assignee when the calendar drop cannot move a protected task', async () => {
+  it('blocks drag immediately and keeps the deadline request available to the assigned administrator', async () => {
     const task = createTask({ assigneeUserId: 7, authorUserId: 7 });
     await renderJournal([task], {
       initialView: 'calendar',
@@ -142,11 +142,34 @@ describe('TaskJournal', () => {
     expect(targetDay).toBeTruthy();
     const dataTransfer = createDataTransfer();
 
-    fireEvent.dragStart(screen.getByTestId('task-calendar-task-101'), { dataTransfer });
+    const card = screen.getByTestId('task-calendar-task-101');
+    expect(card.getAttribute('draggable')).toBe('false');
+    expect(card.getAttribute('title')).toContain('Исполнитель может запросить перенос срока в карточке задачи.');
+    fireEvent.dragStart(card, { dataTransfer });
+    expect(dataTransfer.getData('application/x-task-id')).toBe('');
     fireEvent.dragOver(targetDay!, { dataTransfer });
     fireEvent.drop(targetDay!, { dataTransfer });
 
+    expect(screen.queryByRole('button', { name: 'Запросить перенос' })).toBeNull();
+    fireEvent.click(card);
     expect(await screen.findByRole('button', { name: 'Запросить перенос' })).toBeTruthy();
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+  });
+
+  it('shows the effective policy and blocks drag in the workload timeline with transfer requests disabled', async () => {
+    authState.isAdmin = false;
+    const task = createTask({ assigneeUserId: 7, authorUserId: 8 });
+    await renderJournal([task], {
+      initialView: 'timeline',
+      settings: { restrictExecutorEditing: false, restrictExecutorDeadlineChanges: true, allowExecutorDeadlineChangeRequests: false },
+    });
+
+    const card = await screen.findByTestId('task-timeline-task-101');
+    expect(card.getAttribute('draggable')).toBe('false');
+    expect(card.getAttribute('title')).toContain('Запросы переноса отключены.');
+    const dataTransfer = createDataTransfer();
+    fireEvent.dragStart(card, { dataTransfer });
+    expect(dataTransfer.getData('application/x-task-id')).toBe('');
     expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
   });
 

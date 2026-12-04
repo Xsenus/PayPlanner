@@ -2,8 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { apiService } from '../services/api';
 import type { TaskJournalItem } from '../utils/taskJournalStore';
 
-export type CaseTaskFilter = 'active' | 'all' | 'overdue' | 'done';
-export type CaseTaskCounts = Record<CaseTaskFilter, number>;
+export type CaseTaskFilter = 'active' | 'all' | 'overdue' | 'done' | 'cancelled';
+export type CaseTaskCounts = Record<Exclude<CaseTaskFilter, 'cancelled'>, number> & { cancelled?: number };
 export const CASE_TASK_PAGE_SIZES = [10, 25, 50, 100];
 
 type Params = { caseId: number; enabled: boolean; filter: CaseTaskFilter; revision: number; accessKey?: string };
@@ -71,11 +71,12 @@ export function useCaseTaskPage({ caseId, enabled, filter, revision, accessKey =
     apiService.getTaskJournalSummary({ clientCaseId: caseId }, { signal: controller.signal })
       .then((result) => {
         if (controller.signal.aborted) return;
-        const { total, completed, active, overdue } = result;
+        const { total, completed, cancelled, active, overdue } = result;
         if (typeof total !== 'number' || typeof completed !== 'number'
           || ![total, completed, active, overdue].every((value) => Number.isSafeInteger(value) && value >= 0)
-          || completed > total || active > total || overdue > active) throw new Error('Invalid task summary');
-        setSummaryState({ key: summaryKey, counts: { all: total, done: completed, active, overdue }, loading: false, error: false });
+          || completed > total || active > total || overdue > active
+          || (cancelled !== undefined && (!Number.isSafeInteger(cancelled) || cancelled < 0 || cancelled > completed))) throw new Error('Invalid task summary');
+        setSummaryState({ key: summaryKey, counts: { all: total, done: completed, active, overdue, ...(cancelled !== undefined ? { cancelled } : {}) }, loading: false, error: false });
       })
       .catch(() => {
         if (!controller.signal.aborted) setSummaryState({ key: summaryKey, counts: null, loading: false, error: true });

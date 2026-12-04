@@ -52,6 +52,22 @@ describe('useCaseTaskPage', () => {
     expect(apiService.getTaskJournalSummary).toHaveBeenCalledTimes(1);
   });
 
+  it('shows the whole-case cancellation count and requests only cancelled tasks for its filter', async () => {
+    vi.mocked(apiService.getTaskJournalSummary).mockResolvedValue({ ...summary, cancelled: 1 });
+    vi.mocked(apiService.getTaskJournalItems).mockImplementation(async (query) =>
+      query?.status === 'cancelled' ? page([61], 1) : page([1]));
+    const view = renderHook((params) => useCaseTaskPage(params), { initialProps: initial });
+    await waitFor(() => expect(view.result.current.counts?.cancelled).toBe(1));
+
+    view.rerender({ ...initial, filter: 'cancelled' });
+
+    await waitFor(() => expect(view.result.current.items.map((item) => item.id)).toEqual([61]));
+    expect(apiService.getTaskJournalItems).toHaveBeenLastCalledWith(
+      expect.objectContaining({ clientCaseId: 15, status: 'cancelled', page: 1 }), expect.anything(),
+    );
+    expect(apiService.getTaskJournalSummary).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['success', 'failure'] as const)('ignores old case %s and aborts its reads while the new case is pending', async (outcome) => {
     const old = deferred<Awaited<ReturnType<typeof apiService.getTaskJournalItems>>>();
     const next = deferred<Awaited<ReturnType<typeof apiService.getTaskJournalItems>>>();

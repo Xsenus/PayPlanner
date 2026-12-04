@@ -308,6 +308,7 @@ export type TaskJournalUpsertPayload = Omit<TaskJournalItem,
   'id' | 'createdAt' | 'updatedAt' | 'authorUserId' | 'authorName'
   | 'recurrenceNextAt' | 'recurrencePreviousTaskId' | 'recurrenceSequence'> & {
   changeComment?: string | null;
+  cancellationReason?: string;
   expectedDueAt?: string;
   isInternal?: boolean;
   authorUserId?: number | null;
@@ -318,6 +319,7 @@ export interface TaskJournalBulkUpdatePayload {
   assigneeUserId?: number;
   priority?: TaskJournalPriority;
   status?: TaskJournalStatus;
+  cancellationReason?: string;
   dueAt?: string;
   expectedDueAtById?: Record<string, string>;
   billingClassification?: 'billable' | 'internal';

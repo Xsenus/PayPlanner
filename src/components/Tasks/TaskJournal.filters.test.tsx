@@ -8,6 +8,28 @@ import { TaskJournal } from './TaskJournal';
 describe('TaskJournal', () => {
   setupTaskJournalTests();
 
+  it('shows older cancellations in an embedded client list independently of the main journal date and status', async () => {
+    const journalKey = 'pp.task_journal.filters.v1.user:7';
+    window.localStorage.setItem(journalKey, JSON.stringify({ quickFilter: 'all', statusFilter: 'active', periodMode: 'day' }));
+    const oldCancellation = createTask({
+      title: 'Отменена по этому клиенту', status: 'cancelled', dueAt: '2025-10-01T09:00:00Z',
+    });
+    const active = createTask({ id: 102, title: 'Активна по этому клиенту' });
+    const otherCancellation = createTask({ ...oldCancellation, id: 103, clientId: 11, title: 'Отменена по другому клиенту' });
+    await renderJournal([oldCancellation, active, otherCancellation], {
+      embedded: true, contextFilter: { clientId: 10 }, waitForTitle: oldCancellation.title,
+    });
+
+    const status = screen.getByRole('combobox', { name: 'Статус' }) as HTMLSelectElement;
+    expect(status.value).toBe('all');
+    expect(screen.getByText(active.title)).toBeTruthy();
+    expect(screen.queryByText(otherCancellation.title)).toBeNull();
+    fireEvent.change(status, { target: { value: 'cancelled' } });
+    await waitFor(() => expect(screen.queryByText(active.title)).toBeNull());
+    expect(screen.getByText(oldCancellation.title)).toBeTruthy();
+    expect(JSON.parse(window.localStorage.getItem(journalKey) ?? '{}')).toMatchObject({ statusFilter: 'active', periodMode: 'day' });
+  });
+
   it('synchronizes both journal search fields and keeps the second field usable during loading', async () => {
     await renderJournal([createTask({ title: 'Синтетическая задача' })]);
     const first = screen.getByRole('textbox', { name: 'Поиск по контрагенту, делу или наименованию задачи' }) as HTMLInputElement;

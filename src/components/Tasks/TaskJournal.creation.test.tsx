@@ -1,4 +1,4 @@
-import { setupTaskJournalTests, apiMock, dialogMock, casesState, legalEntitiesState, authState, permissionsState, todayAt, toDatetimeLocalInputValue, dateKey, createTask, renderJournal, openFirstTaskForEdit, openNewTaskFormAsGlobalInternal, continueTaskWizardForClient } from './TaskJournal.test-support';
+import { setupTaskJournalTests, apiMock, dialogMock, toastMock, casesState, legalEntitiesState, authState, permissionsState, todayAt, toDatetimeLocalInputValue, dateKey, createTask, renderJournal, openFirstTaskForEdit, openNewTaskFormAsGlobalInternal, continueTaskWizardForClient } from './TaskJournal.test-support';
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { ClientCase, LegalEntitySummary } from '../../types';
@@ -1111,6 +1111,7 @@ describe('TaskJournal', () => {
   });
 
   it('cancels a task from the legacy actions menu without deleting it', async () => {
+    dialogMock.prompt.mockResolvedValueOnce('  Задачу поставили по ошибке  ');
     await renderJournal([createTask({ status: 'new' })]);
 
     await openFirstTaskForEdit();
@@ -1120,12 +1121,13 @@ describe('TaskJournal', () => {
     expect(screen.getByText('Оставить в журнале со статусом «Отменена»')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Отменить задачу' }));
 
-    expect(dialogMock.confirm).toHaveBeenCalledWith(expect.objectContaining({
-      title: 'Отменить задачу?',
+    expect(dialogMock.prompt).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'Причина отмены',
       confirmLabel: 'Отменить задачу',
     }));
     await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(101, expect.objectContaining({
       status: 'cancelled',
+      cancellationReason: 'Задачу поставили по ошибке',
     })));
     expect(apiMock.deleteTaskJournalItem).not.toHaveBeenCalled();
   });
@@ -1141,15 +1143,21 @@ describe('TaskJournal', () => {
     expect(apiMock.createTaskJournalItem).not.toHaveBeenCalled();
   });
 
-  it.each(['legacy', 'modern'] as const)('confirms cancellation from the %s card without opening the menu', async (taskCardWindowMode) => {
+  it.each(['legacy', 'modern'] as const)('requires a reason to cancel from the %s card without opening its menu', async (taskCardWindowMode) => {
+    dialogMock.prompt.mockResolvedValueOnce('  ').mockResolvedValueOnce('Отмена по просьбе клиента');
     await renderJournal([createTask({ status: 'new' })], { settings: { taskCardWindowMode } });
     await openFirstTaskForEdit();
     const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
     const button = within(card).getByRole('button', { name: 'Быстро отменить задачу' });
     expect(button.getAttribute('title')).toContain('статусом «Отменена»');
     fireEvent.click(button);
-    expect(dialogMock.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'Отменить задачу?' }));
-    await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(101, expect.objectContaining({ status: 'cancelled' })));
+    expect(dialogMock.prompt).toHaveBeenCalledWith(expect.objectContaining({ title: 'Причина отмены' }));
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining('Укажите причину отмены задачи'), 'Журнал задач'));
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(101, expect.objectContaining({
+      status: 'cancelled', cancellationReason: 'Отмена по просьбе клиента',
+    })));
     expect(apiMock.deleteTaskJournalItem).not.toHaveBeenCalled();
   });
 
