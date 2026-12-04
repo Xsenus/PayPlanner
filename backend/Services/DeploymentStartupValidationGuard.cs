@@ -7,11 +7,10 @@ public sealed class DeploymentStartupValidationGuard(RequestDelegate next)
 {
     public const string ResponseHeader = "X-PayPlanner-Startup-Validation";
 
-    public static bool IsPending(IConfiguration configuration)
+    public static bool IsPending(IConfiguration configuration, string applicationBaseDirectory)
     {
-        var markerPath = configuration["Deployment:ValidationMarkerPath"]
-            ?? Path.Combine(AppContext.BaseDirectory, "..", ".deploy-validation-pending");
-        return File.Exists(markerPath);
+        var installerMarker = Path.Combine(applicationBaseDirectory, "..", ".deploy-validation-pending");
+        return File.Exists(installerMarker) || File.Exists(configuration["Deployment:ValidationMarkerPath"]);
     }
 
     public Task InvokeAsync(HttpContext context)

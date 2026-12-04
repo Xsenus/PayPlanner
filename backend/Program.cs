@@ -27,7 +27,7 @@ using System.Text;
 using System.Text.Json.Serialization;
 
 var builder = WebApplication.CreateBuilder(args);
-var deploymentValidationPending = DeploymentStartupValidationGuard.IsPending(builder.Configuration);
+var deploymentValidationPending = DeploymentStartupValidationGuard.IsPending(builder.Configuration, AppContext.BaseDirectory);
 var urlsEnv = Environment.GetEnvironmentVariable("ASPNETCORE_URLS");
 var urlsCfg = builder.Configuration["urls"] ?? builder.Configuration["Urls"];
 var effectiveUrls = !string.IsNullOrWhiteSpace(urlsEnv)

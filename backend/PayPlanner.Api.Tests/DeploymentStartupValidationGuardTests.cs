@@ -34,24 +34,43 @@ public sealed class DeploymentStartupValidationGuardTests
         Assert.Equal("no-store", context.Response.Headers.CacheControl.ToString());
     }
 
-    [Fact]
-    public async Task OnlyAnExistingValidationMarkerActivatesTheGuard()
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    public async Task InstallerAndConfiguredMarkersIndependentlyActivateTheGuard(
+        bool installerMarkerPresent, bool configuredMarkerPresent, bool expected)
     {
-        var path = Path.Combine(Path.GetTempPath(), $"pp-startup-validation-{Guid.NewGuid():N}");
+        var temp = Directory.CreateTempSubdirectory("pp-startup-validation-").FullName;
+        var backendPath = Directory.CreateDirectory(Path.Combine(temp, "backend")).FullName;
+        var installerMarker = Path.Combine(temp, ".deploy-validation-pending");
+        var configuredMarker = Path.Combine(temp, "configured-marker");
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Deployment:ValidationMarkerPath"] = path
+            ["Deployment:ValidationMarkerPath"] = configuredMarker
         }).Build();
 
         try
         {
-            Assert.False(DeploymentStartupValidationGuard.IsPending(configuration));
-            await File.WriteAllTextAsync(path, "test\n");
-            Assert.True(DeploymentStartupValidationGuard.IsPending(configuration));
+            if (installerMarkerPresent)
+            {
+                await File.WriteAllTextAsync(installerMarker, "installer");
+            }
+
+            if (configuredMarkerPresent)
+            {
+                await File.WriteAllTextAsync(configuredMarker, "configured");
+            }
+
+            Assert.Equal(expected, DeploymentStartupValidationGuard.IsPending(configuration, backendPath));
         }
         finally
         {
-            File.Delete(path);
+            File.Delete(installerMarker);
+            File.Delete(configuredMarker);
+            Directory.Delete(backendPath);
+            Directory.Delete(temp);
         }
     }
 }
