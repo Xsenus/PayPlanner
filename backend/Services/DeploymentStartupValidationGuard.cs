@@ -54,7 +54,7 @@ public sealed class DeploymentStartupValidationBarrier(IConfiguration configurat
         }
     }
 
-    internal void DeferHostedServices(IServiceCollection services, int firstBackgroundService)
+    public void DeferHostedServices(IServiceCollection services, int firstBackgroundService)
     {
         var end = services.Count;
         var previousWorkerStart = Task.CompletedTask;
