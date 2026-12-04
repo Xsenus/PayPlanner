@@ -907,11 +907,14 @@ public partial class ProviderSpecificSqlTests
         var scheduleStart = taskSource.IndexOf("public async Task<ActionResult<object>> BulkUpdateTasks(", StringComparison.Ordinal);
         var scheduleEnd = taskSource.IndexOf("public async Task<ActionResult<object>> PreviewTaskBilling(", scheduleStart, StringComparison.Ordinal);
         Assert.True(scheduleStart >= 0 && scheduleEnd > scheduleStart);
-        AssertOrdered(taskSource[scheduleStart..scheduleEnd], ".Take(500)", "var scheduleTransaction = settings.RestrictExecutorDeadlineChanges && hasDueAtChange",
-            "BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)", "if (scheduleTransaction is not null)", "if (_db.Database.IsNpgsql())",
+        AssertOrdered(taskSource[scheduleStart..scheduleEnd], ".Take(500)",
+            "var updateTransaction = (settings.RestrictExecutorDeadlineChanges && hasDueAtChange) || cancellation.Reason is not null",
+            "BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)", "if (updateTransaction is not null)", "if (_db.Database.IsNpgsql())",
             "ids = await BuildVisibleTaskBaseQuery(access).Where(task => ids.Contains(task.Id))",
             ".Select(task => task.Id).ToListAsync(ct)", "if (ids.Count > 0)", "ANY({ids.ToArray()}) ORDER BY",
-            "access = await GetTaskAccessAsync(ct)", "BuildVisibleTasksQuery(access)", ".Where(task => ids.Contains(task.Id))");
+            "access = await GetTaskAccessAsync(ct)", "return Forbid();", "BuildVisibleTasksQuery(access)", ".Where(task => ids.Contains(task.Id))",
+            "if (becameCancelled) AddCancellationHistory(entity, access, cancellation.Reason)",
+            "await _db.SaveChangesAsync(ct)", "await updateTransaction.CommitAsync(ct)");
         Approve("backend/Controllers/TasksController.cs", taskSource, "BulkUpdateTasks", scheduleStart, scheduleEnd,
             ["""await _db.Database.SqlQuery<int>($"SELECT 1 FROM \"TaskJournalItems\" WHERE \"Id\" = ANY({ids.ToArray()}) ORDER BY \"Id\" FOR UPDATE").ToListAsync(ct);"""]);
 
