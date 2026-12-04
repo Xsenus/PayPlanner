@@ -798,5 +798,138 @@ class AnnualActAdmissionTests(unittest.TestCase):
         self.assertTrue(all(sql.startswith('SELECT to_json(count(*)) FROM "') for sql in calls))
 
 
+class AndreyPostgres18Tests(unittest.TestCase):
+    def test_postgres18_replays_only_the_exact_additional_constraint(self):
+        review = proof.reviewed_unified('+' + proof.ANDREY_LAST_MIGRATION)
+        migrations = '+'.join(review['migrationIds'])
+        delta = proof.reviewed_unified_delta(review)
+        before = dict(schemaColumns=[], migrationRows=[], schemaObjects={
+            key: [] for key in delta if key not in ['columns', 'migrations']
+        })
+        before['schemaObjects']['relations'].append(dict(name='__EFMigrationsHistory', owner='test_role'))
+        after = copy.deepcopy(before)
+        after.update(schemaColumns=delta['columns']['added'], migrationRows=delta['migrations']['added'])
+        for key in after['schemaObjects']:
+            for index, row in enumerate(delta[key]['added'], start=1):
+                item = dict(row)
+                if 'owner' in item:
+                    item['owner'] = 'test_role'
+                if key == 'triggers' and item['name'].startswith('__internal_fk_trigger_'):
+                    name = 'RI_ConstraintTrigger_' + item['name'][-3] + '_' + str(index)
+                    item['definition'] = item['definition'].replace(item['name'], name)
+                    item['name'] = name
+                after['schemaObjects'][key].append(item)
+        old_digest = proof.unified_schema_digest(migrations, 170006)
+        new_digest = proof.unified_schema_digest(migrations, 180006)
+        proof.compare_payment_attempt_schema(before, after, old_digest)
+        with self.assertRaisesRegex(AssertionError, 'Unexpected migration schema'):
+            proof.compare_payment_attempt_schema(before, after, new_digest)
+
+        constraint = dict(table='TaskJournalParticipants', name='TaskJournalParticipants_IsObserverSubscription_not_null',
+                          definition='NOT NULL "IsObserverSubscription"', validated=True, deferrable=False, deferred=False)
+        after['schemaObjects']['constraints'].append(constraint)
+        proof.compare_payment_attempt_schema(before, after, new_digest)
+        with self.assertRaisesRegex(AssertionError, 'Unexpected migration schema'):
+            proof.compare_payment_attempt_schema(before, after, old_digest)
+
+        for field, value in [('name', 'other_not_null'), ('table', 'Invoices'), ('definition', 'NOT NULL "Other"'),
+                             ('validated', False), ('deferrable', True), ('deferred', True)]:
+            with self.subTest(field=field):
+                changed = copy.deepcopy(after)
+                changed['schemaObjects']['constraints'][-1][field] = value
+                with self.assertRaisesRegex(AssertionError, 'Unexpected migration schema'):
+                    proof.compare_payment_attempt_schema(before, changed, new_digest)
+        extra = copy.deepcopy(after)
+        extra['schemaObjects']['constraints'].append(dict(constraint))
+        with self.assertRaisesRegex(AssertionError, 'Unexpected migration schema'):
+            proof.compare_payment_attempt_schema(before, extra, new_digest)
+        changed = copy.deepcopy(after)
+        column = next(row for row in changed['schemaColumns'] if row['table'] == constraint['table']
+                      and row['name'] == 'IsObserverSubscription')
+        column['nullable'] = True
+        with self.assertRaisesRegex(AssertionError, 'Unexpected migration schema'):
+            proof.compare_payment_attempt_schema(before, changed, new_digest)
+
+class InstalledAndreyTests(unittest.TestCase):
+    compare = DatabaseProofTests.compare
+    refresh_proof_pair = DatabaseProofTests.refresh_proof_pair
+    add_seed = DatabaseProofTests.add_seed
+
+    def setUp(self):
+        DatabaseProofTests.setUp(self)
+        DatabaseProofTests.configure_installed_catalog(self, annual=True)
+        self.plan = proof.read_json(Path(__file__).with_name('deployment-baseline-andrey-installed.json'))
+        self.before.update(migrationRows=self.plan['expectedBaselineMigrationRows'], serverVersionNum=180006)
+        self.before['controls']['migrations'] = self.plan['expectedBaselineMigrations']
+        self.before['schemaObjects']['relations'] = [dict(name='__EFMigrationsHistory', owner='test_role')]
+        delta = proof.reviewed_unified_delta(proof.reviewed_unified('+'+proof.ANDREY_LAST_MIGRATION))
+        tables = sorted(set(proof.unified_existing_tables(delta)+proof.unified_new_tables(delta)))
+        self.before['unifiedProjectionColumns'] = {table: ['Id'] for table in tables}
+        self.before['unifiedFingerprints'] = [dict(table=table, count=1, hash='e'*32) for table in tables]
+        installed_columns = {row['table'] for row in self.before['schemaColumns']}
+        self.before['schemaColumns'].extend(dict(table=table, name='Id') for table in tables if table not in installed_columns)
+        schema = [self.before['schemaColumns'],self.before['schemaObjects']]
+        patcher = patch.object(proof, 'ANDREY_INSTALLED_SCHEMA_SHA256', hashlib.sha256(proof.canonical(schema).encode()).hexdigest())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.refresh_proof_pair()
+
+    def test_no_migrations_or_release_seeds_required_for_the_installed_catalog(self):
+        self.assertEqual(proof.validate_candidate_plan(self.plan), [])
+        for phase in ['unchanged','startup']:
+            result = self.compare(phase)
+            self.assertEqual(result['migrationBaselineCount'], 267)
+            self.assertTrue(result['releaseCatalogUnchanged'])
+
+    def test_rejects_changes_even_when_both_schema_observations_contain_them(self):
+        for mutate in [lambda state: state['schemaObjects']['constraints'].pop(),
+                       lambda state: state['schemaObjects']['constraints'].append('extra'),
+                       lambda state: state['schemaObjects']['relations'][0].update(owner='other_role')]:
+            original = copy.deepcopy(self.before)
+            mutate(self.before)
+            self.refresh_proof_pair()
+            with self.assertRaisesRegex(AssertionError, 'Installed Andrey schema or ownership differs'):
+                self.compare('startup')
+            self.before = original
+
+    def test_rejects_schema_permissions_data_or_catalog_changes_between_boundaries(self):
+        for mutate, error in [
+            (lambda state: state['schemaObjects'].update(policies=[{'roles':['other_role']}]), 'Unexpected schema mutation'),
+            (lambda state: state['schemaObjects']['relations'][0].update(owner='other_role'), 'Unexpected schema mutation'),
+            (lambda state: state.update(serverVersionNum=180007), 'version changed'),
+            (lambda state: state['unifiedFingerprints'][0].update(hash='f'*32), 'rows changed|outbox changed'),
+            (lambda state: state['fingerprints'][0].update(hash='f'*32), 'Protected rows'),
+            (lambda state: state['releaseRows'][0].update(Title='Changed'), 'Release catalog changed'),
+            (lambda state: state['migrationRows'][-1].update(ProductVersion='unexpected'), 'Migration history'),
+        ]:
+            with self.subTest(error=error):
+                self.refresh_proof_pair()
+                mutate(self.after)
+                with self.assertRaisesRegex(AssertionError, error):
+                    self.compare('startup')
+
+    def test_only_separately_reviewed_release_seeds_are_accepted_at_startup(self):
+        self.add_seed()
+        self.plan['expectedReleaseCatalogSha256'] = 'f'*64
+        with self.assertRaisesRegex(AssertionError, 'Reviewed installed Andrey baseline differs'):
+            self.compare('startup')
+        # Model the next approval, pinning the reviewed catalog and exact seed.
+        next_review = hashlib.sha256(proof.canonical(self.plan).encode()).hexdigest()
+        with patch.object(proof, 'ANDREY_INSTALLED_BASELINE_SHA256', next_review):
+            result = self.compare('startup')
+            self.assertEqual(result['reviewedReleaseSeeds'], 1)
+            self.assertEqual(result['migrationBaselineCount'], 267)
+            with self.assertRaisesRegex(AssertionError, 'Release catalog changed before startup'):
+                self.compare('unchanged')
+            original = copy.deepcopy(self.after)
+            self.after['releaseItems'][-1]['Text'] = 'Unreviewed text'
+            with self.assertRaisesRegex(AssertionError, 'New release item content/order differs'):
+                self.compare('startup')
+            self.after = original
+            self.after['releaseRows'][0]['Title'] = 'Changed published title'
+            with self.assertRaisesRegex(AssertionError, 'Previously published/manual release row changed'):
+                self.compare('startup')
+
+
 if __name__ == '__main__':
     unittest.main()

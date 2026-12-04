@@ -14,6 +14,8 @@ const unifiedFirstMigration = '20261130180407_AddContractTerminationProcessesPos
 const unifiedReviewSha = '7c59cd1631149441035d240fc2f50a6b928e99052100c6e07f064adfc0f0e3bc';
 const andreyReviewSha = '53a0947304176aebb049b8b87f200d5425635a4a435357d246747c3ca9c097a8';
 const andreyLastMigration = '20261203153001_AddTaskObserverSubscriptionsPostgres';
+export const andreyInstalledRevision = '0ebcb3ca06ef55dcc81df6cf7d9b1d8701c15c60';
+const andreyInstalledBaselineSha = 'f8d2f5392235ed58c1994af69a6787b298ebbc96bb3faba88d10b838443b5404';
 const canonicalHash = value => sha256(canonicalBytes(value).subarray(0, -1));
 
 export function fileHash(path) {
@@ -61,6 +63,11 @@ export function reviewedActAnnual(root) {
 }
 
 export function validateReviewedBaseline(baseline, root) {
+  if (baseline.previousRevision === andreyInstalledRevision) {
+    assert.equal(canonicalHash(baseline), andreyInstalledBaselineSha, 'Reviewed installed Andrey baseline differs');
+    assert.equal(baseline.expectedMigration, null, 'Installed Andrey baseline requires a release without new migrations');
+    return;
+  }
   if (baseline.expectedMigration?.startsWith(unifiedFirstMigration + '+')) {
     const andrey = baseline.expectedMigration.endsWith('+' + andreyLastMigration);
     const profile = andrey ? 'andrey' : 'unified';
@@ -169,8 +176,18 @@ export function createPlan({ root, archive, revision, operator, env = process.en
   const andreyBaselinePath = join(root, 'scripts/deployment-baseline-andrey.json');
   const candidateCatalog = join(root, env.OUT_DIR || 'out', 'be', 'AppReleases', 'releases.json');
   const andrey = existsSync(andreyBaselinePath) ? JSON.parse(readFileSync(andreyBaselinePath, 'utf8')) : null;
-  const baseline = andrey && existsSync(candidateCatalog) && fileHash(candidateCatalog) === andrey.expectedReleaseCatalogSha256
-    ? andrey : JSON.parse(readFileSync(baselinePath, 'utf8'));
+  let baseline;
+  if (operator.expectedPreviousRevision === andreyInstalledRevision) {
+    const path = join(root, 'scripts/deployment-baseline-andrey-installed.json');
+    baseline = JSON.parse(readFileSync(path, 'utf8'));
+    assert.equal(baseline.previousRevision, operator.expectedPreviousRevision, 'Reviewed installed revision differs');
+  } else {
+    baseline = andrey && existsSync(candidateCatalog) && fileHash(candidateCatalog) === andrey.expectedReleaseCatalogSha256
+      ? andrey : JSON.parse(readFileSync(baselinePath, 'utf8'));
+    if (operator.expectedPreviousRevision !== undefined) {
+      assert.equal(baseline.previousRevision, operator.expectedPreviousRevision, 'No reviewed baseline for the requested source revision');
+    }
+  }
   assert.equal(baseline.expectedProtectedTables.length, 16);
   assert.equal(baseline.expectedAddedProtectedTables.length, 0);
   validateReviewedBaseline(baseline, root);

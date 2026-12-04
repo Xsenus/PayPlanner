@@ -62,7 +62,8 @@ if current_baseline:
         '44f4fcb57aec41e03d64c272b03cbe0ed61c9729':'3dbbec17018cc97890521ac6af47585fe5c2e6a525d8256baf724f34d35b8a09',
         '44e2f153634a2d38d8c2a46b78ab278e86c1a7f7':'7f5abb3ce7051e8af8d44a2ae7a3bcbaa6ffe14ac5a15715eebefc672a442966',
         '7b2a1da78b976c3e0b6f8b1e8613d9576e0e0359':'c2c25d37f45baa3952648274eaceeb5b49419e93e313eaa320ce4cb0b0407150',
-        '0132ebfd3a296dce168756cf5735f2a25a500d3c':'8e20d2882de30f0bda2da30499d02b86b06ba1f06927e4d99bef78725cb87863'}
+        '0132ebfd3a296dce168756cf5735f2a25a500d3c':'8e20d2882de30f0bda2da30499d02b86b06ba1f06927e4d99bef78725cb87863',
+        '0ebcb3ca06ef55dcc81df6cf7d9b1d8701c15c60':'f8d2f5392235ed58c1994af69a6787b298ebbc96bb3faba88d10b838443b5404'}
     if isinstance(c['expectedMigration'],str) and c['expectedMigration'].startswith('20261130180407_AddContractTerminationProcessesPostgreSql+'):
         baseline_hash='df5a49296dcd7c017a2993d1b55f9d6e502ba68e7c7bc3781291328005858b85' if c['expectedMigration'].endswith('+20261203153001_AddTaskObserverSubscriptionsPostgres') else '61f67ba93a32e57debe9dd873c0ca78ccb744f09c2e3687642981f060db14951'
         accepted_baselines={'0132ebfd3a296dce168756cf5735f2a25a500d3c':baseline_hash}
@@ -144,13 +145,14 @@ space_at_least() { [[ "$(df --output=avail -B1 "$APP" | tail -n 1)" -ge "$1" ]];
 file_sha() { sha256sum -- "$1" | cut -d ' ' -f 1; }
 db_proof() {
   if [[ "$1" == "$BACKUP/database-before.json" || "$1" == "$BACKUP/database-active.json" ]]; then
-    python3 "$DB_PROOF" "$1" > "$1.summary.private.json" || return "$?"
+    PAYPLANNER_DEPLOY_SOURCE_REVISION="$OLD" python3 "$DB_PROOF" "$1" > "$1.summary.private.json" || return "$?"
   else
-    python3 "$DB_PROOF" "$1" "$BACKUP/database-before.json" > "$1.summary.private.json" || return "$?"
+    PAYPLANNER_DEPLOY_SOURCE_REVISION="$OLD" python3 "$DB_PROOF" "$1" "$BACKUP/database-before.json" > "$1.summary.private.json" || return "$?"
   fi
-  python3 - "$PLAN" "$1" <<'PY'
-import json,sys
-c,p=(json.load(open(n,encoding='utf-8')) for n in sys.argv[1:])
+  python3 -B - "$PLAN" "$1" "$DB_PROOF" <<'PY'
+import importlib.util,json,sys
+plan,snapshot,proof_path=sys.argv[1:]
+c,p=(json.load(open(n,encoding='utf-8')) for n in [plan,snapshot])
 assert sorted(r['table'] for r in p['fingerprints'])==sorted(c['expectedProtectedTables']+c['expectedAddedProtectedTables'])
 if p['baselineSha256'] is None:
  import hashlib
@@ -158,6 +160,10 @@ if p['baselineSha256'] is None:
  assert hashlib.sha256(json.dumps(p['controls']['migrations'],sort_keys=True,separators=(',',':')).encode()).hexdigest()==c['expectedBaselineMigrationIdsSha256']
  assert p['migrationRows']==c['expectedBaselineMigrationRows'],'Full installed migration rows/ProductVersion differ; no rebaseline/startup permitted'
  assert all(type(v) is int and v>=0 for v in p['newPolicyNonNullCounts'].values()),'Expected installed nullable policy columns required'
+ spec=importlib.util.spec_from_file_location('database_proof',proof_path)
+ proof=importlib.util.module_from_spec(spec);spec.loader.exec_module(proof)
+ if c['previousRevision']==proof.ANDREY_INSTALLED_REVISION:
+  proof.validate_installed_andrey_source(p)
 assert all(p['controls'][n]==0 for n in ['legacyActive','pendingContractor','invalidIndexes','invalidConstraints'])
 PY
 }

@@ -7,6 +7,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { gzipSync } from 'node:zlib';
+import { andreyInstalledRevision } from './prepare-deployment-plan.mjs';
 import { configuration, connectionArguments, createPrivateDirectory, deploy, haltCommand, haltDeployment, linuxFiles, nativeRun, nativeStream, redact, shellQuote, trustedHostLine, validatePrivateRecovery } from './windows-vps-deploy.mjs';
 
 const sha = 'a'.repeat(40);
@@ -129,7 +130,8 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
   const script = state.calls[preflight].options.input;
   const preflightTransfer = state.calls.find(call => call.tool === 'scp.exe' && call.args.at(-1).includes('/tmp/payplanner-preflight-'));
   assert.ok(preflightTransfer, 'Linux checks must receive their files before they run');
-  for (const name of ['deployment-baseline.json', 'deployment-baseline-current.json', 'deployment-baseline-act-annual.json', 'deployment-baseline-unified.json']) {
+  for (const name of ['deployment-baseline.json', 'deployment-baseline-current.json', 'deployment-baseline-act-annual.json',
+    'deployment-baseline-unified.json', 'deployment-baseline-andrey-installed.json']) {
     assert.ok(preflightTransfer.args.some(arg => basename(arg) === name), name + ' is required by the Linux database proof tests');
     assert.ok(script.includes('  ' + name + '\n'), name + ' must be verified after transfer');
   }
@@ -152,6 +154,23 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
   assert.ok(existsSync(join(evidence, 'offsite-verified.json')));
   assert.ok(state.calls.some(call => call.args.at(-1).startsWith('rm -rf -- ') && state.calls.indexOf(call) < upload));
   assert.ok(!existsSync(state.directory()));
+});
+
+test('delivers the reviewed Andrey evidence to the Linux installer from the Windows snapshot', async t => {
+  const { config } = fixture(t);
+  const state = harness(config);
+  const prepare = state.options.prepare;
+  state.options.prepare = () => {
+    const prepared = prepare();
+    prepared.plan.previousRevision = andreyInstalledRevision;
+    prepared.plan.expectedMigration = null;
+    return prepared;
+  };
+  await deploy(config, state.options);
+  const controls = state.calls.find(call => call.tool === 'scp.exe' && call.args.at(-1).includes('/tmp/payplanner-control-'));
+  for (const name of ['deploy-andrey-review.json', 'deploy-andrey-delta.json']) {
+    assert.ok(controls.args.includes(join(state.directory(), name)));
+  }
 });
 
 test('a failed Linux gate blocks archive transfer and installation, preserves native failure and cleans credentials', async t => {

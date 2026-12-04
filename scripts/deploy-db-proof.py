@@ -13,6 +13,14 @@ UNIFIED_FIRST_MIGRATION='20261130180407_AddContractTerminationProcessesPostgreSq
 UNIFIED_REVIEW_SHA256='7c59cd1631149441035d240fc2f50a6b928e99052100c6e07f064adfc0f0e3bc'
 ANDREY_REVIEW_SHA256='53a0947304176aebb049b8b87f200d5425635a4a435357d246747c3ca9c097a8'
 ANDREY_LAST_MIGRATION='20261203153001_AddTaskObserverSubscriptionsPostgres'
+ANDREY_POSTGRES18_DELTA_SHA256='f9a33d0fc8e7036e86420a6f7342d21620581d9d3e642044db559c81725461c7'
+ANDREY_INSTALLED_REVISION='0ebcb3ca06ef55dcc81df6cf7d9b1d8701c15c60'
+ANDREY_INSTALLED_BASELINE_SHA256='f8d2f5392235ed58c1994af69a6787b298ebbc96bb3faba88d10b838443b5404'
+ANDREY_INSTALLED_SCHEMA_SHA256='96f9898d796d9b2d58be0b22d60a86a31817cff168bbd458f5525e40dabd6b66'
+BASELINE_KEYS=('expectedProtectedTables','minimumRemainingBytes','policy','previousRevision',
+ 'expectedPreviousApiSha256','expectedPreviousMigrationsSha256','expectedMigration',
+ 'expectedAddedProtectedTables','expectedBaselineMigrations','expectedBaselineMigrationRows',
+ 'expectedBaselineMigrationIdsSha256','expectedReleaseCatalogSha256','expectedReleaseSeeds')
 ANDREY_EXTRA_TABLES=['NotificationDeliveries','TaskJournalItems','TaskJournalParticipants','TaskStatusNotificationOutboxes','UserNotifications']
 UNIFIED_EXISTING_TABLES=['ClientBalanceTransactions','MaxOutboxMessages']
 ACT_ANNUAL_NEW_TABLES=['ActAnnualNumberCounters','ActCreateReceipts']
@@ -94,14 +102,17 @@ def reviewed_migration_ids(value):
  return ids
 
 def validate_candidate_plan(plan):
+ if plan.get('previousRevision')==ANDREY_INSTALLED_REVISION:
+  baseline={key:plan[key] for key in BASELINE_KEYS}
+  need(hashlib.sha256(canonical(baseline).encode()).hexdigest()==ANDREY_INSTALLED_BASELINE_SHA256,
+       'Reviewed installed Andrey baseline differs')
+  need(plan['expectedMigration'] is None,'Installed Andrey baseline requires a release without new migrations')
+  reviewed_unified_delta(reviewed_unified('+'+ANDREY_LAST_MIGRATION))
+  return []
  ids=reviewed_migration_ids(plan['expectedMigration'])
  if is_unified_migration_list(plan['expectedMigration']):
   review=reviewed_unified(plan['expectedMigration'])
-  baseline_keys=('expectedProtectedTables','minimumRemainingBytes','policy','previousRevision',
-    'expectedPreviousApiSha256','expectedPreviousMigrationsSha256','expectedMigration',
-    'expectedAddedProtectedTables','expectedBaselineMigrations','expectedBaselineMigrationRows',
-    'expectedBaselineMigrationIdsSha256','expectedReleaseCatalogSha256','expectedReleaseSeeds')
-  baseline={key:plan[key] for key in baseline_keys}
+  baseline={key:plan[key] for key in BASELINE_KEYS}
   need(hashlib.sha256(canonical(baseline).encode()).hexdigest()==review['baselineCanonicalSha256'],
        'Reviewed unified baseline differs')
   reviewed_unified_delta(review)
@@ -228,8 +239,7 @@ def unified_added_columns(delta):
          if row['table'] in unified_existing_tables(delta) and (row['table'],row['name']) not in
          {(old['table'],old['name']) for old in delta['columns']['removed']}]
 
-def compare_unified_rows(a,b,delta,migrated):
- protected=unified_existing_tables(delta)
+def compare_unified_fingerprints(a,b,protected):
  for table in protected:
   columns=[column['name'] for column in a['schemaColumns'] if column['table']==table]
   need(columns and a['unifiedProjectionColumns'].get(table)==columns,'Complete unified row projection required: '+table)
@@ -238,6 +248,9 @@ def compare_unified_rows(a,b,delta,migrated):
       and len(a['unifiedFingerprints'])==len(protected)
       and {row['table'] for row in a['unifiedFingerprints']}==set(protected)
       and a['unifiedFingerprints']==b['unifiedFingerprints'],'Existing client balances or message outbox changed')
+
+def compare_unified_rows(a,b,delta,migrated):
+ compare_unified_fingerprints(a,b,unified_existing_tables(delta))
  for key,expected in (
      ('unifiedNewTableCounts',set(unified_new_tables(delta))),
      ('unifiedNewColumnCounts',{table+'.'+column for table,column in unified_added_columns(delta)})):
@@ -268,6 +281,22 @@ def compare_payment_attempt_schema(a,b,expected=PAYMENT_ATTEMPT_DELTA_SHA256):
     row['owner']='__migration_owner__'
   change['added'].sort(key=canonical)
  need(hashlib.sha256(canonical(delta).encode()).hexdigest()==expected,'Unexpected migration schema or history delta')
+
+def is_postgres18(version):
+ return type(version) is int and 180000<=version<190000
+
+def unified_schema_digest(migrations,server_version):
+ # PostgreSQL 18 records the new NOT NULL column as its own constraint.
+ # Pin the complete measured delta so an omitted or extra constraint is fatal.
+ if is_andrey_review(migrations) and is_postgres18(server_version):
+  return ANDREY_POSTGRES18_DELTA_SHA256
+ return reviewed_unified(migrations)['schemaDeltaSha256']
+
+def validate_installed_andrey_source(snapshot):
+ need(is_postgres18(snapshot.get('serverVersionNum')),'Installed Andrey baseline requires PostgreSQL 18')
+ schema=[snapshot['schemaColumns'],snapshot['schemaObjects']]
+ need(hashlib.sha256(canonical(schema).encode()).hexdigest()==ANDREY_INSTALLED_SCHEMA_SHA256,
+      'Installed Andrey schema or ownership differs')
 
 def compare_releases(a,b,plan,phase):
  need(a['releaseSeen']==b['releaseSeen'],'Release read markers changed during read-only delivery')
@@ -307,13 +336,19 @@ def compare(plan_path,a_path,b_path,phase):
  candidate=len(admitted_ids)==18
  annual=admitted_ids==[ACT_ANNUAL_MIGRATION]
  unified=is_unified_migration_list(plan['expectedMigration'])
+ andrey_installed=plan.get('previousRevision')==ANDREY_INSTALLED_REVISION
  need(a['schemaVersion']==b['schemaVersion']==2 and a['baselineSha256'] is None,'Immutable stopped baseline required')
  need(b['baselineSha256']==digest(a_path),'Later proof not bound to exact baseline bytes')
+ need(a.get('serverVersionNum')==b.get('serverVersionNum'),'PostgreSQL version changed during delivery')
+ if andrey_installed:
+  validate_installed_andrey_source(a)
+  delta=reviewed_unified_delta(reviewed_unified('+'+ANDREY_LAST_MIGRATION))
+  compare_unified_fingerprints(a,b,sorted(set(unified_existing_tables(delta)+unified_new_tables(delta))))
  need(a['fingerprints']==b['fingerprints'],'Protected rows/counts/all-column contents changed')
  need(a['projectionColumns']==b['projectionColumns'],'Pinned all-column projection changed')
  migrated=phase=='startup' and bool(admitted_ids)
  am=a['controls']['migrations']
- post_annual=(not admitted_ids or unified) and len(plan['expectedBaselineMigrations'])==228
+ post_annual=andrey_installed or ((not admitted_ids or unified) and len(plan['expectedBaselineMigrations'])==228)
  post_candidate=((not admitted_ids or annual) and len(am)==227) or post_annual
  history=plan['expectedMigration']==PAYMENT_AND_HISTORY_MIGRATIONS or candidate or post_candidate
  if candidate:compare_candidate_rows(a,b,migrated)
@@ -332,14 +367,14 @@ def compare(plan_path,a_path,b_path,phase):
    need(a['chatHistoryNonDefaults'] is None,'Unexpected pre-existing history columns')
    need(b['chatHistoryNonDefaults']==(0 if migrated else None),'Existing personal history state changed')
  if migrated:
-  if unified:expected_schema=reviewed_unified(plan['expectedMigration'])['schemaDeltaSha256']
+  if unified:expected_schema=unified_schema_digest(plan['expectedMigration'],a.get('serverVersionNum'))
   elif annual:expected_schema=reviewed_act_annual()['schemaDeltaSha256']
   elif candidate:expected_schema=reviewed_candidate()['schemaDeltaSha256']
   else:expected_schema=PAYMENT_AND_HISTORY_DELTA_SHA256 if history else PAYMENT_ATTEMPT_DELTA_SHA256
   compare_payment_attempt_schema(a,b,expected_schema)
  else:need(a['schemaColumns']==b['schemaColumns'] and a['schemaObjects']==b['schemaObjects'],'Unexpected schema mutation')
  need({k:v for k,v in a['controls'].items() if k!='migrations'}=={k:v for k,v in b['controls'].items() if k!='migrations'},'Protected financial/integrity controls changed')
- expected_migration_count=228 if post_annual else 227 if post_candidate else 209
+ expected_migration_count=267 if andrey_installed else 228 if post_annual else 227 if post_candidate else 209
  need(len(am)==expected_migration_count and am==plan['expectedBaselineMigrations'],'Baseline is not the accepted installed migration catalog')
  need(hashlib.sha256(json.dumps(am,sort_keys=True,separators=(',',':')).encode()).hexdigest()==plan['expectedBaselineMigrationIdsSha256'],'Baseline migration catalog pin differs')
  need(len(a['migrationRows'])==len(am) and a['migrationRows']==plan['expectedBaselineMigrationRows'],'Full baseline migration rows/ProductVersion must remain exact')
@@ -366,16 +401,18 @@ def main():
  need(len(sys.argv) in [2,3],'Expected output path and optional immutable baseline')
  baseline=read_json(sys.argv[2]) if len(sys.argv)==3 else None
  baseline_sha=digest(sys.argv[2]) if baseline is not None else None
+ andrey_installed=os.environ.get('PAYPLANNER_DEPLOY_SOURCE_REVISION')==ANDREY_INSTALLED_REVISION
 
  def sql_literal(value):return "'"+value.replace("'","''")+"'"
  def sql_ident(value):return '"'+value.replace('"','""')+'"'
-
 
  PSQL=['sudo','-n','-u','postgres','psql','-X','-q','-At','-v','ON_ERROR_STOP=1','-d','payplanner']
  def query(sql):
   r=subprocess.run(PSQL,input="BEGIN READ ONLY; SET LOCAL statement_timeout='30s'; SET LOCAL lock_timeout='2s'; SET LOCAL jit=off;\n"+sql+'\nCOMMIT;',text=True,capture_output=True,timeout=45)
   if r.returncode:raise RuntimeError(r.stderr[:1500])
   return [json.loads(x) for x in r.stdout.splitlines() if x.strip()]
+ server_version=query("SELECT to_json(current_setting('server_version_num')::int);")[0]
+ if andrey_installed:need(is_postgres18(server_version),'Installed Andrey baseline requires PostgreSQL 18')
  tables=query('''SELECT to_json(c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='r' AND (c.relname IN ('TaskJournalItems','Payments','PaymentResponsibles','PaymentRemainderTransfers','MoneyOperations','Invoices') OR c.oid IN (SELECT conrelid FROM pg_constraint WHERE contype='f' AND confrelid='"TaskJournalItems"'::regclass)) AND c.relname NOT IN ('GoogleCalendarSyncLogs','YandexCalendarSyncLogs','UserNotifications','InternalChatMessages','InternalChatThreads') ORDER BY c.relname;''')
  assert {'TaskJournalItems','GoogleCalendarTaskLinks','YandexCalendarTaskLinks','Payments','MoneyOperations','Invoices'}.issubset(tables)
  # Keep the original dynamically discovered protected set; add the two affected document tables.
@@ -394,14 +431,16 @@ def main():
  schema_objects['types']=query('''SELECT jsonb_build_object('name',t.typname,'kind',t.typtype,'baseType',format_type(t.typbasetype,t.typtypmod),'notNull',t.typnotnull,'default',t.typdefault,'owner',pg_get_userbyid(t.typowner),'enumLabels',(SELECT jsonb_agg(e.enumlabel ORDER BY e.enumsortorder) FROM pg_enum e WHERE e.enumtypid=t.oid)) FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace WHERE n.nspname='public' ORDER BY t.typname;''')
  migration_rows=query('''SELECT to_jsonb(h) FROM "__EFMigrationsHistory" h ORDER BY "MigrationId";''')
  unified_columns,unified_counts,unified_table_counts={},{},{}
- if pathlib.Path(__file__).with_name('deploy-unified-review.json').is_file():
+ if andrey_installed or pathlib.Path(__file__).with_name('deploy-unified-review.json').is_file():
   profile='+'+ANDREY_LAST_MIGRATION if pathlib.Path(__file__).with_name('deploy-andrey-review.json').is_file() else None
   delta=reviewed_unified_delta(reviewed_unified(profile))
   # The original 16-table scope stays exact. The newly linked task tables
   # have their own complete empty-data proof at the startup boundary.
   known_new_tables=unified_new_tables(delta)
   tables=sorted(set(tables)-set(known_new_tables))
-  for table in unified_existing_tables(delta):
+  unified_tables=unified_existing_tables(delta)
+  if andrey_installed:unified_tables=sorted(set(unified_tables+known_new_tables))
+  for table in unified_tables:
    observed=[column['name'] for column in schema_columns if column['table']==table]
    unified_columns[table]=observed if baseline is None else baseline['unifiedProjectionColumns'][table]
   for table in known_new_tables:
@@ -451,7 +490,7 @@ def main():
  assert controls['legacyActive']==controls['pendingContractor']==controls['invalidIndexes']==controls['invalidConstraints']==0
  out=dict(schemaVersion=2,utc=datetime.datetime.now(datetime.timezone.utc).isoformat(),fingerprints=checks,controls=controls,baselineSha256=baseline_sha,projectionColumns=projection_columns,chatProjectionColumns=chat_columns,chatFingerprints=chat_checks,chatHistoryNonDefaults=history_non_defaults,supplementalProjectionColumns=supplemental_columns,supplementalFingerprints=supplemental_checks,candidateDefaultCounts=candidate_defaults,candidateNewTableCounts=candidate_new_tables,actAnnualNewTableCounts=act_annual_counts,actAnnualProjectionColumns=act_annual_columns,actAnnualFingerprints=act_annual_checks,schemaColumns=schema_columns,schemaObjects=schema_objects,migrationRows=migration_rows,newPolicyNonNullCounts=policy_non_null,releaseRows=release_rows,releaseItems=release_items,releaseSeen=release_seen)
  out.update(unifiedProjectionColumns=unified_columns,unifiedFingerprints=unified_checks,
-            unifiedNewTableCounts=unified_table_counts,unifiedNewColumnCounts=unified_counts)
+            unifiedNewTableCounts=unified_table_counts,unifiedNewColumnCounts=unified_counts,serverVersionNum=server_version)
  target=pathlib.Path(sys.argv[1]);target.write_text(json.dumps(out,indent=2));os.chmod(target,0o600)
  print(json.dumps(dict(tables=len(checks),tasks=next(t['count'] for t in checks if t['table']=='TaskJournalItems'),calendarLinks=sum(t['count'] for t in checks if t['table'] in ('GoogleCalendarTaskLinks','YandexCalendarTaskLinks')),pendingTaskBackfills=0)))
 

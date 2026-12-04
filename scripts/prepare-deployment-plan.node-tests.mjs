@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { preparePackage, sha256 } from './prepare-deployment-package.mjs';
-import { createPlan, qualifiedContext, reviewedCandidate, reviewedActAnnual, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
+import { andreyInstalledRevision, createPlan, qualifiedContext, reviewedCandidate, reviewedActAnnual, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
 import { parseWorkflow } from './validate-deploy-workflow.mjs';
 import { canonicalBytes } from './xsenus-artifact-store.mjs';
 
@@ -30,7 +30,7 @@ const env = { COMPUTERNAME: 'XSENUS', GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY:
     backend: { result: 'success', outputs: { 'backend-artifact-id': 'xsenus-local-v1:' + 'c'.repeat(64), 'manifest-sha': 'd'.repeat(64) } },
   }) };
 
-function fixture(t, candidate = false, annual = false) {
+function fixture(t, candidate = false, annual = false, initialCatalog = Buffer.from('[{"releaseId":"published"}]')) {
   const root = mkdtempSync(join(tmpdir(), 'pp-ci-plan-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'scripts'));
@@ -40,7 +40,7 @@ function fixture(t, candidate = false, annual = false) {
   mkdirSync(join(root, 'out/be/AppReleases'), { recursive: true });
   mkdirSync(join(root, 'out/fe'), { recursive: true });
   const baseline = JSON.parse(readFileSync(resolve('scripts/deployment-baseline.json'), 'utf8'));
-  let releases = Buffer.from('[{"releaseId":"published"}]');
+  let releases = initialCatalog;
   if (annual) {
     Object.assign(baseline, JSON.parse(readFileSync(resolve('scripts/deployment-baseline-act-annual.json'), 'utf8')));
     const catalog = readFileSync(resolve('backend/AppReleases/releases.json'));
@@ -407,4 +407,38 @@ test('admits the exact Andrey migration baseline and rejects changed release or 
   incomplete.splice(-2, 1);
   assert.throws(() => validateReviewedBaseline({ ...baseline, expectedMigration: incomplete.join('+') }, root),
     /Exact reviewed unified migration set required/u);
+});
+
+test('selects the reviewed 267-row Andrey source only for the pinned operator revision', t => {
+  const catalog = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const input = fixture(t, false, false, catalog);
+  const path = join(input.root, 'scripts/deployment-baseline-andrey-installed.json');
+  const raw = readFileSync(resolve('scripts/deployment-baseline-andrey-installed.json'));
+  const baseline = JSON.parse(raw);
+  writeFileSync(path, raw);
+  assert.notEqual(createPlan(input).plan.previousRevision, andreyInstalledRevision);
+  input.operator.expectedPreviousRevision = andreyInstalledRevision;
+  const { plan } = createPlan(input);
+  assert.equal(plan.previousRevision, andreyInstalledRevision);
+  assert.equal(plan.expectedBaselineMigrationRows.length, 267);
+  assert.equal(plan.expectedMigration, null);
+  assert.deepEqual(plan.expectedReleaseSeeds, []);
+  const mutations = [
+    value => { value.expectedBaselineMigrationRows.at(-1).ProductVersion = 'unreviewed'; },
+    value => { value.expectedPreviousMigrationsSha256 = 'b'.repeat(64); },
+    value => { value.expectedMigration = 'unreviewed'; },
+    value => { value.expectedReleaseSeeds = [{}]; },
+  ];
+  for (const mutate of mutations) {
+    const changed = structuredClone(baseline);
+    mutate(changed);
+    writeFileSync(path, JSON.stringify(changed));
+    assert.throws(() => createPlan(input), /Reviewed installed Andrey baseline differs/u);
+  }
+  const changedCatalog = fixture(t, false, false, Buffer.concat([catalog, Buffer.from('\n')]));
+  writeFileSync(join(changedCatalog.root, 'scripts/deployment-baseline-andrey-installed.json'), raw);
+  changedCatalog.operator.expectedPreviousRevision = andreyInstalledRevision;
+  assert.throws(() => createPlan(changedCatalog), /Review all release catalog changes/u);
+  changedCatalog.operator.expectedPreviousRevision = 'e'.repeat(40);
+  assert.throws(() => createPlan(changedCatalog), /No reviewed baseline for the requested source revision/u);
 });
