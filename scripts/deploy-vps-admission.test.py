@@ -223,6 +223,22 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
         self.plan['expectedReleaseSeeds'] = []
         self.assertIn('Reassess changed production baseline', self.admission(1).stderr)
 
+    def test_installed_967_admits_only_the_exact_reviewed_968_package(self):
+        self.use_payment_reconciliation_baseline('deployment-baseline-1.14.967-installed.json')
+        original = copy.deepcopy(self.plan)
+        seed, = original['expectedReleaseSeeds']
+        self.assertIsNone(original['expectedMigration'])
+        self.assertEqual(len(original['expectedBaselineMigrationRows']), 267)
+        self.assertEqual((seed['version'], len(seed['items'])), ('1.14.968', 1))
+        self.assertTrue(self.admission().stdout.startswith(self.revision+'|'+original['previousRevision']+'|'))
+        for field in ('expectedPreviousApiSha256', 'expectedPreviousMigrationsSha256', 'expectedReleaseCatalogSha256'):
+            with self.subTest(field=field):
+                self.plan = {**original, field: 'b'*64}
+                self.assertIn('Reassess changed production baseline', self.admission(1).stderr)
+        self.plan = original
+        self.q['backendPackageFiles']['AppReleases/releases.json'] = 'b'*64
+        self.assertIn('Qualified candidate catalog binding differs', self.admission(1).stderr)
+
     def test_installed_andrey_delivery_requires_exact_source_and_one_reviewed_release_seed(self):
         self.use_payment_reconciliation_baseline('deployment-baseline-andrey-installed.json')
         original = copy.deepcopy(self.plan)

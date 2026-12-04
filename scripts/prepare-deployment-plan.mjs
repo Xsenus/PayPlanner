@@ -16,9 +16,11 @@ const andreyReviewSha = '53a0947304176aebb049b8b87f200d5425635a4a435357d246747c3
 const andreyLastMigration = '20261203153001_AddTaskObserverSubscriptionsPostgres';
 export const andreyInstalledRevision = '0ebcb3ca06ef55dcc81df6cf7d9b1d8701c15c60';
 export const crmFollowUpInstalledRevision = 'cb0acfda16708b0077b5d7bb0b0ab3dbe3f4dc66';
+export const release967InstalledRevision = '05708a5eb775dbfef27f6a3654b47e822bae0792';
 const andreyInstalledBaselines = new Map([
   [andreyInstalledRevision, { file: 'deployment-baseline-andrey-installed.json', sha256: 'ef4a954f0ada717df78a0fe5d3548134e70079774fd125a02601eff97476c949' }],
   [crmFollowUpInstalledRevision, { file: 'deployment-baseline-crm-follow-up.json', sha256: 'd9a721693cc5a2defdcff74059e5a4f042a90feb55ee53c9e00cf221a569abfd' }],
+  [release967InstalledRevision, { file: 'deployment-baseline-1.14.967-installed.json', sha256: '25912ec6199e778e92f7a452361eea3dd235c45db1bb80387aae25e94325b2b2' }],
 ]);
 
 export function isAndreyInstalledRevision(revision) {

@@ -946,5 +946,25 @@ class InstalledAndreyTests(unittest.TestCase):
             self.compare('startup')
 
 
+    def test_release_968_requires_the_exact_installed_967_baseline_and_seed(self):
+        self.plan = proof.read_json(Path(__file__).with_name('deployment-baseline-1.14.967-installed.json'))
+        self.assertEqual(proof.validate_candidate_plan(self.plan), [])
+        seed, = self.plan['expectedReleaseSeeds']
+        self.assertEqual((seed['version'], len(seed['items'])), ('1.14.968', 1))
+        self.assertTrue(self.compare('unchanged')['releaseCatalogUnchanged'])
+        with self.assertRaisesRegex(AssertionError, 'Unexpected release insertion/removal'):
+            self.compare('startup')
+        self.add_seed(seed)
+        self.assertEqual(self.compare('startup')['reviewedReleaseSeeds'], 1)
+
+        original = self.plan
+        for key in ('expectedPreviousApiSha256', 'expectedPreviousMigrationsSha256', 'expectedReleaseCatalogSha256'):
+            with self.subTest(key=key):
+                self.plan = {**original, key: 'b'*64}
+                with self.assertRaisesRegex(AssertionError, 'Reviewed installed Andrey baseline differs'):
+                    self.compare('startup')
+
+
+
 if __name__ == '__main__':
     unittest.main()

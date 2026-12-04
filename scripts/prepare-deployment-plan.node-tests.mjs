@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { preparePackage, sha256 } from './prepare-deployment-package.mjs';
-import { andreyInstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext, reviewedCandidate, reviewedActAnnual, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
+import { andreyInstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext, reviewedCandidate, reviewedActAnnual, release967InstalledRevision, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
 import { parseWorkflow } from './validate-deploy-workflow.mjs';
 import { canonicalBytes } from './xsenus-artifact-store.mjs';
 
@@ -467,7 +467,10 @@ test('selects the reviewed 267-row Andrey source only for the pinned operator re
 
 
 test('selects the verified CRM follow-up revision and its exact next release', t => {
-  const catalog = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const current = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const oldCatalog = current.indexOf(Buffer.from('\n  {\n    "releaseId": "2026-12-04-deadline-and-invoice-due-date",'));
+  assert.ok(oldCatalog > 0);
+  const catalog = Buffer.concat([Buffer.from('['), current.subarray(oldCatalog)]);
   const input = fixture(t, false, false, catalog);
   const file = 'scripts/deployment-baseline-crm-follow-up.json';
   const baseline = JSON.parse(readFileSync(resolve(file)));
@@ -487,4 +490,42 @@ test('selects the verified CRM follow-up revision and its exact next release', t
   baseline.expectedPreviousApiSha256 = 'b'.repeat(64);
   writeFileSync(join(input.root, file), JSON.stringify(baseline));
   assert.throws(() => createPlan(input), /Reviewed installed Andrey baseline differs/u);
+});
+
+test('selects the reviewed 1.14.967 source and binds the exact 1.14.968 release', t => {
+  const catalog = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const input = fixture(t, false, false, catalog);
+  const file = 'scripts/deployment-baseline-1.14.967-installed.json';
+  const baseline = JSON.parse(readFileSync(resolve(file)));
+  const path = join(input.root, file);
+  writeFileSync(path, JSON.stringify(baseline));
+  input.operator.expectedPreviousRevision = release967InstalledRevision;
+
+  const { plan, qualificationRaw } = createPlan(input);
+  const seed = JSON.parse(catalog)[0];
+  assert.equal(plan.previousRevision, release967InstalledRevision);
+  assert.equal(plan.expectedMigration, null);
+  assert.equal(plan.expectedBaselineMigrationRows.length, 267);
+  assert.equal(seed.version, '1.14.968');
+  assert.equal(seed.items.length, 1);
+  assert.deepEqual(plan.expectedReleaseSeeds, [seed]);
+  assert.deepEqual(JSON.parse(qualificationRaw).expectedReleaseSeeds, [seed]);
+  assert.equal(plan.expectedReleaseCatalogSha256, sha256(catalog));
+
+  for (const mutate of [
+    value => { value.expectedPreviousApiSha256 = 'b'.repeat(64); },
+    value => { value.expectedPreviousMigrationsSha256 = 'b'.repeat(64); },
+    value => { value.expectedBaselineMigrationRows.at(-1).ProductVersion = 'unreviewed'; },
+    value => { value.expectedReleaseSeeds[0].items[0].text = 'Unreviewed release item'; },
+  ]) {
+    const changed = structuredClone(baseline);
+    mutate(changed);
+    writeFileSync(path, JSON.stringify(changed));
+    assert.throws(() => createPlan(input), /Reviewed installed Andrey baseline differs/u);
+  }
+
+  const changedCatalog = fixture(t, false, false, Buffer.concat([catalog, Buffer.from('\n')]));
+  writeFileSync(join(changedCatalog.root, file), JSON.stringify(baseline));
+  changedCatalog.operator.expectedPreviousRevision = release967InstalledRevision;
+  assert.throws(() => createPlan(changedCatalog), /Review all release catalog changes/u);
 });
