@@ -35,7 +35,7 @@ import { DailyOverdueTaskReminder } from './components/Tasks/DailyOverdueTaskRem
 import { TomorrowCourtHearingsDialog } from './components/Cases/TomorrowCourtHearingsDialog';
 import { AppealDeadlineDialog } from './components/Cases/AppealDeadlineDialog';
 import { getAuthOperationEpoch, type User as AppUser } from './services/authService';
-import { apiService, type ContactScope } from './services/api';
+import { apiService, type ContactScope, type MenuUnreadSection } from './services/api';
 import { extractDisplayErrorMessage } from './utils/errorUtils';
 import { ExternalWorkOrderApprovalPage } from './components/Public/ExternalWorkOrderApprovalPage';
 import { isExternalWorkOrderApprovalPath } from './utils/externalWorkOrderApprovalRoute';
@@ -339,6 +339,7 @@ function AppContent() {
   const [paymentReturnContext, setPaymentReturnContext] = useState<PaymentReturnContext | null>(null);
   const [userDetailInitialSection, setUserDetailInitialSection] = useState<UserDetailInitialSection>('main');
   const [selectedTaskId, setSelectedTaskId] = useState<number | null>(getInitialTaskId);
+  const [unreadMessengerRequest, setUnreadMessengerRequest] = useState<{ userId: number; threadId: number; sequence: number } | null>(null);
   const paymentTypeByIdRef = useRef<Map<number, PaymentKind>>(new Map());
   const [overdueTaskFilterSignal, setOverdueTaskFilterSignal] = useState(0);
   const [taskReturnTab, setTaskReturnTab] = useState<Tab | null>(null);
@@ -757,6 +758,18 @@ function AppContent() {
     [permissions.tasks.canView],
   );
 
+  const handleOpenUnreadRecord = useCallback((section: MenuUnreadSection, id: number) => {
+    if (section === 'tasks') {
+      openTaskDetail(id);
+    } else if (section === 'invoices') {
+      openInvoicePage(id);
+    } else if (user?.id) {
+      const userId = user.id;
+      setUnreadMessengerRequest((previous) => ({ userId, threadId: id, sequence: (previous?.sequence ?? 0) + 1 }));
+      setActiveTab('messenger');
+    }
+  }, [openTaskDetail, openInvoicePage, user?.id]);
+
   const handleRouteTaskChange = useCallback((taskId: number | null) => {
     setSelectedTaskId(taskId);
     if (taskId === null && taskReturnTab) {
@@ -890,6 +903,7 @@ function AppContent() {
         return;
       }
 
+      setUnreadMessengerRequest(null);
       if (tab !== 'userDetail') {
         setSelectedUserId(null);
       }
@@ -1318,8 +1332,11 @@ function AppContent() {
           />
         );
 
-      case 'messenger':
-        return <InternalMessenger onOpenTask={(taskId) => openTaskDetail(taskId, { returnTo: 'messenger' })} />;
+      case 'messenger': {
+        const request = unreadMessengerRequest?.userId === user?.id ? unreadMessengerRequest : null;
+        return <InternalMessenger key={request?.sequence ?? 'messenger'} initialThreadId={request?.threadId}
+          onOpenTask={(taskId) => openTaskDetail(taskId, { returnTo: 'messenger' })} />;
+      }
 
       case 'payroll':
         return isAdminRole
@@ -2207,7 +2224,8 @@ function AppContent() {
           onOpenTask={permissions.tasks.canView ? (taskId) => openTaskDetail(taskId, { returnTo: activeTab }) : undefined}
         />
         <DoubleHorizontalScrollbars />
-        <Navigation activeTab={activeTab} onTabChange={handleTabChange} unreadSummary={unreadSummary} />
+        <Navigation activeTab={activeTab} onTabChange={handleTabChange} unreadSummary={unreadSummary}
+          onOpenUnreadRecord={handleOpenUnreadRecord} />
         <div className="flex min-h-screen flex-col">
           <TopBar
             title={tabNames[activeTab] ?? ''}

@@ -61,7 +61,8 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { Tab } from '../../types/tabs';
 import { getTabHref } from '../../appRouting';
-import { apiService, type NavigationGroupDto } from '../../services/api';
+import { apiService, type MenuUnreadSection, type NavigationGroupDto } from '../../services/api';
+import { MenuUnreadRegisterDialog } from './MenuUnreadRegisterDialog';
 import {
   PAYMENT_ADVANCE_REVIEW_CHANGED_EVENT,
   requestPaymentAdvanceReviewFilter,
@@ -71,6 +72,7 @@ interface NavigationProps {
   activeTab: Tab;
   onTabChange: (tab: Tab) => void;
   unreadSummary?: { newTasks: number; unreadMessages: number; newInvoices?: number };
+  onOpenUnreadRecord?: (section: MenuUnreadSection, id: number) => void;
 }
 
 const LS_KEY = 'pp.sidebar_collapsed';
@@ -153,7 +155,7 @@ function readSidebarExpanded(storageKey: string | null): Record<string, boolean>
   }
 }
 
-export default function Navigation({ activeTab, onTabChange, unreadSummary }: NavigationProps) {
+export default function Navigation({ activeTab, onTabChange, unreadSummary, onOpenUnreadRecord }: NavigationProps) {
   const { t } = useTranslation();
   const toast = useToast();
   const { user, isAdmin } = useAuth();
@@ -168,6 +170,9 @@ export default function Navigation({ activeTab, onTabChange, unreadSummary }: Na
   const [sidebarPreferencesOwnerId, setSidebarPreferencesOwnerId] = useState(sidebarOwnerId);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [advanceDecisionCount, setAdvanceDecisionCount] = useState(0);
+  const unreadOwner = `${currentUserId}:${user?.role?.id}:${getAuthOperationEpoch()}`;
+  const [unreadRegister, setUnreadRegister] = useState<{ owner: string; section: MenuUnreadSection } | null>(null);
+  const openUnreadSection = unreadRegister?.owner === unreadOwner ? unreadRegister.section : null;
 
   const [collapsed, setCollapsed] = useState(() => readSidebarCollapsed(collapsedStorageKey));
 
@@ -1004,16 +1009,17 @@ export default function Navigation({ activeTab, onTabChange, unreadSummary }: Na
     const isChildActive = childItems.some((child) => child.id === activeTab);
     const isActive = isParentActive || isChildActive;
     const isExpanded = expandedSections[item.id] ?? false;
-    const badge = item.id === 'payments'
+    const badge: { count: number; label: string; testId: string; section?: MenuUnreadSection } | null = item.id === 'payments'
       ? { count: advanceDecisionCount, label: 'Платежи, требующие разбора аванса', testId: 'advance-review-nav-badge' }
       : item.id === 'tasks'
-        ? { count: unreadSummary?.newTasks ?? 0, label: 'Новые задачи', testId: 'new-tasks-nav-badge' }
+        ? { count: unreadSummary?.newTasks ?? 0, label: 'Новые задачи', testId: 'new-tasks-nav-badge', section: 'tasks' }
         : item.id === 'messenger'
-          ? { count: unreadSummary?.unreadMessages ?? 0, label: 'Непрочитанные сообщения', testId: 'unread-messages-nav-badge' }
+          ? { count: unreadSummary?.unreadMessages ?? 0, label: 'Непрочитанные сообщения', testId: 'unread-messages-nav-badge', section: 'messages' }
           : item.id === 'accounts'
-            ? { count: unreadSummary?.newInvoices ?? 0, label: 'Новые счета', testId: 'new-invoices-nav-badge' }
+            ? { count: unreadSummary?.newInvoices ?? 0, label: 'Новые счета', testId: 'new-invoices-nav-badge', section: 'invoices' }
             : null;
     const badgeLabel = badge && badge.count > 0 ? `${badge.label}: ${badge.count}` : null;
+    const registerSection = badgeLabel ? badge?.section : undefined;
 
     return (
       <li key={item.id} className="space-y-1">
@@ -1033,17 +1039,18 @@ export default function Navigation({ activeTab, onTabChange, unreadSummary }: Na
             }}
             aria-current={isActive ? 'page' : undefined}
             title={badgeLabel ? `${item.label} · ${badgeLabel}` : item.label}
-            aria-label={badgeLabel ? `${item.label}, ${badgeLabel}` : undefined}
+            aria-label={badgeLabel && !registerSection ? `${item.label}, ${badgeLabel}` : collapsed ? item.label : undefined}
             className={[
               'w-full flex items-center rounded-xl transition-all duration-200 select-none group relative',
-              collapsed ? 'justify-center p-3' : nested ? 'gap-3 py-2.5 pl-9 pr-4' : 'gap-3 px-4 py-3',
+              collapsed ? 'justify-center p-3' : nested ? 'gap-3 py-2.5 pl-9' : 'gap-3 py-3 pl-4',
+              !collapsed ? (registerSection ? (hasChildren ? 'pr-[4.5rem]' : 'pr-12') : 'pr-4') : '',
               isActive
                 ? 'bg-gradient-to-r from-blue-600 to-blue-700 text-white shadow-lg shadow-blue-900/30'
                 : 'text-slate-300 hover:bg-slate-800/50 hover:text-white',
             ].join(' ')}>
             <Icon className={['shrink-0 transition-transform group-hover:scale-110', collapsed ? 'h-6 w-6' : 'h-5 w-5'].join(' ')} />
             {!collapsed ? <span className="truncate text-sm font-medium">{item.label}</span> : null}
-            {badge && badgeLabel ? (
+            {badge && badgeLabel && !registerSection ? (
               <span
                 className={[
                   'inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-rose-600 px-1 text-[11px] font-bold leading-none tabular-nums text-white',
@@ -1057,6 +1064,17 @@ export default function Navigation({ activeTab, onTabChange, unreadSummary }: Na
             ) : null}
             {isActive && !collapsed ? <div className="absolute right-0 top-1/2 h-8 w-1 -translate-y-1/2 rounded-l-full bg-white" /> : null}
           </a>
+          {badge && badgeLabel && registerSection ? (
+            <button type="button" aria-label={`Открыть список. ${badgeLabel}`} title={badgeLabel}
+              data-testid={badge.testId}
+              onClick={() => setUnreadRegister({ owner: unreadOwner, section: registerSection })}
+              className={[
+                'absolute inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-rose-600 px-1 text-[11px] font-bold leading-none tabular-nums text-white hover:bg-rose-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white',
+                collapsed ? 'right-1 top-1' : hasChildren ? 'right-10 top-1/2 -translate-y-1/2' : 'right-4 top-1/2 -translate-y-1/2',
+              ].join(' ')}>
+              {formatBadgeCount(badge.count)}
+            </button>
+          ) : null}
           {!collapsed && hasChildren ? (
             <button
               type="button"
@@ -1157,6 +1175,15 @@ export default function Navigation({ activeTab, onTabChange, unreadSummary }: Na
 
   return (
     <>
+      {openUnreadSection ? (
+        <MenuUnreadRegisterDialog key={openUnreadSection} section={openUnreadSection}
+          onClose={() => setUnreadRegister(null)}
+          onOpenRecord={(section, id) => {
+            setUnreadRegister(null);
+            setMobileOpen(false);
+            onOpenUnreadRecord?.(section, id);
+          }} />
+      ) : null}
       {/* Mobile menu button */}
       <button
         onClick={() => setMobileOpen(!mobileOpen)}

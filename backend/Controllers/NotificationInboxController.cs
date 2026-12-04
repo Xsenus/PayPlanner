@@ -14,7 +14,7 @@ namespace PayPlanner.Api.Controllers;
 [ApiController]
 [Route("api/notifications/inbox")]
 [Authorize]
-public class NotificationInboxController : ControllerBase
+public partial class NotificationInboxController : ControllerBase
 {
     private static readonly string[] NotificationTargetSections =
     [
@@ -59,23 +59,14 @@ public class NotificationInboxController : ControllerBase
 
         var visibility = await ResolveNotificationTargetVisibilityAsync(ct);
         var unread = await BuildVisibleUnreadQueryAsync(userId.Value, visibility, ct);
-        var visibleTaskIds = _context.TaskJournalItems.AsNoTracking()
-            .ApplyTaskVisibility(visibility.Tasks, _context).Select(task => (int?)task.Id);
-        var notifications = await unread.GroupBy(_ => 1).Select(group => new
+        var taskNotifications = CountedTaskNotifications(unread, visibility.Tasks);
+        var notifications = await _context.Users.AsNoTracking().Where(user => user.Id == userId.Value).Select(_ => new
         {
-            Total = group.Count(),
-            NewTasks = group.Where(item => item.Type == UserNotificationTypes.TaskAssigned
-                    && (item.TaskJournalItemId.HasValue || item.ObjectType == "task")
-                    && visibleTaskIds.Contains(item.TaskJournalItemId ?? item.ObjectId))
-                .Select(item => item.TaskJournalItemId ?? item.ObjectId).Distinct().Count(),
+            Total = unread.Count(),
+            NewTasks = taskNotifications.Select(item => item.TaskJournalItemId ?? item.ObjectId).Distinct().Count(),
         }).SingleOrDefaultAsync(ct);
 
-        var memberships = _context.InternalChatMembers.WhereAuthorizedChatMembership().VisibleChatThreadsFor(userId.Value)
-            .Where(member => !member.IsArchived && member.User.IsActive && member.User.IsApproved);
-        var unreadMessages = await _context.InternalChatMessages.UnreadChatMessagesFor(userId.Value)
-            .CountAsync(message => memberships.Any(member => member.ThreadId == message.ThreadId
-                && message.Id > (member.HistoryHiddenThroughMessageId ?? 0)
-                && message.Id > (member.LastReadMessageId ?? 0)), ct);
+        var unreadMessages = await CountedChatMessages(userId.Value).CountAsync(ct);
         var newInvoices = await InvoiceMenuCounter.CountAsync(_context, visibility.Accounts, userId.Value, unread, ct);
         return Ok(new MenuUnreadSummaryDto(notifications?.Total ?? 0, notifications?.NewTasks ?? 0, unreadMessages, newInvoices));
     }

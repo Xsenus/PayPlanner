@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using NpgsqlTypes;
@@ -67,22 +68,30 @@ internal static class InvoiceMenuCounter
     {
         if (visibility is null) return 0;
         var settings = await LoadAsync(db, ct);
+        return await CountedCards(db, visibility, userId, unread, settings).CountAsync(ct);
+    }
+
+    internal static IQueryable<UserNotification> CreationNotifications(IQueryable<UserNotification> unread)
+        => unread.Where(item => item.Type == UserNotificationTypes.InvoiceCreated && item.ObjectType == "invoice");
+
+    internal static IQueryable<Payment> CountedCards(PaymentContext db, DataVisibilityAccess? visibility,
+        int userId, IQueryable<UserNotification> unread, InvoiceMenuCounterSettings settings)
+    {
+        if (visibility is null) return db.Payments.AsNoTracking().Where(_ => false);
         var visible = VisibleCards(db, visibility)
             .Where(_ => db.Users.Any(user => user.Id == userId && user.IsActive && user.IsApproved));
         if (settings.Mode == UnreadCreation)
         {
-            var creationIds = unread
-                .Where(item => item.Type == UserNotificationTypes.InvoiceCreated && item.ObjectType == "invoice")
-                .Select(item => item.ObjectId);
-            return await visible.CountAsync(payment => creationIds.Contains(payment.Id)
-                && payment.Responsibles.Any(responsible => responsible.UserId == userId), ct);
+            var creationIds = CreationNotifications(unread).Select(item => item.ObjectId);
+            return visible.Where(payment => creationIds.Contains(payment.Id)
+                && payment.Responsibles.Any(responsible => responsible.UserId == userId));
         }
 
         var newCards = CreatedSince(visible, settings.TrackingStartedAt!.Value);
         var views = db.UserSettings.AsNoTracking().Where(item => item.UserId == userId);
-        return await newCards.CountAsync(payment => !views.Any(view => view.Key == (payment.InvoiceId.HasValue
+        return newCards.Where(payment => !views.Any(view => view.Key == (payment.InvoiceId.HasValue
             ? DocumentPrefix + payment.InvoiceId.Value.ToString()
-            : PaymentPrefix + payment.Id.ToString())), ct);
+            : PaymentPrefix + payment.Id.ToString())));
     }
 
     // A missing card is distinct from an accessible card that is already seen or outside tracking.
@@ -101,18 +110,64 @@ internal static class InvoiceMenuCounter
         if (card is null) return null;
         if (!settings.TrackingStartedAt.HasValue || card.CreatedAt < settings.TrackingStartedAt.Value) return false;
 
-        var key = card.InvoiceId is int documentId
-            ? DocumentPrefix + documentId.ToString(System.Globalization.CultureInfo.InvariantCulture)
-            : PaymentPrefix + card.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var key = ViewKey(card.Id, card.InvoiceId);
         var now = DateTime.UtcNow;
         var created = StoreTimestamp(db, "created", now);
         var updated = StoreTimestamp(db, "updated", now);
-        var rows = await db.Database.ExecuteSqlInterpolatedAsync($"""
+        var changed = await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO "UserSettings" ("UserId", "Key", "Value", "CreatedAt", "UpdatedAt")
             VALUES ({userId}, {key}, '1', {created}, {updated})
             ON CONFLICT ("UserId", "Key") DO NOTHING
             """, ct);
-        return rows > 0;
+        return changed > 0;
+    }
+
+    internal static async Task<int> RecordViewsAsync(PaymentContext db, int userId, IQueryable<Payment> cards, CancellationToken ct)
+    {
+        const int batchSize = 250;
+        var now = DateTime.UtcNow;
+        var lastId = 0;
+        var changed = 0;
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        while (true)
+        {
+            var batch = await cards.Where(item => item.Id > lastId).OrderBy(item => item.Id).Take(batchSize)
+                .Select(item => new { item.Id, item.InvoiceId }).ToListAsync(ct);
+            if (batch.Count == 0) break;
+
+            changed += await StoreViewsAsync(db, userId, batch.Select(item => ViewKey(item.Id, item.InvoiceId)).ToArray(), now, ct);
+            if (batch.Count < batchSize) break;
+            lastId = batch[^1].Id;
+        }
+
+        await transaction.CommitAsync(ct);
+        return changed;
+    }
+
+    private static string ViewKey(int representativeId, int? invoiceId)
+        => invoiceId is int documentId
+            ? DocumentPrefix + documentId.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : PaymentPrefix + representativeId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    private static Task<int> StoreViewsAsync(PaymentContext db, int userId, string[] keys, DateTime now, CancellationToken ct)
+    {
+        var json = JsonSerializer.Serialize(keys);
+        var created = StoreTimestamp(db, "created", now);
+        var updated = StoreTimestamp(db, "updated", now);
+        return db.Database.IsNpgsql()
+            ? db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO "UserSettings" ("UserId", "Key", "Value", "CreatedAt", "UpdatedAt")
+                SELECT {userId}, entry.value, '1', {created}, {updated}
+                FROM jsonb_array_elements_text(CAST({json} AS jsonb)) AS entry(value)
+                ON CONFLICT ("UserId", "Key") DO NOTHING
+                """, ct)
+            : db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO "UserSettings" ("UserId", "Key", "Value", "CreatedAt", "UpdatedAt")
+                SELECT {userId}, entry.value, '1', {created}, {updated}
+                FROM json_each({json}) AS entry
+                WHERE 1
+                ON CONFLICT ("UserId", "Key") DO NOTHING
+                """, ct);
     }
 
     private static IQueryable<Payment> VisibleCards(PaymentContext db, DataVisibilityAccess visibility)

@@ -39,7 +39,7 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { useToast } from '../../hooks/useToast';
-import { emitUserNotificationsChanged } from '../../utils/userNotifications';
+import { emitUserNotificationsChanged, USER_NOTIFICATIONS_EVENT, type UserNotificationsChangedDetail } from '../../utils/userNotifications';
 import {
   internalChatApi,
   type InternalChatHistoryState,
@@ -1018,12 +1018,13 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   );
 }
 
-export function InternalMessenger({ onOpenTask }: { onOpenTask?: (taskId: number) => void }) {
+export function InternalMessenger({ onOpenTask, initialThreadId }: { onOpenTask?: (taskId: number) => void; initialThreadId?: number }) {
   const { user } = useAuth();
   const toast = useToast();
   const [threads, setThreads] = useState<InternalChatThread[]>([]);
   const [people, setPeople] = useState<InternalChatPerson[]>([]);
   const [activeId, setActiveId] = useState<number | null>(() => {
+    if (initialThreadId) return initialThreadId;
     const value = new URLSearchParams(window.location.search).get('thread');
     return value ? Number(value) || null : null;
   });
@@ -1045,12 +1046,20 @@ export function InternalMessenger({ onOpenTask }: { onOpenTask?: (taskId: number
       const [nextThreads, nextPeople] = await Promise.all([internalChatApi.getThreads(), internalChatApi.getPeople()]);
       setThreads(nextThreads);
       setPeople(nextPeople);
-      setActiveId((current) => current && nextThreads.some((thread) => thread.id === current) ? current : nextThreads[0]?.id ?? null);
+      setActiveId((current) => current && nextThreads.some((thread) => thread.id === current)
+        ? current : initialThreadId ? null : nextThreads[0]?.id ?? null);
     } catch (error) { toast.error(errorMessage(error)); }
     finally { setLoading(false); }
-  }, [toast]);
+  }, [initialThreadId, toast]);
 
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const refreshUnread = (event: Event) => {
+      if ((event as CustomEvent<UserNotificationsChangedDetail>).detail?.reason === 'chat-register-read') void load();
+    };
+    window.addEventListener(USER_NOTIFICATIONS_EVENT, refreshUnread);
+    return () => window.removeEventListener(USER_NOTIFICATIONS_EVENT, refreshUnread);
+  }, [load]);
   useEffect(() => {
     const connection = createNotificationsHubConnection();
     connection.on(REALTIME_TASK_JOURNAL_CHANGED_EVENT, () => { void load(); });

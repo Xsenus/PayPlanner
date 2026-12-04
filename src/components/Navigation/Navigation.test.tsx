@@ -37,6 +37,8 @@ vi.mock('../../services/api', () => ({
   apiService: {
     getPaymentsV2: vi.fn(),
     getRolePermissions: vi.fn(),
+    getMenuUnreadRegister: vi.fn(),
+    readMenuUnreadRegister: vi.fn(),
     getNavigationSettings: vi.fn(),
     updateNavigationSettings: vi.fn(),
     getUserSetting: vi.fn(),
@@ -473,7 +475,7 @@ describe('Navigation links', () => {
     up.focus();
     await keyboard.keyboard('{Enter}');
     expect(linkOrder().slice(0, 2)).toEqual([getTabHref('messenger'), getTabHref('notifications')]);
-    expect(findLinkByHref(getTabHref('messenger'))?.querySelector('[data-testid="unread-messages-nav-badge"]')?.textContent).toBe('9');
+    expect(findLinkByHref(getTabHref('messenger'))?.parentElement?.querySelector('[data-testid="unread-messages-nav-badge"]')?.textContent).toBe('9');
     expect(up).toHaveProperty('disabled', true);
     await waitFor(() => expect(saved.get(1)).toBe(JSON.stringify({ anchorId: 'notifications', side: 'before' })));
     expect(apiMock.upsertUserSetting).toHaveBeenCalledTimes(1);
@@ -492,7 +494,7 @@ describe('Navigation links', () => {
     first.unmount();
     const restored = render(navigation);
     await waitFor(() => expect(linkOrder().slice(0, 2)).toEqual([getTabHref('messenger'), getTabHref('notifications')]));
-    expect(findLinkByHref(getTabHref('messenger'))?.querySelector('[data-testid="unread-messages-nav-badge"]')?.textContent).toBe('9');
+    expect(findLinkByHref(getTabHref('messenger'))?.parentElement?.querySelector('[data-testid="unread-messages-nav-badge"]')?.textContent).toBe('9');
     authState.userId = 2;
     restored.rerender(<Navigation activeTab="messenger" onTabChange={vi.fn()} />);
     await waitFor(() => expect(linkOrder().slice(0, 2)).toEqual([getTabHref('notifications'), getTabHref('messenger')]));
@@ -962,8 +964,8 @@ describe('Navigation links', () => {
     expect((await screen.findByTestId('new-tasks-nav-badge')).textContent).toBe('4');
     expect(screen.getByTestId('unread-messages-nav-badge')).toHaveProperty('textContent', '99+');
     expect(screen.getByTestId('new-invoices-nav-badge')).toHaveProperty('textContent', '99+');
-    expect(screen.getByRole('link', { name: /Счета, Новые счета: 100/u })).toBeTruthy();
-    expect(screen.getByRole('link', { name: /Мессенджер, Непрочитанные сообщения: 1234/u })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Новые счета: 100/u })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Непрочитанные сообщения: 1234/u })).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: 'Свернуть меню' }));
     await waitFor(() => expect(screen.getByTestId('unread-messages-nav-badge').className).toContain('absolute'));
     fireEvent.click(screen.getByRole('button', { name: 'Toggle menu' }));
@@ -973,6 +975,52 @@ describe('Navigation links', () => {
     expect(screen.queryByTestId('new-tasks-nav-badge')).toBeNull();
     expect(screen.queryByTestId('unread-messages-nav-badge')).toBeNull();
     expect(screen.queryByTestId('new-invoices-nav-badge')).toBeNull();
+  });
+
+  it('opens the counted tasks from the badge and leaves normal navigation on the label', async () => {
+    const keyboard = userEvent.setup();
+    const onTabChange = vi.fn();
+    const onOpenUnreadRecord = vi.fn();
+    apiMock.getMenuUnreadRegister.mockResolvedValue({
+      items: [{ id: 25, title: 'Новая задача', unreadCount: 1 }], cutoff: 81, nextBefore: null, invoiceMode: null,
+    });
+    render(<Navigation activeTab="calendar" onTabChange={onTabChange} onOpenUnreadRecord={onOpenUnreadRecord}
+      unreadSummary={{ newTasks: 1, unreadMessages: 0 }} />);
+    await keyboard.click(await screen.findByRole('button', { name: /Новые задачи: 1/u }));
+    expect(onTabChange).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: 'Новые задачи' })).toBeTruthy();
+    const row = await screen.findByRole('button', { name: 'Новая задача Не прочитано' });
+    expect(row.className).toContain('bg-slate-100');
+    await keyboard.click(row);
+    expect(onOpenUnreadRecord).toHaveBeenCalledWith('tasks', 25);
+    expect(screen.queryByRole('dialog', { name: 'Новые задачи' })).toBeNull();
+
+    const tasksLink = findLinkByHref(getTabHref('tasks'));
+    expect(tasksLink).toBeTruthy();
+    await keyboard.click(tasksLink!);
+    expect(onTabChange).toHaveBeenCalledWith('tasks');
+  });
+
+  it('preserves the invoice snapshot across pages and resets only that snapshot on explicit read', async () => {
+    const keyboard = userEvent.setup();
+    const snapshot = { cutoff: 80, invoiceMode: 'unopened' as const };
+    apiMock.getMenuUnreadRegister
+      .mockResolvedValueOnce({ ...snapshot, nextBefore: 8, items: [{ id: 8, title: '103', unreadCount: 1 }] })
+      .mockResolvedValueOnce({ ...snapshot, nextBefore: null, items: [{ id: 7, title: '102', unreadCount: 1 }] })
+      .mockResolvedValueOnce({ ...snapshot, nextBefore: null, items: [] });
+    apiMock.readMenuUnreadRegister.mockResolvedValue({ updatedCount: 2 });
+    render(<Navigation activeTab="accounts" onTabChange={vi.fn()}
+      unreadSummary={{ newTasks: 0, unreadMessages: 0, newInvoices: 2 }} />);
+    await keyboard.click(await screen.findByRole('button', { name: /Новые счета: 2/u }));
+    expect(await screen.findByRole('button', { name: 'Счёт №103 Не просмотрен' })).toBeTruthy();
+    expect(apiMock.readMenuUnreadRegister).not.toHaveBeenCalled();
+    await keyboard.click(screen.getByRole('button', { name: 'Дальше' }));
+    expect(await screen.findByRole('button', { name: 'Счёт №102 Не просмотрен' })).toBeTruthy();
+    expect(apiMock.getMenuUnreadRegister).toHaveBeenLastCalledWith('invoices', { ...snapshot, before: 8 }, expect.any(AbortSignal));
+    await keyboard.click(screen.getByRole('button', { name: 'Отметить всё просмотренным' }));
+    expect(apiMock.readMenuUnreadRegister).toHaveBeenCalledWith('invoices', expect.objectContaining(snapshot), expect.any(AbortSignal));
+    expect(await screen.findByText('Счета отмечены просмотренными.')).toBeTruthy();
+    expect(await screen.findByText('В этом списке больше ничего нет.')).toBeTruthy();
   });
 
   it('shows a payments badge for advance payments that require a decision', async () => {

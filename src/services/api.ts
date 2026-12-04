@@ -1536,6 +1536,15 @@ export interface MenuUnreadSummaryDto {
   newInvoices?: number;
 }
 
+export type MenuUnreadSection = 'tasks' | 'invoices' | 'messages';
+
+export interface MenuUnreadRegisterDto {
+  items: { id: number; title: string; unreadCount: number }[];
+  cutoff: number;
+  nextBefore: number | null;
+  invoiceMode: 'unreadCreation' | 'unopened' | null;
+}
+
 export interface UserNotificationBulkActionResultDto {
   updatedCount: number;
 }
@@ -5998,6 +6007,22 @@ export class ApiService {
 
   async getMenuUnreadSummary(signal?: AbortSignal) {
     return this.request<MenuUnreadSummaryDto>('/notifications/inbox/unread-summary', { signal });
+  }
+
+  async getMenuUnreadRegister(
+    section: MenuUnreadSection,
+    params: { cutoff?: number; before?: number; invoiceMode?: MenuUnreadRegisterDto['invoiceMode'] },
+    signal?: AbortSignal,
+  ) {
+    return this.request<MenuUnreadRegisterDto>(`/notifications/inbox/unread-register/${section}${buildQuery(params)}`, { signal });
+  }
+
+  async readMenuUnreadRegister(section: MenuUnreadSection, snapshot: Pick<MenuUnreadRegisterDto, 'cutoff' | 'invoiceMode'>, signal?: AbortSignal) {
+    return this.request<UserNotificationBulkActionResultDto>(`/notifications/inbox/unread-register/${section}/read`, {
+      method: 'POST',
+      body: JSON.stringify({ cutoff: snapshot.cutoff, invoiceMode: snapshot.invoiceMode }),
+      signal,
+    });
   }
 
   async markTaskAssignmentRead(taskId: number) {
