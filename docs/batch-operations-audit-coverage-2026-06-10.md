@@ -1,3 +1,28 @@
+## Инвентаризация выпуска от 4 декабря 2026
+
+Проверка охватывает 200 операций. Две добавленные операции обслуживают списки в счётчиках меню.
+
+- `backend/Controllers/NotificationInboxController.MenuRegister.cs:115` обновляет личную отметку прочтения в доступных текущему пользователю активных чатах. Отметка может продвинуться до последнего подходящего сообщения в показанном списке. Сообщения и отметки других участников сохраняются. Построчный журнал действий для личной отметки прочтения не создаётся.
+- `backend/Controllers/NotificationInboxController.MenuRegister.cs:188` отмечает прочитанными доступные текущему пользователю уведомления из списка задач или счетов. Сохраняется время прочтения и снимается отложенный показ. Обрабатываются уведомления в границах показанного списка. Построчный журнал действий для личной отметки прочтения не создаётся.
+
+Актуальные строки ранее описанных операций после объединения:
+
+- `backend/Controllers/CashOrdersController.cs:578`
+- `backend/Controllers/CashOrdersController.cs:582`
+- `backend/Controllers/CashOrdersController.cs:928`
+- `backend/Controllers/CashOrdersController.cs:931`
+- `backend/Controllers/CashOrdersController.cs:1129`
+- `backend/Controllers/CashOrdersController.cs:1132`
+- `backend/Controllers/CashOrdersController.cs:1137`
+- `backend/Controllers/CashOrdersController.cs:1239`
+- `backend/Controllers/CashOrdersController.cs:1244`
+- `backend/Controllers/NotificationInboxController.cs:89`
+- `backend/Controllers/TasksController.cs:3672`
+- `backend/Controllers/TasksController.cs:5601`
+- `backend/Controllers/TasksController.cs:5832`
+- `backend/Controllers/TasksController.cs:5998`
+- `backend/Controllers/TasksController.cs:6297`
+
 ## Инвентаризация выпуска от 3 декабря 2026
 
 Проверка охватывает 198 операций. Четыре добавленные операции относятся к уведомлениям о задачах и обработке запросов на перенос срока.
