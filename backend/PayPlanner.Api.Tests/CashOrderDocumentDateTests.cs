@@ -236,7 +236,7 @@ public sealed class CashOrderDocumentDateTests(PostgreSqlModelTemplate databases
                 ControllerContext = cashController.ControllerContext,
             };
             var correctedDate = new DateTime(2099, 1, 3);
-            var initialBinding = new { payment.Account, payment.AccountDate, payment.InvoiceId, payment.DocumentKind };
+            var initialBinding = new { Account = (string?)payment.Account, payment.AccountDate, payment.InvoiceId, payment.DocumentKind };
             var initialDates = new { payment.Date, payment.PlannedDate, payment.PaidDate, payment.LastPaymentDate };
             var request = (Payment)db.Entry(payment).CurrentValues.ToObject();
             request.PaymentOrderNumber = existingOrder.Number;
