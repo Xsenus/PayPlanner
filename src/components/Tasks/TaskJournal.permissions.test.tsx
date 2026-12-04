@@ -1,4 +1,4 @@
-import { setupTaskJournalTests, apiMock, authState, offlineCalendarMock, permissionsState, todayAt, toDatetimeLocalInputValue, createTask, renderJournal } from './TaskJournal.test-support';
+import { setupTaskJournalTests, apiMock, authState, offlineCalendarMock, openFirstTaskForEdit, permissionsState, todayAt, toDatetimeLocalInputValue, createTask, renderJournal } from './TaskJournal.test-support';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { useLegalEntities } from '../../hooks/useLegalEntities';
@@ -99,10 +99,10 @@ describe('TaskJournal', () => {
       settings: { taskCardWindowMode, restrictExecutorEditing: false },
     });
 
-    fireEvent.click(screen.getByTitle('Просмотр'));
-    const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
-    fireEvent.click(within(card).getAllByRole('button', { name: 'Редактировать задачу' })[0]);
-    expect(within(card).getByRole('button', { name: 'Сохранить', exact: true })).toBeTruthy();
+    await openFirstTaskForEdit();
+    const cardId = `task-${taskCardWindowMode}-card-window`;
+    const editCard = await screen.findByTestId(cardId);
+    expect(within(editCard).getByRole('button', { name: 'Сохранить' })).toBeTruthy();
 
     permissionsState.taskCanEdit = false;
     permissionsState.taskCanEditOthers = false;
@@ -110,11 +110,12 @@ describe('TaskJournal', () => {
     authState.user = { ...authState.user, role: { id: 43 } };
     fireEvent.click(screen.getByRole('button', { name: 'Обновить роль для теста' }));
 
-    await waitFor(() => expect(within(card).queryByRole('button', { name: 'Сохранить', exact: true })).toBeNull());
-    expect(within(card).queryByRole('button', { name: 'Редактировать задачу', exact: true })).toBeNull();
-    expect(within(card).queryByRole('button', { name: 'Завершить', exact: true })).toBeNull();
+    await screen.findByRole('heading', { name: 'Просмотр задачи' });
+    const card = await screen.findByTestId(cardId);
+    expect(within(card).queryByRole('button', { name: 'Сохранить' })).toBeNull();
+    expect(within(card).queryByRole('button', { name: 'Редактировать задачу' })).toBeNull();
+    expect(within(card).queryByRole('button', { name: 'Завершить' })).toBeNull();
     const instructions = within(card).getByTestId('task-executor-workflow-hint');
-    fireEvent.click(within(instructions).getByRole('button', { name: 'Как работать?' }));
     expect(within(instructions).getByRole('button', { name: 'Написать комментарий' })).toBeTruthy();
     expect(within(instructions).getByRole('button', { name: 'Работа выполнена — отправить на согласование' })).toBeTruthy();
   });
@@ -129,8 +130,8 @@ describe('TaskJournal', () => {
     fireEvent.click(screen.getByTitle('Просмотр'));
     const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
 
-    expect(within(card).queryByRole('button', { name: 'Завершить', exact: true })).toBeNull();
-    expect(within(card).queryByRole('button', { name: 'Редактировать задачу', exact: true })).toBeNull();
+    expect(within(card).queryByRole('button', { name: 'Завершить' })).toBeNull();
+    expect(within(card).queryByRole('button', { name: 'Редактировать задачу' })).toBeNull();
   });
 
   it.each(['legacy', 'modern'] as const)('separately allows completing another user task in the %s task card', async (taskCardWindowMode) => {

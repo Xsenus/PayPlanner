@@ -11738,7 +11738,8 @@ public partial class TasksControllerTests : IDisposable
         {
             var invalid = await controller.UpdateStatus(task.Id, new UpdateTaskJournalStatusRequest
             {
-                Status = "cancelled", CancellationReason = reason,
+                Status = "cancelled",
+                CancellationReason = reason,
             }, CancellationToken.None);
             Assert.IsType<BadRequestObjectResult>(invalid.Result);
             Assert.Equal("new", task.Status);
@@ -11783,7 +11784,8 @@ public partial class TasksControllerTests : IDisposable
 
         var invalid = await controller.BulkUpdateTasks(new BulkUpdateTaskJournalItemsRequest
         {
-            Ids = ids, Status = "cancelled",
+            Ids = ids,
+            Status = "cancelled",
         }, CancellationToken.None);
         Assert.IsType<BadRequestObjectResult>(invalid.Result);
         Assert.Equal("new", first.Status);
@@ -11791,7 +11793,9 @@ public partial class TasksControllerTests : IDisposable
 
         var request = new BulkUpdateTaskJournalItemsRequest
         {
-            Ids = ids, Status = "cancelled", CancellationReason = "Закрыли проект",
+            Ids = ids,
+            Status = "cancelled",
+            CancellationReason = "Закрыли проект",
         };
         var result = await controller.BulkUpdateTasks(request, CancellationToken.None);
         var retry = await controller.BulkUpdateTasks(request, CancellationToken.None);

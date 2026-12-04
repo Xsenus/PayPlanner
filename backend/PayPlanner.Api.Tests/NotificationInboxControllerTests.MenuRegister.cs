@@ -24,7 +24,10 @@ public partial class NotificationInboxControllerTests
         var other = await CreateUserAsync(db, "task-register-other@example.test");
         db.RolePermissions.Add(new()
         {
-            RoleId = user.RoleId, Section = RolePermissionCatalog.Tasks, CanView = true, ViewScope = DataVisibilityScope.Own,
+            RoleId = user.RoleId,
+            Section = RolePermissionCatalog.Tasks,
+            CanView = true,
+            ViewScope = DataVisibilityScope.Own,
         });
         var first = CreateTask(user.Id, "Первая задача");
         var second = CreateTask(user.Id, "Вторая задача");
