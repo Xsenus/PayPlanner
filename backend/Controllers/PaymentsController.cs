@@ -2014,7 +2014,7 @@ public class PaymentsController : ControllerBase
             e.Notes = originalNotes;
         }
 
-        await SyncInvoiceManagedPaymentBindingsAsync(e, ct);
+        await SyncInvoiceManagedPaymentBindingsAsync(e, ct, originalTransferPayment);
         await PopulateMissingExpenseAttributionFromCaseAsync(e, ct);
         var invoiceManagedValidationError = await ValidatePaymentAttributionAsync(e, ct);
         if (invoiceManagedValidationError is not null) return invoiceManagedValidationError;
@@ -4082,7 +4082,7 @@ public class PaymentsController : ControllerBase
         }
     }
 
-    private async Task SyncInvoiceManagedPaymentBindingsAsync(Payment payment, CancellationToken ct)
+    private async Task SyncInvoiceManagedPaymentBindingsAsync(Payment payment, CancellationToken ct, Payment? previous = null)
     {
         if (!(InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(payment)
               || InvoiceManagedPaymentRules.IsGeneratedInvoiceRemainderPayment(payment))
@@ -4101,6 +4101,21 @@ public class PaymentsController : ControllerBase
                 ct);
         if (representative is null)
         {
+            return;
+        }
+
+        if (previous is not null
+            && (previous.Account != representative.Account || previous.AccountDate != representative.AccountDate
+                || previous.Type != representative.Type || previous.ClientId != representative.ClientId
+                || previous.LegalEntityId != representative.LegalEntityId || previous.ExpenseClientId != representative.ExpenseClientId
+                || previous.ExpenseLegalEntityId != representative.ExpenseLegalEntityId || previous.ContractId != representative.ContractId
+                || previous.ClientCaseId != representative.ClientCaseId)
+            && await PaymentRemainderWriteRules.IsLinkedAsync(_db, previous, ct))
+        {
+            // The receipt belongs to the transferred payment's saved relation,
+            // even if later invoice edits changed the representative details.
+            payment.ContractId = previous.ContractId;
+            payment.ClientCaseId = previous.ClientCaseId;
             return;
         }
 

@@ -180,6 +180,102 @@ public sealed class CashOrderDocumentDateTests(PostgreSqlModelTemplate databases
             Assert.Empty(await db.MoneyOperations.ToListAsync());
         });
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public Task EditTransferredCashReceipt_PreservesTransferAndUpdatesExistingOrder(bool postgres, bool invoiceSource)
+        => WithDatabaseAsync(postgres, async db =>
+        {
+            var (payment, userId) = await SeedAsync(db, "Asia/Novosibirsk");
+            var invoice = new Invoice { Number = "ТЕСТ-345", Date = new DateTime(2098, 11, 10) };
+            var counterpart = new Payment
+            {
+                Invoice = invoice,
+                DocumentKind = invoiceSource ? DocumentKind.Payment : DocumentKind.Invoice,
+                Account = invoice.Number,
+                AccountDate = invoice.Date,
+                Date = new DateTime(2098, 12, 20),
+                PlannedDate = new DateTime(2098, 12, 20),
+                Amount = 200m,
+                PaidAmount = invoiceSource ? 0m : 200m,
+                IsPaid = !invoiceSource,
+                Status = invoiceSource ? PaymentStatus.Pending : PaymentStatus.Completed,
+                Type = PaymentType.Income,
+            };
+            db.Payments.Add(counterpart);
+            payment.Invoice = invoice;
+            payment.DocumentKind = invoiceSource ? DocumentKind.Invoice : DocumentKind.Payment;
+            payment.Account = "ТЕСТ-345 / прежнее обозначение";
+            payment.AccountDate = new DateTime(2098, 11, 9);
+            payment.Date = payment.LastPaymentDate!.Value;
+            await db.SaveChangesAsync();
+
+            var remainderDate = new DateTime(2099, 3, 1);
+            var source = invoiceSource ? payment : counterpart;
+            var remainder = invoiceSource ? counterpart : payment;
+            payment.SystemNotes = invoiceSource
+                ? PaymentRemainderTransferRules.BuildSourceMarker(source.Id, 300m, 100m, 200m, remainderDate)
+                : PaymentRemainderTransferRules.BuildMarker(source.Id, 300m, 200m, 100m, remainderDate);
+            db.PaymentRemainderTransfers.Add(new PaymentRemainderTransfer
+            {
+                SourcePaymentId = source.Id,
+                RemainderPaymentId = remainder.Id,
+                SourceOriginalAmount = 300m,
+                PaidAmount = invoiceSource ? 100m : 200m,
+                RemainderAmount = invoiceSource ? 200m : 100m,
+                RemainderDate = remainderDate,
+            });
+            await db.SaveChangesAsync();
+
+            var cashController = CreateController(db, userId);
+            var existingOrder = CreatedOrder(await cashController.CreateFromPayment(payment.Id, CancellationToken.None));
+            var controller = new PaymentsController(db, new FormRequirementsService(db))
+            {
+                ControllerContext = cashController.ControllerContext,
+            };
+            var correctedDate = new DateTime(2099, 1, 3);
+            var initialBinding = new { payment.Account, payment.AccountDate, payment.InvoiceId, payment.DocumentKind };
+            var initialDates = new { payment.Date, payment.PlannedDate, payment.PaidDate, payment.LastPaymentDate };
+            var request = (Payment)db.Entry(payment).CurrentValues.ToObject();
+            request.PaymentOrderNumber = existingOrder.Number;
+            request.PaymentDocumentDate = correctedDate;
+            db.ChangeTracker.Clear();
+
+            request.Account = "Чужой счёт";
+            Assert.IsType<ConflictObjectResult>(await controller.UpdateInvoiceManaged(payment.Id, request, CancellationToken.None));
+            request.Account = initialBinding.Account;
+
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                var result = Assert.IsType<OkObjectResult>(await controller.UpdateInvoiceManaged(payment.Id, request, CancellationToken.None));
+                var updated = Assert.IsType<Payment>(result.Value);
+                Assert.Equal(correctedDate, updated.PaymentDocumentDate);
+                Assert.Equal(existingOrder.Number, updated.PaymentOrderNumber);
+                Assert.Equal(initialBinding, new { updated.Account, updated.AccountDate, updated.InvoiceId, updated.DocumentKind });
+                Assert.Equal(initialDates, new { updated.Date, updated.PlannedDate, updated.PaidDate, updated.LastPaymentDate });
+                Assert.Equal(100m, updated.PaidAmount);
+                db.ChangeTracker.Clear();
+            }
+
+            var persistedOrder = await db.CashOrders.AsNoTracking().SingleAsync();
+            Assert.Equal(existingOrder.Id, persistedOrder.Id);
+            Assert.Equal(existingOrder.Number, persistedOrder.Number);
+            Assert.Equal(CashOrderStatus.Posted, persistedOrder.Status);
+            Assert.Equal(correctedDate, persistedOrder.Date);
+            Assert.Equal(payment.Id, persistedOrder.PaymentId);
+            Assert.Equal(invoice.Id, persistedOrder.InvoiceId);
+            Assert.Equal(100m, persistedOrder.Amount);
+            Assert.Empty(await db.MoneyOperations.ToArrayAsync());
+            var transfer = await db.PaymentRemainderTransfers.AsNoTracking().SingleAsync();
+            Assert.Equal(source.Id, transfer.SourcePaymentId);
+            Assert.Equal(remainder.Id, transfer.RemainderPaymentId);
+            Assert.Equal(remainderDate, transfer.RemainderDate);
+            var print = Assert.IsType<ContentResult>(await cashController.PrintForPayment(payment.Id, CancellationToken.None));
+            Assert.Contains("03.01.2099", print.Content);
+        });
+
     private async Task WithDatabaseAsync(bool postgres, Func<PaymentContext, Task> action)
     {
         if (postgres)

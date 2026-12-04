@@ -674,14 +674,16 @@ export function PaymentModal({
   const [showProcessHelp, setShowProcessHelp] = useState(false);
   const [detailsTab, setDetailsTab] = useState<'details' | 'system'>('details');
   const hasLockedInvoice = Boolean(linkedInvoice?.invoiceEntityId);
-  const canChangePaymentType = !hasLockedInvoice || !payment;
-  const canEditExpenseAttribution = !hasLockedInvoice || (!payment && formData.type === 'Expense');
-  const canEditContract = !hasLockedInvoice || !payment;
+  const transferredPayment = payment && (isTransferredRemainderPayment(payment) || isPartialRemainderSourcePayment(payment)) ? payment : null;
+  const hasLockedBinding = hasLockedInvoice || transferredPayment !== null;
+  const canChangePaymentType = !hasLockedBinding || !payment;
+  const canEditExpenseAttribution = !hasLockedBinding || (!payment && formData.type === 'Expense');
+  const canEditContract = !hasLockedBinding || !payment;
   const counterpartyPickerAllowed = isOpen && paymentPermissions.canView && canSavePayment
     && !loading && !sourceRefreshBlocked && !remainderPending && !pendingBalance.blocked;
   const counterpartyPickerOwner = useDocumentDeliveryOwner(JSON.stringify([
     confirmationOwner.scope, payment?.id, clientPickerPaymentId, counterpartyPickerAllowed, clientPickerOpen, clientPickerMode, formData.type,
-    hasLockedInvoice, canEditExpenseAttribution, permissions.clients, permissions.legalEntities,
+    hasLockedBinding, canEditExpenseAttribution, permissions.clients, permissions.legalEntities,
     permissions.cases, permissions.contracts, permissions.accounts, permissions.acts,
   ]));
   const counterpartyPickerContext = counterpartyPickerOwner.capture();
@@ -796,7 +798,7 @@ export function PaymentModal({
   }, [defaultClientId, defaultDate, formData.account, formData.accountDate, formData.amount, formData.clientCaseId, formData.contractId, formData.date, formData.description, formData.expenseClientId, formData.expenseLegalEntityId, formData.legalEntityId, formData.paidDate, formData.status, formData.type, formData.clientId, invoiceCreateOpen, invoiceCreateSeedContractId]);
 
   useEffect(() => {
-    if (!isOpen || !invoicePickerOpen || hasLockedInvoice || !canViewLinkedInvoices) {
+    if (!isOpen || !invoicePickerOpen || hasLockedBinding || !canViewLinkedInvoices) {
       setInvoicePickerLoading(false);
       setInvoicePickerError(null);
       return;
@@ -859,7 +861,7 @@ export function PaymentModal({
     formData.invoiceId,
     formData.type,
     canViewLinkedInvoices,
-    hasLockedInvoice,
+    hasLockedBinding,
     invoicePickerOpen,
     invoiceSearch,
     isOpen,
@@ -1221,12 +1223,14 @@ export function PaymentModal({
 
       if (p) {
         const appliedBalanceAmount = getAppliedClientBalanceAmount(p.systemNotes);
-        const resolvedLegalEntityId = linkedInvoice?.legalEntityId ?? p.legalEntityId ?? defaultLegalEntityId ?? null;
-        const resolvedClientId = linkedInvoice?.clientId ?? p.clientId ?? defaultClientId ?? null;
-        let resolvedExpenseLegalEntityId = linkedInvoice?.expenseLegalEntityId ?? p.expenseLegalEntityId ?? defaultExpenseLegalEntityId ?? null;
-        let resolvedExpenseClientId = linkedInvoice?.expenseClientId ?? p.expenseClientId ?? defaultExpenseClientId ?? null;
+        const preserveBinding = isTransferredRemainderPayment(p) || isPartialRemainderSourcePayment(p);
+        const invoiceDefaults = preserveBinding ? null : linkedInvoice;
+        const resolvedLegalEntityId = invoiceDefaults?.legalEntityId ?? p.legalEntityId ?? (preserveBinding ? null : defaultLegalEntityId);
+        const resolvedClientId = invoiceDefaults?.clientId ?? p.clientId ?? (preserveBinding ? null : defaultClientId);
+        let resolvedExpenseLegalEntityId = invoiceDefaults?.expenseLegalEntityId ?? p.expenseLegalEntityId ?? (preserveBinding ? null : defaultExpenseLegalEntityId);
+        let resolvedExpenseClientId = invoiceDefaults?.expenseClientId ?? p.expenseClientId ?? (preserveBinding ? null : defaultExpenseClientId);
         if (
-          p.type === 'Expense'
+          !preserveBinding && p.type === 'Expense'
           && p.clientCaseId
           && !resolvedExpenseClientId
           && !resolvedExpenseLegalEntityId
@@ -1251,19 +1255,19 @@ export function PaymentModal({
           expenseClientId: resolvedExpenseLegalEntityId ? '' : resolvedExpenseClientId?.toString() || '',
           expenseLegalEntityId: resolvedExpenseLegalEntityId?.toString() || '',
           clientCaseId:
-            (p.clientCaseId ?? linkedInvoice?.clientCaseId ?? defaultClientCaseId)?.toString() || '',
+            (p.clientCaseId ?? invoiceDefaults?.clientCaseId ?? (preserveBinding ? null : defaultClientCaseId))?.toString() || '',
           dealTypeId: p.dealTypeId?.toString() || '',
           incomeTypeId: p.incomeTypeId?.toString() || '',
           serviceId: p.serviceId?.toString() || '',
           paymentSourceId: p.paymentSourceId?.toString() || '',
           paymentStatusId: p.paymentStatusId?.toString() || '',
-          invoiceId: (p.invoiceId ?? linkedInvoice?.invoiceEntityId)?.toString() || '',
-          contractId: (p.contractId ?? linkedInvoice?.contractId)?.toString() || '',
+          invoiceId: (p.invoiceId ?? invoiceDefaults?.invoiceEntityId)?.toString() || '',
+          contractId: (p.contractId ?? invoiceDefaults?.contractId)?.toString() || '',
           type: (p.type as PaymentKind) ?? linkedInvoice?.type ?? type ?? 'Income',
           paymentOrderNumber: p.paymentOrderNumber ?? '',
           paymentDocumentDate: toDateInputValue(p.paymentDocumentDate) || '',
-          account: linkedInvoice?.number ?? p.account ?? '',
-          accountDate: toDateInputValue(linkedInvoice?.date) || toDateInputValue(p.accountDate) || '',
+          account: invoiceDefaults?.number ?? p.account ?? '',
+          accountDate: toDateInputValue(invoiceDefaults?.date) || toDateInputValue(p.accountDate) || '',
           systemNotes: p.systemNotes ?? '',
           rescheduleCount: p.rescheduleCount ?? 0,
         });
@@ -1391,6 +1395,40 @@ export function PaymentModal({
           ? optionalPositiveId(payment.legalEntityId)
           : undefined
       );
+  };
+
+  const resolvePaymentBindingForSubmit = () => {
+    if (transferredPayment) {
+      return {
+        type: transferredPayment.type,
+        documentKind: transferredPayment.documentKind,
+        clientId: transferredPayment.clientId ?? undefined,
+        legalEntityId: transferredPayment.legalEntityId ?? undefined,
+        expenseClientId: transferredPayment.expenseClientId ?? undefined,
+        expenseLegalEntityId: transferredPayment.expenseLegalEntityId ?? undefined,
+        clientCaseId: transferredPayment.clientCaseId ?? undefined,
+        contractId: transferredPayment.contractId ?? undefined,
+        invoiceId: transferredPayment.invoiceId ?? undefined,
+        account: transferredPayment.account ?? undefined,
+        accountDate: transferredPayment.accountDate ?? undefined,
+      };
+    }
+
+    const shouldPersistLegacyAccountFields = Boolean(payment && !formData.invoiceId);
+    return {
+      type: formData.type,
+      clientId: parseOptionalId(formData.clientId),
+      legalEntityId: parseOptionalId(formData.legalEntityId),
+      expenseClientId: resolveExpenseClientIdForSubmit(),
+      expenseLegalEntityId: resolveExpenseLegalEntityIdForSubmit(),
+      clientCaseId: parseOptionalId(formData.clientCaseId),
+      contractId: parseOptionalId(formData.contractId),
+      invoiceId: parseOptionalId(formData.invoiceId),
+      account: shouldPersistLegacyAccountFields ? formData.account?.trim() || undefined : undefined,
+      accountDate: shouldPersistLegacyAccountFields && formData.accountDate
+        ? fromInputToApiDate(formData.accountDate)
+        : undefined,
+    };
   };
 
   useEffect(() => {
@@ -2017,21 +2055,13 @@ export function PaymentModal({
           )} • Остаток ${formatMoneyDisplayValue(remainder)} → ${toRuDate(rescheduleDate) || rescheduleDate}`
         : undefined;
 
-      const shouldPersistLegacyAccountFields = Boolean(payment && !formData.invoiceId);
-      // The linked invoice makes these details read-only, but remainder validation
-      // still compares them with the stored payment when confirming the receipt.
-      const savedTransferredPayment = payment?.invoiceId && formData.invoiceId === String(payment.invoiceId)
-        && (isTransferredRemainderPayment(payment) || isPartialRemainderSourcePayment(payment))
-        ? payment
-        : null;
-
       const paymentData: PaymentPayload = {
+        ...resolvePaymentBindingForSubmit(),
         date: normalizedDate,
         plannedDate: normalizedPlannedDate ?? normalizedDate,
         amount: baseAmount,
         paidAmount: Number(safePaidAmount.toFixed(2)),
         lastPaymentDate: primaryLastPaymentDate,
-        type: formData.type,
         status: primaryStatus as PaymentStatus,
         description: formData.description,
         isPaid: shouldCreateRemainder ? true : formData.isPaid,
@@ -2041,11 +2071,6 @@ export function PaymentModal({
           .filter(Boolean)
           .join('\n'),
         rescheduleCount: formData.rescheduleCount ?? 0,
-        clientId: formData.clientId ? parseInt(formData.clientId, 10) : undefined,
-        legalEntityId: formData.legalEntityId ? parseInt(formData.legalEntityId, 10) : undefined,
-        expenseClientId: resolveExpenseClientIdForSubmit(),
-        expenseLegalEntityId: resolveExpenseLegalEntityIdForSubmit(),
-        clientCaseId: formData.clientCaseId ? parseInt(formData.clientCaseId, 10) : undefined,
         dealTypeId: formData.dealTypeId ? parseInt(formData.dealTypeId, 10) : undefined,
         incomeTypeId: formData.incomeTypeId ? parseInt(formData.incomeTypeId, 10) : undefined,
         serviceId: formData.serviceId ? parseInt(formData.serviceId, 10) : undefined,
@@ -2059,16 +2084,6 @@ export function PaymentModal({
         paymentDocumentDate: formData.paymentDocumentDate
           ? fromInputToApiDate(formData.paymentDocumentDate)
           : undefined,
-        invoiceId: formData.invoiceId ? parseInt(formData.invoiceId, 10) : undefined,
-        contractId: formData.contractId ? parseInt(formData.contractId, 10) : undefined,
-        account: savedTransferredPayment
-          ? savedTransferredPayment.account ?? undefined
-          : shouldPersistLegacyAccountFields ? formData.account?.trim() || undefined : undefined,
-        accountDate: savedTransferredPayment
-          ? savedTransferredPayment.accountDate ?? undefined
-          : shouldPersistLegacyAccountFields && formData.accountDate
-            ? fromInputToApiDate(formData.accountDate)
-            : undefined,
         overpaymentHandling:
           formData.type === 'Income' && submitOverpaymentAmount > 0.005
             ? overpaymentHandling || undefined
@@ -2202,7 +2217,7 @@ export function PaymentModal({
 
   const openClientPicker = (mode: 'client' | 'expense' = 'client') => {
     if (!counterpartyPickerAllowed) return;
-    if (hasLockedInvoice && (mode !== 'expense' || !canEditExpenseAttribution)) {
+    if (hasLockedBinding && (mode !== 'expense' || !canEditExpenseAttribution)) {
       return;
     }
 
@@ -2274,7 +2289,7 @@ export function PaymentModal({
   };
 
   const openInvoicePicker = () => {
-    if (hasLockedInvoice || !canViewLinkedInvoices || (!formData.clientId && !formData.legalEntityId)) {
+    if (hasLockedBinding || !canViewLinkedInvoices || (!formData.clientId && !formData.legalEntityId)) {
       return;
     }
 
@@ -2318,7 +2333,7 @@ export function PaymentModal({
   };
 
   const clearInvoiceSelection = async () => {
-    if (hasLockedInvoice || !canViewLinkedInvoices) return;
+    if (hasLockedBinding || !canViewLinkedInvoices) return;
 
     const approved = await confirmPaymentAction({
       title: 'Убрать связь со счетом',
@@ -2339,7 +2354,7 @@ export function PaymentModal({
   };
 
   const handleCreateInvoiceFromPayment = async () => {
-    if (hasLockedInvoice || !canViewLinkedInvoices || !canCreateLinkedInvoices) return;
+    if (hasLockedBinding || !canViewLinkedInvoices || !canCreateLinkedInvoices) return;
 
     const clientId = formData.clientId ? parseInt(formData.clientId, 10) : undefined;
     const legalEntityId = formData.legalEntityId ? parseInt(formData.legalEntityId, 10) : undefined;
@@ -2717,16 +2732,16 @@ export function PaymentModal({
 
   const handlePrintPayment = async (format: 'legacy' | 'cashOrder' = 'legacy') => {
     if (sourceRefreshBlocked) return;
-    if (format === 'cashOrder' && payment && isProtectedTransferredRemainder) {
+    if (format === 'cashOrder' && transferredPayment) {
       const savedOrderDate = toDateInputValue(
-        payment.paymentDocumentDate ?? payment.lastPaymentDate ?? payment.paidDate ?? payment.date,
+        transferredPayment.paymentDocumentDate ?? transferredPayment.lastPaymentDate ?? transferredPayment.paidDate ?? transferredPayment.date,
       );
       const draftOrderDate = formData.paymentDocumentDate || formData.lastPaymentDate || formData.paidDate || formData.date;
       const hasUnsavedReceipt = draftOrderDate !== savedOrderDate
-        || formData.isPaid !== payment.isPaid
-        || Math.abs(parseDecimal(formData.paidAmount) - payment.paidAmount) > 0.009
-        || formData.paymentSourceId !== (payment.paymentSourceId?.toString() ?? '')
-        || formData.paymentOrderNumber.trim() !== (payment.paymentOrderNumber?.trim() ?? '');
+        || formData.isPaid !== transferredPayment.isPaid
+        || Math.abs(parseDecimal(formData.paidAmount) - transferredPayment.paidAmount) > 0.009
+        || formData.paymentSourceId !== (transferredPayment.paymentSourceId?.toString() ?? '')
+        || formData.paymentOrderNumber.trim() !== (transferredPayment.paymentOrderNumber?.trim() ?? '');
       if (hasUnsavedReceipt) {
         toast.error('Сначала сохраните оплату и дату ПКО, затем откройте печать.', 'Платежи');
         return;
@@ -2768,16 +2783,15 @@ export function PaymentModal({
         ? normalizedPaidDate ?? normalizedDate
         : undefined;
     const amount = parseDecimal(formData.amount);
-    const shouldPersistLegacyAccountFields = Boolean(payment && !formData.invoiceId);
     const submitOverpaymentAmount = Math.max(Number((safePaidAmount - amount).toFixed(2)), 0);
 
     return {
+      ...resolvePaymentBindingForSubmit(),
       date: normalizedDate,
       plannedDate: normalizedPlannedDate,
       amount,
       paidAmount: Number(safePaidAmount.toFixed(2)),
       lastPaymentDate: normalizedLastPaymentDate,
-      type: formData.type,
       status: formData.status,
       description: formData.description,
       isPaid: formData.isPaid,
@@ -2785,11 +2799,6 @@ export function PaymentModal({
       notes: formData.notes,
       systemNotes: (formData.systemNotes ?? '').trim(),
       rescheduleCount: formData.rescheduleCount ?? 0,
-      clientId: formData.clientId ? parseInt(formData.clientId, 10) : undefined,
-      legalEntityId: formData.legalEntityId ? parseInt(formData.legalEntityId, 10) : undefined,
-      expenseClientId: resolveExpenseClientIdForSubmit(),
-      expenseLegalEntityId: resolveExpenseLegalEntityIdForSubmit(),
-      clientCaseId: formData.clientCaseId ? parseInt(formData.clientCaseId, 10) : undefined,
       dealTypeId: formData.dealTypeId ? parseInt(formData.dealTypeId, 10) : undefined,
       incomeTypeId: formData.incomeTypeId ? parseInt(formData.incomeTypeId, 10) : undefined,
       serviceId: formData.serviceId ? parseInt(formData.serviceId, 10) : undefined,
@@ -2799,13 +2808,6 @@ export function PaymentModal({
       paymentDocumentDate: formData.paymentDocumentDate
         ? fromInputToApiDate(formData.paymentDocumentDate)
         : undefined,
-      invoiceId: formData.invoiceId ? parseInt(formData.invoiceId, 10) : undefined,
-      contractId: formData.contractId ? parseInt(formData.contractId, 10) : undefined,
-      account: shouldPersistLegacyAccountFields ? formData.account?.trim() || undefined : undefined,
-      accountDate:
-        shouldPersistLegacyAccountFields && formData.accountDate
-          ? fromInputToApiDate(formData.accountDate)
-          : undefined,
       overpaymentHandling:
         formData.type === 'Income' && submitOverpaymentAmount > 0.005
           ? overpaymentHandling || undefined
@@ -3841,7 +3843,7 @@ export function PaymentModal({
                       <button
                         type="button"
                         onClick={() => openClientPicker('client')}
-                        disabled={hasLockedInvoice || clientsLoading || legalEntitiesLoading}
+                        disabled={hasLockedBinding || clientsLoading || legalEntitiesLoading}
                         className="inline-flex items-center rounded-lg border border-gray-300 px-3 py-2 text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-60"
                         aria-label="Выбрать контрагента">
                         <UserRoundSearch className="h-4 w-4" />
@@ -3880,7 +3882,7 @@ export function PaymentModal({
                       name="clientId"
                       value={formData.clientId}
                       onChange={handleChange}
-                      disabled={hasLockedInvoice}
+                      disabled={hasLockedBinding}
                       aria-hidden="true"
                       tabIndex={-1}
                       className="hidden">
@@ -3896,7 +3898,7 @@ export function PaymentModal({
                       name="legalEntityId"
                       value={formData.legalEntityId}
                       onChange={handleChange}
-                      disabled={hasLockedInvoice}
+                      disabled={hasLockedBinding}
                       aria-hidden="true"
                       tabIndex={-1}
                       className="hidden">
@@ -4003,7 +4005,7 @@ export function PaymentModal({
                         name="clientCaseId"
                         value={formData.clientCaseId}
                         onChange={handleChange}
-                        disabled={!caseOwnerKey}
+                        disabled={!!transferredPayment || !caseOwnerKey}
                         className="w-full px-3 py-2 border border-gray-300 rounded-lg disabled:bg-gray-100 focus:ring-2 focus:ring-blue-500 focus:border-blue-500">
                         <option value="">{t('selectCase') ?? 'Без дела'}</option>
 
@@ -4159,7 +4161,7 @@ export function PaymentModal({
                               {'Выберите существующий счёт контрагента или создайте новый счёт из текущего платежа.'}
                             </div>
                           </div>
-                          {!hasLockedInvoice && canViewLinkedInvoices && (
+                          {!hasLockedBinding && canViewLinkedInvoices && (
                             <div className="flex flex-wrap gap-2">
                               <button
                                 type="button"
@@ -4539,7 +4541,7 @@ export function PaymentModal({
             onClose={() => { if (counterpartyPickerContext?.isCurrent()) setClientPickerOpen(false); }}
             onSelect={(selection) => {
               if (!selection || !counterpartyPickerAllowed || !counterpartyPickerContext?.isCurrent()
-                || (hasLockedInvoice && (clientPickerMode !== 'expense' || !canEditExpenseAttribution))) return;
+                || (hasLockedBinding && (clientPickerMode !== 'expense' || !canEditExpenseAttribution))) return;
               if (selection.kind === 'client' && selection.client) {
                 handleClientPick(selection.client);
               } else if (selection.kind === 'legalEntity' && selection.legalEntity) {
@@ -4547,7 +4549,7 @@ export function PaymentModal({
               }
             }}
           />
-          {invoicePickerOpen && !hasLockedInvoice && canViewLinkedInvoices && (
+          {invoicePickerOpen && !hasLockedBinding && canViewLinkedInvoices && (
             <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-900/35 p-4">
               <div className="w-full max-w-3xl rounded-2xl bg-white p-4 shadow-2xl">
                 <div className="mb-3 flex items-center justify-between gap-2">

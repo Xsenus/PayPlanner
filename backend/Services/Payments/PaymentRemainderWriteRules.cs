@@ -62,7 +62,7 @@ internal static class PaymentRemainderWriteRules
         var paidChanged = Math.Abs(model.PaidAmount - current.PaidAmount) > 0.009m;
         var statusChanged = model.Status != current.Status || model.IsPaid != current.IsPaid;
         var cancelling = model.Status == PaymentStatus.Cancelled && current.Status != PaymentStatus.Cancelled;
-        var requestedBinding = PaymentBalanceHistoryRules.Binding.From(model) with { Kind = model.DocumentKind == default ? DocumentKind.Payment : model.DocumentKind };
+        var requestedBinding = PaymentBalanceHistoryRules.Binding.From(model);
         var bindingChanged = PaymentBalanceHistoryRules.Binding.From(current) != requestedBinding
             || Normalize(current.Account) != Normalize(model.Account) || current.AccountDate?.Date != model.AccountDate?.Date;
         if (!amountChanged && !paidChanged && !statusChanged && !bindingChanged) return null;
@@ -103,6 +103,9 @@ internal static class PaymentRemainderWriteRules
     private static Task<bool> IsRemainderAsync(PaymentContext db, Payment current, CancellationToken ct)
         => PaymentRemainderTransferRules.IsPartialRemainderPayment(current) ? Task.FromResult(true)
             : db.PaymentRemainderTransfers.AsNoTracking().AnyAsync(link => link.RemainderPaymentId == current.Id, ct);
+
+    internal static async Task<bool> IsLinkedAsync(PaymentContext db, Payment current, CancellationToken ct)
+        => await IsRemainderAsync(db, current, ct) || await HasTransferredRemainderAsync(db, current, ct);
 
     internal static async Task<bool> HasTransferredRemainderAsync(PaymentContext db, Payment current, CancellationToken ct)
     {

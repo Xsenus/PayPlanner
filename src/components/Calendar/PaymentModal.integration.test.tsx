@@ -2119,6 +2119,38 @@ describe('PaymentModal integration', () => {
     }
   });
 
+  it('corrects a cash receipt date using the transferred payment binding instead of the displayed invoice details', async () => {
+    const payment = doc04Payment({
+      id: 9901, invoiceId: 771, account: 'TEST-771', accountDate: '2030-04-14',
+      date: '2030-05-18', plannedDate: '2030-05-20', paidDate: '2030-05-18', lastPaymentDate: '2030-05-18',
+      clientId: 69, paymentSourceId: 6, documentKind: 'Invoice',
+      paymentOrderNumber: 'ПКО-2030-0001', paymentDocumentDate: '2030-05-19',
+      isPaid: true, status: 'Completed', paidAmount: 100, outstandingAmount: 0,
+      systemNotes: '[pp:partial-remainder-source] {"SourcePaymentId":9901,"SourceOriginalAmount":200,"PaidAmount":100,"RemainderAmount":100,"RemainderDate":"2030-05-20"}',
+    });
+    const onSubmit = vi.fn(async (payload: PaymentPayload) => ({ ...payment, ...payload, outstandingAmount: 0 }));
+    render(
+      <PaymentModal
+        isOpen
+        onClose={vi.fn()}
+        onSubmit={onSubmit}
+        payment={payment}
+        linkedInvoice={{
+          invoiceEntityId: 771, invoiceRecordId: 9900, number: 'CURRENT-771', date: '2030-04-15',
+          legalEntityId: 78, type: 'Income',
+        }}
+      />,
+    );
+
+    doc04Field('paymentDocumentDate', '2030-05-17');
+    fireEvent.click(screen.getByRole('button', { name: 'save' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      id: 9901, invoiceId: 771, account: 'TEST-771', accountDate: '2030-04-14', documentKind: 'Invoice',
+      clientId: 69, legalEntityId: undefined, date: '2030-05-18', plannedDate: '2030-05-20',
+      paidDate: '2030-05-18', paidAmount: 100, paymentOrderNumber: 'ПКО-2030-0001', paymentDocumentDate: '2030-05-17',
+    })));
+  });
+
   it('prints an incoming cash payment as a cash receipt order', async () => {
     render(
       <PaymentModal
