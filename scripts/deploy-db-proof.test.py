@@ -913,7 +913,12 @@ class InstalledAndreyTests(unittest.TestCase):
     def test_only_the_exact_follow_up_release_is_accepted_at_startup(self):
         seed, = self.plan['expectedReleaseSeeds']
         self.assertEqual((seed['releaseId'], seed['version']), ('2026-12-04-crm-follow-up', '1.14.966'))
-        self.assertEqual(len(seed['items']), 6)
+        self.assertEqual(len(seed['items']), 7)
+        self.assertEqual(seed['items'][5], {
+            'type': 'fixed',
+            'text': 'Оплату со способом «Безналичная оплата» CRM учитывает в банковском журнале. '
+                    'Кассовый ордер формируется для наличных платежей.',
+        })
         with self.assertRaisesRegex(AssertionError, 'Unexpected release insertion/removal'):
             self.compare('startup')
         self.add_seed(seed)
@@ -925,7 +930,7 @@ class InstalledAndreyTests(unittest.TestCase):
             self.compare('unchanged')
         original = copy.deepcopy(self.after)
         for mutate, error in [
-            (lambda state: state['releaseItems'][-1].update(Text='Unreviewed text'), 'New release item content/order differs'),
+            (lambda state: state['releaseItems'][6].update(Text='Unreviewed text'), 'New release item content/order differs'),
             (lambda state: state['releaseItems'][1].update(SortOrder=1), 'New release item content/order differs'),
             (lambda state: state['releaseItems'][0].update(Text='Changed published item'), 'Previously published/manual release items changed'),
             (lambda state: state['releaseRows'].append(dict(Id=3, ReleaseId='unreviewed')), 'Unexpected release insertion/removal'),

@@ -218,7 +218,7 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
         self.assertIsNone(original['expectedMigration'])
         self.assertEqual([(seed['releaseId'], seed['version']) for seed in original['expectedReleaseSeeds']],
                          [('2026-12-04-crm-follow-up', '1.14.966')])
-        self.assertEqual(len(original['expectedReleaseSeeds'][0]['items']), 6)
+        self.assertEqual(len(original['expectedReleaseSeeds'][0]['items']), 7)
         self.assertEqual(len(original['expectedBaselineMigrationRows']), 267)
         self.assertTrue(self.admission().stdout.startswith(self.revision+'|'+original['previousRevision']+'|'))
         for field, value in [('expectedPreviousApiSha256', 'b'*64), ('expectedMigration', 'unknown'),
@@ -230,7 +230,7 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
                 self.plan[field] = value
                 self.assertIn('Reassess changed production baseline', self.admission(1).stderr)
         self.plan = original
-        self.q['expectedReleaseSeeds'][0]['items'][0]['text'] = 'Unreviewed approval'
+        self.q['expectedReleaseSeeds'][0]['items'][5]['text'] = 'Unreviewed approval'
         self.assertIn('Only the reviewed new release entries may be inserted', self.admission(1).stderr)
 
     def test_rejects_changes_to_the_reviewed_current_baseline(self):

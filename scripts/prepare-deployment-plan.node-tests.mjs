@@ -430,7 +430,11 @@ test('selects the reviewed 267-row Andrey source only for the pinned operator re
   const approved = JSON.parse(catalog)[0];
   assert.equal(approved.releaseId, '2026-12-04-crm-follow-up');
   assert.equal(approved.version, '1.14.966');
-  assert.equal(approved.items.length, 6);
+  assert.equal(approved.items.length, 7);
+  assert.deepEqual(approved.items[5], {
+    type: 'fixed',
+    text: 'Оплату со способом «Безналичная оплата» CRM учитывает в банковском журнале. Кассовый ордер формируется для наличных платежей.',
+  });
   assert.deepEqual(plan.expectedReleaseSeeds, [approved]);
   const qualification = JSON.parse(qualificationRaw);
   assert.deepEqual(qualification.expectedReleaseSeeds, [approved]);
@@ -441,7 +445,7 @@ test('selects the reviewed 267-row Andrey source only for the pinned operator re
     value => { value.expectedPreviousMigrationsSha256 = 'b'.repeat(64); },
     value => { value.expectedMigration = 'unreviewed'; },
     value => { value.expectedReleaseSeeds = []; },
-    value => { value.expectedReleaseSeeds[0].items[0].text = 'unreviewed'; },
+    value => { value.expectedReleaseSeeds[0].items[5].text = 'unreviewed'; },
     value => { value.expectedReleaseSeeds[0].items.reverse(); },
   ];
   for (const mutate of mutations) {
