@@ -409,7 +409,7 @@
     },
     {
       "Path": "backend/Services/Cases/CaseRelatedPartyTransaction.cs",
-      "SourceSha256": "2e2876eaf939e7bcc7a9bf83f3543e76c6535da081301e45bb2c700196e82f54",
+      "SourceSha256": "a2aa0ca92858eb06f06175defa7e580640a62b368ca6fc13c2b98f60e039d035",
       "HasDirectProviderGuard": true,
       "Statements": [
         {
@@ -424,27 +424,32 @@
         },
         {
           "Method": "AddAsync",
-          "Line": 50,
+          "Line": 59,
           "Text": "if (db.Database.IsNpgsql()) await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ExternalContacts\\\" WHERE \\\"Id\\\" = {sourceId} FOR SHARE NOWAIT\", ct);"
         },
         {
           "Method": "AddAsync",
-          "Line": 62,
+          "Line": 77,
+          "Text": "if (db.Database.IsNpgsql()) await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ExternalContacts\\\" WHERE \\\"Id\\\" = {parent.Id} FOR SHARE NOWAIT\", ct);"
+        },
+        {
+          "Method": "AddAsync",
+          "Line": 89,
           "Text": "if (db.Database.IsNpgsql()) await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"LegalEntities\\\" WHERE \\\"Id\\\" = {legal.Id} FOR SHARE NOWAIT\", ct);"
         },
         {
           "Method": "AddAsync",
-          "Line": 77,
+          "Line": 104,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"Users\\\" WHERE \\\"Id\\\" = ANY ({ids}) ORDER BY \\\"Id\\\" FOR SHARE NOWAIT\", ct);"
         },
         {
           "Method": "EditAsync",
-          "Line": 105,
+          "Line": 132,
           "Text": "if (db.Database.IsNpgsql()) await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"Roles\\\" WHERE \\\"Id\\\" = (SELECT \\\"RoleId\\\" FROM \\\"Users\\\" WHERE \\\"Id\\\" = {actorId.Value}) FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "EditAsync",
-          "Line": 113,
+          "Line": 140,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientCases\\\" WHERE \\\"Id\\\" = {id} FOR UPDATE NOWAIT\", ct);"
         }
       ]

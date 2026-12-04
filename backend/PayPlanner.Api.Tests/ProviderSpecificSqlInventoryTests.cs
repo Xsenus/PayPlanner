@@ -8,7 +8,7 @@ namespace PayPlanner.Api.Tests;
 public partial class ProviderSpecificSqlTests
 {
     private const string SupplementarySqlInventoryPath = "backend/PayPlanner.Api.Tests/Fixtures/provider-specific-sql-locks.json";
-    private const string SupplementarySqlInventorySha256 = "c8518569dc20f83ac4368a8edd8b0ff6ec4a02e7aa6bab9530c28f579f6acf86";
+    private const string SupplementarySqlInventorySha256 = "2e4be6ea22ee76fd50358f641ab3bc454cead337bf2fdf22538ca5dbe6640073";
 
     // Keep every original owner-specific guard assertion. The additional owners
     // bind the complete source, including caller/helper transaction and provider
@@ -70,7 +70,7 @@ public partial class ProviderSpecificSqlTests
         Assert.Equal(48, expected.Entries.SelectMany(entry => entry.Statements.Select(statement => (entry.Path, statement.Method))).Distinct().Count());
         var approved = new HashSet<string>(StringComparer.Ordinal);
         ApproveSupplementarySqlLocks(root, path => File.ReadAllText(Path.Combine(root, path)), approved);
-        Assert.Equal(131, approved.Count);
+        Assert.Equal(132, approved.Count);
     }
 
     private static SupplementarySqlInventory ReadSupplementarySqlInventory(string root)
@@ -81,7 +81,7 @@ public partial class ProviderSpecificSqlTests
         Assert.NotNull(inventory);
         Assert.Equal(1, inventory.SchemaVersion);
         Assert.Equal(29, inventory.Entries.Length);
-        Assert.Equal(131, inventory.Entries.Sum(entry => entry.Statements.Length));
+        Assert.Equal(132, inventory.Entries.Sum(entry => entry.Statements.Length));
         Assert.All(inventory.Entries, entry =>
         {
             Assert.StartsWith("backend/", entry.Path, StringComparison.Ordinal);
