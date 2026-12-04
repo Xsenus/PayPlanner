@@ -211,13 +211,19 @@ export function useTaskBulkBilling(params: Params) {
     const fixedTarget = target; const fixedCompleted = includeCompleted; const fixedAllowContracts = allowContracts;
     try {
       const contractCount = fixed.filter(hasTaskBillingContract).length;
+      const contractDecision = fixedAllowContracts
+        ? `Неоплачиваемые по договору — ${contractCount}.`
+        : `Договорные задачи пропускаются — ${contractCount}.`;
       const internalDecisions = [
         fixed.length > contractCount ? `Внутренние без договора — ${fixed.length - contractCount}.` : '',
-        contractCount ? `Неоплачиваемые по договору — ${contractCount}. Договор, его сумма и способ расчёта сохраняются.` : '',
+        contractCount ? contractDecision : '',
       ].filter(Boolean).join(' ');
       const decisions = fixedTarget === 'billable' ? 'Тип: платная.' : internalDecisions;
+      const contractNotice = fixedAllowContracts
+        ? ' Для договорных задач договор, его сумма и способ расчёта сохраняются. Задачи по фиксированной сумме не включаются в отдельный счёт.'
+        : '';
       if (!await confirm({ title: `Изменить учёт выбранных задач (${fixed.length})?`,
-        description: `${decisions} ${fixedCompleted ? 'Завершённые включены.' : 'Завершённые исключены.'} Сервер проверит права, версии, счета и выплаты каждой строки.`, confirmLabel: 'Изменить учёт' })) return;
+        description: `${decisions} ${fixedCompleted ? 'Завершённые включены.' : 'Завершённые исключены.'}${contractNotice} Сервер проверит права, версии, счета и выплаты каждой строки.`, confirmLabel: 'Изменить учёт' })) return;
       if (!currentScope() || revision !== authorityRef.current.revision) return;
       // Recheck after confirmation: the administrator can revoke the policy while the question is open.
       const freshPolicy = await loadPolicy(owner);

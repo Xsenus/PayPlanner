@@ -20,11 +20,11 @@ describe('TaskJournal', () => {
       embedded: true, contextFilter: { clientId: 10 }, waitForTitle: oldCancellation.title,
     });
 
-    const status = screen.getByRole('combobox', { name: 'Статус' }) as HTMLSelectElement;
-    expect(status.value).toBe('all');
+    const status = screen.getByRole('combobox', { name: 'Статус. Выбрано: Все статусы' });
     expect(screen.getByText(active.title)).toBeTruthy();
     expect(screen.queryByText(otherCancellation.title)).toBeNull();
-    fireEvent.change(status, { target: { value: 'cancelled' } });
+    fireEvent.click(status);
+    fireEvent.click(await screen.findByRole('option', { name: 'Отменена' }));
     await waitFor(() => expect(screen.queryByText(active.title)).toBeNull());
     expect(screen.getByText(oldCancellation.title)).toBeTruthy();
     expect(JSON.parse(window.localStorage.getItem(journalKey) ?? '{}')).toMatchObject({ statusFilter: 'active', periodMode: 'day' });
