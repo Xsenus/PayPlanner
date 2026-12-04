@@ -7342,7 +7342,13 @@ function RelatedParties({
           <div key={party.id} className="rounded-lg border border-slate-100 bg-slate-50 p-3">
             <div className="font-semibold text-slate-900">{party.displayName}</div>
             <div className="mt-1 text-sm text-slate-500">{party.role || 'Участник'}</div>
-            <div className="mt-1 text-xs text-slate-400">{getRelatedPartySourceLabel(party)}</div>
+            <div className="mt-1 text-xs text-slate-500">{getRelatedPartySourceLabel(party)}</div>
+            {party.organizationName && party.organizationName !== party.displayName ? (
+              <div className="mt-1 text-sm text-slate-600">{party.organizationName}</div>
+            ) : null}
+            {party.createdAt ? (
+              <div className="mt-1 text-xs text-slate-500">Добавлен <time dateTime={party.createdAt}>{formatRuDateTime(party.createdAt)}</time></div>
+            ) : null}
             {party.isArchived ? (
               <div className="mt-2 space-y-1 rounded-lg border border-amber-100 bg-amber-50 px-3 py-2 text-xs text-amber-800">
                 <div className="inline-flex rounded-full bg-white/70 px-2 py-1 font-semibold text-amber-700">

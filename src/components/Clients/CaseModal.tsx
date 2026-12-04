@@ -984,7 +984,8 @@ export function CaseModal({
     if (!source) throw new Error('Выберите связанное лицо или организацию из текущего справочника.');
     const created = await awaitOwnedUiResult(() => apiService.addCaseRelatedParty(caseData.id, { ...source, role: relatedPartyRole.trim() || 'Участник' }), isCurrent);
     if (!created || !Number.isSafeInteger(created.id) || created.id <= 0 || created.clientCaseId !== caseData.id || created.sourceType !== source.sourceType || created.sourceId !== source.sourceId || typeof created.displayName !== 'string') throw new Error('Не удалось подтвердить добавленную связь. Обновите список связей перед повторным действием.');
-    setRelatedParties(items => [...items.filter(item => item.id !== created.id), created].sort((a, b) => a.displayName.localeCompare(b.displayName, 'ru')));
+    setRelatedParties(items => [created, ...items.filter(item => item.id !== created.id)]);
+    if (created.sourceType !== 'legalEntity' && created.organizationName) void partyRead.refresh();
     setRelatedPartySourceKey(''); setRelatedPartyLegalEntityId('');
   });
   const currentParty = (party: ClientCaseRelatedParty) => {
@@ -1525,6 +1526,7 @@ export function CaseModal({
                         {party.organizationName ? <span>{party.organizationName}</span> : null}
                         {party.phone ? <span>{party.phone}</span> : null}
                         {party.email ? <span>{party.email}</span> : null}
+                        {party.createdAt ? <span>Добавлен <time dateTime={party.createdAt}>{formatDateTimeInTimeZone(party.createdAt, timeZoneId)}</time></span> : null}
                       </div>
                     </div>
                     <button

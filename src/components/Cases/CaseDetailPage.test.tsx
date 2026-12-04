@@ -4858,6 +4858,23 @@ describe('CaseDetailPage', () => {
     });
   });
 
+  it('shows a contact organization and the date the participant was added', async () => {
+    vi.mocked(apiService.getCaseRelatedParties).mockResolvedValue([{
+      id: 71,
+      clientCaseId: 15,
+      sourceType: 'externalContact',
+      sourceId: 32,
+      displayName: 'Тестовый судья',
+      role: 'Судья',
+      organizationName: 'Тестовый городской суд',
+      createdAt: '2026-11-02T00:00:00Z',
+    }]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Участники' }));
+    expect(await screen.findByText('Тестовый городской суд')).toBeTruthy();
+    expect(screen.getByText(/Добавлен/).querySelector('time')?.dateTime).toBe('2026-11-02T00:00:00Z');
+  });
+
   it('shows archived related participants on demand', async () => {
     const activeParty = {
       id: 1,

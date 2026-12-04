@@ -1302,6 +1302,20 @@ describe('CaseModal', () => {
     if (kind === 'add') { await screen.findByText('Текущий участник', { selector: 'option' }); fireEvent.change(screen.getByLabelText('Связанное лицо'), { target: { value: 'client:10' } }); fireEvent.click(screen.getByRole('button', { name: 'Добавить' })); }
     else { await screen.findByText('Текущая связь'); fireEvent.click(screen.getByRole('button', { name: 'Удалить' })); }
   };
+  it('refreshes the participants when the server links an organization with the selected person', async () => {
+    const participant = { ...actionParty(), organizationName: 'Тестовый городской суд' };
+    const organization: ClientCaseRelatedParty = {
+      ...actionParty(), id: 52, sourceType: 'externalContact', sourceId: 27,
+      displayName: 'Тестовый городской суд', role: 'Организация участника',
+    };
+    preparePartyAction('add');
+    vi.mocked(apiService.getCaseRelatedParties).mockResolvedValueOnce([]).mockResolvedValue([organization, participant]);
+    vi.mocked(apiService.addCaseRelatedParty).mockResolvedValue(participant);
+    render(<CaseModal isOpen caseData={createCase()} onClose={vi.fn()} onSave={vi.fn()} />);
+    await startPartyAction('add');
+    expect(await screen.findByText('Организация участника')).toBeTruthy();
+    expect(apiService.getCaseRelatedParties).toHaveBeenCalledTimes(2);
+  });
   it.each((['add', 'delete'] as const).flatMap(kind => (['case', 'rights', 'close', 'login'] as const).flatMap(change => ['success', 'error'].map(outcome => ({ kind, change, outcome })))))('case party boundary: $kind ignores $outcome after $change', async ({ kind, change, outcome }) => {
     preparePartyAction(kind); const pending = deferred<unknown>(); partyCommandMock(kind).mockReturnValueOnce(pending.promise as never); const props = { isOpen: true, caseData: createCase(), onClose: vi.fn(), onSave: vi.fn() }; const view = render(<CaseModal {...props} />); await startPartyAction(kind); await waitFor(() => expect(partyCommandMock(kind)).toHaveBeenCalledOnce());
     if (change === 'case') view.rerender(<CaseModal {...props} caseData={createCase({ id: 2 })} />); else if (change === 'rights') view.rerender(<CaseModal {...props} allowEdit={false} />); else if (change === 'close') fireEvent.click(screen.getByRole('button', { name: 'Закрыть' })); else caseReadSession.replace();

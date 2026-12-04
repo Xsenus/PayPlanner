@@ -44,13 +44,40 @@ internal static class CaseRelatedPartyTransaction
             else if (kind == "externalContact")
             {
                 contact = await db.ExternalContacts.AsNoTracking().Where(x => x.Id == sourceId && (access.Visibility.SeesAll || x.ResponsibleUserId.HasValue && access.Visibility.VisibleUserIds.Contains(x.ResponsibleUserId.Value)))
-                    .Select(x => new ExternalContact { Id = x.Id, FullName = x.FullName, Phone = x.Phone, Email = x.Email, LegalEntityId = x.LegalEntityId, ResponsibleUserId = x.ResponsibleUserId }).SingleOrDefaultAsync(ct);
+                    .Select(x => new ExternalContact
+                    {
+                        Id = x.Id,
+                        FullName = x.FullName,
+                        Phone = x.Phone,
+                        Email = x.Email,
+                        LegalEntityId = x.LegalEntityId,
+                        ParentContactId = x.ParentContactId,
+                        ResponsibleUserId = x.ResponsibleUserId,
+                    }).SingleOrDefaultAsync(ct);
                 if (contact is null) return new BadRequestObjectResult(new { message });
                 owner = contact.ResponsibleUserId; linkedLegalId = contact.LegalEntityId;
                 if (db.Database.IsNpgsql()) await db.Database.ExecuteSqlInterpolatedAsync($"SELECT \"Id\" FROM \"ExternalContacts\" WHERE \"Id\" = {sourceId} FOR SHARE NOWAIT", ct);
             }
             var owners = new HashSet<int>();
             if (!access.Visibility.SeesAll && owner.HasValue) owners.Add(owner.Value);
+            if (contact?.ParentContactId is int parentId && parentId != contact.Id)
+            {
+                contact.ParentContact = await db.ExternalContacts.AsNoTracking()
+                    .Where(x => x.Id == parentId && x.IsActive && x.ContactType == "Organization"
+                        && (access.Visibility.SeesAll || x.ResponsibleUserId.HasValue
+                            && access.Visibility.VisibleUserIds.Contains(x.ResponsibleUserId.Value)))
+                    .Select(x => new ExternalContact
+                    {
+                        Id = x.Id,
+                        FullName = x.FullName,
+                        ResponsibleUserId = x.ResponsibleUserId,
+                    }).SingleOrDefaultAsync(ct);
+                if (contact.ParentContact is { } parent)
+                {
+                    if (db.Database.IsNpgsql()) await db.Database.ExecuteSqlInterpolatedAsync($"SELECT \"Id\" FROM \"ExternalContacts\" WHERE \"Id\" = {parent.Id} FOR SHARE NOWAIT", ct);
+                    if (!access.Visibility.SeesAll && parent.ResponsibleUserId is int parentOwner) owners.Add(parentOwner);
+                }
+            }
             var legalAccess = kind == "legalEntity" ? access : linkedLegalId.HasValue ? await ReadAccessAsync(db, actor, RolePermissionCatalog.LegalEntities, ct) : null;
             var legalId = kind == "legalEntity" ? sourceId : linkedLegalId;
             if (legalAccess is not null && legalId.HasValue)

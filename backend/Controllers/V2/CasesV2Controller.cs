@@ -6998,9 +6998,8 @@ public partial class CasesV2Controller : ControllerBase
 
         var items = await query
             .OrderBy(item => item.IsArchived)
-            .ThenBy(item => item.SourceType)
-            .ThenBy(item => item.DisplayName)
-            .ThenBy(item => item.Id)
+            .ThenByDescending(item => item.CreatedAt)
+            .ThenByDescending(item => item.Id)
             .ToListAsync(ct);
 
         var canRevealSensitiveData = await CanRevealCaseSensitiveDataAsync(ct);
@@ -7021,6 +7020,7 @@ public partial class CasesV2Controller : ControllerBase
             var notes = NormalizeOptional(request.Notes) ?? string.Empty;
             ClientCaseRelatedParty? relatedParty = null;
             LegalEntity? autoLegalEntity = null;
+            ExternalContact? autoContactOrganization = null;
 
             if (sourceType == RelatedPartySourceClient)
             {
@@ -7075,6 +7075,10 @@ public partial class CasesV2Controller : ControllerBase
             else if (sourceType == RelatedPartySourceExternalContact)
             {
                 var contact = directory.Contact!;
+                var organizationName = NormalizeOptional(contact.LegalEntity?.ShortName)
+                    ?? NormalizeOptional(contact.LegalEntity?.FullName)
+                    ?? contact.ParentContact?.FullName
+                    ?? string.Empty;
 
                 if (await _db.ClientCaseRelatedParties.AnyAsync(item =>
                         item.ClientCaseId == id &&
@@ -7096,7 +7100,7 @@ public partial class CasesV2Controller : ControllerBase
                     await CaseRelatedPartyTransaction.LockPartyAsync(_db, archivedContactParty.Id, ct);
                     archivedContactParty.DisplayName = contact.FullName;
                     archivedContactParty.Role = role;
-                    archivedContactParty.OrganizationName = contact.LegalEntity?.ShortName ?? string.Empty;
+                    archivedContactParty.OrganizationName = organizationName;
                     archivedContactParty.Phone = contact.Phone ?? string.Empty;
                     archivedContactParty.Email = contact.Email ?? string.Empty;
                     archivedContactParty.Notes = notes;
@@ -7114,7 +7118,7 @@ public partial class CasesV2Controller : ControllerBase
                     ExternalContactId = contact.Id,
                     DisplayName = contact.FullName,
                     Role = role,
-                    OrganizationName = contact.LegalEntity?.ShortName ?? string.Empty,
+                    OrganizationName = organizationName,
                     Phone = contact.Phone ?? string.Empty,
                     Email = contact.Email ?? string.Empty,
                     Notes = notes,
@@ -7122,6 +7126,7 @@ public partial class CasesV2Controller : ControllerBase
                     CreatedByUserName = User.GetDisplayName(),
                 };
                 autoLegalEntity = contact.LegalEntity;
+                autoContactOrganization = contact.LegalEntity is null ? contact.ParentContact : null;
             }
             else if (sourceType == RelatedPartySourceLegalEntity)
             {
@@ -7190,6 +7195,21 @@ public partial class CasesV2Controller : ControllerBase
                 User.GetUserId(),
                 User.GetDisplayName(),
                 ct);
+            if (autoRelatedParty is null && autoContactOrganization is { } organization
+                && !await _db.ClientCaseRelatedParties.AnyAsync(item => item.ClientCaseId == id
+                    && item.SourceType == RelatedPartySourceExternalContact && item.ExternalContactId == organization.Id, ct))
+            {
+                autoRelatedParty = new ClientCaseRelatedParty
+                {
+                    ClientCaseId = id,
+                    SourceType = RelatedPartySourceExternalContact,
+                    ExternalContactId = organization.Id,
+                    DisplayName = organization.FullName,
+                    Role = "Организация участника",
+                    CreatedByUserId = User.GetUserId(),
+                    CreatedByUserName = User.GetDisplayName(),
+                };
+            }
             if (autoRelatedParty is not null)
             {
                 _db.ClientCaseRelatedParties.Add(autoRelatedParty);

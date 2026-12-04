@@ -94,6 +94,64 @@ public partial class CasesV2ControllerTests
         if (kind == "client") await db.Clients.Where(x => x.Id == seed.SourceId).ExecuteUpdateAsync(s => s.SetProperty(x => x.LegalEntityId, seed.Source.Legal).SetProperty(x => x.Company, "Закрытая организация")); await db.RolePermissions.Where(x => x.RoleId == seed.Source.Actor.RoleId && x.Section == RolePermissionCatalog.LegalEntities).ExecuteUpdateAsync(s => s.SetProperty(x => x.ViewScope, DataVisibilityScope.Own)); db.ChangeTracker.Clear(); var reply = Assert.IsType<ClientCaseRelatedPartyDto>(Assert.IsType<CreatedResult>(await RunPartyAsync(db, seed, 0)).Value); Assert.Empty(reply.OrganizationName); var parties = await db.ClientCaseRelatedParties.AsNoTracking().Where(x => x.ClientCaseId == seed.Case).ToArrayAsync(); Assert.Single(parties); Assert.DoesNotContain(parties, x => x.SourceType == "legalEntity"); Assert.DoesNotContain("Закрытая организация", await db.ClientCases.Where(x => x.Id == seed.Case).Select(x => x.EventHistory).SingleAsync(), StringComparison.Ordinal);
     }
     [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task PartyBoundary_PullsVisibleContactOrganizationOnce(bool postgres, bool organizationVisible)
+    {
+        await using var database = postgres ? await modelTemplate.CreateDatabaseAsync() : null;
+        await using var db = postgres
+            ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+                .UseNpgsql(database!.ConnectionString).Options)
+            : await PassportBoundaryContextAsync();
+        var seed = await SeedPartyBoundaryAsync(db);
+        var actor = seed.Source.Actor;
+        var other = await CreateUserAsync(db, "organization-owner@example.test", "Другой сотрудник");
+        var organization = new ExternalContact
+        {
+            FullName = "Тестовый городской суд",
+            ContactType = "Organization",
+            ResponsibleUserId = organizationVisible ? actor.Id : other.Id,
+        };
+        var colleague = new ExternalContact
+        {
+            FullName = "Другой сотрудник суда",
+            ParentContact = organization,
+            ResponsibleUserId = actor.Id,
+        };
+        db.ExternalContacts.AddRange(organization, colleague);
+        await db.SaveChangesAsync();
+        await db.ExternalContacts.Where(x => x.Id == seed.SourceId).ExecuteUpdateAsync(setters =>
+            setters.SetProperty(x => x.LegalEntityId, (int?)null)
+                .SetProperty(x => x.ParentContactId, organization.Id)
+                .SetProperty(x => x.ResponsibleUserId, actor.Id));
+        await db.RolePermissions.Where(x => x.RoleId == actor.RoleId && x.Section == RolePermissionCatalog.Clients)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.ViewScope, DataVisibilityScope.Own));
+        db.ChangeTracker.Clear();
+
+        foreach (var contactId in new[] { seed.SourceId, colleague.Id })
+        {
+            var created = Assert.IsType<CreatedResult>(await RunPartyAsync(db, seed with { SourceId = contactId }, 0));
+            var participant = Assert.IsType<ClientCaseRelatedPartyDto>(created.Value);
+            Assert.Equal(organizationVisible ? organization.FullName : string.Empty, participant.OrganizationName);
+        }
+
+        var parties = await db.ClientCaseRelatedParties.AsNoTracking()
+            .Where(x => x.ClientCaseId == seed.Case).ToArrayAsync();
+        Assert.Equal(organizationVisible ? 3 : 2, parties.Length);
+        if (organizationVisible)
+        {
+            var linkedOrganization = Assert.Single(parties, party => party.ExternalContactId == organization.Id);
+            Assert.Equal("Организация участника", linkedOrganization.Role);
+        }
+        else
+        {
+            Assert.DoesNotContain(parties, party => party.ExternalContactId == organization.Id);
+        }
+    }
+
+    [Theory]
     [InlineData("client", false)]
     [InlineData("client", true)]
     [InlineData("externalContact", false)]
