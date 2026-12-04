@@ -210,8 +210,8 @@ describe('TaskJournal', () => {
     const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
 
     expect(within(card).getByTestId('task-due-at-input')).toHaveProperty('disabled', true);
-    expect(within(card).getAllByRole('button', { name: 'Отправить на согласование', exact: true }).length).toBeGreaterThan(0);
-    fireEvent.click(within(card).getByRole('button', { name: 'Запросить перенос срока', exact: true }));
+    expect(within(card).getAllByRole('button', { name: /^Отправить на согласование$/u }).length).toBeGreaterThan(0);
+    fireEvent.click(within(card).getByRole('button', { name: /^Запросить перенос срока$/u }));
 
     const reasonDialog = await screen.findByTestId('deadline-request-reason-dialog');
     const send = within(reasonDialog).getByRole('button', { name: 'Отправить запрос' });
@@ -243,7 +243,7 @@ describe('TaskJournal', () => {
     const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
 
     expect(within(card).getAllByRole('button', { name: 'Редактировать задачу' }).length).toBeGreaterThan(0);
-    expect(within(card).getByRole('button', { name: 'Запросить перенос срока', exact: true })).toBeTruthy();
+    expect(within(card).getByRole('button', { name: /^Запросить перенос срока$/u })).toBeTruthy();
   });
 
   it.each(['legacy', 'modern'] as const)('does not offer deadline change request to the task author in the %s task card', async (taskCardWindowMode) => {
@@ -255,7 +255,7 @@ describe('TaskJournal', () => {
 
     fireEvent.click(screen.getByTitle('Просмотр'));
     const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
-    expect(within(card).queryByRole('button', { name: 'Запросить перенос срока', exact: true })).toBeNull();
+    expect(within(card).queryByRole('button', { name: /^Запросить перенос срока$/u })).toBeNull();
   });
 
   it.each(['legacy', 'modern'] as const)('only lets an administrator assigned to their own task request a deadline in the %s card', async (taskCardWindowMode) => {
@@ -272,7 +272,7 @@ describe('TaskJournal', () => {
 
     expect(within(card).getByTestId('task-due-at-input')).toHaveProperty('disabled', true);
     expect(within(card).getByText('Исполнитель меняет срок через запрос переноса.')).toBeTruthy();
-    fireEvent.click(within(card).getByRole('button', { name: 'Запросить перенос срока', exact: true }));
+    fireEvent.click(within(card).getByRole('button', { name: /^Запросить перенос срока$/u }));
     const dialog = await screen.findByTestId('deadline-request-reason-dialog');
     fireEvent.change(within(dialog).getByLabelText('Новый срок для запроса переноса'), { target: { value: '2026-05-15T10:30' } });
     fireEvent.change(within(dialog).getByLabelText('Причина запроса'), { target: { value: 'Жду исходные данные' } });
@@ -297,7 +297,7 @@ describe('TaskJournal', () => {
     });
     fireEvent.click(screen.getByTitle('Просмотр'));
     const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
-    expect(within(card).queryByRole('button', { name: 'Запросить перенос срока', exact: true })).toBeNull();
+    expect(within(card).queryByRole('button', { name: /^Запросить перенос срока$/u })).toBeNull();
     if (!allowExecutorDeadlineChangeRequests) {
       expect(within(card).getByText('Прямой перенос исполнителем запрещён. Запросы переноса отключены в настройках.')).toBeTruthy();
     }

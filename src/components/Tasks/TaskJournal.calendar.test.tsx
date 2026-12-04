@@ -150,9 +150,9 @@ describe('TaskJournal', () => {
     fireEvent.dragOver(targetDay!, { dataTransfer });
     fireEvent.drop(targetDay!, { dataTransfer });
 
-    expect(screen.queryByRole('button', { name: 'Запросить перенос срока', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Запросить перенос срока$/u })).toBeNull();
     fireEvent.click(card);
-    fireEvent.click(await screen.findByRole('button', { name: 'Запросить перенос срока', exact: true }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Запросить перенос срока$/u }));
     expect(await screen.findByRole('dialog', { name: 'Запрос переноса срока' })).toBeTruthy();
     expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
   });
