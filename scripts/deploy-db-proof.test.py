@@ -56,16 +56,18 @@ class DatabaseProofTests(unittest.TestCase):
             proof.compare(str(plan), str(self.a_path), str(after), phase)
         return json.loads(output.getvalue())
 
-    def add_seed(self):
-        seed = dict(releaseId='new-reviewed', version='1.14.143', releasedAt='2026-10-26T00:00:00Z',
-                    title='New', summary='Available', isActive=True, source='agent',
-                    items=[dict(type='fixed', text='Visible fix')])
+    def add_seed(self, seed=None):
+        if seed is None:
+            seed = dict(releaseId='new-reviewed', version='1.14.143', releasedAt='2026-10-26T00:00:00Z',
+                        title='New', summary='Available', isActive=True, source='agent',
+                        items=[dict(type='fixed', text='Visible fix')])
         self.plan['expectedReleaseSeeds'] = [seed]
         self.after['releaseRows'].append(dict(Id=2, ReleaseId=seed['releaseId'], Version=seed['version'],
             ReleasedAt=seed['releasedAt'], Title=seed['title'], Summary=seed['summary'], IsActive=True,
             Source='agent', CreatedAt='2026-10-26T00:00:30Z', UpdatedAt='2026-10-26T00:00:30Z',
             CreatedByUserId=None, CreatedByUserName=None, UpdatedByUserId=None, UpdatedByUserName=None))
-        self.after['releaseItems'].append(dict(Id=2, AppReleaseId=2, Type='fixed', Text='Visible fix', SortOrder=0))
+        self.after['releaseItems'].extend(dict(Id=n+2, AppReleaseId=2, Type=item['type'], Text=item['text'], SortOrder=n)
+                                          for n,item in enumerate(seed['items']))
 
     def test_unchanged_complete_scope(self):
         result = self.compare()
@@ -874,12 +876,11 @@ class InstalledAndreyTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.refresh_proof_pair()
 
-    def test_no_migrations_or_release_seeds_required_for_the_installed_catalog(self):
+    def test_installed_catalog_and_migration_history_are_unchanged_before_startup(self):
         self.assertEqual(proof.validate_candidate_plan(self.plan), [])
-        for phase in ['unchanged','startup']:
-            result = self.compare(phase)
-            self.assertEqual(result['migrationBaselineCount'], 267)
-            self.assertTrue(result['releaseCatalogUnchanged'])
+        result = self.compare('unchanged')
+        self.assertEqual(result['migrationBaselineCount'], 267)
+        self.assertTrue(result['releaseCatalogUnchanged'])
 
     def test_rejects_changes_even_when_both_schema_observations_contain_them(self):
         for mutate in [lambda state: state['schemaObjects']['constraints'].pop(),
@@ -899,36 +900,45 @@ class InstalledAndreyTests(unittest.TestCase):
             (lambda state: state.update(serverVersionNum=180007), 'version changed'),
             (lambda state: state['unifiedFingerprints'][0].update(hash='f'*32), 'rows changed|outbox changed'),
             (lambda state: state['fingerprints'][0].update(hash='f'*32), 'Protected rows'),
-            (lambda state: state['releaseRows'][0].update(Title='Changed'), 'Release catalog changed'),
+            (lambda state: state['releaseRows'][0].update(Title='Changed'), 'Previously published/manual release row changed'),
             (lambda state: state['migrationRows'][-1].update(ProductVersion='unexpected'), 'Migration history'),
         ]:
             with self.subTest(error=error):
                 self.refresh_proof_pair()
+                self.add_seed(self.plan['expectedReleaseSeeds'][0])
                 mutate(self.after)
                 with self.assertRaisesRegex(AssertionError, error):
                     self.compare('startup')
 
-    def test_only_separately_reviewed_release_seeds_are_accepted_at_startup(self):
-        self.add_seed()
-        self.plan['expectedReleaseCatalogSha256'] = 'f'*64
+    def test_only_the_exact_follow_up_release_is_accepted_at_startup(self):
+        seed, = self.plan['expectedReleaseSeeds']
+        self.assertEqual((seed['releaseId'], seed['version']), ('2026-12-04-crm-follow-up', '1.14.966'))
+        self.assertEqual(len(seed['items']), 6)
+        with self.assertRaisesRegex(AssertionError, 'Unexpected release insertion/removal'):
+            self.compare('startup')
+        self.add_seed(seed)
+        result = self.compare('startup')
+        self.assertEqual(result['reviewedReleaseSeeds'], 1)
+        self.assertEqual(result['migrationBaselineCount'], 267)
+        self.assertFalse(result['releaseCatalogUnchanged'])
+        with self.assertRaisesRegex(AssertionError, 'Release catalog changed before startup'):
+            self.compare('unchanged')
+        original = copy.deepcopy(self.after)
+        for mutate, error in [
+            (lambda state: state['releaseItems'][-1].update(Text='Unreviewed text'), 'New release item content/order differs'),
+            (lambda state: state['releaseItems'][1].update(SortOrder=1), 'New release item content/order differs'),
+            (lambda state: state['releaseItems'][0].update(Text='Changed published item'), 'Previously published/manual release items changed'),
+            (lambda state: state['releaseRows'].append(dict(Id=3, ReleaseId='unreviewed')), 'Unexpected release insertion/removal'),
+        ]:
+            with self.subTest(error=error):
+                self.after = copy.deepcopy(original)
+                mutate(self.after)
+                with self.assertRaisesRegex(AssertionError, error):
+                    self.compare('startup')
+        self.after = original
+        self.plan['expectedReleaseSeeds'][0]['items'][0]['text'] = 'Unreviewed approval'
         with self.assertRaisesRegex(AssertionError, 'Reviewed installed Andrey baseline differs'):
             self.compare('startup')
-        # Model the next approval, pinning the reviewed catalog and exact seed.
-        next_review = hashlib.sha256(proof.canonical(self.plan).encode()).hexdigest()
-        with patch.object(proof, 'ANDREY_INSTALLED_BASELINE_SHA256', next_review):
-            result = self.compare('startup')
-            self.assertEqual(result['reviewedReleaseSeeds'], 1)
-            self.assertEqual(result['migrationBaselineCount'], 267)
-            with self.assertRaisesRegex(AssertionError, 'Release catalog changed before startup'):
-                self.compare('unchanged')
-            original = copy.deepcopy(self.after)
-            self.after['releaseItems'][-1]['Text'] = 'Unreviewed text'
-            with self.assertRaisesRegex(AssertionError, 'New release item content/order differs'):
-                self.compare('startup')
-            self.after = original
-            self.after['releaseRows'][0]['Title'] = 'Changed published title'
-            with self.assertRaisesRegex(AssertionError, 'Previously published/manual release row changed'):
-                self.compare('startup')
 
 
 if __name__ == '__main__':

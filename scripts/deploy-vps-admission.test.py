@@ -212,20 +212,26 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
         delta_path.write_text(json.dumps(delta), encoding='utf-8')
         self.assertIn('Reviewed unified schema fixture changed', self.admission(1).stderr)
 
-    def test_installed_andrey_delivery_requires_exact_source_and_carries_no_new_database_changes(self):
+    def test_installed_andrey_delivery_requires_exact_source_and_one_reviewed_release_seed(self):
         self.use_payment_reconciliation_baseline('deployment-baseline-andrey-installed.json')
         original = copy.deepcopy(self.plan)
         self.assertIsNone(original['expectedMigration'])
-        self.assertEqual(original['expectedReleaseSeeds'], [])
+        self.assertEqual([(seed['releaseId'], seed['version']) for seed in original['expectedReleaseSeeds']],
+                         [('2026-12-04-crm-follow-up', '1.14.966')])
+        self.assertEqual(len(original['expectedReleaseSeeds'][0]['items']), 6)
         self.assertEqual(len(original['expectedBaselineMigrationRows']), 267)
         self.assertTrue(self.admission().stdout.startswith(self.revision+'|'+original['previousRevision']+'|'))
         for field, value in [('expectedPreviousApiSha256', 'b'*64), ('expectedMigration', 'unknown'),
                              ('expectedBaselineMigrationRows', original['expectedBaselineMigrationRows'][:-1]),
+                             ('expectedReleaseSeeds', []),
                              ('expectedReleaseCatalogSha256', 'b'*64)]:
             with self.subTest(field=field):
                 self.plan = copy.deepcopy(original)
                 self.plan[field] = value
                 self.assertIn('Reassess changed production baseline', self.admission(1).stderr)
+        self.plan = original
+        self.q['expectedReleaseSeeds'][0]['items'][0]['text'] = 'Unreviewed approval'
+        self.assertIn('Only the reviewed new release entries may be inserted', self.admission(1).stderr)
 
     def test_rejects_changes_to_the_reviewed_current_baseline(self):
         for filename in ['deployment-baseline-act-annual.json', 'deployment-baseline-current.json']:

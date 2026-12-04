@@ -393,7 +393,12 @@ test('admits the exact Andrey migration baseline and rejects changed release or 
   const baseline = JSON.parse(readFileSync(join(root, 'scripts/deployment-baseline-andrey.json'), 'utf8'));
   assert.doesNotThrow(() => validateReviewedBaseline(baseline, root));
   assert.equal(baseline.expectedMigration.split('+').length, 39);
-  const releases = JSON.parse(readFileSync(join(root, 'backend/AppReleases/releases.json'), 'utf8'));
+  const catalog = readFileSync(join(root, 'backend/AppReleases/releases.json'));
+  const start = catalog.indexOf('  {\n    "releaseId": "2026-12-03-invoice-menu-counter",\n');
+  assert.ok(start > 0);
+  const previousCatalog = Buffer.concat([Buffer.from('[\n'), catalog.subarray(start)]);
+  assert.equal(sha256(previousCatalog), baseline.expectedReleaseCatalogSha256);
+  const releases = JSON.parse(previousCatalog);
   const entries = releases.slice(0, 12);
   assert.equal(entries[0].version, '1.14.965');
   assert.ok(entries.every(entry => entry.isActive));
@@ -418,16 +423,26 @@ test('selects the reviewed 267-row Andrey source only for the pinned operator re
   writeFileSync(path, raw);
   assert.notEqual(createPlan(input).plan.previousRevision, andreyInstalledRevision);
   input.operator.expectedPreviousRevision = andreyInstalledRevision;
-  const { plan } = createPlan(input);
+  const { plan, qualificationRaw } = createPlan(input);
   assert.equal(plan.previousRevision, andreyInstalledRevision);
   assert.equal(plan.expectedBaselineMigrationRows.length, 267);
   assert.equal(plan.expectedMigration, null);
-  assert.deepEqual(plan.expectedReleaseSeeds, []);
+  const approved = JSON.parse(catalog)[0];
+  assert.equal(approved.releaseId, '2026-12-04-crm-follow-up');
+  assert.equal(approved.version, '1.14.966');
+  assert.equal(approved.items.length, 6);
+  assert.deepEqual(plan.expectedReleaseSeeds, [approved]);
+  const qualification = JSON.parse(qualificationRaw);
+  assert.deepEqual(qualification.expectedReleaseSeeds, [approved]);
+  assert.equal(qualification.activeReleaseJsonSha256, sha256(catalog));
+  assert.equal(qualification.backendPackageFiles['AppReleases/releases.json'], sha256(catalog));
   const mutations = [
     value => { value.expectedBaselineMigrationRows.at(-1).ProductVersion = 'unreviewed'; },
     value => { value.expectedPreviousMigrationsSha256 = 'b'.repeat(64); },
     value => { value.expectedMigration = 'unreviewed'; },
-    value => { value.expectedReleaseSeeds = [{}]; },
+    value => { value.expectedReleaseSeeds = []; },
+    value => { value.expectedReleaseSeeds[0].items[0].text = 'unreviewed'; },
+    value => { value.expectedReleaseSeeds[0].items.reverse(); },
   ];
   for (const mutate of mutations) {
     const changed = structuredClone(baseline);
