@@ -5,17 +5,73 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using PayPlanner.Api.Controllers;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Banking;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
 
 public sealed class CashOrderDocumentDateTests(PostgreSqlModelTemplate databases) : IClassFixture<PostgreSqlModelTemplate>
 {
+    [Theory]
+    [InlineData(false, "Безналичная оплата")]
+    [InlineData(true, "Безналичная оплата")]
+    [InlineData(false, "БЕЗНАЛичная оплата")]
+    [InlineData(true, "БЕЗНАЛичная оплата")]
+    public Task CompletedNonCashPayment_StaysInBankJournalWithoutCreatingCashOrder(bool postgres, string sourceName)
+        => WithDatabaseAsync(postgres, async db =>
+        {
+            var (payment, userId) = await SeedAsync(db, "Asia/Novosibirsk");
+            var source = await db.PaymentSources.FindAsync(payment.PaymentSourceId);
+            Assert.NotNull(source);
+            source.Name = sourceName;
+            await db.SaveChangesAsync();
+
+            var cash = CreateController(db, userId);
+            var payments = new PaymentsController(db, new FormRequirementsService(db))
+            {
+                ControllerContext = cash.ControllerContext,
+            };
+            var update = (Payment)db.Entry(payment).CurrentValues.ToObject();
+            db.ChangeTracker.Clear();
+            Assert.IsType<OkObjectResult>(await payments.Update(payment.Id, update, CancellationToken.None));
+            Assert.IsType<BadRequestObjectResult>(await cash.CreateFromPayment(payment.Id, CancellationToken.None));
+            Assert.Empty(await db.CashOrders.ToListAsync());
+
+            var money = new MoneyOperationsController(db, NullLogger<MoneyOperationsController>.Instance)
+            {
+                ControllerContext = cash.ControllerContext,
+            };
+            var bank = await money.GetPaged(null, null, MoneyOperationSource.Bank, null, null, null);
+            var bankPage = Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(bank.Result).Value);
+            var row = Assert.Single(bankPage.Items);
+            Assert.Equal(MoneyOperationSource.Bank, row.Source);
+            Assert.False(row.CanCreateCashOrder);
+            var cashResult = await money.GetPaged(null, null, MoneyOperationSource.Cash, null, null, null);
+            var cashPage = Assert.IsType<MoneyOperationsPageResponse>(Assert.IsType<OkObjectResult>(cashResult.Result).Value);
+            Assert.Empty(cashPage.Items);
+        });
+
+    [Theory]
+    [InlineData("Наличные", true, false)]
+    [InlineData("Касса", true, false)]
+    [InlineData("Cash", true, false)]
+    [InlineData("Безналичная оплата", false, true)]
+    [InlineData("Банковский перевод", false, true)]
+    [InlineData("Безналичная оплата картой", false, false)]
+    [InlineData("Карта", false, false)]
+    [InlineData("ЮMoney", false, false)]
+    public void SourceNames_PreserveCashBankCardAndWalletChannels(string name, bool cash, bool bank)
+    {
+        Assert.Equal(cash, BankStatementImportRules.IsCashPaymentSource(name));
+        Assert.Equal(bank, BankStatementImportRules.IsBankPaymentSource(name));
+    }
+
     [Theory]
     [InlineData(false, PaymentType.Income, CashOrderType.Incoming, "Оплата от клиента")]
     [InlineData(true, PaymentType.Income, CashOrderType.Incoming, "Оплата от клиента")]

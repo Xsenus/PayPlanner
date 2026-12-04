@@ -132,6 +132,7 @@ vi.mock('../../hooks/useDictionaries', () => ({
     paymentSources: [
       { id: 5, name: 'Банковский перевод', description: '', colorHex: '#000000', isActive: true, createdAt: '2026-04-01T00:00:00Z' },
       { id: 6, name: 'Наличные', description: '', colorHex: '#000000', isActive: true, createdAt: '2026-04-01T00:00:00Z' },
+      { id: 10, name: 'Безналичная оплата', description: '', colorHex: '#000000', isActive: true, createdAt: '2026-04-01T00:00:00Z' },
     ],
     services: [
       { id: 9, name: 'Тип юр услуги', description: '', unit: 'шт', defaultPrice: 0, colorHex: '#000000', isActive: true, createdAt: '2026-04-01T00:00:00Z' },
@@ -2324,7 +2325,7 @@ describe('PaymentModal integration', () => {
     expect(html).toContain('Расходный кассовый ордер');
   });
 
-  it('prints a bank payment as a payment order', async () => {
+  it.each([5, 10])('prints bank payment source %s as a payment order', async (paymentSourceId) => {
     render(
       <PaymentModal
         isOpen
@@ -2347,7 +2348,7 @@ describe('PaymentModal integration', () => {
           clientId: 77,
           expenseClientId: 88,
           clientCaseId: 501,
-          paymentSourceId: 5,
+          paymentSourceId,
           paymentOrderNumber: 'ПП-778',
           paymentDocumentDate: '2026-04-09',
           type: 'Expense',
