@@ -464,17 +464,19 @@ class DeploymentValidationMarkerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='pp-validation-health-') as temp:
             body = Path(temp)/'health.json'
             headers = Path(temp)/'headers.txt'
-            body.write_text('{"status":"ok"}', encoding='utf-8')
             marker = 'X-PayPlanner-Startup-Validation: pending\n'
-            for mode, response, expected in [
-                ('validation', marker, 0),
-                ('validation', '', 1),
-                ('validation', marker + marker, 1),
-                ('normal', '', 0),
-                ('normal', marker, 1),
-                ('unknown', '', 1)
+            for mode, response, status, expected in [
+                ('validation', marker, 'ok', 0),
+                ('validation', '', 'ok', 1),
+                ('validation', marker + marker, 'ok', 1),
+                ('validation', marker, 'degraded', 1),
+                ('normal', '', 'ok', 0),
+                ('normal', '', 'degraded', 1),
+                ('normal', marker, 'ok', 1),
+                ('unknown', '', 'ok', 1)
             ]:
-                with self.subTest(mode=mode, response=response):
+                with self.subTest(mode=mode, response=response, status=status):
+                    body.write_text(json.dumps({'status': status}), encoding='utf-8')
                     headers.write_text('HTTP/1.1 200 OK\n'+response+'\n', encoding='utf-8')
                     result = subprocess.run([sys.executable, '-c', probe, str(body), str(headers), mode],
                                             text=True, capture_output=True, check=False)
