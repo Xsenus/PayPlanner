@@ -13,6 +13,11 @@ namespace PayPlanner.Api.Tests;
 
 public sealed partial class ManagedCaseDocumentWireTests
 {
+    private const string BeforeCommitReadOnlyLongPath = "before-commit-readonly-long-path";
+
+    private static bool StopsDuringGeneratedPublication(string failure)
+        => failure is "before-commit" or "after-commit" or BeforeCommitReadOnlyLongPath;
+
     [Theory]
     [InlineData("template", false, false)]
     [InlineData("work-order", false, false)]
@@ -276,8 +281,10 @@ public sealed partial class ManagedCaseDocumentWireTests
     }
 
     private static async Task RestartDuringGeneratedPublicationAsync(
-        SyntheticWritableBackendProcess runtime, LoopbackYandexDiskEndpoint endpoint, string boundary, string? readOnlyCaseDirectory = null)
+        SyntheticWritableBackendProcess runtime, LoopbackYandexDiskEndpoint endpoint, string failure, int caseId)
     {
+        var readOnlyLongPath = failure == BeforeCommitReadOnlyLongPath;
+        var boundary = readOnlyLongPath ? "before-commit" : failure;
         var committed = boundary == "after-commit";
         var fault = Path.Combine(runtime.Root, SyntheticYandexHostingStartup.PublicationCommitFaultFile);
         var paused = Path.Combine(runtime.Root, SyntheticYandexHostingStartup.PublicationCommitPausedFile);
@@ -363,9 +370,10 @@ public sealed partial class ManagedCaseDocumentWireTests
                     && o.Status == StorageOperationStatuses.Running && o.LeaseOwner == interrupted.LeaseOwner)
                 .ExecuteUpdateAsync(s => s.SetProperty(o => o.LeaseExpiresAt, expired)));
         }
-        var resumed = readOnlyCaseDirectory is null
-            ? await runtime.RunOwnedYandexWorkerAsync()
-            : await ResumeWithReadOnlyCompatibilityCopyAsync(runtime, readOnlyCaseDirectory);
+        var resumed = readOnlyLongPath
+            ? await ResumeWithReadOnlyCompatibilityCopyAsync(runtime,
+                Path.Combine(runtime.Configuration["FileStorage:RootPath"]!, "case-documents", caseId.ToString()))
+            : await runtime.RunOwnedYandexWorkerAsync();
         Assert.Equal(1, resumed.Succeeded);
         Assert.Equal(0, resumed.DeadLettered);
         await using (var db = runtime.OpenDatabase())
