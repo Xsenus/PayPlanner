@@ -531,7 +531,10 @@ export function CaseModal({
   const loadDocuments = useCallback((signal: AbortSignal) => {
     const sequence = ++documentReadSequence.current;
     return readOwned(signal, async () => {
-      const rows = await apiService.getCaseDocuments(caseData.id, signal);
+      const rows = await awaitAbortableRequest(new AbortController(),
+        (requestSignal) => apiService.getCaseDocuments(caseData.id, requestSignal), 10_000,
+        'Истекло время ожидания списка файлов дела.', signal,
+      );
       if (sequence !== documentReadSequence.current) throw new StaleUiOperationError();
       return validateDocumentRows(rows);
     });
@@ -1922,10 +1925,16 @@ export function CaseModal({
             </div>
 
             {documentsError && (
-              <div className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+              <div role="alert" className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
                 {documentsError}
                 {visibleDocumentActionError?.canRefresh && (
                   <button type="button" onClick={() => void handleGenerateDocumentTemplate(true)} disabled={saving} className="ml-2 font-semibold underline">
+                    Обновить список файлов
+                  </button>
+                )}
+                {!visibleDocumentActionError && documentRead.error && (
+                  <button type="button" onClick={() => void refreshDocuments()} disabled={saving || documentsSaving}
+                    className="ml-2 font-semibold underline">
                     Обновить список файлов
                   </button>
                 )}
@@ -1939,7 +1948,8 @@ export function CaseModal({
             ) : documentsLoading ? (
               <div className="text-sm text-gray-500 bg-white border border-dashed rounded-lg px-3 py-4">Загружаем файлы...</div>
             ) : caseDocuments.length === 0 ? (
-              <div className="text-sm text-gray-500 bg-white border border-dashed rounded-lg px-3 py-4">Файлы по делу еще не добавлены.</div>
+              documentRead.error ? null
+                : <div className="text-sm text-gray-500 bg-white border border-dashed rounded-lg px-3 py-4">Файлы по делу еще не добавлены.</div>
             ) : (
               <div className="space-y-2">
                 {caseDocuments.map((document) => (

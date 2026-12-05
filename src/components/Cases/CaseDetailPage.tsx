@@ -2413,10 +2413,12 @@ function CaseDetailScreen({
     const owner = captureScreen();
     if (!owner) return;
     const readController = new AbortController();
-    const isReadCurrent = () => !readController.signal.aborted && owner.isCurrent();
+    let reading = true;
+    const isReadCurrent = () => reading && owner.isCurrent();
     setDocumentsLoading(true);
     setDocumentsLoadError(false);
-    apiService.getCaseDocuments(caseId, readController.signal)
+    awaitAbortableRequest(readController, (signal) => apiService.getCaseDocuments(caseId, signal),
+      10_000, 'Не удалось загрузить документы дела.')
       .then((items) => {
         if (isReadCurrent()) setDocuments(items);
       })
@@ -2431,6 +2433,7 @@ function CaseDetailScreen({
       });
 
     return () => {
+      reading = false;
       readController.abort();
     };
   }, [captureScreen, activeTab, caseId, documentReloadToken, externalApprovalAvailable, reloadToken, headerReloadToken]);
@@ -2441,11 +2444,16 @@ function CaseDetailScreen({
     const owner = captureScreen();
     if (!owner) return;
     const readController = new AbortController();
-    const isReadCurrent = () => !readController.signal.aborted && owner.isCurrent();
-    void apiService.getCaseDocuments(caseId, readController.signal)
+    let reading = true;
+    const isReadCurrent = () => reading && owner.isCurrent();
+    void awaitAbortableRequest(readController, (signal) => apiService.getCaseDocuments(caseId, signal),
+      10_000, 'Не удалось загрузить документы дела.')
       .then((items) => { if (isReadCurrent()) setDocuments(items); })
       .catch(() => { if (isReadCurrent()) setDocuments([]); });
-    return () => { readController.abort(); };
+    return () => {
+      reading = false;
+      readController.abort();
+    };
   }, [captureScreen, activeTab, caseId, documentReloadToken, editPageOpen, externalApprovalAvailable]);
 
   useEffect(() => {

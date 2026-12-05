@@ -2379,6 +2379,27 @@ describe('CaseDetailPage', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('retries a timed-out document list without adopting the original response', async () => {
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    const request = vi.mocked(apiService.getCaseDocuments);
+    let finish!: (items: ClientCaseDocument[]) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Документы' }));
+    const original = request.mock.lastCall?.[1];
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(original?.aborted).toBe(true);
+    const retry = screen.getByRole('button', { name: 'Повторить загрузку документов' });
+    await act(async () => { fireEvent.click(retry); });
+    expect(screen.getByText('Заявление.docx')).toBeTruthy();
+    await act(async () => { finish([createCaseDocument({ originalFileName: 'Запоздалый файл.pdf' })]); });
+    expect(screen.queryByText('Запоздалый файл.pdf')).toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   describe('bound Yandex folder', () => {
     const version = 'e2f3bf04-8481-4f6c-8968-882ca2a1937c';
     const folderName = 'Папка дела на Яндекс.Диске';

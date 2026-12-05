@@ -960,6 +960,33 @@ describe('CaseModal', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('retries a timed-out initial file list without saving the draft or adopting its late response', async () => {
+    const read = vi.mocked(apiService.getCaseDocuments);
+    const pending = deferred<ClientCaseDocument[]>();
+    read.mockReturnValueOnce(pending.promise).mockResolvedValue([{ ...actionFile(), originalFileName: 'Загруженный список.pdf' }]);
+    const save = vi.fn();
+    vi.useFakeTimers();
+    try {
+      render(<CaseModal isOpen onClose={vi.fn()} caseData={createCase()} onSave={save} />);
+      const title = screen.getByLabelText('Название дела');
+      fireEvent.change(title, { target: { value: 'Несохранённый черновик' } });
+      const original = read.mock.lastCall?.[1];
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(original?.aborted).toBe(true);
+      expect(screen.getByText('Истекло время ожидания списка файлов дела.')).toBeTruthy();
+      expect(screen.queryByText('Файлы по делу еще не добавлены.')).toBeNull();
+
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Обновить список файлов' })); });
+      expect(screen.getByText('Загруженный список.pdf')).toBeTruthy();
+      await act(async () => { pending.resolve([{ ...actionFile(), originalFileName: 'Запоздалый файл.pdf' }]); });
+      expect(screen.queryByText('Запоздалый файл.pdf')).toBeNull();
+      expect(title).toHaveProperty('value', 'Несохранённый черновик');
+      expect(save).not.toHaveBeenCalled();
+      expect(apiService.generateCaseDocumentTemplate).not.toHaveBeenCalled();
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('releases the form after a confirmed generation if reading the file list stalls', async () => {
     vi.mocked(apiService.getCaseDocuments).mockResolvedValue([{ ...actionFile(), originalFileName: 'claim.pdf' }]);
     render(<CaseModal isOpen onClose={vi.fn()} caseData={createCase()} onSave={vi.fn()} />);
