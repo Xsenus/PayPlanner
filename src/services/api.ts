@@ -8116,8 +8116,8 @@ export class ApiService {
     date?: string | null;
     dueDate?: string | null;
     description?: string;
-  } = {}) {
-    return this.createFinancialWorkOrderDocument<ClientCaseWorkOrderInvoice>(caseId, 'invoice', payload);
+  } = {}, signal?: AbortSignal) {
+    return this.createFinancialWorkOrderDocument<ClientCaseWorkOrderInvoice>(caseId, 'invoice', payload, signal);
   }
 
   async createCaseWorkOrderAct(caseId: number, payload: {
@@ -8125,8 +8125,8 @@ export class ApiService {
     date?: string | null;
     title?: string;
     comment?: string;
-  } = {}) {
-    return this.createFinancialWorkOrderDocument<ClientCaseWorkOrderAct>(caseId, 'act', payload);
+  } = {}, signal?: AbortSignal) {
+    return this.createFinancialWorkOrderDocument<ClientCaseWorkOrderAct>(caseId, 'act', payload, signal);
   }
 
   async createCaseWorkOrderContract(caseId: number, payload: {
@@ -8137,26 +8137,29 @@ export class ApiService {
     isOpenEnded?: boolean | null;
     title?: string;
     description?: string;
-  } = {}) {
-    return this.createFinancialWorkOrderDocument<ClientCaseWorkOrderContract>(caseId, 'contract', payload);
+  } = {}, signal?: AbortSignal) {
+    return this.createFinancialWorkOrderDocument<ClientCaseWorkOrderContract>(caseId, 'contract', payload, signal);
   }
 
   private async createFinancialWorkOrderDocument<T extends ClientCaseWorkOrderInvoice | ClientCaseWorkOrderAct | ClientCaseWorkOrderContract>(
-    caseId: number, kind: 'invoice' | 'act' | 'contract', payload: object,
+    caseId: number, kind: 'invoice' | 'act' | 'contract', payload: object, signal?: AbortSignal,
   ): Promise<T> {
+    signal?.throwIfAborted();
     const session = captureAuthSessionIdentity();
     const token = getAuthToken();
     const body = JSON.stringify(payload, Object.keys(payload).sort());
     // Keep the tab registry bounded even when a description is long. This is a
     // retry fingerprint; only the server's frozen source proves publication.
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body));
+    signal?.throwIfAborted();
     assertAuthSessionIdentity(session);
     const fingerprint = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
     const attempt = beginCaseDocumentGeneration(JSON.stringify(['financial', API_BASE_URL, caseId, kind, fingerprint]), token);
     const saved = await this.request<T>(`/v2/cases/${caseId}/work-order/create-${kind}`, {
-      method: 'POST', body, headers: { 'X-Upload-Key': attempt.key }, expectedStatus: 201,
+      method: 'POST', body, headers: { 'X-Upload-Key': attempt.key }, expectedStatus: 201, signal,
       caseGenerationKey: attempt.key, caseUploadActorToken: token ?? undefined,
     });
+    signal?.throwIfAborted();
     assertAuthSessionIdentity(session);
     const entityId = saved && typeof saved === 'object' ? (kind === 'invoice' && 'paymentId' in saved ? saved.paymentId
       : kind === 'act' && 'actId' in saved ? saved.actId : kind === 'contract' && 'contractId' in saved ? saved.contractId : null) : null;

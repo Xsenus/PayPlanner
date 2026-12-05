@@ -88,9 +88,9 @@ describe('financial work order retry identity', () => {
     vi.stubGlobal('crypto', webcrypto);
   };
   const key = (options?: RequestInit) => new Headers(options?.headers).get('X-Upload-Key');
-  const invoke = (kind: typeof kinds[number], payload = {}) => kind === 'invoice'
-    ? apiService.createCaseWorkOrderInvoice(7, payload) : kind === 'act'
-      ? apiService.createCaseWorkOrderAct(7, payload) : apiService.createCaseWorkOrderContract(7, payload);
+  const invoke = (kind: typeof kinds[number], payload = {}, signal?: AbortSignal) => kind === 'invoice'
+    ? apiService.createCaseWorkOrderInvoice(7, payload, signal) : kind === 'act'
+      ? apiService.createCaseWorkOrderAct(7, payload, signal) : apiService.createCaseWorkOrderContract(7, payload, signal);
   const ready = (kind: typeof kinds[number]) => ({ number: 'OWNED-42', amount: 35, documentId: 101, date: '2026-10-01',
     workOrder: { id: 42, clientCaseId: 7 }, ...(kind === 'invoice' ? { paymentId: 10, invoiceEntityId: 11, dueDate: '2026-10-01' }
       : kind === 'act' ? { actId: 10, lineItemCount: 2 } : { contractId: 10, startDate: '2026-10-01' }) });
@@ -127,6 +127,48 @@ describe('financial work order retry identity', () => {
     expect(request.mock.calls.every(([url, options]) => String(url).endsWith(`create-${kind}`)
       && options?.method === 'POST' && options.body === '{}')).toBe(true);
   });
+  it.each(kinds)('keeps the %s key when a confirmed result arrives after cancellation', async kind => {
+    login();
+    const controller = new AbortController();
+    const response = (options?: RequestInit) => new Response(JSON.stringify(ready(kind)), {
+      status: 201, headers: { 'content-type': 'application/json', 'X-Upload-Key': key(options)! },
+    });
+    let finishRequest!: () => void;
+    const request = vi.fn<typeof fetch>()
+      .mockImplementationOnce((_url, options) => new Promise(resolve => {
+        finishRequest = () => resolve(response(options));
+      }))
+      .mockImplementation(async (_url, options) => response(options));
+    vi.stubGlobal('fetch', request);
+
+    const pending = invoke(kind, {}, controller.signal);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    const original = request.mock.calls[0][1];
+    expect(original?.signal).toBe(controller.signal);
+    controller.abort();
+    finishRequest();
+    await expect(pending).rejects.toBe(controller.signal.reason);
+    expect(await invoke(kind)).toEqual(ready(kind));
+    expect(key(request.mock.calls[1][1])).toBe(key(original));
+  });
+
+  it('does not allocate an attempt when cancellation occurs during fingerprinting', async () => {
+    login();
+    localStorage.setItem('pp.auth-session-epoch.v1', 'owned-test-login');
+    let finishDigest!: (value: ArrayBuffer) => void;
+    vi.stubGlobal('crypto', { subtle: { digest: () => new Promise<ArrayBuffer>(resolve => { finishDigest = resolve; }) } });
+    const request = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', request);
+    const controller = new AbortController();
+
+    const pending = invoke('invoice', {}, controller.signal);
+    controller.abort();
+    finishDigest(new ArrayBuffer(32));
+    await expect(pending).rejects.toBe(controller.signal.reason);
+    expect(request).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem('pp.case-document-upload-attempts.v1')).toBeNull();
+  });
+
   it.each(kinds)('retains %s on partial finance without its document', async (kind) => {
     login();
     const request = vi.fn<typeof fetch>(async (_url, options) => new Response(JSON.stringify({ ...ready(kind), documentId: null }),

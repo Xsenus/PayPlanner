@@ -4135,7 +4135,7 @@ function CaseDetailScreen({
   };
 
   const createFinancialDocumentFromWorkOrder = async (kind: 'invoice' | 'act' | 'contract') => {
-    if (!caseItem || !workOrder?.id || !canViewFinance) return;
+    if (!caseItem || workOrder?.clientCaseId !== caseItem.id || !workOrder.id || !canViewFinance) return;
     const operation = childCaseOwner.begin(`work-order:${kind}`);
     if (!operation) return;
 
@@ -4146,17 +4146,24 @@ function CaseDetailScreen({
     } as const;
     const { method, name, failure } = actions[kind];
 
+    const controller = new AbortController();
+    documentGenerationRequest.current = controller;
     setError(null);
     setNotice(null);
     try {
-      const result = await awaitOwnedUiResult(async () => apiService[method](caseItem.id), operation.isCurrent);
+      const result = await awaitOwnedUiResult(() => awaitAbortableRequest(controller,
+        async (signal) => apiService[method](caseItem.id, undefined, signal), 30_000,
+        'Создание финансового документа не подтвердилось. Проверьте состояние во вкладке «Документы».',
+      ), operation.isCurrent);
       applyLoadedWorkOrder(result.workOrder);
       setNotice(`${name} №${result.number} создан на сумму ${formatMoney(result.amount ?? 0)}.`);
       setReloadToken((value) => value + 1);
     } catch (err) {
-      if (operation.isCurrent() && !(err instanceof StaleUiOperationError))
+      if (operation.isCurrent() && !(err instanceof StaleUiOperationError) && !(err instanceof DOMException && err.name === 'AbortError')) {
         setError(err instanceof Error ? err.message : failure);
+      }
     } finally {
+      if (documentGenerationRequest.current === controller) documentGenerationRequest.current = null;
       if (operation.isCurrent()) setUploadRevision((value) => value + 1);
       operation.finish();
     }

@@ -641,19 +641,60 @@ describe('CaseDetailPage', () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
+  const financialActions = [
     ['Создать счет', 'createCaseWorkOrderInvoice'],
     ['Создать акт', 'createCaseWorkOrderAct'],
     ['Создать договор', 'createCaseWorkOrderContract'],
-  ] as const)('blocks stale %s after the session changes before render', async (buttonName, method) => {
-    const session = documentCopyTestSession(); onTestFinished(() => session.restore());
-    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue({
+  ] as const;
+
+  function renderFinancialWorkOrder() {
+    const workOrder: ClientCaseWorkOrder = {
       ...publicationWorkOrder(),
-      items: [{ id: 41, clientCaseWorkOrderId: 31, serviceName: 'Тестовая услуга', description: null,
-        executorUserId: null, executorName: null, dueDate: null, quantity: 1, unitPrice: 35, totalAmount: 35, sortOrder: 1 }],
-    });
+      items: [{ id: 41, clientCaseWorkOrderId: 31, serviceName: 'Тестовая услуга',
+        quantity: 1, unitPrice: 35, totalAmount: 35, sortOrder: 1 }],
+    };
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue(workOrder);
     window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'workOrder' }));
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+    return workOrder;
+  }
+
+  it.each(financialActions)('allows a manual retry of %s after its deadline', async (buttonName, method) => {
+    const workOrder = renderFinancialWorkOrder();
+    const create = await screen.findByRole<HTMLButtonElement>('button', { name: buttonName });
+    const comment = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Комментарий к согласованию' });
+    fireEvent.change(comment, { target: { value: 'Несохранённый комментарий' } });
+    const result = {
+      workOrder, number: 'ПОДТВЕРЖДЁННЫЙ-42', date: '2026-10-01', dueDate: '2026-10-01', startDate: '2026-10-01',
+      amount: 35, documentId: 92, paymentId: 1, invoiceEntityId: 2, actId: 3, lineItemCount: 1, contractId: 4,
+    };
+    const request = vi.mocked(apiService[method]);
+    let finish!: (value: typeof result) => void;
+    request.mockImplementationOnce(() => new Promise<typeof result>(resolve => { finish = resolve; })).mockResolvedValueOnce(result);
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    fireEvent.click(create);
+    const signal = request.mock.calls[0][2];
+    expect(create.disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(signal?.aborted).toBe(true);
+    expect(create.disabled).toBe(false);
+    expect(comment.value).toBe('Несохранённый комментарий');
+    expect(screen.getByText(/Создание финансового документа не подтвердилось/)).toBeTruthy();
+    await act(async () => { finish({ ...result, number: 'ПРЕЖНИЙ-41' }); });
+    expect(screen.queryByText(/ПРЕЖНИЙ-41/)).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+
+    await act(async () => { fireEvent.click(create); });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1][2]).not.toBe(signal);
+    expect(screen.getByText(/ПОДТВЕРЖДЁННЫЙ-42/)).toBeTruthy();
+  });
+
+  it.each(financialActions)('blocks stale %s after the session changes before render', async (buttonName, method) => {
+    const session = documentCopyTestSession(); onTestFinished(() => session.restore());
+    renderFinancialWorkOrder();
     const create = await screen.findByRole('button', { name: buttonName });
     expect((create as HTMLButtonElement).disabled).toBe(false);
 
