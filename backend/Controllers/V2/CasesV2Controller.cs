@@ -2486,6 +2486,7 @@ public partial class CasesV2Controller : ControllerBase
                 @media print {
                   body { margin: 10mm; }
                   .summary { grid-template-columns: repeat({{summaryColumns}}, 1fr); }
+                  tbody tr { break-inside: avoid; }
                 }
               </style>
             </head>

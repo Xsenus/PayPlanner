@@ -1286,6 +1286,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.EndsWith(".pdf", pdfFile.FileDownloadName);
         Assert.Equal(Encoding.UTF8.GetBytes("pdf"), pdfFile.FileContents);
         Assert.Contains("Реестр дел", pdfService.LastHtml);
+        Assert.Contains("tbody tr { break-inside: avoid; }", pdfService.LastHtml);
         Assert.Contains("CASE-001", pdfService.LastHtml);
         Assert.Contains("05.06.2026 16:00", pdfService.LastHtml);
         Assert.DoesNotContain("05.06.2026 12:00", pdfService.LastHtml);
@@ -1311,6 +1312,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         var print = Assert.IsType<ContentResult>(printResult);
         Assert.Equal("text/html; charset=utf-8", print.ContentType);
         Assert.Contains("Реестр дел", print.Content);
+        Assert.Contains("tbody tr { break-inside: avoid; }", print.Content);
         Assert.DoesNotContain("Финансовые суммы рассчитаны только по доступным платежам", print.Content);
         Assert.Contains("CASE-001", print.Content);
         Assert.Contains("05.06.2026 16:00", print.Content);
