@@ -530,11 +530,26 @@ public sealed class SystemSmsNotificationService : ISmsNotificationService
         var deliveryStats = await _context.NotificationDeliveries
             .AsNoTracking()
             .Where(item => item.Channel == NotificationChannels.Sms)
+            .Select(item => new
+            {
+                item.Status,
+                item.CreatedAt,
+                item.SentAt,
+                item.ProviderStatusCheckedAt,
+                item.ProviderStatus,
+                item.ProviderKey,
+                item.ProviderMessageId,
+                item.Error,
+                Unconfirmed = item.ProviderStatus == SmsProviderMessageStatuses.Unknown
+                    || (item.ProviderStatus == SmsProviderMessageStatuses.Accepted
+                        && (string.IsNullOrWhiteSpace(item.ProviderKey) || string.IsNullOrWhiteSpace(item.ProviderMessageId)))
+            })
             .GroupBy(_ => 1)
             .Select(group => new
             {
                 PendingCount = group.Count(item =>
                     item.Status == NotificationDeliveryStatus.Pending
+                    || item.Unconfirmed
                     || (item.Status == NotificationDeliveryStatus.Sent
                         && item.ProviderKey != null
                         && item.ProviderStatus != SmsProviderMessageStatuses.Delivered)),
@@ -546,23 +561,25 @@ public sealed class SystemSmsNotificationService : ISmsNotificationService
                     && !string.IsNullOrWhiteSpace(item.ProviderMessageId)),
                 FailedCount = group.Count(item =>
                     item.CreatedAt >= deliveredRateFrom
-                    && item.Status == NotificationDeliveryStatus.Failed),
+                    && item.Status == NotificationDeliveryStatus.Failed && !item.Unconfirmed),
                 DeliveredCount = group.Count(item =>
                     item.CreatedAt >= deliveredRateFrom
                     && item.Status == NotificationDeliveryStatus.Sent
+                    && !item.Unconfirmed
                     && (item.ProviderKey == null
                         || item.ProviderStatus == SmsProviderMessageStatuses.Delivered)),
                 LastSuccessfulDeliveryAt = group
                     .Where(item =>
                         item.Status == NotificationDeliveryStatus.Sent
+                        && !item.Unconfirmed
                         && (item.ProviderKey == null
                             || item.ProviderStatus == SmsProviderMessageStatuses.Delivered))
                     .Max(item => (DateTime?)(item.ProviderStatusCheckedAt ?? item.SentAt ?? item.CreatedAt)),
                 LastFailedDeliveryAt = group
-                    .Where(item => item.Status == NotificationDeliveryStatus.Failed)
+                    .Where(item => item.Status == NotificationDeliveryStatus.Failed && !item.Unconfirmed)
                     .Max(item => (DateTime?)item.CreatedAt),
                 LastDeliveryError = group
-                    .Where(item => item.Status == NotificationDeliveryStatus.Failed)
+                    .Where(item => item.Status == NotificationDeliveryStatus.Failed && !item.Unconfirmed)
                     .OrderByDescending(item => item.CreatedAt)
                     .Select(item => item.Error)
                     .FirstOrDefault()

@@ -123,6 +123,40 @@ describe('сценарии отправителей', () => {
 });
 
 describe('журнал доставки', () => {
+  it('показывает неопределённый статус SMS без кнопки повтора', () => {
+    render(
+      <DeliveryLogPanel
+        items={[{
+          id: 9,
+          eventKey: 'sms:test',
+          channel: 'sms',
+          senderName: 'Тестовый шлюз',
+          recipientAddress: 'SMS-номер •••• 4567',
+          subject: 'Проверка',
+          status: 'failed',
+          providerStatus: 'unknown',
+          createdAt: '2026-12-05T00:00:00Z',
+        }]}
+        total={1}
+        status="all"
+        page={1}
+        pageSize={20}
+        loading={false}
+        retryingId={null}
+        canEdit
+        onStatusChange={vi.fn()}
+        onPageChange={vi.fn()}
+        onPageSizeChange={vi.fn()}
+        onRefresh={vi.fn()}
+        onRetry={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Статус уточняется')).not.toBeNull();
+    expect(screen.queryByText('Ошибка')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();
+  });
+
   it('не подписывает неизвестный или Web Push канал как Email', () => {
     expect(notificationDeliveryChannelLabel('webPush')).toBe('Web Push');
     expect(notificationDeliveryChannelLabel('max')).toBe('MAX');

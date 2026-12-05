@@ -788,6 +788,7 @@ public partial class NotificationServiceTests
             ProviderDelivery("accepted", NotificationDeliveryStatus.Sent, SmsProviderMessageStatuses.Accepted, "receipt-1"),
             ProviderDelivery("accepted-without-id", NotificationDeliveryStatus.Sent, SmsProviderMessageStatuses.Accepted, null),
             ProviderDelivery("accepted-with-blank-id", NotificationDeliveryStatus.Sent, SmsProviderMessageStatuses.Accepted, " "),
+            ProviderDelivery("accepted-without-provider", NotificationDeliveryStatus.Sent, SmsProviderMessageStatuses.Accepted, "receipt-orphan", providerKey: null),
             ProviderDelivery("unknown", NotificationDeliveryStatus.Sent, SmsProviderMessageStatuses.Unknown, "receipt-2"),
             ProviderDelivery("confirmed", NotificationDeliveryStatus.Sent, SmsProviderMessageStatuses.Delivered, "receipt-3"),
             ProviderDelivery("unconfirmed", NotificationDeliveryStatus.Failed, SmsProviderMessageStatuses.Unknown, null));
@@ -809,13 +810,13 @@ public partial class NotificationServiceTests
         Assert.Equal(1_250.50m, diagnostics.Balance);
         Assert.Equal("RUB", diagnostics.BalanceCurrency);
         Assert.Equal(now.AddMinutes(-5), diagnostics.LastCheckedAt);
-        Assert.Equal(5, diagnostics.PendingCount);
+        Assert.Equal(7, diagnostics.PendingCount);
         Assert.Equal(1, diagnostics.QueuedCount);
         Assert.Equal(1, diagnostics.AcceptedCount);
         Assert.Equal(2, diagnostics.DeliveredCount);
-        Assert.Equal(2, diagnostics.FailedCount);
-        Assert.Equal(4, diagnostics.DeliverySampleSize);
-        Assert.Equal(50m, diagnostics.DeliveredRatePercent);
+        Assert.Equal(1, diagnostics.FailedCount);
+        Assert.Equal(3, diagnostics.DeliverySampleSize);
+        Assert.Equal(66.7m, diagnostics.DeliveredRatePercent);
         Assert.Equal(
             "Подробности ошибки скрыты. Проверьте настройки и журнал SMS-доставок.",
             diagnostics.LastDeliveryError);
@@ -825,14 +826,15 @@ public partial class NotificationServiceTests
         Assert.Single(interceptor.ReaderCommands, command =>
             command.Contains("FROM \"NotificationDeliveries\"", StringComparison.Ordinal));
 
-        NotificationDelivery ProviderDelivery(string scenario, string status, string providerStatus, string? receipt)
+        NotificationDelivery ProviderDelivery(string scenario, string status, string providerStatus, string? receipt,
+            string? providerKey = SmsRuProvider.ProviderKey)
             => new()
             {
                 EventKey = $"sms:diagnostics:{scenario}",
                 Channel = NotificationChannels.Sms,
                 RecipientAddress = "+79990000005",
                 Status = status,
-                ProviderKey = SmsRuProvider.ProviderKey,
+                ProviderKey = providerKey,
                 ProviderStatus = providerStatus,
                 ProviderMessageId = receipt,
                 CreatedAt = now.AddDays(-3)

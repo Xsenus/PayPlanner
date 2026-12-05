@@ -2817,6 +2817,7 @@ export function DeliveryLogPanel({
               items.map((item) => {
                 const canRetry = (item.status === 'failed' || item.status === 'skipped')
                   && (item.channel === 'email' || item.channel === 'telegram');
+                const smsStatusUnconfirmed = item.channel === 'sms' && item.providerStatus === 'unknown';
                 return (
                   <tr key={item.id} className="align-top hover:bg-gray-50">
                     <td className="whitespace-nowrap px-4 py-3 text-gray-700">{formatDeliveryDate(item.createdAt)}</td>
@@ -2830,10 +2831,13 @@ export function DeliveryLogPanel({
                       {item.error ? <div className="mt-1 line-clamp-2 text-xs text-rose-600">{item.error}</div> : null}
                     </td>
                     <td className="px-4 py-3">
-                      <span className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-semibold ${deliveryStatusClass(item.status)}`}>
-                        {deliveryStatusLabel(item.status)}
+                      <span
+                        className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-semibold ${deliveryStatusClass(smsStatusUnconfirmed ? 'pending' : item.status)}`}
+                        title={smsStatusUnconfirmed && item.providerStatusCheckedAt ? `Проверено: ${formatDeliveryDate(item.providerStatusCheckedAt)}` : undefined}
+                      >
+                        {smsStatusUnconfirmed ? smsProviderStatusLabel(item.providerStatus) : deliveryStatusLabel(item.status)}
                       </span>
-                      {item.channel === 'sms' && item.providerStatus ? (
+                      {item.channel === 'sms' && item.providerStatus && !smsStatusUnconfirmed ? (
                         <div
                           className="mt-1 text-xs text-gray-500"
                           title={item.providerStatusCheckedAt ? `Проверено: ${formatDeliveryDate(item.providerStatusCheckedAt)}` : undefined}
