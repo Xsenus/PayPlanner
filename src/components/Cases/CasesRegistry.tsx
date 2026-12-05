@@ -636,12 +636,25 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     pdf: useDocumentDeliveryOwner(reportScope),
   };
   const registryPrintOwner = useDocumentDeliveryOwner(reportScope);
+  const pendingPrintWindow = useRef<Window | null>(null);
   const bulkActionOwner = useDocumentDeliveryOwner(JSON.stringify([reportScope, canBulkEditCases, canSelectCases,
     selectedIds, bulkStatus, bulkResponsibleUserId, bulkStage, bulkPriority, bulkControlState, bulkReminderState, bulkReminderReason,
     page, pageSize, search, status, caseScope, activityFilter, caseType, stageFilter, responsibleUserIds, priority,
     from, to, dueFrom, dueTo, createdFrom, createdTo, updatedFrom, updatedTo, textFilters, hearingFrom, hearingTo,
     minFee, maxFee, paymentRanges, sortBy, sortDir, items.map(item => item.id)]));
   const bulkSaving = bulkActionOwner.busy;
+
+  useEffect(() => {
+    const closePendingPrint = () => {
+      pendingPrintWindow.current?.close();
+      pendingPrintWindow.current = null;
+    };
+    window.addEventListener('pagehide', closePendingPrint);
+    return () => {
+      window.removeEventListener('pagehide', closePendingPrint);
+      closePendingPrint();
+    };
+  }, [reportScope]);
 
   useEffect(() => {
     if (canViewFinance) {
@@ -1031,21 +1044,33 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     const operation = canExportRegistry && !loading && !registryFiltersPending ? registryPrintOwner.begin() : null;
     if (!operation) return;
     setError(null);
+    let printWindow: Window | null = null;
     try {
+      printWindow = window.open('', '_blank');
+      if (!printWindow) throw new Error('Разрешите открытие новой вкладки для печати и повторите попытку.');
+      pendingPrintWindow.current = printWindow;
+      printWindow.opener = null;
+      printWindow.document.title = 'Подготовка реестра к печати';
+      printWindow.document.body.textContent = 'Подготавливаем реестр к печати…';
       const columns = orderedVisibleColumns.filter((column) => column !== 'actions');
       const html = await awaitOwnedUiResult(() => apiService.getCasesRegistryPrintHtml({
         ...buildRegistryQueryParams(), printColumns: columns.length > 0 ? columns : ['caseNumber'],
       }), operation.isCurrent);
-      if (!operation.isCurrent()) return;
+      if (!operation.isCurrent() || pendingPrintWindow.current !== printWindow || printWindow.closed) return;
       const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
       const url = URL.createObjectURL(blob);
-      window.open(url, '_blank', 'noopener,noreferrer');
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      printWindow.location.replace(url);
+      pendingPrintWindow.current = null;
     } catch (err) {
       if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) {
         setError(extractDisplayErrorMessage(err, 'Не удалось открыть печатную форму реестра дел.'));
       }
     } finally {
+      if (pendingPrintWindow.current === printWindow) {
+        printWindow?.close();
+        pendingPrintWindow.current = null;
+      }
       operation.finish();
     }
   };

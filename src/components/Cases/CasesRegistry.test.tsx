@@ -8,6 +8,19 @@ import type { TaskJournalItem } from '../../utils/taskJournalStore';
 import { CasesRegistry } from './CasesRegistry';
 import { documentCopyTestSession } from '../../test/documentCopySession';
 
+function mockPrintWindow() {
+  const preview = {
+    opener: window,
+    document: document.implementation.createHTMLDocument(),
+    location: { replace: vi.fn() },
+    close: vi.fn(),
+    closed: false,
+  };
+  const open = vi.spyOn(window, 'open').mockReturnValue(preview as unknown as Window);
+  onTestFinished(() => open.mockRestore());
+  return { open, preview };
+}
+
 const authState = vi.hoisted(() => ({
   user: {
     id: 7,
@@ -782,11 +795,10 @@ describe('CasesRegistry', () => {
   it('opens the filtered registry print form through the backend endpoint', async () => {
     const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:cases-print');
     const revokeObjectUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
-    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const { open, preview } = mockPrintWindow();
     onTestFinished(() => {
       createObjectUrl.mockRestore();
       revokeObjectUrl.mockRestore();
-      open.mockRestore();
     });
 
     const storageKey = 'pp.cases_registry_table_settings.v1';
@@ -837,7 +849,36 @@ describe('CasesRegistry', () => {
       }));
     });
     expect(createObjectUrl).toHaveBeenCalled();
-    expect(open).toHaveBeenCalledWith('blob:cases-print', '_blank', 'noopener,noreferrer');
+    expect(open).toHaveBeenCalledExactlyOnceWith('', '_blank');
+    expect(open.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(apiService.getCasesRegistryPrintHtml).mock.invocationCallOrder[0]);
+    expect(preview.opener).toBeNull();
+    expect(preview.location.replace).toHaveBeenCalledExactlyOnceWith('blob:cases-print');
+    expect(preview.close).not.toHaveBeenCalled();
+  });
+
+  it('explains blocked print tabs before requesting the report', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    onTestFinished(() => open.mockRestore());
+    render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Печать' }));
+
+    expect(await screen.findByText('Разрешите открытие новой вкладки для печати и повторите попытку.')).toBeTruthy();
+    expect(apiService.getCasesRegistryPrintHtml).not.toHaveBeenCalled();
+  });
+
+  it('closes the pending print tab if the request fails', async () => {
+    const { preview } = mockPrintWindow();
+    vi.mocked(apiService.getCasesRegistryPrintHtml).mockRejectedValueOnce(new Error('Не удалось подготовить реестр.'));
+    render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Печать' }));
+
+    expect(await screen.findByText('Не удалось подготовить реестр.')).toBeTruthy();
+    expect(preview.close).toHaveBeenCalledTimes(1);
+    expect(preview.location.replace).not.toHaveBeenCalled();
   });
 
   it('adds the optional update column without changing saved columns and reuses its order for export', async () => {
@@ -1002,7 +1043,7 @@ describe('CasesRegistry', () => {
     authState.isAdmin = false;
     const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:old-scope');
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
-    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const { open, preview } = mockPrintWindow();
     const report = { blob: new Blob(['старые суммы']), fileName: 'old-scope' };
     let resolveReport!: (value: typeof report) => void;
     let resolvePrint!: (value: string) => void;
@@ -1033,14 +1074,15 @@ describe('CasesRegistry', () => {
 
       expect(createObjectUrl).not.toHaveBeenCalled();
       expect(click).not.toHaveBeenCalled();
-      expect(open).not.toHaveBeenCalled();
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(preview.close).toHaveBeenCalledTimes(1);
+      expect(preview.location.replace).not.toHaveBeenCalled();
       await waitFor(() => expect(screen.getByRole('button', { name: 'CSV' })).toHaveProperty('disabled', false));
       fireEvent.click(screen.getByRole('button', { name: 'CSV' }));
       await waitFor(() => expect(click).toHaveBeenCalledOnce());
     } finally {
       createObjectUrl.mockRestore();
       click.mockRestore();
-      open.mockRestore();
     }
   });
 
@@ -1573,10 +1615,9 @@ describe('CasesRegistry', () => {
   it('discards a pending print form when the role loses export permission', async () => {
     authState.isAdmin = false;
     const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:old-print-form');
-    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    const { open, preview } = mockPrintWindow();
     onTestFinished(() => {
       createObjectUrl.mockRestore();
-      open.mockRestore();
     });
     let resolve!: (html: string) => void;
     vi.mocked(apiService.getCasesRegistryPrintHtml).mockImplementationOnce(
@@ -1593,7 +1634,9 @@ describe('CasesRegistry', () => {
 
     expect(screen.queryByRole('button', { name: 'Печать' })).toBeNull();
     expect(createObjectUrl).not.toHaveBeenCalled();
-    expect(open).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(preview.close).toHaveBeenCalledTimes(1);
+    expect(preview.location.replace).not.toHaveBeenCalled();
   });
 
   it('allows the user to hide columns and persists the registry preset', async () => {
