@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -167,6 +168,29 @@ public sealed class StorageAdminHealthTests
     }
 
     [Fact]
+    public async Task SignaturePdfStageRecoveryEndpointRequiresExplicitApplyAndBoundsThePage()
+    {
+        var stages = new RecoveryStub();
+        var controller = new StorageAdminController(null!, new StorageProviderRegistry([new UnusedProvider()]),
+            new HealthSnapshot("healthy"), null!, null!, null!, stages, null!, null!)
+        { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
+        Assert.IsType<BadRequestObjectResult>((await controller.ReconcileAbandonedSignaturePdfStages(true, 201, 10)).Result);
+        Assert.IsType<BadRequestObjectResult>((await controller.ReconcileAbandonedSignaturePdfStages(true, 20, 9)).Result);
+        Assert.Equal(0, stages.Calls);
+        var preview = Assert.IsType<OkObjectResult>((await controller.ReconcileAbandonedSignaturePdfStages()).Result);
+        Assert.IsType<StorageSignatureStageRecoveryReport>(preview.Value);
+        Assert.False(stages.Apply);
+        Assert.Equal(50, stages.Limit);
+        Assert.Equal(TimeSpan.FromMinutes(10), stages.MinimumAge);
+        Assert.Equal("no-store", controller.Response.Headers.CacheControl.ToString());
+        Assert.IsType<OkObjectResult>((await controller.ReconcileAbandonedSignaturePdfStages(true, 8, 20)).Result);
+        Assert.True(stages.Apply);
+        Assert.Equal(8, stages.Limit);
+        Assert.Equal(TimeSpan.FromMinutes(20), stages.MinimumAge);
+        Assert.Equal(2, stages.Calls);
+    }
+
+    [Fact]
     public void HealthEndpointRemainsAdministratorOnly()
     {
         var authorization = Assert.Single(typeof(StorageAdminController).GetCustomAttributes(typeof(AuthorizeAttribute), true)
@@ -197,11 +221,21 @@ public sealed class StorageAdminHealthTests
         public Task<StorageStageRecoveryReport> ReconcilePendingAsync(bool apply, int limit,
             TimeSpan minimumAge, CancellationToken ct, string? afterKey = null)
         {
+            Capture(apply, limit, minimumAge);
+            return Task.FromResult(new StorageStageRecoveryReport(0, 0, 0, 0, false, []));
+        }
+        public Task<StorageSignatureStageRecoveryReport> ReconcileAbandonedSignaturePdfStagesAsync(bool apply, int limit,
+            TimeSpan minimumAge, CancellationToken ct, string? afterKey = null)
+        {
+            Capture(apply, limit, minimumAge);
+            return Task.FromResult(new StorageSignatureStageRecoveryReport(0, 0, 0, false, []));
+        }
+        private void Capture(bool apply, int limit, TimeSpan minimumAge)
+        {
             Calls++;
             Apply = apply;
             Limit = limit;
             MinimumAge = minimumAge;
-            return Task.FromResult(new StorageStageRecoveryReport(0, 0, 0, 0, false, []));
         }
         public Task<(StorageStageCapacityTicket? Ticket, string? Error)> ReserveAsync(
             string uploadIdentity, string absolutePath, long sizeBytes, CancellationToken ct)

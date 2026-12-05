@@ -12,6 +12,33 @@ namespace PayPlanner.Api.Tests;
 public sealed partial class ElectronicSignatureServiceTests
 {
     [Theory]
+    [InlineData("normal")]
+    [InlineData("unconfirmed")]
+    [InlineData("lost-ack")]
+    public async Task PdfSnapshotIsRegisteredBeforeMove(string behavior)
+    {
+        var boundary = new SignatureSnapshotRegistrationBoundary(behavior);
+        await using var fixture = await Fixture.CreateAsync(interceptors: [boundary]);
+        var storageRoot = Path.Combine(fixture.Root, "storage");
+        boundary.StorageRoot = storageRoot;
+        var runtime = CreateEvidenceAdmissionRuntime(fixture);
+        var bytes = "%PDF-1.7 exact preregistered original"u8.ToArray();
+        using var pdf = new MemoryStream(bytes);
+        if (behavior == "unconfirmed")
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.Service.PrepareAsync(fixture.Request(), pdf, "invoice.pdf", default));
+            Assert.Empty(await fixture.Db.ElectronicSignatureEnvelopes.AsNoTracking().ToArrayAsync());
+            Assert.Empty(Directory.EnumerateFiles(storageRoot, "original.pdf", SearchOption.AllDirectories));
+        }
+        else
+        {
+            var envelope = await runtime.Service.PrepareAsync(fixture.Request(), pdf, "invoice.pdf", default);
+            await SignatureSnapshotRegistrationBoundary.AssertPersistedAsync(fixture.Db, envelope, bytes);
+        }
+        Assert.Equal(1, boundary.Attempts);
+    }
+
+    [Theory]
     [InlineData(false, "same-bytes")]
     [InlineData(true, "same-bytes")]
     [InlineData(false, "changed-bytes")]
@@ -47,6 +74,10 @@ public sealed partial class ElectronicSignatureServiceTests
     [InlineData(false, "changed-bytes")]
     [InlineData(true, "changed-bytes")]
     [InlineData(false, "root")]
+    [InlineData(false, "directory")]
+    [InlineData(true, "directory")]
+    [InlineData(false, "unchanged")]
+    [InlineData(true, "unchanged")]
     public async Task ConfirmedPdfRollbackCleanupPreservesReplacedFileOrRoot(bool capacityEnabled, string change)
     {
         var save = new PdfRollbackSaveBoundary();
@@ -64,7 +95,10 @@ public sealed partial class ElectronicSignatureServiceTests
         {
             var path = Assert.Single(Directory.EnumerateFiles(root, "original.pdf", SearchOption.AllDirectories));
             var rootIdentity = StorageStageRootIdentity.Observe(root);
-            try { replacement = ReplacePdfCleanupCandidate(root, path, change, bytes); }
+            try
+            {
+                if (change != "unchanged") replacement = ReplacePdfCleanupCandidate(root, path, change, bytes);
+            }
             catch (IOException) when (OperatingSystem.IsWindows())
             {
                 liveReplacementBlocked = true;
@@ -79,11 +113,12 @@ public sealed partial class ElectronicSignatureServiceTests
         var error = await Record.ExceptionAsync(() => runtime.Service.PrepareAsync(fixture.Request(), new MemoryStream(bytes), "invoice.pdf", default));
         Assert.Same(sourceError, error);
         Assert.Null(save.Action);
-        if (OperatingSystem.IsWindows()) Assert.True(liveReplacementBlocked);
-        if (liveReplacementBlocked)
+        if (OperatingSystem.IsWindows() && change != "unchanged") Assert.True(liveReplacementBlocked);
+        if (liveReplacementBlocked || change == "unchanged")
         {
             Assert.Empty(Directory.EnumerateFiles(root, "original.pdf", SearchOption.AllDirectories));
             Assert.Empty(Directory.EnumerateFiles(root, "*.tmp", SearchOption.AllDirectories));
+            Assert.Empty(Directory.EnumerateFiles(root, "rollback-*", SearchOption.AllDirectories));
         }
         else
         {
@@ -95,9 +130,22 @@ public sealed partial class ElectronicSignatureServiceTests
         Assert.Empty(await fixture.Db.ElectronicSignatureEvents.AsNoTracking().ToArrayAsync());
         Assert.Empty(await fixture.Db.StorageObjects.AsNoTracking().ToArrayAsync());
         Assert.Empty(await fixture.Db.StorageProductBindings.AsNoTracking().ToArrayAsync());
+        if (capacityEnabled && change == "unchanged")
+        {
+            var retired = Assert.Single(await fixture.Db.StorageCapacityReservations.AsNoTracking().ToArrayAsync());
+            Assert.Null(retired.SignatureSnapshotAttemptHash);
+            using var original = new MemoryStream(bytes);
+            var retried = await runtime.Service.PrepareAsync(fixture.Request(), original, "invoice.pdf", default);
+            Assert.NotEqual(retired.ObjectId, retried.PublicId);
+            Assert.Equal(bytes, await File.ReadAllBytesAsync(retried.SnapshotPath));
+        }
     }
 
-    private sealed record PdfCleanupReplacement(string Path, string? RetainedOriginalPath, byte[] ExpectedBytes);
+    private sealed record PdfCleanupReplacement(string Path, string? RetainedOriginalPath, byte[] ExpectedBytes)
+    {
+        internal string? UnknownPath { get; init; }
+        internal string? OriginalIdentity { get; init; }
+    }
 
     private static FileStream OpenPdfCleanupObservation(string path)
     {
@@ -146,6 +194,21 @@ public sealed partial class ElectronicSignatureServiceTests
             Assert.Equal(identity, StorageStageFileIdentity.Observe(file.SafeFileHandle));
             return new(path, null, bytes);
         }
+        if (change == "directory")
+        {
+            var directory = Path.GetDirectoryName(path)!;
+            var directoryIdentity = StorageStageRootIdentity.Observe(directory);
+            var displaced = directory + ".owned-original-directory";
+            Directory.Move(directory, displaced);
+            Directory.CreateDirectory(directory);
+            File.Move(Path.Combine(displaced, Path.GetFileName(path)), path);
+            var unknownPath = Path.Combine(directory, "candidate");
+            File.WriteAllBytes(unknownPath, "%PDF-1.7 unrelated private bytes"u8.ToArray());
+            Assert.NotEqual(directoryIdentity, StorageStageRootIdentity.Observe(directory));
+            using var file = OpenPdfCleanupObservation(path);
+            Assert.Equal(identity, StorageStageFileIdentity.Observe(file.SafeFileHandle));
+            return new(path, null, bytes) { UnknownPath = unknownPath, OriginalIdentity = identity };
+        }
         var retained = path + ".owned-original";
         File.Move(path, retained);
         var replacement = change == "same-bytes" ? bytes : "%PDF-1.7 foreign changed contents"u8.ToArray();
@@ -157,6 +220,13 @@ public sealed partial class ElectronicSignatureServiceTests
     private static async Task AssertPdfCleanupReplacementPreservedAsync(PdfCleanupReplacement replacement, byte[] original)
     {
         Assert.Equal(replacement.ExpectedBytes, await File.ReadAllBytesAsync(replacement.Path));
+        if (replacement.OriginalIdentity is not null)
+        {
+            using var file = OpenPdfCleanupObservation(replacement.Path);
+            Assert.Equal(replacement.OriginalIdentity, StorageStageFileIdentity.Observe(file.SafeFileHandle));
+        }
+        if (replacement.UnknownPath is not null)
+            Assert.Equal("%PDF-1.7 unrelated private bytes"u8.ToArray(), await File.ReadAllBytesAsync(replacement.UnknownPath));
         if (replacement.RetainedOriginalPath is not null)
             Assert.Equal(original, await File.ReadAllBytesAsync(replacement.RetainedOriginalPath));
     }

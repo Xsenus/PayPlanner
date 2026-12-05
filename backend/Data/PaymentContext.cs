@@ -4980,6 +4980,9 @@ public class PaymentContext : DbContext
             }
             entity.HasIndex(item => new { item.Status, item.ResourceKey });
             entity.HasIndex(item => item.ObjectId);
+            entity.HasIndex(item => item.SignatureSnapshotAttemptHash).IsUnique()
+                .HasDatabaseName("IX_StorageCapacityReservations_SignatureSnapshotAttempt")
+                .HasFilter("\"SignatureSnapshotAttemptHash\" IS NOT NULL");
             entity.ToTable(table =>
             {
                 table.HasCheckConstraint("CK_StorageCapacityReservations_Bytes", "\"Bytes\" >= 0");

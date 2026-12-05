@@ -1,15 +1,15 @@
 ## Привязанные папки Яндекс.Диска
 
-Проверка кандидата охватывает 211 операций. При работе с папкой дела условные обновления удерживают строки попытки, привязки, объекта и квоты, фиксируют подтверждение байтов и результат обработки. Перед публикацией сервер заново проверяет права и версию привязки. Документ и связь с хранилищем сохраняются вместе с историей дела.
+Проверка кандидата охватывает 214 операций. При работе с папкой дела условные обновления удерживают строки попытки, привязки, объекта и квоты, фиксируют подтверждение байтов и результат обработки. Перед публикацией сервер заново проверяет права и версию привязки. Документ и связь с хранилищем сохраняются вместе с историей дела.
 
 Актуальные позиции изменённых операций:
 
 - `backend/Controllers/V2/CasesV2Controller.cs:5560`
 - `backend/Controllers/V2/CasesV2Controller.cs:5800`
 - `backend/Controllers/V2/CasesV2Controller.cs:5969`
-- `backend/Data/PaymentContext.cs:5305`
 - `backend/Data/PaymentContext.cs:5308`
-- `backend/Data/PaymentContext.cs:5316`
+- `backend/Data/PaymentContext.cs:5311`
+- `backend/Data/PaymentContext.cs:5319`
 - `backend/Services/Storage/ManagedCaseDocumentUploadService.cs:564`
 - `backend/Services/Storage/ManagedCaseDocumentUploadService.cs:615`
 - `backend/Services/Storage/ManagedCaseDocumentUploadService.cs:622`
@@ -113,7 +113,7 @@
 
 ## Инвентаризация выпуска от 2 декабря 2026
 
-Проверка охватывает 194 операции. Технические блокировки денежного журнала и банковского импорта удерживают существующие счета до проверки доступа. Обновления интервалов завершают учёт времени при удалении сотрудника или закрытии задачи.
+Проверка текущей версии охватывает 196 операций. Технические блокировки денежного журнала и банковского импорта удерживают существующие счета до проверки доступа. Обновления интервалов завершают учёт времени при удалении сотрудника или закрытии задачи.
 
 - `backend/Controllers/MoneyOperationsController.cs:1954`
 - `backend/Data/PaymentContext.cs:5280`
@@ -139,6 +139,23 @@
 - `backend/Services/Clients/TerminationRefundControl.cs:159`
 - `backend/Services/Clients/TerminationRefundControl.cs:206`
 - `backend/Services/Clients/TerminationRefundControl.cs:232`
+
+## Актуальные позиции операций подготовки PDF подписи
+
+Условный UPDATE атомарно сохраняет ключ повторной подготовки подписи и связывает подтверждённый исходный PDF с приватным каталогом до переноса. Второй условный UPDATE снимает этот ключ после подтверждённого отката собственной новой подготовки и проверки неизменности файла. Обе операции сверяют исходную запись и квитанцию. Регистрация документа и её аудит сохраняются в штатной транзакции.
+
+- `backend/Data/PaymentContext.cs:5283`
+- `backend/Data/PaymentContext.cs:5286`
+- `backend/Data/PaymentContext.cs:5294`
+- `backend/Services/ElectronicSignatureService.cs:555`
+- `backend/Services/ElectronicSignatureService.cs:769`
+- `backend/Services/Storage/StorageStageCapacityService.SignatureSnapshots.cs:91`
+- `backend/Services/Storage/StorageStageCapacityService.SignatureSnapshots.cs:129`
+- `backend/Services/Storage/StorageStageCapacityService.SignatureSnapshots.cs:140` — удерживает запись снимка на время регистрации конверта. Транзакция сохраняет конверт и историю вместе, а подтверждённый снимок под опубликованным конвертом сохраняется.
+- `backend/Services/Storage/StorageStageCapacityService.cs:188`
+- `backend/Services/Storage/StorageStageCapacityService.cs:208`
+- `backend/Services/Storage/StorageStageCapacityService.cs:343`
+- `backend/Services/Storage/StorageStageCapacityService.cs:662`
 
 ## Дополнение к инвентаризации ветки расторжения от 1 декабря 2026
 

@@ -12421,6 +12421,10 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Property<DateTime?>("ReleasedAt")
                         .HasColumnType("timestamp without time zone");
 
+                    b.Property<string>("SignatureSnapshotAttemptHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<string>("StageFileReceiptJson")
                         .HasMaxLength(1024)
                         .HasColumnType("character varying(1024)");
@@ -12449,6 +12453,11 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.HasKey("IdempotencyKey", "ResourceKey");
 
                     b.HasIndex("ObjectId");
+
+                    b.HasIndex("SignatureSnapshotAttemptHash")
+                        .IsUnique()
+                        .HasDatabaseName("IX_StorageCapacityReservations_SignatureSnapshotAttempt")
+                        .HasFilter("\"SignatureSnapshotAttemptHash\" IS NOT NULL");
 
                     b.HasIndex("Status", "ResourceKey");
 

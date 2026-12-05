@@ -23,6 +23,8 @@ public sealed partial class ElectronicSignaturePreparationRaceTests
     [InlineData("replica-pending")]
     [InlineData("commit-pending")]
     [InlineData("tombstone")]
+    [InlineData("registration-unconfirmed")]
+    [InlineData("registration-ack-lost")]
     public async Task NativeInitialManagedReplayRequiresCanonicalPublishedReceipt(string damage)
     {
         const string prefix = "pp_esign_receipt_";
@@ -33,7 +35,16 @@ public sealed partial class ElectronicSignaturePreparationRaceTests
         {
             lease = await postgresTemplate.CreateDatabaseAsync(prefix);
             Directory.CreateDirectory(root);
+            var storageRoot = Path.Combine(root, "esign");
+            var observer = new SignatureSnapshotRegistrationBoundary(damage switch
+            {
+                "registration-unconfirmed" => "unconfirmed",
+                "registration-ack-lost" => "lost-ack",
+                _ => "normal"
+            })
+            { StorageRoot = storageRoot };
             var dbOptions = new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(lease.ConnectionString)
+                .AddInterceptors(observer)
                 .ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning)).Options;
             await using var db = new PostgreSqlPaymentContext(dbOptions, useObjectAuditModel: false);
             var user = new User
@@ -81,7 +92,19 @@ public sealed partial class ElectronicSignaturePreparationRaceTests
                 "KonturDiadoc", 10, true, user.Id,
                 [new("Клиент", "client@example.test"), new("Представитель", "representative@example.test", "representative",
                     RequiresMachineReadablePowerOfAttorney: true, PowerOfAttorneyReference: "МЧД-1")]);
+            if (damage == "registration-unconfirmed")
+            {
+                await Assert.ThrowsAsync<InvalidOperationException>(() => service.PrepareAsync(request, new MemoryStream(bytes), "invoice.pdf", default));
+                Assert.Equal(1, observer.Attempts);
+                Assert.Equal(0, provider.PutCalls);
+                Assert.Empty(await db.ElectronicSignatureEnvelopes.AsNoTracking().ToArrayAsync());
+                Assert.Empty(Directory.EnumerateFiles(storageRoot, "original.pdf", SearchOption.AllDirectories));
+                return;
+            }
             var original = await service.PrepareAsync(request, new MemoryStream(bytes), "invoice.pdf", default);
+            Assert.Equal(1, observer.Attempts);
+            await SignatureSnapshotRegistrationBoundary.AssertPersistedAsync(db, original, bytes);
+            if (damage == "registration-ack-lost") damage = "intact";
             db.ChangeTracker.Clear();
             var binding = await db.StorageProductBindings.SingleAsync();
             var storageObject = await db.StorageObjects.SingleAsync();

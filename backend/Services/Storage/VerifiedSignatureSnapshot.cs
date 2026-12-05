@@ -22,11 +22,12 @@ internal sealed class VerifiedSignatureSnapshot : IAsyncDisposable
         (_root, _directory, Content, _rootPath, _rootIdentity, _directoryPath, _directoryIdentity,
             _fileIdentity, _size, _sha256) = (root, directory, content, rootPath,
             rootIdentity, directoryPath, directoryIdentity, fileIdentity, size, sha256);
-        FullPath = Path.Combine(directoryPath, "original.pdf");
+        FullPath = Path.Combine(directoryPath, OriginalName);
     }
 
     internal static async Task<VerifiedSignatureSnapshot?> MoveAsync(string temporaryPath, string rootPath,
-        string? rootIdentity, string? fileIdentity, long size, string? sha256, string directoryName, CancellationToken ct)
+        string? rootIdentity, string? fileIdentity, long size, string? sha256, string directoryName, CancellationToken ct,
+        Func<string, CancellationToken, Task>? registerBeforeMove = null)
     {
         if (rootIdentity is null || fileIdentity is null || sha256 is null || size <= 0
             || !Guid.TryParseExact(directoryName, "N", out _) || !Path.IsPathFullyQualified(rootPath)
@@ -60,15 +61,21 @@ internal sealed class VerifiedSignatureSnapshot : IAsyncDisposable
             var directoryIdentity = StorageStageRootIdentity.ObserveDescriptor(directory);
             if (directory is null || directoryIdentity is null || StorageStageRootIdentity.Observe(rootPath) != rootIdentity
                 || StorageStageRootIdentity.Observe(directoryPath) != directoryIdentity) return null;
+            if (registerBeforeMove is not null)
+            {
+                await registerBeforeMove(directoryIdentity, ct).ConfigureAwait(false);
+                if (StorageStageRootIdentity.Observe(rootPath) != rootIdentity
+                    || StorageStageRootIdentity.Observe(directoryPath) != directoryIdentity) return null;
+            }
             ct.ThrowIfCancellationRequested();
             if (OperatingSystem.IsWindows())
             {
-                if (!RenameWindows(content.SafeFileHandle, directory, Path.Combine(directoryPath, "original.pdf"))) return null;
+                if (!RenameWindows(content.SafeFileHandle, directory, Path.Combine(directoryPath, OriginalName))) return null;
             }
             else
             {
                 if (!await RenameLinuxCandidateAsync(root, directory, content, Path.GetFileName(temporaryPath),
-                    directoryPath, fileIdentity, size, sha256, ct).ConfigureAwait(false)) return null;
+                    fileIdentity, size, sha256, ct).ConfigureAwait(false)) return null;
             }
             var result = new VerifiedSignatureSnapshot(root, directory, content, rootPath, rootIdentity,
                 directoryPath, directoryIdentity, fileIdentity, size, sha256);
@@ -97,15 +104,139 @@ internal sealed class VerifiedSignatureSnapshot : IAsyncDisposable
         return MatchesNamespace();
     }
 
+    internal static async Task<VerifiedSignatureSnapshot?> ReopenAsync(string rootPath,
+        StorageStageCapacityService.RegisteredSignatureSnapshot registration, CancellationToken ct, bool allowSharedRead = false)
+    {
+        var ticket = registration.Ticket;
+        var rootIdentity = ticket.RootIdentity;
+        var directoryIdentity = registration.DirectoryIdentity;
+        var proof = registration.File;
+        var directoryPath = Path.Combine(rootPath, ticket.ObjectId.ToString("N"));
+        SafeFileHandle? root = null, directory = null;
+        FileStream? content = null;
+        var handedOff = false;
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            if (rootIdentity is null || StorageStageRootIdentity.Observe(rootPath) != rootIdentity) return null;
+            root = OpenDirectory(rootPath);
+            directory = OpenDirectory(directoryPath);
+            if (root is null || directory is null || !MatchesDirectories(root, rootPath, rootIdentity,
+                directory, directoryPath, directoryIdentity)) return null;
+
+            var originalPath = Path.Combine(directoryPath, OriginalName);
+            Task<FileStream?> OpenOwnedAsync(string path, bool shared = false) => VerifiedOriginalReadFile.OpenVerifiedAsync(path,
+                proof.FileIdentity, proof.PlannedBytes, proof.PlannedSha256, () => { }, ct, deleteOnDispose: false, allowSharedRead: shared);
+            content = await OpenOwnedAsync(originalPath, allowSharedRead).ConfigureAwait(false);
+            if (content is null && OperatingSystem.IsLinux())
+            {
+                // A stopped producer may have completed the first native rename only.
+                content = await OpenOwnedAsync(Path.Combine(directoryPath, CandidateName)).ConfigureAwait(false);
+                if (content is not null)
+                {
+                    var fd = directory.DangerousGetHandle().ToInt32();
+                    using var observed = OpenObservation(fd, CandidateName);
+                    if (observed.IsInvalid || StorageStageFileIdentity.Observe(observed) != proof.FileIdentity
+                        || !MatchesDirectories(root, rootPath, rootIdentity, directory, directoryPath, directoryIdentity)
+                        || RenameAt2(fd, CandidateName, fd, OriginalName, RenameNoReplace) != 0) return null;
+                }
+            }
+            if (content is null)
+            {
+                // The preregistration can also precede either rename. The original
+                // stage name and private destination were already durably recorded.
+                content = await OpenOwnedAsync(ticket.AbsolutePath).ConfigureAwait(false);
+                if (content is null || !MatchesDirectories(root, rootPath, rootIdentity,
+                    directory, directoryPath, directoryIdentity)) return null;
+                ct.ThrowIfCancellationRequested();
+                if (OperatingSystem.IsWindows())
+                {
+                    if (!RenameWindows(content.SafeFileHandle, directory, originalPath)) return null;
+                }
+                else if (!OperatingSystem.IsLinux() || !await RenameLinuxCandidateAsync(root, directory, content,
+                    ticket.RelativePath, proof.FileIdentity, proof.PlannedBytes, proof.PlannedSha256, ct)
+                    .ConfigureAwait(false)) return null;
+            }
+
+            var result = new VerifiedSignatureSnapshot(root, directory, content, rootPath, rootIdentity,
+                directoryPath, directoryIdentity, proof.FileIdentity, proof.PlannedBytes, proof.PlannedSha256);
+            if (!await result.VerifyAsync(ct).ConfigureAwait(false)) return null;
+            handedOff = true;
+            return result;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or DllNotFoundException
+            or EntryPointNotFoundException or PlatformNotSupportedException)
+        { return null; }
+        finally
+        {
+            if (!handedOff)
+            {
+                if (content is not null) await content.DisposeAsync().ConfigureAwait(false);
+                directory?.Dispose();
+                root?.Dispose();
+            }
+        }
+    }
+
+    internal async Task<bool> TryDiscardAfterRollbackAsync()
+    {
+        using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            if (OperatingSystem.IsWindows())
+                return await VerifyAsync(cleanup.Token).ConfigureAwait(false)
+                    && Content is VerifiedOriginalReadFile original && original.TryMarkForDeletion();
+            if (!OperatingSystem.IsLinux() || Volatile.Read(ref _disposed) != 0 || !MatchesNamespace()) return false;
+
+            // Stay inside the original private directory. A path that was
+            // exchanged after verification cannot redirect rollback cleanup.
+            var directoryFd = _directory.DangerousGetHandle().ToInt32();
+            var candidateName = "rollback-" + Guid.NewGuid().ToString("N");
+            if (RenameAt2(directoryFd, OriginalName, directoryFd, candidateName, RenameNoReplace) != 0) return false;
+            var discarded = false;
+            try
+            {
+                using var candidate = OpenObservation(directoryFd, candidateName);
+                if (!MatchesFile(candidate) || !MatchesDirectories()
+                    || !await VerifiedOriginalReadFile.MatchesAsync(Content, _fileIdentity, _size, _sha256, cleanup.Token).ConfigureAwait(false))
+                    return false;
+                using var current = OpenObservation(directoryFd, candidateName);
+                if (!MatchesDirectories() || !MatchesFile(current)) return false;
+                discarded = UnlinkAt(directoryFd, candidateName, 0) == 0;
+                return discarded;
+            }
+            finally
+            {
+                // An unknown candidate, or one displaced by a new original,
+                // stays preserved even when its original name cannot be restored.
+                if (!discarded) RenameAt2(directoryFd, candidateName, directoryFd, OriginalName, RenameNoReplace);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or OperationCanceledException
+            or DllNotFoundException or EntryPointNotFoundException or PlatformNotSupportedException)
+        { return false; }
+    }
+
     private bool MatchesNamespace()
     {
-        if (StorageStageRootIdentity.ObserveDescriptor(_root) != _rootIdentity
-            || StorageStageRootIdentity.ObserveDescriptor(_directory) != _directoryIdentity
-            || StorageStageRootIdentity.Observe(_rootPath) != _rootIdentity
-            || StorageStageRootIdentity.Observe(_directoryPath) != _directoryIdentity) return false;
+        if (!MatchesDirectories()) return false;
         using var file = OpenObservation(FullPath);
-        return file is not null && StorageStageFileIdentity.Observe(file) == _fileIdentity && RandomAccess.GetLength(file) == _size;
+        return MatchesFile(file);
     }
+
+    private bool MatchesDirectories()
+        => MatchesDirectories(_root, _rootPath, _rootIdentity, _directory, _directoryPath, _directoryIdentity);
+
+    private static bool MatchesDirectories(SafeFileHandle root, string rootPath, string rootIdentity,
+        SafeFileHandle directory, string directoryPath, string directoryIdentity)
+        => StorageStageRootIdentity.ObserveDescriptor(root) == rootIdentity
+            && StorageStageRootIdentity.ObserveDescriptor(directory) == directoryIdentity
+            && StorageStageRootIdentity.Observe(rootPath) == rootIdentity
+            && StorageStageRootIdentity.Observe(directoryPath) == directoryIdentity;
+
+    private bool MatchesFile(SafeFileHandle? file)
+        => file is { IsInvalid: false } && StorageStageFileIdentity.Observe(file) == _fileIdentity
+            && RandomAccess.GetLength(file) == _size;
 
     public async ValueTask DisposeAsync()
     {
@@ -114,26 +245,30 @@ internal sealed class VerifiedSignatureSnapshot : IAsyncDisposable
         finally { _directory.Dispose(); _root.Dispose(); }
     }
 
-    private const int DirectoryFlags = 0x10000 | 0x20000 | 0x80000 | 0x800;
+    private const string OriginalName = "original.pdf";
+    private const string CandidateName = "candidate";
+    private const uint RenameNoReplace = 1;
+    private const int ObservationFlags = 0x20000 | 0x80000 | 0x800;
+    private const int DirectoryFlags = 0x10000 | ObservationFlags;
 
     private static async Task<bool> RenameLinuxCandidateAsync(SafeFileHandle root, SafeFileHandle directory,
-        FileStream content, string sourceName, string directoryPath, string identity, long size, string sha256, CancellationToken ct)
+        FileStream content, string sourceName, string identity, long size, string sha256, CancellationToken ct)
     {
         // Retain one link: native identity deliberately rejects hard links.
         // Isolate the name in this invocation's exclusive 0700 directory and
         // prove that candidate is the original held fd BEFORE publication.
         var rootFd = root.DangerousGetHandle().ToInt32();
         var directoryFd = directory.DangerousGetHandle().ToInt32();
-        if (RenameAt2(rootFd, sourceName, directoryFd, "candidate", 1) != 0) return false; // NOREPLACE
+        if (RenameAt2(rootFd, sourceName, directoryFd, CandidateName, RenameNoReplace) != 0) return false;
         var restore = true;
         try
         {
-            using var candidate = OpenObservation(Path.Combine(directoryPath, "candidate"));
-            if (candidate is null || StorageStageFileIdentity.Observe(candidate) != identity
+            using var candidate = OpenObservation(directoryFd, CandidateName);
+            if (candidate.IsInvalid || StorageStageFileIdentity.Observe(candidate) != identity
                 || RandomAccess.GetLength(candidate) != size
                 || !await VerifiedOriginalReadFile.MatchesAsync(content, identity, size, sha256, ct).ConfigureAwait(false)) return false;
             ct.ThrowIfCancellationRequested();
-            if (RenameAt2(directoryFd, "candidate", directoryFd, "original.pdf", 1) != 0) return false;
+            if (RenameAt2(directoryFd, CandidateName, directoryFd, OriginalName, RenameNoReplace) != 0) return false;
             restore = false;
             return true;
         }
@@ -141,7 +276,7 @@ internal sealed class VerifiedSignatureSnapshot : IAsyncDisposable
         {
             // Never overwrite a new original name. A failed restoration keeps
             // the candidate and competing file; an unknown candidate is not deleted.
-            if (restore) RenameAt2(directoryFd, "candidate", rootFd, sourceName, 1);
+            if (restore) RenameAt2(directoryFd, CandidateName, rootFd, sourceName, RenameNoReplace);
             GC.KeepAlive(root);
             GC.KeepAlive(directory);
         }
@@ -162,6 +297,9 @@ internal sealed class VerifiedSignatureSnapshot : IAsyncDisposable
         return null;
     }
 
+    private static SafeFileHandle OpenObservation(int directory, string name)
+        => new(new IntPtr(OpenAt(directory, name, ObservationFlags)), ownsHandle: true);
+
     private static SafeFileHandle? OpenObservation(string path)
     {
         SafeFileHandle? handle = null;
@@ -169,7 +307,7 @@ internal sealed class VerifiedSignatureSnapshot : IAsyncDisposable
             handle = OpenWindows(WindowsStoragePath.ForNativeCall(path), 0x80, 1 | 2 | 4, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
         else if (OperatingSystem.IsLinux())
         {
-            var fd = OpenLinux(path, 0x20000 | 0x80000 | 0x800);
+            var fd = OpenLinux(path, ObservationFlags);
             if (fd >= 0) handle = new SafeFileHandle(new IntPtr(fd), ownsHandle: true);
         }
         if (handle is not null && !handle.IsInvalid) return handle;
@@ -218,6 +356,8 @@ internal sealed class VerifiedSignatureSnapshot : IAsyncDisposable
     private static extern int OpenAt(int directory, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int flags);
     [DllImport("libc", EntryPoint = "mkdirat", ExactSpelling = true, SetLastError = true)]
     private static extern int MkdirAt(int directory, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, uint mode);
+    [DllImport("libc", EntryPoint = "unlinkat", ExactSpelling = true, SetLastError = true)]
+    private static extern int UnlinkAt(int directory, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int flags);
     [DllImport("libc", EntryPoint = "renameat2", ExactSpelling = true, SetLastError = true)]
     private static extern int RenameAt2(int sourceDirectory, [MarshalAs(UnmanagedType.LPUTF8Str)] string source,
         int destinationDirectory, [MarshalAs(UnmanagedType.LPUTF8Str)] string destination, uint flags);

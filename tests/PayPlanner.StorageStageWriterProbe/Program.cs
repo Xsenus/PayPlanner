@@ -32,7 +32,7 @@ internal static class StageWriterProbe
             return;
         }
         if (args.Length != 3 || args[0] is not ("sqlite" or "postgres")
-            || args[2] is not ("missing" or "partial" or "complete" or "checkpoint-empty" or "checkpoint-planned" or "checkpoint-complete" or "checkpoint-partial-first" or "checkpoint-partial-next" or "original-empty" or "original-planned" or "original-complete" or "original-partial-first" or "original-partial-next" or "original-metrics" or "evidence-partial-first" or "evidence-partial-next" or "evidence-metrics" or "pdf-partial-first" or "pdf-partial-next" or "pdf-metrics"))
+            || args[2] is not ("missing" or "partial" or "complete" or "checkpoint-empty" or "checkpoint-planned" or "checkpoint-complete" or "checkpoint-partial-first" or "checkpoint-partial-next" or "original-empty" or "original-planned" or "original-complete" or "original-partial-first" or "original-partial-next" or "original-metrics" or "evidence-partial-first" or "evidence-partial-next" or "evidence-metrics" or "pdf-partial-first" or "pdf-partial-next" or "pdf-metrics" or "pdf-after-settlement" or "pdf-before-move" or "pdf-before-registration"))
             throw new ArgumentException("Owned stage probe arguments are invalid.");
         var root = ValidateRoot(args[1]);
         var name = Path.GetFileName(root);
@@ -219,9 +219,12 @@ internal static class StageWriterProbe
         if (args[2].StartsWith("pdf-", StringComparison.Ordinal))
         {
             var metricsMode = args[2] == "pdf-metrics";
+            var afterSettlement = args[2] == "pdf-after-settlement";
+            var beforeRegistration = args[2] == "pdf-before-registration";
+            var beforeMove = args[2] == "pdf-before-move";
             var original = metricsMode ? [] : await File.ReadAllBytesAsync(Path.Combine(root, "pdf-owned-source.pdf"));
-            if (!metricsMode && (original.Length != StorageStageFileReceipt.MaximumBlockBytes * 2 + 4
-                || !original.AsSpan(0, 8).SequenceEqual("%PDF-1.7"u8)))
+            if (!metricsMode && (original.Length < 8 || !original.AsSpan(0, 8).SequenceEqual("%PDF-1.7"u8)
+                || (!afterSettlement && !beforeRegistration && !beforeMove && original.Length != StorageStageFileReceipt.MaximumBlockBytes * 2 + 4)))
                 throw new InvalidOperationException("Owned PDF source is invalid.");
             var user = new User
             {
@@ -300,6 +303,36 @@ internal static class StageWriterProbe
             Stream? facade = null;
             var pdfStages = new PartialOriginalStages(stages, (ownedTicket, checkpoint) =>
             {
+                if (afterSettlement) return;
+                if (beforeMove)
+                {
+                    queries.AfterSignatureSnapshotRegistration = async () =>
+                    {
+                        await WriteCheckpointReadyAsync(root, ownedTicket);
+                        await Task.Delay(Timeout.Infinite);
+                    };
+                    return;
+                }
+                if (beforeRegistration)
+                {
+                    var snapshot = Path.Combine(storageRoot, ownedTicket.ObjectId.ToString("N"), "original.pdf");
+                    pause.BeforeStarting = WaitForRegistrationAsync;
+                    return;
+
+                    async Task WaitForRegistrationAsync()
+                    {
+                        // Staging transactions precede the move. The owned, final
+                        // snapshot exists only when Prepare reaches registration.
+                        if (!File.Exists(snapshot))
+                        {
+                            pause.BeforeStarting = WaitForRegistrationAsync;
+                            return;
+                        }
+                        await WriteCheckpointReadyAsync(root, ownedTicket);
+                        await Task.Delay(Timeout.Infinite);
+                    }
+                }
+
                 var descriptor = typeof(StorageStageCheckpointWriter).GetField("_file",
                     System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.GetValue(checkpoint) as FileStream
                     ?? throw new InvalidOperationException("Owned PDF descriptor is unavailable.");
@@ -345,7 +378,7 @@ internal static class StageWriterProbe
                     await Task.Delay(Timeout.Infinite);
                 }
                 pause.AfterCommitted = Fault;
-            }, output => facade = output);
+            }, output => facade = output, afterSettlement ? WaitAfterSettlementAsync : null);
             var producer = new ElectronicSignatureService(db, configuration, protection, environment,
                 storageOptions: options, stageCapacity: pdfStages);
             await producer.PrepareAsync(new("invoice", 101, 1, null,
@@ -353,6 +386,12 @@ internal static class StageWriterProbe
                 user.Id, [new ElectronicSignatureSignerDraft("Owned signer", "owned-signer@example.test")]),
                 new MemoryStream(original), "owned.pdf", default);
             throw new InvalidOperationException("PDF process probe did not pause.");
+
+            async Task WaitAfterSettlementAsync(StorageStageCapacityTicket ticket)
+            {
+                await WriteCheckpointReadyAsync(root, ticket);
+                await Task.Delay(Timeout.Infinite);
+            }
         }
         if (args[2].StartsWith("original-", StringComparison.Ordinal))
         {
@@ -582,7 +621,8 @@ internal static class StageWriterProbe
     // Test-only decorator: forwards every real service operation and observes
     // the actual coalescing facade's writer before the original source is read.
     private sealed class PartialOriginalStages(StorageStageCapacityService inner,
-        Action<StorageStageCapacityTicket, StorageStageCheckpointWriter> prepare, Action<Stream>? observeFacade = null) : IStorageStageCapacityService
+        Action<StorageStageCapacityTicket, StorageStageCheckpointWriter> prepare, Action<Stream>? observeFacade = null,
+        Func<StorageStageCapacityTicket, Task>? afterSettlement = null) : IStorageStageCapacityService
     {
         public Task<StorageStageFileReceipt> WriteCheckpointedFileAsync(StorageStageCapacityTicket ticket,
             Func<Stream, StorageStageFileReceipt, CancellationToken, Task> write, CancellationToken ct)
@@ -602,7 +642,11 @@ internal static class StageWriterProbe
             => inner.ReserveCompatibilityAsync(identity, path, size, alias, ct);
         public Task<StorageStageCapacityTicket> ConfirmPhysicalSizeAsync(StorageStageCapacityTicket ticket, long size, CancellationToken ct)
             => inner.ConfirmPhysicalSizeAsync(ticket, size, ct);
-        public Task SettlePhysicalAsync(StorageStageCapacityTicket ticket, CancellationToken ct) => inner.SettlePhysicalAsync(ticket, ct);
+        public async Task SettlePhysicalAsync(StorageStageCapacityTicket ticket, CancellationToken ct)
+        {
+            await inner.SettlePhysicalAsync(ticket, ct);
+            if (afterSettlement is not null) await afterSettlement(ticket);
+        }
         public Task ReleaseAsync(StorageStageCapacityTicket ticket, CancellationToken ct) => inner.ReleaseAsync(ticket, ct);
         public Task<StorageStageRecoveryReport> ReconcilePendingAsync(bool apply, int limit, TimeSpan age, CancellationToken ct, string? afterKey = null)
             => inner.ReconcilePendingAsync(apply, limit, age, ct, afterKey);
@@ -673,6 +717,7 @@ internal static class StageWriterProbe
     private sealed class CheckpointQueryCounts : DbCommandInterceptor
     {
         internal int Reservations, Copies, Total;
+        internal Func<Task>? AfterSignatureSnapshotRegistration;
         public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
             CommandEventData data, InterceptionResult<DbDataReader> result, CancellationToken ct = default)
         {
@@ -684,6 +729,17 @@ internal static class StageWriterProbe
         public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
             CommandEventData data, InterceptionResult<int> result, CancellationToken ct = default)
         { Total++; return ValueTask.FromResult(result); }
+        public override async ValueTask<int> NonQueryExecutedAsync(DbCommand command, CommandExecutedEventData eventData,
+            int result, CancellationToken ct = default)
+        {
+            if (result == 1 && AfterSignatureSnapshotRegistration is { } afterRegistration
+                && command.CommandText.Contains("\"SignatureSnapshotAttemptHash\" =", StringComparison.Ordinal))
+            {
+                AfterSignatureSnapshotRegistration = null;
+                await afterRegistration();
+            }
+            return result;
+        }
         public override ValueTask<InterceptionResult<object>> ScalarExecutingAsync(DbCommand command,
             CommandEventData data, InterceptionResult<object> result, CancellationToken ct = default)
         { Total++; return ValueTask.FromResult(result); }

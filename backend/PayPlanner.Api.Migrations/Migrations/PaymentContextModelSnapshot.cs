@@ -12178,6 +12178,10 @@ namespace PayPlanner.Api.Migrations
                     b.Property<DateTime?>("ReleasedAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("SignatureSnapshotAttemptHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("StageFileReceiptJson")
                         .HasMaxLength(1024)
                         .HasColumnType("TEXT");
@@ -12206,6 +12210,11 @@ namespace PayPlanner.Api.Migrations
                     b.HasKey("IdempotencyKey", "ResourceKey");
 
                     b.HasIndex("ObjectId");
+
+                    b.HasIndex("SignatureSnapshotAttemptHash")
+                        .IsUnique()
+                        .HasDatabaseName("IX_StorageCapacityReservations_SignatureSnapshotAttempt")
+                        .HasFilter("\"SignatureSnapshotAttemptHash\" IS NOT NULL");
 
                     b.HasIndex("Status", "ResourceKey");
 

@@ -24,10 +24,11 @@ internal sealed class VerifiedOriginalReadFile : FileStream
     public override string Name => _path;
 
     internal static async Task<FileStream?> OpenVerifiedAsync(string path, string? identity, long size,
-        string sha256, Action retained, CancellationToken ct, bool deleteOnDispose = true)
+        string sha256, Action retained, CancellationToken ct, bool deleteOnDispose = true, bool allowSharedRead = false)
     {
         if (identity is null) return null;
-        var handle = Open(path);
+        if (deleteOnDispose && allowSharedRead) throw new ArgumentException("A shared read cannot delete the source.", nameof(allowSharedRead));
+        var handle = Open(path, allowSharedRead);
         if (handle is null) return null;
         VerifiedOriginalReadFile? file = null;
         var handedOff = false;
@@ -39,8 +40,7 @@ internal sealed class VerifiedOriginalReadFile : FileStream
             {
                 // DELETE access was acquired without DeleteOnClose. Only NOW
                 // mark this protected, proven file object for deletion.
-                var disposition = new Disposition { Delete = 1 };
-                if (!SetDisposition(handle, 4, ref disposition, 1)) return null;
+                if (!file.TryMarkForDeletion()) return null;
             }
             else if (deleteOnDispose) file._cleanup = true;
             var result = file;
@@ -53,6 +53,12 @@ internal sealed class VerifiedOriginalReadFile : FileStream
             if (file is not null) await file.DisposeAsync().ConfigureAwait(false);
             else if (!handedOff) handle.Dispose();
         }
+    }
+
+    internal bool TryMarkForDeletion()
+    {
+        var disposition = new Disposition { Delete = 1 };
+        return SetDisposition(SafeFileHandle, 4, ref disposition, 1);
     }
 
     internal static async Task<bool> TryDeleteAsync(string path, string? identity, long size, string sha256)
@@ -115,7 +121,7 @@ internal sealed class VerifiedOriginalReadFile : FileStream
         }
     }
 
-    private static SafeFileHandle? Open(string path)
+    private static SafeFileHandle? Open(string path, bool allowSharedRead = false)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -123,12 +129,14 @@ internal sealed class VerifiedOriginalReadFile : FileStream
             // Linux asm-generic fcntl: CLOEXEC, NOFOLLOW, NONBLOCK. Reject final
             // symlinks and avoid blocking on a substituted FIFO before statx.
             var unixHandle = new SafeFileHandle(new IntPtr(OpenLinux(path, 0x80000 | 0x20000 | 0x800)), ownsHandle: true);
-            if (!unixHandle.IsInvalid && Flock(unixHandle.DangerousGetHandle().ToInt32(), 6) == 0) return unixHandle; // LOCK_EX|LOCK_NB
+            if (!unixHandle.IsInvalid && (allowSharedRead || Flock(unixHandle.DangerousGetHandle().ToInt32(), 6) == 0))
+                return unixHandle; // LOCK_EX|LOCK_NB for exclusive operations
             unixHandle.Dispose();
             return null;
         }
         var full = WindowsStoragePath.ForNativeCall(path);
-        var handle = OpenWindows(full, 0x80010000, 1, IntPtr.Zero, 3, 0x40200000, IntPtr.Zero);
+        var handle = OpenWindows(full, allowSharedRead ? 0x80000000 : 0x80010000,
+            allowSharedRead ? 1u | 4u : 1u, IntPtr.Zero, 3, 0x40200000, IntPtr.Zero);
         if (!handle.IsInvalid) return handle;
         handle.Dispose();
         return null;

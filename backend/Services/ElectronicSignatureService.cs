@@ -237,7 +237,9 @@ public sealed class ElectronicSignatureService : IElectronicSignatureService
         string? idempotencyKey = null;
         var preparationRollbackConfirmed = false;
         StorageStageCapacityTicket? stageTicket = null;
+        var stageAdmissionDenied = false;
         var temporaryCreated = false;
+        var preserveTemporaryForRecovery = false;
         StorageStageFileReceipt? initialPdfCheckpoint = null, completedPdfCheckpoint = null;
         string? legacyPdfRootIdentity = null, legacyPdfFileIdentity = null, legacyPdfSha256 = null;
         long legacyPdfBytes = 0;
@@ -270,8 +272,7 @@ public sealed class ElectronicSignatureService : IElectronicSignatureService
                 var admission = await _stageCapacity.ReserveCompatibilityAsync(
                     "esign-pdf:" + Path.GetFileName(temporaryPath), temporaryPath, upperBound, "esign-current", ct);
                 stageTicket = admission.Ticket;
-                if (stageTicket is null)
-                    throw new InvalidOperationException("Недостаточно подтверждённого места для подготовки PDF подписи.");
+                stageAdmissionDenied = stageTicket is null;
             }
             async Task WritePdfAsync(Stream output, CancellationToken token)
             {
@@ -312,6 +313,16 @@ public sealed class ElectronicSignatureService : IElectronicSignatureService
                         initialPdfCheckpoint = initial;
                         await WritePdfAsync(output, token);
                     }, ct);
+            }
+            else if (stageAdmissionDenied)
+            {
+                if (_db.ChangeTracker.HasChanges() || _db.Database.CurrentTransaction is not null
+                    || System.Transactions.Transaction.Current is not null
+                    || !await StorageStageCapacityService.HasSignatureSnapshotForSizeAsync(_db,
+                        pdf.CanSeek ? pdf.Length - pdf.Position : null, ct))
+                    throw new InvalidOperationException("Недостаточно подтверждённого места для подготовки PDF подписи.");
+                // An exact retry can prove its content without creating a second physical copy.
+                await WritePdfAsync(Stream.Null, ct);
             }
             else
             {
@@ -371,11 +382,10 @@ public sealed class ElectronicSignatureService : IElectronicSignatureService
 
             RequireSignaturePolicy(signaturePolicy);
             idempotencyKey = BuildIdempotencyKey(request, checksum);
-            var existing = await _db.ElectronicSignatureEnvelopes
-                .AsNoTracking()
-                .Include(item => item.Signers)
-                .FirstOrDefaultAsync(item => item.IdempotencyKey == idempotencyKey, ct);
-            if (existing is not null)
+            Task<ElectronicSignatureEnvelope?> FindEnvelopeAsync()
+                => _db.ElectronicSignatureEnvelopes.AsNoTracking().Include(item => item.Signers)
+                    .FirstOrDefaultAsync(item => item.IdempotencyKey == idempotencyKey, ct);
+            async Task<ElectronicSignatureEnvelope> ReturnExistingAsync(ElectronicSignatureEnvelope existing)
             {
                 if (!MatchesEnvelopePreparation(existing, request, fileName, size, checksum))
                     throw new InvalidOperationException("Параметры подготовки подписи изменились. Используйте исходную подготовку или другую версию документа.");
@@ -388,19 +398,74 @@ public sealed class ElectronicSignatureService : IElectronicSignatureService
                         throw new InvalidOperationException("Хранилище не подтвердило обязательные копии исходного PDF подписи. Повторите подготовку после восстановления хранилища.");
                 }
                 RequireSignaturePolicy(signaturePolicy);
-                await CleanupOwnedPdfAsync(temporaryPath);
+                if (temporaryCreated) await CleanupOwnedPdfAsync(temporaryPath);
                 return existing;
             }
+            var existingEnvelope = await FindEnvelopeAsync();
+            if (existingEnvelope is not null) return await ReturnExistingAsync(existingEnvelope);
 
-            var publicId = Guid.NewGuid();
-            var originalProof = completedPdfCheckpoint ?? initialPdfCheckpoint;
-            originalSnapshot = await VerifiedSignatureSnapshot.MoveAsync(temporaryPath, _storageRoot,
+            // The durable stage ID also identifies the final snapshot if registration is interrupted.
+            var publicId = stageTicket is { ObjectId: var stageId } && stageId != Guid.Empty
+                ? stageId : Guid.NewGuid();
+            StorageStageCapacityService.RegisteredSignatureSnapshot? registeredSnapshot = null;
+            Func<string, CancellationToken, Task>? registerBeforeMove = null;
+            var resumedSnapshot = false;
+            if (signaturePolicy.Capacity)
+            {
+                var attemptHash = BuildSnapshotAttemptHash(request, fileName, size, checksum, idempotencyKey, signaturePolicy.Managed);
+                registeredSnapshot = await StorageStageCapacityService.FindRegisteredSignatureSnapshotAsync(
+                    _db, _storageRoot, attemptHash, size, checksum, ct);
+                if (registeredSnapshot is not null)
+                {
+                    originalSnapshot = await VerifiedSignatureSnapshot.ReopenAsync(_storageRoot, registeredSnapshot, ct,
+                        allowSharedRead: signaturePolicy.Managed)
+                        ?? throw new InvalidOperationException("Сохранённый PDF подготовки подписи занят или не прошёл проверку.");
+                    publicId = registeredSnapshot.Ticket.ObjectId;
+                    resumedSnapshot = true;
+                    // The first lookup can precede the other writer's commit.
+                    existingEnvelope = await FindEnvelopeAsync();
+                    if (existingEnvelope is not null) return await ReturnExistingAsync(existingEnvelope);
+                    if (temporaryCreated && !await CleanupOwnedPdfAsync(temporaryPath))
+                        throw new InvalidOperationException("Не удалось безопасно удалить повторно загруженный временный PDF.");
+                    temporaryCreated = false;
+                }
+                else
+                {
+                    var finishedStage = stageTicket
+                        ?? throw new InvalidOperationException("Недостаточно подтверждённого места для подготовки PDF подписи.");
+                    var completedFile = completedPdfCheckpoint
+                        ?? throw new InvalidOperationException("Отсутствует подтверждение записанных байтов исходного PDF.");
+                    registerBeforeMove = async (directoryIdentity, token) =>
+                    {
+                        RequireSignaturePolicy(signaturePolicy);
+                        preserveTemporaryForRecovery = true;
+                        try
+                        {
+                            registeredSnapshot = await StorageStageCapacityService.RegisterSignatureSnapshotAsync(_db,
+                                finishedStage, completedFile, attemptHash, directoryIdentity, token);
+                        }
+                        catch (StorageStageCapacityService.SignatureSnapshotConflictException)
+                        {
+                            preserveTemporaryForRecovery = false;
+                            throw;
+                        }
+                        RequireSignaturePolicy(signaturePolicy);
+                    };
+                }
+            }
+            originalSnapshot ??= await VerifiedSignatureSnapshot.MoveAsync(temporaryPath, _storageRoot,
                 stageTicket is not null ? stageTicket.RootIdentity : legacyPdfRootIdentity,
-                stageTicket is not null ? originalProof?.FileIdentity : legacyPdfFileIdentity,
-                size, checksum, publicId.ToString("N"), ct);
+                stageTicket is not null ? completedPdfCheckpoint?.FileIdentity : legacyPdfFileIdentity,
+                size, checksum, publicId.ToString("N"), ct, registerBeforeMove);
             if (originalSnapshot is null)
                 throw new InvalidOperationException("Не удалось подтвердить исходный PDF перед регистрацией подписи.");
             var destinationPath = originalSnapshot.FullPath;
+            async Task<bool> VerifyRegisteredSnapshotAsync(VerifiedSignatureSnapshot snapshot)
+            {
+                if (signaturePolicy.Capacity && (registeredSnapshot is null
+                    || !await StorageStageCapacityService.IsSignatureSnapshotRegisteredAsync(_db, registeredSnapshot, ct))) return false;
+                return await snapshot.VerifyAsync(ct);
+            }
 
             var now = DateTime.UtcNow;
             var envelope = new ElectronicSignatureEnvelope
@@ -468,9 +533,12 @@ public sealed class ElectronicSignatureService : IElectronicSignatureService
                         throw new InvalidOperationException("Хранилище ещё не подтвердило сохранение PDF. Повторите подготовку подписи после восстановления хранилища.");
                 }
                 RequireSignaturePolicy(signaturePolicy);
-                if (!await originalSnapshot.VerifyAsync(ct))
+                if (!await VerifyRegisteredSnapshotAsync(originalSnapshot))
                     throw new InvalidOperationException("Исходный PDF подписи изменился перед сохранением регистрации.");
                 transaction = await _db.Database.BeginTransactionAsync(ct);
+                if (signaturePolicy.Managed && registeredSnapshot is not null
+                    && await StorageStageCapacityService.HoldSignatureSnapshotForPublicationAsync(_db, registeredSnapshot, ct) != 1)
+                    throw new InvalidOperationException("Исходный PDF подписи изменился перед сохранением регистрации.");
                 _db.ElectronicSignatureEnvelopes.Add(envelope);
                 await _db.SaveChangesAsync(ct);
                 if (managed is not null)
@@ -494,7 +562,7 @@ public sealed class ElectronicSignatureService : IElectronicSignatureService
                         throw new InvalidOperationException("Обязательные копии исходного PDF ещё не подтверждены.");
                 }
                 RequireSignaturePolicy(signaturePolicy);
-                if (!await originalSnapshot.VerifyAsync(ct))
+                if (!await VerifyRegisteredSnapshotAsync(originalSnapshot))
                     throw new InvalidOperationException("Исходный PDF подписи изменился перед подтверждением регистрации.");
                 commitStarted = true;
                 await transaction.CommitAsync(ct);
@@ -512,6 +580,8 @@ public sealed class ElectronicSignatureService : IElectronicSignatureService
                         {
                             using var rollbackTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                             await transaction.RollbackAsync(rollbackTimeout.Token);
+                            await transaction.DisposeAsync();
+                            transaction = null;
                             rollbackConfirmed = true;
                         }
                         catch (Exception exception)
@@ -523,9 +593,24 @@ public sealed class ElectronicSignatureService : IElectronicSignatureService
                     preparationRollbackConfirmed = rollbackConfirmed;
                     if (rollbackConfirmed)
                     {
+                        if (!resumedSnapshot)
+                        {
+                            try
+                            {
+                                using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                                // Keep retry authority while a new snapshot may still be linked.
+                                // Once rollback is proven, retire the exact record before deletion.
+                                if (registeredSnapshot is null || await originalSnapshot.VerifyAsync(cleanup.Token)
+                                    && await StorageStageCapacityService.RetireSignatureSnapshotAsync(_db, registeredSnapshot, cleanup.Token) == 1)
+                                    await originalSnapshot.TryDiscardAfterRollbackAsync();
+                            }
+                            catch (Exception exception)
+                            {
+                                _logger?.LogWarning(exception, "Could not retire signature snapshot after rollback");
+                            }
+                        }
                         await originalSnapshot.DisposeAsync();
                         originalSnapshot = null;
-                        await CleanupOwnedPdfAsync(destinationPath);
                     }
                 }
                 // Commit may fail before reaching the database or lose its ACK.
@@ -567,7 +652,7 @@ public sealed class ElectronicSignatureService : IElectronicSignatureService
         }
         catch
         {
-            if (temporaryCreated) await CleanupOwnedPdfAsync(temporaryPath);
+            if (temporaryCreated && !preserveTemporaryForRecovery) await CleanupOwnedPdfAsync(temporaryPath);
             throw;
         }
         finally
@@ -1052,6 +1137,37 @@ public sealed class ElectronicSignatureService : IElectronicSignatureService
         var raw = $"{request.DocumentType}:{request.DocumentId}:{request.DocumentVersion}:{request.SignatureType}:{request.SigningOrder}:{request.Provider}:{checksum}:{signerKey}";
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw))).ToLowerInvariant();
     }
+
+    private static string BuildSnapshotAttemptHash(ElectronicSignaturePreparation request, string fileName, long size,
+        string checksum, string idempotencyKey, bool managed)
+        => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Version = 2,
+            IdempotencyKey = idempotencyKey,
+            request.CreatedByUserId,
+            request.ClientId,
+            DocumentType = request.DocumentType.Trim().ToLowerInvariant(),
+            request.DocumentId,
+            request.DocumentVersion,
+            SignatureType = request.SignatureType.Trim().ToLowerInvariant(),
+            SigningOrder = request.SigningOrder.Trim().ToLowerInvariant(),
+            Provider = request.Provider.Trim(),
+            request.ArchiveRetentionYears,
+            request.RequiresMachineReadablePowerOfAttorney,
+            FileName = Path.GetFileName(fileName),
+            SizeBytes = size,
+            Sha256 = checksum,
+            Managed = managed,
+            Signers = request.Signers.Select(signer => new
+            {
+                PartyType = signer.PartyType.Trim().ToLowerInvariant(),
+                signer.ClientPortalAccountId,
+                DisplayName = signer.DisplayName.Trim(),
+                Contact = signer.Contact.Trim().ToUpperInvariant(),
+                signer.RequiresMachineReadablePowerOfAttorney,
+                PowerOfAttorneyReference = signer.PowerOfAttorneyReference?.Trim()
+            })
+        }))).ToLowerInvariant();
 
     private static string MaskContact(string contact)
     {

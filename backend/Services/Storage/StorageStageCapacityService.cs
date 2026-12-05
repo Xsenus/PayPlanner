@@ -2,6 +2,7 @@ using System.Data;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using PayPlanner.Api.Data;
@@ -44,6 +45,9 @@ public interface IStorageStageCapacityService
     Task ReleaseAsync(StorageStageCapacityTicket ticket, CancellationToken ct);
     Task<StorageStageRecoveryReport> ReconcilePendingAsync(bool apply, int limit,
         TimeSpan minimumAge, CancellationToken ct, string? afterKey = null);
+    Task<StorageSignatureStageRecoveryReport> ReconcileAbandonedSignaturePdfStagesAsync(bool apply, int limit,
+        TimeSpan minimumAge, CancellationToken ct, string? afterKey = null)
+        => throw new NotSupportedException("Signature PDF stage recovery is unavailable.");
 }
 
 // Reserves the FIRST physical copy, before a managed product upload writes its
@@ -108,8 +112,7 @@ public sealed partial class StorageStageCapacityService(PaymentContext db, IStor
         {
             return (null, "Stage directory is unavailable for capacity admission.");
         }
-        var identityBytes = Encoding.UTF8.GetBytes(uploadIdentity + "\n" + providerKey + "\n" + connectionId + "\n" + relativePath);
-        var key = FencedStagePrefix + Convert.ToHexString(SHA256.HashData(identityBytes)).ToLowerInvariant();
+        var key = BuildFencedStageKey(uploadIdentity, providerKey, connectionId, relativePath);
         var binding = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             uploadIdentity + "\n" + providerKey + "\n" + connectionId + "\n" + relativePath + "\n" + sizeBytes))).ToLowerInvariant();
         var resourceKey = StorageCapacityAdmission.ResourceKey(providerKey, connectionId);
@@ -346,7 +349,14 @@ public sealed partial class StorageStageCapacityService(PaymentContext db, IStor
         return confirmed;
     }
 
-    private sealed record PhysicalSizeReceipt(int Version, long UpperBound, long ActualBytes, string InitialBindingHash);
+    private static string BuildFencedStageKey(string uploadIdentity, string provider, string? connection, string relativePath)
+    {
+        var identity = Encoding.UTF8.GetBytes(uploadIdentity + "\n" + provider + "\n" + connection + "\n" + relativePath);
+        return FencedStagePrefix + Convert.ToHexString(SHA256.HashData(identity)).ToLowerInvariant();
+    }
+
+    private sealed record PhysicalSizeReceipt(int Version, long UpperBound, long ActualBytes, string InitialBindingHash,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SignatureSnapshotRegistration? SignatureSnapshot = null);
 
     private static string PhysicalSizeBinding(string initialBindingHash, long actualBytes)
         => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(initialBindingHash + "\nphysical-size:"
@@ -362,10 +372,11 @@ public sealed partial class StorageStageCapacityService(PaymentContext db, IStor
             using var document = JsonDocument.Parse(row.ProductContextJson);
             if (document.RootElement.ValueKind != JsonValueKind.Object) return false;
             var names = document.RootElement.EnumerateObject().Select(property => property.Name).ToArray();
-            if (names.Length != 4 || names.Distinct(StringComparer.Ordinal).Count() != 4
-                || names.Any(name => name is not ("Version" or "UpperBound" or "ActualBytes" or "InitialBindingHash"))) return false;
+            if (names.Length is not (4 or 5) || names.Distinct(StringComparer.Ordinal).Count() != names.Length
+                || names.Any(name => name is not ("Version" or "UpperBound" or "ActualBytes" or "InitialBindingHash" or "SignatureSnapshot"))) return false;
             receipt = JsonSerializer.Deserialize<PhysicalSizeReceipt>(row.ProductContextJson);
-            return receipt is not null && receipt.Version == 1 && receipt.UpperBound > 0
+            if (receipt is null || !ValidPhysicalReceiptShape(row, document.RootElement, names.Length, receipt)) return false;
+            return receipt.UpperBound > 0
                 && receipt.ActualBytes > 0 && receipt.ActualBytes <= receipt.UpperBound && row.Bytes == receipt.ActualBytes
                 && receipt.InitialBindingHash is { Length: 64 } && receipt.InitialBindingHash.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f')
                 && row.BindingHash == PhysicalSizeBinding(receipt.InitialBindingHash, receipt.ActualBytes);
@@ -394,6 +405,10 @@ public sealed partial class StorageStageCapacityService(PaymentContext db, IStor
             await VerifyCheckpointFileAsync(file, row, ticket, ticket.SizeBytes, ct);
             await MarkReleasedAsync(ticket, ct, snapshot);
         }
+        // An original PDF still needs its writer fence while it is handed to
+        // native snapshot registration. ReleaseAsync retires the marker once the
+        // temporary name is gone. A stopped writer leaves the durable marker.
+        if (IsSignatureTemporaryStage(ticket.Key, ticket.ResourceKey, ticket.RelativePath)) return;
         ticket.WriterFence?.Retire();
         await ticket.CloseWriterAsync();
     }

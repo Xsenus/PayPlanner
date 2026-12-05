@@ -75,6 +75,7 @@ public sealed class StorageCapacityReservation
     // Only the local resource row carries the exact product intent. Its hash alone
     // cannot reconstruct metadata after a provider ACK is lost before catalog commit.
     [MaxLength(65536)] public string? ProductContextJson { get; set; }
+    [MaxLength(64)] public string? SignatureSnapshotAttemptHash { get; set; }
     // Recovery of a trusted generated intent before there is a catalog object.
     // Keep its lease separate from capacity accounting and the later publication lease.
     public Guid? GeneratedRecoveryLeaseToken { get; set; }
