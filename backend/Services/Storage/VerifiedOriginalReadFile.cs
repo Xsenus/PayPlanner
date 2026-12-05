@@ -115,6 +115,31 @@ internal sealed class VerifiedOriginalReadFile : FileStream
     internal const string DeletionDirectorySuffix = ".delete-";
     internal const string DeletionCandidateName = "candidate";
 
+    internal static async Task<StorageLocalCopyFile> InspectCopyAsync(string path, long size, string sha256, CancellationToken ct)
+    {
+        var name = Path.GetFileName(path);
+        try
+        {
+            if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                return new(name, "unavailable");
+            using var handle = Open(path, allowSharedRead: OperatingSystem.IsWindows());
+            var identity = StorageStageFileIdentity.Observe(handle);
+            if (handle is null || identity is null) return new(name, "unavailable");
+            await using var file = new FileStream(handle, FileAccess.Read, 81920, isAsync: OperatingSystem.IsWindows());
+            var observed = file.Length;
+            if (observed != size) return new(name, "differentLength", observed);
+            var matches = await MatchesAsync(file, identity, size, sha256, ct).ConfigureAwait(false);
+            using var current = Open(path, allowSharedRead: true);
+            return StorageStageFileIdentity.Observe(current) != identity || file.Length != observed
+                ? new(name, "unavailable")
+                : new(name, matches ? "matchingBytes" : "differentChecksum", observed);
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        { return new(name, "absent"); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        { return new(name, "unavailable"); }
+    }
+
     internal static async Task<bool> TryDeleteMovedCandidateAsync(string candidate, string identity, long size, string sha256, CancellationToken ct)
     {
         if (!OperatingSystem.IsLinux()) return false;

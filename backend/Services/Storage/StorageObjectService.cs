@@ -167,8 +167,7 @@ public sealed partial class StorageObjectService(
 
         var objectId = Guid.NewGuid();
         const long generationNumberNew = 1;
-        var safeName = SanitizeName(request.LogicalName);
-        var relativeLocator = $"{SanitizeSegment(request.DataClass)}/{objectId:N}/{generationNumberNew}/{safeName}";
+        var relativeLocator = GetInitialLocalLocator(request.DataClass, objectId, request.LogicalName);
         StorageUploadCapacityReservations.Ticket? reservation = null;
         if (checkUploadCapacity)
         {
@@ -448,7 +447,7 @@ public sealed partial class StorageObjectService(
             .SingleOrDefaultAsync(r => r.IdempotencyKey == key && r.ResourceKey == resource, ct);
         if (row is null || row.Status != StorageCapacityReservationStatuses.Pending || row.BindingHash != binding
             || row.Bytes != size || row.ProductContextJson != request.ProductContextJson || row.ObjectId == Guid.Empty
-            || row.LocalLocator != $"{SanitizeSegment(request.DataClass)}/{row.ObjectId:N}/1/{SanitizeName(request.LogicalName)}") return null;
+            || row.LocalLocator != GetInitialLocalLocator(request.DataClass, row.ObjectId, request.LogicalName)) return null;
         async Task<bool> StillReservedAsync()
         {
             var currentPolicy = policies.Evaluate(request.DataClass);
@@ -768,6 +767,9 @@ public sealed partial class StorageObjectService(
 
     public static string GetCommitOperationKey(string idempotencyKey) => BuildOperationKey(idempotencyKey.Trim(), "commit");
     public static string GetCapacityReservationKey(string idempotencyKey) => BuildOperationKey(idempotencyKey.Trim(), "capacity");
+
+    internal static string GetInitialLocalLocator(string dataClass, Guid objectId, string logicalName)
+        => $"{SanitizeSegment(dataClass)}/{objectId:N}/1/{SanitizeName(logicalName)}";
 
     private static string SanitizeName(string name)
     {

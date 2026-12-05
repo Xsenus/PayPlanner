@@ -243,6 +243,15 @@ public sealed class StorageAdminController(
         }
     }
 
+    [HttpGet("capacity/local-copies/{objectId:guid}/review")]
+    public async Task<ActionResult<StorageLocalCopyReview>> ReviewGeneratedLocalCopies(Guid objectId, CancellationToken cancellationToken = default)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (objectId == Guid.Empty) return BadRequest(new { message = "Укажите идентификатор объекта хранения." });
+        var report = await stageCapacity.ReviewGeneratedLocalCopiesAsync(objectId, cancellationToken);
+        return report is null ? NotFound() : Ok(report);
+    }
+
     [HttpPost("capacity/stages/signature-pdf/reconcile")]
     public async Task<ActionResult<StorageSignatureStageRecoveryReport>> ReconcileAbandonedSignaturePdfStages(
         [FromQuery] bool apply = false,

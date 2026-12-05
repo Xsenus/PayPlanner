@@ -51,6 +51,8 @@ public interface IStorageStageCapacityService
     Task<StorageSignatureStageRecoveryReport> ReconcileAbandonedSignaturePdfStagesAsync(bool apply, int limit,
         TimeSpan minimumAge, CancellationToken ct, string? afterKey = null)
         => throw new NotSupportedException("Signature PDF stage recovery is unavailable.");
+    Task<StorageLocalCopyReview?> ReviewGeneratedLocalCopiesAsync(Guid objectId, CancellationToken ct)
+        => throw new NotSupportedException("Generated local copy review is unavailable.");
 }
 
 // Reserves the FIRST physical copy, before a managed product upload writes its

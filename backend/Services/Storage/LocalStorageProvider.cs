@@ -130,7 +130,7 @@ public sealed class LocalStorageProvider : IStorageProvider, IStorageRepairDesti
 
         FileStream OpenNamedCopy()
         {
-            var path = Path.Combine(directory, $".{Path.GetFileName(destinationPath)}.{Guid.NewGuid():N}.tmp");
+            var path = Path.Combine(directory, $"{TemporaryFilePrefix(Path.GetFileName(destinationPath))}{Guid.NewGuid():N}.tmp");
             var output = new FileStream(path, new FileStreamOptions
             {
                 Mode = FileMode.CreateNew,
@@ -144,6 +144,8 @@ public sealed class LocalStorageProvider : IStorageProvider, IStorageRepairDesti
             return output;
         }
     }
+
+    internal static string TemporaryFilePrefix(string destinationName) => "." + destinationName + ".";
 
     public async Task<StorageObjectMetadata> HeadAsync(string locator, CancellationToken cancellationToken)
     {
