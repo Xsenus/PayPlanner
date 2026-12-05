@@ -18,6 +18,7 @@ using System.Text.Json.Serialization;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Documents;
@@ -40,7 +41,8 @@ public partial class CasesV2Controller : ControllerBase
 {
     private const long MaxCaseDocumentBytes = 25 * 1024 * 1024;
     private const int MaxRegistryPageSize = 200;
-    private const int MaxRegistryExportRows = 5000;
+    private const string InvalidResponsibleUserIdsMessage = "Выберите не более 500 сотрудников с корректными идентификаторами.";
+    private const string InvalidRegistryDueRangeMessage = "Дата начала диапазона срока должна быть не позже даты окончания.";
     private const string RelatedPartySourceClient = "client";
     private const string RelatedPartySourceExternalContact = "externalContact";
     private const string RelatedPartySourceLegalEntity = "legalEntity";
@@ -289,7 +291,11 @@ public partial class CasesV2Controller : ControllerBase
         CancellationToken ct = default,
         [FromQuery] string? ourCourtRole = null,
         [FromQuery] decimal? minClaimAmount = null,
-        [FromQuery] decimal? maxClaimAmount = null)
+        [FromQuery] decimal? maxClaimAmount = null,
+        [FromQuery] CaseRegistryRefinements? refinements = null,
+        [FromQuery] bool includeStatusSummary = false,
+        [FromQuery] bool includeSelectionIds = false,
+        [FromQuery] bool includeContractNumbers = false)
     {
         var visibility = await ResolveCasesVisibilityAsync(ct);
         if (visibility is null)
@@ -302,6 +308,16 @@ public partial class CasesV2Controller : ControllerBase
             return BadRequest("Укажите корректный диапазон суммы иска в рублях и копейках.");
         }
 
+        if (GetRegistryDateRangeError(refinements) is { } dateRangeError)
+        {
+            return BadRequest(dateRangeError);
+        }
+
+        if (!AreValidResponsibleUserIds(refinements?.ResponsibleUserIds))
+        {
+            return BadRequest(new { message = InvalidResponsibleUserIdsMessage });
+        }
+
         var canFilterActivity = await CanViewAllCaseTasksAsync(ct);
         if (activity?.Trim().ToLowerInvariant() is "active" or "inactive" && !canFilterActivity)
         {
@@ -311,9 +327,20 @@ public partial class CasesV2Controller : ControllerBase
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, MaxRegistryPageSize);
 
+        if (includeSelectionIds && await RequireCasesPermissionAsync(static permission => permission.CanEdit || permission.CanExport, ct) is { } forbidden)
+        {
+            return forbidden;
+        }
+
         var paymentsVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Payments, ct);
         var canViewFinance = paymentsVisibility is not null;
+        if (canViewFinance && GetRegistryPaymentRangeError(refinements) is { } paymentRangeError)
+        {
+            return BadRequest(paymentRangeError);
+        }
+        var paymentFilter = canViewFinance ? GetRegistryPaymentFilter(refinements, sortBy, sortDir) : null;
         var effectiveInactiveDays = await ResolveRegistryInactiveDaysAsync(activity, inactiveDays, ct);
+        var filterTimeZone = await ResolveRegistryFilterTimeZoneAsync(refinements, ct);
         var q = BuildRegistryQuery(
             visibility,
             clientId,
@@ -331,35 +358,73 @@ public partial class CasesV2Controller : ControllerBase
             sortDir,
             scope,
             activity,
-            effectiveInactiveDays);
+            effectiveInactiveDays,
+            refinements,
+            filterTimeZone);
 
         q = ApplyCourtRegistryFilters(q, courtOnly, courtState, courtInstance, DateTime.UtcNow);
         q = ApplyOurCourtRoleFilter(q, ourCourtRole);
         q = ApplyCourtClaimAmountFilter(q, minClaimAmount, maxClaimAmount);
 
-        var total = await q.CountAsync(ct);
-        var items = await SelectRegistryCaseRows(q
-                .Skip((page - 1) * pageSize)
-                .Take(pageSize)
-                .AsNoTracking())
-            .ToListAsync(ct);
-        if (courtOnly || !string.IsNullOrWhiteSpace(courtInstance))
-        {
-            await PopulateCourtInstanceKeysAsync(items, ct);
-            await PopulateCourtHearingOutcomesAsync(items, ct);
-        }
-        if (canViewFinance)
-        {
-            await ApplyFinanceSummaryAsync(items, ct, paymentsVisibility);
-        }
-        else
-        {
-            HideCaseFinanceData(items);
-        }
-        await ApplyTaskSummaryAsync(items, ct, includeInactivityControlSummary: true);
-        PopulateResponsibleViewAliases(items);
+        var needsContracts = includeContractNumbers || !string.IsNullOrWhiteSpace(refinements?.ContractNumber)
+            || string.Equals(sortBy, "contractNumber", StringComparison.OrdinalIgnoreCase);
+        var contractLinks = needsContracts ? await ResolveRegistryContractLinksAsync(ct) : null;
+        q = ApplyRegistryContractFilters(q, contractLinks, refinements?.ContractNumber, sortBy, sortDir);
 
-        return Ok(new { items, total, page, pageSize, canFilterActivity });
+        return paymentFilter is null && !includeSelectionIds ? await LoadPageAsync(null)
+            : await ReadRegistrySnapshotAsync(() => LoadPageAsync(paymentFilter), ct);
+
+        async Task<IActionResult> LoadPageAsync(RegistryPaymentFilter? filter)
+        {
+            var paymentSelection = filter is not null
+                ? await ReadRegistryPaymentSelectionAsync(q, paymentsVisibility!, filter, ct)
+                : null;
+            var statusCounts = includeStatusSummary ? paymentSelection?.StatusCounts : null;
+            if (includeStatusSummary && paymentSelection is null)
+            {
+                var groups = await q.GroupBy(item => item.Status)
+                    .Select(group => new { Status = group.Key, Count = group.Count() })
+                    .ToListAsync(ct);
+                statusCounts = groups.ToDictionary(item => item.Status.ToString(), item => item.Count);
+            }
+            var total = paymentSelection?.CaseIds.Length ?? (statusCounts is null ? await q.CountAsync(ct) : statusCounts.Values.Sum());
+            if (includeSelectionIds)
+            {
+                const int maximum = CaseRegistrySelectionRequest.MaximumCases;
+                if (total > maximum) return BadRequest("Для массового действия уточните фильтры и выберите до 500 дел.");
+                var selectionIds = paymentSelection?.CaseIds
+                    ?? await q.Select(item => item.Id).Take(maximum + 1).ToArrayAsync(ct);
+                if (selectionIds.Length > maximum) return BadRequest("Для массового действия уточните фильтры и выберите до 500 дел.");
+                return Ok(new { items = Array.Empty<ClientCase>(), total = selectionIds.Length, page, pageSize, selectionIds });
+            }
+
+            var offset = (int)Math.Min((long)(page - 1) * pageSize, int.MaxValue);
+            var selectedIds = paymentSelection?.CaseIds.Skip(offset).Take(pageSize).ToArray();
+            var pageQuery = selectedIds is null ? q.Skip(offset).Take(pageSize) : q.Where(item => selectedIds.Contains(item.Id));
+            List<ClientCase> items = selectedIds is { Length: 0 }
+                ? []
+                : await SelectRegistryCaseRows(pageQuery.AsNoTracking(), includeAuditTimestamp: _db.UseObjectAuditModel).ToListAsync(ct);
+            if (selectedIds is { Length: > 0 }) items = OrderRegistryRowsById(items, selectedIds);
+            if (courtOnly || !string.IsNullOrWhiteSpace(courtInstance))
+            {
+                await PopulateCourtInstanceKeysAsync(items, ct);
+                await PopulateCourtHearingOutcomesAsync(items, ct);
+            }
+            if (canViewFinance)
+            {
+                await ApplyFinanceSummaryAsync(items, ct, paymentsVisibility, q.Select(item => item.Id));
+            }
+            else
+            {
+                HideCaseFinanceData(items);
+            }
+            await PopulateRegistryContractNumbersAsync(items, contractLinks, ct);
+            await ApplyTaskSummaryAsync(items, ct, includeInactivityControlSummary: true);
+            PopulateResponsibleViewAliases(items);
+
+            return statusCounts is null ? Ok(new { items, total, page, pageSize, canFilterActivity })
+                : Ok(new { items, total, page, pageSize, canFilterActivity, statusCounts });
+        }
     }
 
     [HttpGet("court-registry-summary")]
@@ -1033,6 +1098,19 @@ public partial class CasesV2Controller : ControllerBase
         public bool PositionReviewed { get; init; }
     }
 
+    [HttpPost("export-selected.csv")]
+    public Task<IActionResult> ExportSelectedRegistryCsv([FromBody] CaseRegistrySelectionRequest request, CancellationToken ct)
+        => WriteSelectedRegistryReportAsync(request, RegistryReportFormat.Csv, ct);
+
+    [HttpPost("export-selected.xls")]
+    public Task<IActionResult> ExportSelectedRegistryExcel([FromBody] CaseRegistrySelectionRequest request, CancellationToken ct)
+        => WriteSelectedRegistryReportAsync(request, RegistryReportFormat.Excel, ct);
+
+    [HttpPost("export-selected.pdf")]
+    public Task<IActionResult> ExportSelectedRegistryPdf([FromBody] CaseRegistrySelectionRequest request, CancellationToken ct)
+        => WriteRegistryPdfAsync(() => ResolveSelectedRegistryExportQueryAsync(request, ct), ct,
+            GetRegistryPaymentFilter(null, request.SortBy, request.SortDir), "cases-registry-selected");
+
     [HttpGet("export.csv")]
     public async Task<IActionResult> ExportRegistryCsv(
         [FromQuery] int? clientId,
@@ -1051,9 +1129,10 @@ public partial class CasesV2Controller : ControllerBase
         [FromQuery] string? scope = null,
         [FromQuery] string? activity = null,
         [FromQuery] int? inactiveDays = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] CaseRegistryRefinements? refinements = null)
     {
-        var (items, canViewFinance, error) = await LoadRegistryExportItemsAsync(
+        return await WriteRegistryReportAsync(() => ResolveRegistryExportQueryAsync(
             clientId,
             legalEntityId,
             status,
@@ -1070,16 +1149,9 @@ public partial class CasesV2Controller : ControllerBase
             scope,
             activity,
             inactiveDays,
-            ct);
-        if (error is not null)
-        {
-            return error;
-        }
-
-        var statusClock = await ResolveCaseStatusClockAsync(ct);
-        var bytes = BuildRegistryCsv(items!, statusClock.TimeZone, canViewFinance);
-        var fileName = $"cases-registry-{FormatUserExportTimestamp(statusClock.NowLocal)}.csv";
-        return File(bytes, "text/csv; charset=utf-8", fileName);
+            refinements,
+            ct), RegistryReportFormat.Csv, ct,
+            paymentFilter: GetRegistryPaymentFilter(refinements, sortBy, sortDir));
     }
 
     [HttpGet("export.xls")]
@@ -1100,9 +1172,10 @@ public partial class CasesV2Controller : ControllerBase
         [FromQuery] string? scope = null,
         [FromQuery] string? activity = null,
         [FromQuery] int? inactiveDays = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] CaseRegistryRefinements? refinements = null)
     {
-        var (items, canViewFinance, error) = await LoadRegistryExportItemsAsync(
+        return await WriteRegistryReportAsync(() => ResolveRegistryExportQueryAsync(
             clientId,
             legalEntityId,
             status,
@@ -1119,16 +1192,9 @@ public partial class CasesV2Controller : ControllerBase
             scope,
             activity,
             inactiveDays,
-            ct);
-        if (error is not null)
-        {
-            return error;
-        }
-
-        var statusClock = await ResolveCaseStatusClockAsync(ct);
-        var bytes = BuildRegistryExcel(items!, statusClock.NowLocal, statusClock.TimeZone, canViewFinance);
-        var fileName = $"cases-registry-{FormatUserExportTimestamp(statusClock.NowLocal)}.xls";
-        return File(bytes, "application/vnd.ms-excel; charset=utf-8", fileName);
+            refinements,
+            ct), RegistryReportFormat.Excel, ct,
+            paymentFilter: GetRegistryPaymentFilter(refinements, sortBy, sortDir));
     }
 
     [HttpGet("export.pdf")]
@@ -1149,9 +1215,10 @@ public partial class CasesV2Controller : ControllerBase
         [FromQuery] string? scope = null,
         [FromQuery] string? activity = null,
         [FromQuery] int? inactiveDays = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] CaseRegistryRefinements? refinements = null)
     {
-        var (items, canViewFinance, error) = await LoadRegistryExportItemsAsync(
+        return await WriteRegistryPdfAsync(() => ResolveRegistryExportQueryAsync(
             clientId,
             legalEntityId,
             status,
@@ -1168,21 +1235,8 @@ public partial class CasesV2Controller : ControllerBase
             scope,
             activity,
             inactiveDays,
-            ct);
-        if (error is not null)
-        {
-            return error;
-        }
-
-        if (_pdfService is null)
-        {
-            return Problem("Сервис формирования PDF недоступен.");
-        }
-
-        var statusClock = await ResolveCaseStatusClockAsync(ct);
-        var bytes = await _pdfService.RenderAsync(BuildRegistryPrintHtml(items!, statusClock.NowLocal, statusClock.TimeZone, canViewFinance), ct);
-        var fileName = $"cases-registry-{FormatUserExportTimestamp(statusClock.NowLocal)}.pdf";
-        return File(bytes, "application/pdf", fileName);
+            refinements,
+            ct), ct, GetRegistryPaymentFilter(refinements, sortBy, sortDir));
     }
 
     [HttpGet("print")]
@@ -1203,9 +1257,11 @@ public partial class CasesV2Controller : ControllerBase
         [FromQuery] string? scope = null,
         [FromQuery] string? activity = null,
         [FromQuery] int? inactiveDays = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] CaseRegistryRefinements? refinements = null,
+        [FromQuery] string[]? printColumns = null)
     {
-        var (items, canViewFinance, error) = await LoadRegistryExportItemsAsync(
+        return await WriteRegistryReportAsync(() => ResolveRegistryExportQueryAsync(
             clientId,
             legalEntityId,
             status,
@@ -1222,17 +1278,12 @@ public partial class CasesV2Controller : ControllerBase
             scope,
             activity,
             inactiveDays,
-            ct);
-        if (error is not null)
-        {
-            return error;
-        }
-
-        var statusClock = await ResolveCaseStatusClockAsync(ct);
-        return Content(BuildRegistryPrintHtml(items!, statusClock.NowLocal, statusClock.TimeZone, canViewFinance), "text/html; charset=utf-8", Encoding.UTF8);
+            refinements,
+            ct), RegistryReportFormat.Print, ct,
+            paymentFilter: GetRegistryPaymentFilter(refinements, sortBy, sortDir), printColumns: printColumns);
     }
 
-    private async Task<(IReadOnlyList<ClientCase>? Items, bool CanViewFinance, IActionResult? Error)> LoadRegistryExportItemsAsync(
+    private async Task<RegistryReportQuery> ResolveRegistryExportQueryAsync(
         int? clientId,
         int? legalEntityId,
         ClientCaseStatus? status,
@@ -1249,27 +1300,43 @@ public partial class CasesV2Controller : ControllerBase
         string? scope,
         string? activity,
         int? inactiveDays,
+        CaseRegistryRefinements? refinements,
         CancellationToken ct)
     {
         if (await RequireCasesPermissionAsync(static permission => permission.CanExport, ct) is { } forbidden)
         {
-            return (null, false, forbidden);
+            return new(forbidden);
         }
 
         var visibility = await ResolveCasesVisibilityAsync(ct);
         if (visibility is null)
         {
-            return (null, false, Unauthorized());
+            return new(Unauthorized());
+        }
+
+        if (GetRegistryDateRangeError(refinements) is { } dateRangeError)
+        {
+            return new(BadRequest(dateRangeError));
+        }
+
+        if (!AreValidResponsibleUserIds(refinements?.ResponsibleUserIds))
+        {
+            return new(BadRequest(new { message = InvalidResponsibleUserIdsMessage }));
         }
 
         if (activity?.Trim().ToLowerInvariant() is "active" or "inactive" && !await CanViewAllCaseTasksAsync(ct))
         {
-            return (null, false, Forbid());
+            return new(Forbid());
         }
 
         var paymentsVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Payments, ct);
         var canViewFinance = paymentsVisibility is not null;
+        if (canViewFinance && GetRegistryPaymentRangeError(refinements) is { } paymentRangeError)
+        {
+            return new(BadRequest(paymentRangeError));
+        }
         var effectiveInactiveDays = await ResolveRegistryInactiveDaysAsync(activity, inactiveDays, ct);
+        var filterTimeZone = await ResolveRegistryFilterTimeZoneAsync(refinements, ct);
         var registryQuery = BuildRegistryQuery(
                 visibility,
                 clientId,
@@ -1287,23 +1354,34 @@ public partial class CasesV2Controller : ControllerBase
                 sortDir,
                 scope,
                 activity,
-                effectiveInactiveDays)
-            .Take(MaxRegistryExportRows)
+                effectiveInactiveDays,
+                refinements,
+                filterTimeZone)
             .AsNoTracking();
-        var items = await SelectRegistryCaseRows(registryQuery)
+        var contractLinks = await ResolveRegistryContractLinksAsync(ct);
+        registryQuery = ApplyRegistryContractFilters(registryQuery, contractLinks, refinements?.ContractNumber, sortBy, sortDir);
+        return new RegistryReportQuery(registryQuery, paymentsVisibility, contractLinks, null);
+    }
+
+    private async Task<List<ClientCase>> LoadRegistryExportBatchAsync(
+        IQueryable<ClientCase> query, DataVisibilityAccess? paymentsVisibility, CancellationToken ct, IQueryable<int> registryCaseIds,
+        IQueryable<ClientCaseContract>? contractLinks)
+    {
+        var items = await SelectRegistryCaseRows(query, includeAuditTimestamp: _db.UseObjectAuditModel)
             .ToListAsync(ct);
-        if (canViewFinance)
+        if (paymentsVisibility is not null)
         {
-            await ApplyFinanceSummaryAsync(items, ct, paymentsVisibility);
+            await ApplyFinanceSummaryAsync(items, ct, paymentsVisibility, registryCaseIds);
         }
         else
         {
             HideCaseFinanceData(items);
         }
+        await PopulateRegistryContractNumbersAsync(items, contractLinks, ct);
         await ApplyTaskSummaryAsync(items, ct, includeInactivityControlSummary: true);
         PopulateResponsibleViewAliases(items);
 
-        return (items, canViewFinance, null);
+        return items;
     }
 
     private IQueryable<ClientCase> BuildRegistryQuery(
@@ -1323,8 +1401,11 @@ public partial class CasesV2Controller : ControllerBase
         string? sortDir,
         string? scope,
         string? activity,
-        int? inactiveDays)
-        => _db.ClientCases.AsQueryable()
+        int? inactiveDays,
+        CaseRegistryRefinements? refinements = null,
+        TimeZoneInfo? filterTimeZone = null)
+    {
+        var query = _db.ClientCases.AsQueryable()
             .ApplyClientCaseVisibility(visibility)
             .ApplyCaseRegistryScope(scope, visibility.UserId)
             .ApplyCaseFilters(clientId, legalEntityId, status, search, responsibleUserId, caseType, priority, from, to, minFee, maxFee)
@@ -1335,8 +1416,165 @@ public partial class CasesV2Controller : ControllerBase
                 _db.TaskJournalComments,
                 _db.ClientCaseDocuments,
                 _db.ClientCaseCourtEvents,
-                CaseInactivityAutomationTag)
-            .ApplyCaseSort(sortBy, sortDir);
+                CaseInactivityAutomationTag);
+        if (refinements?.ResponsibleUserIds is { Length: > 0 } responsibleUserIds)
+        {
+            var selectedUserIds = responsibleUserIds.Distinct().ToArray();
+            query = query.Where(item => item.ResponsibleUserId.HasValue && selectedUserIds.Contains(item.ResponsibleUserId.Value));
+        }
+        if (refinements?.Stage?.Trim() is { Length: > 0 } stage)
+        {
+            query = query.Where(item => item.Stage == stage);
+        }
+        if (refinements?.DueFrom is { } dueFrom)
+        {
+            var start = dueFrom.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+            query = query.Where(item => item.DueDate >= start);
+        }
+        if (refinements?.DueTo is { } dueTo)
+        {
+            if (dueTo == DateOnly.MaxValue)
+            {
+                query = query.Where(item => item.DueDate.HasValue);
+            }
+            else
+            {
+                var end = dueTo.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+                query = query.Where(item => item.DueDate < end);
+            }
+        }
+        if (refinements is not null)
+        {
+            query = ApplyRegistryTextFilters(query, refinements);
+            query = ApplyRegistryTimestampFilters(query, refinements, filterTimeZone);
+        }
+
+        if (string.Equals(sortBy, "courtCaseNumber", StringComparison.OrdinalIgnoreCase))
+        {
+            var withMissingNumberLast = query.OrderBy(item => string.IsNullOrWhiteSpace(item.CourtCaseNumber));
+            var byCourtNumber = string.Equals(sortDir, "desc", StringComparison.OrdinalIgnoreCase)
+                ? withMissingNumberLast.ThenByDescending(item => string.IsNullOrWhiteSpace(item.CourtCaseNumber) ? string.Empty : item.CourtCaseNumber)
+                : withMissingNumberLast.ThenBy(item => string.IsNullOrWhiteSpace(item.CourtCaseNumber) ? string.Empty : item.CourtCaseNumber);
+            return byCourtNumber.ThenBy(item => item.Id);
+        }
+
+        if (!_db.UseObjectAuditModel || !string.Equals(sortBy, "updatedAt", StringComparison.OrdinalIgnoreCase))
+        {
+            return query.ApplyCaseSort(sortBy, sortDir).ThenBy(item => item.Id);
+        }
+
+        // Old records can have no audit timestamp. Keep them last on both providers,
+        // with a stable order when timestamp values match across page boundaries.
+        var withMissingLast = query.OrderBy(item => EF.Property<DateTime?>(item, "UpdatedAt") == null);
+        return string.Equals(sortDir, "desc", StringComparison.OrdinalIgnoreCase)
+            ? withMissingLast.ThenByDescending(item => EF.Property<DateTime?>(item, "UpdatedAt")).ThenBy(item => item.Id)
+            : withMissingLast.ThenBy(item => EF.Property<DateTime?>(item, "UpdatedAt")).ThenBy(item => item.Id);
+    }
+
+    private static IQueryable<ClientCase> ApplyRegistryTextFilters(IQueryable<ClientCase> query, CaseRegistryRefinements filters)
+    {
+        if (filters.CaseNumber?.Trim() is { Length: > 0 } number)
+        {
+            query = query.Where(item => item.CaseNumber.Contains(number));
+        }
+        if (filters.CaseTitle?.Trim() is { Length: > 0 } title)
+        {
+            query = query.Where(item => item.Title.Contains(title));
+        }
+        if (filters.ClientName?.Trim() is { Length: > 0 } client)
+        {
+            query = query.Where(item =>
+                (item.Client != null && item.Client.Name.Contains(client)) ||
+                (item.LegalEntity != null &&
+                    (item.LegalEntity.ShortName.Contains(client) ||
+                        (item.LegalEntity.FullName != null && item.LegalEntity.FullName.Contains(client)))));
+        }
+        if (filters.CourtName?.Trim() is { Length: > 0 } court)
+        {
+            query = query.Where(item => item.CourtName.Contains(court));
+        }
+        if (filters.CourtCaseNumber?.Trim() is { Length: > 0 } courtNumber)
+        {
+            query = query.Where(item => item.CourtCaseNumber.Contains(courtNumber));
+        }
+        return query;
+    }
+
+    private IQueryable<ClientCase> ApplyRegistryTimestampFilters(
+        IQueryable<ClientCase> query,
+        CaseRegistryRefinements refinements,
+        TimeZoneInfo? filterTimeZone)
+    {
+        if (refinements.CreatedFrom is { } createdFrom)
+        {
+            var start = createdFrom.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+            query = query.Where(item => item.CreatedAt >= start);
+        }
+        if (refinements.CreatedTo is { } createdTo && createdTo < DateOnly.MaxValue)
+        {
+            var end = createdTo.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+            query = query.Where(item => item.CreatedAt < end);
+        }
+        if (filterTimeZone is null) return query;
+
+        if (refinements.HearingFrom is { } hearingFrom)
+        {
+            var start = CalendarTimeZoneHelper.FromUserLocalToUtc(hearingFrom.ToDateTime(TimeOnly.MinValue), filterTimeZone);
+            query = query.Where(item => item.NextHearingAt >= start);
+        }
+        if (refinements.HearingTo is { } hearingTo)
+        {
+            if (hearingTo == DateOnly.MaxValue)
+            {
+                query = query.Where(item => item.NextHearingAt.HasValue);
+            }
+            else
+            {
+                var end = CalendarTimeZoneHelper.FromUserLocalToUtc(hearingTo.AddDays(1).ToDateTime(TimeOnly.MinValue), filterTimeZone);
+                query = query.Where(item => item.NextHearingAt < end);
+            }
+        }
+
+        if (refinements is { UpdatedFrom: null, UpdatedTo: null }) return query;
+        if (!_db.UseObjectAuditModel) return query.Where(_ => false);
+
+        if (refinements.UpdatedFrom is { } updatedFrom)
+        {
+            var start = CalendarTimeZoneHelper.FromUserLocalToUtc(updatedFrom.ToDateTime(TimeOnly.MinValue), filterTimeZone);
+            query = query.Where(item => EF.Property<DateTime?>(item, "UpdatedAt") >= start);
+        }
+        if (refinements.UpdatedTo is { } updatedTo)
+        {
+            if (updatedTo == DateOnly.MaxValue)
+            {
+                query = query.Where(item => EF.Property<DateTime?>(item, "UpdatedAt") != null);
+            }
+            else
+            {
+                var end = CalendarTimeZoneHelper.FromUserLocalToUtc(updatedTo.AddDays(1).ToDateTime(TimeOnly.MinValue), filterTimeZone);
+                query = query.Where(item => EF.Property<DateTime?>(item, "UpdatedAt") < end);
+            }
+        }
+        return query;
+    }
+
+    private async Task<TimeZoneInfo?> ResolveRegistryFilterTimeZoneAsync(CaseRegistryRefinements? refinements, CancellationToken ct)
+        => refinements is { UpdatedFrom: not null } or { UpdatedTo: not null }
+            or { HearingFrom: not null } or { HearingTo: not null }
+            ? (await ResolveCaseStatusClockAsync(ct)).TimeZone
+            : null;
+
+    private static string? GetRegistryDateRangeError(CaseRegistryRefinements? refinements) => refinements switch
+    {
+        { DueFrom: { } start, DueTo: { } end } when start > end => InvalidRegistryDueRangeMessage,
+        { HearingFrom: { } start, HearingTo: { } end } when start > end =>
+            "Начало периода заседаний должно быть не позже его окончания.",
+        { CreatedFrom: { } start, CreatedTo: { } end } when start > end =>
+            "Начало периода создания дела должно быть не позже его окончания.",
+        { UpdatedFrom: { } start, UpdatedTo: { } end } when start > end =>
+            "Начало периода обновления дела должно быть не позже его окончания.",
+        _ => null,
+    };
 
     private async Task<int?> ResolveRegistryInactiveDaysAsync(
         string? activity,
@@ -1501,7 +1739,7 @@ public partial class CasesV2Controller : ControllerBase
         }
     }
 
-    private static IQueryable<ClientCase> SelectRegistryCaseRows(IQueryable<ClientCase> query)
+    private static IQueryable<ClientCase> SelectRegistryCaseRows(IQueryable<ClientCase> query, bool includeAuditTimestamp = false)
         => query.Select(item => new ClientCase
         {
             Id = item.Id,
@@ -1525,6 +1763,7 @@ public partial class CasesV2Controller : ControllerBase
                     ResponsibleUserId = item.LegalEntity.ResponsibleUserId,
                 },
             CreatedAt = item.CreatedAt,
+            AuditUpdatedAt = includeAuditTimestamp ? EF.Property<DateTime?>(item, "UpdatedAt") : null,
             CaseNumber = item.CaseNumber,
             CaseType = item.CaseType,
             Stage = item.Stage,
@@ -2204,326 +2443,6 @@ public partial class CasesV2Controller : ControllerBase
         return builder.ToString();
     }
 
-    private static byte[] BuildRegistryCsv(IReadOnlyCollection<ClientCase> items, TimeZoneInfo timeZone, bool canViewFinance)
-    {
-        var hasPartialFinance = canViewFinance && items.Any(item => item.HasCompletePaymentVisibility == false);
-        var header = new List<string>
-        {
-            "№ дела",
-            "Название",
-            "Клиент/юр. лицо",
-            "Ответственный",
-            "Статус",
-            "Тип",
-            "Этап",
-            "Создано",
-            "Начало",
-            "Срок",
-            "Открытые задачи",
-            "Просроченные задачи",
-            "Выполненные задачи",
-            "Прогресс",
-            "Последняя активность",
-            "Следующий автоконтроль",
-            "Причина исключения",
-            "Просмотр ответственным",
-            "Активность подтвердил",
-            "Приоритет",
-            "Суд",
-            "№ в суде",
-            "Заседание",
-        };
-        if (canViewFinance)
-        {
-            header.InsertRange(15, hasPartialFinance
-                ? ["Гонорар", "Счета (доступные)", "Оплачено (доступные платежи)", "Долг (расчёт по доступным платежам)"]
-                : ["Гонорар", "Счета", "Оплачено", "Долг"]);
-        }
-
-        var lines = new List<string>
-        {
-            string.Join(';', header.Select(CsvCell)),
-        };
-
-        foreach (var item in items)
-        {
-            var values = new List<string?>
-            {
-                item.CaseNumber,
-                item.Title,
-                GetOwnerName(item),
-                GetResponsibleName(item),
-                GetCaseStatusLabel(item.Status),
-                item.CaseType,
-                item.Stage,
-                FormatRuDate(item.CreatedAt),
-                FormatRuDate(item.StartDate),
-                FormatRuDate(item.DueDate),
-                FormatTaskSummaryValue(item, item.OpenTaskCount),
-                FormatTaskSummaryValue(item, item.OverdueTaskCount),
-                FormatTaskSummaryValue(item, item.CompletedTaskCount),
-                FormatTaskSummaryValue(item, item.TaskProgressPercent, true),
-                FormatRuDateTime(GetLatestCaseActivityAt(item), timeZone),
-                FormatRuDateTime(item.NextInactivityControlAt, timeZone),
-                item.InactivityControlExclusionReason,
-                FormatRuDateTime(item.LastViewedByResponsibleAt ?? item.LastViewedAt, timeZone),
-                item.ActivityConfirmedByUserName,
-                GetPriorityLabel(item.Priority),
-                item.CourtName,
-                item.CourtCaseNumber,
-                FormatRuDateTime(item.NextHearingAt, timeZone),
-            };
-            if (canViewFinance)
-            {
-                values.InsertRange(15, [
-                    FormatMoney(item.FeeAmount),
-                    FormatMoney(item.IncomeTotal),
-                    FormatMoney(item.IncomePaid),
-                    FormatMoney(item.IncomeOutstanding),
-                ]);
-            }
-
-            lines.Add(string.Join(';', values.Select(CsvCell)));
-        }
-
-        var csv = string.Join('\n', lines);
-        var preamble = Encoding.UTF8.GetPreamble();
-        var body = Encoding.UTF8.GetBytes(csv);
-        var result = new byte[preamble.Length + body.Length];
-        Buffer.BlockCopy(preamble, 0, result, 0, preamble.Length);
-        Buffer.BlockCopy(body, 0, result, preamble.Length, body.Length);
-        return result;
-    }
-
-    private static byte[] BuildRegistryExcel(IReadOnlyCollection<ClientCase> items, DateTime generatedAtLocal, TimeZoneInfo timeZone, bool canViewFinance)
-    {
-        var hasPartialFinance = canViewFinance && items.Any(item => item.HasCompletePaymentVisibility == false);
-        var generatedAt = FormatUserGeneratedAt(generatedAtLocal);
-        var totalFee = items.Sum(item => item.FeeAmount);
-        var totalIncome = items.Sum(item => item.IncomeTotal);
-        var totalPaid = items.Sum(item => item.IncomePaid);
-        var totalDebt = items.Sum(item => item.IncomeOutstanding);
-        var builder = new StringBuilder()
-            .AppendLine("""<?xml version="1.0" encoding="utf-8"?>""")
-            .AppendLine("""<?mso-application progid="Excel.Sheet"?>""")
-            .AppendLine("""<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">""")
-            .AppendLine("""  <Worksheet ss:Name="Реестр дел">""")
-            .AppendLine("    <Table>");
-
-        AppendExcelRow(builder, "Реестр дел");
-        AppendExcelRow(builder, "Сформировано", generatedAt);
-        AppendExcelRow(builder, "Ограничение выгрузки", $"Первые {MaxRegistryExportRows} строк текущей выборки");
-        if (hasPartialFinance)
-        {
-            AppendExcelRow(builder, "Доступ к платежам", "Финансовые суммы рассчитаны только по доступным платежам и могут быть неполными.");
-        }
-        AppendExcelRow(builder);
-        AppendExcelRow(builder, "Дел", items.Count.ToString(CultureInfo.InvariantCulture));
-        if (canViewFinance)
-        {
-            AppendExcelRow(builder, "Гонорар", FormatMoney(totalFee));
-            AppendExcelRow(builder, hasPartialFinance ? "Счета (доступные)" : "Счета", FormatMoney(totalIncome));
-            AppendExcelRow(builder, hasPartialFinance ? "Оплачено (доступные платежи)" : "Оплачено", FormatMoney(totalPaid));
-            AppendExcelRow(builder, hasPartialFinance ? "Долг (расчёт по доступным платежам)" : "Долг", FormatMoney(totalDebt));
-        }
-        AppendExcelRow(builder);
-        var header = new List<string?>
-        {
-            "№ дела",
-            "Название",
-            "Клиент/юр. лицо",
-            "Ответственный",
-            "Статус",
-            "Тип",
-            "Этап",
-            "Создано",
-            "Начало",
-            "Срок",
-            "Открытые задачи",
-            "Просроченные задачи",
-            "Выполненные задачи",
-            "Прогресс",
-            "Последняя активность",
-            "Следующий автоконтроль",
-            "Причина исключения",
-            "Просмотр ответственным",
-            "Активность подтвердил",
-            "Приоритет",
-            "Суд",
-            "№ в суде",
-            "Заседание",
-        };
-        if (canViewFinance)
-        {
-            header.InsertRange(15, hasPartialFinance
-                ? ["Гонорар", "Счета (доступные)", "Оплачено (доступные платежи)", "Долг (расчёт по доступным платежам)"]
-                : ["Гонорар", "Счета", "Оплачено", "Долг"]);
-        }
-        AppendExcelRow(builder, header.ToArray());
-
-        foreach (var item in items)
-        {
-            var row = new List<string?>
-            {
-                item.CaseNumber,
-                item.Title,
-                GetOwnerName(item),
-                GetResponsibleName(item),
-                GetCaseStatusLabel(item.Status),
-                item.CaseType,
-                item.Stage,
-                FormatRuDate(item.CreatedAt),
-                FormatRuDate(item.StartDate),
-                FormatRuDate(item.DueDate),
-                FormatTaskSummaryValue(item, item.OpenTaskCount),
-                FormatTaskSummaryValue(item, item.OverdueTaskCount),
-                FormatTaskSummaryValue(item, item.CompletedTaskCount),
-                FormatTaskSummaryValue(item, item.TaskProgressPercent, true),
-                FormatRuDateTime(GetLatestCaseActivityAt(item), timeZone),
-                FormatRuDateTime(item.NextInactivityControlAt, timeZone),
-                item.InactivityControlExclusionReason,
-                FormatRuDateTime(item.LastViewedByResponsibleAt ?? item.LastViewedAt, timeZone),
-                item.ActivityConfirmedByUserName,
-                GetPriorityLabel(item.Priority),
-                item.CourtName,
-                item.CourtCaseNumber,
-                FormatRuDateTime(item.NextHearingAt, timeZone),
-            };
-            if (canViewFinance)
-            {
-                row.InsertRange(15, [
-                    FormatMoney(item.FeeAmount),
-                    FormatMoney(item.IncomeTotal),
-                    FormatMoney(item.IncomePaid),
-                    FormatMoney(item.IncomeOutstanding),
-                ]);
-            }
-            AppendExcelRow(builder, row.ToArray());
-        }
-
-        builder
-            .AppendLine("    </Table>")
-            .AppendLine("  </Worksheet>")
-            .AppendLine("</Workbook>");
-
-        var preamble = Encoding.UTF8.GetPreamble();
-        var body = Encoding.UTF8.GetBytes(builder.ToString());
-        var result = new byte[preamble.Length + body.Length];
-        Buffer.BlockCopy(preamble, 0, result, 0, preamble.Length);
-        Buffer.BlockCopy(body, 0, result, preamble.Length, body.Length);
-        return result;
-    }
-
-    private static string BuildRegistryPrintHtml(IReadOnlyCollection<ClientCase> items, DateTime generatedAtLocal, TimeZoneInfo timeZone, bool canViewFinance)
-    {
-        var hasPartialFinance = canViewFinance && items.Any(item => item.HasCompletePaymentVisibility == false);
-        var generatedAt = FormatUserGeneratedAt(generatedAtLocal);
-        var totalFee = items.Sum(item => item.FeeAmount);
-        var totalIncome = items.Sum(item => item.IncomeTotal);
-        var totalPaid = items.Sum(item => item.IncomePaid);
-        var totalDebt = items.Sum(item => item.IncomeOutstanding);
-        var summaryColumns = canViewFinance ? 5 : 1;
-        var financeSummary = canViewFinance
-            ? $"""
-                <div><span>Гонорар</span><strong>{Html(FormatMoney(totalFee))}</strong></div>
-                <div><span>{(hasPartialFinance ? "Счета (доступные)" : "Счета")}</span><strong>{Html(FormatMoney(totalIncome))}</strong></div>
-                <div><span>{(hasPartialFinance ? "Оплачено (доступные платежи)" : "Оплачено")}</span><strong>{Html(FormatMoney(totalPaid))}</strong></div>
-                <div><span>{(hasPartialFinance ? "Долг (расчёт по доступным платежам)" : "Долг")}</span><strong>{Html(FormatMoney(totalDebt))}</strong></div>
-              """
-            : string.Empty;
-        var financeHeaders = canViewFinance
-            ? """
-                    <th>Гонорар</th>
-                    <th>{(hasPartialFinance ? "Счета (доступные)" : "Счета")}</th>
-                    <th>{(hasPartialFinance ? "Оплачено (доступные платежи)" : "Оплачено")}</th>
-                    <th>{(hasPartialFinance ? "Долг (расчёт по доступным платежам)" : "Долг")}</th>
-              """
-            : string.Empty;
-        var rows = string.Join('\n', items.Select(item => $"""
-            <tr>
-              <td>{Html(item.CaseNumber)}</td>
-              <td>
-                <strong>{Html(item.Title)}</strong>
-                <div class="muted">{Html(GetOwnerName(item))}</div>
-              </td>
-              <td>{Html(GetResponsibleName(item))}</td>
-              <td>{Html(GetCaseStatusLabel(item.Status))}</td>
-              <td>{Html(item.CaseType)}</td>
-              <td>{Html(item.Stage)}</td>
-              <td>{Html(FormatRuDate(item.DueDate))}</td>
-              {(canViewFinance ? $"""
-              <td class="num">{Html(FormatMoney(item.FeeAmount))}</td>
-              <td class="num">{Html(FormatMoney(item.IncomeTotal))}</td>
-              <td class="num">{Html(FormatMoney(item.IncomePaid))}</td>
-              <td class="num">{Html(FormatMoney(item.IncomeOutstanding))}</td>
-              """ : string.Empty)}
-              <td>{Html(FormatTaskSummaryValue(item, item.OpenTaskCount))} / {Html(FormatTaskSummaryValue(item, item.OverdueTaskCount))}</td>
-              <td>{Html(FormatRuDateTime(GetLatestCaseActivityAt(item), timeZone))}</td>
-              <td>{Html(FormatRuDateTime(item.NextInactivityControlAt, timeZone))}</td>
-              <td>{Html(item.InactivityControlExclusionReason)}</td>
-            </tr>
-            """));
-
-        return $$"""
-            <!doctype html>
-            <html lang="ru">
-            <head>
-              <meta charset="utf-8">
-              <title>Реестр дел</title>
-              <style>
-                body { font-family: Arial, sans-serif; color: #0f172a; margin: 24px; }
-                h1 { margin: 0 0 6px; font-size: 24px; }
-                .meta { color: #64748b; margin-bottom: 18px; font-size: 12px; }
-                .summary { display: grid; grid-template-columns: repeat({{summaryColumns}}, minmax(120px, 1fr)); gap: 8px; margin-bottom: 18px; }
-                .summary div { border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; }
-                .summary span { display: block; color: #64748b; font-size: 11px; text-transform: uppercase; }
-                .summary strong { font-size: 15px; }
-                table { border-collapse: collapse; width: 100%; font-size: 11px; }
-                th, td { border: 1px solid #cbd5e1; padding: 6px 7px; vertical-align: top; }
-                th { background: #f1f5f9; text-align: left; }
-                .muted { color: #64748b; margin-top: 3px; }
-                .num { white-space: nowrap; text-align: right; }
-                @media print {
-                  body { margin: 10mm; }
-                  .summary { grid-template-columns: repeat({{summaryColumns}}, 1fr); }
-                  tbody tr { break-inside: avoid; }
-                }
-              </style>
-            </head>
-            <body>
-              <h1>Реестр дел</h1>
-              <div class="meta">Сформировано: {{Html(generatedAt)}}. В печатную форму попали первые {{MaxRegistryExportRows}} строк текущей выборки.</div>
-              {{(hasPartialFinance ? "<div class=\"meta\">Финансовые суммы рассчитаны только по доступным платежам и могут быть неполными.</div>" : string.Empty)}}
-              <section class="summary">
-                <div><span>Дел</span><strong>{{items.Count}}</strong></div>
-                {{financeSummary}}
-              </section>
-              <table>
-                <thead>
-                  <tr>
-                    <th>№ дела</th>
-                    <th>Название / клиент</th>
-                    <th>Ответственный</th>
-                    <th>Статус</th>
-                    <th>Тип</th>
-                    <th>Этап</th>
-                    <th>Срок</th>
-                    {{financeHeaders}}
-                    <th>Задачи</th>
-                    <th>Последняя активность</th>
-                    <th>Следующий автоконтроль</th>
-                    <th>Причина исключения</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {{rows}}
-                </tbody>
-              </table>
-            </body>
-            </html>
-            """;
-    }
-
     private static string CsvCell(string? value)
         => $"\"{(value ?? string.Empty).Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
 
@@ -2532,19 +2451,6 @@ public partial class CasesV2Controller : ControllerBase
 
     private static string FormatUserExportTimestamp(DateTime localDateTime)
         => localDateTime.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
-
-    private static void AppendExcelRow(StringBuilder builder, params string?[] values)
-    {
-        builder.Append("      <Row>");
-        foreach (var value in values)
-        {
-            builder.Append("<Cell><Data ss:Type=\"String\">")
-                .Append(Html(value))
-                .Append("</Data></Cell>");
-        }
-
-        builder.AppendLine("</Row>");
-    }
 
     private static string Html(string? value)
         => WebUtility.HtmlEncode(value ?? string.Empty);
@@ -2913,9 +2819,9 @@ public partial class CasesV2Controller : ControllerBase
             return BadRequest("Укажите корректный диапазон суммы иска в рублях и копейках.");
         }
 
-        if (!AreValidCalendarResponsibleUserIds(responsibleUserIds))
+        if (!AreValidResponsibleUserIds(responsibleUserIds))
         {
-            return BadRequest(new { message = "Выберите не более 500 сотрудников с корректными идентификаторами." });
+            return BadRequest(new { message = InvalidResponsibleUserIdsMessage });
         }
 
         var timeZone = await ResolveCaseCalendarTimeZoneAsync(timeZoneId, ct);
@@ -2966,9 +2872,9 @@ public partial class CasesV2Controller : ControllerBase
             return Unauthorized();
         }
 
-        if (!AreValidCalendarResponsibleUserIds(responsibleUserIds))
+        if (!AreValidResponsibleUserIds(responsibleUserIds))
         {
-            return BadRequest(new { message = "Выберите не более 500 сотрудников с корректными идентификаторами." });
+            return BadRequest(new { message = InvalidResponsibleUserIdsMessage });
         }
 
         var timeZone = await ResolveCaseCalendarTimeZoneAsync(timeZoneId, ct);
@@ -3015,9 +2921,9 @@ public partial class CasesV2Controller : ControllerBase
             return Unauthorized();
         }
 
-        if (!AreValidCalendarResponsibleUserIds(responsibleUserIds))
+        if (!AreValidResponsibleUserIds(responsibleUserIds))
         {
-            return BadRequest(new { message = "Выберите не более 500 сотрудников с корректными идентификаторами." });
+            return BadRequest(new { message = InvalidResponsibleUserIdsMessage });
         }
 
         var timeZone = await ResolveCaseCalendarTimeZoneAsync(timeZoneId, ct);
@@ -6217,7 +6123,7 @@ public partial class CasesV2Controller : ControllerBase
             : null;
     }
 
-    private static bool AreValidCalendarResponsibleUserIds(int[]? responsibleUserIds)
+    private static bool AreValidResponsibleUserIds(int[]? responsibleUserIds)
         => responsibleUserIds is null || (responsibleUserIds.Length <= 500 && responsibleUserIds.All(id => id > 0));
 
     private async Task<IReadOnlyList<CaseCalendarEventDto>> QueryCaseCalendarEventsAsync(
@@ -11411,7 +11317,7 @@ public partial class CasesV2Controller : ControllerBase
     private async Task ApplyFinanceSummaryAsync(
         IReadOnlyCollection<ClientCase> cases,
         CancellationToken ct,
-        DataVisibilityAccess? paymentsVisibility = null)
+        DataVisibilityAccess? paymentsVisibility = null, IQueryable<int>? registryCaseIds = null)
     {
         paymentsVisibility ??= await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Payments, ct);
         if (paymentsVisibility is null)
@@ -11437,35 +11343,12 @@ public partial class CasesV2Controller : ControllerBase
 
         var caseById = cases.ToDictionary(item => item.Id);
         var caseIdSet = caseIds.ToHashSet();
-        var paymentQuery = _db.Payments
-            .AsNoTracking()
-            .ApplyPaymentVisibility(paymentsVisibility)
-            .Where(payment =>
-                (payment.ClientCaseId.HasValue && caseIds.Contains(payment.ClientCaseId.Value)) ||
-                payment.InvoiceClientCases.Any(link => caseIds.Contains(link.ClientCaseId)));
-        var payments = await CaseFinanceAccruals.IncludeCaseAccrualSources(_db, paymentQuery)
-            .Select(payment => new Payment
-            {
-                Id = payment.Id,
-                Account = payment.Account,
-                AccountDate = payment.AccountDate,
-                InvoiceId = payment.InvoiceId,
-                LegacyAccountNumber = payment.LegacyAccountNumber,
-                LegacyAccountDate = payment.LegacyAccountDate,
-                Amount = payment.Amount,
-                ClientCaseId = payment.ClientCaseId,
-                ClientId = payment.ClientId,
-                ExpenseClientId = payment.ExpenseClientId,
-                DocumentKind = payment.DocumentKind,
-                Date = payment.Date,
-                PaidAmount = payment.PaidAmount,
-                SystemNotes = payment.SystemNotes,
-                Status = payment.Status,
-                Type = payment.Type,
-                InvoiceWorkflowStatus = payment.InvoiceWorkflowStatus,
-                PlannedDate = payment.PlannedDate,
-            })
-            .ToListAsync(ct);
+        var allowedPayments = CaseFinanceAccruals.IncludeCaseAccrualSources(_db,
+            _db.Payments.AsNoTracking().ApplyPaymentVisibility(paymentsVisibility));
+        var batchPayments = allowedPayments.Where(payment =>
+            (payment.ClientCaseId.HasValue && caseIds.Contains(payment.ClientCaseId.Value))
+            || payment.InvoiceClientCases.Any(link => caseIds.Contains(link.ClientCaseId)));
+        var payments = await SelectRegistryPaymentFacts(batchPayments).ToListAsync(ct);
 
         var paymentIds = payments.Select(payment => payment.Id).ToArray();
         if (paymentIds.Length > 0)
@@ -11490,11 +11373,14 @@ public partial class CasesV2Controller : ControllerBase
             }
         }
 
+        var classificationPayments = registryCaseIds is null ? payments
+            : await CompleteRegistryPaymentGroupsAsync(allowedPayments, payments, caseIdSet, registryCaseIds, ct);
+        var batchPaymentIds = paymentIds.ToHashSet();
         var accruals = await CaseFinanceAccruals.ReadAsync(_db, payments, paymentsVisibility, ct);
-        foreach (var group in accruals.GroupByCase(payments, caseIdSet))
+        foreach (var group in accruals.GroupByCase(classificationPayments, caseIdSet))
         {
             var clientCase = caseById[group.Key];
-            var finance = accruals.Project(group);
+            var finance = accruals.Project(group.Where(payment => batchPaymentIds.Contains(payment.Id)));
             clientCase.IncomeAccrualReduction = finance.IncomeReduction;
             foreach (var payment in finance.Payments)
             {

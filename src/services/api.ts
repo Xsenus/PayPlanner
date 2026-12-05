@@ -2908,23 +2908,46 @@ type PaymentsExportParams = {
   sortBy?: PaymentSortKey;
   sortDir?: SortDir;
 };
-type CasesRegistryExportParams = {
+type CasesRegistryQueryParams = {
   clientId?: number;
   legalEntityId?: number;
   status?: string;
   search?: string;
   responsibleUserId?: number;
+  responsibleUserIds?: readonly number[];
   caseType?: string;
+  stage?: string;
   priority?: string;
   from?: string;
   to?: string;
+  dueFrom?: string;
+  dueTo?: string;
+  createdFrom?: string;
+  createdTo?: string;
+  updatedFrom?: string;
+  updatedTo?: string;
   minFee?: number;
   maxFee?: number;
+  minIncomeTotal?: number;
+  maxIncomeTotal?: number;
+  minPaid?: number;
+  maxPaid?: number;
+  minDebt?: number;
+  maxDebt?: number;
   scope?: 'all' | 'active' | 'archive' | 'mine' | string;
   activity?: 'all' | 'active' | 'inactive' | string;
   inactiveDays?: number;
+  caseNumber?: string;
+  caseTitle?: string;
+  clientName?: string;
+  courtName?: string;
+  courtCaseNumber?: string;
+  contractNumber?: string;
+  hearingFrom?: string;
+  hearingTo?: string;
   sortBy?:
     | 'createdAt'
+    | 'updatedAt'
     | 'title'
     | 'status'
     | 'caseNumber'
@@ -2935,8 +2958,13 @@ type CasesRegistryExportParams = {
     | 'startDate'
     | 'dueDate'
     | 'feeAmount'
+    | 'incomeTotal'
+    | 'incomePaid'
+    | 'incomeOutstanding'
     | 'priority'
     | 'court'
+    | 'courtCaseNumber'
+    | 'contractNumber'
     | 'nextHearingAt'
     | 'lastViewedAt';
   sortDir?: SortDir;
@@ -7688,44 +7716,16 @@ export class ApiService {
     return this.request<ClientCase[]>(`/v1/cases${q}`, { signal: options?.signal, cache: 'no-store' });
   }
 
-  async getCasesV2(params?: {
-    clientId?: number;
-    legalEntityId?: number;
-    status?: string;
-    search?: string;
-    responsibleUserId?: number;
-    caseType?: string;
-    priority?: string;
-    from?: string;
-    to?: string;
-    minFee?: number;
-    maxFee?: number;
-    scope?: 'all' | 'active' | 'archive' | 'mine' | string;
-    activity?: 'all' | 'active' | 'inactive' | string;
-    inactiveDays?: number;
+  async getCasesV2(params?: CasesRegistryQueryParams & {
     courtOnly?: boolean;
     courtState?: 'all' | 'upcoming' | 'soon' | 'overdue' | 'without-hearing' | 'under-control' | string;
     courtInstance?: 'first' | 'appeal' | 'cassation' | 'supervision' | 'supreme' | string;
     ourCourtRole?: string;
     minClaimAmount?: number;
     maxClaimAmount?: number;
-    sortBy?:
-      | 'createdAt'
-      | 'title'
-      | 'status'
-      | 'caseNumber'
-      | 'client'
-      | 'caseType'
-      | 'stage'
-      | 'responsible'
-      | 'startDate'
-      | 'dueDate'
-      | 'feeAmount'
-      | 'priority'
-      | 'court'
-      | 'nextHearingAt'
-      | 'lastViewedAt';
-    sortDir?: SortDir;
+    includeStatusSummary?: boolean;
+    includeSelectionIds?: boolean;
+    includeContractNumbers?: boolean;
     page?: number;
     pageSize?: number;
   }, options?: { signal?: AbortSignal }) {
@@ -7734,7 +7734,11 @@ export class ApiService {
       page: params?.page ?? 1,
       pageSize: params?.pageSize ?? 50,
     });
-    return this.request<PagedResult<ClientCase> & { canFilterActivity?: boolean }>(`/v2/cases${q}`, {
+    return this.request<PagedResult<ClientCase> & {
+      canFilterActivity?: boolean;
+      statusCounts?: Record<string, number>;
+      selectionIds?: number[];
+    }>(`/v2/cases${q}`, {
       signal: options?.signal,
     });
   }
@@ -7817,76 +7821,48 @@ export class ApiService {
     });
   }
 
-  async exportCasesRegistryCsv(params?: CasesRegistryExportParams) {
-    const q = buildQuery(params ?? {});
+  exportCasesRegistryCsv(params?: CasesRegistryQueryParams, selectedIds?: readonly number[]) {
+    return this.exportRegistryFile('csv', params, selectedIds);
+  }
+
+  exportCasesRegistryExcel(params?: CasesRegistryQueryParams, selectedIds?: readonly number[]) {
+    return this.exportRegistryFile('xls', params, selectedIds);
+  }
+
+  exportCasesRegistryPdf(params?: CasesRegistryQueryParams, selectedIds?: readonly number[]) {
+    return this.exportRegistryFile('pdf', params, selectedIds);
+  }
+
+  private async exportRegistryFile(
+    extension: 'csv' | 'xls' | 'pdf', params?: CasesRegistryQueryParams, selectedIds?: readonly number[],
+  ) {
     const token = getAuthToken();
-    const response = await fetch(`${API_BASE_URL}/v2/cases/export.csv${q}`, {
-      method: 'GET',
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    const route = `/v2/cases/${selectedIds ? 'export-selected' : 'export'}.${extension}`;
+    const query = selectedIds ? '' : buildQuery(params ?? {});
+    const headers = new Headers(token ? { Authorization: `Bearer ${token}` } : undefined);
+    if (selectedIds) headers.set('Content-Type', 'application/json');
+
+    const response = await fetch(`${API_BASE_URL}${route}${query}`, {
+      method: selectedIds ? 'POST' : 'GET',
+      headers,
+      body: selectedIds ? JSON.stringify({ ids: selectedIds, sortBy: params?.sortBy, sortDir: params?.sortDir }) : undefined,
     });
 
     if (!response.ok) {
       const text = await extractResponseErrorMessage(response);
       throw new Error(
-        `HTTP ${response.status} ${response.statusText} at ${API_BASE_URL}/v2/cases/export.csv ${text ? `- ${text}` : ''}`,
+        `HTTP ${response.status} ${response.statusText} at ${API_BASE_URL}${route} ${text ? `- ${text}` : ''}`,
       );
     }
 
     return {
       blob: await response.blob(),
-      fileName:
-        parseContentDispositionFileName(response.headers.get('content-disposition')) ??
-        'cases-registry.csv',
+      fileName: parseContentDispositionFileName(response.headers.get('content-disposition')) ??
+        `cases-registry${selectedIds ? '-selected' : ''}.${extension}`,
     };
   }
 
-  async exportCasesRegistryExcel(params?: CasesRegistryExportParams) {
-    const q = buildQuery(params ?? {});
-    const token = getAuthToken();
-    const response = await fetch(`${API_BASE_URL}/v2/cases/export.xls${q}`, {
-      method: 'GET',
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-    });
-
-    if (!response.ok) {
-      const text = await extractResponseErrorMessage(response);
-      throw new Error(
-        `HTTP ${response.status} ${response.statusText} at ${API_BASE_URL}/v2/cases/export.xls ${text ? `- ${text}` : ''}`,
-      );
-    }
-
-    return {
-      blob: await response.blob(),
-      fileName:
-        parseContentDispositionFileName(response.headers.get('content-disposition')) ??
-        'cases-registry.xls',
-    };
-  }
-
-  async exportCasesRegistryPdf(params?: CasesRegistryExportParams) {
-    const q = buildQuery(params ?? {});
-    const token = getAuthToken();
-    const response = await fetch(`${API_BASE_URL}/v2/cases/export.pdf${q}`, {
-      method: 'GET',
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-    });
-
-    if (!response.ok) {
-      const text = await extractResponseErrorMessage(response);
-      throw new Error(
-        `HTTP ${response.status} ${response.statusText} at ${API_BASE_URL}/v2/cases/export.pdf ${text ? `- ${text}` : ''}`,
-      );
-    }
-
-    return {
-      blob: await response.blob(),
-      fileName:
-        parseContentDispositionFileName(response.headers.get('content-disposition')) ??
-        'cases-registry.pdf',
-    };
-  }
-
-  async getCasesRegistryPrintHtml(params?: CasesRegistryExportParams) {
+  async getCasesRegistryPrintHtml(params?: CasesRegistryQueryParams & { printColumns?: readonly string[] }) {
     const q = buildQuery(params ?? {});
     return this.request<string>(`/v2/cases/print${q}`);
   }

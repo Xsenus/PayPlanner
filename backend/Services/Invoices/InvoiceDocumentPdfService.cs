@@ -8,6 +8,7 @@ public sealed class InvoiceDocumentPdfService : IInvoiceDocumentPdfService
 {
     private const string BrowserPathConfigKey = "Pdf:BrowserPath";
     private const string BrowserCachePathConfigKey = "Pdf:BrowserCachePath";
+    private const int RegistryPdfTimeoutMs = 60_000;
     private static readonly string[] CandidateBrowserPaths =
     [
         "/usr/bin/chromium-browser",
@@ -41,10 +42,64 @@ public sealed class InvoiceDocumentPdfService : IInvoiceDocumentPdfService
             throw new InvalidOperationException("HTML-шаблон счета пуст, PDF сформировать невозможно.");
         }
 
-        var executablePath = await ResolveBrowserPathAsync(ct);
+        byte[] bytes = [];
+        await RenderPageAsync(async page =>
+        {
+            await LoadHtmlAsync(page, html, ct);
+            bytes = await page.PdfDataAsync(new PdfOptions
+            {
+                Format = PaperFormat.A4,
+                PrintBackground = true,
+                PreferCSSPageSize = true,
+                WaitForFonts = true,
+            }).WaitAsync(ct);
+        }, ct);
+        return bytes;
+    }
 
+    // The caller owns both paths and has already generated and closed the HTML file.
+    public async Task RenderFileAsync(string htmlPath, string pdfPath, CancellationToken ct = default)
+    {
+        var html = await File.ReadAllTextAsync(htmlPath, ct);
+        await RenderPageAsync(async page =>
+        {
+            await LoadHtmlAsync(page, html, ct);
+            await page.PdfAsync(pdfPath, new PdfOptions
+            {
+                Format = PaperFormat.A4,
+                PrintBackground = true,
+                PreferCSSPageSize = true,
+                WaitForFonts = true,
+                Timeout = RegistryPdfTimeoutMs,
+            }).WaitAsync(ct);
+        }, ct);
+    }
+
+    private static async Task LoadHtmlAsync(IPage page, string html, CancellationToken ct)
+    {
+        var contentReadiness = Stopwatch.StartNew();
+        await page.SetContentAsync(html, new NavigationOptions
+        {
+            WaitUntil = [WaitUntilNavigation.Load],
+            Timeout = 30_000,
+        }).WaitAsync(ct);
+
+        var remainingTimeout = 30_000 - (int)contentReadiness.ElapsedMilliseconds;
+        if (remainingTimeout <= 0) throw new TimeoutException("PDF content readiness exceeded 30000 ms.");
+        await page.WaitForNetworkIdleAsync(new WaitForNetworkIdleOptions
+        {
+            Concurrency = 0,
+            IdleTime = 500,
+            Timeout = remainingTimeout,
+        }).WaitAsync(ct);
+    }
+
+    private async Task RenderPageAsync(Func<IPage, Task> render, CancellationToken ct)
+    {
+        var executablePath = await ResolveBrowserPathAsync(ct);
         try
         {
+            ct.ThrowIfCancellationRequested();
             await using var browser = await Puppeteer.LaunchAsync(new LaunchOptions
             {
                 Headless = true,
@@ -56,36 +111,17 @@ public sealed class InvoiceDocumentPdfService : IInvoiceDocumentPdfService
                     "--disable-dev-shm-usage",
                 ],
             });
-
             await using var page = await browser.NewPageAsync();
             await page.SetViewportAsync(new ViewPortOptions
             {
                 Width = 1240,
                 Height = 1754,
             });
-            var contentReadiness = Stopwatch.StartNew();
-            await page.SetContentAsync(html, new NavigationOptions
-            {
-                WaitUntil = [WaitUntilNavigation.Load],
-                Timeout = 30_000,
-            });
-
-            var remainingTimeout = 30_000 - (int)contentReadiness.ElapsedMilliseconds;
-            if (remainingTimeout <= 0) throw new TimeoutException("PDF content readiness exceeded 30000 ms.");
-            await page.WaitForNetworkIdleAsync(new WaitForNetworkIdleOptions
-            {
-                Concurrency = 0,
-                IdleTime = 500,
-                Timeout = remainingTimeout,
-            });
-
-            return await page.PdfDataAsync(new PdfOptions
-            {
-                Format = PaperFormat.A4,
-                PrintBackground = true,
-                PreferCSSPageSize = true,
-                WaitForFonts = true,
-            });
+            await render(page);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (InvalidOperationException)
         {

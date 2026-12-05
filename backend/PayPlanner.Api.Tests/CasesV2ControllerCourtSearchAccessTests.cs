@@ -16,6 +16,7 @@ using PayPlanner.Api.Controllers.V2;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Invoices;
 using PayPlanner.Api.Services.LegalIntegrations;
 using Xunit;
 
@@ -308,7 +309,8 @@ public partial class CasesV2ControllerTests
         Assert.Null(db.Database.CurrentTransaction);
     }
 
-    private static TestServer CourtSearchServer(PaymentContext db, User user, CourtSearchProvider provider)
+    private static TestServer CourtSearchServer(PaymentContext db, User user, CourtSearchProvider provider,
+        IInvoiceDocumentPdfService? pdfService = null)
         => new(new WebHostBuilder()
             .UseEnvironment("Testing").UseSetting("BackgroundServices:Enabled", "false").UseSetting("Email:Enabled", "false")
             .ConfigureServices(services =>
@@ -319,7 +321,7 @@ public partial class CasesV2ControllerTests
                     .AddScheme<AuthenticationSchemeOptions, CourtSearchAuthentication>("court-search-fixture", _ => { });
                 services.AddAuthorization();
                 services.AddControllers().AddApplicationPart(typeof(CasesV2Controller).Assembly);
-                services.AddSingleton<IControllerActivator>(new CourtSearchControllerActivator(db, user, provider));
+                services.AddSingleton<IControllerActivator>(new CourtSearchControllerActivator(db, user, provider, pdfService));
             }).Configure(app =>
             {
                 app.UseRouting(); app.UseAuthentication(); app.UseAuthorization();
@@ -337,12 +339,13 @@ public partial class CasesV2ControllerTests
         }
     }
 
-    private sealed class CourtSearchControllerActivator(PaymentContext db, User user, CourtSearchProvider provider) : IControllerActivator
+    private sealed class CourtSearchControllerActivator(PaymentContext db, User user, CourtSearchProvider provider,
+        IInvoiceDocumentPdfService? pdfService) : IControllerActivator
     {
         public object Create(ControllerContext context)
         {
             Assert.Equal(typeof(CasesV2Controller), context.ActionDescriptor.ControllerTypeInfo.AsType());
-            var controller = CreateController(db, user, courtSyncProviderRegistry: provider);
+            var controller = CreateController(db, user, pdfService: pdfService, courtSyncProviderRegistry: provider);
             controller.ControllerContext = context;
             return controller;
         }

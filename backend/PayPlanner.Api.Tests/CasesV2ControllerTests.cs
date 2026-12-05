@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;
+using System.Net;
 using System.Reflection;
 using System.Security.Claims;
 using System.Text;
@@ -19,6 +20,7 @@ using Npgsql;
 using PayPlanner.Api.Controllers.V2;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Invoices;
@@ -1144,6 +1146,164 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
     }
 
     [Fact]
+    public async Task RegistryUpdateSortUsesAuditTimeAcrossPagesAndExports()
+    {
+        await using var db = await CreateContextAsync();
+        var owner = await CreateUserAsync(db, "owner@example.test", "Сотрудник");
+        var stranger = await CreateUserAsync(db, "stranger@example.test", "Другой сотрудник");
+        var ownClient = new Client { Name = "Свой клиент", IsActive = true, ResponsibleUserId = owner.Id };
+        var otherClient = new Client { Name = "Другой клиент", IsActive = true, ResponsibleUserId = stranger.Id };
+        ClientCase CreateCase(string number, Client client) => new()
+        {
+            CaseNumber = number,
+            Title = number,
+            Client = client,
+            ResponsibleUserId = client.ResponsibleUserId,
+            Status = ClientCaseStatus.Open,
+        };
+        var first = CreateCase("SORT-001", ownClient);
+        var second = CreateCase("SORT-002", ownClient);
+        var sameDate = CreateCase("SORT-003", ownClient);
+        var noDate = CreateCase("SORT-004", ownClient);
+        var hidden = CreateCase("HIDDEN-SORT", otherClient);
+        db.ClientCases.AddRange(first, second, sameDate, noDate, hidden);
+        await db.SaveChangesAsync();
+        var older = new DateTime(2026, 11, 17, 12, 0, 0, DateTimeKind.Utc);
+        var newer = older.AddHours(1);
+        Task<int> SetAuditTimeAsync(ClientCase item, DateTime? timestamp) => db.ClientCases
+            .Where(candidate => candidate.Id == item.Id)
+            .ExecuteUpdateAsync(update => update.SetProperty(candidate => EF.Property<DateTime?>(candidate, "UpdatedAt"), timestamp));
+        await SetAuditTimeAsync(first, older);
+        await SetAuditTimeAsync(second, newer);
+        await SetAuditTimeAsync(sameDate, newer);
+        await SetAuditTimeAsync(noDate, null);
+        await SetAuditTimeAsync(hidden, newer.AddHours(1));
+
+        var controller = CreateController(db, owner);
+        async Task<IReadOnlyList<ClientCase>> ReadPageAsync(string direction, int page)
+        {
+            var result = await controller.Get(null, null, null, null, null, null, null, null, null,
+                null, null, "updatedAt", direction, page: page, pageSize: 2, ct: CancellationToken.None);
+            return GetAnonymousItems(Assert.IsType<OkObjectResult>(result).Value);
+        }
+
+        var firstPage = await ReadPageAsync("asc", 1);
+        Assert.Equal(new[] { first.Id, second.Id }, firstPage.Select(item => item.Id));
+        Assert.Equal(older, firstPage[0].AuditUpdatedAt);
+        var secondPage = await ReadPageAsync("asc", 2);
+        Assert.Equal(new[] { sameDate.Id, noDate.Id }, secondPage.Select(item => item.Id));
+        Assert.Null(secondPage[1].AuditUpdatedAt);
+        Assert.Equal(new[] { second.Id, sameDate.Id }, (await ReadPageAsync("desc", 1)).Select(item => item.Id));
+
+        var export = await controller.ExportRegistryCsv(null, null, null, null, null, null, null, null, null,
+            null, null, "updatedAt", "desc", ct: CancellationToken.None);
+        var csv = await ReadRegistryExportAsync(Assert.IsType<FileStreamResult>(export));
+        Assert.Equal(new[] { "SORT-002", "SORT-003", "SORT-001", "SORT-004" },
+            csv.Split('\n').Skip(1).Where(line => line.Trim().Length > 0)
+                .Select(line => line.Split(';')[0].Trim('"')));
+        Assert.DoesNotContain("HIDDEN-SORT", csv);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RegistryStageAndDueDatesFilterVisiblePagesAndReports(bool postgres)
+    {
+        await using var database = postgres ? await modelTemplate.CreateDatabaseAsync() : null;
+        await using var db = database is null
+            ? await CreateContextAsync()
+            : new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+                .UseNpgsql(database.ConnectionString).Options);
+        var owner = await CreateUserAsync(db, "owner@example.test", "Сотрудник");
+        var stranger = await CreateUserAsync(db, "stranger@example.test", "Другой сотрудник");
+        var ownClient = new Client { Name = "Свой клиент", IsActive = true, ResponsibleUserId = owner.Id };
+        var otherClient = new Client { Name = "Другой клиент", IsActive = true, ResponsibleUserId = stranger.Id };
+        var day = new DateOnly(2026, 11, 17);
+        var startOfDay = day.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        const string stage = "Подготовка";
+        ClientCase Case(string number, DateTime? due, string currentStage = stage, Client? client = null,
+            ClientCaseStatus status = ClientCaseStatus.Open, string title = "Проверка фильтра") => new()
+            {
+                CaseNumber = number,
+                Title = title,
+                Client = client ?? ownClient,
+                ResponsibleUserId = (client ?? ownClient).ResponsibleUserId,
+                Status = status,
+                Stage = currentStage,
+                DueDate = due,
+            };
+
+        db.ClientCases.AddRange(
+            Case("FILTER-FIRST", startOfDay),
+            Case("FILTER-LAST", startOfDay.AddDays(1).AddMinutes(-1)),
+            Case("BEFORE-DAY", startOfDay.AddMinutes(-1)),
+            Case("AFTER-DAY", startOfDay.AddDays(1)),
+            Case("NO-DUE", null),
+            Case("OTHER-STAGE", startOfDay, "Подготовка черновика"),
+            Case("CLOSED-CASE", startOfDay, status: ClientCaseStatus.Closed),
+            Case("OTHER-TITLE", startOfDay, title: "Другое дело"),
+            Case("HIDDEN-CASE", startOfDay, client: otherClient));
+        await db.SaveChangesAsync();
+
+        using var server = CourtSearchServer(db, owner, new CourtSearchProvider(() => Task.CompletedTask));
+        using var client = server.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Court-Search-User", owner.Id.ToString(CultureInfo.InvariantCulture));
+        var common = $"status=Open&search={Uri.EscapeDataString("фильтра")}&stage={Uri.EscapeDataString($" {stage} ")}&sortBy=caseNumber&sortDir=asc";
+        var dates = "dueFrom=2026-11-17&dueTo=2026-11-17";
+        var filtered = $"{common}&{dates}";
+        async Task<string[]> ReadAsync(string query, int total)
+        {
+            using var response = await client.GetAsync($"/api/v2/cases?{query}");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.Equal(total, body.RootElement.GetProperty("total").GetInt32());
+            return body.RootElement.GetProperty("items").EnumerateArray()
+                .Select(row => row.GetProperty("caseNumber").GetString()!).ToArray();
+        }
+
+        Assert.Equal(["FILTER-FIRST"], await ReadAsync($"{filtered}&page=1&pageSize=1", 2));
+        Assert.Equal(["FILTER-LAST"], await ReadAsync($"{filtered}&page=2&pageSize=1", 2));
+        Assert.Equal(["AFTER-DAY", "BEFORE-DAY", "FILTER-FIRST", "FILTER-LAST", "NO-DUE"], await ReadAsync(common, 5));
+        Assert.Equal(["AFTER-DAY", "FILTER-FIRST", "FILTER-LAST"], await ReadAsync($"{common}&dueFrom=2026-11-17", 3));
+        Assert.Equal(["BEFORE-DAY", "FILTER-FIRST", "FILTER-LAST"], await ReadAsync($"{common}&dueTo=2026-11-17", 3));
+        Assert.Equal(["AFTER-DAY", "BEFORE-DAY", "FILTER-FIRST", "FILTER-LAST"], await ReadAsync($"{common}&dueTo=9999-12-31", 4));
+
+        foreach (var route in new[] { "export.csv", "export.xls", "print" })
+        {
+            using var response = await client.GetAsync($"/api/v2/cases/{route}?{filtered}");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            AssertMatchingReport(await response.Content.ReadAsStringAsync());
+        }
+
+        var pdfService = new FakeInvoiceDocumentPdfService("pdf");
+        var controller = CreateController(db, owner, pdfService: pdfService);
+        var pdf = await controller.ExportRegistryPdf(null, null, ClientCaseStatus.Open, "фильтра", null, null, null, null,
+            null, null, null, "caseNumber", "asc",
+            refinements: new CaseRegistryRefinements { Stage = stage, DueFrom = day, DueTo = day });
+        await using var pdfContent = Assert.IsType<FileStreamResult>(pdf).FileStream;
+        AssertMatchingReport(pdfService.LastHtml);
+
+        foreach (var route in new[] { "", "/export.csv", "/export.xls", "/export.pdf", "/print" })
+        {
+            using var inverted = await client.GetAsync($"/api/v2/cases{route}?dueFrom=2026-11-18&dueTo=2026-11-17");
+            Assert.Equal(HttpStatusCode.BadRequest, inverted.StatusCode);
+        }
+        using var invalidDate = await client.GetAsync("/api/v2/cases?dueFrom=2026-11-31");
+        Assert.Equal(HttpStatusCode.BadRequest, invalidDate.StatusCode);
+
+        static void AssertMatchingReport(string report)
+        {
+            Assert.Contains("FILTER-FIRST", report);
+            Assert.Contains("FILTER-LAST", report);
+            Assert.True(report.IndexOf("FILTER-FIRST", StringComparison.Ordinal) < report.IndexOf("FILTER-LAST", StringComparison.Ordinal));
+            foreach (var excluded in new[] { "BEFORE-DAY", "AFTER-DAY", "NO-DUE", "OTHER-STAGE", "CLOSED-CASE", "OTHER-TITLE", "HIDDEN-CASE" })
+            {
+                Assert.DoesNotContain(excluded, report);
+            }
+        }
+    }
+
+    [Fact]
     public async Task ExportRegistryCsv_AppliesVisibilityAndFilters()
     {
         await using var db = await CreateContextAsync();
@@ -1219,10 +1379,10 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             scope: null,
             ct: CancellationToken.None);
 
-        var file = Assert.IsType<FileContentResult>(result);
+        var file = Assert.IsType<FileStreamResult>(result);
         Assert.Equal("text/csv; charset=utf-8", file.ContentType);
         Assert.StartsWith(expectedFilePrefix, file.FileDownloadName);
-        var csv = Encoding.UTF8.GetString(file.FileContents);
+        var csv = await ReadRegistryExportAsync(file);
         Assert.Contains("№ дела", csv);
         Assert.Contains("CASE-001", csv);
         Assert.Contains("Видимое дело", csv);
@@ -1250,11 +1410,11 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             scope: null,
             ct: CancellationToken.None);
 
-        var excelFile = Assert.IsType<FileContentResult>(excelResult);
+        var excelFile = Assert.IsType<FileStreamResult>(excelResult);
         Assert.Equal("application/vnd.ms-excel; charset=utf-8", excelFile.ContentType);
         Assert.StartsWith(expectedFilePrefix, excelFile.FileDownloadName);
         Assert.EndsWith(".xls", excelFile.FileDownloadName);
-        var excel = Encoding.UTF8.GetString(excelFile.FileContents);
+        var excel = await ReadRegistryExportAsync(excelFile);
         Assert.Contains("Excel.Sheet", excel);
         Assert.Contains("CASE-001", excel);
         Assert.Contains("Видимое дело", excel);
@@ -1280,11 +1440,11 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             scope: null,
             ct: CancellationToken.None);
 
-        var pdfFile = Assert.IsType<FileContentResult>(pdfResult);
+        var pdfFile = Assert.IsType<FileStreamResult>(pdfResult);
         Assert.Equal("application/pdf", pdfFile.ContentType);
         Assert.StartsWith(expectedFilePrefix, pdfFile.FileDownloadName);
         Assert.EndsWith(".pdf", pdfFile.FileDownloadName);
-        Assert.Equal(Encoding.UTF8.GetBytes("pdf"), pdfFile.FileContents);
+        Assert.Equal("pdf", await ReadRegistryExportAsync(pdfFile));
         Assert.Contains("Реестр дел", pdfService.LastHtml);
         Assert.Contains("tbody tr { break-inside: avoid; }", pdfService.LastHtml);
         Assert.Contains("CASE-001", pdfService.LastHtml);
@@ -1309,15 +1469,17 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             scope: null,
             ct: CancellationToken.None);
 
-        var print = Assert.IsType<ContentResult>(printResult);
+        var print = Assert.IsType<FileStreamResult>(printResult);
         Assert.Equal("text/html; charset=utf-8", print.ContentType);
-        Assert.Contains("Реестр дел", print.Content);
-        Assert.Contains("tbody tr { break-inside: avoid; }", print.Content);
-        Assert.DoesNotContain("Финансовые суммы рассчитаны только по доступным платежам", print.Content);
-        Assert.Contains("CASE-001", print.Content);
-        Assert.Contains("05.06.2026 16:00", print.Content);
-        Assert.DoesNotContain("05.06.2026 12:00", print.Content);
-        Assert.DoesNotContain("CASE-002", print.Content);
+        Assert.Empty(print.FileDownloadName);
+        var html = await ReadRegistryExportAsync(print);
+        Assert.Contains("Реестр дел", html);
+        Assert.Contains("tbody tr { break-inside: avoid; }", html);
+        Assert.DoesNotContain("Финансовые суммы рассчитаны только по доступным платежам", html);
+        Assert.Contains("CASE-001", html);
+        Assert.Contains("05.06.2026 16:00", html);
+        Assert.DoesNotContain("05.06.2026 12:00", html);
+        Assert.DoesNotContain("CASE-002", html);
     }
 
     [Fact]
@@ -2364,7 +2526,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             from: null, to: null, minFee: null, maxFee: null,
             sortBy: null, sortDir: null, scope: null,
             ct: CancellationToken.None);
-        var csv = Encoding.UTF8.GetString(Assert.IsType<FileContentResult>(csvResult).FileContents);
+        var csv = await ReadRegistryExportAsync(Assert.IsType<FileStreamResult>(csvResult));
         Assert.Contains("Оплачено (доступные платежи)", csv);
         Assert.Contains("Долг (расчёт по доступным платежам)", csv);
 
@@ -2374,7 +2536,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             from: null, to: null, minFee: null, maxFee: null,
             sortBy: null, sortDir: null, scope: null,
             ct: CancellationToken.None);
-        var excel = Encoding.UTF8.GetString(Assert.IsType<FileContentResult>(excelResult).FileContents);
+        var excel = await ReadRegistryExportAsync(Assert.IsType<FileStreamResult>(excelResult));
         Assert.Contains("Финансовые суммы рассчитаны только по доступным платежам", excel);
 
         var printResult = await controller.PrintRegistry(
@@ -2383,7 +2545,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             from: null, to: null, minFee: null, maxFee: null,
             sortBy: null, sortDir: null, scope: null,
             ct: CancellationToken.None);
-        var html = Assert.IsType<ContentResult>(printResult).Content;
+        var html = await ReadRegistryExportAsync(Assert.IsType<FileStreamResult>(printResult));
         Assert.Contains("Финансовые суммы рассчитаны только по доступным платежам", html);
     }
 

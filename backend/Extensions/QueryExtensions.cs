@@ -585,7 +585,7 @@ namespace PayPlanner.Api.Extensions
                 : q.Where(c => !inactiveQuery.Select(inactiveCase => inactiveCase.Id).Contains(c.Id));
         }
 
-        public static IQueryable<ClientCase> ApplyCaseSort(this IQueryable<ClientCase> q, string? sortBy, string? sortDir)
+        public static IOrderedQueryable<ClientCase> ApplyCaseSort(this IQueryable<ClientCase> q, string? sortBy, string? sortDir)
         {
             bool desc = string.Equals(sortDir, "desc", StringComparison.OrdinalIgnoreCase);
             return (sortBy?.ToLowerInvariant()) switch

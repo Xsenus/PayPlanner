@@ -112,9 +112,9 @@
 - `backend/Controllers/MoneyOperationsController.cs:1952`
 - `backend/Controllers/MoneyOperationsController.LateReceiptCredits.cs:71`
 - `backend/Controllers/MoneyOperationsController.LateReceiptCredits.cs:74`
-- `backend/Controllers/V2/CasesV2Controller.cs:5642`
-- `backend/Controllers/V2/CasesV2Controller.cs:5882`
-- `backend/Controllers/V2/CasesV2Controller.cs:6051`
+- `backend/Controllers/V2/CasesV2Controller.cs:5549`
+- `backend/Controllers/V2/CasesV2Controller.cs:5789`
+- `backend/Controllers/V2/CasesV2Controller.cs:5958`
 - `backend/Data/PaymentContext.cs:5085`
 - `backend/Data/PaymentContext.cs:5088`
 - `backend/Data/PaymentContext.cs:5096`

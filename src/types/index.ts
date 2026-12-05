@@ -818,6 +818,7 @@ export interface ClientCase {
   legalEntityId?: number | null;
   client?: Client | null;
   legalEntity?: LegalEntitySummary | null;
+  registryContractNumbers?: string[];
   caseNumber?: string | null;
   caseType?: string | null;
   stage?: string | null;
