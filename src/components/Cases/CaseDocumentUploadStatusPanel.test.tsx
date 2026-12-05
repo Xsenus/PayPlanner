@@ -158,6 +158,32 @@ describe('CaseDocumentUploadStatusPanel', () => {
     expect(onPublished).toHaveBeenCalledTimes(2); expect(api.retireCaseDocumentUpload).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('alert')).toBeNull(); expect(screen.getByText(/Прежняя попытка уже добавила документ/)).toBeTruthy();
   });
+  it('releases the retirement action when refreshing the confirmed document times out', async () => {
+    api.getPendingCaseDocumentUploads.mockResolvedValueOnce({ items: [waiting], nextCursor: null })
+      .mockResolvedValue({ items: [], nextCursor: null });
+    api.retireCaseDocumentUpload.mockResolvedValue({ ...waiting, status: 'uploaded', documentId: 601, version: 2 });
+    dialog.confirm.mockResolvedValue(true);
+    const onPublished = vi.fn<(signal: AbortSignal) => Promise<void>>()
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce(undefined);
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
+    await flush();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Подготовить новую загрузку' }));
+    await flush();
+    const [stalledSignal] = onPublished.mock.calls[0];
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Обновить загрузки' }).disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+
+    expect(stalledSignal.aborted).toBe(true);
+    expect(onPublished).toHaveBeenCalledTimes(2);
+    expect(api.retireCaseDocumentUpload).toHaveBeenCalledTimes(1);
+    expect(api.uploadCaseDocument).not.toHaveBeenCalled();
+    expect(screen.getByText(/Прежняя попытка уже добавила документ/)).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Обновить загрузки' }).disabled).toBe(false);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
   it.each(['confirmation', 'POST'])('aborts an old %s when the case changes and ignores late completion', async (stage) => {
     api.getPendingCaseDocumentUploads.mockResolvedValueOnce({ items: [waiting], nextCursor: null })
       .mockResolvedValue({ items: [{ ...waiting, fileName: 'new-case.pdf' }], nextCursor: null });
@@ -192,6 +218,34 @@ describe('CaseDocumentUploadStatusPanel', () => {
     expect(api.getPendingCaseDocumentUploads).toHaveBeenCalledTimes(1);
     expect(api.getCaseDocumentUploadStates).not.toHaveBeenCalled();
     expect(screen.getByText('Добавлен')).toBeTruthy();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('cancels a stalled document refresh and retries reading from the known publication', async () => {
+    api.getPendingCaseDocumentUploads.mockResolvedValue({
+      items: [{ ...waiting, status: 'uploaded', documentId: 601, version: 2 }],
+      nextCursor: null,
+    });
+    const onPublished = vi.fn<(signal: AbortSignal) => Promise<void>>()
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce(undefined);
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
+    await flush();
+
+    const [stalledSignal] = onPublished.mock.calls[0];
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(stalledSignal.aborted).toBe(true);
+    expect(screen.getByRole('alert').textContent).toContain('Не удалось обновить');
+    expect(onPublished).toHaveBeenCalledTimes(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(onPublished).toHaveBeenCalledTimes(2);
+    expect(api.getPendingCaseDocumentUploads).toHaveBeenCalledTimes(1);
+    expect(api.getCaseDocumentUploadStates).not.toHaveBeenCalled();
+    expect(api.retireCaseDocumentUpload).not.toHaveBeenCalled();
+    expect(api.uploadCaseDocument).not.toHaveBeenCalled();
+    expect(screen.getByText('Добавлен')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
   });
 

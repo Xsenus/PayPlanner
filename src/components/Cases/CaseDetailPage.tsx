@@ -4474,6 +4474,13 @@ function CaseDetailScreen({
             const controller = new AbortController();
             workOrderPublicationRead.current = controller;
             const current = () => !controller.signal.aborted && parent.isCurrent() && sequence === workOrderReadSequence.current;
+            const cancelExpiredOrderRead = () => {
+              if (!(signal.reason instanceof DOMException) || signal.reason.name !== 'TimeoutError') return;
+              if (current()) setWorkOrderLoading(false);
+              controller.abort(signal.reason);
+              if (workOrderPublicationRead.current === controller) workOrderPublicationRead.current = null;
+            };
+            signal.addEventListener('abort', cancelExpiredOrderRead, { once: true });
             setWorkOrderLoading(true);
             try {
               const updated = await awaitOwnedUiResult(() => apiService.getCaseWorkOrder(caseId, controller.signal), current);
@@ -4487,6 +4494,7 @@ function CaseDetailScreen({
                   ? { ...draft, status: updated.status } : draft);
               }
             } finally {
+              signal.removeEventListener('abort', cancelExpiredOrderRead);
               if (current()) setWorkOrderLoading(false);
               if (workOrderPublicationRead.current === controller) workOrderPublicationRead.current = null;
             }

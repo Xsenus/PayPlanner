@@ -700,6 +700,29 @@ describe('CaseDetailPage', () => {
     if (boundary === 'close edit') expect(screen.getByDisplayValue('Publication order')).toBeTruthy();
   });
 
+  it('discards a late work order after the publication read times out', async () => {
+    const { publish } = await capturePublicationBridge('edit');
+    const timeout = new AbortController();
+    let finish!: (order: ClientCaseWorkOrder) => void;
+    vi.mocked(apiService.getCaseWorkOrder).mockImplementationOnce(
+      () => new Promise(resolve => { finish = resolve; }),
+    );
+    const reads = vi.mocked(apiService.getCaseDocuments).mock.calls.length;
+    let publication!: Promise<unknown>;
+    await act(async () => { publication = publish(timeout.signal).catch(cause => cause); });
+    const requestSignal = vi.mocked(apiService.getCaseWorkOrder).mock.calls.at(-1)?.[1];
+    expect(requestSignal?.aborted).toBe(false);
+
+    await act(async () => { timeout.abort(new DOMException('Publication read timed out', 'TimeoutError')); });
+    expect(requestSignal?.aborted).toBe(true);
+    await act(async () => { finish({ ...publicationWorkOrder(), title: 'Late work order' }); });
+    expect(await publication).toBeInstanceOf(Error);
+    expect(apiService.getCaseDocuments).toHaveBeenCalledTimes(reads);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Отмена' })[0]);
+    expect(screen.getByDisplayValue('Publication order')).toBeTruthy();
+    expect(screen.queryByDisplayValue('Late work order')).toBeNull();
+  });
+
   it.each(['documents', 'edit'] as const)('publication bridge current: %s accepts current documents and preserves unsaved fields', async form => {
     const { publish } = await capturePublicationBridge(form);
     if (form === 'edit') fireEvent.change(screen.getByLabelText('Стратегия и план действий'), { target: { value: 'Current unsaved strategy' } });
@@ -782,6 +805,15 @@ describe('CaseDetailPage', () => {
       const initial = new Promise<ClientCaseWorkOrder>((resolve) => { finishInitial = resolve; });
       const refresh = new Promise<ClientCaseWorkOrder>((resolve) => { finishRefresh = resolve; });
       const proof = new Promise<Awaited<ReturnType<typeof apiService.getPendingCaseDocumentUploads>>>((resolve) => { finishProof = resolve; });
+      let panelSignal: AbortSignal | undefined;
+      const UploadStatusPanel = uploadStatusPanel.CaseDocumentUploadStatusPanel;
+      const panel = vi.spyOn(uploadStatusPanel, 'CaseDocumentUploadStatusPanel').mockImplementation((props) => (
+        <UploadStatusPanel {...props} onPublished={(signal) => {
+          panelSignal = signal;
+          return props.onPublished(signal);
+        }} />
+      ));
+      onTestFinished(() => panel.mockRestore());
       let refreshSignal: AbortSignal | undefined;
       let orderReadCount = 0;
       vi.mocked(apiService.getCaseWorkOrder).mockImplementation(async (caseId, signal) => {
@@ -797,7 +829,6 @@ describe('CaseDetailPage', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Редактировать дело' }));
       fireEvent.change(screen.getByLabelText('Стратегия и план действий'), { target: { value: 'Сохранить мой черновик' } });
       await waitFor(() => expect(apiService.getPendingCaseDocumentUploads).toHaveBeenCalled());
-      const panelSignal = vi.mocked(apiService.getPendingCaseDocumentUploads).mock.calls[0][2]!;
       let finishDocuments: ((items: ClientCaseDocument[]) => void) | undefined;
       if (boundary === 'close edit before documents') {
         vi.mocked(apiService.getCaseDocuments).mockImplementationOnce(() => new Promise((resolve) => { finishDocuments = resolve; }));
@@ -806,7 +837,7 @@ describe('CaseDetailPage', () => {
       if (boundary === 'close edit before documents') {
         expect((screen.getByLabelText('Стратегия и план действий') as HTMLTextAreaElement).value).toBe('Сохранить мой черновик');
         fireEvent.click(screen.getAllByRole('button', { name: 'Отмена' })[0]);
-        expect(panelSignal.aborted).toBe(true);
+        expect(panelSignal?.aborted).toBe(true);
         await act(async () => { finishDocuments?.([]); });
       }
       await waitFor(() => expect(refreshSignal).toBeDefined());
@@ -828,7 +859,7 @@ describe('CaseDetailPage', () => {
       } else {
         if (boundary === 'close edit') {
           fireEvent.click(screen.getAllByRole('button', { name: 'Отмена' })[0]);
-          expect(panelSignal.aborted).toBe(true);
+          expect(panelSignal?.aborted).toBe(true);
           expect(refreshSignal!.aborted).toBe(false);
         }
         await act(async () => { finishRefresh(updated); });

@@ -17,13 +17,35 @@ const labels: Record<CaseDocumentUploadState['status'], string> = {
 
 const activePollDelayMs = 5000;
 const pausedPollDelayMs = 30000;
-const pollTimeoutMs = 10000;
+const readTimeoutMs = 10000;
 const pollRetryDelaysMs = [activePollDelayMs, pausedPollDelayMs];
 
 function isTemporaryPollFailure(cause: unknown) {
   return cause instanceof TypeError
     || (cause instanceof DOMException && cause.name === 'TimeoutError')
     || (cause instanceof Error && /^HTTP (408|502|503|504)\b/.test(cause.message));
+}
+
+async function readWithinDeadline<T>(ownerSignal: AbortSignal, request: (signal: AbortSignal) => Promise<T>) {
+  ownerSignal.throwIfAborted();
+  const controller = new AbortController();
+  let interrupt!: (cause: DOMException) => void;
+  const interrupted = new Promise<never>((_resolve, reject) => { interrupt = reject; });
+  const stop = (cause: DOMException) => {
+    interrupt(cause);
+    controller.abort(cause);
+  };
+  const cancel = () => stop(new DOMException('Проверка отменена.', 'AbortError'));
+  ownerSignal.addEventListener('abort', cancel, { once: true });
+  const timeout = setTimeout(() => {
+    stop(new DOMException('Истекло время проверки загрузок или документов.', 'TimeoutError'));
+  }, readTimeoutMs);
+  try {
+    return await Promise.race([interrupted, request(controller.signal)]);
+  } finally {
+    clearTimeout(timeout);
+    ownerSignal.removeEventListener('abort', cancel);
+  }
 }
 
 export function CaseDocumentUploadStatusPanel(props: Props) {
@@ -62,7 +84,6 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
     const controller = new AbortController();
     const isCurrent = () => !controller.signal.aborted && readOwner.isCurrent();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let latestRead: AbortController | undefined;
     let known: CaseDocumentUploadState[] = [];
     let knownNextCursor: string | null = null;
     let pollFailures = 0;
@@ -77,30 +98,6 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
       needsDocumentRefresh.current = false;
       publicationCaseId.current = caseId;
     }
-    const readWithinDeadline = async <T,>(request: (signal: AbortSignal) => Promise<T>) => {
-      const poll = new AbortController();
-      latestRead = poll;
-      let interrupt!: (cause: DOMException) => void;
-      const interrupted = new Promise<never>((_resolve, reject) => { interrupt = reject; });
-      const cancel = () => {
-        interrupt(new DOMException('Проверка отменена.', 'AbortError'));
-        poll.abort();
-      };
-      controller.signal.addEventListener('abort', cancel, { once: true });
-      const timeout = setTimeout(() => {
-        interrupt(new DOMException('Истекло время проверки состояния загрузки.', 'TimeoutError'));
-        poll.abort();
-      }, pollTimeoutMs);
-      try {
-        return await Promise.race([
-          request(poll.signal),
-          interrupted,
-        ]);
-      } finally {
-        clearTimeout(timeout);
-        controller.signal.removeEventListener('abort', cancel);
-      }
-    };
     const read = async () => {
       if (!isCurrent()) return;
       if (action.current) { timer = setTimeout(() => { void read(); }, activePollDelayMs); return; }
@@ -110,9 +107,9 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
         const active = known.filter((item) => item.status === 'waiting' || item.status === 'retrying' || item.status === 'paused');
         readingUploadStatuses = firstRead || active.length > 0;
         const discovery = firstRead
-          ? await readWithinDeadline((signal) => apiService.getPendingCaseDocumentUploads(caseId, after, signal)) : null;
+          ? await readWithinDeadline(controller.signal, (signal) => apiService.getPendingCaseDocumentUploads(caseId, after, signal)) : null;
         const received = discovery?.items ?? (active.length > 0
-          ? await readWithinDeadline((signal) => apiService.getCaseDocumentUploadStates(
+          ? await readWithinDeadline(controller.signal, (signal) => apiService.getCaseDocumentUploadStates(
             caseId, active.map((item) => item.uploadKey), signal, { acknowledgePublishedAttempts: true },
           )) : []);
         if (readingUploadStatuses) pollFailures = 0;
@@ -139,7 +136,7 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
         setNextCursor(knownNextCursor);
         firstRead = false;
         if (needsDocumentRefresh.current) {
-          await callback.current(controller.signal);
+          await readWithinDeadline(controller.signal, callback.current);
           if (!isCurrent() || sequence !== readSequence.current) return;
           needsDocumentRefresh.current = false;
           setActionError((previous) => previous?.caseId === caseId && previous.revision === revision && previous.kind === 'documents' ? null : previous);
@@ -175,7 +172,6 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
     void read();
     return () => {
       controller.abort(); if (timer) clearTimeout(timer);
-      latestRead?.abort();
       action.current?.abort(); action.current = null;
     };
   }, [caseId, revision, after, refresh, captureOwner]);
@@ -214,7 +210,7 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
       setStates((previous) => previous.map((state) => state.uploadKey === item.uploadKey ? displayedResult : state));
       if (result.status === 'uploaded' && !published.current.has(item.uploadKey)) {
         needsDocumentRefresh.current = true;
-        await callback.current(controller.signal);
+        await readWithinDeadline(controller.signal, callback.current);
         if (!isCurrent()) return;
         needsDocumentRefresh.current = false;
         published.current.add(item.uploadKey);
