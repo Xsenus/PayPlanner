@@ -24,7 +24,7 @@ type Props = {
 };
 
 const statusLabels: Record<string, string> = {
-  prepared: 'Подготовлено', sending: 'Отправляется', pending: 'Ожидает подписания', completed: 'Подписано',
+  draft: 'Черновик', prepared: 'Подготовлено', sending: 'Отправляется', pending: 'Ожидает подписания', completed: 'Подписано',
   declined: 'Отказ', expired: 'Истекло', cancelled: 'Отменено', failed: 'Ошибка', 'verification-failed': 'Ошибка проверки',
 };
 
@@ -114,7 +114,7 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
       const pdf = await preparePdf();
       if (!operation.isCurrent()) return;
       if (pdf.size <= 0 || (pdf.type && pdf.type !== 'application/pdf')) throw new Error('CRM не сформировала корректный PDF.');
-      await apiService.prepareElectronicSignatureEnvelope(documentType, documentId, pdf, {
+      const snapshot = await apiService.prepareElectronicSignatureEnvelope(documentType, documentId, pdf, {
         clientId,
         signerAccountIds: signerIds,
         signatureType,
@@ -127,11 +127,20 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
       });
       if (!operation.isCurrent()) return;
       setConfirmed(false);
-      setSuccess(selectedProvider?.enabled && configuration.enabled
-        ? 'Неизменяемая версия подготовлена для отправки провайдеру.'
-        : 'Неизменяемая версия подготовлена. Отправка останется выключенной до подключения официального провайдера.');
-      const nextHistory = await apiService.getElectronicSignatureHistory(documentType, documentId);
-      if (operation.isCurrent()) setHistory(nextHistory);
+      if (!snapshot || !Number.isSafeInteger(snapshot.id) || snapshot.id <= 0
+        || snapshot.documentType !== documentType || snapshot.documentId !== documentId
+        || typeof snapshot.publicId !== 'string' || !snapshot.publicId.trim()
+        || !Object.hasOwn(statusLabels, snapshot.status) || !Array.isArray(snapshot.signers)) {
+        throw new Error('Не удалось подтвердить снимок PDF. Откройте историю электронной подписи и проверьте результат.');
+      }
+      setHistory((current) => current.some((item) => item.id === snapshot.id)
+        ? current.map((item) => item.id === snapshot.id ? snapshot : item)
+        : [snapshot, ...current]);
+      setSuccess(snapshot.status !== 'prepared'
+        ? `Снимок PDF #${snapshot.id} уже есть в истории.`
+        : selectedProvider?.enabled && configuration.enabled
+          ? 'Неизменяемая версия подготовлена для отправки провайдеру.'
+          : 'Неизменяемая версия подготовлена. Отправка останется выключенной до подключения официального провайдера.');
     } catch (cause) {
       if (!operation.isCurrent()) return;
       setError(cause instanceof Error ? cause.message : 'Не удалось подготовить документ к подписанию.');
