@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Controllers.V2;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services.LegalIntegrations.Models;
+using PayPlanner.Api.Services.Storage;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
@@ -70,11 +71,48 @@ public sealed partial class ManagedCaseDocumentWireTests
                 while (!File.Exists(ready) && !generation.IsCompleted) await Task.Delay(50, timeout.Token);
                 Assert.True(File.Exists(ready), "The child did not pause after writing the original.");
                 Assert.False(generation.IsCompleted);
+                var (stageKey, stagePath, stageBytes) = await ReadAndAgeTemporaryStageAsync(runtime);
+                var neighbor = Path.Combine(Path.GetDirectoryName(stagePath)!, $"{Guid.NewGuid():N}.tmp");
+                await File.WriteAllBytesAsync(neighbor, stageBytes);
+                var active = await ReconcileGeneratedStagesAsync(runtime, apply: true);
+                Assert.Equal(0, active.Removed);
+                Assert.Equal("writerNotProvenStopped", Assert.Single(active.Items, item => item.Key == stageKey).Status);
+                Assert.Equal(stageBytes, await File.ReadAllBytesAsync(stagePath));
+
                 await runtime.RestartAsync(TimeSpan.Zero);
                 await Assert.ThrowsAnyAsync<HttpRequestException>(async () =>
                 {
                     using var unexpected = await generation;
                 });
+
+                var stopped = await ReconcileGeneratedStagesAsync(runtime);
+                Assert.Equal(1, stopped.Eligible);
+                Assert.Equal("eligibleAbandonedGeneratedStage", Assert.Single(stopped.Items, item => item.Key == stageKey).Status);
+                Assert.Equal(stageBytes, await File.ReadAllBytesAsync(stagePath));
+                var markers = await runtime.Client.PostAsync("/api/storage/capacity/stages/markers/reconcile?apply=true", null);
+                using (markers)
+                {
+                    markers.EnsureSuccessStatusCode();
+                    var report = Assert.IsType<StorageStageWriterMarkerRecoveryReport>(
+                        await markers.Content.ReadFromJsonAsync<StorageStageWriterMarkerRecoveryReport>());
+                    Assert.Equal("generatedCaseStageRetained", Assert.Single(report.Items, item => item.Key == stageKey).Status);
+                }
+
+                File.Move(stagePath, stagePath + ".held");
+                await File.WriteAllBytesAsync(stagePath, stageBytes);
+                var replaced = await ReconcileGeneratedStagesAsync(runtime, apply: true);
+                Assert.Equal(0, replaced.Removed);
+                Assert.Equal("unavailableGeneratedStage", Assert.Single(replaced.Items, item => item.Key == stageKey).Status);
+                Assert.Equal(stageBytes, await File.ReadAllBytesAsync(stagePath));
+                File.Delete(stagePath);
+                File.Move(stagePath + ".held", stagePath);
+
+                var cleanup = await ReconcileGeneratedStagesAsync(runtime, apply: true);
+                Assert.Equal(1, cleanup.Removed);
+                Assert.Equal("abandonedGeneratedStageRemoved", Assert.Single(cleanup.Items, item => item.Key == stageKey).Status);
+                Assert.False(File.Exists(stagePath));
+                Assert.Equal(0, (await ReconcileGeneratedStagesAsync(runtime, apply: true)).Removed);
+                Assert.Equal(stageBytes, await File.ReadAllBytesAsync(neighbor));
             }
             else
             {
@@ -161,5 +199,35 @@ public sealed partial class ManagedCaseDocumentWireTests
         Assert.Equal(1, endpoint.PutCount); Assert.Equal(1, endpoint.PutAttempts);
         Assert.Equal(0, (await runtime.RunOwnedYandexWorkerAsync()).Claimed);
         runtime.AssertNoServerErrors();
+    }
+
+    private static async Task<(string Key, string Path, byte[] Bytes)> ReadAndAgeTemporaryStageAsync(
+        SyntheticWritableBackendProcess runtime)
+    {
+        await using var db = runtime.OpenDatabase();
+        var stages = db.StorageCapacityReservations.Where(row =>
+            row.LocalLocator.StartsWith(StorageStageCapacityService.GeneratedCaseStageDirectory + "/"));
+        var stage = await stages.AsNoTracking().SingleAsync();
+        Assert.Equal(StorageCapacityReservationStatuses.Released, stage.Status);
+        Assert.True(StorageStageFileReceipt.TryParse(stage.StageFileReceiptJson, out var file));
+        Assert.NotNull(file);
+        var path = Path.Combine(runtime.Configuration["StorageOrchestration:LocalRoot"]!, stage.LocalLocator);
+        var bytes = await File.ReadAllBytesAsync(path);
+        Assert.Equal(bytes.LongLength, file.PlannedBytes);
+        Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), file.PlannedSha256);
+        var old = DateTime.UtcNow.AddMinutes(-20);
+        Assert.Equal(1, await stages.ExecuteUpdateAsync(setters => setters
+            .SetProperty(row => row.UpdatedAt, old).SetProperty(row => row.ReleasedAt, old)));
+        return (stage.IdempotencyKey, path, bytes);
+    }
+
+    private static async Task<StorageGeneratedCaseStageRecoveryReport> ReconcileGeneratedStagesAsync(
+        SyntheticWritableBackendProcess runtime, bool apply = false)
+    {
+        var query = apply ? "?apply=true" : string.Empty;
+        using var response = await runtime.Client.PostAsync("/api/storage/capacity/stages/generated-case/reconcile" + query, null);
+        response.EnsureSuccessStatusCode();
+        return Assert.IsType<StorageGeneratedCaseStageRecoveryReport>(
+            await response.Content.ReadFromJsonAsync<StorageGeneratedCaseStageRecoveryReport>());
     }
 }

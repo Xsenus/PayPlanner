@@ -59,23 +59,17 @@ public sealed partial class StorageStageCapacityService : IStorageStageWriterMar
                 await using var fence = await StorageStageWriterFence.OpenForRecoveryAsync(root, ticket, ct);
                 // Read after acquiring the SAME persisted marker. Snapshot
                 // identity, receipt and release state must all still match.
-                if (!await db.StorageCapacityReservations.AsNoTracking().AnyAsync(current =>
-                    current.IdempotencyKey == row.IdempotencyKey && current.ResourceKey == row.ResourceKey
-                    && current.GroupId == row.GroupId && current.BindingHash == row.BindingHash
-                    && current.Bytes == row.Bytes && current.ObjectId == row.ObjectId
-                    && current.LocalLocator == row.LocalLocator && current.ProductContextJson == row.ProductContextJson
-                    && current.StageFileReceiptJson == row.StageFileReceiptJson
-                    && current.SignatureSnapshotAttemptHash == row.SignatureSnapshotAttemptHash
-                    && current.StageWriterAdmissionPending == row.StageWriterAdmissionPending
-                    && current.StageWriterMarkerIdentity == row.StageWriterMarkerIdentity && current.StageRootIdentity == row.StageRootIdentity
-                    && current.Status == StorageCapacityReservationStatuses.Released
-                    && current.ReleasedAt == row.ReleasedAt && current.UpdatedAt == row.UpdatedAt
-                    && current.CreatedAt == row.CreatedAt, ct))
+                if (!await ConfirmReleasedStageAsync(row, ct))
                 {
                     items.Add(ToRecoveryItem(row, "changedAuthority", pathValidated: true));
                     continue;
                 }
-                if (IsUnregisteredSignatureTemporaryStage(row) && HasSignatureTemporaryCandidate(path))
+                if (IsGeneratedCaseStage(row.ResourceKey, row.LocalLocator) && HasTemporaryStageCandidate(path))
+                {
+                    items.Add(ToRecoveryItem(row, "generatedCaseStageRetained", pathValidated: true));
+                    continue;
+                }
+                if (IsUnregisteredSignatureTemporaryStage(row) && HasTemporaryStageCandidate(path))
                 {
                     items.Add(ToRecoveryItem(row, "signaturePdfStageRetained", pathValidated: true));
                     continue;
@@ -105,7 +99,21 @@ public sealed partial class StorageStageCapacityService : IStorageStageWriterMar
         };
     }
 
-    private static bool HasSignatureTemporaryCandidate(string path)
+    private Task<bool> ConfirmReleasedStageAsync(StorageCapacityReservation row, CancellationToken ct)
+        => db.StorageCapacityReservations.AsNoTracking().AnyAsync(current =>
+            current.IdempotencyKey == row.IdempotencyKey && current.ResourceKey == row.ResourceKey
+            && current.GroupId == row.GroupId && current.BindingHash == row.BindingHash
+            && current.Bytes == row.Bytes && current.ObjectId == row.ObjectId
+            && current.LocalLocator == row.LocalLocator && current.ProductContextJson == row.ProductContextJson
+            && current.StageFileReceiptJson == row.StageFileReceiptJson
+            && current.SignatureSnapshotAttemptHash == row.SignatureSnapshotAttemptHash
+            && current.StageWriterAdmissionPending == row.StageWriterAdmissionPending
+            && current.StageWriterMarkerIdentity == row.StageWriterMarkerIdentity && current.StageRootIdentity == row.StageRootIdentity
+            && current.Status == StorageCapacityReservationStatuses.Released
+            && current.ReleasedAt == row.ReleasedAt && current.UpdatedAt == row.UpdatedAt
+            && current.CreatedAt == row.CreatedAt, ct);
+
+    private static bool HasTemporaryStageCandidate(string path)
     {
         try { _ = File.GetAttributes(path); return true; }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException) { return false; }

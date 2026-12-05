@@ -1887,6 +1887,7 @@ public sealed partial class ManagedGeneratedCaseDocumentTests : IClassFixture<Po
     private sealed class ObservedProvider(string key, LocalStorageProvider inner) : IStorageProvider, IStorageCapacityProvider
     {
         public string Key => key;
+        public StorageCapacityDomain CapacityDomain => inner.CapacityDomain;
         public StorageProviderCapabilities Capabilities => inner.Capabilities;
         public int PutCount { get; private set; }
         public int ReadCount { get; private set; }

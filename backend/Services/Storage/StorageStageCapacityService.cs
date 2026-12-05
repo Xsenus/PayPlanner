@@ -45,6 +45,9 @@ public interface IStorageStageCapacityService
     Task ReleaseAsync(StorageStageCapacityTicket ticket, CancellationToken ct);
     Task<StorageStageRecoveryReport> ReconcilePendingAsync(bool apply, int limit,
         TimeSpan minimumAge, CancellationToken ct, string? afterKey = null);
+    Task<StorageGeneratedCaseStageRecoveryReport> ReconcileAbandonedGeneratedCaseStagesAsync(bool apply, int limit,
+        TimeSpan minimumAge, CancellationToken ct, string? afterKey = null)
+        => throw new NotSupportedException("Generated case stage recovery is unavailable.");
     Task<StorageSignatureStageRecoveryReport> ReconcileAbandonedSignaturePdfStagesAsync(bool apply, int limit,
         TimeSpan minimumAge, CancellationToken ct, string? afterKey = null)
         => throw new NotSupportedException("Signature PDF stage recovery is unavailable.");
@@ -405,10 +408,11 @@ public sealed partial class StorageStageCapacityService(PaymentContext db, IStor
             await VerifyCheckpointFileAsync(file, row, ticket, ticket.SizeBytes, ct);
             await MarkReleasedAsync(ticket, ct, snapshot);
         }
-        // An original PDF still needs its writer fence while it is handed to
-        // native snapshot registration. ReleaseAsync retires the marker once the
-        // temporary name is gone. A stopped writer leaves the durable marker.
-        if (IsSignatureTemporaryStage(ticket.Key, ticket.ResourceKey, ticket.RelativePath)) return;
+        // Signature snapshots and generated case documents still consume the
+        // temporary file after settlement. ReleaseAsync retires their marker
+        // once the temporary name is gone. A stopped writer leaves the marker.
+        if (IsSignatureTemporaryStage(ticket.Key, ticket.ResourceKey, ticket.RelativePath)
+            || IsGeneratedCaseStage(ticket.ResourceKey, ticket.RelativePath)) return;
         ticket.WriterFence?.Retire();
         await ticket.CloseWriterAsync();
     }

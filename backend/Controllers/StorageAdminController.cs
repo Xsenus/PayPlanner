@@ -221,6 +221,28 @@ public sealed class StorageAdminController(
         }
     }
 
+    [HttpPost("capacity/stages/generated-case/reconcile")]
+    public async Task<ActionResult<StorageGeneratedCaseStageRecoveryReport>> ReconcileAbandonedGeneratedCaseStages(
+        [FromQuery] bool apply = false,
+        [FromQuery] int limit = 50,
+        [FromQuery] int minimumAgeMinutes = 10,
+        [FromQuery] string? afterKey = null,
+        CancellationToken cancellationToken = default)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (limit is < 1 or > 200 || minimumAgeMinutes is < 10 or > 10080)
+            return BadRequest(new { message = "Укажите от 1 до 200 записей и возраст от 10 минут до 7 суток." });
+        try
+        {
+            return Ok(await stageCapacity.ReconcileAbandonedGeneratedCaseStagesAsync(apply, limit,
+                TimeSpan.FromMinutes(minimumAgeMinutes), cancellationToken, afterKey));
+        }
+        catch (ArgumentException exception) when (exception.ParamName == "afterKey")
+        {
+            return BadRequest(new { message = "Неверный курсор страницы." });
+        }
+    }
+
     [HttpPost("capacity/stages/signature-pdf/reconcile")]
     public async Task<ActionResult<StorageSignatureStageRecoveryReport>> ReconcileAbandonedSignaturePdfStages(
         [FromQuery] bool apply = false,

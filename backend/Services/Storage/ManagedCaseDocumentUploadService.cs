@@ -414,24 +414,37 @@ public sealed class ManagedCaseDocumentUploadService(PaymentContext db, IStorage
         var operationKey = StorageObjectService.GetCommitOperationKey(key);
         // Generated attempts must not enter the old upload-only history consumer.
         var pendingOwner = $"{(generation is null ? "upload" : "generated")}:case:{request.CaseId}:{request.ActorId}:{request.UploadKey:N}";
-        var stageRoot = Path.Combine(LocalStoragePaths.ResolveRoot(environment, configuration), ".case-uploads");
-        Directory.CreateDirectory(stageRoot);
+        var stageRoot = Path.Combine(LocalStoragePaths.ResolveRoot(environment, configuration),
+            generation is null ? ".case-uploads" : StorageStageCapacityService.GeneratedCaseStageDirectory);
+        if (generation is null || OperatingSystem.IsWindows()) Directory.CreateDirectory(stageRoot);
+        else Directory.CreateDirectory(stageRoot, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var stage = Path.Combine(stageRoot, Guid.NewGuid().ToString("N") + ".tmp");
         StorageStageCapacityTicket? stageTicket = null;
         StorageStageCapacityTicket? compatibilityTicket = null;
         var ownsStage = false;
+        StorageStageFileReceipt? generatedStage = null;
         try
         {
             var reservation = await stageCapacity.ReserveAsync(key, stage, request.File.Length, ct);
             if (reservation.Ticket is null) return new("unavailable");
             stageTicket = reservation.Ticket;
             string sha;
-            await using (var output = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
+            try
             {
-                ownsStage = true;
-                try { sha = await UploadValidationHelper.CopyValidatedAndHashAsync(request.File, output, MaxSize, ct); }
-                catch (InvalidDataException) { return new("invalid"); }
+                if (generation is null)
+                {
+                    await using var output = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true);
+                    ownsStage = true;
+                    sha = await UploadValidationHelper.CopyValidatedAndHashAsync(request.File, output, MaxSize, ct);
+                }
+                else
+                {
+                    generatedStage = await stageCapacity.WriteCheckpointedFileAsync(stageTicket,
+                        (output, _, token) => UploadValidationHelper.CopyValidatedAsync(request.File, output, MaxSize, token), ct);
+                    sha = generatedStage.PlannedSha256;
+                }
             }
+            catch (InvalidDataException) { return new("invalid"); }
             await stageCapacity.SettlePhysicalAsync(stageTicket, ct);
             var existing = await FindIntentAsync(operationKey, ct);
             UploadIntent? intent;
@@ -631,12 +644,16 @@ public sealed class ManagedCaseDocumentUploadService(PaymentContext db, IStorage
             try
             {
                 if (ownsStage && File.Exists(stage)) File.Delete(stage);
+                if (generatedStage is not null && stageTicket is not null
+                    && StorageStageRootIdentity.Observe(Path.GetDirectoryName(stageRoot)!) == stageTicket.RootIdentity)
+                    await VerifiedOriginalReadFile.TryDeleteAsync(stage, generatedStage.FileIdentity,
+                        generatedStage.PlannedBytes, generatedStage.PlannedSha256);
                 if (compatibilityTicket is not null)
                 {
                     using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                     await stageCapacity.ReleaseAsync(compatibilityTicket, cleanup.Token);
                 }
-                if (stageTicket is not null)
+                if (stageTicket is not null && (generation is null || !File.Exists(stage)))
                 {
                     using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                     await stageCapacity.ReleaseAsync(stageTicket, cleanup.Token);

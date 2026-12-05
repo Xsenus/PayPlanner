@@ -191,6 +191,28 @@ public sealed class StorageAdminHealthTests
     }
 
     [Fact]
+    public async Task GeneratedStageRecoveryDefaultsToPreviewAndValidatesTheBatch()
+    {
+        var stages = new RecoveryStub();
+        var controller = new StorageAdminController(null!, new StorageProviderRegistry([new UnusedProvider()]),
+            new HealthSnapshot("healthy"), null!, null!, null!, stages, null!, null!)
+        { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
+        Assert.IsType<BadRequestObjectResult>((await controller.ReconcileAbandonedGeneratedCaseStages(true, 201, 10)).Result);
+        Assert.IsType<BadRequestObjectResult>((await controller.ReconcileAbandonedGeneratedCaseStages(true, 50, 9)).Result);
+        Assert.Equal(0, stages.Calls);
+
+        var preview = Assert.IsType<OkObjectResult>((await controller.ReconcileAbandonedGeneratedCaseStages()).Result);
+        Assert.IsType<StorageGeneratedCaseStageRecoveryReport>(preview.Value);
+        Assert.False(stages.Apply);
+        Assert.Equal(50, stages.Limit);
+        Assert.Equal("no-store", controller.Response.Headers.CacheControl.ToString());
+        Assert.IsType<OkObjectResult>((await controller.ReconcileAbandonedGeneratedCaseStages(true, 10, 25)).Result);
+        Assert.True(stages.Apply);
+        Assert.Equal(10, stages.Limit);
+        Assert.Equal(TimeSpan.FromMinutes(25), stages.MinimumAge);
+    }
+
+    [Fact]
     public void HealthEndpointRemainsAdministratorOnly()
     {
         var authorization = Assert.Single(typeof(StorageAdminController).GetCustomAttributes(typeof(AuthorizeAttribute), true)
@@ -229,6 +251,12 @@ public sealed class StorageAdminHealthTests
         {
             Capture(apply, limit, minimumAge);
             return Task.FromResult(new StorageSignatureStageRecoveryReport(0, 0, 0, false, []));
+        }
+        public Task<StorageGeneratedCaseStageRecoveryReport> ReconcileAbandonedGeneratedCaseStagesAsync(bool apply, int limit,
+            TimeSpan minimumAge, CancellationToken ct, string? afterKey = null)
+        {
+            Capture(apply, limit, minimumAge);
+            return Task.FromResult(new StorageGeneratedCaseStageRecoveryReport(0, 0, 0, false, []));
         }
         private void Capture(bool apply, int limit, TimeSpan minimumAge)
         {
