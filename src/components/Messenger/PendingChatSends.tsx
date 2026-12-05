@@ -1,6 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { internalChatApi, type InternalChatMessage, type InternalChatPendingSend, type InternalChatSendState } from '../../services/internalChatApi';
 
+const readTimeoutMs = 10000;
+
+class ChatReadTimeout extends Error {
+  constructor() {
+    super('Проверка отправки заняла слишком много времени.');
+  }
+}
+
+async function readWithDeadline<T>(owner: AbortSignal, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const request = new AbortController();
+  let interrupt!: (reason: Error | DOMException) => void;
+  const interrupted = new Promise<never>((_resolve, reject) => { interrupt = reject; });
+  const cancel = (reason: Error | DOMException) => {
+    interrupt(reason);
+    request.abort();
+  };
+  const abort = () => cancel(new DOMException('Проверка отменена.', 'AbortError'));
+  owner.addEventListener('abort', abort, { once: true });
+  const timeout = window.setTimeout(() => {
+    cancel(new ChatReadTimeout());
+  }, readTimeoutMs);
+  try {
+    return await Promise.race([read(request.signal), interrupted]);
+  } finally {
+    window.clearTimeout(timeout);
+    owner.removeEventListener('abort', abort);
+  }
+}
+
 type Props = {
   threadId: number;
   actorId: number;
@@ -18,7 +47,8 @@ export function PendingChatSends({ threadId, actorId, initialKey, statusRevision
   const [state, setState] = useState<InternalChatSendState | null>(null);
   const [busy, setBusy] = useState(false);
   const [listing, setListing] = useState(false);
-  const [error, setError] = useState('');
+  const [statusError, setStatusError] = useState<{ key: string; message: string } | null>(null);
+  const [listError, setListError] = useState<{ after?: string; message: string } | null>(null);
   const request = useRef<AbortController | null>(null);
   const listRequest = useRef<AbortController | null>(null);
   const incomingKey = useRef<string | null>(null);
@@ -41,7 +71,7 @@ export function PendingChatSends({ threadId, actorId, initialKey, statusRevision
       observed.current?.(key);
       setState(result);
     }
-    setError('');
+    setStatusError(null);
   }, [actorId, threadId]);
 
   const read = useCallback(async (key: string, resume = false, silent = false) => {
@@ -51,10 +81,12 @@ export function PendingChatSends({ threadId, actorId, initialKey, statusRevision
     setBusy(true);
     try {
       const result = resume ? await internalChatApi.resumeSend(threadId, key, controller.signal)
-        : await internalChatApi.getSendStatus(threadId, key, controller.signal);
+        : await readWithDeadline(controller.signal, (signal) => internalChatApi.getSendStatus(threadId, key, signal));
       if (!controller.signal.aborted) accept(key, result);
     } catch (cause) {
-      if (!controller.signal.aborted && !silent) setError(cause instanceof Error ? cause.message : 'Не удалось получить состояние отправки.');
+      if (!controller.signal.aborted && (!silent || cause instanceof ChatReadTimeout)) setStatusError({
+        key, message: cause instanceof Error ? cause.message : 'Не удалось получить состояние отправки.',
+      });
     } finally {
       if (request.current === controller) { request.current = null; setBusy(false); }
     }
@@ -66,15 +98,19 @@ export function PendingChatSends({ threadId, actorId, initialKey, statusRevision
     listRequest.current = controller;
     setListing(true);
     try {
-      const page = await internalChatApi.getPendingSends(threadId, { limit: 20, afterAttemptId: after, signal: controller.signal });
+      const page = await readWithDeadline(controller.signal, (signal) =>
+        internalChatApi.getPendingSends(threadId, { limit: 20, afterAttemptId: after, signal }));
       if (!controller.signal.aborted) {
         setItems((current) => Array.from(new Map([...(after ? current : []), ...page.items]
           .filter((item) => !settledKeys.current.has(item.clientRequestId.toLowerCase()))
           .map((item) => [item.clientRequestId.toLowerCase(), item])).values()));
         setCursor(page.nextAfterAttemptId ?? null);
+        setListError(null);
       }
     } catch (cause) {
-      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : 'Не удалось получить незавершённые отправки.');
+      if (!controller.signal.aborted) setListError({
+        after, message: cause instanceof Error ? cause.message : 'Не удалось получить незавершённые отправки.',
+      });
     } finally {
       if (listRequest.current === controller) { listRequest.current = null; setListing(false); }
     }
@@ -103,11 +139,11 @@ export function PendingChatSends({ threadId, actorId, initialKey, statusRevision
     request.current?.abort();
     setBusy(false);
     setState(incoming);
-    setError('');
+    setStatusError(null);
   }, [incoming]);
 
   useEffect(() => {
-    if (!state?.automaticRecovery || !['waiting', 'processing', 'retrying'].includes(state.status) || busy || error) return;
+    if (!state?.automaticRecovery || !['waiting', 'processing', 'retrying'].includes(state.status) || busy || statusError) return;
     const next = state.retryAfter ? Date.parse(state.retryAfter) - Date.now() : 5000;
     const delay = Number.isFinite(next) ? Math.max(5000, Math.min(60000, next)) : 5000;
     const timer = window.setTimeout(() => {
@@ -116,9 +152,9 @@ export function PendingChatSends({ threadId, actorId, initialKey, statusRevision
     const visible = () => { if (document.visibilityState === 'visible') void read(state.clientRequestId); };
     document.addEventListener('visibilitychange', visible);
     return () => { window.clearTimeout(timer); document.removeEventListener('visibilitychange', visible); };
-  }, [busy, error, read, state]);
+  }, [busy, read, state, statusError]);
 
-  if (!items.length && !state && !error) return null;
+  if (!items.length && !state && !statusError && !listError) return null;
   const canResume = state && ['waiting', 'retrying', 'paused'].includes(state.status);
   return <div className="mb-2 space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900" aria-label="Незавершённые отправки">
     {items.length ? <details><summary className="cursor-pointer font-medium">Незавершённые отправки: {items.length}</summary>
@@ -126,7 +162,7 @@ export function PendingChatSends({ threadId, actorId, initialKey, statusRevision
         <span>{new Date(item.createdAt).toLocaleString('ru-RU')} · файлов: {item.fileCount}</span>
         <button type="button" disabled={busy} onClick={() => void read(item.clientRequestId)} className="rounded px-2 py-1 underline disabled:opacity-50">Проверить отправку</button>
       </li>)}</ul>
-      {cursor ? <button type="button" disabled={listing} onClick={() => void discover(cursor)} className="mt-1 rounded px-2 py-1 underline">Показать ещё</button> : null}
+      {cursor && !listError ? <button type="button" disabled={listing} onClick={() => void discover(cursor)} className="mt-1 rounded px-2 py-1 underline">Показать ещё</button> : null}
     </details> : null}
     {state ? <div role="status" className="space-y-1"><p>{state.description}</p>
       {state.status === 'needsInput' ? <p>Выберите исходные файлы снова и отправьте прежний текст сообщения.</p> : null}
@@ -134,7 +170,13 @@ export function PendingChatSends({ threadId, actorId, initialKey, statusRevision
         {canResume ? <button type="button" disabled={busy} onClick={() => void read(state.clientRequestId, true)} className="rounded bg-amber-100 px-2 py-1 font-medium disabled:opacity-50">Продолжить отправку</button> : null}
       </div>
     </div> : null}
-    {error ? <p role="alert">{error}</p> : null}
-    {error && !state ? <button type="button" disabled={listing} onClick={() => { setError(''); void discover(); }} className="rounded px-2 py-1 underline">Повторить проверку</button> : null}
+    {statusError ? <p role="alert">{statusError.message}</p> : null}
+    {statusError && state?.clientRequestId.toLowerCase() !== statusError.key.toLowerCase()
+      ? <button type="button" disabled={busy} onClick={() => void read(statusError.key)}
+        className="rounded px-2 py-1 underline">Повторить проверку</button> : null}
+    {listError ? <div><p role="alert">{listError.message}</p>
+      <button type="button" disabled={listing} onClick={() => void discover(listError.after)}
+        className="rounded px-2 py-1 underline">Обновить список отправок</button>
+    </div> : null}
   </div>;
 }

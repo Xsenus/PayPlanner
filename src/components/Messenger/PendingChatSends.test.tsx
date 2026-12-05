@@ -19,6 +19,68 @@ describe('PendingChatSends', () => {
   });
   afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
+  it('retries reading the same send after a status request fails', async () => {
+    api.getSendStatus.mockRejectedValueOnce(new Error('Временная ошибка чтения статуса'));
+    render(<PendingChatSends threadId={12} actorId={7} initialKey={null} incoming={null} onPublished={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Проверить отправку' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Временная ошибка чтения статуса');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить проверку' }));
+    await screen.findByRole('status');
+    expect(api.getSendStatus).toHaveBeenCalledTimes(2);
+    expect(api.getSendStatus).toHaveBeenLastCalledWith(12, key, expect.any(AbortSignal));
+    expect(api.getPendingSends).toHaveBeenCalledTimes(1);
+    expect(api.resumeSend).not.toHaveBeenCalled();
+  });
+
+  it('unblocks a reopened send after a hung status read and ignores the late response', async () => {
+    vi.useFakeTimers();
+    let finish!: (value: object) => void;
+    api.getSendStatus.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const onPublished = vi.fn();
+    await act(async () => {
+      render(<PendingChatSends threadId={12} actorId={7} initialKey={key} incoming={null} onPublished={onPublished} />);
+    });
+    const signal = api.getSendStatus.mock.calls[0][2] as AbortSignal;
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(signal.aborted).toBe(true);
+    expect(screen.getByRole('alert').textContent).toContain('слишком много времени');
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Повторить проверку' })); });
+    expect(api.getSendStatus).toHaveBeenCalledTimes(2);
+    expect(api.getSendStatus).toHaveBeenLastCalledWith(12, key, expect.any(AbortSignal));
+    expect(screen.getByRole('status').textContent).toContain(waiting.description);
+    await act(async () => { finish({ ...waiting, status: 'published', message }); });
+    expect(onPublished).not.toHaveBeenCalled();
+    expect(api.resumeSend).not.toHaveBeenCalled();
+  });
+
+  it('retries the same list page after a timeout even with another send status visible', async () => {
+    vi.useFakeTimers();
+    const nextAttempt = { ...item, attemptId: 'older-attempt', clientRequestId: second };
+    api.getPendingSends.mockResolvedValueOnce({ status: 'pending', items: [item], nextAfterAttemptId: item.attemptId })
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce({ status: 'pending', items: [nextAttempt] });
+    await act(async () => {
+      render(<PendingChatSends threadId={12} actorId={7} initialKey={null}
+        incoming={{ ...waiting, automaticRecovery: false }} onPublished={vi.fn()} />);
+    });
+    await act(async () => { fireEvent.click(screen.getByText('Показать ещё')); });
+    const { signal } = api.getPendingSends.mock.calls[1][1];
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(signal.aborted).toBe(true);
+    expect(screen.getByRole('status').textContent).toContain(waiting.description);
+    expect(screen.getByText('Незавершённые отправки: 1')).toBeTruthy();
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Обновить список отправок' })); });
+    expect(api.getPendingSends).toHaveBeenCalledTimes(3);
+    expect(api.getPendingSends.mock.calls[2][1].afterAttemptId).toBe(item.attemptId);
+    expect(screen.getByText('Незавершённые отправки: 2')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(api.getSendStatus).not.toHaveBeenCalled();
+    expect(api.resumeSend).not.toHaveBeenCalled();
+  });
+
   it('discovers bounded metadata and checks only the selected send', async () => {
     api.getPendingSends.mockResolvedValueOnce({ status: 'pending', items: [item], nextAfterAttemptId: item.attemptId })
       .mockResolvedValueOnce({ status: 'pending', items: [{ ...item, attemptId: 'older-attempt', clientRequestId: second }] });
