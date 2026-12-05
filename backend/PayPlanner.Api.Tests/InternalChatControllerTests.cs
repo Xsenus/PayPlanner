@@ -636,6 +636,136 @@ public sealed partial class InternalChatControllerTests : IClassFixture<PostgreS
         }
     }
 
+    [Theory]
+    [InlineData(false, "visible")]
+    [InlineData(true, "visible")]
+    [InlineData(false, "revoked")]
+    [InlineData(true, "revoked")]
+    [InlineData(false, "deleted")]
+    [InlineData(true, "deleted")]
+    [InlineData(false, "hidden")]
+    [InlineData(true, "hidden")]
+    [InlineData(false, "canceled")]
+    [InlineData(true, "canceled")]
+    public async Task DownloadAttachment_RechecksManagedFileAfterProviderRead(bool postgres, string change)
+    {
+        await using var fixture = await CreateMigratedFixtureAsync(postgres, independentSqliteConnections: true);
+        var author = await fixture.AddUserAsync("managed-read-author@example.test", "Автор");
+        var member = await fixture.AddUserAsync("managed-read-member@example.test", "Участник");
+        var (threadId, attachment) = await CaptureDownloadAttachmentAsync(fixture, author, member);
+
+        await using var concurrent = CaptureFreshDb(fixture, independentSqlite: true);
+        using var abort = new CancellationTokenSource();
+        var reader = new ReplayChatProductReader(ProductStorageReadStatus.Available, async () =>
+        {
+            switch (change)
+            {
+                case "revoked":
+                    await RemoveDownloadMemberAsync(concurrent, threadId, member.Id);
+                    break;
+                case "deleted":
+                    var deletedAt = DateTime.UtcNow;
+                    Assert.Equal(1, await concurrent.InternalChatMessages.Where(item => item.Id == attachment.MessageId)
+                        .ExecuteUpdateAsync(set => set.SetProperty(item => item.DeletedAt, deletedAt)));
+                    break;
+                case "hidden":
+                    var result = await fixture.Controller(member, db: concurrent)
+                        .SetHistoryVisibility(threadId, Body(attachment.MessageId, 0), default);
+                    Assert.IsType<OkObjectResult>(result.Result);
+                    break;
+                case "canceled":
+                    abort.Cancel();
+                    break;
+            }
+        });
+        var controller = fixture.Controller(member, productStorageReader: reader);
+        if (change == "canceled")
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => controller.DownloadAttachment(attachment.Id, abort.Token));
+        }
+        else
+        {
+            var result = await controller.DownloadAttachment(attachment.Id, abort.Token);
+            if (change == "revoked") Assert.IsType<ForbidResult>(result);
+            else if (change is "deleted" or "hidden") Assert.IsType<NotFoundResult>(result);
+            else
+            {
+                var file = Assert.IsType<FileStreamResult>(result);
+                Assert.Equal(attachment.ContentType, file.ContentType);
+                Assert.Equal(attachment.FileName, file.FileDownloadName);
+                Assert.True(file.EnableRangeProcessing);
+                Assert.Equal(0, reader.Disposals);
+                await using var stream = file.FileStream;
+                using var buffer = new MemoryStream();
+                await stream.CopyToAsync(buffer);
+                Assert.Equal(new byte[] { 4, 5, 6 }, buffer.ToArray());
+            }
+        }
+        Assert.Equal(1, reader.Calls);
+        Assert.Equal(1, reader.Disposals);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DownloadAttachment_RechecksAccessBeforeLegacyFallback(bool postgres)
+    {
+        await using var fixture = await CreateMigratedFixtureAsync(postgres, independentSqliteConnections: true);
+        var author = await fixture.AddUserAsync("legacy-read-author@example.test", "Автор");
+        var member = await fixture.AddUserAsync("legacy-read-member@example.test", "Участник");
+        var (threadId, attachment) = await CaptureDownloadAttachmentAsync(fixture, author, member);
+        using var root = new ChatOriginalRoot();
+        var directory = Path.Combine(root.Path, "internal-chat-files", threadId.ToString());
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, attachment.StoredFileName);
+        byte[] original = [1, 2, 3];
+        await System.IO.File.WriteAllBytesAsync(path, original);
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["FileStorage:RootPath"] = root.Path,
+        }).Build();
+        var initial = fixture.Controller(member, configuration: configuration,
+            productStorageReader: new ReplayChatProductReader(ProductStorageReadStatus.Legacy, null));
+        var download = Assert.IsType<PhysicalFileResult>(await initial.DownloadAttachment(attachment.Id, default));
+        Assert.Equal(path, download.FileName);
+        Assert.Equal(attachment.FileName, download.FileDownloadName);
+        Assert.Equal(attachment.ContentType, download.ContentType);
+        Assert.True(download.EnableRangeProcessing);
+
+        await using var concurrent = CaptureFreshDb(fixture, independentSqlite: true);
+        var reader = new ReplayChatProductReader(ProductStorageReadStatus.Legacy,
+            () => RemoveDownloadMemberAsync(concurrent, threadId, member.Id));
+        var revoked = fixture.Controller(member, configuration: configuration, productStorageReader: reader);
+        Assert.IsType<ForbidResult>(await revoked.DownloadAttachment(attachment.Id, default));
+        Assert.Equal(1, reader.Calls);
+        Assert.Equal(original, await System.IO.File.ReadAllBytesAsync(path));
+    }
+
+    private static async Task<(int ThreadId, InternalChatAttachment Attachment)> CaptureDownloadAttachmentAsync(
+        Fixture fixture, User author, User member)
+    {
+        var thread = await CaptureChannelAsync(fixture, author, member);
+        var sent = await fixture.Controller(author).SendMessage(thread.Id,
+            new SendInternalChatMessageRequest { Text = "Документ" }, default);
+        var message = Assert.IsType<InternalChatMessageDto>(Assert.IsType<CreatedAtActionResult>(sent.Result).Value);
+        var attachment = new InternalChatAttachment
+        {
+            MessageId = message.Id,
+            FileName = "chat.txt",
+            StoredFileName = "chat.txt",
+            ContentType = "text/plain",
+            Size = 3,
+            UploadedByUserId = author.Id,
+        };
+        fixture.Db.InternalChatAttachments.Add(attachment);
+        await fixture.Db.SaveChangesAsync();
+        return (thread.Id, attachment);
+    }
+
+    private static async Task RemoveDownloadMemberAsync(PaymentContext db, int threadId, int memberId)
+        => Assert.Equal(1, await db.InternalChatMembers.Where(item => item.ThreadId == threadId && item.UserId == memberId)
+            .ExecuteUpdateAsync(set => set.SetProperty(item => item.IsActive, false)));
+
     private sealed class RecordingChatProductReader(ProductStorageReadStatus status) : IProductStorageReader
     {
         public int Calls { get; private set; }

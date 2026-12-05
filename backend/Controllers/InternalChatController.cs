@@ -947,24 +947,11 @@ public sealed partial class InternalChatController : ControllerBase
         if (attachment is null) return NotFound();
         if (!await IsMemberAsync(attachment.Message.ThreadId, userId.Value, ct)) return Forbid();
         if (!await IsHistoryMessageVisibleAsync(attachment.Message.ThreadId, attachment.Message.Id, userId.Value, ct)) return NotFound();
-        if (_productStorageReader is not null)
-        {
-            var managed = await _productStorageReader.OpenReadAsync(LegacyStorageSources.InternalChat,
-                attachment.Id, attachment.FileName, attachment.ContentType, ct);
-            if (managed.Status == ProductStorageReadStatus.Available && managed.File is { } file)
-                return new FileStreamResult(file.Content, attachment.ContentType)
-                {
-                    FileDownloadName = attachment.FileName,
-                    EnableRangeProcessing = true,
-                };
-            if (managed.Status == ProductStorageReadStatus.Deleted) return NotFound();
-            if (managed.Status != ProductStorageReadStatus.Legacy)
-                return StatusCode(StatusCodes.Status503ServiceUnavailable,
-                    new { message = "Проверенная копия вложения временно недоступна. Повторите скачивание позже." });
-        }
-        var path = AttachmentPath(attachment.Message.ThreadId, attachment.StoredFileName);
-        if (!System.IO.File.Exists(path)) return NotFound();
-        return PhysicalFile(path, attachment.ContentType, attachment.FileName, enableRangeProcessing: true);
+        if (_productStorageReader is null) return DownloadLegacyAttachment(attachment);
+
+        var read = await _productStorageReader.OpenReadAsync(LegacyStorageSources.InternalChat,
+            attachment.Id, attachment.FileName, attachment.ContentType, ct);
+        return await CompleteAttachmentDownloadAsync(attachment, read, userId.Value, ct);
     }
 
     [HttpPost("messages/{messageId:int}/task")]
@@ -1042,6 +1029,57 @@ public sealed partial class InternalChatController : ControllerBase
 
     private Task<bool> IsMemberAsync(int threadId, int userId, CancellationToken ct)
         => ActiveAuthorizedMembers().AnyAsync(member => member.ThreadId == threadId && member.UserId == userId, ct);
+
+    private async Task<IActionResult> CompleteAttachmentDownloadAsync(
+        InternalChatAttachment attachment, ProductStorageReadResult read, int userId, CancellationToken ct)
+    {
+        var handedOff = false;
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            // OpenReadAsync may await storage I/O before choosing the managed copy or the legacy path.
+            var members = ActiveAuthorizedMembers()
+                .Where(member => member.ThreadId == attachment.Message.ThreadId && member.UserId == userId);
+            var scope = await _db.InternalChatAttachments.AsNoTracking()
+                .Where(item => item.Id == attachment.Id && item.MessageId == attachment.MessageId
+                    && item.Message.ThreadId == attachment.Message.ThreadId && item.Message.DeletedAt == null
+                    && item.FileName == attachment.FileName && item.StoredFileName == attachment.StoredFileName
+                    && item.ContentType == attachment.ContentType && item.Size == attachment.Size)
+                .Select(item => new
+                {
+                    IsMember = members.Any(),
+                    IsVisible = members.Any(member => item.MessageId > (member.HistoryHiddenThroughMessageId ?? 0)),
+                }).SingleOrDefaultAsync(ct);
+            if (scope is null) return NotFound();
+            if (!scope.IsMember) return Forbid();
+            if (!scope.IsVisible) return NotFound();
+
+            if (read.Status == ProductStorageReadStatus.Deleted) return NotFound();
+            if (read.Status == ProductStorageReadStatus.Legacy) return DownloadLegacyAttachment(attachment);
+            if (read.Status != ProductStorageReadStatus.Available || read.File is not { } file)
+                return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                    new { message = "Проверенная копия вложения временно недоступна. Повторите скачивание позже." });
+
+            var result = new FileStreamResult(file.Content, attachment.ContentType)
+            {
+                FileDownloadName = attachment.FileName,
+                EnableRangeProcessing = true,
+            };
+            handedOff = true;
+            return result;
+        }
+        finally
+        {
+            if (!handedOff && read.File is { } unused) await unused.DisposeAsync();
+        }
+    }
+
+    private IActionResult DownloadLegacyAttachment(InternalChatAttachment attachment)
+    {
+        var path = AttachmentPath(attachment.Message.ThreadId, attachment.StoredFileName);
+        if (!System.IO.File.Exists(path)) return NotFound();
+        return PhysicalFile(path, attachment.ContentType, attachment.FileName, enableRangeProcessing: true);
+    }
 
     private async Task<InternalChatMessage?> LoadMessageAsync(int messageId, CancellationToken ct)
         => await _db.InternalChatMessages.AsNoTracking()

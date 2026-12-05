@@ -1016,7 +1016,7 @@
 | POST | api/internal-chat/threads/{threadId:int}/read | InternalChatController | MarkRead | backend/Controllers/InternalChatController.cs:895 | [Authorize] | да | нет |
 | PUT | api/internal-chat/threads/{threadId:int}/notification-mode | InternalChatController | SetNotificationMode | backend/Controllers/InternalChatController.cs:923 | [Authorize] | нет | нет |
 | GET | api/internal-chat/attachments/{attachmentId:int} | InternalChatController | DownloadAttachment | backend/Controllers/InternalChatController.cs:939 | [Authorize] | да | нет |
-| POST | api/internal-chat/messages/{messageId:int}/task | InternalChatController | CreateTaskFromMessage | backend/Controllers/InternalChatController.cs:970 | [Authorize] | да | нет |
+| POST | api/internal-chat/messages/{messageId:int}/task | InternalChatController | CreateTaskFromMessage | backend/Controllers/InternalChatController.cs:957 | [Authorize] | да | нет |
 | GET | threads/{threadId:int}/history-visibility | InternalChatController | GetHistoryVisibility | backend/Controllers/InternalChatHistoryController.cs:14 | не задано | да | нет |
 | PUT | threads/{threadId:int}/history-visibility | InternalChatController | SetHistoryVisibility | backend/Controllers/InternalChatHistoryController.cs:38 | не задано | да | нет |
 | GET | threads/{threadId:int}/sends/{clientRequestId:guid} | InternalChatController | GetSendStatus | backend/Controllers/InternalChatSendController.cs:12 | не задано | да | нет |
