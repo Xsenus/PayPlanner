@@ -24,7 +24,7 @@ describe('ElectronicSignatureModal', () => {
       defaultSignatureType: 'qualified',
       defaultSigningOrder: 'sequential',
       defaultArchiveRetentionYears: 10,
-      providers: [{ name: 'KonturDiadoc', enabled: false }],
+      providers: [{ name: 'KonturDiadoc', enabled: false }, { name: 'Sbis', enabled: false }],
     });
     apiServiceMock.getElectronicSignatureRecipients.mockResolvedValue([
       { id: 7, displayName: 'Иван Иванов', email: 'ivan@example.test', accountType: 'client', isRepresentative: false },
@@ -48,6 +48,20 @@ describe('ElectronicSignatureModal', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Подготовить неизменяемую версию' }));
     };
     const props = () => ({ documentType: 'invoice' as const, documentId: 15, documentName: 'Счёт 15', clientId: 3, ownerScope: 'actor7:export', preparePdf: vi.fn().mockResolvedValue(pdf), onClose: vi.fn() });
+
+    it('locks signing parameters while the confirmed PDF is being generated', async () => {
+      const pending = deferred<Blob>();
+      render(<ElectronicSignatureModal {...props()} preparePdf={() => pending.promise} />);
+      await start();
+
+      expect(screen.getByText('УКЭП', { selector: 'span' }).closest('button')?.matches(':disabled')).toBe(true);
+      expect(screen.getByLabelText('Требуется МЧД').matches(':disabled')).toBe(true);
+      expect(screen.getByLabelText(/Подтверждаю выбранную неизменяемую PDF-версию/).matches(':disabled')).toBe(true);
+
+      await act(async () => pending.resolve(pdf));
+      expect(apiServiceMock.prepareElectronicSignatureEnvelope).toHaveBeenCalledOnce();
+      expect(screen.getByLabelText('Требуется МЧД').matches(':disabled')).toBe(false);
+    });
 
     it.each(['close', 'document', 'client', 'rights', 'session', 'unmount'] as const)('stops before envelope creation on %s', async change => {
       const pending = deferred<Blob>(); const current = { ...props(), preparePdf: vi.fn(() => pending.promise) };
@@ -135,21 +149,56 @@ describe('ElectronicSignatureModal', () => {
     expect(await screen.findByText(/Отправка останется выключенной/)).toBeTruthy();
   });
 
-  it.each(['signers', 'signing order'] as const)('requires fresh confirmation when %s change', async change => {
+  it.each([
+    ['signers', { signerAccountIds: [7, 8] }],
+    ['signing order', { signingOrder: 'parallel' }],
+    ['signature type', { signatureType: 'simple' }],
+    ['provider', { provider: 'Sbis' }],
+    ['archive term', { archiveRetentionYears: 75 }],
+    ['power of attorney requirement', { requiresMachineReadablePowerOfAttorney: false, powerOfAttorneyReference: undefined }],
+    ['power of attorney reference', { requiresMachineReadablePowerOfAttorney: true, powerOfAttorneyReference: 'TEST-2' }],
+  ] as const)('requires fresh confirmation when %s changes', async (change, expectedSettings) => {
     const pdf = new Blob(['%PDF-1.7'], { type: 'application/pdf' });
     const preparePdf = vi.fn().mockResolvedValue(pdf);
     render(<ElectronicSignatureModal documentType="invoice" documentId={15} documentName="Счёт 15" clientId={3} preparePdf={preparePdf} onClose={() => undefined} />);
 
     fireEvent.click(await screen.findByText('Иван Иванов'));
+    const powerOfAttorney = screen.getByLabelText('Требуется МЧД');
+    if (change.startsWith('power of attorney')) {
+      fireEvent.click(powerOfAttorney);
+      fireEvent.change(screen.getByPlaceholderText('Номер или ссылка МЧД'), { target: { value: 'TEST-1' } });
+    }
     const confirmation = screen.getByLabelText(/Подтверждаю выбранную неизменяемую PDF-версию/) as HTMLInputElement;
     fireEvent.click(confirmation);
     expect(confirmation.checked).toBe(true);
 
-    if (change === 'signers') {
-      fireEvent.click(screen.getByText('Анна Петрова'));
-    } else {
-      fireEvent.click(screen.getByText('Последовательно', { selector: 'span' }));
-      fireEvent.click(await screen.findByRole('option', { name: 'Параллельно' }));
+    async function select(current: string, next: string) {
+      fireEvent.click(screen.getByText(current, { selector: 'span' }));
+      fireEvent.click(await screen.findByRole('option', { name: next }));
+    }
+
+    switch (change) {
+      case 'signers':
+        fireEvent.click(screen.getByText('Анна Петрова'));
+        break;
+      case 'signing order':
+        await select('Последовательно', 'Параллельно');
+        break;
+      case 'signature type':
+        await select('УКЭП', 'ПЭП');
+        break;
+      case 'provider':
+        await select('KonturDiadoc — выключен', 'Sbis — выключен');
+        break;
+      case 'archive term':
+        await select('10 лет', '75 лет');
+        break;
+      case 'power of attorney requirement':
+        fireEvent.click(powerOfAttorney);
+        break;
+      case 'power of attorney reference':
+        fireEvent.change(screen.getByPlaceholderText('Номер или ссылка МЧД'), { target: { value: 'TEST-2' } });
+        break;
     }
 
     const prepare = screen.getByRole('button', { name: 'Подготовить неизменяемую версию' });
@@ -165,8 +214,7 @@ describe('ElectronicSignatureModal', () => {
       15,
       pdf,
       expect.objectContaining({
-        signerAccountIds: change === 'signers' ? [7, 8] : [7],
-        signingOrder: change === 'signing order' ? 'parallel' : 'sequential',
+        ...expectedSettings,
         confirmSnapshotAndSigners: true,
       }),
     ));

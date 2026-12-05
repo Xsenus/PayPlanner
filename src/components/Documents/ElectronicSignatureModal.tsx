@@ -95,15 +95,15 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
       : [...current, id]);
   };
 
-  const changeSigningOrder = (order: string) => {
-    if (order === signingOrder) return;
-    setSigningOrder(order);
+  const changePreparationSetting = <T,>(current: T, next: T, update: (value: T) => void) => {
+    if (submitting || next === current) return;
+    update(next);
     setConfirmed(false);
   };
 
   const prepare = async () => {
     if (!configuration?.preparationEnabled) return setError('Подготовка электронной подписи выключена администратором.');
-    if (signerIds.length === 0 || !confirmed) return setError('Выберите подписантов и подтвердите неизменяемую версию документа.');
+    if (signerIds.length === 0 || !confirmed) return setError('Выберите подписантов и подтвердите версию PDF и параметры подписания.');
     if (requiresMchd && !mchdReference.trim()) return setError('Укажите ссылку или номер МЧД.');
     if (loading) return;
     const operation = delivery.begin('prepare');
@@ -122,7 +122,7 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
         provider,
         archiveRetentionYears: archiveYears,
         requiresMachineReadablePowerOfAttorney: requiresMchd,
-        powerOfAttorneyReference: mchdReference.trim() || undefined,
+        powerOfAttorneyReference: requiresMchd ? mchdReference.trim() : undefined,
         confirmSnapshotAndSigners: true,
       });
       if (!operation.isCurrent()) return;
@@ -195,15 +195,55 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
         <div className="space-y-3 p-4">
           {loading ? <div className="flex items-center gap-2 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />Загрузка…</div> : null}
           {!loading && recipients.length === 0 ? <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Сначала выдайте клиенту или представителю явный доступ к делу в клиентском кабинете.</div> : null}
-          {recipients.length > 0 ? <section className="rounded-xl border border-slate-200 p-3"><h3 className="text-sm font-semibold text-slate-800">Подписанты</h3><div className="mt-2 grid gap-2 sm:grid-cols-2">{recipients.map((item) => <label key={item.id} className="flex items-start gap-2 rounded-lg bg-slate-50 p-2 text-sm"><SystemCheckbox checked={signerIds.includes(item.id)} onChange={() => toggleSigner(item.id)} /><span><strong className="block text-slate-800">{item.displayName}</strong><span className="text-xs text-slate-500">{item.email} · {item.isRepresentative ? 'представитель' : 'клиент'}</span></span></label>)}</div></section> : null}
-          <section className="grid gap-3 rounded-xl border border-slate-200 p-3 sm:grid-cols-2">
-            <label className="text-xs font-semibold text-slate-600">Вид подписи<SystemSelect value={signatureType} onChange={(event) => setSignatureType(event.target.value)} className="mt-1 w-full"><option value="simple">ПЭП</option><option value="enhanced-unqualified">НЭП</option><option value="qualified">УКЭП</option></SystemSelect></label>
-            <label className="text-xs font-semibold text-slate-600">Порядок<SystemSelect value={signingOrder} onChange={(event) => changeSigningOrder(event.target.value)} className="mt-1 w-full"><option value="sequential">Последовательно</option><option value="parallel">Параллельно</option></SystemSelect></label>
-            <label className="text-xs font-semibold text-slate-600">Провайдер<SystemSelect value={provider} onChange={(event) => setProvider(event.target.value)} className="mt-1 w-full">{configuration?.providers.map((item) => <option key={item.name} value={item.name}>{item.name}{item.enabled ? '' : ' — выключен'}</option>)}</SystemSelect></label>
-            <label className="text-xs font-semibold text-slate-600">Архив<SystemSelect value={String(archiveYears)} onChange={(event) => setArchiveYears(Number(event.target.value))} className="mt-1 w-full"><option value="5">5 лет</option><option value="10">10 лет</option><option value="75">75 лет</option></SystemSelect></label>
-          </section>
-          <section className="rounded-xl border border-slate-200 p-3"><label className="flex items-center gap-2 text-sm font-medium text-slate-700"><SystemCheckbox checked={requiresMchd} onChange={() => setRequiresMchd((value) => !value)} />Требуется МЧД</label>{requiresMchd ? <input value={mchdReference} onChange={(event) => setMchdReference(event.target.value)} placeholder="Номер или ссылка МЧД" className="mt-2 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" /> : null}</section>
-          <label className="flex items-start gap-2 rounded-xl border border-blue-100 bg-blue-50 p-3 text-sm text-blue-900"><SystemCheckbox checked={confirmed} onChange={() => setConfirmed((value) => !value)} /><span>Подтверждаю выбранную неизменяемую PDF-версию и порядок подписантов. Статус документа не станет «Подписан» без проверенных криптографических артефактов.</span></label>
+          <fieldset className="min-w-0 space-y-3" disabled={submitting || loading}>
+            {recipients.length > 0 ? <section className="rounded-xl border border-slate-200 p-3"><h3 className="text-sm font-semibold text-slate-800">Подписанты</h3><div className="mt-2 grid gap-2 sm:grid-cols-2">{recipients.map((item) => <label key={item.id} className="flex items-start gap-2 rounded-lg bg-slate-50 p-2 text-sm"><SystemCheckbox checked={signerIds.includes(item.id)} onChange={() => toggleSigner(item.id)} /><span><strong className="block text-slate-800">{item.displayName}</strong><span className="text-xs text-slate-500">{item.email} · {item.isRepresentative ? 'представитель' : 'клиент'}</span></span></label>)}</div></section> : null}
+            <section className="grid gap-3 rounded-xl border border-slate-200 p-3 sm:grid-cols-2">
+              <label className="text-xs font-semibold text-slate-600">
+                Вид подписи
+                <SystemSelect value={signatureType} onChange={(event) => changePreparationSetting(signatureType, event.target.value, setSignatureType)} className="mt-1 w-full">
+                  <option value="simple">ПЭП</option>
+                  <option value="enhanced-unqualified">НЭП</option>
+                  <option value="qualified">УКЭП</option>
+                </SystemSelect>
+              </label>
+              <label className="text-xs font-semibold text-slate-600">
+                Порядок
+                <SystemSelect value={signingOrder} onChange={(event) => changePreparationSetting(signingOrder, event.target.value, setSigningOrder)} className="mt-1 w-full">
+                  <option value="sequential">Последовательно</option>
+                  <option value="parallel">Параллельно</option>
+                </SystemSelect>
+              </label>
+              <label className="text-xs font-semibold text-slate-600">
+                Провайдер
+                <SystemSelect value={provider} onChange={(event) => changePreparationSetting(provider, event.target.value, setProvider)} className="mt-1 w-full">
+                  {configuration?.providers.map((item) => <option key={item.name} value={item.name}>{item.name}{item.enabled ? '' : ' — выключен'}</option>)}
+                </SystemSelect>
+              </label>
+              <label className="text-xs font-semibold text-slate-600">
+                Архив
+                <SystemSelect value={String(archiveYears)} onChange={(event) => changePreparationSetting(archiveYears, Number(event.target.value), setArchiveYears)} className="mt-1 w-full">
+                  <option value="5">5 лет</option>
+                  <option value="10">10 лет</option>
+                  <option value="75">75 лет</option>
+                </SystemSelect>
+              </label>
+            </section>
+            <section className="rounded-xl border border-slate-200 p-3">
+              <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
+                <SystemCheckbox checked={requiresMchd} onChange={(event) => changePreparationSetting(requiresMchd, event.target.checked, setRequiresMchd)} />
+                Требуется МЧД
+              </label>
+              {requiresMchd ? (
+                <input
+                  value={mchdReference}
+                  onChange={(event) => changePreparationSetting(mchdReference, event.target.value, setMchdReference)}
+                  placeholder="Номер или ссылка МЧД"
+                  className="mt-2 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                />
+              ) : null}
+            </section>
+            <label className="flex items-start gap-2 rounded-xl border border-blue-100 bg-blue-50 p-3 text-sm text-blue-900"><SystemCheckbox checked={confirmed} onChange={() => setConfirmed((value) => !value)} /><span>Подтверждаю выбранную неизменяемую PDF-версию, подписантов и параметры подписания. Статус «Подписано» требует проверки криптографических артефактов.</span></label>
+          </fieldset>
           {!configuration?.enabled ? <div className="flex gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600"><ShieldCheck className="h-4 w-4 shrink-0" />Внешняя отправка безопасно выключена. Можно подготовить снимок, но он не покинет CRM до подключения официального провайдера.</div> : null}
           {error ? <div className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{error}</div> : null}{success ? <div className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-700">{success}</div> : null}
           <button type="button" disabled={submitting || loading || recipients.length === 0} onClick={() => void prepare()} className="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">{submitting ? 'Подготовка…' : 'Подготовить неизменяемую версию'}</button>
