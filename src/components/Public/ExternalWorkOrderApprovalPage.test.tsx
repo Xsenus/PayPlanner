@@ -1,14 +1,23 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ApiHttpFailure } from '../../services/api';
 import { apiServiceMock, resetApiServiceMock } from '../../test/apiMock';
 import { ExternalWorkOrderApprovalPage } from './ExternalWorkOrderApprovalPage';
 
-vi.mock('../../services/api', async () => ({
+vi.mock('../../services/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../services/api')>()),
   apiService: (await import('../../test/apiMock')).apiServiceMock,
 }));
 
 const PUBLIC_ID = '11111111-1111-4111-8111-111111111111';
+const TOKEN_KEY = `pp:external-work-order:${PUBLIC_ID}`;
+
+async function approve() {
+  fireEvent.change(await screen.findByLabelText('Код из письма'), { target: { value: '123456' } });
+  fireEvent.click(screen.getByLabelText(/Я проверил/));
+  fireEvent.click(screen.getByRole('button', { name: 'Согласовать' }));
+}
 
 describe('ExternalWorkOrderApprovalPage', () => {
   beforeEach(() => {
@@ -108,6 +117,79 @@ describe('ExternalWorkOrderApprovalPage', () => {
       comment: '',
     });
     expect(screen.queryByRole('button', { name: 'Согласовать' })).toBeNull();
+  });
+
+  it.each([
+    [new TypeError('Failed to fetch'), 'approved', 'Заказ-наряд согласован'],
+    [new ApiHttpFailure(409, 'HTTP 409 - Уже принято решение.'), 'rejected', 'Заказ-наряд отклонён'],
+  ] as const)('shows the saved decision after %s', async (error, decision, title) => {
+    apiServiceMock.decidePublicWorkOrderApproval.mockRejectedValueOnce(error);
+    render(<ExternalWorkOrderApprovalPage />);
+    await screen.findByText('Заказ-наряд');
+    const opened = await apiServiceMock.openPublicWorkOrderApproval.mock.results[0].value;
+    apiServiceMock.openPublicWorkOrderApproval.mockResolvedValueOnce({
+      ...opened,
+      status: decision,
+      decision,
+      decisionComment: 'Сохранённое решение',
+      decisionAt: '2026-07-31T05:00:00Z',
+    });
+
+    await approve();
+
+    expect(await screen.findByText(title)).toBeTruthy();
+    expect(screen.getByText('Сохранённое решение')).toBeTruthy();
+    expect(apiServiceMock.decidePublicWorkOrderApproval).toHaveBeenCalledTimes(1);
+    expect(apiServiceMock.openPublicWorkOrderApproval).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('button', { name: 'Согласовать' })).toBeNull();
+    expect(sessionStorage.getItem(TOKEN_KEY)).toBeNull();
+  });
+
+  it('keeps decisions disabled until an unavailable status can be checked', async () => {
+    apiServiceMock.decidePublicWorkOrderApproval.mockResolvedValueOnce(undefined);
+    render(<ExternalWorkOrderApprovalPage />);
+    await screen.findByText('Заказ-наряд');
+    apiServiceMock.openPublicWorkOrderApproval.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await approve();
+
+    const retry = await screen.findByRole('button', { name: 'Проверить статус решения' }) as HTMLButtonElement;
+    const submit = screen.getByRole('button', { name: 'Согласовать' }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    fireEvent.click(submit);
+    expect(apiServiceMock.decidePublicWorkOrderApproval).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(retry);
+    expect(await screen.findByText('Решение пока не сохранено. Можно повторить отправку.')).toBeTruthy();
+    expect(submit.disabled).toBe(false);
+    expect(apiServiceMock.openPublicWorkOrderApproval).toHaveBeenCalledTimes(3);
+    expect(apiServiceMock.decidePublicWorkOrderApproval).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the decision form if the status check finds a revoked link', async () => {
+    apiServiceMock.decidePublicWorkOrderApproval.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    render(<ExternalWorkOrderApprovalPage />);
+    await screen.findByText('Заказ-наряд');
+    apiServiceMock.openPublicWorkOrderApproval.mockRejectedValueOnce(new ApiHttpFailure(404, 'HTTP 404 - Ссылка недоступна.'));
+
+    await approve();
+
+    expect(await screen.findByText('Заказ-наряд недоступен')).toBeTruthy();
+    expect(screen.getByText('Ссылка недоступна.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Согласовать' })).toBeNull();
+    expect(sessionStorage.getItem(TOKEN_KEY)).toBeNull();
+    expect(apiServiceMock.decidePublicWorkOrderApproval).toHaveBeenCalledTimes(1);
+  });
+
+  it('handles an incorrect confirmation code without checking or resending the decision', async () => {
+    apiServiceMock.decidePublicWorkOrderApproval.mockRejectedValueOnce(new ApiHttpFailure(400, 'HTTP 400 - Неверный код подтверждения.'));
+    render(<ExternalWorkOrderApprovalPage />);
+
+    await approve();
+
+    expect(await screen.findByText('Неверный код подтверждения.')).toBeTruthy();
+    expect(apiServiceMock.openPublicWorkOrderApproval).toHaveBeenCalledTimes(1);
+    expect(apiServiceMock.decidePublicWorkOrderApproval).toHaveBeenCalledTimes(1);
+    expect(sessionStorage.getItem(TOKEN_KEY)).toBe('safe-token');
   });
 
   it('downloads only an explicitly listed attachment through a short-lived grant', async () => {

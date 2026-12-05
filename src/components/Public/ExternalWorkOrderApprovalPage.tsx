@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Clock3, Download, FileCheck2, Loader2, Paperclip, RotateCcw, XCircle } from 'lucide-react';
 
-import { apiService } from '../../services/api';
+import { useAsyncOperationOwner } from '../../hooks/useAsyncOperationOwner';
+import { ApiHttpFailure, apiService } from '../../services/api';
 import type { PublicWorkOrderApproval, WorkOrderApprovalDecision } from '../../types';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { getExternalWorkOrderApprovalPublicId } from '../../utils/externalWorkOrderApprovalRoute';
@@ -12,6 +13,10 @@ const decisionPresentation = {
   revision_requested: { icon: RotateCcw, title: 'Заказ-наряд возвращён с замечаниями', panel: 'border-amber-200 bg-amber-50', iconColor: 'text-amber-600' },
   rejected: { icon: XCircle, title: 'Заказ-наряд отклонён', panel: 'border-rose-200 bg-rose-50', iconColor: 'text-rose-600' },
 };
+
+function isFinalDecision(status: string): status is WorkOrderApprovalDecision {
+  return status === 'approved' || status === 'revision_requested' || status === 'rejected';
+}
 
 function formatMoney(value: number, currency: string) {
   return new Intl.NumberFormat('ru-RU', {
@@ -44,16 +49,21 @@ function readToken(publicId: string) {
 export function ExternalWorkOrderApprovalPage() {
   const publicId = useMemo(() => getExternalWorkOrderApprovalPublicId(), []);
   const [token] = useState(() => readToken(publicId));
+  const { capture, isCurrent } = useAsyncOperationOwner(publicId);
+  const decisionInFlight = useRef(false);
   const [approval, setApproval] = useState<PublicWorkOrderApproval | null>(null);
   const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState<WorkOrderApprovalDecision | null>(null);
+  const [submitting, setSubmitting] = useState<WorkOrderApprovalDecision | 'check' | null>(null);
+  const [decisionCheckRequired, setDecisionCheckRequired] = useState(false);
   const [otp, setOtp] = useState('');
   const [comment, setComment] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<string | null>(null);
+  const tokenStorageKey = `pp:external-work-order:${publicId}`;
 
   useEffect(() => {
+    const epoch = capture();
     document.title = 'Согласование заказ-наряда';
     if (!publicId || !token) {
       setError('Ссылка недействительна или больше недоступна.');
@@ -62,12 +72,68 @@ export function ExternalWorkOrderApprovalPage() {
     }
 
     apiService.openPublicWorkOrderApproval(publicId, token)
-      .then(setApproval)
-      .catch((err) => setError(extractDisplayErrorMessage(err, 'Не удалось открыть заказ-наряд.')))
-      .finally(() => setLoading(false));
-  }, [publicId, token]);
+      .then((result) => {
+        if (!isCurrent(epoch)) return;
+        setApproval(result);
+        if (isFinalDecision(result.status)) sessionStorage.removeItem(tokenStorageKey);
+      })
+      .catch((err) => {
+        if (isCurrent(epoch)) setError(extractDisplayErrorMessage(err, 'Не удалось открыть заказ-наряд.'));
+      })
+      .finally(() => { if (isCurrent(epoch)) setLoading(false); });
+  }, [capture, isCurrent, publicId, token, tokenStorageKey]);
+
+  const forgetToken = () => sessionStorage.removeItem(tokenStorageKey);
+
+  const closeUnavailable = (message: string) => {
+    forgetToken();
+    setApproval(null);
+    setError(message);
+  };
+
+  const checkDecision = async (epoch: number) => {
+    setSubmitting('check');
+    setDecisionCheckRequired(true);
+    setError(null);
+    try {
+      const latest = await apiService.openPublicWorkOrderApproval(publicId, token);
+      if (!isCurrent(epoch)) return;
+      if (latest?.publicId?.toLowerCase() !== publicId.toLowerCase()) {
+        throw new Error('Получен ответ по другой версии заказ-наряда.');
+      }
+      if (isFinalDecision(latest.status) && latest.status === latest.decision) {
+        setApproval(latest);
+        forgetToken();
+      } else if (latest.status === 'pending' || latest.status === 'opened') {
+        setError('Решение пока не сохранено. Можно повторить отправку.');
+      } else {
+        throw new Error('Не удалось подтвердить состояние заказ-наряда.');
+      }
+      setDecisionCheckRequired(false);
+    } catch (err) {
+      if (!isCurrent(epoch)) return;
+      if (err instanceof ApiHttpFailure && err.status === 404) {
+        closeUnavailable(extractDisplayErrorMessage(err, 'Ссылка недействительна или больше недоступна.'));
+      } else {
+        setError('Не удалось проверить решение. Проверьте статус ещё раз.');
+      }
+    }
+  };
+
+  const retryDecisionCheck = async () => {
+    if (decisionInFlight.current) return;
+    const epoch = capture();
+    decisionInFlight.current = true;
+    try {
+      await checkDecision(epoch);
+    } finally {
+      decisionInFlight.current = false;
+      if (isCurrent(epoch)) setSubmitting(null);
+    }
+  };
 
   const decide = async (decision: WorkOrderApprovalDecision) => {
+    if (decisionInFlight.current || decisionCheckRequired) return;
     if (!confirmed) {
       setError('Подтвердите, что вы проверили состав и сумму заказ-наряда.');
       return;
@@ -81,6 +147,8 @@ export function ExternalWorkOrderApprovalPage() {
       return;
     }
 
+    const epoch = capture();
+    decisionInFlight.current = true;
     setError(null);
     setSubmitting(decision);
     try {
@@ -90,6 +158,11 @@ export function ExternalWorkOrderApprovalPage() {
         decision,
         comment: comment.trim(),
       });
+      if (!isCurrent(epoch)) return;
+      if (result?.status !== decision || result.decision !== decision) {
+        await checkDecision(epoch);
+        return;
+      }
       setApproval((current) => current ? {
         ...current,
         status: result.status,
@@ -97,11 +170,19 @@ export function ExternalWorkOrderApprovalPage() {
         decisionComment: result.comment,
         decisionAt: result.decisionAt,
       } : current);
-      sessionStorage.removeItem(`pp:external-work-order:${publicId}`);
+      forgetToken();
     } catch (err) {
-      setError(extractDisplayErrorMessage(err, 'Не удалось сохранить решение.'));
+      if (!isCurrent(epoch)) return;
+      if (!(err instanceof ApiHttpFailure) || err.status === 409 || err.status >= 500) {
+        await checkDecision(epoch);
+      } else if (err.status === 404) {
+        closeUnavailable(extractDisplayErrorMessage(err, 'Ссылка недействительна или больше недоступна.'));
+      } else {
+        setError(extractDisplayErrorMessage(err, 'Не удалось сохранить решение.'));
+      }
     } finally {
-      setSubmitting(null);
+      decisionInFlight.current = false;
+      if (isCurrent(epoch)) setSubmitting(null);
     }
   };
 
@@ -148,9 +229,9 @@ export function ExternalWorkOrderApprovalPage() {
 
   const snapshot = approval.snapshot;
   const status = approval.status;
-  const outcome = status === 'approved' || status === 'revision_requested' || status === 'rejected'
-    ? decisionPresentation[status] : null;
+  const outcome = isFinalDecision(status) ? decisionPresentation[status] : null;
   const OutcomeIcon = outcome?.icon;
+  const decisionDisabled = Boolean(submitting) || decisionCheckRequired;
 
   return (
     <main className="min-h-screen bg-slate-50 px-3 py-5 sm:px-5">
@@ -237,6 +318,7 @@ export function ExternalWorkOrderApprovalPage() {
                 Код из письма
                 <input
                   value={otp}
+                  disabled={decisionDisabled}
                   onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))}
                   inputMode="numeric"
                   autoComplete="one-time-code"
@@ -247,6 +329,7 @@ export function ExternalWorkOrderApprovalPage() {
                 Замечания
                 <textarea
                   value={comment}
+                  disabled={decisionDisabled}
                   onChange={(event) => setComment(event.target.value)}
                   maxLength={2000}
                   rows={3}
@@ -256,29 +339,35 @@ export function ExternalWorkOrderApprovalPage() {
               </label>
             </div>
             <label className="mt-3 flex items-start gap-2 text-sm text-slate-700">
-              <SystemCheckbox type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} className="mt-0.5 h-4 w-4 rounded border-slate-300" />
+              <SystemCheckbox type="checkbox" checked={confirmed} disabled={decisionDisabled} onChange={(event) => setConfirmed(event.target.checked)} className="mt-0.5 h-4 w-4 rounded border-slate-300" />
               Я проверил(а) состав услуг, сроки и итоговую сумму этой версии заказ-наряда.
             </label>
             {error ? <div role="alert" className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div> : null}
+            {decisionCheckRequired ? (
+              <button type="button" disabled={Boolean(submitting)} onClick={() => void retryDecisionCheck()}
+                className="mt-3 rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 disabled:opacity-50">
+                {submitting === 'check' ? 'Проверяем решение…' : 'Проверить статус решения'}
+              </button>
+            ) : null}
             <div className="mt-4 grid gap-2 sm:grid-cols-3">
               <button
                 type="button"
                 onClick={() => void decide('rejected')}
-                disabled={Boolean(submitting)}
+                disabled={decisionDisabled}
                 className="inline-flex items-center justify-center gap-2 rounded-lg border border-rose-300 px-4 py-2.5 text-sm font-semibold text-rose-800 hover:bg-rose-50 disabled:opacity-50">
                 {submitting === 'rejected' ? <Loader2 className="h-4 w-4 animate-spin" /> : <XCircle className="h-4 w-4" />} Отклонить
               </button>
               <button
                 type="button"
                 onClick={() => void decide('revision_requested')}
-                disabled={Boolean(submitting)}
+                disabled={decisionDisabled}
                 className="inline-flex items-center justify-center gap-2 rounded-lg border border-amber-300 px-4 py-2.5 text-sm font-semibold text-amber-800 hover:bg-amber-50 disabled:opacity-50">
                 {submitting === 'revision_requested' ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />} Вернуть с замечаниями
               </button>
               <button
                 type="button"
                 onClick={() => void decide('approved')}
-                disabled={Boolean(submitting)}
+                disabled={decisionDisabled}
                 className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">
                 {submitting === 'approved' ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />} Согласовать
               </button>
