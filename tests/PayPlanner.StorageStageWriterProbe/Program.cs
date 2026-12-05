@@ -52,7 +52,7 @@ internal static class StageWriterProbe
             throw new InvalidOperationException("Owned local copy unexpectedly passed its pause.");
         }
         if (args.Length != 3 || args[0] is not ("sqlite" or "postgres")
-            || args[2] is not ("missing" or "partial" or "complete" or "checkpoint-empty" or "checkpoint-planned" or "checkpoint-complete" or "checkpoint-partial-first" or "checkpoint-partial-next" or "generated-planned" or "generated-partial-next" or "original-empty" or "original-planned" or "original-complete" or "original-partial-first" or "original-partial-next" or "original-metrics" or "evidence-partial-first" or "evidence-partial-next" or "evidence-metrics" or "pdf-partial-first" or "pdf-partial-next" or "pdf-metrics" or "pdf-after-settlement" or "pdf-before-move" or "pdf-before-registration"))
+            || args[2] is not ("missing" or "partial" or "complete" or "checkpoint-empty" or "checkpoint-planned" or "checkpoint-complete" or "checkpoint-partial-first" or "checkpoint-partial-next" or "generated-planned" or "generated-partial-next" or "compatibility-writing" or "compatibility-published" or "original-empty" or "original-planned" or "original-complete" or "original-partial-first" or "original-partial-next" or "original-metrics" or "evidence-partial-first" or "evidence-partial-next" or "evidence-metrics" or "pdf-partial-first" or "pdf-partial-next" or "pdf-metrics" or "pdf-after-settlement" or "pdf-before-move" or "pdf-before-registration"))
             throw new ArgumentException("Owned stage probe arguments are invalid.");
         var root = ValidateRoot(args[1]);
         var name = Path.GetFileName(root);
@@ -86,8 +86,37 @@ internal static class StageWriterProbe
         List<IStorageProvider> probeProviders = [new LocalStorageProvider(environment, configuration)];
         if (args[2].StartsWith("evidence-", StringComparison.Ordinal) || args[2].StartsWith("pdf-", StringComparison.Ordinal))
             probeProviders.Add(new LegacyLocalStorageProvider(environment, configuration));
+        var compatibility = args[2] is "compatibility-writing" or "compatibility-published";
+        if (compatibility) probeProviders.Add(new LegacyLocalStorageProvider(environment, configuration));
         var registry = new StorageProviderRegistry(probeProviders);
         var stages = new StorageStageCapacityService(db, registry, options, environment, configuration);
+        if (compatibility)
+        {
+            var directory = Path.Combine(ApplicationFileStoragePaths.ResolveRoot(environment, configuration),
+                "case-documents", "1");
+            Directory.CreateDirectory(directory);
+            var temporary = Path.Combine(directory, "compatibility.tmp");
+            var destination = Path.Combine(directory, "compatibility.pdf");
+            var bytes = new byte[81921];
+            Array.Fill(bytes, (byte)0x5a);
+            var reservation = await stages.ReserveCompatibilityAsync("case-document:1:1:owned-probe:compat",
+                temporary, bytes.Length, "files", default);
+            var compatibilityTicket = reservation.Ticket ?? throw new InvalidOperationException(reservation.Error);
+            try
+            {
+                using Stream input = args[2] == "compatibility-writing"
+                    ? new PausedLocalCopyInput(root, bytes[..^1], () => WriteCheckpointReadyAsync(root, compatibilityTicket))
+                    : new MemoryStream(bytes, writable: false);
+                await ExclusiveUploadFileWriter.PublishVerifiedCopyAsync(input, temporary, destination,
+                    bytes.Length, Convert.ToHexString(SHA256.HashData(bytes)), default);
+                if (args[2] == "compatibility-writing")
+                    throw new InvalidOperationException("Owned compatibility copy unexpectedly passed its pause.");
+                await WriteCheckpointReadyAsync(root, compatibilityTicket);
+                await Task.Delay(Timeout.Infinite);
+            }
+            finally { await compatibilityTicket.CloseWriterAsync(); }
+            return;
+        }
         if (args[2].StartsWith("evidence-", StringComparison.Ordinal))
         {
             var original = await File.ReadAllBytesAsync(Path.Combine(root, "evidence-owned-source.pdf"));
@@ -808,12 +837,19 @@ internal static class StageWriterProbe
             throw new InvalidOperationException("Probe mail isolation is required.");
     }
 
-    private sealed class PausedLocalCopyInput(string root) : MemoryStream(new byte[81920], writable: false)
+    private sealed class PausedLocalCopyInput(string root, byte[]? bytes = null, Func<Task>? onPause = null)
+        : MemoryStream(bytes ?? new byte[81920], writable: false)
     {
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
             var count = await base.ReadAsync(buffer, cancellationToken);
             if (count != 0) return count;
+            if (onPause is not null)
+            {
+                await onPause();
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+                return 0;
+            }
             using var process = Process.GetCurrentProcess();
             var identity = OwnedProcessIdentity.Capture(process);
             var pending = Path.Combine(root, "copy-ready.pending");
