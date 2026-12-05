@@ -9,6 +9,49 @@ afterEach(() => {
 });
 
 describe('authService', () => {
+  it('reports a connection failure during sign-in and allows one explicit retry', async () => {
+    const unavailableMessage = 'Не удалось связаться с CRM. Повторите вход через минуту.';
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ token: 'test-token', user: { id: 1 } }), {
+        headers: { 'content-type': 'application/json' },
+      }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(authService.login('user@example.test', 'test-password')).rejects.toMatchObject({
+      code: 'LoginUnavailable',
+      message: unavailableMessage,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem('pp_token')).toBeNull();
+
+    await expect(authService.login('user@example.test', 'test-password')).resolves.toMatchObject({
+      token: 'test-token',
+      user: { id: 1 },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([502, 503, 504])('reports temporary sign-in unavailability for HTTP %i', async (status) => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(new Response('<html>proxy response</html>', { status })));
+
+    await expect(authService.login('user@example.test', 'test-password')).rejects.toMatchObject({
+      code: 'LoginUnavailable',
+      message: 'Не удалось связаться с CRM. Повторите вход через минуту.',
+      status,
+    });
+  });
+
+  it.each([
+    [401, 'InvalidCredentials'],
+    [403, 'PendingApproval'],
+    [403, 'UserInactive'],
+  ] as const)('preserves the login error for HTTP %i and %s', async (status, code) => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({ code }), { status })));
+
+    await expect(authService.login('user@example.test', 'test-password')).rejects.toMatchObject({ code, status });
+  });
+
   it('reuses the photo upload key after failure without setting the multipart boundary', async () => {
     const file = new File(['photo'], 'photo.png', { type: 'image/png' });
     const fetchMock = vi.fn<typeof fetch>()

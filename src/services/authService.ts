@@ -567,6 +567,12 @@ class AuthApiService {
     const resp = await this.request<LoginResponse>('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
+    }).catch((error: unknown) => {
+      const status = isRecord(error) && typeof error.status === 'number' ? error.status : undefined;
+      if (error instanceof TypeError || status === 502 || status === 503 || status === 504) {
+        throw makeError('Не удалось связаться с CRM. Повторите вход через минуту.', 'LoginUnavailable', status);
+      }
+      throw error;
     });
 
     if (localStorage.getItem(SESSION_EPOCH_KEY) !== loginEpoch) throw makeError('Сессия изменилась во время входа.');
