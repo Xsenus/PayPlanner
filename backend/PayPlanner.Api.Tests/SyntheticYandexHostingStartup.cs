@@ -33,6 +33,7 @@ public sealed class SyntheticYandexHostingStartup : IHostingStartup
     internal const string LocalFaultKey = "PAYPLANNER_SYNTHETIC_LOCAL_ACK_FAULT";
     internal const string LocalFaultFile = "owned-local-drop-next-put";
     internal const string LocalPutFile = "owned-local-put-count";
+    internal const string LocalPutPausedFile = "owned-local-put-paused";
 
     public void Configure(IWebHostBuilder builder)
     {
@@ -108,6 +109,11 @@ public sealed class SyntheticYandexHostingStartup : IHostingStartup
             await File.AppendAllTextAsync(Path.Combine(root, LocalPutFile), "put\n", ct);
             var fault = Path.Combine(root, LocalFaultFile);
             if (!File.Exists(fault)) return result;
+            if (await File.ReadAllTextAsync(fault, ct) == "pause-before-ack")
+            {
+                File.Move(fault, Path.Combine(root, LocalPutPausedFile));
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            }
             File.Delete(fault);
             return result with { Status = StorageOperationStatus.Unknown, Error = "Owned local response lost after successful file persistence." };
         }

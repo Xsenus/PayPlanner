@@ -13,10 +13,17 @@ namespace PayPlanner.Api.Tests;
 public sealed partial class ManagedCaseDocumentWireTests
 {
     [Theory]
-    [InlineData("template")]
-    [InlineData("work-order")]
-    [InlineData("court")]
-    public async Task RealHttpGeneratedReservationLostLocalAckRecoversFrozenBytesWithYandexGateAcrossRestart(string kind)
+    [InlineData("template", false, false)]
+    [InlineData("work-order", false, false)]
+    [InlineData("court", false, false)]
+    [InlineData("template", true, false)]
+    [InlineData("work-order", true, false)]
+    [InlineData("court", true, false)]
+    [InlineData("template", true, true)]
+    [InlineData("work-order", true, true)]
+    [InlineData("court", true, true)]
+    public async Task RealHttpGeneratedReservationLostLocalAckRecoversFrozenBytesWithYandexGateAcrossRestart(
+        string kind, bool stopBeforeAck, bool postgres)
     {
         SudrfCourtCaseData Court(string summary) => new()
         {
@@ -28,9 +35,10 @@ public sealed partial class ManagedCaseDocumentWireTests
                 ActDate = new DateTime(2026, 10, 1), SourceUrl = SyntheticYandexHostingStartup.CourtUrl, Summary = summary }]
         };
         await using var endpoint = await LoopbackYandexDiskEndpoint.StartAsync();
-        await using var runtime = await SyntheticWritableBackendProcess.StartAsync(template: sqliteTemplate, workerEnabled: true,
-            uploadCapacityChecks: true, yandexCopy: endpoint, courtSource: kind == "court" ? Court("Original court summary") : null,
-            localAckFault: true);
+        await using var runtime = await SyntheticWritableBackendProcess.StartAsync(
+            template: postgres ? null : sqliteTemplate, postgresTemplate: postgres ? postgresTemplate : null,
+            workerEnabled: true, uploadCapacityChecks: true, yandexCopy: endpoint,
+            courtSource: kind == "court" ? Court("Original court summary") : null, localAckFault: true);
         var caseId = await LoginAndCreateCaseAsync(runtime);
         await using (var seed = runtime.OpenDatabase())
         {
@@ -46,20 +54,38 @@ public sealed partial class ManagedCaseDocumentWireTests
             });
             await seed.SaveChangesAsync();
         }
-        await File.WriteAllTextAsync(Path.Combine(runtime.Root, SyntheticYandexHostingStartup.LocalFaultFile), "owned");
+        await File.WriteAllTextAsync(Path.Combine(runtime.Root, SyntheticYandexHostingStartup.LocalFaultFile),
+            stopBeforeAck ? "pause-before-ack" : "owned");
         var key = Guid.NewGuid();
         using (var request = new HttpRequestMessage(HttpMethod.Post, $"/api/v2/cases/{caseId}/" + (kind switch
         { "court" => "court-sync/run", "work-order" => "work-order/generate-document", _ => "documents/generate-template" })))
         {
             request.Headers.Add("X-Upload-Key", key.ToString("D"));
             if (kind == "template") request.Content = JsonContent.Create(new { templateKey = "custom", documentType = "Иск", status = "Подготовлен" });
-            using var response = await runtime.Client.SendAsync(request);
-            Assert.Equal(kind == "court" ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable, response.StatusCode);
-            if (kind == "court")
+            var generation = runtime.Client.SendAsync(request);
+            if (stopBeforeAck)
             {
-                var report = (await response.Content.ReadFromJsonAsync<CasesV2Controller.ClientCaseCourtSyncRunDto>())!;
-                Assert.True(report.SyncedFromExternalSource); Assert.Equal(1, report.CreatedProceduralDeadlines);
-                Assert.Equal(0, report.CreatedCourtActDocuments);
+                var ready = Path.Combine(runtime.Root, SyntheticYandexHostingStartup.LocalPutPausedFile);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                while (!File.Exists(ready) && !generation.IsCompleted) await Task.Delay(50, timeout.Token);
+                Assert.True(File.Exists(ready), "The child did not pause after writing the original.");
+                Assert.False(generation.IsCompleted);
+                await runtime.RestartAsync(TimeSpan.Zero);
+                await Assert.ThrowsAnyAsync<HttpRequestException>(async () =>
+                {
+                    using var unexpected = await generation;
+                });
+            }
+            else
+            {
+                using var response = await generation;
+                Assert.Equal(kind == "court" ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable, response.StatusCode);
+                if (kind == "court")
+                {
+                    var report = (await response.Content.ReadFromJsonAsync<CasesV2Controller.ClientCaseCourtSyncRunDto>())!;
+                    Assert.True(report.SyncedFromExternalSource); Assert.Equal(1, report.CreatedProceduralDeadlines);
+                    Assert.Equal(0, report.CreatedCourtActDocuments);
+                }
             }
         }
         Guid originalId; byte[] originalBytes; string originalJson;
@@ -84,7 +110,7 @@ public sealed partial class ManagedCaseDocumentWireTests
         Assert.Equal(0, endpoint.PutAttempts);
         if (kind == "court") await runtime.SetCourtSourceAsync(Court("REPLACEMENT AFTER LOCAL ACK"));
         endpoint.FailUploadLink = true;
-        await runtime.RestartAsync(TimeSpan.Zero);
+        if (!stopBeforeAck) await runtime.RestartAsync(TimeSpan.Zero);
         Assert.Equal(0, (await runtime.RunOwnedYandexWorkerAsync()).DeadLettered);
         await using (var db = runtime.OpenDatabase())
         {
@@ -100,9 +126,10 @@ public sealed partial class ManagedCaseDocumentWireTests
         await runtime.RestartAsync(TimeSpan.Zero);
         for (var attempt = 0; attempt < 5; attempt++)
         {
+            var due = DateTime.UtcNow.AddSeconds(-1);
             await using (var db = runtime.OpenDatabase())
                 await db.StorageOperations.Where(o => o.Status != StorageOperationStatuses.Succeeded && o.Status != StorageOperationStatuses.DeadLetter)
-                    .ExecuteUpdateAsync(s => s.SetProperty(o => o.NextAttemptAt, DateTime.UtcNow.AddSeconds(-1)));
+                    .ExecuteUpdateAsync(s => s.SetProperty(o => o.NextAttemptAt, due));
             Assert.Equal(0, (await runtime.RunOwnedYandexWorkerAsync()).DeadLettered);
             await using var proof = runtime.OpenDatabase(); if (await proof.ClientCaseDocuments.AnyAsync()) break;
         }
