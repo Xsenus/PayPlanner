@@ -31,7 +31,7 @@ internal static class StageWriterProbe
                 ?? throw new IOException("Native file identity is unavailable.")));
             return;
         }
-        if (args is ["local-copy", var localCopyRoot])
+        if (args is ["local-copy" or "compatibility-copy", var localCopyRoot])
         {
             var ownedRoot = ValidateRoot(localCopyRoot);
             RequireMailIsolation();
@@ -41,7 +41,14 @@ internal static class StageWriterProbe
             }).Build();
             var provider = new LocalStorageProvider(new ProbeEnvironment(ownedRoot), settings);
             using var input = new PausedLocalCopyInput(ownedRoot);
-            await provider.PutAsync(new("copy.bin", input, "application/octet-stream", 81921), default);
+            if (args[0] == "compatibility-copy")
+            {
+                var directory = Path.Combine(ownedRoot, "objects");
+                var sha = Convert.ToHexString(SHA256.HashData(new byte[81921]));
+                await ExclusiveUploadFileWriter.PublishVerifiedCopyAsync(input, Path.Combine(directory, "compatibility.tmp"),
+                    Path.Combine(directory, "copy.bin"), 81921, sha, default);
+            }
+            else await provider.PutAsync(new("copy.bin", input, "application/octet-stream", 81921), default);
             throw new InvalidOperationException("Owned local copy unexpectedly passed its pause.");
         }
         if (args.Length != 3 || args[0] is not ("sqlite" or "postgres")

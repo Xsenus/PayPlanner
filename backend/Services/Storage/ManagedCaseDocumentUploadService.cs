@@ -734,6 +734,17 @@ public sealed class ManagedCaseDocumentUploadService(PaymentContext db, IStorage
         }
         if (File.Exists(target)) { await VerifyAsync(); return; }
         if (ticket is null) throw new InvalidOperationException("Case compatibility copy requires capacity reservation.");
+        if (intent.Generation is not null)
+        {
+            await using var source = new FileStream(stage, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);
+            try
+            {
+                await ExclusiveUploadFileWriter.PublishVerifiedCopyAsync(source, ticket.AbsolutePath, target,
+                    intent.SizeBytes, intent.Sha256, ct);
+            }
+            catch (IOException) when (File.Exists(target)) { await VerifyAsync(); }
+            return;
+        }
         var ownsTemporary = false;
         try
         {

@@ -60,6 +60,47 @@ public sealed class ExclusiveUploadFileWriterTests
         finally { File.Delete(path); }
     }
 
+    [Theory]
+    [InlineData(2, true)]
+    [InlineData(3, false)]
+    [InlineData(4, true)]
+    [InlineData(3, true)]
+    public async Task VerifiedCopyPublishesOnlyMatchingBytes(int expectedSize, bool matchingChecksum)
+    {
+        var destination = OwnedPath();
+        var temporary = destination + ".tmp";
+        var bytes = new byte[] { 1, 2, 3 };
+        var checksum = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            matchingChecksum ? bytes : new byte[] { 4, 5, 6 }));
+        using var source = new MemoryStream(bytes, writable: false);
+
+        try
+        {
+            var copy = ExclusiveUploadFileWriter.PublishVerifiedCopyAsync(source, temporary, destination,
+                expectedSize, checksum, CancellationToken.None);
+            if (matchingChecksum && expectedSize == bytes.Length)
+            {
+                await copy;
+                Assert.Equal(bytes, await File.ReadAllBytesAsync(destination));
+                source.Position = 0;
+                await Assert.ThrowsAsync<IOException>(() => ExclusiveUploadFileWriter.PublishVerifiedCopyAsync(
+                    source, temporary, destination, expectedSize, checksum, CancellationToken.None));
+                Assert.Equal(bytes, await File.ReadAllBytesAsync(destination));
+            }
+            else
+            {
+                await Assert.ThrowsAsync<InvalidDataException>(() => copy);
+                Assert.False(File.Exists(destination));
+            }
+            Assert.False(File.Exists(temporary));
+        }
+        finally
+        {
+            File.Delete(destination);
+            File.Delete(temporary);
+        }
+    }
+
     private static string OwnedPath() => Path.Combine(Path.GetTempPath(),
         "pp_exclusive_upload_" + Guid.NewGuid().ToString("N") + ".bin");
 }

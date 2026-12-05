@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="PayPlanner.Api.Tests" />
+    <InternalsVisibleTo Include="PayPlanner.StorageStageWriterProbe" />
     <PackageReference Include="AWSSDK.S3" Version="4.0.23.5" />
     <PackageReference Include="ExcelDataReader.DataSet" Version="3.8.0" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="9.0.9" />

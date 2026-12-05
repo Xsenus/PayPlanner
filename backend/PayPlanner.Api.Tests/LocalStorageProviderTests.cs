@@ -9,8 +9,10 @@ namespace PayPlanner.Api.Tests;
 
 public sealed class LocalStorageProviderTests
 {
-    [Fact]
-    public async Task InterruptedLocalCopyLeavesNoUnpublishedFileOnSupportingLinuxFilesystem()
+    [Theory]
+    [InlineData("local-copy")]
+    [InlineData("compatibility-copy")]
+    public async Task InterruptedLocalCopyLeavesNoUnpublishedFileOnSupportingLinuxFilesystem(string mode)
     {
         if (!OperatingSystem.IsLinux()) return;
         await using var fixture = new Fixture("pp_stage_fence_");
@@ -27,7 +29,7 @@ public sealed class LocalStorageProviderTests
         start.Environment["Email__Enabled"] = "false";
         start.Environment["BackgroundServices__Enabled"] = "false";
         start.ArgumentList.Add(assembly);
-        start.ArgumentList.Add("local-copy");
+        start.ArgumentList.Add(mode);
         start.ArgumentList.Add(fixture.Root);
         using var worker = Process.Start(start) ?? throw new InvalidOperationException("Owned local copy worker did not start.");
         var identity = OwnedProcessIdentity.Capture(worker);
@@ -52,9 +54,19 @@ public sealed class LocalStorageProviderTests
         }
         Assert.Empty(Directory.EnumerateFileSystemEntries(storageRoot));
         var bytes = new byte[81921];
-        var retry = await fixture.Provider.PutAsync(new("copy.bin", new MemoryStream(bytes),
-            "application/octet-stream", bytes.Length), default);
-        Assert.Equal(StorageOperationStatus.Succeeded, retry.Status);
+        using var source = new MemoryStream(bytes, writable: false);
+        if (mode == "compatibility-copy")
+        {
+            var sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+            await ExclusiveUploadFileWriter.PublishVerifiedCopyAsync(source, Path.Combine(storageRoot, "compatibility.tmp"),
+                Path.Combine(storageRoot, "copy.bin"), bytes.Length, sha, default);
+        }
+        else
+        {
+            var retry = await fixture.Provider.PutAsync(new("copy.bin", source,
+                "application/octet-stream", bytes.Length), default);
+            Assert.Equal(StorageOperationStatus.Succeeded, retry.Status);
+        }
         var destination = Assert.Single(Directory.EnumerateFileSystemEntries(storageRoot));
         Assert.Equal("copy.bin", Path.GetFileName(destination));
         Assert.Equal(bytes, await File.ReadAllBytesAsync(destination));
