@@ -5111,11 +5111,11 @@ export function TaskJournal({
     permissions.tasks, isAdminUser, Boolean(offlineCalendarSnapshot), taskSettings.taskCardWindowMode,
   ]);
   const reconciliationScope = JSON.stringify([modalBillingReadScope, permissions.accounts, billingAnalysisMode, isApprovalsMode]);
-  const canReadReconciliation = Boolean(currentUserId && !offlineCalendarSnapshot && billingAnalysisMode && !isApprovalsMode
+  const canReadReconciliation = Boolean(currentUserId && !offlineCalendarSnapshot && !isApprovalsMode
     && (isAdminUser || (permissions.tasks.canView && permissions.accounts.canView)));
   const unbilledEntry = initialBillingFilter === 'unbilled';
   const listBillingScope = `${currentUserId}:${listFilterKey}:${taskPage}:${viewMode}:${isRouteTaskPage}`;
-  const bulkBillingScope = unbilledEntry ? JSON.stringify([listBillingScope, reconciliationScope]) : listBillingScope;
+  const bulkBillingScope = JSON.stringify([listBillingScope, reconciliationScope]);
   const isCurrentReconciliation = (value: typeof billingReconciliation) =>
     value?.scope === reconciliationScope && (!value.review || value.review.billingScope === bulkBillingScope);
   const activeReconciliation = canReadReconciliation && isCurrentReconciliation(billingReconciliation) ? billingReconciliation : null;
@@ -5128,15 +5128,14 @@ export function TaskJournal({
 
   const bulkBilling = useTaskBulkBilling({
     tasks: selectedTasksForBulk,
-    requirePreview: unbilledEntry,
+    requirePreview: true,
     includeCompletedByDefault: unbilledEntry,
-    onReconcile: !unbilledEntry && canReadReconciliation ? (task) => openBillingReconciliation(task, [task.id]) : undefined,
-    onReviewInvoice: unbilledEntry ? (task, resume) => {
+    onReviewInvoice: (task, resume) => {
       if (!canReadReconciliation || !hasCounterparty(task)) return false;
       setBillingReconciliation({ anchor: task, initialIds: [task.id], scope: reconciliationScope, fixedSelection: [task],
         review: { billingScope: bulkBillingScope, resume } });
       return true;
-    } : undefined,
+    },
     scopeKey: bulkBillingScope,
     scopeLabel: `Журнал задач, страница ${taskPage}`,
     identityKey: String(currentUserId),
