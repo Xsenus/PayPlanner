@@ -930,7 +930,11 @@ public sealed partial class ManagedGeneratedCaseDocumentTests : IClassFixture<Po
     [InlineData(true, "different-bytes")]
     [InlineData(false, "directory")]
     [InlineData(true, "directory")]
-    public async Task GeneratedPublicationPreservesFilesWhenCompatibilityPathChanges(bool postgres, string change)
+    [InlineData(false, "rewrite")]
+    [InlineData(true, "rewrite")]
+    [InlineData(false, "truncate")]
+    [InlineData(true, "truncate")]
+    public async Task GeneratedPublicationPreservesFilesWhenCompatibilityCopyChanges(bool postgres, string change)
     {
         if (!OperatingSystem.IsLinux()) return;
         var interceptor = new CompatibilityCopyChangedAfterSave();
@@ -945,8 +949,9 @@ public sealed partial class ManagedGeneratedCaseDocumentTests : IClassFixture<Po
         f.Db.ChangeTracker.Clear();
 
         var original = Encoding.UTF8.GetBytes(input.RenderedHtml);
-        var replacement = original.ToArray();
-        if (change == "different-bytes") replacement[^1] ^= 1;
+        var replacement = change == "truncate" ? original[..^1] : original.ToArray();
+        if (change is "different-bytes" or "rewrite") replacement[^1] ^= 1;
+        var modifyInPlace = change is "rewrite" or "truncate";
         string? path = null;
         string? retainedPath = null;
         interceptor.Change = relativePath =>
@@ -963,7 +968,8 @@ public sealed partial class ManagedGeneratedCaseDocumentTests : IClassFixture<Po
             else
             {
                 retainedPath = path + ".retained";
-                File.Move(path, retainedPath);
+                if (modifyInPlace) File.Copy(path, retainedPath);
+                else File.Move(path, retainedPath);
             }
             File.WriteAllBytes(path, replacement);
         };
@@ -982,6 +988,10 @@ public sealed partial class ManagedGeneratedCaseDocumentTests : IClassFixture<Po
             var directory = Path.GetDirectoryName(path)!;
             Directory.Move(directory, directory + ".replacement");
             Directory.Move(Path.GetDirectoryName(retainedPath)!, directory);
+        }
+        else if (modifyInPlace)
+        {
+            await File.WriteAllBytesAsync(path, original);
         }
         else
         {

@@ -59,7 +59,8 @@ internal sealed class VerifiedOriginalReadFile : FileStream
     {
         var handle = Open(path, allowSharedRead: true);
         if (handle is null) return null;
-        try { return new FileStream(handle, FileAccess.Read, 81920, isAsync: OperatingSystem.IsWindows()); }
+        // A subsequent verification must see current bytes rather than a previous read's buffer.
+        try { return new FileStream(handle, FileAccess.Read, bufferSize: 1, isAsync: OperatingSystem.IsWindows()); }
         catch { handle.Dispose(); throw; }
     }
 

@@ -664,6 +664,10 @@ public sealed class ManagedCaseDocumentUploadService(PaymentContext db, IStorage
                             .ExecuteUpdateAsync(s => s.SetProperty(o => o.PayloadJson, publishedJson), ct) != 1)
                         throw new PublicationFailure("conflict");
                     VerifyCompatibilityPublication();
+                    if (compatibilityFile is not null && !await VerifiedOriginalReadFile.MatchesAsync(compatibilityFile,
+                            compatibilityIdentity!, intent.SizeBytes, intent.Sha256, ct))
+                        throw new PublicationFailure("unavailable");
+                    VerifyCompatibilityPublication();
                     return new("uploaded", document.Id);
                 }, ct);
             }
