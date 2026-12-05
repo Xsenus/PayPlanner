@@ -104,6 +104,7 @@ import type {
 } from '../../types';
 import { toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
+import { isCaseDocumentAccessDenied } from '../../utils/caseDocumentAccess';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { courtAmountToInput, hasInvalidCourtAmounts, parseCourtAmountInput } from '../../utils/courtAmounts';
@@ -3155,12 +3156,13 @@ function CaseDetailScreen({
     if (!operation) return;
     const controller = new AbortController();
     documentContentRead.current = controller;
+    const current = () => !controller.signal.aborted && operation.isCurrent();
 
     setDownloadingDocumentId(caseDocument.id);
     setError(null);
     setNotice(null);
     try {
-      const result = await awaitOwnedUiResult(() => apiService.downloadCaseDocument(caseItem.id, caseDocument.id, { signal: controller.signal }), operation.isCurrent);
+      const result = await awaitOwnedUiResult(() => apiService.downloadCaseDocument(caseItem.id, caseDocument.id, { signal: controller.signal }), current);
       downloadBlob(result.blob, result.fileName || caseDocument.originalFileName || `case-document-${caseDocument.id}`);
       setNotice(`Документ «${caseDocument.originalFileName}» подготовлен к скачиванию.`);
     } catch (err) {
@@ -3182,18 +3184,19 @@ function CaseDetailScreen({
     if (!operation) return;
     const controller = new AbortController();
     documentContentRead.current = controller;
+    const current = () => !controller.signal.aborted && operation.isCurrent();
 
     setPreviewingDocumentId(caseDocument.id);
     setError(null);
     setNotice(null);
     try {
-      const result = await awaitOwnedUiResult(() => apiService.downloadCaseDocument(caseItem.id, caseDocument.id, { signal: controller.signal }), operation.isCurrent);
+      const result = await awaitOwnedUiResult(() => apiService.downloadCaseDocument(caseItem.id, caseDocument.id, { signal: controller.signal }), current);
       const contentType = result.blob.type || caseDocument.contentType || '';
       const normalizedContentType = contentType.toLowerCase();
       const isHtml = normalizedContentType.includes('html');
       const isText = normalizedContentType.startsWith('text/') && !isHtml;
       const readableContent = (isHtml || (isText && result.blob.size <= MAX_INLINE_TEXT_PREVIEW_BYTES))
-        ? await awaitOwnedUiResult(() => result.blob.text(), operation.isCurrent)
+        ? await awaitOwnedUiResult(() => result.blob.text(), current)
         : undefined;
       const url = URL.createObjectURL(result.blob);
       setDocumentPreview({
@@ -3385,7 +3388,7 @@ function CaseDetailScreen({
     setError(null);
     setNotice(null);
     try {
-      const result = await awaitOwnedUiResult(() => apiService.downloadCaseDocument(caseItem.id, attachment.documentId, { signal: controller.signal }), operation.isCurrent);
+      const result = await awaitOwnedUiResult(() => apiService.downloadCaseDocument(caseItem.id, attachment.documentId, { signal: controller.signal }), () => !controller.signal.aborted && operation.isCurrent());
       downloadBlob(result.blob, result.fileName || attachment.fileName || `case-conversation-attachment-${attachment.documentId}`);
       setNotice(`Файл «${attachment.fileName || result.fileName}» подготовлен к скачиванию.`);
     } catch (err) {
@@ -4030,13 +4033,25 @@ function CaseDetailScreen({
     if (!owner) throw new StaleUiOperationError();
     const sequence = documentListReadSequence.current;
     const current = () => !signal.aborted && owner.isCurrent() && sequence === documentListReadSequence.current;
-    const items = await awaitOwnedUiResult(() => apiService.getCaseDocuments(caseId, signal), current);
-    if (!Array.isArray(items) || !items.every(item => item && item.clientCaseId === caseId && Number.isSafeInteger(item.id) && item.id > 0))
-      throw new Error('Не удалось подтвердить документы текущего дела.');
-    documentListReadSequence.current++;
-    setDocuments(items);
-    setDocumentsLoadError(false);
-    setDocumentsLoading(false);
+    try {
+      const items = await awaitOwnedUiResult(() => apiService.getCaseDocuments(caseId, signal), current);
+      if (!Array.isArray(items) || !items.every(item => item && item.clientCaseId === caseId && Number.isSafeInteger(item.id) && item.id > 0))
+        throw new Error('Не удалось подтвердить документы текущего дела.');
+      documentListReadSequence.current++;
+      setDocuments(items);
+      setDocumentsLoadError(false);
+      setDocumentsLoading(false);
+    } catch (error) {
+      if (current() && isCaseDocumentAccessDenied(error)) {
+        documentListReadSequence.current++;
+        documentContentRead.current?.abort();
+        setDocumentPreview(null);
+        setDocuments([]);
+        setDocumentsLoadError(true);
+        setDocumentsLoading(false);
+      }
+      throw error;
+    }
   };
 
   const applyLoadedWorkOrder = (loadedWorkOrder: ClientCaseWorkOrder | null) => {
@@ -4509,9 +4524,7 @@ function CaseDetailScreen({
           const owner = childCaseOwner.capture(); if (!owner) throw new StaleUiOperationError();
           const controller = new AbortController(); childDocumentRead.current?.abort(); childDocumentRead.current = controller;
           try {
-            const rows = await awaitOwnedUiResult(() => apiService.getCaseDocuments(caseItem.id, controller.signal), () => owner.isCurrent() && !controller.signal.aborted);
-            if (!Array.isArray(rows) || !rows.every(row => row.clientCaseId === caseItem.id)) throw new Error('Не удалось подтвердить файлы текущего дела.');
-            setDocuments(rows);
+            await refreshPublishedDocuments(controller.signal, owner);
           } finally { if (childDocumentRead.current === controller) childDocumentRead.current = null; }
         }}
         uploadRevision={uploadRevision}

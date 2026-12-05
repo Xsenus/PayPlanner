@@ -564,9 +564,9 @@ describe('CaseDocumentUploadStatusPanel', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('stops refreshing a confirmed receipt and hides its name when document access is revoked', async () => {
+  it.each([401, 403, 404])('stops refreshing and hides the receipt after HTTP %i', async status => {
     api.getPendingCaseDocumentUploads.mockResolvedValue({ items: [{ ...waiting, status: 'uploaded', documentId: 601, version: 2 }], nextCursor: null });
-    const onPublished = vi.fn().mockRejectedValue(new Error('HTTP 403 Forbidden'));
+    const onPublished = vi.fn().mockRejectedValue(new Error(`HTTP ${status}: Доступ к документам ограничен`));
     render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
     await flush();
     expect(screen.queryByText('document.pdf')).toBeNull();

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { apiService, getAuthToken, type CaseDocumentUploadState } from '../../services/api';
 import { useDialog } from '../../hooks/useDialog';
+import { isCaseDocumentAccessDenied } from '../../utils/caseDocumentAccess';
 import { useNestedCaseOperationOwner, type CaseOperationParent, type NestedCaseOperationOwner } from '../../hooks/useNestedCaseOperationOwner';
 
 interface Props {
@@ -166,7 +167,7 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
         scheduleUploadCheck();
       } catch (cause) {
         if (!isCurrent() || sequence !== readSequence.current) return;
-        const accessDenied = cause instanceof Error && /HTTP (401|403|404)\b/.test(cause.message);
+        const accessDenied = isCaseDocumentAccessDenied(cause);
         if (readingDocuments && !accessDenied) {
           setDocumentRefreshFailed(true);
           const delay = pollRetryDelaysMs[documentFailures++];
@@ -260,7 +261,7 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
       }
     } catch (cause) {
       if (!isCurrent()) return;
-      if (cause instanceof Error && /HTTP (401|403|404)\b/.test(cause.message)) {
+      if (isCaseDocumentAccessDenied(cause)) {
         setStates([]); setNextCursor(null); setNotice(null);
         setActionError({ caseId, revision, kind: 'proof', text: 'Нет доступа к этой попытке. Обновите состояние загрузок.' });
       } else setActionError({ caseId, revision, kind: released.current.has(item.uploadKey) ? 'documents' : 'proof', text: released.current.has(item.uploadKey)

@@ -815,6 +815,56 @@ describe('CaseDetailPage', () => {
     expect(screen.queryByText('Не удалось загрузить документы дела.')).toBeNull();
   });
 
+  it.each([401, 403, 404])('clears the displayed list after HTTP %i during a publication read', async status => {
+    const { publish } = await capturePublicationBridge('documents');
+    await screen.findByText('Заявление.docx');
+    const failure = new Error(`HTTP ${status}: Доступ к документам ограничен`);
+    vi.mocked(apiService.getCaseDocuments).mockRejectedValueOnce(failure);
+
+    await act(async () => { await expect(publish(new AbortController().signal)).rejects.toBe(failure); });
+
+    expect(screen.queryByText('Заявление.docx')).toBeNull();
+    expect(screen.getByText('Не удалось загрузить документы дела.')).toBeTruthy();
+  });
+
+  it('ignores a pending preview after the refreshed list denies access', async () => {
+    const { publish } = await capturePublicationBridge('documents');
+    await openDocumentDetails();
+    let finishPreview!: (value: { blob: Blob; fileName: string }) => void;
+    const download = vi.mocked(apiService.downloadCaseDocument).mockReturnValueOnce(new Promise(resolve => { finishPreview = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Предпросмотр документа Заявление.docx' }));
+    const previewSignal = download.mock.lastCall?.[2]?.signal;
+    const failure = new Error('HTTP 403 Forbidden');
+    vi.mocked(apiService.getCaseDocuments).mockRejectedValueOnce(failure);
+
+    await act(async () => { await expect(publish(new AbortController().signal)).rejects.toBe(failure); });
+    expect(previewSignal?.aborted).toBe(true);
+    await act(async () => { finishPreview({ blob: new Blob(['file'], { type: 'application/pdf' }), fileName: 'Запоздалый файл.pdf' }); });
+    expect(screen.queryByText('Запоздалый файл.pdf')).toBeNull();
+    expect(screen.queryByText('Предпросмотр документа')).toBeNull();
+  });
+
+  it('ignores an earlier file list that resolves after access is denied', async () => {
+    const { publish } = await capturePublicationBridge('documents');
+    await screen.findByText('Заявление.docx');
+    const request = vi.mocked(apiService.getCaseDocuments);
+    let finishOriginal!: (rows: ClientCaseDocument[]) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { finishOriginal = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Документы' }));
+    await waitFor(() => expect(finishOriginal).toBeTypeOf('function'));
+    const failure = new Error('HTTP 404 Not Found');
+    request.mockRejectedValueOnce(failure);
+
+    await act(async () => { await expect(publish(new AbortController().signal)).rejects.toBe(failure); });
+    await act(async () => { finishOriginal([createCaseDocument({ originalFileName: 'Запоздалый файл.pdf' })]); });
+
+    expect(screen.queryByText('Запоздалый файл.pdf')).toBeNull();
+    expect(screen.getByText('Не удалось загрузить документы дела.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку документов' }));
+    expect(await screen.findByText('Заявление.docx')).toBeTruthy();
+  });
+
   it('publication bridge baseline: a foreign work order cannot start the next document read', async () => {
     const { publish } = await capturePublicationBridge('edit');
     const reads = vi.mocked(apiService.getCaseDocuments).mock.calls.length;

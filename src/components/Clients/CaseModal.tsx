@@ -16,7 +16,8 @@ import type { ActResponsible, ClientCase, ClientCaseActivity, ClientCaseDocument
 import { useAuth } from '../../contexts/AuthContext';
 import { captureAuthSessionIdentity } from '../../services/authService';
 import { useDictionarySnapshot } from '../../hooks/useDictionarySnapshot';
-import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
+import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { isCaseDocumentAccessDenied } from '../../utils/caseDocumentAccess';
 import { useDialog } from '../../hooks/useDialog';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { useDocumentDeliveryOwner, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
@@ -539,7 +540,9 @@ export function CaseModal({
       return validateDocumentRows(rows);
     });
   }, [caseData.id, readOwned, validateDocumentRows]);
-  const documentRead = useDictionarySnapshot(loadDocuments, EMPTY_CASE_DOCUMENTS, { enabled: readEnabled, ownerScope: caseActionOwner.scope }, false);
+  const documentRead = useDictionarySnapshot(loadDocuments, EMPTY_CASE_DOCUMENTS, {
+    enabled: readEnabled, ownerScope: caseActionOwner.scope, isAccessDenied: isCaseDocumentAccessDenied,
+  }, false);
   const caseDocuments = documentRead.value;
   const documentsLoading = documentRead.loading;
   const visibleDocumentActionError = documentActionError?.owner.isCurrent() ? documentActionError : null;
@@ -547,17 +550,24 @@ export function CaseModal({
   const documentsError = documentFailure ? extractDisplayErrorMessage(documentFailure, 'Не удалось загрузить файлы дела.') : null;
   const refreshDocuments = documentRead.refresh;
   const updateDocuments = documentRead.updateValue;
-  const setCaseDocuments = useCallback((rows: ClientCaseDocument[]) => {
-    if (captureCaseOwner()) updateDocuments(() => rows);
-  }, [captureCaseOwner, updateDocuments]);
-
   const publishDocumentRead = useCallback(async (signal: AbortSignal) => {
     const owner = captureCaseOwner(); if (!owner) throw new StaleUiOperationError();
-    const sequence = ++documentReadSequence.current;
-    const rows = await awaitOwnedUiResult(() => apiService.getCaseDocuments(caseData.id, signal),
-      () => owner.isCurrent() && !signal.aborted && documentReadSequence.current === sequence);
-    setCaseDocuments(validateDocumentRows(rows));
-  }, [captureCaseOwner, caseData.id, setCaseDocuments, validateDocumentRows]);
+    const sequence = documentReadSequence.current;
+    const current = () => owner.isCurrent() && !signal.aborted && documentReadSequence.current === sequence;
+    try {
+      const rows = await awaitOwnedUiResult(() => apiService.getCaseDocuments(caseData.id, signal), current);
+      const documents = validateDocumentRows(rows);
+      documentReadSequence.current++;
+      updateDocuments(() => documents);
+    } catch (error) {
+      if (current() && isCaseDocumentAccessDenied(error)) {
+        documentReadSequence.current++;
+        setDocumentsError(null);
+        updateDocuments(() => EMPTY_CASE_DOCUMENTS, 'Нет доступа к файлам дела.');
+      }
+      throw error;
+    }
+  }, [captureCaseOwner, caseData.id, setDocumentsError, updateDocuments, validateDocumentRows]);
 
   const loadTemplates = useCallback((signal: AbortSignal) => readOwned(signal, async () => {
     const rows = await apiService.getCaseDocumentTemplates({ signal });
@@ -890,8 +900,7 @@ export function CaseModal({
           await awaitAbortableRequest(controller, publishDocumentRead, 10_000, refreshMessage);
         } catch (error) {
           if (!isCurrent() || error instanceof StaleUiOperationError) return;
-          if (isHttpErrorStatus(error, 401) || isHttpErrorStatus(error, 403)) setCaseDocuments([]);
-          setDocumentsError(refreshMessage, true);
+          if (!isCaseDocumentAccessDenied(error)) setDocumentsError(refreshMessage, true);
         }
       } finally {
         if (templateGenerationRequest.current === controller) templateGenerationRequest.current = null;
