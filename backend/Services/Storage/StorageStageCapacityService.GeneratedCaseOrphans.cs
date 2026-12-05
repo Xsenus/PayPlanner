@@ -83,27 +83,31 @@ public sealed partial class StorageStageCapacityService
         {
             await using var fence = await StorageStageWriterFence.OpenForRecoveryAsync(root, ticket, ct);
             var pending = row.Status == StorageCapacityReservationStatuses.Pending;
-            if (!HasTemporaryStageCandidate(path))
+            var hasOriginal = HasTemporaryStageCandidate(path);
+            var (moved, ambiguous) = FindMovedGeneratedStage(path);
+            if (ambiguous || (hasOriginal && moved is not null)) return "unavailableGeneratedStage";
+            if (!hasOriginal && moved is null)
             {
                 if (!pending) return "stageAlreadyAbsent";
                 if (!await ConfirmStageSnapshotAsync(row, ct)) return "changedAuthority";
                 if (!apply) return "eligibleMissingGeneratedStage";
-                if (!TryResolvePendingPath(row, out _, out _) || HasTemporaryStageCandidate(path)) return "changedAuthority";
+                if (!TryResolvePendingPath(row, out _, out _) || HasGeneratedStageArtifact(path)) return "changedAuthority";
                 await ReleaseGeneratedStageAsync();
                 return "releasedMissingGeneratedStage";
             }
 
             if (!pending && file.PlannedBytes != row.Bytes) return "unconfirmedGeneratedStageBytes";
-            var attributes = File.GetAttributes(path);
+            var candidate = moved ?? path;
+            var attributes = File.GetAttributes(candidate);
             if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
                 return "unavailableGeneratedStage";
-            var observedBytes = new FileInfo(path).Length;
+            var observedBytes = new FileInfo(candidate).Length;
             string sha256;
             if (observedBytes == file.PlannedBytes) sha256 = file.PlannedSha256;
             else if (pending && observedBytes == file.PreviousBytes) sha256 = file.PreviousSha256;
             else return "unconfirmedGeneratedStageBytes";
 
-            await using (var content = await VerifiedOriginalReadFile.OpenVerifiedAsync(path, file.FileIdentity,
+            await using (var content = await VerifiedOriginalReadFile.OpenVerifiedAsync(candidate, file.FileIdentity,
                 observedBytes, sha256, () => { }, ct, deleteOnDispose: false))
             {
                 if (content is null) return "unavailableGeneratedStage";
@@ -112,8 +116,12 @@ public sealed partial class StorageStageCapacityService
             if (!await ConfirmStageSnapshotAsync(row, ct)) return "changedAuthority";
             if (!apply) return "eligibleAbandonedGeneratedStage";
             ct.ThrowIfCancellationRequested();
-            if (!TryResolvePendingPath(row, out _, out _)
-                || !await VerifiedOriginalReadFile.TryDeleteAsync(path, file.FileIdentity, observedBytes, sha256))
+            if (!TryResolvePendingPath(row, out _, out _)) return "changedAuthority";
+            var removed = moved is null
+                ? await VerifiedOriginalReadFile.TryDeleteAsync(path, file.FileIdentity, observedBytes, sha256)
+                : !HasTemporaryStageCandidate(path) && await VerifiedOriginalReadFile.TryDeleteMovedCandidateAsync(
+                    moved, file.FileIdentity, observedBytes, sha256, ct);
+            if (!removed || HasGeneratedStageArtifact(path))
                 return "abandonedGeneratedStageRetained";
 
             // Keep the debt until the file is gone. If this update is
@@ -135,5 +143,38 @@ public sealed partial class StorageStageCapacityService
         {
             return "changedAuthority";
         }
+    }
+
+    private static bool HasGeneratedStageArtifact(string path)
+    {
+        if (HasTemporaryStageCandidate(path)) return true;
+        var (candidate, ambiguous) = FindMovedGeneratedStage(path);
+        return candidate is not null || ambiguous;
+    }
+
+    private static (string? Candidate, bool Ambiguous) FindMovedGeneratedStage(string path)
+    {
+        if (!OperatingSystem.IsLinux()) return (null, false);
+        var prefix = Path.GetFileName(path) + VerifiedOriginalReadFile.DeletionDirectorySuffix;
+        var parent = Path.GetDirectoryName(path)!;
+        var locations = Directory.EnumerateFileSystemEntries(parent, prefix + "*").Take(9).ToArray();
+        if (locations.Length > 8) return (null, true);
+        string? candidate = null;
+        foreach (var location in locations)
+        {
+            var name = Path.GetFileName(location);
+            if (!name.StartsWith(prefix, StringComparison.Ordinal)
+                || !Guid.TryParseExact(name.AsSpan(prefix.Length), "N", out _)) continue;
+            var attributes = File.GetAttributes(location);
+            if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory
+                || (File.GetUnixFileMode(location) & ~(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)) != 0)
+                return (null, true);
+            var occupants = Directory.EnumerateFileSystemEntries(location).Take(2).ToArray();
+            if (occupants.Length == 0) continue;
+            var expected = Path.Combine(location, VerifiedOriginalReadFile.DeletionCandidateName);
+            if (candidate is not null || occupants.Length != 1 || occupants[0] != expected) return (null, true);
+            candidate = expected;
+        }
+        return (candidate, false);
     }
 }

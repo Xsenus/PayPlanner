@@ -644,16 +644,18 @@ public sealed class ManagedCaseDocumentUploadService(PaymentContext db, IStorage
             try
             {
                 if (ownsStage && File.Exists(stage)) File.Delete(stage);
+                var generatedStageRemoved = false;
                 if (generatedStage is not null && stageTicket is not null
                     && StorageStageRootIdentity.Observe(Path.GetDirectoryName(stageRoot)!) == stageTicket.RootIdentity)
-                    await VerifiedOriginalReadFile.TryDeleteAsync(stage, generatedStage.FileIdentity,
+                    generatedStageRemoved = await VerifiedOriginalReadFile.TryDeleteAsync(stage, generatedStage.FileIdentity,
                         generatedStage.PlannedBytes, generatedStage.PlannedSha256);
                 if (compatibilityTicket is not null)
                 {
                     using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                     await stageCapacity.ReleaseAsync(compatibilityTicket, cleanup.Token);
                 }
-                if (stageTicket is not null && (generation is null || !File.Exists(stage)))
+                if (stageTicket is not null && (generation is null || generatedStageRemoved
+                    || generatedStage is null && !File.Exists(stage)))
                 {
                     using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                     await stageCapacity.ReleaseAsync(stageTicket, cleanup.Token);

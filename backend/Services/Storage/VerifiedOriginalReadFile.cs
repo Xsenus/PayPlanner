@@ -76,9 +76,9 @@ internal sealed class VerifiedOriginalReadFile : FileStream
             // Same-parent, private namespace: no product writer creates a file
             // here. mkdir must prove this invocation created the directory.
             // Unknown or interrupted candidates stay intact, never age-deleted.
-            var quarantine = path + ".delete-" + Guid.NewGuid().ToString("N");
+            var quarantine = path + DeletionDirectorySuffix + Guid.NewGuid().ToString("N");
             if (Mkdir(quarantine, 0x1c0) != 0) return false; // 0700
-            var candidate = Path.Combine(quarantine, "candidate");
+            var candidate = Path.Combine(quarantine, DeletionCandidateName);
             try
             {
                 File.Move(path, candidate, overwrite: false);
@@ -110,6 +110,29 @@ internal sealed class VerifiedOriginalReadFile : FileStream
         catch (Exception error) when (error is IOException or UnauthorizedAccessException
             or DllNotFoundException or EntryPointNotFoundException or OperationCanceledException)
         { return false; }
+    }
+
+    internal const string DeletionDirectorySuffix = ".delete-";
+    internal const string DeletionCandidateName = "candidate";
+
+    internal static async Task<bool> TryDeleteMovedCandidateAsync(string candidate, string identity, long size, string sha256, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsLinux()) return false;
+        var directoryPath = Path.GetDirectoryName(candidate)!;
+        using var directory = new SafeFileHandle(new IntPtr(OpenLinux(directoryPath, 0x10000 | 0x20000 | 0x80000)), ownsHandle: true);
+        var directoryIdentity = StorageStageRootIdentity.ObserveDescriptor(directory);
+        if (directoryIdentity is null || !MatchesDirectory()) return false;
+        var fd = directory.DangerousGetHandle().ToInt32();
+        using var handle = new SafeFileHandle(new IntPtr(OpenAt(fd, DeletionCandidateName, 0x80000 | 0x20000 | 0x800)), ownsHandle: true);
+        if (handle.IsInvalid || Flock(handle.DangerousGetHandle().ToInt32(), 6) != 0
+            || StorageStageFileIdentity.Observe(handle) != identity) return false;
+        await using var file = new FileStream(handle, FileAccess.Read, 81920, isAsync: false);
+        if (!await MatchesAsync(file, identity, size, sha256, ct).ConfigureAwait(false)) return false;
+        using var current = new SafeFileHandle(new IntPtr(OpenAt(fd, DeletionCandidateName, 0x80000 | 0x20000 | 0x800)), ownsHandle: true);
+        if (StorageStageFileIdentity.Observe(current) != identity || !MatchesDirectory()) return false;
+        return UnlinkAt(fd, DeletionCandidateName, 0) == 0;
+
+        bool MatchesDirectory() => StorageStageRootIdentity.Observe(directoryPath) == directoryIdentity;
     }
 
     protected override void Dispose(bool disposing)
@@ -180,6 +203,10 @@ internal sealed class VerifiedOriginalReadFile : FileStream
     private static extern int Mkdir([MarshalAs(UnmanagedType.LPUTF8Str)] string path, uint mode);
     [DllImport("libc", EntryPoint = "open", ExactSpelling = true)]
     private static extern int OpenLinux([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+    [DllImport("libc", EntryPoint = "openat", ExactSpelling = true)]
+    private static extern int OpenAt(int directory, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int flags);
+    [DllImport("libc", EntryPoint = "unlinkat", ExactSpelling = true)]
+    private static extern int UnlinkAt(int directory, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int flags);
     [DllImport("libc", EntryPoint = "flock", ExactSpelling = true)]
     private static extern int Flock(int descriptor, int operation);
 }

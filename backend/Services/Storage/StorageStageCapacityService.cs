@@ -430,6 +430,8 @@ public sealed partial class StorageStageCapacityService(PaymentContext db, IStor
             }
             catch (FileNotFoundException) { }
             catch (DirectoryNotFoundException) { }
+            if (IsGeneratedCaseStage(ticket.ResourceKey, ticket.RelativePath) && HasGeneratedStageArtifact(ticket.AbsolutePath))
+                throw new InvalidOperationException("Generated stage bytes still exist in the deletion directory.");
             var row = await db.StorageCapacityReservations.AsNoTracking()
                 .SingleOrDefaultAsync(item => item.IdempotencyKey == ticket.Key && item.ResourceKey == ticket.ResourceKey, ct);
             if (row is null || row.ObjectId != ticket.ObjectId || row.GroupId != ticket.GroupId
@@ -512,6 +514,15 @@ public sealed partial class StorageStageCapacityService(PaymentContext db, IStor
             }
             try
             {
+                if (IsGeneratedCaseStage(row.ResourceKey, row.LocalLocator))
+                {
+                    var (moved, ambiguous) = FindMovedGeneratedStage(path);
+                    if (moved is not null || ambiguous)
+                    {
+                        items.Add(ToRecoveryItem(row, "generatedCaseStageRetained", pathValidated: true));
+                        continue;
+                    }
+                }
                 var attributes = File.GetAttributes(path);
                 if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
                 {

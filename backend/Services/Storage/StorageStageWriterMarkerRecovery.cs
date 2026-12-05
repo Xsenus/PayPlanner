@@ -64,7 +64,7 @@ public sealed partial class StorageStageCapacityService : IStorageStageWriterMar
                     items.Add(ToRecoveryItem(row, "changedAuthority", pathValidated: true));
                     continue;
                 }
-                if (IsGeneratedCaseStage(row.ResourceKey, row.LocalLocator) && HasTemporaryStageCandidate(path))
+                if (IsGeneratedCaseStage(row.ResourceKey, row.LocalLocator) && HasGeneratedStageArtifact(path))
                 {
                     items.Add(ToRecoveryItem(row, "generatedCaseStageRetained", pathValidated: true));
                     continue;
