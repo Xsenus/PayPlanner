@@ -1147,7 +1147,7 @@ public class PaymentsController : ControllerBase
         if (await PaymentBalanceHistoryRules.ValidateSyncAsync(_db, e, ct, rawPaidAmount) is { } advanceHistoryError)
             return BadRequest(new { message = advanceHistoryError });
         var invoiceBefore = await CaptureInvoiceNotificationSnapshotAsync(e, ct);
-        await ApplyPaymentOverpaymentHandlingAsync(e, rawPaidAmount, now, paymentTimeZone, ct);
+        await ApplyPaymentOverpaymentHandlingAsync(e, rawPaidAmount, now, paymentTimeZone, ct, originalTransferPayment);
         if (e.PaidAmount + AmountTolerance < appliedCreditAmount)
             return BadRequest(new { message = "Оплата не может быть меньше зачтённого баланса контрагента." });
         await PaymentAdvanceReviewService.SyncBalanceAsync(_db, e, now, HttpContext, ct);
@@ -2101,7 +2101,7 @@ public class PaymentsController : ControllerBase
         var overpaymentValidationError = await ValidatePaymentOverpaymentHandlingAsync(e, rawPaidAmount, ct);
         if (overpaymentValidationError is not null) return overpaymentValidationError;
 
-        await ApplyPaymentOverpaymentHandlingAsync(e, rawPaidAmount, now, paymentTimeZone, ct);
+        await ApplyPaymentOverpaymentHandlingAsync(e, rawPaidAmount, now, paymentTimeZone, ct, originalTransferPayment);
         if (e.PaidAmount + AmountTolerance < appliedCreditAmount)
             return BadRequest(new { message = "Оплата не может быть меньше зачтённого баланса контрагента." });
         await SyncPaymentCashOrderAsync(e, now, ct);
@@ -2994,12 +2994,18 @@ public class PaymentsController : ControllerBase
         decimal rawPaidAmount,
         DateTime now,
         TimeZoneInfo paymentTimeZone,
-        CancellationToken ct)
+        CancellationToken ct,
+        Payment? original = null)
     {
         var overpaymentAmount = CalculateOverpaymentAmount(payment, rawPaidAmount);
         if (overpaymentAmount <= AmountTolerance || payment.Type != PaymentType.Income)
         {
-            await RemovePaymentOverpaymentRefundOperationAsync(payment.Id, ct);
+            // The saved paid amount is capped at Amount. A resave carries that amount
+            // even when the original receipt produced a posted refund.
+            if (original is null || !IsUnchangedCompletedReceipt(original, payment, rawPaidAmount))
+            {
+                await RemovePaymentOverpaymentRefundOperationAsync(payment.Id, ct);
+            }
             await ClientBalanceService.UpsertPaymentOverpaymentAsync(_db, payment, rawPaidAmount, now, HttpContext, ct);
             return;
         }
@@ -3209,7 +3215,7 @@ public class PaymentsController : ControllerBase
         TimeZoneInfo paymentTimeZone,
         CancellationToken ct)
     {
-        var key = BuildPaymentOverpaymentRefundKey(payment.Id);
+        var matchComment = BuildPaymentOverpaymentRefundMatchComment(payment.Id);
         var paymentSourceName = await ResolvePaymentSourceNameAsync(payment, ct);
         var source = ResolveMoneyOperationSource(paymentSourceName);
         var refundDate = (payment.LastPaymentDate ?? payment.PaidDate ?? payment.Date).Date;
@@ -3231,9 +3237,7 @@ public class PaymentsController : ControllerBase
 
         var existing = await _db.MoneyOperations
             .Include(operation => operation.CashOrders)
-            .FirstOrDefaultAsync(operation =>
-                operation.MatchComment != null &&
-                operation.MatchComment.Contains(key), ct);
+            .FirstOrDefaultAsync(operation => operation.MatchComment == matchComment, ct);
 
         if (existing is null)
         {
@@ -3242,7 +3246,7 @@ public class PaymentsController : ControllerBase
                 CreatedAt = now,
                 MatchStatus = MoneyOperationMatchStatus.Matched,
                 MatchedAt = now,
-                MatchComment = $"Возврат переплаты по платежу #{payment.Id}. {key}",
+                MatchComment = matchComment,
             };
             _db.MoneyOperations.Add(existing);
         }
@@ -3281,7 +3285,7 @@ public class PaymentsController : ControllerBase
         DateTime now,
         CancellationToken ct)
     {
-        var key = BuildUnallocatedAdvanceRefundMoneyOperationKey(payment.Id);
+        var matchComment = BuildUnallocatedAdvanceRefundMatchComment(payment.Id);
         var paymentSourceName = await ResolvePaymentSourceNameAsync(payment, ct);
         var source = ResolveMoneyOperationSource(paymentSourceName);
         var refundDate = (payment.LastPaymentDate ?? payment.PaidDate ?? payment.Date).Date;
@@ -3290,9 +3294,7 @@ public class PaymentsController : ControllerBase
 
         var existing = await _db.MoneyOperations
             .Include(operation => operation.CashOrders)
-            .FirstOrDefaultAsync(operation =>
-                operation.MatchComment != null &&
-                operation.MatchComment.Contains(key), ct);
+            .FirstOrDefaultAsync(operation => operation.MatchComment == matchComment, ct);
 
         if (existing is null)
         {
@@ -3301,7 +3303,7 @@ public class PaymentsController : ControllerBase
                 CreatedAt = now,
                 MatchStatus = MoneyOperationMatchStatus.Matched,
                 MatchedAt = now,
-                MatchComment = $"Возврат нераспределенного аванса по платежу #{payment.Id}. {key}",
+                MatchComment = matchComment,
             };
             _db.MoneyOperations.Add(existing);
         }
@@ -3551,12 +3553,10 @@ public class PaymentsController : ControllerBase
             return;
         }
 
-        var key = BuildPaymentOverpaymentRefundKey(paymentId);
+        var matchComment = BuildPaymentOverpaymentRefundMatchComment(paymentId);
         var existing = await _db.MoneyOperations
             .Include(operation => operation.CashOrders)
-            .FirstOrDefaultAsync(operation =>
-                operation.MatchComment != null &&
-                operation.MatchComment.Contains(key), ct);
+            .FirstOrDefaultAsync(operation => operation.MatchComment == matchComment, ct);
         if (existing is null)
         {
             return;
@@ -3673,10 +3673,23 @@ public class PaymentsController : ControllerBase
         }
     }
 
-    private static string BuildPaymentOverpaymentRefundKey(int paymentId) => $"payment-overpayment-refund:{paymentId}";
+    private static string BuildPaymentOverpaymentRefundMatchComment(int paymentId)
+        => $"Возврат переплаты по платежу #{paymentId}. payment-overpayment-refund:{paymentId}";
 
-    private static string BuildUnallocatedAdvanceRefundMoneyOperationKey(int paymentId)
-        => $"payment-unallocated-advance-refund-operation:{paymentId}";
+    private static string BuildUnallocatedAdvanceRefundMatchComment(int paymentId)
+        => $"Возврат нераспределенного аванса по платежу #{paymentId}. payment-unallocated-advance-refund-operation:{paymentId}";
+
+    private static bool IsUnchangedCompletedReceipt(Payment original, Payment payment, decimal rawPaidAmount)
+        => original.Type == PaymentType.Income
+           && original.Status == PaymentStatus.Completed && payment.Status == PaymentStatus.Completed
+           && original.PaidAmount == original.Amount && payment.Amount == original.Amount
+           && rawPaidAmount == original.PaidAmount
+           && payment.OverpaymentHandling is null or PaymentOverpaymentHandling.Refund
+           && PaymentBalanceHistoryRules.Binding.From(original) == PaymentBalanceHistoryRules.Binding.From(payment)
+           && original.PaymentSourceId == payment.PaymentSourceId
+           && string.Equals(Normalize(original.Account), Normalize(payment.Account), StringComparison.Ordinal)
+           && (original.LastPaymentDate ?? original.PaidDate ?? original.Date).Date
+              == (payment.LastPaymentDate ?? payment.PaidDate ?? payment.Date).Date;
 
     private static decimal CalculateOverpaymentAmount(Payment payment, decimal rawPaidAmount)
         => Math.Round(Math.Max(rawPaidAmount - payment.Amount, 0m), 2, MidpointRounding.AwayFromZero);

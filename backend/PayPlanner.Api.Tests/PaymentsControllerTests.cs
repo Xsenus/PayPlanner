@@ -3520,6 +3520,227 @@ public class PaymentsControllerTests
         Assert.Equal("Вернуть клиенту", cashOrder.Comment);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task RefundOwnership_PaymentSaveDoesNotTouchAnotherPaymentsRefund(bool invoiceManaged, bool requestRefund)
+    {
+        await using var db = await CreateContextAsync();
+        await AssertRefundOwnershipAsync(db, invoiceManaged, requestRefund);
+    }
+
+    internal static async Task AssertRefundOwnershipAsync(PaymentContext db, bool invoiceManaged, bool requestRefund)
+    {
+        var controller = new PaymentsController(db, new NoopFormRequirementsService());
+        await AuthenticatePaymentWriterAsync(db, controller);
+        await SeedRefundPaymentAsync(db, 123, 1_500m, invoiceManaged);
+        await SeedRefundPaymentAsync(db, 12, 1_000m, invoiceManaged);
+        await SaveRefundPaymentAsync(db, controller, 123, invoiceManaged, 1_750m);
+        var otherBefore = await RefundPaymentSnapshotAsync(db, 123);
+        var otherRefund = await db.MoneyOperations.AsNoTracking().SingleAsync();
+        var otherOrder = await db.CashOrders.AsNoTracking().SingleAsync(order => order.MoneyOperationId == otherRefund.Id);
+        Assert.Equal(123, otherOrder.PaymentId);
+
+        await SaveRefundPaymentAsync(db, controller, 12, invoiceManaged, requestRefund ? 1_100m : 1_000m);
+
+        Assert.Equal(otherBefore, await RefundPaymentSnapshotAsync(db, 123));
+        var owned = await db.CashOrders.AsNoTracking()
+            .Where(order => order.PaymentId == 12 && order.Type == CashOrderType.Outgoing)
+            .ToArrayAsync();
+        if (requestRefund)
+        {
+            var order = Assert.Single(owned);
+            Assert.NotEqual(otherRefund.Id, order.MoneyOperationId);
+            Assert.Equal(100m, order.Amount);
+            Assert.Equal(CashOrderStatus.Posted, order.Status);
+            var operation = await db.MoneyOperations.AsNoTracking().SingleAsync(row => row.Id == order.MoneyOperationId);
+            Assert.Equal("Возврат переплаты по платежу #12. payment-overpayment-refund:12", operation.MatchComment);
+        }
+        else
+        {
+            Assert.Empty(owned);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RefundOwnership_CashRefundAndOrderSurviveOrdinaryRepeatSave(bool invoiceManaged)
+    {
+        await using var db = await CreateContextAsync();
+        await AssertRefundRepeatSaveAsync(db, invoiceManaged);
+    }
+
+    internal static async Task AssertRefundRepeatSaveAsync(PaymentContext db, bool invoiceManaged)
+    {
+        var controller = new PaymentsController(db, new NoopFormRequirementsService());
+        await AuthenticatePaymentWriterAsync(db, controller);
+        await SeedRefundPaymentAsync(db, 12, 1_000m, invoiceManaged);
+        await SaveRefundPaymentAsync(db, controller, 12, invoiceManaged, 1_100m);
+        var response = Assert.IsType<OkObjectResult>(await controller.GetById(12, CancellationToken.None));
+        var payment = Assert.IsType<Payment>(response.Value);
+        Assert.Equal(1_000m, payment.PaidAmount);
+        Assert.Null(payment.OverpaymentHandling);
+        var before = await RefundPaymentDocumentsAsync(db, 12);
+        Assert.Equal(2, await db.CashOrders.CountAsync());
+
+        payment.Notes = "Уточнение к платежу";
+        db.ChangeTracker.Clear();
+        await SaveRefundPaymentAsync(db, controller, payment, invoiceManaged);
+
+        var stored = await db.Payments.AsNoTracking().SingleAsync(row => row.Id == 12);
+        Assert.Equal(payment.Notes, stored.Notes);
+        Assert.Equal(payment.PaidAmount, stored.PaidAmount);
+        await AssertRefundDocumentsPreservedAsync(db, 12, before);
+    }
+
+    [Fact]
+    public async Task RefundOwnership_AdvanceRefundDoesNotRewriteAnotherPaymentsRefund()
+    {
+        await using var db = await CreateContextAsync();
+        await AssertAdvanceRefundOwnershipAsync(db);
+    }
+
+    internal static async Task AssertAdvanceRefundOwnershipAsync(PaymentContext db)
+    {
+        var controller = new PaymentsController(db, new NoopFormRequirementsService());
+        await AuthenticatePaymentWriterAsync(db, controller);
+        await SeedRefundPaymentAsync(db, 123, 1_500m, invoiceManaged: false);
+        await SeedRefundPaymentAsync(db, 12, 1_000m, invoiceManaged: false);
+        foreach (var payment in await db.Payments.ToArrayAsync())
+        {
+            payment.PaidAmount = payment.Amount;
+            payment.IsPaid = true;
+            payment.Status = PaymentStatus.Completed;
+            payment.PaidDate = payment.Date;
+            payment.LastPaymentDate = payment.Date;
+            payment.AdvanceReviewStatus = PaymentAdvanceReviewStatus.AcceptedAsAdvance;
+            db.ClientBalanceTransactions.Add(new ClientBalanceTransaction
+            {
+                ClientId = payment.ClientId,
+                PaymentId = payment.Id,
+                Amount = payment.Amount,
+                Type = ClientBalanceTransactionType.UnallocatedAdvance,
+                Direction = ClientBalanceDirection.Credit,
+                ExternalKey = ClientBalanceService.BuildUnallocatedAdvanceKey(payment.Id),
+                CreatedAt = DateTime.UtcNow,
+            });
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.IsType<OkObjectResult>(await controller.RefundAdvance(123,
+            new PaymentAdvanceReviewRequest { Reason = "Возврат первого аванса" }, CancellationToken.None));
+        db.ChangeTracker.Clear();
+        var otherBefore = await RefundPaymentSnapshotAsync(db, 123);
+
+        Assert.IsType<OkObjectResult>(await controller.RefundAdvance(12,
+            new PaymentAdvanceReviewRequest { Reason = "Возврат второго аванса" }, CancellationToken.None));
+        db.ChangeTracker.Clear();
+
+        Assert.Equal(otherBefore, await RefundPaymentSnapshotAsync(db, 123));
+        var order = await db.CashOrders.AsNoTracking().SingleAsync(row => row.PaymentId == 12);
+        Assert.Equal(1_000m, order.Amount);
+        var operation = await db.MoneyOperations.AsNoTracking().SingleAsync(row => row.Id == order.MoneyOperationId);
+        Assert.Equal("Возврат нераспределенного аванса по платежу #12. payment-unallocated-advance-refund-operation:12", operation.MatchComment);
+    }
+
+    private static async Task SeedRefundPaymentAsync(PaymentContext db, int id, decimal amount, bool invoiceManaged)
+    {
+        var date = new DateTime(2026, 4, 25);
+        var payment = CreatePayment(date, amount, $"Синтетический платёж {id}");
+        payment.Id = id;
+        payment.Client = new Client { Name = $"Тестовый клиент {id}" };
+        payment.PaymentSource = new PaymentSource { Name = "Касса" };
+        if (invoiceManaged)
+        {
+            var invoice = new Invoice { Number = $"REFUND-{id}", Date = date };
+            var invoiceDocument = CreatePayment(date, amount, $"Счёт {id}");
+            invoiceDocument.Id = id + 1_000;
+            invoiceDocument.Client = payment.Client;
+            invoiceDocument.Invoice = invoice;
+            invoiceDocument.DocumentKind = DocumentKind.Invoice;
+            invoiceDocument.Account = invoice.Number;
+            invoiceDocument.AccountDate = invoice.Date;
+            db.Payments.Add(invoiceDocument);
+            payment.Invoice = invoice;
+            payment.Account = invoice.Number;
+            payment.AccountDate = invoice.Date;
+            payment.SystemNotes = $"{InstallmentPaymentMarker}\nПлатеж 1/1";
+        }
+        db.Payments.Add(payment);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+    }
+
+    private static async Task SaveRefundPaymentAsync(
+        PaymentContext db, PaymentsController controller, int id, bool invoiceManaged, decimal paidAmount)
+    {
+        var payment = await db.Payments.AsNoTracking().SingleAsync(row => row.Id == id);
+        payment.PaidAmount = paidAmount;
+        payment.PaidDate = payment.Date;
+        payment.LastPaymentDate = payment.Date;
+        payment.Status = paidAmount >= payment.Amount ? PaymentStatus.Completed : PaymentStatus.Pending;
+        payment.IsPaid = paidAmount >= payment.Amount;
+        if (paidAmount > payment.Amount)
+        {
+            payment.OverpaymentHandling = PaymentOverpaymentHandling.Refund;
+            payment.OverpaymentComment = "Вернуть клиенту";
+        }
+        await SaveRefundPaymentAsync(db, controller, payment, invoiceManaged);
+    }
+
+    private static async Task SaveRefundPaymentAsync(
+        PaymentContext db, PaymentsController controller, Payment payment, bool invoiceManaged)
+    {
+        var result = invoiceManaged
+            ? await controller.UpdateInvoiceManaged(payment.Id, payment, CancellationToken.None)
+            : await controller.Update(payment.Id, payment, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(result);
+        db.ChangeTracker.Clear();
+    }
+
+    private static async Task<string> RefundPaymentSnapshotAsync(PaymentContext db, int paymentId)
+    {
+        var (operations, orders) = await RefundPaymentDocumentsAsync(db, paymentId);
+        return JsonSerializer.Serialize(new
+        {
+            payment = await db.Payments.AsNoTracking().SingleAsync(row => row.Id == paymentId),
+            operations,
+            orders,
+            balance = await db.ClientBalanceTransactions.AsNoTracking()
+                .Where(row => row.PaymentId == paymentId).OrderBy(row => row.Id).ToArrayAsync(),
+        });
+    }
+
+    private static async Task<(MoneyOperation[] Operations, CashOrder[] Orders)> RefundPaymentDocumentsAsync(PaymentContext db, int paymentId)
+    {
+        var overpayment = $"Возврат переплаты по платежу #{paymentId}. payment-overpayment-refund:{paymentId}";
+        var advance = $"Возврат нераспределенного аванса по платежу #{paymentId}. payment-unallocated-advance-refund-operation:{paymentId}";
+        var operations = await db.MoneyOperations.AsNoTracking()
+            .Where(row => row.MatchComment == overpayment || row.MatchComment == advance)
+            .OrderBy(row => row.Id).ToArrayAsync();
+        var operationIds = operations.Select(row => row.Id).ToArray();
+        var orders = await db.CashOrders.AsNoTracking()
+            .Where(row => row.PaymentId == paymentId || (row.MoneyOperationId.HasValue && operationIds.Contains(row.MoneyOperationId.Value)))
+            .OrderBy(row => row.Id).ToArrayAsync();
+        return (operations, orders);
+    }
+
+    private static async Task AssertRefundDocumentsPreservedAsync(
+        PaymentContext db, int paymentId, (MoneyOperation[] Operations, CashOrder[] Orders) before)
+    {
+        var after = await RefundPaymentDocumentsAsync(db, paymentId);
+        Assert.Equal(JsonSerializer.Serialize(before.Operations), JsonSerializer.Serialize(after.Operations));
+        Assert.Equal(
+            JsonSerializer.Serialize(before.Orders.Where(row => row.Type == CashOrderType.Outgoing)),
+            JsonSerializer.Serialize(after.Orders.Where(row => row.Type == CashOrderType.Outgoing)));
+        Assert.Equal(
+            before.Orders.Select(row => (row.Id, row.Type, row.Number, row.PaymentId, row.Amount)),
+            after.Orders.Select(row => (row.Id, row.Type, row.Number, row.PaymentId, row.Amount)));
+    }
+
     [Fact]
     public async Task ApplyCredit_UsesClientBalanceAndCompletesPayment()
     {
