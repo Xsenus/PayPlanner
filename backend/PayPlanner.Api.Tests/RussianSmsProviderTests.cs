@@ -156,6 +156,36 @@ public sealed class RussianSmsProviderTests
     }
 
     [Theory]
+    [InlineData(SmscRuProvider.ProviderKey, """{"id":42,"status":1}""", true)]
+    [InlineData(SmscRuProvider.ProviderKey, """{"id":"42","status":1}""", true)]
+    [InlineData(SmscRuProvider.ProviderKey, """{"status":1}""", true)]
+    [InlineData(SmscRuProvider.ProviderKey, """{"id":43,"status":1}""", false)]
+    [InlineData(SmscRuProvider.ProviderKey, """{"id":null,"status":1}""", false)]
+    [InlineData(SmscRuProvider.ProviderKey, """[{"id":42,"status":1}]""", false)]
+    [InlineData(SmsAeroProvider.ProviderKey, """{"data":{"id":42,"status":"delivered"}}""", true)]
+    [InlineData(SmsAeroProvider.ProviderKey, """{"data":{"id":"42","status":"delivered"}}""", true)]
+    [InlineData(SmsAeroProvider.ProviderKey, """{"data":{"status":"delivered"}}""", true)]
+    [InlineData(SmsAeroProvider.ProviderKey, """{"data":{"id":43,"status":"delivered"}}""", false)]
+    [InlineData(SmsAeroProvider.ProviderKey, """{"data":{"id":null,"status":"delivered"}}""", false)]
+    [InlineData(SmsAeroProvider.ProviderKey, """{"data":{"id":42,"status":1}}""", false)]
+    public async Task ProviderStatus_UsesOnlyTheRequestedMessage(string providerKey, string response, bool delivered)
+    {
+        var handler = new RecordingHandler(_ => Json(response));
+        using var client = CreateClient(handler, "https://sms.example.test/");
+        var credentials = new FixedCredentialStore();
+        ISmsProvider provider = providerKey == SmscRuProvider.ProviderKey
+            ? new SmscRuProvider(client, credentials)
+            : new SmsAeroProvider(client, credentials);
+
+        var result = await provider.GetMessageStatusAsync(new SmsProviderMessageStatusRequest("42", "+79991112233"));
+
+        Assert.Equal("42", result.ProviderMessageId);
+        Assert.Equal(delivered ? SmsProviderMessageStatuses.Delivered : SmsProviderMessageStatuses.Unknown, result.Status);
+        Assert.Equal(delivered, result.RawProviderStatus is not null);
+        Assert.Equal(1, handler.CallCount);
+    }
+
+    [Theory]
     [InlineData("123")]
     [InlineData("+1 555 000-00-00")]
     [InlineData("")]

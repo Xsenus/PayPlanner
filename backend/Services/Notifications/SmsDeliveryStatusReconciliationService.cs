@@ -167,6 +167,14 @@ public sealed class SmsDeliveryStatusReconciliationService : BackgroundService
                     continue;
                 }
 
+                if (!string.Equals(result.ProviderMessageId, delivery.ProviderMessageId, StringComparison.Ordinal)
+                    || !SmsProviderMessageStatuses.All.Contains(result.Status))
+                {
+                    _logger.LogWarning("SMS provider returned an unexpected status result for delivery {DeliveryId}.", delivery.Id);
+                    delivery.ProviderStatusCheckedAt = now;
+                    continue;
+                }
+
                 delivery.ProviderStatusCheckedAt = result.CheckedAtUtc;
                 if (string.Equals(result.Status, SmsProviderMessageStatuses.Unknown, StringComparison.Ordinal)
                     || string.Equals(delivery.ProviderStatus, result.Status, StringComparison.Ordinal))

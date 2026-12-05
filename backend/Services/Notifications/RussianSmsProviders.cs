@@ -200,6 +200,11 @@ public abstract class RussianSmsProviderBase(
             ErrorMessage: "SMS provider returned an invalid response.",
             IsTransient: true);
 
+    private protected static bool MatchesStatusMessageId(JsonElement data, string messageId)
+        => !data.TryGetProperty("id", out var id)
+            || ((id.ValueKind is JsonValueKind.Number or JsonValueKind.String)
+                && string.Equals(SmsProviderStatusNormalizer.NormalizeMessageId(id.ToString()), messageId, StringComparison.Ordinal));
+
     protected static bool TryReadInt32(JsonElement value, out int result)
         => value.ValueKind == JsonValueKind.Number
             ? value.TryGetInt32(out result)
@@ -475,6 +480,8 @@ public sealed class SmscRuProvider(
         using var json = await ReadJsonAsync(response, cancellationToken);
         var rawStatus = response.IsSuccessStatusCode
             && json is not null
+            && json.RootElement.ValueKind == JsonValueKind.Object
+            && MatchesStatusMessageId(json.RootElement, normalizedId)
             && json.RootElement.TryGetProperty("status", out var status)
                 ? status.ToString()
                 : null;
@@ -608,9 +615,12 @@ public sealed class SmsAeroProvider(
         using var json = await ReadJsonAsync(response, cancellationToken);
         var rawStatus = response.IsSuccessStatusCode
             && json is not null
+            && json.RootElement.ValueKind == JsonValueKind.Object
             && json.RootElement.TryGetProperty("data", out var data)
             && data.ValueKind == JsonValueKind.Object
+            && MatchesStatusMessageId(data, normalizedId)
             && data.TryGetProperty("status", out var status)
+            && status.ValueKind == JsonValueKind.String
                 ? status.GetString()
                 : null;
         return new SmsProviderMessageStatusResult(

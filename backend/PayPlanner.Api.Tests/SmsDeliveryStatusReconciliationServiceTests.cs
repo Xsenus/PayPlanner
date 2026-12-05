@@ -81,6 +81,32 @@ public sealed class SmsDeliveryStatusReconciliationServiceTests
         Assert.Empty(provider.StatusRequests);
     }
 
+    [Theory]
+    [InlineData("another-message", SmsProviderMessageStatuses.Delivered)]
+    [InlineData(null, "unrecognized-status")]
+    public async Task RunOnceAsync_PreservesDeliveryWhenProviderReturnsUnexpectedResult(
+        string? responseMessageId,
+        string status)
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var delivery = await database.AddDeliveryAsync();
+        var now = DateTime.UtcNow;
+        var provider = new FixedStatusProvider(status, responseMessageId, now.AddDays(1));
+        using var services = BuildServices(database.Context, provider);
+        var worker = new SmsDeliveryStatusReconciliationService(
+            services.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<SmsDeliveryStatusReconciliationService>.Instance);
+
+        Assert.Equal(new SmsDeliveryStatusReconciliationResult(1, 0, 0), await worker.RunOnceAsync());
+        var saved = await database.Context.NotificationDeliveries.AsNoTracking().SingleAsync(item => item.Id == delivery.Id);
+        Assert.Equal(SmsProviderMessageStatuses.Accepted, saved.ProviderStatus);
+        Assert.Equal(NotificationDeliveryStatus.Sent, saved.Status);
+        Assert.Null(saved.Error);
+        Assert.NotNull(saved.ProviderStatusCheckedAt);
+        Assert.InRange(saved.ProviderStatusCheckedAt.Value, now, DateTime.UtcNow);
+        Assert.Equal("provider-message-1", Assert.Single(provider.StatusRequests).ProviderMessageId);
+    }
+
     private static ServiceProvider BuildServices(PaymentContext context, ISmsProvider provider)
     {
         var collection = new ServiceCollection();
@@ -89,7 +115,7 @@ public sealed class SmsDeliveryStatusReconciliationServiceTests
         return collection.BuildServiceProvider();
     }
 
-    private sealed class FixedStatusProvider(string status) : ISmsProvider
+    private sealed class FixedStatusProvider(string status, string? responseMessageId = null, DateTime? checkedAt = null) : ISmsProvider
     {
         public string Key => "test-provider";
         public List<SmsProviderMessageStatusRequest> StatusRequests { get; } = [];
@@ -110,9 +136,9 @@ public sealed class SmsDeliveryStatusReconciliationServiceTests
         {
             StatusRequests.Add(request);
             return Task.FromResult(new SmsProviderMessageStatusResult(
-                request.ProviderMessageId,
+                responseMessageId ?? request.ProviderMessageId,
                 status,
-                DateTime.UtcNow,
+                checkedAt ?? DateTime.UtcNow,
                 status));
         }
 
