@@ -68,6 +68,7 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
       setConfiguration(config);
       setRecipients(nextRecipients);
       setHistory(nextHistory);
+      setConfirmed(false);
       setSignatureType(config.defaultSignatureType);
       setSigningOrder(config.defaultSigningOrder);
       setArchiveYears(config.defaultArchiveRetentionYears);
@@ -87,9 +88,18 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
     [configuration, provider],
   );
 
-  const toggleSigner = (id: number) => setSignerIds((current) => current.includes(id)
-    ? current.filter((item) => item !== id)
-    : [...current, id]);
+  const toggleSigner = (id: number) => {
+    setConfirmed(false);
+    setSignerIds((current) => current.includes(id)
+      ? current.filter((item) => item !== id)
+      : [...current, id]);
+  };
+
+  const changeSigningOrder = (order: string) => {
+    if (order === signingOrder) return;
+    setSigningOrder(order);
+    setConfirmed(false);
+  };
 
   const prepare = async () => {
     if (!configuration?.preparationEnabled) return setError('Подготовка электронной подписи выключена администратором.');
@@ -136,11 +146,14 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
     setError('');
     setSuccess('');
     try {
-      await apiService.cancelElectronicSignatureEnvelope(item.publicId);
+      const cancelled = await apiService.cancelElectronicSignatureEnvelope(item.publicId);
       if (!operation.isCurrent()) return;
+      if (cancelled?.id !== item.id || cancelled.publicId?.toLowerCase() !== item.publicId.toLowerCase()
+        || cancelled.documentType !== documentType || cancelled.documentId !== documentId || cancelled.status !== 'cancelled') {
+        throw new Error('Не удалось подтвердить отмену подготовленной версии.');
+      }
+      setHistory((current) => current.map((version) => version.id === item.id ? cancelled : version));
       setSuccess('Подготовленная версия отменена. PDF и история сохранены.');
-      const nextHistory = await apiService.getElectronicSignatureHistory(documentType, documentId);
-      if (operation.isCurrent()) setHistory(nextHistory);
     } catch (cause) {
       if (!operation.isCurrent()) return;
       setError(cause instanceof Error ? cause.message : 'Не удалось отменить подготовленную версию.');
@@ -185,7 +198,7 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
           {recipients.length > 0 ? <section className="rounded-xl border border-slate-200 p-3"><h3 className="text-sm font-semibold text-slate-800">Подписанты</h3><div className="mt-2 grid gap-2 sm:grid-cols-2">{recipients.map((item) => <label key={item.id} className="flex items-start gap-2 rounded-lg bg-slate-50 p-2 text-sm"><SystemCheckbox checked={signerIds.includes(item.id)} onChange={() => toggleSigner(item.id)} /><span><strong className="block text-slate-800">{item.displayName}</strong><span className="text-xs text-slate-500">{item.email} · {item.isRepresentative ? 'представитель' : 'клиент'}</span></span></label>)}</div></section> : null}
           <section className="grid gap-3 rounded-xl border border-slate-200 p-3 sm:grid-cols-2">
             <label className="text-xs font-semibold text-slate-600">Вид подписи<SystemSelect value={signatureType} onChange={(event) => setSignatureType(event.target.value)} className="mt-1 w-full"><option value="simple">ПЭП</option><option value="enhanced-unqualified">НЭП</option><option value="qualified">УКЭП</option></SystemSelect></label>
-            <label className="text-xs font-semibold text-slate-600">Порядок<SystemSelect value={signingOrder} onChange={(event) => setSigningOrder(event.target.value)} className="mt-1 w-full"><option value="sequential">Последовательно</option><option value="parallel">Параллельно</option></SystemSelect></label>
+            <label className="text-xs font-semibold text-slate-600">Порядок<SystemSelect value={signingOrder} onChange={(event) => changeSigningOrder(event.target.value)} className="mt-1 w-full"><option value="sequential">Последовательно</option><option value="parallel">Параллельно</option></SystemSelect></label>
             <label className="text-xs font-semibold text-slate-600">Провайдер<SystemSelect value={provider} onChange={(event) => setProvider(event.target.value)} className="mt-1 w-full">{configuration?.providers.map((item) => <option key={item.name} value={item.name}>{item.name}{item.enabled ? '' : ' — выключен'}</option>)}</SystemSelect></label>
             <label className="text-xs font-semibold text-slate-600">Архив<SystemSelect value={String(archiveYears)} onChange={(event) => setArchiveYears(Number(event.target.value))} className="mt-1 w-full"><option value="5">5 лет</option><option value="10">10 лет</option><option value="75">75 лет</option></SystemSelect></label>
           </section>
@@ -194,14 +207,55 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
           {!configuration?.enabled ? <div className="flex gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600"><ShieldCheck className="h-4 w-4 shrink-0" />Внешняя отправка безопасно выключена. Можно подготовить снимок, но он не покинет CRM до подключения официального провайдера.</div> : null}
           {error ? <div className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{error}</div> : null}{success ? <div className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-700">{success}</div> : null}
           <button type="button" disabled={submitting || loading || recipients.length === 0} onClick={() => void prepare()} className="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">{submitting ? 'Подготовка…' : 'Подготовить неизменяемую версию'}</button>
-          {history.length > 0 ? <section className="rounded-xl border border-slate-200 p-3"><h3 className="text-sm font-semibold text-slate-800">История версий</h3><div className="mt-2 space-y-2">{history.map((item) => <div key={item.id} className="rounded-lg bg-slate-50 p-2 text-xs text-slate-600"><div className="flex items-start justify-between gap-2"><div className="font-semibold text-slate-800">Версия {item.documentVersion} · {statusLabels[item.status] ?? item.status}</div><div className="flex gap-1"><button type="button" disabled={downloadingId === item.id} onClick={() => void downloadEvidence(item)} className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 font-semibold text-slate-700 disabled:opacity-50"><Download className="h-3 w-3" />{downloadingId === item.id ? 'Сборка…' : 'Архив'}</button>{item.status === 'prepared' ? <button type="button" disabled={submitting} onClick={() => setCancelCandidate(item)} className="rounded-md border border-rose-200 bg-white px-2 py-1 font-semibold text-rose-700 disabled:opacity-50">Отменить</button> : null}</div></div><div>{item.provider} · {item.signers.map((signer) => `${signer.displayName} — ${statusLabels[signer.status] ?? signer.status}`).join(', ')}</div><div className="font-mono text-[10px] text-slate-400">SHA-256 {item.checksumSha256}</div></div>)}</div></section> : null}
+          {history.length > 0 ? (
+            <section className="rounded-xl border border-slate-200 p-3">
+              <h3 className="text-sm font-semibold text-slate-800">История версий</h3>
+              <div className="mt-2 space-y-2">
+                {history.map((item) => {
+                  const snapshotLabel = `Снимок PDF #${item.id}`;
+                  return (
+                    <article key={item.id} aria-label={snapshotLabel} className="rounded-lg bg-slate-50 p-2 text-xs text-slate-600">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <h4 className="font-semibold text-slate-800">
+                          {snapshotLabel} · {statusLabels[item.status] ?? item.status}
+                        </h4>
+                        <div className="flex gap-1">
+                          <button
+                            type="button"
+                            disabled={downloadingId === item.id}
+                            onClick={() => void downloadEvidence(item)}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 font-semibold text-slate-700 disabled:opacity-50"
+                          >
+                            <Download className="h-3 w-3" />
+                            {downloadingId === item.id ? 'Сборка…' : 'Архив'}
+                          </button>
+                          {item.status === 'prepared' ? (
+                            <button
+                              type="button"
+                              disabled={submitting}
+                              onClick={() => setCancelCandidate(item)}
+                              className="rounded-md border border-rose-200 bg-white px-2 py-1 font-semibold text-rose-700 disabled:opacity-50"
+                            >
+                              Отменить
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div>{item.provider} · {item.signers.map((signer) => `${signer.displayName} — ${statusLabels[signer.status] ?? signer.status}`).join(', ')}</div>
+                      <div className="break-all font-mono text-[10px]">SHA-256 {item.checksumSha256}</div>
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
         </div>
       </div>
       <ConfirmDialog
         open={cancelCandidate !== null}
         title="Отменить подготовленную версию?"
         description={cancelCandidate
-          ? `Версия ${cancelCandidate.documentVersion} будет отменена. PDF и история останутся в CRM.`
+          ? `Снимок PDF #${cancelCandidate.id} будет отменён. PDF и история останутся в CRM.`
           : undefined}
         confirmLabel="Отменить версию"
         cancelLabel="Оставить"

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { apiServiceMock, resetApiServiceMock } from '../../test/apiMock';
@@ -135,6 +135,44 @@ describe('ElectronicSignatureModal', () => {
     expect(await screen.findByText(/Отправка останется выключенной/)).toBeTruthy();
   });
 
+  it.each(['signers', 'signing order'] as const)('requires fresh confirmation when %s change', async change => {
+    const pdf = new Blob(['%PDF-1.7'], { type: 'application/pdf' });
+    const preparePdf = vi.fn().mockResolvedValue(pdf);
+    render(<ElectronicSignatureModal documentType="invoice" documentId={15} documentName="Счёт 15" clientId={3} preparePdf={preparePdf} onClose={() => undefined} />);
+
+    fireEvent.click(await screen.findByText('Иван Иванов'));
+    const confirmation = screen.getByLabelText(/Подтверждаю выбранную неизменяемую PDF-версию/) as HTMLInputElement;
+    fireEvent.click(confirmation);
+    expect(confirmation.checked).toBe(true);
+
+    if (change === 'signers') {
+      fireEvent.click(screen.getByText('Анна Петрова'));
+    } else {
+      fireEvent.click(screen.getByText('Последовательно', { selector: 'span' }));
+      fireEvent.click(await screen.findByRole('option', { name: 'Параллельно' }));
+    }
+
+    const prepare = screen.getByRole('button', { name: 'Подготовить неизменяемую версию' });
+    expect(confirmation.checked).toBe(false);
+    fireEvent.click(prepare);
+    expect(preparePdf).not.toHaveBeenCalled();
+    expect(apiServiceMock.prepareElectronicSignatureEnvelope).not.toHaveBeenCalled();
+
+    fireEvent.click(confirmation);
+    fireEvent.click(prepare);
+    await waitFor(() => expect(apiServiceMock.prepareElectronicSignatureEnvelope).toHaveBeenCalledExactlyOnceWith(
+      'invoice',
+      15,
+      pdf,
+      expect.objectContaining({
+        signerAccountIds: change === 'signers' ? [7, 8] : [7],
+        signingOrder: change === 'signing order' ? 'parallel' : 'sequential',
+        confirmSnapshotAndSigners: true,
+      }),
+    ));
+    expect(preparePdf).toHaveBeenCalledOnce();
+  });
+
   it('requires an explicitly granted portal account', async () => {
     apiServiceMock.getElectronicSignatureRecipients.mockResolvedValue([]);
     render(<ElectronicSignatureModal documentType="act" documentId={2} documentName="Акт 2" clientId={3} preparePdf={vi.fn()} onClose={() => undefined} />);
@@ -152,7 +190,7 @@ describe('ElectronicSignatureModal', () => {
       signers: [{ id: 7, order: 1, displayName: 'Иван Иванов', maskedContact: 'i***n@example.test', partyType: 'client', status: 'pending', requiresMachineReadablePowerOfAttorney: false }],
       events: [],
     };
-    apiServiceMock.getElectronicSignatureHistory.mockResolvedValueOnce([prepared]).mockResolvedValueOnce([{ ...prepared, status: 'cancelled' }]);
+    apiServiceMock.getElectronicSignatureHistory.mockResolvedValueOnce([prepared]).mockRejectedValueOnce(new Error('История временно недоступна'));
     apiServiceMock.cancelElectronicSignatureEnvelope.mockResolvedValue({ ...prepared, status: 'cancelled' });
 
     render(<ElectronicSignatureModal documentType="invoice" documentId={15} documentName="Счёт 15" clientId={3} preparePdf={vi.fn()} onClose={() => undefined} />);
@@ -163,6 +201,59 @@ describe('ElectronicSignatureModal', () => {
     await waitFor(() => expect(apiServiceMock.cancelElectronicSignatureEnvelope).toHaveBeenCalledWith(prepared.publicId));
     expect(await screen.findByText(/PDF и история сохранены/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Отменить' })).toBeNull();
+    expect(await screen.findByRole('heading', { name: 'Снимок PDF #3 · Отменено' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Архив' })).toBeTruthy();
+    expect(apiServiceMock.getElectronicSignatureHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it('identifies different snapshots of the same legacy version and targets each action by its public ID', async () => {
+    const first = {
+      id: 41, publicId: '11111111-1111-4111-8111-111111111111', documentType: 'invoice', documentId: 15,
+      documentVersion: 1, signatureType: 'qualified', signingOrder: 'sequential', provider: 'KonturDiadoc',
+      status: 'prepared', originalFileName: 'invoice.pdf', sizeBytes: 100, checksumSha256: `${'a'.repeat(63)}1`,
+      archiveRetentionYears: 10, requiresMachineReadablePowerOfAttorney: false, createdAt: '2026-08-01T00:00:00Z',
+      signers: [], events: [],
+    };
+    const second = {
+      ...first,
+      id: 57,
+      publicId: '22222222-2222-4222-8222-222222222222',
+      checksumSha256: `${'a'.repeat(63)}2`,
+    };
+    const cancelled = { ...first, status: 'cancelled' };
+    apiServiceMock.getElectronicSignatureHistory
+      .mockResolvedValueOnce([second, first])
+      .mockResolvedValueOnce([second, cancelled]);
+    apiServiceMock.downloadElectronicSignatureEvidencePackage.mockResolvedValue({
+      blob: new Blob(['zip']),
+      fileName: 'evidence.zip',
+    });
+    apiServiceMock.cancelElectronicSignatureEnvelope.mockResolvedValue(cancelled);
+
+    render(<ElectronicSignatureModal documentType="invoice" documentId={15} documentName="Счёт 15" clientId={3} preparePdf={vi.fn()} onClose={() => undefined} />);
+    const firstRow = within(await screen.findByRole('article', { name: 'Снимок PDF #41' }));
+    const secondRow = within(screen.getByRole('article', { name: 'Снимок PDF #57' }));
+    expect(firstRow.getByText(`SHA-256 ${first.checksumSha256}`)).toBeTruthy();
+    expect(secondRow.getByText(`SHA-256 ${second.checksumSha256}`)).toBeTruthy();
+
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    try {
+      fireEvent.click(secondRow.getByRole('button', { name: 'Архив' }));
+      await waitFor(() => expect(click).toHaveBeenCalledOnce());
+      expect(apiServiceMock.downloadElectronicSignatureEvidencePackage).toHaveBeenCalledExactlyOnceWith(second.publicId);
+    } finally {
+      click.mockRestore();
+    }
+
+    fireEvent.click(firstRow.getByRole('button', { name: 'Отменить' }));
+    const confirmation = within(screen.getByRole('dialog', { name: 'Отменить подготовленную версию?' }));
+    expect(confirmation.getByText(/Снимок PDF #41 будет отменён/)).toBeTruthy();
+    fireEvent.click(confirmation.getByRole('button', { name: 'Отменить версию' }));
+
+    expect(await firstRow.findByRole('heading', { name: 'Снимок PDF #41 · Отменено' })).toBeTruthy();
+    expect(apiServiceMock.cancelElectronicSignatureEnvelope).toHaveBeenCalledExactlyOnceWith(first.publicId);
+    expect(firstRow.queryByRole('button', { name: 'Отменить' })).toBeNull();
+    expect(secondRow.getByRole('button', { name: 'Отменить' })).toBeTruthy();
   });
 
   it('downloads an internal evidence package for a prepared version', async () => {
