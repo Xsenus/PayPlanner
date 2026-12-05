@@ -236,6 +236,7 @@ describe('CaseDocumentUploadStatusPanel', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
     expect(stalledSignal.aborted).toBe(true);
     expect(screen.getByRole('alert').textContent).toContain('Не удалось обновить');
+    expect(screen.getByText('Добавлен')).toBeTruthy();
     expect(onPublished).toHaveBeenCalledTimes(1);
 
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
@@ -247,6 +248,32 @@ describe('CaseDocumentUploadStatusPanel', () => {
     expect(screen.getByText('Добавлен')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops automatic document refresh and retries only the document list on request', async () => {
+    api.getPendingCaseDocumentUploads.mockResolvedValue({
+      items: [{ ...waiting, status: 'uploaded', documentId: 601, version: 2 }], nextCursor: null,
+    });
+    const onPublished = vi.fn()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(undefined);
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
+    await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+
+    expect(onPublished).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(screen.getByText('document.pdf')).toBeTruthy();
+    expect(screen.getByText('Добавлен')).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Обновить список документов' })); });
+    expect(onPublished).toHaveBeenCalledTimes(4);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(api.getPendingCaseDocumentUploads).toHaveBeenCalledOnce();
+    expect(api.getCaseDocumentUploadStates).not.toHaveBeenCalled();
+    expect(api.retireCaseDocumentUpload).not.toHaveBeenCalled();
+    expect(api.uploadCaseDocument).not.toHaveBeenCalled();
   });
 
   it('does not confirm an uploaded state without its document version', async () => {

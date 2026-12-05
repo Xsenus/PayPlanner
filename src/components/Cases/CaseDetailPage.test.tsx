@@ -792,6 +792,29 @@ describe('CaseDetailPage', () => {
     expect(document.body.textContent).not.toContain('Foreign private document');
   });
 
+  it('shows the refreshed documents when the original list read fails after publication', async () => {
+    let publish!: (signal: AbortSignal) => Promise<void>;
+    const spy = vi.spyOn(uploadStatusPanel, 'CaseDocumentUploadStatusPanel').mockImplementation(({ onPublished }) => {
+      publish = onPublished;
+      return null;
+    });
+    onTestFinished(() => spy.mockRestore());
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    const request = vi.mocked(apiService.getCaseDocuments);
+    let failOriginal!: (cause: Error) => void;
+    request.mockImplementationOnce(() => new Promise((_, reject) => { failOriginal = reject; }))
+      .mockResolvedValueOnce([createCaseDocument({ originalFileName: 'Подтверждённый файл.pdf' })]);
+    fireEvent.click(screen.getByRole('button', { name: 'Документы' }));
+    await waitFor(() => expect(failOriginal).toBeTypeOf('function'));
+
+    await act(async () => { await publish(new AbortController().signal); });
+    expect(screen.getByText('Подтверждённый файл.pdf')).toBeTruthy();
+    await act(async () => { failOriginal(new Error('Запоздавший отказ')); });
+    expect(screen.getByText('Подтверждённый файл.pdf')).toBeTruthy();
+    expect(screen.queryByText('Не удалось загрузить документы дела.')).toBeNull();
+  });
+
   it('publication bridge baseline: a foreign work order cannot start the next document read', async () => {
     const { publish } = await capturePublicationBridge('edit');
     const reads = vi.mocked(apiService.getCaseDocuments).mock.calls.length;
