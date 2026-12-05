@@ -44,6 +44,9 @@ type SortKey =
 type SortDir = 'asc' | 'desc';
 type CaseScope = 'all' | 'active' | 'mine' | 'control' | 'archive';
 type CaseActivityFilter = 'all' | 'active' | 'inactive';
+type RegistryResult = { version: number; items: ClientCase[]; total: number };
+const EMPTY_ROWS: ClientCase[] = [];
+const EMPTY_SELECTION: number[] = [];
 type CaseRegistryViewState = {
   search: string;
   status: string;
@@ -369,6 +372,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
   const { user, isAdmin } = useAuth();
   const { prompt } = useDialog();
   const permissions = useRolePermissions(user?.role?.id);
+  const canViewCases = isAdmin() || permissions.cases.canView;
   const canEditCases = isAdmin() || permissions.cases.canEdit;
   const canExportCases = isAdmin() || permissions.cases.canExport;
   const canViewFinance = isAdmin() || permissions.payments.canView;
@@ -382,19 +386,39 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     return scopes;
   }, [canViewClients, canViewLegalEntities]);
   const canSelectCaseOwner = allowedOwnerScopes.length > 0;
-  const [items, setItems] = useState<ClientCase[]>([]);
+  const registryOwner = useDocumentDeliveryOwner(JSON.stringify([
+    user?.id, user?.role?.id, user?.departmentId, user?.department,
+    canViewCases, permissions.cases.viewScope, canViewFinance, permissions.payments.viewScope,
+    permissions.contracts?.canView, permissions.contracts?.viewScope,
+  ]));
+  const { scope: registryScope, capture: captureRegistry } = registryOwner;
+  const registryAccess = useRef({ scope: registryScope, version: 0 });
+  if (registryAccess.current.scope !== registryScope) {
+    registryAccess.current = { scope: registryScope, version: registryAccess.current.version + 1 };
+  }
+  const registryVersion = registryAccess.current.version;
+  const [result, setResult] = useState<RegistryResult | null>(null);
+  const currentResult = result?.version === registryVersion ? result : null;
+  const items = currentResult?.items ?? EMPTY_ROWS;
+  const total = currentResult?.total ?? 0;
+  const updateRows = (update: (rows: ClientCase[]) => ClientCase[]) => {
+    setResult(current => current?.version === registryVersion
+      ? { ...current, items: update(current.items) }
+      : current);
+  };
   const [accessRequests, setAccessRequests] = useState<ClientCaseAccessRequest[]>([]);
   const [accessRequestsLoading, setAccessRequestsLoading] = useState(false);
   const [resolvingAccessCaseId, setResolvingAccessCaseId] = useState<number | null>(null);
   const [responsibles, setResponsibles] = useState<ActResponsible[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loadingPage, setLoading] = useState(true);
+  const loading = canViewCases && (loadingPage || !currentResult);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [registryExporting, setRegistryExporting] = useState(false);
-  const [registryExcelExporting, setRegistryExcelExporting] = useState(false);
-  const [registryPdfExporting, setRegistryPdfExporting] = useState(false);
-  const [registryPrinting, setRegistryPrinting] = useState(false);
-  const [total, setTotal] = useState(0);
+  const exportScope = JSON.stringify([registryScope, canExportCases]);
+  const csvOwner = useDocumentDeliveryOwner(exportScope);
+  const excelOwner = useDocumentDeliveryOwner(exportScope);
+  const pdfOwner = useDocumentDeliveryOwner(exportScope);
+  const printOwner = useDocumentDeliveryOwner(exportScope);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebouncedValue(search.trim(), 300);
@@ -415,7 +439,8 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
   const [savedViews, setSavedViews] = useState<CaseRegistrySavedView[]>(() => loadSavedRegistryViews());
   const [selectedSavedViewId, setSelectedSavedViewId] = useState('');
   const [reloadToken, setReloadToken] = useState(0);
-  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [selectedCaseIds, setSelectedIds] = useState<number[]>([]);
+  const selectedIds = currentResult ? selectedCaseIds : EMPTY_SELECTION;
   const [bulkStatus, setBulkStatus] = useState('');
   const [bulkResponsibleUserId, setBulkResponsibleUserId] = useState('');
   const [bulkStage, setBulkStage] = useState('');
@@ -463,8 +488,8 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     maxPageSize: 200,
   });
 
-  const canBulkEditCases = canEditCases && (isAdmin() || permissions.cases.canView);
-  const bulkActionOwner = useDocumentDeliveryOwner(JSON.stringify([user?.id, user?.role?.id, canBulkEditCases,
+  const canBulkEditCases = canEditCases && canViewCases;
+  const bulkActionOwner = useDocumentDeliveryOwner(JSON.stringify([registryScope, canBulkEditCases,
     selectedIds, bulkStatus, bulkResponsibleUserId, bulkStage, bulkPriority, bulkControlState,
     page, pageSize, search, status, caseScope, activityFilter, caseType, responsibleUserId, priority, from, to, minFee, maxFee, sortBy, sortDir, items.map(item => item.id)]));
   const bulkSaving = bulkActionOwner.busy;
@@ -532,11 +557,14 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
   }, [canManageCaseAccess, reloadToken]);
 
   useEffect(() => {
-    if (page !== 1 && previousRegistrySearchRef.current !== debouncedSearch) {
+    if (!canViewCases || (page !== 1 && previousRegistrySearchRef.current !== debouncedSearch)) {
       return undefined;
     }
+    const owner = captureRegistry();
+    if (!owner) return undefined;
     previousRegistrySearchRef.current = debouncedSearch;
     const controller = new AbortController();
+    const isCurrent = () => !controller.signal.aborted && owner.isCurrent();
     setLoading(true);
     setError(null);
 
@@ -558,28 +586,24 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
       pageSize,
     }, { signal: controller.signal })
       .then((casesResult) => {
-        if (controller.signal.aborted) return;
-        setItems(casesResult.items ?? []);
-        setTotal(casesResult.total ?? 0);
+        if (!isCurrent()) return;
+        setResult({ version: registryVersion, items: casesResult.items ?? EMPTY_ROWS, total: casesResult.total ?? 0 });
         setCanFilterActivity(casesResult.canFilterActivity ?? null);
         if (casesResult.canFilterActivity === false) setActivityFilter('all');
       })
       .catch((err) => {
-        if (controller.signal.aborted) return;
+        if (!isCurrent()) return;
+        setResult({ version: registryVersion, items: EMPTY_ROWS, total: 0 });
         if (activityFilter !== 'all' && typeof err === 'object' && err !== null && 'status' in err && err.status === 403) {
-          setItems([]);
-          setTotal(0);
           setCanFilterActivity(false);
           setActivityFilter('all');
           setNotice('Фильтр активности сброшен: текущие права не позволяют его применять.');
           return;
         }
-        setItems([]);
-        setTotal(0);
         setError(err instanceof Error ? err.message : 'Не удалось загрузить реестр дел.');
       })
       .finally(() => {
-        if (!controller.signal.aborted) {
+        if (isCurrent()) {
           setLoading(false);
         }
       });
@@ -587,15 +611,24 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     return () => {
       controller.abort();
     };
-  }, [activityFilter, canViewFinance, caseScope, caseType, debouncedSearch, from, maxFee, minFee, page, pageSize, priority, reloadToken, responsibleUserId, sortBy, sortDir, status, to]);
+  }, [activityFilter, canViewCases, canViewFinance, captureRegistry, caseScope, caseType, debouncedSearch, from, maxFee, minFee, page, pageSize,
+    priority, registryVersion, reloadToken, responsibleUserId, sortBy, sortDir, status, to]);
 
   useEffect(() => {
     setPage(1);
-  }, [activityFilter, caseScope, caseType, debouncedSearch, from, maxFee, minFee, pageSize, priority, responsibleUserId, status, to]);
+  }, [activityFilter, caseScope, caseType, debouncedSearch, from, maxFee, minFee, pageSize, priority, registryScope, responsibleUserId, status, to]);
 
   useEffect(() => {
-    setSelectedIds((current) => current.filter((id) => items.some((item) => item.id === id)));
+    setSelectedIds(current => {
+      const remaining = current.filter(id => items.some(item => item.id === id));
+      return remaining.length === current.length ? current : remaining;
+    });
   }, [items]);
+
+  useEffect(() => {
+    setEditingCase(null);
+    setCaseContextMenu(null);
+  }, [registryScope]);
 
   useEffect(() => {
     if (!caseContextMenu) return undefined;
@@ -775,16 +808,18 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
       return;
     }
 
-    setRegistryExporting(true);
+    const operation = csvOwner.begin();
+    if (!operation) return;
     setError(null);
     try {
       const { blob, fileName } = await apiService.exportCasesRegistryCsv(buildRegistryQueryParams());
+      if (!operation.isCurrent()) return;
       downloadBlob(fileName || 'cases-registry.csv', blob);
       setNotice('Реестр дел выгружен в CSV.');
     } catch (err) {
-      setError(extractDisplayErrorMessage(err, 'Не удалось выгрузить реестр дел в CSV.'));
+      if (operation.isCurrent()) setError(extractDisplayErrorMessage(err, 'Не удалось выгрузить реестр дел в CSV.'));
     } finally {
-      setRegistryExporting(false);
+      operation.finish();
     }
   };
 
@@ -794,16 +829,18 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
       return;
     }
 
-    setRegistryExcelExporting(true);
+    const operation = excelOwner.begin();
+    if (!operation) return;
     setError(null);
     try {
       const { blob, fileName } = await apiService.exportCasesRegistryExcel(buildRegistryQueryParams());
+      if (!operation.isCurrent()) return;
       downloadBlob(fileName || 'cases-registry.xls', blob);
       setNotice('Реестр дел выгружен в Excel.');
     } catch (err) {
-      setError(extractDisplayErrorMessage(err, 'Не удалось выгрузить реестр дел в Excel.'));
+      if (operation.isCurrent()) setError(extractDisplayErrorMessage(err, 'Не удалось выгрузить реестр дел в Excel.'));
     } finally {
-      setRegistryExcelExporting(false);
+      operation.finish();
     }
   };
 
@@ -813,16 +850,18 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
       return;
     }
 
-    setRegistryPdfExporting(true);
+    const operation = pdfOwner.begin();
+    if (!operation) return;
     setError(null);
     try {
       const { blob, fileName } = await apiService.exportCasesRegistryPdf(buildRegistryQueryParams());
+      if (!operation.isCurrent()) return;
       downloadBlob(fileName || 'cases-registry.pdf', blob);
       setNotice('Реестр дел выгружен в PDF.');
     } catch (err) {
-      setError(extractDisplayErrorMessage(err, 'Не удалось выгрузить реестр дел в PDF.'));
+      if (operation.isCurrent()) setError(extractDisplayErrorMessage(err, 'Не удалось выгрузить реестр дел в PDF.'));
     } finally {
-      setRegistryPdfExporting(false);
+      operation.finish();
     }
   };
 
@@ -832,18 +871,20 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
       return;
     }
 
-    setRegistryPrinting(true);
+    const operation = printOwner.begin();
+    if (!operation) return;
     setError(null);
     try {
       const html = await apiService.getCasesRegistryPrintHtml(buildRegistryQueryParams());
+      if (!operation.isCurrent()) return;
       const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       window.open(url, '_blank', 'noopener,noreferrer');
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (err) {
-      setError(extractDisplayErrorMessage(err, 'Не удалось открыть печатную форму реестра дел.'));
+      if (operation.isCurrent()) setError(extractDisplayErrorMessage(err, 'Не удалось открыть печатную форму реестра дел.'));
     } finally {
-      setRegistryPrinting(false);
+      operation.finish();
     }
   };
 
@@ -952,7 +993,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     setNotice(null);
     try {
       const updated = await apiService.updateCaseControl(item.id, !item.isUnderControl);
-      setItems((current) => current.map((caseItem) => (caseItem.id === updated.id ? updated : caseItem)));
+      updateRows(current => current.map(caseItem => caseItem.id === updated.id ? updated : caseItem));
       setNotice(updated.isUnderControl ? 'Дело поставлено на контроль.' : 'Дело снято с контроля.');
       setReloadToken((value) => value + 1);
     } catch (err) {
@@ -983,7 +1024,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
       return;
     }
 
-    if (sourceItems.length === 0) {
+    if (!captureRegistry() || sourceItems.length === 0) {
       return;
     }
 
@@ -1091,7 +1132,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
 
     const source = originalSource ?? editingCase;
     const updated = await apiService.updateCaseV2(editingCase.id, buildCaseUpdatePayload(source, patch), source);
-    setItems((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+    updateRows(current => current.map(item => item.id === updated.id ? updated : item));
     setEditingCase(null);
     setNotice('Дело обновлено.');
     setReloadToken((value) => value + 1);
@@ -1461,30 +1502,30 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
                 <button
                   type="button"
                   onClick={() => void exportRegistryCsv()}
-                  disabled={loading || registryExporting}
+                  disabled={loading || csvOwner.busy}
                   className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50">
-                  {registryExporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} CSV
+                  {csvOwner.busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} CSV
                 </button>
                 <button
                   type="button"
                   onClick={() => void exportRegistryExcel()}
-                  disabled={loading || registryExcelExporting}
+                  disabled={loading || excelOwner.busy}
                   className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50">
-                  {registryExcelExporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} Excel
+                  {excelOwner.busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} Excel
                 </button>
                 <button
                   type="button"
                   onClick={() => void exportRegistryPdf()}
-                  disabled={loading || registryPdfExporting}
+                  disabled={loading || pdfOwner.busy}
                   className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50">
-                  {registryPdfExporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} PDF
+                  {pdfOwner.busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} PDF
                 </button>
                 <button
                   type="button"
                   onClick={() => void printRegistry()}
-                  disabled={loading || registryPrinting}
+                  disabled={loading || printOwner.busy}
                   className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50">
-                  {registryPrinting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />} Печать
+                  {printOwner.busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />} Печать
                 </button>
               </>
             ) : null}
@@ -1967,11 +2008,11 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
           onSave={updateCase}
           onPositionReviewed={(review) => {
             setEditingCase((current) => current ? { ...current, ...review } : current);
-            setItems((current) => current.map((item) => item.id === editingCase.id ? { ...item, ...review } : item));
+            updateRows(current => current.map(item => item.id === editingCase.id ? { ...item, ...review } : item));
           }}
           onNextHearingConfirmed={(confirmation) => {
             setEditingCase((current) => current ? { ...current, ...confirmation } : current);
-            setItems((current) => current.map((item) => item.id === editingCase.id ? { ...item, ...confirmation } : item));
+            updateRows(current => current.map(item => item.id === editingCase.id ? { ...item, ...confirmation } : item));
           }}
           allowEdit={canEditCases}
           canViewFinance={canViewFinance}

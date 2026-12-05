@@ -24,6 +24,7 @@ const permissionsState = vi.hoisted(() => ({
   clientsCanView: true,
   legalEntitiesCanView: true,
   paymentsCanView: true,
+  paymentsViewScope: 'all',
 }));
 
 const dialogMock = vi.hoisted(() => ({
@@ -117,7 +118,7 @@ vi.mock('../../hooks/useRolePermissions', () => ({
       cases: { ...section, canExport: permissionsState.casesCanExport, canEdit: permissionsState.casesCanEdit },
       accounts: { ...section },
       acts: { ...section },
-      payments: { ...section, canView: permissionsState.paymentsCanView },
+      payments: { ...section, canView: permissionsState.paymentsCanView, viewScope: permissionsState.paymentsViewScope },
       contracts: { ...section },
       dictionaries: { ...section },
       roles: { ...section },
@@ -185,6 +186,7 @@ describe('CasesRegistry', () => {
     permissionsState.clientsCanView = true;
     permissionsState.legalEntitiesCanView = true;
     permissionsState.paymentsCanView = true;
+    permissionsState.paymentsViewScope = 'all';
     window.localStorage.removeItem('pp.cases_registry_views.v1');
     vi.mocked(apiService.getCasesV2).mockReset();
     vi.mocked(apiService.getCasesV2).mockResolvedValue({
@@ -711,6 +713,77 @@ describe('CasesRegistry', () => {
     createObjectUrl.mockRestore();
     revokeObjectUrl.mockRestore();
     open.mockRestore();
+  });
+
+  it('replaces rows and clears the selection when the payment scope narrows', async () => {
+    authState.isAdmin = false;
+    const restricted = {
+      items: [createCase({ title: 'Дело после обновления доступа' })],
+      total: 1,
+      page: 1,
+      pageSize: 25,
+    };
+    let resolve!: (response: typeof restricted) => void;
+    const pending = new Promise<typeof restricted>(done => { resolve = done; });
+    const view = render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getAllByLabelText('Выбрать дело 2026-001')[0]);
+    expect(screen.getByText(/Выбрано дел: 1/u)).toBeTruthy();
+
+    vi.mocked(apiService.getCasesV2).mockReturnValue(pending);
+    permissionsState.paymentsViewScope = 'own';
+    view.rerender(<CasesRegistry />);
+
+    expect(screen.queryByText('ЗЕМЦОВ - банкротство')).toBeNull();
+    expect(screen.queryByText(/Выбрано дел: 1/u)).toBeNull();
+    await act(async () => resolve(restricted));
+    expect(await screen.findByText('Дело после обновления доступа')).toBeTruthy();
+  });
+
+  it('drops delayed exports and print after a change to the payment scope', async () => {
+    authState.isAdmin = false;
+    const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:old-scope');
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const report = { blob: new Blob(['старые суммы']), fileName: 'old-scope' };
+    let resolveReport!: (value: typeof report) => void;
+    let resolvePrint!: (value: string) => void;
+    const reportResult = new Promise<typeof report>(done => { resolveReport = done; });
+    const printResult = new Promise<string>(done => { resolvePrint = done; });
+    vi.mocked(apiService.exportCasesRegistryCsv).mockReturnValueOnce(reportResult);
+    vi.mocked(apiService.exportCasesRegistryExcel).mockReturnValueOnce(reportResult);
+    vi.mocked(apiService.exportCasesRegistryPdf).mockReturnValueOnce(reportResult);
+    vi.mocked(apiService.getCasesRegistryPrintHtml).mockReturnValueOnce(printResult);
+
+    try {
+      const view = render(<CasesRegistry />);
+      await screen.findByText('ЗЕМЦОВ - банкротство');
+      for (const name of ['CSV', 'Excel', 'PDF', 'Печать']) {
+        fireEvent.click(screen.getByRole('button', { name }));
+      }
+      expect(apiService.exportCasesRegistryCsv).toHaveBeenCalledOnce();
+      expect(apiService.exportCasesRegistryExcel).toHaveBeenCalledOnce();
+      expect(apiService.exportCasesRegistryPdf).toHaveBeenCalledOnce();
+      expect(apiService.getCasesRegistryPrintHtml).toHaveBeenCalledOnce();
+
+      permissionsState.paymentsViewScope = 'own';
+      view.rerender(<CasesRegistry />);
+      await act(async () => {
+        resolveReport(report);
+        resolvePrint('<html>старые суммы</html>');
+      });
+
+      expect(createObjectUrl).not.toHaveBeenCalled();
+      expect(click).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+      await waitFor(() => expect(screen.getByRole('button', { name: 'CSV' })).toHaveProperty('disabled', false));
+      fireEvent.click(screen.getByRole('button', { name: 'CSV' }));
+      await waitFor(() => expect(click).toHaveBeenCalledOnce());
+    } finally {
+      createObjectUrl.mockRestore();
+      click.mockRestore();
+      open.mockRestore();
+    }
   });
 
   it('hides registry export actions when the role cannot export cases', async () => {
