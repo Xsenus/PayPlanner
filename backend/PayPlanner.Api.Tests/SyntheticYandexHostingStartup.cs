@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Services;
@@ -49,13 +50,13 @@ public sealed class SyntheticYandexHostingStartup : IHostingStartup
                 throw new InvalidOperationException("Synthetic Yandex activation must be true or false.");
             var root = Path.GetFullPath(context.HostingEnvironment.ContentRootPath);
             var name = Path.GetFileName(root);
-            const string prefix = "pp_task_upload_browser_";
-            var database = new SqliteConnectionStringBuilder(configuration["ConnectionStrings:Default"]
-                ?? throw new InvalidOperationException("Missing synthetic database configuration.")).DataSource;
+            const string prefix = SyntheticWritableBackendProcess.RootPrefix;
+            var connection = configuration["ConnectionStrings:Default"]
+                ?? throw new InvalidOperationException("Missing synthetic database configuration.");
             if (!name.StartsWith(prefix, StringComparison.Ordinal)
                 || !Guid.TryParseExact(name[prefix.Length..], "N", out _)
                 || !string.Equals(Path.GetDirectoryName(root), Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)
-                || !string.Equals(Path.GetFullPath(database), Path.Combine(root, "synthetic.db"), StringComparison.OrdinalIgnoreCase)
+                || !HasOwnedDatabase(configuration, root, connection)
                 || configuration["Email:Enabled"] != "false" || configuration["BackgroundServices:Enabled"] != "false"
                 || !Uri.TryCreate(configuration[EndpointKey], UriKind.Absolute, out var endpoint)
                 || endpoint.Scheme != "http" || endpoint.Host != "127.0.0.1" || endpoint.Port <= 0
@@ -84,6 +85,14 @@ public sealed class SyntheticYandexHostingStartup : IHostingStartup
                 services.AddHttpClient<ISudrfCourtSyncService, SudrfCourtSyncService>()
                     .ConfigurePrimaryHttpMessageHandler(() => new OwnedCourtTransport(Path.Combine(root, CourtFile)));
         });
+    }
+
+    private static bool HasOwnedDatabase(IConfiguration configuration, string root, string connection)
+    {
+        if (configuration["Database:Provider"] == "postgresql")
+            return RestoredConnectionDiagnosticsHostingStartup.ValidateSynthetic(configuration, root);
+        var database = new SqliteConnectionStringBuilder(connection).DataSource;
+        return string.Equals(Path.GetFullPath(database), Path.Combine(root, "synthetic.db"), StringComparison.OrdinalIgnoreCase);
     }
 
     // Only registered after the existing owned-root, loopback and mail-off guard.

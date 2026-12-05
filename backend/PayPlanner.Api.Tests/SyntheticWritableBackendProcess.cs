@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
+using Npgsql;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
@@ -18,7 +19,8 @@ namespace PayPlanner.Api.Tests;
 /// <summary>Ordinary writable runtime, exclusively on an owned synthetic database. Not a restored clone.</summary>
 internal sealed class SyntheticWritableBackendProcess : IAsyncDisposable
 {
-    private const string Prefix = "pp_task_upload_browser_";
+    internal const string RootPrefix = "pp_task_upload_browser_";
+    internal const string PostgreSqlPrefix = "pp_writable_runtime_";
     private readonly ConcurrentQueue<string> _log = new();
     private readonly RestoredServerErrorRecorder _errors = new();
     private readonly ConcurrentQueue<OwnedTaskReadDiagnostics.Measurement> _taskReadTimings = new();
@@ -31,6 +33,8 @@ internal sealed class SyntheticWritableBackendProcess : IAsyncDisposable
     private readonly int _browserPort;
     private readonly System.Net.Sockets.TcpListener _browserPortReservation;
     private readonly CaseRetirementBrowserBundle.Lease? _retirementBundle;
+    private readonly PostgreSqlMigratedTemplate.DatabaseLease? _postgresDatabase;
+    private readonly string _connectionString;
     public string Root { get; }
     public string DatabasePath => Path.Combine(Root, "synthetic.db");
     public string Email { get; } = "synthetic-admin@payplanner.local";
@@ -40,10 +44,15 @@ internal sealed class SyntheticWritableBackendProcess : IAsyncDisposable
 
     private SyntheticWritableBackendProcess(bool workerEnabled, LoopbackS3Endpoint? secondCopy, bool capacityChecks, bool uploadCapacityChecks,
         LoopbackYandexDiskEndpoint? yandexCopy, bool courtEnabled, bool localAckFault, bool chatAttachments,
-        CaseRetirementBrowserBundle.Lease? retirementBundle)
+        CaseRetirementBrowserBundle.Lease? retirementBundle, PostgreSqlMigratedTemplate.DatabaseLease? postgresDatabase)
     {
         _retirementBundle = retirementBundle;
-        Root = Path.Combine(Path.GetTempPath(), Prefix + Guid.NewGuid().ToString("N"));
+        _postgresDatabase = postgresDatabase;
+        var identity = postgresDatabase is null ? Guid.NewGuid().ToString("N") : postgresDatabase.Name[PostgreSqlPrefix.Length..];
+        Root = Path.Combine(Path.GetTempPath(), RootPrefix + identity);
+        _connectionString = postgresDatabase is null ? $"Data Source={DatabasePath};Pooling=True"
+            : new NpgsqlConnectionStringBuilder(postgresDatabase.ConnectionString) { Pooling = false }.ConnectionString;
+        var provider = postgresDatabase is null ? "sqlite" : "postgresql";
         Directory.CreateDirectory(Root);
         _browserPortReservation = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
         _browserPortReservation.Start();
@@ -88,12 +97,12 @@ internal sealed class SyntheticWritableBackendProcess : IAsyncDisposable
             ["ASPNETCORE_HOSTINGSTARTUPASSEMBLIES"] = typeof(RestoredConnectionDiagnosticsHostingStartup).Assembly.GetName().Name!,
             [RestoredConnectionDiagnosticsHostingStartup.SyntheticEnabledKey] = "true",
             ["Cors__AllowedOrigins__0"] = $"http://127.0.0.1:{_browserPort}",
-            ["Database__Provider"] = "sqlite",
-            ["PAYPLANNER_DB_PROVIDER"] = "sqlite",
+            ["Database__Provider"] = provider,
+            ["PAYPLANNER_DB_PROVIDER"] = provider,
             // Match production's default SQLite pooling. This pool belongs only
             // to the uniquely named database in this owned child process; stop
             // and await that process before removing its synthetic directory.
-            ["ConnectionStrings__Default"] = $"Data Source={DatabasePath};Pooling=True",
+            ["ConnectionStrings__Default"] = _connectionString,
             ["BackgroundServices__Enabled"] = "false",
             ["Email__Enabled"] = "false",
             ["FieldEncryption__Enabled"] = "false",
@@ -185,8 +194,11 @@ internal sealed class SyntheticWritableBackendProcess : IAsyncDisposable
         _process.ErrorDataReceived += (_, args) => Receive(args.Data);
     }
 
-    public PaymentContext OpenDatabase() => new(new DbContextOptionsBuilder<PaymentContext>()
-        .UseSqlite($"Data Source={DatabasePath};Pooling=False").UsePayPlannerSqliteMigrations().Options);
+    public PaymentContext OpenDatabase() => _postgresDatabase is null
+        ? new PaymentContext(new DbContextOptionsBuilder<PaymentContext>()
+            .UseSqlite($"Data Source={DatabasePath};Pooling=False").UsePayPlannerSqliteMigrations().Options)
+        : new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+            .UseNpgsql(_connectionString).Options, useObjectAuditModel: false);
 
     public async Task<PayPlanner.Api.Services.Storage.StorageOperationBatchResult> RunOwnedYandexWorkerAsync()
     {
@@ -247,15 +259,20 @@ internal sealed class SyntheticWritableBackendProcess : IAsyncDisposable
     public static async Task<SyntheticWritableBackendProcess> StartAsync(string cardMode = "legacy", bool workerEnabled = false,
         LoopbackS3Endpoint? secondCopy = null, bool capacityChecks = false, bool uploadCapacityChecks = false,
         LoopbackYandexDiskEndpoint? yandexCopy = null, SudrfCourtCaseData? courtSource = null, bool localAckFault = false,
-        bool chatAttachments = false, SqliteMigratedTemplate? template = null, CaseRetirementBrowserBundle? retirementBundle = null)
+        bool chatAttachments = false, SqliteMigratedTemplate? template = null, CaseRetirementBrowserBundle? retirementBundle = null,
+        PostgreSqlMigratedTemplate? postgresTemplate = null)
     {
         Assert.Contains(cardMode, new[] { "legacy", "modern" });
+        if (template is not null && postgresTemplate is not null)
+            throw new ArgumentException("Specify one owned database template.", nameof(postgresTemplate));
         var bundleLease = retirementBundle?.Acquire();
         SyntheticWritableBackendProcess? result = null;
+        PostgreSqlMigratedTemplate.DatabaseLease? postgresDatabase = null;
         try
         {
+            if (postgresTemplate is not null) postgresDatabase = await postgresTemplate.CreateDatabaseAsync(PostgreSqlPrefix);
             result = new SyntheticWritableBackendProcess(workerEnabled, secondCopy, capacityChecks, uploadCapacityChecks,
-                yandexCopy, courtSource is not null, localAckFault, chatAttachments, bundleLease);
+                yandexCopy, courtSource is not null, localAckFault, chatAttachments, bundleLease, postgresDatabase);
             if (courtSource is not null) await result.SetCourtSourceAsync(courtSource);
             if (template is not null)
             {
@@ -265,7 +282,7 @@ internal sealed class SyntheticWritableBackendProcess : IAsyncDisposable
             // Explicit database override exists BEFORE the backend can instantiate notification services.
             await using (var db = result.OpenDatabase())
             {
-                if (template is null) await db.Database.MigrateAsync();
+                if (template is null && postgresDatabase is null) await db.Database.MigrateAsync();
                 var email = await db.SystemSettings.SingleOrDefaultAsync(row => row.Key == "notifications.email.enabled");
                 if (email is null) db.SystemSettings.Add(new SystemSetting { Key = "notifications.email.enabled", Value = "false" });
                 else email.Value = "false";
@@ -322,7 +339,11 @@ internal sealed class SyntheticWritableBackendProcess : IAsyncDisposable
         catch
         {
             if (result is not null) await result.DisposeAsync();
-            else bundleLease?.Dispose();
+            else
+            {
+                bundleLease?.Dispose();
+                if (postgresDatabase is not null) await postgresDatabase.DisposeAsync();
+            }
             throw;
         }
     }
@@ -758,12 +779,13 @@ internal sealed class SyntheticWritableBackendProcess : IAsyncDisposable
         }
         _process.Dispose();
         _retirementBundle?.Dispose();
+        if (_postgresDatabase is not null) await _postgresDatabase.DisposeAsync();
         var fullRoot = Path.GetFullPath(Root);
         var name = Path.GetFileName(fullRoot);
         Assert.Equal(Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar),
             Path.GetDirectoryName(fullRoot), ignoreCase: true);
-        Assert.StartsWith(Prefix, name, StringComparison.Ordinal);
-        Assert.True(Guid.TryParseExact(name[Prefix.Length..], "N", out _));
+        Assert.StartsWith(RootPrefix, name, StringComparison.Ordinal);
+        Assert.True(Guid.TryParseExact(name[RootPrefix.Length..], "N", out _));
         // SQLite's Windows WAL handles can be released shortly after the owned process exits.
         // Retry only this validated root; never clear pools belonging to other tests/projects.
         for (var attempt = 0; Directory.Exists(fullRoot); attempt++)

@@ -5,19 +5,22 @@ using System.Text;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Controllers.V2;
 using PayPlanner.Api.Services.LegalIntegrations.Models;
+using PayPlanner.Api.Services.Storage;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Responses;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
 
-public sealed partial class ManagedCaseDocumentWireTests : IClassFixture<SqliteMigratedTemplate>
+public sealed partial class ManagedCaseDocumentWireTests : IClassFixture<SqliteMigratedTemplate>, IClassFixture<PostgreSqlMigratedTemplate>
 {
     private readonly SqliteMigratedTemplate sqliteTemplate;
+    private readonly PostgreSqlMigratedTemplate postgresTemplate;
 
-    public ManagedCaseDocumentWireTests(SqliteMigratedTemplate sqliteTemplate)
+    public ManagedCaseDocumentWireTests(SqliteMigratedTemplate sqliteTemplate, PostgreSqlMigratedTemplate postgresTemplate)
     {
         this.sqliteTemplate = sqliteTemplate;
+        this.postgresTemplate = postgresTemplate;
     }
 
     [Theory]
@@ -602,6 +605,276 @@ public sealed partial class ManagedCaseDocumentWireTests : IClassFixture<SqliteM
         Assert.Equal(HttpStatusCode.OK, download.StatusCode);
         Assert.Equal(bytes, await download.Content.ReadAsByteArrayAsync());
         runtime.AssertNoServerErrors();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RealHttpManualVersionPublishesAcrossRestartWithoutRepostingFile(bool postgres)
+    {
+        await using var endpoint = await LoopbackYandexDiskEndpoint.StartAsync();
+        await using var runtime = await SyntheticWritableBackendProcess.StartAsync(workerEnabled: true,
+            uploadCapacityChecks: true, yandexCopy: endpoint, template: postgres ? null : sqliteTemplate,
+            postgresTemplate: postgres ? postgresTemplate : null);
+        var caseId = await LoginAndCreateCaseAsync(runtime);
+        var path = $"/api/v2/cases/{caseId}/documents";
+        var originalBytes = Encoding.UTF8.GetBytes("Owned original document bytes");
+        var versionBytes = Encoding.UTF8.GetBytes("Owned new document version");
+        var originalKey = Guid.NewGuid();
+        using (var response = await UploadAsync(runtime, path, originalBytes, originalKey))
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        var original = await PublishDueAsync(originalKey);
+        var originalId = Assert.IsType<int>(original.DocumentId);
+        Assert.Equal(1, original.Version);
+        Assert.Equal(1, endpoint.PutAttempts);
+
+        var versionKey = Guid.NewGuid();
+        var versionPath = $"/api/case-documents/{originalId}/versions";
+        using (var response = await UploadAsync(runtime, versionPath, versionBytes, versionKey))
+        {
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+            Assert.Equal(TimeSpan.FromSeconds(5), response.Headers.RetryAfter?.Delta);
+        }
+        Assert.Equal(1, endpoint.PutAttempts);
+        var pending = await ReadStatusAsync(versionKey);
+        // The owned processor is explicitly driven and the hosted worker stays disabled.
+        Assert.Equal("paused", pending.Status);
+        Assert.Equal("synthetic-evidence.bin", pending.FileName);
+        Assert.Null(pending.DocumentId);
+        Assert.Null(pending.Version);
+        Assert.Null(pending.Sha256);
+        Guid queueId;
+        await using (var db = runtime.OpenDatabase())
+        {
+            Assert.Equal(originalId, (await db.ClientCaseDocuments.AsNoTracking().SingleAsync()).Id);
+            Assert.Single(await db.StorageProductBindings.AsNoTracking().ToArrayAsync());
+            var queue = await db.StorageOperations.AsNoTracking().SingleAsync(item =>
+                item.OperationType == StorageOperationTypes.PublishCaseDocument && item.Status == StorageOperationStatuses.Pending);
+            queueId = queue.Id;
+            var replicas = await db.StorageReplicas.AsNoTracking().Where(item =>
+                item.StorageObjectGenerationId == queue.StorageObjectGenerationId).ToArrayAsync();
+            Assert.Equal(2, replicas.Length);
+            Assert.Equal(StorageReplicaStatuses.Available, Assert.Single(replicas, item => item.ProviderKey == "local").Status);
+            Assert.Equal(StorageReplicaStatuses.Pending, Assert.Single(replicas, item => item.ProviderKey == "yandex-disk").Status);
+        }
+
+        await runtime.RestartAsync(TimeSpan.Zero);
+        Assert.Equal(pending, await ReadStatusAsync(versionKey));
+        using (var discovery = await runtime.Client.GetAsync(path + "/uploads/pending"))
+        {
+            Assert.Equal(HttpStatusCode.OK, discovery.StatusCode);
+            Assert.True(discovery.Headers.CacheControl?.NoStore);
+            var page = Assert.IsType<CaseDocumentUploadPage>(await discovery.Content.ReadFromJsonAsync<CaseDocumentUploadPage>());
+            Assert.Equal(pending, Assert.Single(page.Items));
+            Assert.Null(page.NextCursor);
+        }
+        Assert.Equal(originalBytes, await runtime.Client.GetByteArrayAsync($"/api/case-documents/{originalId}/download"));
+
+        var published = await PublishDueAsync(versionKey);
+        var versionId = Assert.IsType<int>(published.DocumentId);
+        Assert.NotEqual(originalId, versionId);
+        Assert.Equal(2, published.Version);
+        Assert.Equal(original.DocumentKey, published.DocumentKey);
+        Assert.Equal(original.DocumentKey, published.RequestedDocumentKey);
+        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(versionBytes)).ToLowerInvariant(), published.Sha256);
+        Assert.Equal(versionBytes, await runtime.Client.GetByteArrayAsync($"/api/case-documents/{versionId}/download"));
+        Assert.Equal(originalBytes, await runtime.Client.GetByteArrayAsync($"/api/case-documents/{originalId}/download"));
+
+        // Replay follows the independently confirmed publication and downloads.
+        using (var replay = await UploadAsync(runtime, versionPath, versionBytes, versionKey))
+        {
+            Assert.Equal(HttpStatusCode.Created, replay.StatusCode);
+            var document = Assert.IsType<ClientCaseDocumentDto>(await replay.Content.ReadFromJsonAsync<ClientCaseDocumentDto>());
+            Assert.Equal(versionId, document.Id);
+        }
+        Assert.Equal(0, (await runtime.RunOwnedYandexWorkerAsync()).Claimed);
+        Assert.Equal(2, endpoint.PutCount);
+        Assert.Equal(2, endpoint.PutAttempts);
+        await using var proof = runtime.OpenDatabase();
+        var versions = await proof.ClientCaseDocuments.AsNoTracking().OrderBy(item => item.Version).ToArrayAsync();
+        Assert.Equal(new[] { originalId, versionId }, versions.Select(item => item.Id));
+        Assert.Equal(new[] { 1, 2 }, versions.Select(item => item.Version));
+        Assert.All(versions, item => Assert.Equal(original.DocumentKey, item.DocumentKey));
+        Assert.Equal(2, await proof.StorageProductBindings.CountAsync());
+        Assert.Equal(2, await proof.StorageObjects.CountAsync());
+        Assert.Equal(StorageOperationStatuses.Succeeded,
+            (await proof.StorageOperations.AsNoTracking().SingleAsync(item => item.Id == queueId)).Status);
+        Assert.Equal("false", await proof.SystemSettings.Where(item => item.Key == "notifications.email.enabled")
+            .Select(item => item.Value).SingleAsync());
+        runtime.AssertNoServerErrors();
+
+        async Task<CaseDocumentUploadState> ReadStatusAsync(Guid key)
+        {
+            using var response = await runtime.Client.GetAsync($"{path}/uploads?uploadKeys={key:D}");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            var state = Assert.Single((await response.Content.ReadFromJsonAsync<CaseDocumentUploadState[]>())!);
+            Assert.Equal(key, state.UploadKey);
+            return state;
+        }
+
+        async Task<CaseDocumentUploadState> PublishDueAsync(Guid key)
+        {
+            var state = await ReadStatusAsync(key);
+            for (var attempt = 0; attempt < 5 && state.Status != "uploaded"; attempt++)
+            {
+                await using (var db = runtime.OpenDatabase())
+                {
+                    var due = DateTime.UtcNow.AddSeconds(-1);
+                    await db.StorageOperations.Where(item => item.OperationType == StorageOperationTypes.PublishCaseDocument
+                            && item.Status == StorageOperationStatuses.Pending)
+                        .ExecuteUpdateAsync(set => set.SetProperty(item => item.NextAttemptAt, due));
+                }
+                Assert.Equal(0, (await runtime.RunOwnedYandexWorkerAsync()).DeadLettered);
+                state = await ReadStatusAsync(key);
+            }
+            Assert.Equal("uploaded", state.Status);
+            return state;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RealHttpManualVersionWithVerifiedCopiesCannotPublishAfterEditRightsAreRevoked(bool postgres)
+    {
+        await using var endpoint = await LoopbackYandexDiskEndpoint.StartAsync();
+        await using var runtime = await SyntheticWritableBackendProcess.StartAsync(workerEnabled: true,
+            uploadCapacityChecks: true, yandexCopy: endpoint, template: postgres ? null : sqliteTemplate,
+            postgresTemplate: postgres ? postgresTemplate : null);
+        await using (var database = runtime.OpenDatabase())
+            Assert.Equal(postgres, database.Database.IsNpgsql());
+        var caseId = await LoginAndCreateCaseAsync(runtime);
+        var path = $"/api/v2/cases/{caseId}/documents";
+        var originalBytes = "Owned published original"u8.ToArray();
+        var versionBytes = "Owned staged new version"u8.ToArray();
+        var originalKey = Guid.NewGuid();
+        using (var response = await UploadAsync(runtime, path, originalBytes, originalKey))
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+
+        ClientCaseDocument? original = null;
+        for (var attempt = 0; attempt < 5 && original is null; attempt++)
+        {
+            await using var db = runtime.OpenDatabase();
+            var due = DateTime.UtcNow.AddSeconds(-1);
+            await db.StorageOperations.Where(item => item.OperationType == StorageOperationTypes.PublishCaseDocument
+                    && item.Status == StorageOperationStatuses.Pending)
+                .ExecuteUpdateAsync(set => set.SetProperty(item => item.NextAttemptAt, due));
+            Assert.Equal(0, (await runtime.RunOwnedYandexWorkerAsync()).DeadLettered);
+            original = await db.ClientCaseDocuments.AsNoTracking().SingleOrDefaultAsync();
+        }
+        Assert.NotNull(original);
+        Assert.Equal(1, original.Version);
+        Assert.Equal(1, endpoint.PutAttempts);
+
+        var key = Guid.NewGuid();
+        var versionPath = $"/api/case-documents/{original.Id}/versions";
+        using (var response = await UploadAsync(runtime, versionPath, versionBytes, key))
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        var statusPath = $"{path}/uploads?uploadKeys={key:D}";
+        using (var response = await runtime.Client.GetAsync(statusPath))
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var receipt = Assert.Single((await response.Content.ReadFromJsonAsync<CaseDocumentUploadState[]>())!);
+            Assert.Equal(key, receipt.UploadKey);
+            Assert.Equal("paused", receipt.Status);
+            Assert.Equal("synthetic-evidence.bin", receipt.FileName);
+            Assert.Null(receipt.DocumentId);
+        }
+
+        StorageOperation publication;
+        StorageOperation commit;
+        var deferred = DateTime.UtcNow.AddHours(1);
+        await using (var db = runtime.OpenDatabase())
+        {
+            publication = await db.StorageOperations.AsNoTracking().SingleAsync(item =>
+                item.OperationType == StorageOperationTypes.PublishCaseDocument && item.Status == StorageOperationStatuses.Pending);
+            commit = await db.StorageOperations.AsNoTracking().SingleAsync(item =>
+                item.OperationType == "commit" && item.StorageObjectGenerationId == publication.StorageObjectGenerationId);
+            using var intent = System.Text.Json.JsonDocument.Parse(commit.PayloadJson!);
+            Assert.Equal(key, intent.RootElement.GetProperty("uploadKey").GetGuid());
+            Assert.Equal(original.DocumentKey, intent.RootElement.GetProperty("requestedDocumentKey").GetString());
+            Assert.Equal(2, intent.RootElement.GetProperty("version").GetInt32());
+            Assert.Equal(1, await db.StorageOperations.Where(item => item.Id == publication.Id)
+                .ExecuteUpdateAsync(set => set.SetProperty(item => item.NextAttemptAt, deferred)));
+            var due = DateTime.UtcNow.AddSeconds(-1);
+            Assert.Equal(1, await db.StorageOperations.Where(item => item.OperationType == StorageOperationTypes.Replicate
+                    && item.StorageObjectGenerationId == publication.StorageObjectGenerationId && item.Status == StorageOperationStatuses.Pending)
+                .ExecuteUpdateAsync(set => set.SetProperty(item => item.NextAttemptAt, due)));
+        }
+        var copied = await runtime.RunOwnedYandexWorkerAsync();
+        Assert.Equal(new StorageOperationBatchResult(1, 1, 0, 0, 0), copied);
+
+        int notifications;
+        await using (var db = runtime.OpenDatabase())
+        {
+            var pending = await db.StorageOperations.AsNoTracking().SingleAsync(item => item.Id == publication.Id);
+            Assert.Equal(StorageOperationStatuses.Pending, pending.Status);
+            Assert.Equal(0, pending.AttemptCount);
+            Assert.Equal(original.Id, (await db.ClientCaseDocuments.AsNoTracking().SingleAsync()).Id);
+            await AssertRetainedCopiesAsync(db);
+            var uploader = await db.Users.SingleAsync(item => item.Id == original.UploadedByUserId);
+            uploader.Role = new Role
+            {
+                Name = "Synthetic case version observer",
+                Permissions = [new RolePermission
+                { Section = RolePermissionCatalog.Cases, CanView = true, CanEdit = false, ViewScope = DataVisibilityScope.All }]
+            };
+            await db.SaveChangesAsync();
+            notifications = await db.UserNotifications.CountAsync();
+        }
+
+        // The original HTTP session now sees the downgraded live role in the restarted API.
+        await runtime.RestartAsync(TimeSpan.Zero);
+        foreach (var receiptPath in new[] { statusPath, path + "/uploads/pending" })
+        {
+            using var response = await runtime.Client.GetAsync(receiptPath);
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            Assert.DoesNotContain("synthetic-evidence.bin", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        }
+
+        await using (var db = runtime.OpenDatabase())
+        {
+            var due = DateTime.UtcNow.AddSeconds(-1);
+            Assert.Equal(1, await db.StorageOperations.Where(item => item.Id == publication.Id
+                    && item.Status == StorageOperationStatuses.Pending)
+                .ExecuteUpdateAsync(set => set.SetProperty(item => item.NextAttemptAt, due)));
+        }
+        Assert.Equal(new StorageOperationBatchResult(1, 0, 0, 0, 1), await runtime.RunOwnedYandexWorkerAsync());
+        Assert.Equal(0, (await runtime.RunOwnedYandexWorkerAsync()).Claimed);
+        Assert.Equal(originalBytes, await runtime.Client.GetByteArrayAsync($"/api/case-documents/{original.Id}/download"));
+        Assert.Equal(2, endpoint.PutCount);
+        Assert.Equal(2, endpoint.PutAttempts);
+        await using var proof = runtime.OpenDatabase();
+        var failed = await proof.StorageOperations.AsNoTracking().SingleAsync(item => item.Id == publication.Id);
+        Assert.Equal(StorageOperationStatuses.DeadLetter, failed.Status);
+        Assert.Equal("Case publication: forbidden.", failed.LastError);
+        Assert.Null(failed.NextAttemptAt);
+        Assert.Equal(commit.PayloadJson, (await proof.StorageOperations.AsNoTracking().SingleAsync(item => item.Id == commit.Id)).PayloadJson);
+        Assert.Equal(original.Id, (await proof.ClientCaseDocuments.AsNoTracking().SingleAsync()).Id);
+        Assert.Equal((long)original.Id, (await proof.StorageProductBindings.AsNoTracking().SingleAsync()).SourceId);
+        Assert.Equal(notifications, await proof.UserNotifications.CountAsync());
+        await AssertRetainedCopiesAsync(proof);
+        runtime.AssertNoServerErrors();
+
+        async Task AssertRetainedCopiesAsync(PayPlanner.Api.Data.PaymentContext db)
+        {
+            var copies = await db.StorageReplicas.AsNoTracking().Where(item =>
+                item.StorageObjectGenerationId == publication.StorageObjectGenerationId).ToArrayAsync();
+            Assert.Equal(2, copies.Length);
+            Assert.Single(copies, item => item.ProviderKey == "local");
+            var remote = Assert.Single(copies, item => item.ProviderKey == "yandex-disk");
+            var checksum = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(versionBytes)).ToLowerInvariant();
+            Assert.All(copies, item =>
+            {
+                Assert.Equal(StorageReplicaStatuses.Available, item.Status);
+                Assert.NotNull(item.LastVerifiedAt);
+                Assert.Equal(versionBytes.LongLength, item.SizeBytes);
+                Assert.Equal(checksum, item.Sha256);
+            });
+            Assert.Equal(versionBytes, endpoint.GetBytes(remote.Locator[(remote.Locator.IndexOf('/') + 1)..]));
+        }
     }
 
     [Fact]

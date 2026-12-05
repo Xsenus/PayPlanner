@@ -65,6 +65,33 @@ public sealed class RestoredConnectionDiagnosticsTests
     }
 
     [Theory]
+    [InlineData("127.0.0.1", false, false, true)]
+    [InlineData("127.0.0.1", true, false, false)]
+    [InlineData("127.0.0.1", false, true, false)]
+    [InlineData("remote.example", false, false, false)]
+    [InlineData("127.0.0.1,remote.example", false, false, false)]
+    public void SyntheticPostgreSqlRequiresExactOwnedDatabaseAndLoopback(
+        string host, bool pooling, bool otherDatabase, bool accepted)
+    {
+        using var root = new OwnedRoot(SyntheticWritableBackendProcess.RootPrefix);
+        var settings = SyntheticSettings(root.Path);
+        var identity = otherDatabase ? Guid.NewGuid().ToString("N")
+            : Path.GetFileName(root.Path)[SyntheticWritableBackendProcess.RootPrefix.Length..];
+        settings["Database:Provider"] = "postgresql";
+        settings["ConnectionStrings:Default"] = new NpgsqlConnectionStringBuilder
+        {
+            Host = host,
+            Database = SyntheticWritableBackendProcess.PostgreSqlPrefix + identity,
+            Pooling = pooling
+        }.ConnectionString;
+        if (accepted)
+            Assert.True(RestoredConnectionDiagnosticsHostingStartup.ValidateSynthetic(Configuration(settings), root.Path));
+        else
+            Assert.Throws<InvalidOperationException>(() => RestoredConnectionDiagnosticsHostingStartup.ValidateSynthetic(Configuration(settings), root.Path));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(root.Path));
+    }
+
+    [Theory]
     [InlineData("http://127.0.0.1:8080", "http://127.0.0.1:8080", true)]
     [InlineData("http://127.0.0.1:8080", null, false)]
     [InlineData("http://127.0.0.1:8080", "http://127.0.0.1:8081", false)]

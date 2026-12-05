@@ -52,14 +52,15 @@ public sealed class RestoredConnectionDiagnosticsHostingStartup : IHostingStartu
         var enabled = configuration[SyntheticEnabledKey];
         if (enabled is null or "false") return false;
         if (enabled != "true") throw new InvalidOperationException("Invalid owned synthetic diagnostic activation.");
+        var provider = configuration["Database:Provider"];
         if (configuration[RestoredRuntimeIsolation.EnabledKey] != "false"
             || configuration["Email:Enabled"] != "false" || configuration["BackgroundServices:Enabled"] != "false"
-            || configuration["Database:Provider"] != "sqlite"
+            || provider is not ("sqlite" or "postgresql")
             || !HasOwnedSyntheticListener(configuration))
             throw new InvalidOperationException("Synthetic diagnostics require an owned loopback runtime with mail disabled.");
         var root = Path.GetFullPath(contentRoot);
         var directory = new DirectoryInfo(root);
-        const string prefix = "pp_task_upload_browser_";
+        const string prefix = SyntheticWritableBackendProcess.RootPrefix;
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var temp = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar);
         if (!directory.Name.StartsWith(prefix, StringComparison.Ordinal)
@@ -69,8 +70,16 @@ public sealed class RestoredConnectionDiagnosticsHostingStartup : IHostingStartu
         for (var ancestor = directory; ancestor is not null; ancestor = ancestor.Parent)
             if (!ancestor.Exists || (ancestor.Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidOperationException("Synthetic diagnostic root must exist without linked directories.");
-        var database = new SqliteConnectionStringBuilder(configuration["ConnectionStrings:Default"]
-            ?? throw new InvalidOperationException("Missing owned synthetic diagnostic database."));
+        var connection = configuration["ConnectionStrings:Default"]
+            ?? throw new InvalidOperationException("Missing owned synthetic diagnostic database.");
+        if (provider == "postgresql")
+        {
+            var expectedName = SyntheticWritableBackendProcess.PostgreSqlPrefix + directory.Name[prefix.Length..];
+            if (!IsOwnedSyntheticPostgres(connection, expectedName))
+                throw new InvalidOperationException("Synthetic diagnostics require the owned disposable PostgreSQL database.");
+            return true;
+        }
+        var database = new SqliteConnectionStringBuilder(connection);
         // Pooling is local to the exact owned database and the API child. It
         // cannot make another file or a shared/non-owned root acceptable.
         if (!Path.IsPathFullyQualified(database.DataSource)
@@ -78,6 +87,20 @@ public sealed class RestoredConnectionDiagnosticsHostingStartup : IHostingStartu
             || !string.Equals(Path.GetFullPath(database.DataSource), Path.Combine(root, "synthetic.db"), comparison))
             throw new InvalidOperationException("Synthetic diagnostics require the owned disposable SQLite database.");
         return true;
+    }
+
+    private static bool IsOwnedSyntheticPostgres(string connection, string expectedName)
+    {
+        try
+        {
+            var database = new NpgsqlConnectionStringBuilder(connection);
+            return database.Host is ("127.0.0.1" or "localhost" or "::1")
+                && database.Database == expectedName && !database.Pooling;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
     }
 
     private static bool HasOwnedSyntheticListener(IConfiguration configuration)
