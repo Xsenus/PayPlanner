@@ -636,7 +636,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     pdf: useDocumentDeliveryOwner(reportScope),
   };
   const registryPrintOwner = useDocumentDeliveryOwner(reportScope);
-  const pendingPrintWindow = useRef<Window | null>(null);
+  const pendingPrint = useRef<{ tab: Window; controller: AbortController } | null>(null);
   const bulkActionOwner = useDocumentDeliveryOwner(JSON.stringify([reportScope, canBulkEditCases, canSelectCases,
     selectedIds, bulkStatus, bulkResponsibleUserId, bulkStage, bulkPriority, bulkControlState, bulkReminderState, bulkReminderReason,
     page, pageSize, search, status, caseScope, activityFilter, caseType, stageFilter, responsibleUserIds, priority,
@@ -646,15 +646,17 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
 
   useEffect(() => {
     const closePendingPrint = () => {
-      pendingPrintWindow.current?.close();
-      pendingPrintWindow.current = null;
+      const print = pendingPrint.current;
+      pendingPrint.current = null;
+      print?.controller.abort();
+      if (print && !print.tab.closed) print.tab.close();
     };
     window.addEventListener('pagehide', closePendingPrint);
     return () => {
       window.removeEventListener('pagehide', closePendingPrint);
       closePendingPrint();
     };
-  }, [reportScope]);
+  }, [registryPrintOwner.scope]);
 
   useEffect(() => {
     if (canViewFinance) {
@@ -1044,32 +1046,48 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     const operation = canExportRegistry && !loading && !registryFiltersPending ? registryPrintOwner.begin() : null;
     if (!operation) return;
     setError(null);
-    let printWindow: Window | null = null;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let print: typeof pendingPrint.current = null;
+    let closeCheck: number | undefined;
+    let deadline: number | undefined;
     try {
-      printWindow = window.open('', '_blank');
-      if (!printWindow) throw new Error('Разрешите открытие новой вкладки для печати и повторите попытку.');
-      pendingPrintWindow.current = printWindow;
-      printWindow.opener = null;
-      printWindow.document.title = 'Подготовка реестра к печати';
-      printWindow.document.body.textContent = 'Подготавливаем реестр к печати…';
+      const tab = window.open('', '_blank');
+      if (!tab) throw new Error('Разрешите открытие новой вкладки для печати и повторите попытку.');
+      print = { tab, controller };
+      pendingPrint.current = print;
+      tab.opener = null;
+      tab.document.title = 'Подготовка реестра к печати';
+      tab.document.body.textContent = 'Подготавливаем реестр к печати…';
       const columns = orderedVisibleColumns.filter((column) => column !== 'actions');
-      const html = await awaitOwnedUiResult(() => apiService.getCasesRegistryPrintHtml({
+      const cancelled = new Promise<never>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+      closeCheck = window.setInterval(() => {
+        if (tab.closed) controller.abort();
+      }, 500);
+      deadline = window.setTimeout(() => {
+        controller.abort(new Error('Реестр не успел подготовиться к печати. Нажмите «Печать» ещё раз.'));
+      }, 60_000);
+      const html = await Promise.race([cancelled, apiService.getCasesRegistryPrintHtml({
         ...buildRegistryQueryParams(), printColumns: columns.length > 0 ? columns : ['caseNumber'],
-      }), operation.isCurrent);
-      if (!operation.isCurrent() || pendingPrintWindow.current !== printWindow || printWindow.closed) return;
+      }, signal)]);
+      if (signal.aborted || !operation.isCurrent() || pendingPrint.current !== print || tab.closed) return;
       const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-      printWindow.location.replace(url);
-      pendingPrintWindow.current = null;
+      tab.location.replace(url);
+      pendingPrint.current = null;
     } catch (err) {
-      if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) {
+      if (operation.isCurrent() && !(err instanceof DOMException && err.name === 'AbortError')) {
         setError(extractDisplayErrorMessage(err, 'Не удалось открыть печатную форму реестра дел.'));
       }
     } finally {
-      if (pendingPrintWindow.current === printWindow) {
-        printWindow?.close();
-        pendingPrintWindow.current = null;
+      window.clearInterval(closeCheck);
+      window.clearTimeout(deadline);
+      if (print && pendingPrint.current === print) {
+        pendingPrint.current = null;
+        if (!print.tab.closed) print.tab.close();
       }
       operation.finish();
     }

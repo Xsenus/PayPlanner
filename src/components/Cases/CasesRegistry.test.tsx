@@ -846,7 +846,7 @@ describe('CasesRegistry', () => {
         sortBy: 'createdAt',
         sortDir: 'desc',
         printColumns: ['title', 'caseNumber'],
-      }));
+      }), expect.any(AbortSignal));
     });
     expect(createObjectUrl).toHaveBeenCalled();
     expect(open).toHaveBeenCalledExactlyOnceWith('', '_blank');
@@ -879,6 +879,49 @@ describe('CasesRegistry', () => {
     expect(await screen.findByText('Не удалось подготовить реестр.')).toBeTruthy();
     expect(preview.close).toHaveBeenCalledTimes(1);
     expect(preview.location.replace).not.toHaveBeenCalled();
+  });
+
+  it.each(['timeout', 'closed tab'] as const)('allows another print attempt after %s', async (reason) => {
+    const { open, preview } = mockPrintWindow();
+    const nextTab = { ...preview, document: document.implementation.createHTMLDocument(), location: { replace: vi.fn() }, close: vi.fn() };
+    open.mockReturnValueOnce(preview as unknown as Window).mockReturnValueOnce(nextTab as unknown as Window);
+    const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:recovered-print');
+    const revokeObjectUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    onTestFinished(() => {
+      createObjectUrl.mockRestore();
+      revokeObjectUrl.mockRestore();
+      vi.useRealTimers();
+    });
+    let finish!: (html: string) => void;
+    const print = vi.mocked(apiService.getCasesRegistryPrintHtml);
+    print.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    vi.useFakeTimers();
+
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Печать' });
+    fireEvent.click(button);
+    const [filters, signal] = print.mock.calls[0];
+    expect(button.disabled).toBe(true);
+    if (reason === 'closed tab') preview.closed = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(reason === 'timeout' ? 60000 : 500); });
+    expect(signal?.aborted).toBe(true);
+    expect(button.disabled).toBe(false);
+    expect(preview.close).toHaveBeenCalledTimes(reason === 'timeout' ? 1 : 0);
+    expect(screen.queryByText(/Реестр не успел подготовиться к печати/)).toBe(reason === 'timeout'
+      ? screen.getByText(/Реестр не успел подготовиться к печати/)
+      : null);
+
+    await act(async () => { fireEvent.click(button); });
+    expect(print).toHaveBeenCalledTimes(2);
+    expect(print).toHaveBeenLastCalledWith(filters, expect.any(AbortSignal));
+    expect(nextTab.location.replace).toHaveBeenCalledExactlyOnceWith('blob:recovered-print');
+    await act(async () => { finish('<html>Запоздавший результат</html>'); });
+    expect(preview.location.replace).not.toHaveBeenCalled();
+    expect(nextTab.close).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Реестр не успел подготовиться к печати/)).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+    expect(revokeObjectUrl).toHaveBeenCalledWith('blob:recovered-print');
   });
 
   it('adds the optional update column without changing saved columns and reuses its order for export', async () => {
@@ -1628,11 +1671,13 @@ describe('CasesRegistry', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Печать' }));
     expect(apiService.getCasesRegistryPrintHtml).toHaveBeenCalledOnce();
+    const signal = vi.mocked(apiService.getCasesRegistryPrintHtml).mock.calls[0][1];
     permissionsState.casesCanExport = false;
     rerender(<CasesRegistry />);
     await act(async () => resolve('<html><body>old cases</body></html>'));
 
     expect(screen.queryByRole('button', { name: 'Печать' })).toBeNull();
+    expect(signal?.aborted).toBe(true);
     expect(createObjectUrl).not.toHaveBeenCalled();
     expect(open).toHaveBeenCalledTimes(1);
     expect(preview.close).toHaveBeenCalledTimes(1);

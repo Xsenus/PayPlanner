@@ -7928,9 +7928,9 @@ export class ApiService {
     };
   }
 
-  async getCasesRegistryPrintHtml(params?: CasesRegistryQueryParams & { printColumns?: readonly string[] }) {
+  async getCasesRegistryPrintHtml(params?: CasesRegistryQueryParams & { printColumns?: readonly string[] }, signal?: AbortSignal) {
     const q = buildQuery(params ?? {});
-    return this.request<string>(`/v2/cases/print${q}`);
+    return this.request<string>(`/v2/cases/print${q}`, { signal });
   }
 
   async bulkUpdateCases(payload: {
