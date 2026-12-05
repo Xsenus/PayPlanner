@@ -1778,9 +1778,6 @@ function CaseDetailScreen({
   const [deletingWorkOrder, setDeletingWorkOrder] = useState(false);
   const [savingWorkOrderItem, setSavingWorkOrderItem] = useState(false);
   const [deletingWorkOrderItemId, setDeletingWorkOrderItemId] = useState<number | null>(null);
-  const [creatingWorkOrderInvoice, setCreatingWorkOrderInvoice] = useState(false);
-  const [creatingWorkOrderAct, setCreatingWorkOrderAct] = useState(false);
-  const [creatingWorkOrderContract, setCreatingWorkOrderContract] = useState(false);
   const [printingWorkOrder, setPrintingWorkOrder] = useState(false);
   const [generatingWorkOrderDocument, setGeneratingWorkOrderDocument] = useState(false);
   const [workOrderApprovalAction, setWorkOrderApprovalAction] = useState<'submit' | 'approve' | 'revision' | null>(null);
@@ -4126,60 +4123,31 @@ function CaseDetailScreen({
     }
   };
 
-  const createInvoiceFromWorkOrder = async () => {
-    if (!caseItem || !workOrder?.id) return;
+  const createFinancialDocumentFromWorkOrder = async (kind: 'invoice' | 'act' | 'contract') => {
+    if (!caseItem || !workOrder?.id || !canViewFinance) return;
+    const operation = childCaseOwner.begin(`work-order:${kind}`);
+    if (!operation) return;
 
-    setCreatingWorkOrderInvoice(true);
+    const actions = {
+      invoice: { method: 'createCaseWorkOrderInvoice', name: 'Счет', failure: 'Не удалось создать счет на основе заказ-наряда.' },
+      act: { method: 'createCaseWorkOrderAct', name: 'Акт', failure: 'Не удалось создать акт на основе заказ-наряда.' },
+      contract: { method: 'createCaseWorkOrderContract', name: 'Договор', failure: 'Не удалось создать договор на основе заказ-наряда.' },
+    } as const;
+    const { method, name, failure } = actions[kind];
+
     setError(null);
     setNotice(null);
     try {
-      const result = await apiService.createCaseWorkOrderInvoice(caseItem.id);
+      const result = await awaitOwnedUiResult(async () => apiService[method](caseItem.id), operation.isCurrent);
       applyLoadedWorkOrder(result.workOrder);
-      setNotice(`Счет №${result.number} создан на сумму ${formatMoney(result.amount)}.`);
+      setNotice(`${name} №${result.number} создан на сумму ${formatMoney(result.amount ?? 0)}.`);
       setReloadToken((value) => value + 1);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось создать счет на основе заказ-наряда.');
+      if (operation.isCurrent() && !(err instanceof StaleUiOperationError))
+        setError(err instanceof Error ? err.message : failure);
     } finally {
-      setCreatingWorkOrderInvoice(false);
-      setUploadRevision((value) => value + 1);
-    }
-  };
-
-  const createActFromWorkOrder = async () => {
-    if (!caseItem || !workOrder?.id) return;
-
-    setCreatingWorkOrderAct(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const result = await apiService.createCaseWorkOrderAct(caseItem.id);
-      applyLoadedWorkOrder(result.workOrder);
-      setNotice(`Акт №${result.number} создан на сумму ${formatMoney(result.amount)}.`);
-      setReloadToken((value) => value + 1);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось создать акт на основе заказ-наряда.');
-    } finally {
-      setCreatingWorkOrderAct(false);
-      setUploadRevision((value) => value + 1);
-    }
-  };
-
-  const createContractFromWorkOrder = async () => {
-    if (!caseItem || !workOrder?.id) return;
-
-    setCreatingWorkOrderContract(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const result = await apiService.createCaseWorkOrderContract(caseItem.id);
-      applyLoadedWorkOrder(result.workOrder);
-      setNotice(`Договор №${result.number} создан на сумму ${formatMoney(result.amount ?? 0)}.`);
-      setReloadToken((value) => value + 1);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось создать договор на основе заказ-наряда.');
-    } finally {
-      setCreatingWorkOrderContract(false);
-      setUploadRevision((value) => value + 1);
+      if (operation.isCurrent()) setUploadRevision((value) => value + 1);
+      operation.finish();
     }
   };
 
@@ -5141,9 +5109,9 @@ function CaseDetailScreen({
               deletingHeader={deletingWorkOrder}
               savingItem={savingWorkOrderItem}
               deletingItemId={deletingWorkOrderItemId}
-              creatingInvoice={creatingWorkOrderInvoice}
-              creatingAct={creatingWorkOrderAct}
-              creatingContract={creatingWorkOrderContract}
+              creatingInvoice={childCaseOwner.kind === 'work-order:invoice'}
+              creatingAct={childCaseOwner.kind === 'work-order:act'}
+              creatingContract={childCaseOwner.kind === 'work-order:contract'}
               printing={printingWorkOrder}
               generatingDocument={generatingWorkOrderDocument}
               approvalAction={workOrderApprovalAction}
@@ -5170,9 +5138,9 @@ function CaseDetailScreen({
               onRevokeExternalApproval={() => void revokeExternalWorkOrderApproval()}
               onSaveHeader={() => void saveWorkOrderHeader()}
               onDeleteHeader={() => void deleteWorkOrder()}
-              onCreateInvoice={canViewFinance ? () => void createInvoiceFromWorkOrder() : undefined}
-              onCreateAct={canViewFinance ? () => void createActFromWorkOrder() : undefined}
-              onCreateContract={canViewFinance ? () => void createContractFromWorkOrder() : undefined}
+              onCreateInvoice={canViewFinance ? () => void createFinancialDocumentFromWorkOrder('invoice') : undefined}
+              onCreateAct={canViewFinance ? () => void createFinancialDocumentFromWorkOrder('act') : undefined}
+              onCreateContract={canViewFinance ? () => void createFinancialDocumentFromWorkOrder('contract') : undefined}
               onPrint={() => void printWorkOrder()}
               onGenerateDocument={() => void generateWorkOrderDocument()}
               onSubmitApproval={() => void runWorkOrderApprovalAction('submit')}

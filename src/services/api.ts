@@ -8090,17 +8090,20 @@ export class ApiService {
   private async createFinancialWorkOrderDocument<T extends ClientCaseWorkOrderInvoice | ClientCaseWorkOrderAct | ClientCaseWorkOrderContract>(
     caseId: number, kind: 'invoice' | 'act' | 'contract', payload: object,
   ): Promise<T> {
+    const session = captureAuthSessionIdentity();
     const token = getAuthToken();
     const body = JSON.stringify(payload, Object.keys(payload).sort());
     // Keep the tab registry bounded even when a description is long. This is a
     // retry fingerprint; only the server's frozen source proves publication.
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body));
+    assertAuthSessionIdentity(session);
     const fingerprint = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
     const attempt = beginCaseDocumentGeneration(JSON.stringify(['financial', API_BASE_URL, caseId, kind, fingerprint]), token);
     const saved = await this.request<T>(`/v2/cases/${caseId}/work-order/create-${kind}`, {
       method: 'POST', body, headers: { 'X-Upload-Key': attempt.key }, expectedStatus: 201,
       caseGenerationKey: attempt.key, caseUploadActorToken: token ?? undefined,
     });
+    assertAuthSessionIdentity(session);
     const entityId = saved && typeof saved === 'object' ? (kind === 'invoice' && 'paymentId' in saved ? saved.paymentId
       : kind === 'act' && 'actId' in saved ? saved.actId : kind === 'contract' && 'contractId' in saved ? saved.contractId : null) : null;
     if (!saved || !Number.isSafeInteger(entityId) || entityId! <= 0

@@ -585,6 +585,28 @@ describe('CaseDetailPage', () => {
     return { id: 31, clientCaseId: 15, title: 'Publication order', status: 'approved', statusLabel: 'Согласован', currency: 'RUB', notes: null, totalAmount: 35, items: [] };
   }
 
+  it.each([
+    ['Создать счет', 'createCaseWorkOrderInvoice'],
+    ['Создать акт', 'createCaseWorkOrderAct'],
+    ['Создать договор', 'createCaseWorkOrderContract'],
+  ] as const)('blocks stale %s after the session changes before render', async (buttonName, method) => {
+    const session = documentCopyTestSession(); onTestFinished(() => session.restore());
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue({
+      ...publicationWorkOrder(),
+      items: [{ id: 41, clientCaseWorkOrderId: 31, serviceName: 'Тестовая услуга', description: null,
+        executorUserId: null, executorName: null, dueDate: null, quantity: 1, unitPrice: 35, totalAmount: 35, sortOrder: 1 }],
+    });
+    window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'workOrder' }));
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+    const create = await screen.findByRole('button', { name: buttonName });
+    expect((create as HTMLButtonElement).disabled).toBe(false);
+
+    session.replace('actor');
+    fireEvent.click(create);
+    await act(async () => {});
+    expect(apiService[method]).not.toHaveBeenCalled();
+  });
+
   async function capturePublicationBridge(form: 'edit' | 'documents') {
     let publish!: (signal: AbortSignal) => Promise<void>;
     const spy = vi.spyOn(uploadStatusPanel, 'CaseDocumentUploadStatusPanel').mockImplementation(({ onPublished }) => {

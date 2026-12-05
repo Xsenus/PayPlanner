@@ -3,6 +3,7 @@ import { webcrypto } from 'node:crypto';
 
 import { AUTH_SESSION_EXPIRED_EVENT, apiService, extractResponseErrorMessage, StickyNoteConflictError, STICKY_NOTE_REALTIME_EVENT_TYPES } from './api';
 import { resolveApiBaseUrl } from './apiBaseUrl';
+import { AuthSessionChangedError } from './authService';
 
 describe('bank import row search requests', () => {
   afterEach(() => { vi.unstubAllGlobals(); localStorage.clear(); });
@@ -93,6 +94,25 @@ describe('financial work order retry identity', () => {
   const ready = (kind: typeof kinds[number]) => ({ number: 'OWNED-42', amount: 35, documentId: 101, date: '2026-10-01',
     workOrder: { id: 42, clientCaseId: 7 }, ...(kind === 'invoice' ? { paymentId: 10, invoiceEntityId: 11, dueDate: '2026-10-01' }
       : kind === 'act' ? { actId: 10, lineItemCount: 2 } : { contractId: 10, startDate: '2026-10-01' }) });
+  it.each(kinds)('does not start %s after a new login while preparing the same request', async kind => {
+    login();
+    localStorage.setItem('pp.auth-session-epoch.v1', 'first-login');
+    let finishDigest!: (value: ArrayBuffer) => void;
+    const digest = vi.fn(() => new Promise<ArrayBuffer>(resolve => { finishDigest = resolve; }));
+    vi.stubGlobal('crypto', { subtle: { digest } });
+    const request = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', request);
+
+    const result = invoke(kind);
+    expect(digest).toHaveBeenCalledOnce();
+    const rejected = expect(result).rejects.toBeInstanceOf(AuthSessionChangedError);
+    localStorage.setItem('pp.auth-session-epoch.v1', 'second-login');
+    finishDigest(new ArrayBuffer(32));
+    await rejected;
+    expect(request).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem('pp.case-document-upload-attempts.v1')).toBeNull();
+  });
+
   it.each(kinds)('reuses %s after uncertainty and releases it only after a complete result', async (kind) => {
     login();
     const request = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response('copies pending', { status: 503 }))
