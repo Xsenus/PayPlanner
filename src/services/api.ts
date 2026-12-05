@@ -3540,9 +3540,9 @@ export class ApiService {
     return this.request<YandexDiskConnectionsOverviewDto>('/yandex-disk/connections');
   }
 
-  async getYandexDiskCapacity(id: string) {
+  async getYandexDiskCapacity(id: string, signal?: AbortSignal) {
     return this.request<YandexDiskCapacityDto>(
-      `/yandex-disk/connections/${encodeURIComponent(id)}/capacity`, { cache: 'no-store' },
+      `/yandex-disk/connections/${encodeURIComponent(id)}/capacity`, { cache: 'no-store', signal },
     );
   }
 

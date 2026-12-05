@@ -424,7 +424,38 @@ describe('YandexDisk', () => {
     await screen.findByText(/Свободно 0 Б из 1 КБ/);
     expect(screen.getByText(/Проверено 01\.06\.2026, 09:00/)).toBeTruthy();
     expect(screen.queryByText('Сервис временно недоступен')).toBeNull();
-    expect(mocks.getYandexDiskCapacityMock.mock.calls).toEqual([['ya-main'], ['ya-main']]);
+    expect(mocks.getYandexDiskCapacityMock.mock.calls).toEqual([
+      ['ya-main', expect.any(AbortSignal)],
+      ['ya-main', expect.any(AbortSignal)],
+    ]);
+  });
+
+  it('aborts a hung capacity check and allows a fresh check on the same disk', async () => {
+    let resolve!: (data: { totalBytes: number; availableBytes: number; checkedAt: string }) => void;
+    mocks.getYandexDiskCapacityMock.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    render(<YandexDisk />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Файлы' }));
+    await screen.findByText('readme.txt');
+    const button = screen.getByRole('button', { name: 'Проверить место' }) as HTMLButtonElement;
+
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(button);
+      const signal = mocks.getYandexDiskCapacityMock.mock.calls[0][1] as AbortSignal;
+      expect(button.disabled).toBe(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(signal.aborted).toBe(true);
+      expect(screen.getByText('Яндекс.Диск долго не отвечает. Повторите проверку свободного места.')).toBeTruthy();
+      expect(button.disabled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    fireEvent.click(button);
+    await screen.findByText(/Свободно 0 Б из 1 КБ/);
+    await act(async () => resolve({ totalBytes: 4096, availableBytes: 2048, checkedAt: '2026-06-01T12:00:00Z' }));
+    expect(screen.getByText(/Свободно 0 Б из 1 КБ/)).toBeTruthy();
+    expect(screen.queryByText(/Свободно 2 КБ/)).toBeNull();
   });
 
   it('discards a delayed capacity result after switching disks', async () => {
@@ -438,13 +469,17 @@ describe('YandexDisk', () => {
 
     fireEvent.click(screen.getByRole('combobox', { name: /Подключение Я.Диска/ }));
     fireEvent.click(screen.getByRole('option', { name: 'Я.Диск архив' }));
+    expect(mocks.getYandexDiskCapacityMock.mock.calls[0][1].aborted).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Проверить место' }));
     await screen.findByText(/Свободно 0 Б из 1 КБ/);
     await act(async () => resolve({
       totalBytes: 4096, availableBytes: 2048, checkedAt: '2026-06-01T12:00:00+07:00',
     }));
 
-    expect(mocks.getYandexDiskCapacityMock.mock.calls).toEqual([['ya-main'], ['ya-archive']]);
+    expect(mocks.getYandexDiskCapacityMock.mock.calls).toEqual([
+      ['ya-main', expect.any(AbortSignal)],
+      ['ya-archive', expect.any(AbortSignal)],
+    ]);
     expect(screen.getByText(/Свободно 0 Б из 1 КБ/)).toBeTruthy();
     expect(screen.queryByText(/Свободно 2 КБ/)).toBeNull();
   });
@@ -459,6 +494,7 @@ describe('YandexDisk', () => {
 
     sharedTimezoneTestSession.replace();
     view.rerender(<YandexDisk />);
+    expect(mocks.getYandexDiskCapacityMock.mock.calls[0][1].aborted).toBe(true);
     await act(async () => resolve({
       totalBytes: 4096, availableBytes: 2048, checkedAt: '2026-06-01T12:00:00+07:00',
     }));
