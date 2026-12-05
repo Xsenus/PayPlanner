@@ -8,6 +8,28 @@ import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { getExternalWorkOrderApprovalPublicId } from '../../utils/externalWorkOrderApprovalRoute';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 
+const decisionTimeoutMs = 15_000;
+const statusTimeoutMs = 10_000;
+
+async function requestWithDeadline<T>(
+  owner: AbortSignal, timeoutMs: number, request: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  owner.throwIfAborted();
+  const controller = new AbortController();
+  const cancel = () => controller.abort(owner.reason);
+  owner.addEventListener('abort', cancel, { once: true });
+  const timeout = window.setTimeout(() => controller.abort(new DOMException('Время ожидания истекло.', 'TimeoutError')), timeoutMs);
+  const cancelled = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+  });
+  try {
+    return await Promise.race([cancelled, request(controller.signal)]);
+  } finally {
+    window.clearTimeout(timeout);
+    owner.removeEventListener('abort', cancel);
+  }
+}
+
 const decisionPresentation = {
   approved: { icon: CheckCircle2, title: 'Заказ-наряд согласован', panel: 'border-emerald-200 bg-emerald-50', iconColor: 'text-emerald-600' },
   revision_requested: { icon: RotateCcw, title: 'Заказ-наряд возвращён с замечаниями', panel: 'border-amber-200 bg-amber-50', iconColor: 'text-amber-600' },
@@ -50,7 +72,7 @@ export function ExternalWorkOrderApprovalPage() {
   const publicId = useMemo(() => getExternalWorkOrderApprovalPublicId(), []);
   const [token] = useState(() => readToken(publicId));
   const { capture, isCurrent } = useAsyncOperationOwner(publicId);
-  const decisionInFlight = useRef(false);
+  const decisionInFlight = useRef<AbortController | null>(null);
   const [approval, setApproval] = useState<PublicWorkOrderApproval | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState<WorkOrderApprovalDecision | 'check' | null>(null);
@@ -83,6 +105,8 @@ export function ExternalWorkOrderApprovalPage() {
       .finally(() => { if (isCurrent(epoch)) setLoading(false); });
   }, [capture, isCurrent, publicId, token, tokenStorageKey]);
 
+  useEffect(() => () => { decisionInFlight.current?.abort(); }, []);
+
   const forgetToken = () => sessionStorage.removeItem(tokenStorageKey);
 
   const closeUnavailable = (message: string) => {
@@ -91,12 +115,13 @@ export function ExternalWorkOrderApprovalPage() {
     setError(message);
   };
 
-  const checkDecision = async (epoch: number) => {
+  const checkDecision = async (epoch: number, signal: AbortSignal) => {
     setSubmitting('check');
     setDecisionCheckRequired(true);
     setError(null);
     try {
-      const latest = await apiService.openPublicWorkOrderApproval(publicId, token);
+      const latest = await requestWithDeadline(signal, statusTimeoutMs, (requestSignal) =>
+        apiService.openPublicWorkOrderApproval(publicId, token, requestSignal));
       if (!isCurrent(epoch)) return;
       if (latest?.publicId?.toLowerCase() !== publicId.toLowerCase()) {
         throw new Error('Получен ответ по другой версии заказ-наряда.');
@@ -123,11 +148,12 @@ export function ExternalWorkOrderApprovalPage() {
   const retryDecisionCheck = async () => {
     if (decisionInFlight.current) return;
     const epoch = capture();
-    decisionInFlight.current = true;
+    const controller = new AbortController();
+    decisionInFlight.current = controller;
     try {
-      await checkDecision(epoch);
+      await checkDecision(epoch, controller.signal);
     } finally {
-      decisionInFlight.current = false;
+      if (decisionInFlight.current === controller) decisionInFlight.current = null;
       if (isCurrent(epoch)) setSubmitting(null);
     }
   };
@@ -148,19 +174,21 @@ export function ExternalWorkOrderApprovalPage() {
     }
 
     const epoch = capture();
-    decisionInFlight.current = true;
+    const controller = new AbortController();
+    decisionInFlight.current = controller;
     setError(null);
     setSubmitting(decision);
     try {
-      const result = await apiService.decidePublicWorkOrderApproval(publicId, {
-        token,
-        otp,
-        decision,
-        comment: comment.trim(),
-      });
+      const result = await requestWithDeadline(controller.signal, decisionTimeoutMs, (signal) =>
+        apiService.decidePublicWorkOrderApproval(publicId, {
+          token,
+          otp,
+          decision,
+          comment: comment.trim(),
+        }, signal));
       if (!isCurrent(epoch)) return;
       if (result?.status !== decision || result.decision !== decision) {
-        await checkDecision(epoch);
+        await checkDecision(epoch, controller.signal);
         return;
       }
       setApproval((current) => current ? {
@@ -173,15 +201,15 @@ export function ExternalWorkOrderApprovalPage() {
       forgetToken();
     } catch (err) {
       if (!isCurrent(epoch)) return;
-      if (!(err instanceof ApiHttpFailure) || err.status === 409 || err.status >= 500) {
-        await checkDecision(epoch);
+      if (!(err instanceof ApiHttpFailure) || err.status === 408 || err.status === 409 || err.status >= 500) {
+        await checkDecision(epoch, controller.signal);
       } else if (err.status === 404) {
         closeUnavailable(extractDisplayErrorMessage(err, 'Ссылка недействительна или больше недоступна.'));
       } else {
         setError(extractDisplayErrorMessage(err, 'Не удалось сохранить решение.'));
       }
     } finally {
-      decisionInFlight.current = false;
+      if (decisionInFlight.current === controller) decisionInFlight.current = null;
       if (isCurrent(epoch)) setSubmitting(null);
     }
   };

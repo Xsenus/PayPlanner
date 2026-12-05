@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { ApiHttpFailure } from '../../services/api';
 import { apiServiceMock, resetApiServiceMock } from '../../test/apiMock';
@@ -89,7 +89,7 @@ describe('ExternalWorkOrderApprovalPage', () => {
         otp: '123456',
         decision: 'approved',
         comment: '',
-      });
+      }, expect.any(AbortSignal));
     });
     expect(await screen.findByText('Заказ-наряд согласован')).toBeTruthy();
   });
@@ -115,12 +115,13 @@ describe('ExternalWorkOrderApprovalPage', () => {
       otp: '123456',
       decision: 'rejected',
       comment: '',
-    });
+    }, expect.any(AbortSignal));
     expect(screen.queryByRole('button', { name: 'Согласовать' })).toBeNull();
   });
 
   it.each([
     [new TypeError('Failed to fetch'), 'approved', 'Заказ-наряд согласован'],
+    [new ApiHttpFailure(408, 'Время ожидания истекло.'), 'approved', 'Заказ-наряд согласован'],
     [new ApiHttpFailure(409, 'HTTP 409 - Уже принято решение.'), 'rejected', 'Заказ-наряд отклонён'],
   ] as const)('shows the saved decision after %s', async (error, decision, title) => {
     apiServiceMock.decidePublicWorkOrderApproval.mockRejectedValueOnce(error);
@@ -163,6 +164,61 @@ describe('ExternalWorkOrderApprovalPage', () => {
     expect(submit.disabled).toBe(false);
     expect(apiServiceMock.openPublicWorkOrderApproval).toHaveBeenCalledTimes(3);
     expect(apiServiceMock.decidePublicWorkOrderApproval).toHaveBeenCalledTimes(1);
+  });
+
+  it('times out an unanswered decision and status check, then recovers the same saved decision', async () => {
+    let finishDecision!: (value: unknown) => void;
+    let finishStatus!: (value: unknown) => void;
+    apiServiceMock.decidePublicWorkOrderApproval.mockImplementationOnce(
+      () => new Promise(resolve => { finishDecision = resolve; }),
+    );
+    render(<ExternalWorkOrderApprovalPage />);
+    await screen.findByText('Заказ-наряд');
+    const opened = await apiServiceMock.openPublicWorkOrderApproval.mock.results[0].value;
+    apiServiceMock.openPublicWorkOrderApproval.mockImplementationOnce(
+      () => new Promise(resolve => { finishStatus = resolve; }),
+    ).mockResolvedValueOnce({ ...opened, status: 'approved', decision: 'approved' });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    fireEvent.change(screen.getByLabelText('Код из письма'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByLabelText(/Я проверил/));
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'Согласовать' });
+    fireEvent.click(submit);
+    const decisionSignal = apiServiceMock.decidePublicWorkOrderApproval.mock.calls[0][2] as AbortSignal;
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+    const checkSignal = apiServiceMock.openPublicWorkOrderApproval.mock.calls[1][2] as AbortSignal;
+    expect(decisionSignal.aborted).toBe(true);
+    expect(checkSignal.aborted).toBe(false);
+    expect(submit.disabled).toBe(true);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(checkSignal.aborted).toBe(true);
+    expect(submit.disabled).toBe(true);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Проверить статус решения' }));
+    });
+    expect(screen.getByText('Заказ-наряд согласован')).toBeTruthy();
+    expect(apiServiceMock.openPublicWorkOrderApproval).toHaveBeenLastCalledWith(PUBLIC_ID, 'safe-token', expect.any(AbortSignal));
+    await act(async () => {
+      finishStatus({ ...opened, status: 'rejected', decision: 'rejected' });
+      finishDecision({ status: 'rejected', decision: 'rejected' });
+    });
+    expect(screen.queryByText('Заказ-наряд отклонён')).toBeNull();
+    expect(apiServiceMock.decidePublicWorkOrderApproval).toHaveBeenCalledTimes(1);
+    expect(sessionStorage.getItem(TOKEN_KEY)).toBeNull();
+    expect((apiServiceMock.openPublicWorkOrderApproval.mock.calls[2][2] as AbortSignal).aborted).toBe(false);
+  });
+
+  it('cancels waiting for a decision after the page closes without checking from the closed page', async () => {
+    apiServiceMock.decidePublicWorkOrderApproval.mockImplementationOnce(() => new Promise(() => {}));
+    const view = render(<ExternalWorkOrderApprovalPage />);
+    await approve();
+    const signal = apiServiceMock.decidePublicWorkOrderApproval.mock.calls[0][2] as AbortSignal;
+    await act(async () => { view.unmount(); });
+    expect(signal.aborted).toBe(true);
+    expect(apiServiceMock.openPublicWorkOrderApproval).toHaveBeenCalledTimes(1);
+    expect(sessionStorage.getItem(TOKEN_KEY)).toBe('safe-token');
   });
 
   it('closes the decision form if the status check finds a revoked link', async () => {

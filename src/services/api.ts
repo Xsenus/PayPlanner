@@ -8263,13 +8263,14 @@ export class ApiService {
     );
   }
 
-  async openPublicWorkOrderApproval(publicId: string, token: string) {
+  async openPublicWorkOrderApproval(publicId: string, token: string, signal?: AbortSignal) {
     return this.request<PublicWorkOrderApproval>(
       `/public/work-order-approvals/${encodeURIComponent(publicId)}/open`,
       {
         method: 'POST',
         body: JSON.stringify({ token }),
         suppressAuthSessionExpired: true,
+        signal,
       },
     );
   }
@@ -8279,13 +8280,14 @@ export class ApiService {
     otp: string;
     decision: WorkOrderApprovalDecision;
     comment?: string;
-  }) {
+  }, signal?: AbortSignal) {
     return this.request<PublicWorkOrderApprovalDecision>(
       `/public/work-order-approvals/${encodeURIComponent(publicId)}/decision`,
       {
         method: 'POST',
         body: JSON.stringify(payload),
         suppressAuthSessionExpired: true,
+        signal,
       },
     );
   }
