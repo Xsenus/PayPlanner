@@ -39,6 +39,7 @@ public sealed partial class StorageStageCapacityService
         var directory = Path.GetDirectoryName(path)!;
         var name = Path.GetFileName(path);
         var prefix = LocalStorageProvider.TemporaryFilePrefix(name);
+        var legacyPrefix = "." + name + ".";
         var rootIdentity = StorageStageRootIdentity.Observe(root);
         var directoryIdentity = StorageStageRootIdentity.Observe(directory);
         if (rootIdentity is null) return Empty("directoryUnavailable");
@@ -48,7 +49,11 @@ public sealed partial class StorageStageCapacityService
         {
             // Results are observations. Old writes did not persist the identity of their temporary file.
             var paths = Directory.EnumerateFileSystemEntries(directory).Take(257).ToArray();
-            var candidates = paths.Take(256).Where(entry => IsNamedTemporaryCopy(Path.GetFileName(entry), prefix))
+            var candidates = paths.Take(256).Where(entry =>
+            {
+                var fileName = Path.GetFileName(entry);
+                return IsNamedTemporaryCopy(fileName, prefix) || IsNamedTemporaryCopy(fileName, legacyPrefix);
+            })
                 .OrderBy(entry => entry, StringComparer.Ordinal).Take(LocalCopyReviewLimit + 1).ToArray();
             var destination = await VerifiedOriginalReadFile.InspectCopyAsync(path, row.Bytes, intent.Sha256, ct);
             var temporary = new List<StorageLocalCopyFile>(Math.Min(candidates.Length, LocalCopyReviewLimit));

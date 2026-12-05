@@ -189,6 +189,29 @@ public sealed class LocalStorageProviderTests
         Assert.Equal(0, source.ReadCalls); Assert.Empty(Directory.GetFileSystemEntries(fixture.Root));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NamedTemporaryCopySupportsLongDestinationNames(bool unicode)
+    {
+        await using var fixture = new Fixture();
+        var directory = string.Join('/', Enumerable.Repeat(new string('a', 45), 6));
+        var name = unicode ? new string('я', 118) + ".docx" : new string('a', 236) + ".docx";
+        var locator = directory + "/" + name;
+        var bytes = new byte[] { 1, 2, 3, 4 };
+        var checksum = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+        using var source = new MemoryStream(bytes, writable: false);
+        // Overwrite selects the named writer, even on filesystems supporting anonymous writes.
+        var result = await fixture.Provider.PutAsync(new(locator, source, "application/octet-stream",
+            bytes.Length, checksum, Overwrite: true), default);
+        Assert.Equal(StorageOperationStatus.Succeeded, result.Status);
+        Assert.Equal(checksum, result.Sha256, ignoreCase: true);
+        var files = Directory.EnumerateFiles(fixture.Root, "*", SearchOption.AllDirectories);
+        var file = Assert.Single(files);
+        Assert.Equal(name, Path.GetFileName(file));
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(file));
+    }
+
     private sealed class OneChunkThenFailStream : Stream
     {
         public int ReadCalls { get; private set; }

@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 
 namespace PayPlanner.Api.Services.Storage;
 
@@ -145,7 +146,11 @@ public sealed class LocalStorageProvider : IStorageProvider, IStorageRepairDesti
         }
     }
 
-    internal static string TemporaryFilePrefix(string destinationName) => "." + destinationName + ".";
+    internal static string TemporaryFilePrefix(string destinationName)
+    {
+        var name = OperatingSystem.IsWindows() ? destinationName.ToUpperInvariant() : destinationName;
+        return ".copy-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(name))).ToLowerInvariant() + ".";
+    }
 
     public async Task<StorageObjectMetadata> HeadAsync(string locator, CancellationToken cancellationToken)
     {

@@ -20,7 +20,7 @@ public sealed partial class StorageStageCapacityServiceTests
         var root = Path.Combine(fixture.Root, "objects");
         var objectId = Guid.NewGuid();
         var key = Guid.NewGuid();
-        const string name = "generated.html";
+        const string name = "a-generated.html";
         var locator = StorageObjectService.GetInitialLocalLocator("case-document", objectId, name);
         var destination = Path.Combine(root, locator);
         var directory = Path.GetDirectoryName(destination)!;
@@ -47,7 +47,8 @@ public sealed partial class StorageStageCapacityServiceTests
         fixture.Db.Add(row);
         await fixture.Db.SaveChangesAsync();
         var prefix = LocalStorageProvider.TemporaryFilePrefix(name);
-        string TemporaryName(int index) => prefix + index.ToString("x32", System.Globalization.CultureInfo.InvariantCulture) + ".tmp";
+        string TemporaryName(int index) => (index == 1 ? "." + name + "." : prefix)
+            + index.ToString("x32", System.Globalization.CultureInfo.InvariantCulture) + ".tmp";
         if (released) await File.WriteAllBytesAsync(destination, bytes);
         await File.WriteAllBytesAsync(Path.Combine(directory, TemporaryName(1)), bytes);
         await File.WriteAllBytesAsync(Path.Combine(directory, TemporaryName(2)), [9, 8, 7, 6]);
