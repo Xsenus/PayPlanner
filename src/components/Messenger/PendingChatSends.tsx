@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiHttpFailure } from '../../services/api';
 import { internalChatApi, type InternalChatMessage, type InternalChatPendingSend, type InternalChatSendState } from '../../services/internalChatApi';
 
 const readTimeoutMs = 10000;
+const resumeTimeoutMs = 15000;
 
 class ChatReadTimeout extends Error {
   constructor() {
@@ -9,7 +11,12 @@ class ChatReadTimeout extends Error {
   }
 }
 
-async function readWithDeadline<T>(owner: AbortSignal, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+async function requestWithDeadline<T>(
+  owner: AbortSignal,
+  run: (signal: AbortSignal) => Promise<T>,
+  timeoutMs = readTimeoutMs,
+): Promise<T> {
+  owner.throwIfAborted();
   const request = new AbortController();
   let interrupt!: (reason: Error | DOMException) => void;
   const interrupted = new Promise<never>((_resolve, reject) => { interrupt = reject; });
@@ -21,9 +28,9 @@ async function readWithDeadline<T>(owner: AbortSignal, read: (signal: AbortSigna
   owner.addEventListener('abort', abort, { once: true });
   const timeout = window.setTimeout(() => {
     cancel(new ChatReadTimeout());
-  }, readTimeoutMs);
+  }, timeoutMs);
   try {
-    return await Promise.race([read(request.signal), interrupted]);
+    return await Promise.race([interrupted, run(request.signal)]);
   } finally {
     window.clearTimeout(timeout);
     owner.removeEventListener('abort', abort);
@@ -47,6 +54,7 @@ export function PendingChatSends({ threadId, actorId, initialKey, statusRevision
   const [state, setState] = useState<InternalChatSendState | null>(null);
   const [busy, setBusy] = useState(false);
   const [listing, setListing] = useState(false);
+  const unconfirmedResumes = useRef(new Set<string>());
   const [statusError, setStatusError] = useState<{ key: string; message: string } | null>(null);
   const [listError, setListError] = useState<{ after?: string; message: string } | null>(null);
   const request = useRef<AbortController | null>(null);
@@ -80,9 +88,41 @@ export function PendingChatSends({ threadId, actorId, initialKey, statusRevision
     request.current = controller;
     setBusy(true);
     try {
-      const result = resume ? await internalChatApi.resumeSend(threadId, key, controller.signal)
-        : await readWithDeadline(controller.signal, (signal) => internalChatApi.getSendStatus(threadId, key, signal));
-      if (!controller.signal.aborted) accept(key, result);
+      const exactKey = key.toLowerCase();
+      const check = async () => {
+        try {
+          return await requestWithDeadline(controller.signal, (signal) => internalChatApi.getSendStatus(threadId, key, signal));
+        } catch (cause) {
+          if (unconfirmedResumes.current.has(exactKey)) {
+            throw new Error('Не удалось подтвердить продолжение отправки. Обновите её состояние.', { cause });
+          }
+          throw cause;
+        }
+      };
+      let result: InternalChatSendState;
+      if (resume && !unconfirmedResumes.current.has(exactKey)) {
+        unconfirmedResumes.current.add(exactKey);
+        try {
+          result = await requestWithDeadline(controller.signal,
+            (signal) => internalChatApi.resumeSend(threadId, key, signal), resumeTimeoutMs);
+        } catch (cause) {
+          if (controller.signal.aborted) throw cause;
+          const uncertain = cause instanceof ChatReadTimeout || cause instanceof TypeError || cause instanceof SyntaxError
+            || (cause instanceof ApiHttpFailure && (cause.status >= 500 || cause.status === 408));
+          if (!uncertain) {
+            unconfirmedResumes.current.delete(exactKey);
+            throw cause;
+          }
+          // The continuation may already have published. Read the same send before offering another command.
+          result = await check();
+        }
+      } else {
+        result = await check();
+      }
+      if (!controller.signal.aborted) {
+        accept(key, result);
+        unconfirmedResumes.current.delete(exactKey);
+      }
     } catch (cause) {
       if (!controller.signal.aborted && (!silent || cause instanceof ChatReadTimeout)) setStatusError({
         key, message: cause instanceof Error ? cause.message : 'Не удалось получить состояние отправки.',
@@ -98,7 +138,7 @@ export function PendingChatSends({ threadId, actorId, initialKey, statusRevision
     listRequest.current = controller;
     setListing(true);
     try {
-      const page = await readWithDeadline(controller.signal, (signal) =>
+      const page = await requestWithDeadline(controller.signal, (signal) =>
         internalChatApi.getPendingSends(threadId, { limit: 20, afterAttemptId: after, signal }));
       if (!controller.signal.aborted) {
         setItems((current) => Array.from(new Map([...(after ? current : []), ...page.items]
@@ -155,7 +195,8 @@ export function PendingChatSends({ threadId, actorId, initialKey, statusRevision
   }, [busy, read, state, statusError]);
 
   if (!items.length && !state && !statusError && !listError) return null;
-  const canResume = state && ['waiting', 'retrying', 'paused'].includes(state.status);
+  const canResume = state && !unconfirmedResumes.current.has(state.clientRequestId.toLowerCase())
+    && ['waiting', 'retrying', 'paused'].includes(state.status);
   return <div className="mb-2 space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900" aria-label="Незавершённые отправки">
     {items.length ? <details><summary className="cursor-pointer font-medium">Незавершённые отправки: {items.length}</summary>
       <ul className="mt-2 max-h-40 space-y-1 overflow-auto">{items.map((item) => <li key={item.clientRequestId} className="flex items-center justify-between gap-2">

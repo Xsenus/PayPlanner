@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiHttpFailure } from '../../services/api';
 import { PendingChatSends } from './PendingChatSends';
 
 const api = vi.hoisted(() => ({ getPendingSends: vi.fn(), getSendStatus: vi.fn(), resumeSend: vi.fn() }));
@@ -109,6 +110,56 @@ describe('PendingChatSends', () => {
     expect(screen.queryByRole('status')).toBeNull();
     expect(screen.queryByText('Незавершённые отправки: 1')).toBeNull();
   });
+
+  it('checks the same send after continuation times out and ignores the late POST result', async () => {
+    vi.useFakeTimers();
+    let finish!: (result: object) => void;
+    const paused = { ...waiting, status: 'paused', automaticRecovery: false };
+    api.resumeSend.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    api.getSendStatus.mockResolvedValueOnce(paused)
+      .mockResolvedValueOnce({ ...waiting, status: 'published', message });
+    const onPublished = vi.fn();
+    await act(async () => {
+      render(<PendingChatSends threadId={12} actorId={7} initialKey={key} incoming={null} onPublished={onPublished} />);
+    });
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Продолжить отправку' })); });
+    const signal = api.resumeSend.mock.calls[0][2] as AbortSignal;
+    await act(async () => { await vi.advanceTimersByTimeAsync(14999); });
+    expect(signal.aborted).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+
+    expect(signal.aborted).toBe(true);
+    expect(api.getSendStatus).toHaveBeenCalledTimes(2);
+    expect(api.getSendStatus).toHaveBeenLastCalledWith(12, key, expect.any(AbortSignal));
+    expect(api.resumeSend).toHaveBeenCalledTimes(1);
+    expect(onPublished).toHaveBeenCalledExactlyOnceWith(key, message);
+    await act(async () => { finish({ ...waiting, status: 'published', message }); });
+    expect(onPublished).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([new TypeError('Connection closed'), new ApiHttpFailure(502, 'Bad gateway')])(
+    'requires a fresh status after an uncertain continuation (%s)', async (failure) => {
+      const paused = { ...waiting, status: 'paused', automaticRecovery: false };
+      api.resumeSend.mockRejectedValueOnce(failure);
+      api.getSendStatus.mockResolvedValueOnce(paused).mockRejectedValueOnce(new Error('Status unavailable'))
+        .mockResolvedValueOnce(paused);
+      const onPublished = vi.fn();
+      render(<PendingChatSends threadId={12} actorId={7} initialKey={key} incoming={null} onPublished={onPublished} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Продолжить отправку' }));
+
+      expect((await screen.findByRole('alert')).textContent).toContain('Не удалось подтвердить продолжение отправки');
+      expect(screen.queryByRole('button', { name: 'Продолжить отправку' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Обновить состояние' }));
+
+      expect(await screen.findByRole('button', { name: 'Продолжить отправку' })).toBeTruthy();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(api.getSendStatus).toHaveBeenCalledTimes(3);
+      expect(api.getSendStatus).toHaveBeenLastCalledWith(12, key, expect.any(AbortSignal));
+      expect(api.resumeSend).toHaveBeenCalledTimes(1);
+      expect(onPublished).not.toHaveBeenCalled();
+    },
+  );
 
   it('resolves a lost published response after reopening, even when discovery has no pending rows', async () => {
     api.getPendingSends.mockResolvedValue({ status: 'pending', items: [] });
