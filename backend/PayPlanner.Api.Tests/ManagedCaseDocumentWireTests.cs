@@ -244,11 +244,17 @@ public sealed partial class ManagedCaseDocumentWireTests : IClassFixture<SqliteM
     [InlineData(true, "before-commit", true)]
     [InlineData(true, "after-commit", false)]
     [InlineData(true, "after-commit", true)]
+    [InlineData(false, "before-commit-readonly-long-path", false)]
+    [InlineData(false, "before-commit-readonly-long-path", true)]
+    [InlineData(true, "before-commit-readonly-long-path", false)]
+    [InlineData(true, "before-commit-readonly-long-path", true)]
     public async Task RealHttpGeneratedYandexCopiesPublishFrozenDocumentOnceAcrossRestart(bool workOrder, string failure, bool postgres = false)
     {
+        var readOnlyLongPath = failure == "before-commit-readonly-long-path";
         await using var endpoint = await LoopbackYandexDiskEndpoint.StartAsync();
         await using var runtime = await SyntheticWritableBackendProcess.StartAsync(template: postgres ? null : sqliteTemplate,
-            postgresTemplate: postgres ? postgresTemplate : null, workerEnabled: true, uploadCapacityChecks: true, yandexCopy: endpoint);
+            postgresTemplate: postgres ? postgresTemplate : null, workerEnabled: true, uploadCapacityChecks: true, yandexCopy: endpoint,
+            longCaseFilePath: readOnlyLongPath);
         using (var forbidden = await runtime.Client.PostAsync(SyntheticYandexHostingStartup.WorkerPath, null))
             Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
         var caseId = await LoginAndCreateCaseAsync(runtime);
@@ -315,8 +321,9 @@ public sealed partial class ManagedCaseDocumentWireTests : IClassFixture<SqliteM
             endpoint.FailUploadLink = false;
         }
         if (failure == "process-kill") await RestartAfterGeneratedSecondCopyCommitAsync(runtime, endpoint);
-        else if (failure is "before-commit" or "after-commit")
-            await RestartDuringGeneratedPublicationAsync(runtime, endpoint, failure);
+        else if (failure is "before-commit" or "after-commit" || readOnlyLongPath)
+            await RestartDuringGeneratedPublicationAsync(runtime, endpoint, readOnlyLongPath ? "before-commit" : failure,
+                readOnlyLongPath ? Path.Combine(runtime.Configuration["FileStorage:RootPath"]!, "case-documents", caseId.ToString()) : null);
         else await runtime.RestartAsync(TimeSpan.Zero);
         for (var attempt = 0; attempt < 5; attempt++)
         {

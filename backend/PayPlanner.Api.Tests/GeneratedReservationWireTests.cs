@@ -276,7 +276,7 @@ public sealed partial class ManagedCaseDocumentWireTests
     }
 
     private static async Task RestartDuringGeneratedPublicationAsync(
-        SyntheticWritableBackendProcess runtime, LoopbackYandexDiskEndpoint endpoint, string boundary)
+        SyntheticWritableBackendProcess runtime, LoopbackYandexDiskEndpoint endpoint, string boundary, string? readOnlyCaseDirectory = null)
     {
         var committed = boundary == "after-commit";
         var fault = Path.Combine(runtime.Root, SyntheticYandexHostingStartup.PublicationCommitFaultFile);
@@ -363,7 +363,9 @@ public sealed partial class ManagedCaseDocumentWireTests
                     && o.Status == StorageOperationStatuses.Running && o.LeaseOwner == interrupted.LeaseOwner)
                 .ExecuteUpdateAsync(s => s.SetProperty(o => o.LeaseExpiresAt, expired)));
         }
-        var resumed = await runtime.RunOwnedYandexWorkerAsync();
+        var resumed = readOnlyCaseDirectory is null
+            ? await runtime.RunOwnedYandexWorkerAsync()
+            : await ResumeWithReadOnlyCompatibilityCopyAsync(runtime, readOnlyCaseDirectory);
         Assert.Equal(1, resumed.Succeeded);
         Assert.Equal(0, resumed.DeadLettered);
         await using (var db = runtime.OpenDatabase())
@@ -376,6 +378,36 @@ public sealed partial class ManagedCaseDocumentWireTests
             Assert.Equal((long)document.Id, (await db.StorageProductBindings.SingleAsync()).SourceId);
         }
         Assert.Equal(1, endpoint.PutAttempts);
+    }
+
+    private static async Task<StorageOperationBatchResult> ResumeWithReadOnlyCompatibilityCopyAsync(
+        SyntheticWritableBackendProcess runtime, string caseDirectory)
+    {
+        var path = Assert.Single(Directory.GetFiles(caseDirectory, "*.html"));
+        Assert.True(Path.GetFullPath(path).Length > 260);
+        var originalAttributes = File.GetAttributes(path);
+        var originalBytes = await File.ReadAllBytesAsync(path);
+        string? ReadIdentity()
+        {
+            using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            return StorageStageFileIdentity.Observe(handle);
+        }
+        var identity = Assert.IsType<string>(ReadIdentity());
+        File.SetAttributes(path, originalAttributes | FileAttributes.ReadOnly);
+        try
+        {
+            Assert.True(File.GetAttributes(path).HasFlag(FileAttributes.ReadOnly));
+            var result = await runtime.RunOwnedYandexWorkerAsync();
+            Assert.Equal(path, Assert.Single(Directory.GetFiles(caseDirectory, "*.html")));
+            Assert.Equal(identity, ReadIdentity());
+            Assert.Equal(originalBytes, await File.ReadAllBytesAsync(path));
+            Assert.True(File.GetAttributes(path).HasFlag(FileAttributes.ReadOnly));
+            return result;
+        }
+        finally
+        {
+            if (File.Exists(path)) File.SetAttributes(path, originalAttributes);
+        }
     }
 
     private static async Task<(string Key, string Path, byte[] Bytes)> ReadAndAgeTemporaryStageAsync(
