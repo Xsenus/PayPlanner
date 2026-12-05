@@ -422,7 +422,7 @@
 | PUT | api/notifications/settings/max | NotificationsController.UpdateMaxSettings | изменение данных, чувствительные данные или операция | backend/Controllers/NotificationsController.cs:83 |
 | PUT | api/notifications/settings/sms | NotificationsController.UpdateSmsSettings | изменение данных, чувствительные данные или операция | backend/Controllers/NotificationsController.cs:74 |
 | PUT | api/notifications/settings/telegram | NotificationsController.UpdateTelegramSettings | изменение данных, чувствительные данные или операция | backend/Controllers/NotificationsController.cs:65 |
-| POST | api/notifications/users/{id:int}/issue-password | NotificationsController.IssuePassword | изменение данных, чувствительные данные или операция | backend/Controllers/NotificationsController.cs:573 |
+| POST | api/notifications/users/{id:int}/issue-password | NotificationsController.IssuePassword | изменение данных, чувствительные данные или операция | backend/Controllers/NotificationsController.cs:588 |
 | POST | api/portal/logout | ClientPortalController.Logout | публичный доступ, изменение данных | backend/Controllers/ClientPortalController.cs:172 |
 | POST | api/portal/max/link | ClientPortalController.CreateMaxLink | публичный доступ, изменение данных | backend/Controllers/ClientPortalController.cs:195 |
 | DELETE | api/portal/max/link | ClientPortalController.DeleteMaxLink | публичный доступ, изменение данных | backend/Controllers/ClientPortalController.cs:212 |
@@ -538,7 +538,7 @@
 | GET | api/messenger-document-deliveries/configuration | MessengerDocumentDeliveriesController.GetConfiguration | чувствительные данные или операция | backend/Controllers/MessengerDocumentDeliveriesController.cs:33 |
 | GET | api/messenger-document-deliveries/recipients | MessengerDocumentDeliveriesController.GetRecipients | чувствительные данные или операция | backend/Controllers/MessengerDocumentDeliveriesController.cs:55 |
 | GET | api/money-operations/balance/export.csv | MoneyOperationsController.ExportBalanceCsv | чувствительные данные или операция | backend/Controllers/MoneyOperationsController.cs:162 |
-| POST | api/notifications/deliveries/{id:int}/retry | NotificationsController.RetryDelivery | изменение данных | backend/Controllers/NotificationsController.cs:476 |
+| POST | api/notifications/deliveries/{id:int}/retry | NotificationsController.RetryDelivery | изменение данных | backend/Controllers/NotificationsController.cs:491 |
 | POST | api/notifications/inbox/push/subscriptions/revoke | PushSubscriptionsController.RevokeSubscriptionByEndpoint | изменение данных | backend/Controllers/PushSubscriptionsController.cs:211 |
 | GET | api/notifications/role-preferences | NotificationsController.GetRolePreferences | чувствительные данные или операция | backend/Controllers/NotificationsController.cs:130 |
 | POST | api/notifications/senders | NotificationsController.CreateSender | изменение данных | backend/Controllers/NotificationsController.cs:250 |
@@ -1199,9 +1199,9 @@
 | GET | api/notifications/senders/{id:int}/telegram/photo | NotificationsController | GetTelegramBotProfilePhoto | backend/Controllers/NotificationsController.cs:389 | [Authorize] | нет | нет |
 | POST | api/notifications/telegram/{senderId:int}/webhook | NotificationsController | TelegramWebhook | backend/Controllers/NotificationsController.cs:411 | публичный ([AllowAnonymous]) | да | нет |
 | GET | api/notifications/deliveries | NotificationsController | GetDeliveries | backend/Controllers/NotificationsController.cs:434 | [Authorize] | да | нет |
-| POST | api/notifications/deliveries/{id:int}/retry | NotificationsController | RetryDelivery | backend/Controllers/NotificationsController.cs:476 | [Authorize] | нет | нет |
-| POST | api/notifications/test | NotificationsController | SendTest | backend/Controllers/NotificationsController.cs:511 | [Authorize] | да | нет |
-| POST | api/notifications/users/{id:int}/issue-password | NotificationsController | IssuePassword | backend/Controllers/NotificationsController.cs:573 | [Authorize] | нет | нет |
+| POST | api/notifications/deliveries/{id:int}/retry | NotificationsController | RetryDelivery | backend/Controllers/NotificationsController.cs:491 | [Authorize] | нет | нет |
+| POST | api/notifications/test | NotificationsController | SendTest | backend/Controllers/NotificationsController.cs:526 | [Authorize] | да | нет |
+| POST | api/notifications/users/{id:int}/issue-password | NotificationsController | IssuePassword | backend/Controllers/NotificationsController.cs:588 | [Authorize] | нет | нет |
 | GET | api/object-audit | ObjectAuditController | GetEvents | backend/Controllers/ObjectAuditController.cs:37 | [Authorize] | да | docs/full-project-audit-2026-06-10.md |
 | GET | api/object-audit/{objectType}/{objectId:int} | ObjectAuditController | GetHistory | backend/Controllers/ObjectAuditController.cs:187 | [Authorize] | да | нет |
 | GET | api/object-audit/deleted/{objectType} | ObjectAuditController | GetDeletedObjects | backend/Controllers/ObjectAuditController.cs:233 | [Authorize] | да | нет |

@@ -451,7 +451,22 @@ public partial class NotificationsController : ControllerBase
         }
 
         var normalizedStatus = status?.Trim().ToLowerInvariant();
-        if (!string.IsNullOrWhiteSpace(normalizedStatus))
+        if (normalizedStatus is NotificationDeliveryStatus.Failed or NotificationDeliveryStatus.Sent or SmsProviderMessageStatuses.Unknown)
+        {
+            var deliveryStates = query.Select(item => new
+            {
+                Delivery = item,
+                Unconfirmed = item.Channel == NotificationChannels.Sms
+                    && (item.ProviderStatus == SmsProviderMessageStatuses.Unknown
+                        || (item.ProviderStatus == SmsProviderMessageStatuses.Accepted
+                            && (string.IsNullOrWhiteSpace(item.ProviderKey) || string.IsNullOrWhiteSpace(item.ProviderMessageId))))
+            });
+            query = (normalizedStatus == SmsProviderMessageStatuses.Unknown
+                ? deliveryStates.Where(item => item.Unconfirmed)
+                : deliveryStates.Where(item => item.Delivery.Status == normalizedStatus && !item.Unconfirmed))
+                .Select(item => item.Delivery);
+        }
+        else if (!string.IsNullOrWhiteSpace(normalizedStatus))
         {
             query = query.Where(item => item.Status == normalizedStatus);
         }

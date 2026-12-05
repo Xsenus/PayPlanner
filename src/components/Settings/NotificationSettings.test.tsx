@@ -124,6 +124,8 @@ describe('сценарии отправителей', () => {
 
 describe('журнал доставки', () => {
   it('показывает неопределённый статус SMS без кнопки повтора', () => {
+    const onStatusChange = vi.fn();
+
     render(
       <DeliveryLogPanel
         items={[{
@@ -144,7 +146,7 @@ describe('журнал доставки', () => {
         loading={false}
         retryingId={null}
         canEdit
-        onStatusChange={vi.fn()}
+        onStatusChange={onStatusChange}
         onPageChange={vi.fn()}
         onPageSizeChange={vi.fn()}
         onRefresh={vi.fn()}
@@ -155,6 +157,9 @@ describe('журнал доставки', () => {
     expect(screen.getByText('Статус уточняется')).not.toBeNull();
     expect(screen.queryByText('Ошибка')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();
+    fireEvent.click(screen.getByRole('combobox', { name: /Статус доставки/ }));
+    fireEvent.click(screen.getByRole('option', { name: 'Статус SMS уточняется' }));
+    expect(onStatusChange).toHaveBeenCalledWith('unknown');
   });
 
   it('не подписывает неизвестный или Web Push канал как Email', () => {

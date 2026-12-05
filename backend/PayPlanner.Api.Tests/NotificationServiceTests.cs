@@ -308,10 +308,18 @@ public partial class NotificationServiceTests
             NotificationDeliveryPresentation.ResolveError(legacyDelivery));
     }
 
-    [Fact]
-    public async Task SmsDeliveryLog_MasksRecipientsForTheOrdinaryViewPermission()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SmsDeliveryLog_MasksRecipientsAndFiltersByDisplayedStatus(bool postgres)
     {
-        await using var db = await CreateContextAsync();
+        await using var template = postgres ? new PostgreSqlModelTemplate() : null;
+        if (template is not null) await template.InitializeAsync();
+        await using var lease = template is not null ? await template.CreateDatabaseAsync() : null;
+        await using PaymentContext db = postgres
+            ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+                .UseNpgsql(lease!.ConnectionString).Options)
+            : await CreateContextAsync();
         var viewer = await CreateUserAsync(db, "sms-journal-viewer@example.test");
         db.RolePermissions.Add(new RolePermission
         {
@@ -358,6 +366,32 @@ public partial class NotificationServiceTests
             .Select(item => item.RecipientAddress).SingleAsync());
         Assert.Equal(legacyAddress, await db.NotificationDeliveries.Where(item => item.Id == legacy.Id)
             .Select(item => item.RecipientAddress).SingleAsync());
+
+        var failed = await CreateSmsDeliveryAsync(db, validAddress, NotificationDeliveryStatus.Failed, DateTime.UtcNow);
+        var lost = await CreateSmsDeliveryAsync(db, validAddress, NotificationDeliveryStatus.Failed, DateTime.UtcNow);
+        lost.ProviderKey = "smsru";
+        lost.ProviderStatus = SmsProviderMessageStatuses.Unknown;
+        await db.SaveChangesAsync();
+
+        async Task<PagedResponse<NotificationDeliveryDto>> ReadStatusAsync(string status, int pageNumber = 1)
+        {
+            var result = await controller.GetDeliveries(NotificationChannels.Sms, status, pageNumber, pageSize: 1);
+            return Assert.IsType<PagedResponse<NotificationDeliveryDto>>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        }
+
+        var sentPage = await ReadStatusAsync(NotificationDeliveryStatus.Sent);
+        Assert.Equal(1, sentPage.Total);
+        Assert.Equal(valid.Id, Assert.Single(sentPage.Items).Id);
+        var failedPage = await ReadStatusAsync(NotificationDeliveryStatus.Failed);
+        Assert.Equal(1, failedPage.Total);
+        Assert.Equal(failed.Id, Assert.Single(failedPage.Items).Id);
+        var firstUnknownPage = await ReadStatusAsync(SmsProviderMessageStatuses.Unknown);
+        var secondUnknownPage = await ReadStatusAsync(SmsProviderMessageStatuses.Unknown, pageNumber: 2);
+        Assert.Equal(2, firstUnknownPage.Total);
+        Assert.Equal(firstUnknownPage.Total, secondUnknownPage.Total);
+        Assert.Equal(lost.Id, Assert.Single(firstUnknownPage.Items).Id);
+        Assert.Equal(legacy.Id, Assert.Single(secondUnknownPage.Items).Id);
+        Assert.Equal(SmsProviderMessageStatuses.Unknown, Assert.Single(secondUnknownPage.Items).ProviderStatus);
     }
 
     [Fact]

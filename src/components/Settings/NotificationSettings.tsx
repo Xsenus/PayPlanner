@@ -2767,15 +2767,17 @@ export function DeliveryLogPanel({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h4 className="text-base font-semibold text-gray-900">Журнал доставки</h4>
-          <p className="text-sm text-gray-500">Последние попытки отправки по внешним каналам. Ошибочные и пропущенные можно повторить вручную.</p>
+          <p className="text-sm text-gray-500">Последние попытки отправки по внешним каналам. Для Email и Telegram доступен ручной повтор ошибок и пропусков.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <SystemSelect
+            aria-label="Статус доставки"
             value={status}
             onChange={(event) => onStatusChange(event.target.value)}
             className="h-10 rounded-lg border border-gray-200 bg-white px-3 text-sm"
           >
             <option value="failed">Ошибки</option>
+            <option value="unknown">Статус SMS уточняется</option>
             <option value="skipped">Пропущенные</option>
             <option value="sent">Отправленные</option>
             <option value="all">Все</option>
