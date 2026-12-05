@@ -94,7 +94,9 @@ public sealed partial class ManagedCaseDocumentWireTests : IClassFixture<SqliteM
     [InlineData("lost-ack")]
     [InlineData("low-quota")]
     [InlineData("unknown-quota")]
-    public async Task RealHttpCourtYandexCopiesPreserveImmediateControlsAndFrozenSummaryAcrossRestart(string failure)
+    [InlineData("process-kill", false)]
+    [InlineData("process-kill", true)]
+    public async Task RealHttpCourtYandexCopiesPreserveImmediateControlsAndFrozenSummaryAcrossRestart(string failure, bool postgres = false)
     {
         SudrfCourtCaseData Source(string summary) => new()
         {
@@ -106,7 +108,8 @@ public sealed partial class ManagedCaseDocumentWireTests : IClassFixture<SqliteM
                 ActDate = new DateTime(2026, 10, 1), SourceUrl = SyntheticYandexHostingStartup.CourtUrl, Summary = summary }]
         };
         await using var endpoint = await LoopbackYandexDiskEndpoint.StartAsync();
-        await using var runtime = await SyntheticWritableBackendProcess.StartAsync(template: sqliteTemplate, workerEnabled: true,
+        await using var runtime = await SyntheticWritableBackendProcess.StartAsync(template: postgres ? null : sqliteTemplate,
+            postgresTemplate: postgres ? postgresTemplate : null, workerEnabled: true,
             uploadCapacityChecks: true, yandexCopy: endpoint, courtSource: Source("Исходная судебная сводка"));
         var caseId = await LoginAndCreateCaseAsync(runtime);
         await using (var seed = runtime.OpenDatabase())
@@ -130,9 +133,10 @@ public sealed partial class ManagedCaseDocumentWireTests : IClassFixture<SqliteM
         }
         async Task MakeQueueDueAsync()
         {
+            var due = DateTime.UtcNow.AddSeconds(-1);
             await using var db = runtime.OpenDatabase();
             await db.StorageOperations.Where(o => o.Status != StorageOperationStatuses.Succeeded && o.Status != StorageOperationStatuses.DeadLetter)
-                .ExecuteUpdateAsync(update => update.SetProperty(o => o.NextAttemptAt, DateTime.UtcNow.AddSeconds(-1)));
+                .ExecuteUpdateAsync(update => update.SetProperty(o => o.NextAttemptAt, due));
         }
         endpoint.FailCapacity = failure == "unknown-quota";
         if (failure == "low-quota") endpoint.UsedCapacityBytes = endpoint.TotalCapacityBytes;
@@ -168,7 +172,8 @@ public sealed partial class ManagedCaseDocumentWireTests : IClassFixture<SqliteM
             Assert.Equal(failure == "lost-ack" ? 1 : 0, endpoint.PutCount);
             await AssertPendingAsync(); endpoint.FailUploadLink = false;
         }
-        await runtime.RestartAsync(TimeSpan.Zero);
+        if (failure == "process-kill") await RestartAfterGeneratedSecondCopyCommitAsync(runtime, endpoint);
+        else await runtime.RestartAsync(TimeSpan.Zero);
         for (var retry = 0; retry < 5; retry++)
         {
             await MakeQueueDueAsync();
@@ -221,10 +226,15 @@ public sealed partial class ManagedCaseDocumentWireTests : IClassFixture<SqliteM
     [InlineData(true, "lost-ack")]
     [InlineData(false, "low-quota")]
     [InlineData(true, "low-quota")]
-    public async Task RealHttpGeneratedYandexCopiesPublishFrozenDocumentOnceAcrossRestart(bool workOrder, string failure)
+    [InlineData(false, "process-kill", false)]
+    [InlineData(false, "process-kill", true)]
+    [InlineData(true, "process-kill", false)]
+    [InlineData(true, "process-kill", true)]
+    public async Task RealHttpGeneratedYandexCopiesPublishFrozenDocumentOnceAcrossRestart(bool workOrder, string failure, bool postgres = false)
     {
         await using var endpoint = await LoopbackYandexDiskEndpoint.StartAsync();
-        await using var runtime = await SyntheticWritableBackendProcess.StartAsync(template: sqliteTemplate, workerEnabled: true, uploadCapacityChecks: true, yandexCopy: endpoint);
+        await using var runtime = await SyntheticWritableBackendProcess.StartAsync(template: postgres ? null : sqliteTemplate,
+            postgresTemplate: postgres ? postgresTemplate : null, workerEnabled: true, uploadCapacityChecks: true, yandexCopy: endpoint);
         using (var forbidden = await runtime.Client.PostAsync(SyntheticYandexHostingStartup.WorkerPath, null))
             Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
         var caseId = await LoginAndCreateCaseAsync(runtime);
@@ -253,9 +263,10 @@ public sealed partial class ManagedCaseDocumentWireTests : IClassFixture<SqliteM
         }
         async Task MakeQueueDueAsync()
         {
+            var due = DateTime.UtcNow.AddSeconds(-1);
             await using var db = runtime.OpenDatabase();
             await db.StorageOperations.Where(o => o.Status != StorageOperationStatuses.Succeeded && o.Status != StorageOperationStatuses.DeadLetter)
-                .ExecuteUpdateAsync(update => update.SetProperty(o => o.NextAttemptAt, DateTime.UtcNow.AddSeconds(-1)));
+                .ExecuteUpdateAsync(update => update.SetProperty(o => o.NextAttemptAt, due));
         }
         if (failure == "low-quota")
         {
@@ -289,7 +300,8 @@ public sealed partial class ManagedCaseDocumentWireTests : IClassFixture<SqliteM
             await AssertNoPublicationAsync();
             endpoint.FailUploadLink = false;
         }
-        await runtime.RestartAsync(TimeSpan.Zero);
+        if (failure == "process-kill") await RestartAfterGeneratedSecondCopyCommitAsync(runtime, endpoint);
+        else await runtime.RestartAsync(TimeSpan.Zero);
         for (var attempt = 0; attempt < 5; attempt++)
         {
             await MakeQueueDueAsync();

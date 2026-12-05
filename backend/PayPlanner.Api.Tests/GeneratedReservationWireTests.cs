@@ -201,6 +201,80 @@ public sealed partial class ManagedCaseDocumentWireTests
         runtime.AssertNoServerErrors();
     }
 
+    private static async Task RestartAfterGeneratedSecondCopyCommitAsync(
+        SyntheticWritableBackendProcess runtime, LoopbackYandexDiskEndpoint endpoint)
+    {
+        StorageOperation interrupted;
+        string cloudPath;
+        byte[] committedBytes;
+        endpoint.BlockPutAcknowledgement = true;
+        var worker = runtime.RunOwnedYandexWorkerAsync();
+        try
+        {
+            await endpoint.PutCommitted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(1, endpoint.PutAttempts);
+            await using (var db = runtime.OpenDatabase())
+            {
+                interrupted = await db.StorageOperations.AsNoTracking().SingleAsync(o =>
+                    o.OperationType == StorageOperationTypes.Replicate && o.ProviderKey == "yandex-disk");
+                Assert.Equal(StorageOperationStatuses.Running, interrupted.Status);
+                Assert.False(string.IsNullOrWhiteSpace(interrupted.LeaseOwner));
+                Assert.True(interrupted.LeaseExpiresAt > DateTime.UtcNow);
+                Assert.Null(interrupted.CompletedAt);
+                var replica = await db.StorageReplicas.AsNoTracking().SingleAsync(r =>
+                    r.StorageObjectGenerationId == interrupted.StorageObjectGenerationId && r.ProviderKey == "yandex-disk");
+                Assert.Equal(StorageReplicaStatuses.Pending, replica.Status);
+                cloudPath = replica.Locator[(replica.Locator.IndexOf('/') + 1)..];
+                committedBytes = endpoint.GetBytes(cloudPath);
+                Assert.Equal(replica.SizeBytes, committedBytes.LongLength);
+                Assert.Equal(replica.Sha256, Convert.ToHexString(SHA256.HashData(committedBytes)).ToLowerInvariant());
+                Assert.False(await db.ClientCaseDocuments.AnyAsync());
+                Assert.False(await db.StorageProductBindings.AnyAsync());
+            }
+
+            Assert.False(worker.IsCompleted);
+            await runtime.RestartAsync(TimeSpan.Zero);
+            await Assert.ThrowsAsync<HttpRequestException>(() => worker);
+        }
+        finally
+        {
+            endpoint.BlockPutAcknowledgement = false;
+            endpoint.ReleasePutAcknowledgement.TrySetResult(true);
+        }
+
+        Assert.Equal(0, (await runtime.RunOwnedYandexWorkerAsync()).DeadLettered);
+        await using (var db = runtime.OpenDatabase())
+        {
+            var original = db.StorageOperations.Where(o => o.Id == interrupted.Id);
+            var retained = await original.AsNoTracking().SingleAsync();
+            Assert.Equal(StorageOperationStatuses.Running, retained.Status);
+            Assert.Equal(interrupted.LeaseOwner, retained.LeaseOwner);
+            Assert.Equal(interrupted.LeaseExpiresAt, retained.LeaseExpiresAt);
+            Assert.True(retained.LeaseExpiresAt > DateTime.UtcNow);
+            Assert.Equal(interrupted.PayloadJson, retained.PayloadJson);
+            Assert.False(await db.ClientCaseDocuments.AnyAsync());
+            Assert.False(await db.StorageProductBindings.AnyAsync());
+            var expired = DateTime.UtcNow.AddSeconds(-1);
+            Assert.Equal(1, await original.Where(o => o.Status == StorageOperationStatuses.Running
+                && o.LeaseOwner == retained.LeaseOwner).ExecuteUpdateAsync(s => s.SetProperty(o => o.LeaseExpiresAt, expired)));
+        }
+
+        endpoint.FailUploadLink = true;
+        try
+        {
+            Assert.Equal(0, (await runtime.RunOwnedYandexWorkerAsync()).DeadLettered);
+            await using var db = runtime.OpenDatabase();
+            var completed = await db.StorageOperations.AsNoTracking().SingleAsync(o => o.Id == interrupted.Id);
+            Assert.Equal(StorageOperationStatuses.Succeeded, completed.Status);
+            Assert.Equal(interrupted.PayloadJson, completed.PayloadJson);
+            Assert.Null(completed.LeaseOwner);
+            Assert.Equal(committedBytes, endpoint.GetBytes(cloudPath));
+            Assert.Equal(1, endpoint.PutCount);
+            Assert.Equal(1, endpoint.PutAttempts);
+        }
+        finally { endpoint.FailUploadLink = false; }
+    }
+
     private static async Task<(string Key, string Path, byte[] Bytes)> ReadAndAgeTemporaryStageAsync(
         SyntheticWritableBackendProcess runtime)
     {
