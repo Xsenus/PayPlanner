@@ -286,6 +286,7 @@ public sealed partial class ManagedCaseDocumentWireTests
         var readOnlyLongPath = failure == BeforeCommitReadOnlyLongPath;
         var boundary = readOnlyLongPath ? "before-commit" : failure;
         var committed = boundary == "after-commit";
+        using var anonymousSpoolProbe = LinuxLocalCopy.TryOpenPrivateSpool(Path.GetTempPath());
         var fault = Path.Combine(runtime.Root, SyntheticYandexHostingStartup.PublicationCommitFaultFile);
         var paused = Path.Combine(runtime.Root, SyntheticYandexHostingStartup.PublicationCommitPausedFile);
         await File.WriteAllTextAsync(fault, boundary);
@@ -347,6 +348,13 @@ public sealed partial class ManagedCaseDocumentWireTests
             }
             await runtime.RestartAsync(TimeSpan.Zero);
             await Assert.ThrowsAnyAsync<HttpRequestException>(async () => { await worker; });
+
+            if (anonymousSpoolProbe is not null)
+            {
+                // The process was killed while its verified original was still open.
+                var spools = Directory.EnumerateFiles(Path.GetTempPath(), $"pp_verified_read_{interrupted.StorageObjectId:N}_*.tmp");
+                Assert.Empty(spools);
+            }
         }
 
         Assert.NotNull(interrupted);
