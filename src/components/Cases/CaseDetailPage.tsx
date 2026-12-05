@@ -1786,7 +1786,7 @@ function CaseDetailScreen({
   const [savingWorkOrderItem, setSavingWorkOrderItem] = useState(false);
   const [deletingWorkOrderItemId, setDeletingWorkOrderItemId] = useState<number | null>(null);
   const [printingWorkOrder, setPrintingWorkOrder] = useState(false);
-  const [generatingWorkOrderDocument, setGeneratingWorkOrderDocument] = useState(false);
+  const workOrderGenerationRequest = useRef<AbortController | null>(null);
   const [workOrderApprovalAction, setWorkOrderApprovalAction] = useState<'submit' | 'approve' | 'revision' | null>(null);
   const [workOrderApprovalComment, setWorkOrderApprovalComment] = useState('');
   const [externalApprovalAvailable, setExternalApprovalAvailable] = useState(false);
@@ -1814,6 +1814,7 @@ function CaseDetailScreen({
   const childCaseOwner = useNestedCaseOperationOwner(JSON.stringify(['case-detail-children', caseId, taskAccessKey, canEdit, canDelete, canViewFinance, canViewTasks, editPageOpen]),
     { ...screenOwner, begin: beginCaseOperation }, caseItem?.id === caseId);
   const savingCaseEdit = childCaseOwner.kind === 'case-edit:save';
+  useEffect(() => () => workOrderGenerationRequest.current?.abort(), [childCaseOwner.scope]);
   const participantDeletePrompt = useRef<AbortController | null>(null);
   useEffect(() => () => participantDeletePrompt.current?.abort(), [childCaseOwner.scope]);
   const documentReadOwner = useDocumentDeliveryOwner(JSON.stringify(['case-document-content', screenOwner.scope, editPageOpen]));
@@ -4189,21 +4190,36 @@ function CaseDetailScreen({
   };
 
   const generateWorkOrderDocument = async () => {
-    if (!caseItem || !workOrder?.id) return;
+    if (!caseItem || workOrder?.clientCaseId !== caseItem.id || !workOrder.id || !canEdit) return;
+    const operation = childCaseOwner.begin('work-order:generate');
+    if (!operation) return;
 
-    setGeneratingWorkOrderDocument(true);
+    const controller = new AbortController();
+    const { signal } = controller;
+    workOrderGenerationRequest.current = controller;
+    const cancelled = new Promise<never>((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+    const deadline = window.setTimeout(() => {
+      controller.abort(new Error('Подготовка заказ-наряда не подтвердилась. Проверьте состояние во вкладке «Документы».'));
+    }, 30_000);
     setError(null);
     setNotice(null);
     try {
-      const document = await apiService.generateCaseWorkOrderDocument(caseItem.id);
+      const document = await Promise.race([cancelled, apiService.generateCaseWorkOrderDocument(caseItem.id, signal)]);
+      if (signal.aborted || !operation.isCurrent()) return;
       setReloadToken((value) => value + 1);
       setNotice(`Заказ-наряд сохранен в документы дела: ${document.originalFileName}.`);
       setActiveTab('documents');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось сохранить заказ-наряд в документы дела.');
+      if (operation.isCurrent() && !(err instanceof DOMException && err.name === 'AbortError')) {
+        setError(extractDisplayErrorMessage(err, 'Не удалось сохранить заказ-наряд в документы дела.'));
+      }
     } finally {
-      setGeneratingWorkOrderDocument(false);
-      setUploadRevision((value) => value + 1);
+      window.clearTimeout(deadline);
+      if (workOrderGenerationRequest.current === controller) workOrderGenerationRequest.current = null;
+      if (operation.isCurrent()) setUploadRevision((value) => value + 1);
+      operation.finish();
     }
   };
 
@@ -5137,7 +5153,7 @@ function CaseDetailScreen({
               creatingAct={childCaseOwner.kind === 'work-order:act'}
               creatingContract={childCaseOwner.kind === 'work-order:contract'}
               printing={printingWorkOrder}
-              generatingDocument={generatingWorkOrderDocument}
+              generatingDocument={childCaseOwner.kind === 'work-order:generate'}
               approvalAction={workOrderApprovalAction}
               approvalComment={workOrderApprovalComment}
               externalApprovalAvailable={externalApprovalAvailable}
@@ -5168,7 +5184,7 @@ function CaseDetailScreen({
               onCreateAct={canViewFinance ? () => void createFinancialDocumentFromWorkOrder('act') : undefined}
               onCreateContract={canViewFinance ? () => void createFinancialDocumentFromWorkOrder('contract') : undefined}
               onPrint={() => void printWorkOrder()}
-              onGenerateDocument={() => void generateWorkOrderDocument()}
+              onGenerateDocument={canEdit ? () => void generateWorkOrderDocument() : undefined}
               onSubmitApproval={() => void runWorkOrderApprovalAction('submit')}
               onApprove={() => void runWorkOrderApprovalAction('approve')}
               onRequestRevision={() => void runWorkOrderApprovalAction('revision')}
@@ -6310,7 +6326,7 @@ function WorkOrderPanel({
   onCreateAct?: () => void;
   onCreateContract?: () => void;
   onPrint: () => void;
-  onGenerateDocument: () => void;
+  onGenerateDocument?: () => void;
   onSubmitApproval: () => void;
   onApprove: () => void;
   onRequestRevision: () => void;
@@ -6380,7 +6396,7 @@ function WorkOrderPanel({
               {printing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} Печать
             </button>
           ) : null}
-          {hasWorkOrder ? (
+          {hasWorkOrder && onGenerateDocument ? (
             <button
               type="button"
               onClick={onGenerateDocument}

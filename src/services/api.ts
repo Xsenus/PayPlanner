@@ -8422,13 +8422,15 @@ export class ApiService {
     return this.request<string>(`/v2/cases/${caseId}/work-order/print`);
   }
 
-  async generateCaseWorkOrderDocument(caseId: number) {
+  async generateCaseWorkOrderDocument(caseId: number, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const token = getAuthToken();
     const attempt = beginCaseDocumentGeneration(JSON.stringify(['work-order', API_BASE_URL, caseId]), token);
     const saved = await this.request<ClientCaseDocument>(`/v2/cases/${caseId}/work-order/generate-document`, {
       method: 'POST', headers: { 'X-Upload-Key': attempt.key }, expectedStatus: 201,
-      caseGenerationKey: attempt.key, caseUploadActorToken: token ?? undefined,
+      caseGenerationKey: attempt.key, caseUploadActorToken: token ?? undefined, signal,
     });
+    signal?.throwIfAborted();
     if (!saved || !Number.isSafeInteger(saved.id) || saved.id <= 0 || saved.clientCaseId !== caseId
       || !Number.isSafeInteger(saved.version) || saved.version <= 0 || !/^work-order-[1-9]\d*$/.test(saved.documentKey ?? '')
       || saved.documentType !== 'Заказ-наряд' || !['Подготовлен', 'Согласован'].includes(saved.status))

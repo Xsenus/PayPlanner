@@ -4560,6 +4560,28 @@ describe('generated work order retry identity', () => {
     expect(key(request.mock.calls[2][1])).not.toBe(key(request.mock.calls[0][1]));
     expect(request.mock.calls.every((call) => call[1]?.body === undefined && call[1]?.method === 'POST')).toBe(true);
   });
+  it('keeps the original generation identity if the response arrives after cancellation', async () => {
+    login();
+    const controller = new AbortController();
+    let finish!: (response: Response) => void;
+    const request = vi.fn<typeof fetch>().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockImplementation(async (_url, options) => new Response(JSON.stringify(document), { status: 201,
+        headers: { 'content-type': 'application/json', 'X-Upload-Key': key(options)! } }));
+    vi.stubGlobal('fetch', request);
+    const pending = apiService.generateCaseWorkOrderDocument(7, controller.signal);
+    const rejection = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    expect(request.mock.calls[0][1]?.signal).toBe(controller.signal);
+    controller.abort();
+    finish(new Response(JSON.stringify(document), { status: 201,
+      headers: { 'content-type': 'application/json', 'X-Upload-Key': key(request.mock.calls[0][1])! } }));
+    await rejection;
+
+    expect(request).toHaveBeenCalledOnce();
+    expect(await apiService.generateCaseWorkOrderDocument(7)).toEqual(document);
+    expect(key(request.mock.calls[1][1])).toBe(key(request.mock.calls[0][1]));
+  });
+
   it.each(['pending', 'foreign-case', 'wrong-type', 'foreign-key'])('retains identity on %s without automatic retries', async (failure) => {
     login();
     const value = failure === 'foreign-case' ? { ...document, clientCaseId: 8 }

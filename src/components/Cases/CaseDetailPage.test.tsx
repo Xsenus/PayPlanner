@@ -592,6 +592,55 @@ describe('CaseDetailPage', () => {
     return { id: 31, clientCaseId: 15, title: 'Publication order', status: 'approved', statusLabel: 'Согласован', currency: 'RUB', notes: null, totalAmount: 35, items: [] };
   }
 
+  it('releases work order generation after a timeout without applying a late document', async () => {
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue(publicationWorkOrder());
+    window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'workOrder' }));
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+    const generate = await screen.findByRole<HTMLButtonElement>('button', { name: 'В документы' });
+    const request = vi.mocked(apiService.generateCaseWorkOrderDocument);
+    const saved = createCaseDocument({ id: 92, originalFileName: 'Повторно подтверждённый наряд.html' });
+    let finish!: (document: ClientCaseDocument) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce(saved);
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    fireEvent.click(generate);
+    const signal = request.mock.calls[0][1];
+    expect(generate.disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(signal?.aborted).toBe(true);
+    expect(generate.disabled).toBe(false);
+    expect(screen.getByText(/Подготовка заказ-наряда не подтвердилась/)).toBeTruthy();
+    await act(async () => { finish(createCaseDocument({ originalFileName: 'Прежний результат.html' })); });
+    expect(screen.queryByText(/Прежний результат.html/)).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+
+    await act(async () => { fireEvent.click(generate); });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenLastCalledWith(15, expect.any(AbortSignal));
+    expect(screen.getByText(/Заказ-наряд сохранен в документы дела/).textContent).toContain(saved.originalFileName);
+  });
+
+  it('aborts a work order generation and discards its result when access changes', async () => {
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue(publicationWorkOrder());
+    window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'workOrder' }));
+    const props = { caseId: 15, onBack: vi.fn() };
+    const view = render(<CaseDetailPage {...props} canEdit />);
+    const generate = await screen.findByRole('button', { name: 'В документы' });
+    const request = vi.mocked(apiService.generateCaseWorkOrderDocument);
+    let finish!: (document: ClientCaseDocument) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    fireEvent.click(generate);
+    const signal = request.mock.calls[0][1];
+
+    view.rerender(<CaseDetailPage {...props} canEdit={false} />);
+    expect(signal?.aborted).toBe(true);
+    await act(async () => { finish(createCaseDocument({ originalFileName: 'Прежний документ.html' })); });
+    expect(screen.queryByRole('button', { name: 'В документы' })).toBeNull();
+    expect(screen.queryByText(/Прежний документ.html/)).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ['Создать счет', 'createCaseWorkOrderInvoice'],
     ['Создать акт', 'createCaseWorkOrderAct'],
