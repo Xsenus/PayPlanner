@@ -4425,6 +4425,17 @@ public class PaymentContext : DbContext
             entity.HasIndex(item => new { item.ClientCaseId, item.Kind, item.SourceId, item.Id }).HasDatabaseName("IX_CaseCourtNotifications_Source");
         });
 
+        modelBuilder.Entity<TaskDeletionSmsIntent>(entity =>
+        {
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Id).ValueGeneratedNever();
+            entity.Property(item => item.EventKey).HasMaxLength(240).IsRequired();
+            entity.Property(item => item.LeaseToken).HasMaxLength(32);
+            entity.Property(item => item.FailureCode).HasMaxLength(32);
+            entity.HasIndex(item => new { item.CompletedAt, item.BlockedAt, item.NextAttemptAt, item.Id })
+                .HasDatabaseName("IX_TaskDeletionSmsIntents_Due");
+        });
+
         modelBuilder.Entity<TaskStatusNotificationOutbox>(entity =>
         {
             entity.HasKey(item => item.Id);
@@ -6052,6 +6063,7 @@ public class PaymentContext : DbContext
     public DbSet<MaxOutboxMessage> MaxOutboxMessages { get; set; }
     public DbSet<TaskJournalDeadlineChangeRequest> TaskJournalDeadlineChangeRequests { get; set; }
     public DbSet<TaskStatusNotificationOutbox> TaskStatusNotificationOutboxes { get; set; }
+    public DbSet<TaskDeletionSmsIntent> TaskDeletionSmsIntents { get; set; }
     public DbSet<CaseCourtNotificationOutbox> CaseCourtNotificationOutboxes { get; set; }
     public DbSet<PaymentOverdueNotificationOutbox> PaymentOverdueNotificationOutboxes { get; set; }
     public DbSet<TaskJournalFile> TaskJournalFiles { get; set; }

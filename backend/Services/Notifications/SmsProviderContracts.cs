@@ -45,7 +45,17 @@ public sealed record SmsProviderSendResult(
     string? ErrorCode = null,
     string? ErrorMessage = null,
     TimeSpan? RetryAfter = null,
-    bool IsTransient = false);
+    bool IsTransient = false)
+{
+    internal static SmsProviderSendResult Unconfirmed(string errorCode, string errorMessage)
+        => new(
+            false,
+            null,
+            SmsProviderMessageStatuses.Unknown,
+            ErrorCode: errorCode,
+            ErrorMessage: errorMessage,
+            IsTransient: true);
+}
 
 public sealed record SmsProviderMessageStatusResult(
     string ProviderMessageId,

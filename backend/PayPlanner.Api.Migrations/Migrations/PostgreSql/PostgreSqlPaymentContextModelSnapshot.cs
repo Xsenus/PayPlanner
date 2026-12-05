@@ -12829,6 +12829,68 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.ToTable("SystemSettings");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.TaskDeletionSmsIntent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("BlockedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime?>("CompletedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("EventKey")
+                        .IsRequired()
+                        .HasMaxLength(240)
+                        .HasColumnType("character varying(240)");
+
+                    b.Property<int>("FailedAttempts")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("FailureCode")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("LeaseToken")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime?>("LeaseUntil")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime>("NextAttemptAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<int>("NextSender")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ProtectedMessage")
+                        .HasColumnType("text");
+
+                    b.Property<int>("RecipientUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("SalesRequestId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SenderIdsJson")
+                        .HasColumnType("text");
+
+                    b.Property<int>("TaskId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CompletedAt", "BlockedAt", "NextAttemptAt", "Id")
+                        .HasDatabaseName("IX_TaskDeletionSmsIntents_Due");
+
+                    b.ToTable("TaskDeletionSmsIntents");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.TaskJournalComment", b =>
                 {
                     b.Property<int>("Id")

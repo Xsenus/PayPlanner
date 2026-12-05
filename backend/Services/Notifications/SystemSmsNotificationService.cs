@@ -293,7 +293,9 @@ public sealed class SystemSmsNotificationService : ISmsNotificationService
                 : new SmsSendResult(
                     false,
                     NotificationDeliveryStatus.Failed,
-                    BuildSafeProviderError(result.ErrorCode),
+                    result.Status == SmsProviderMessageStatuses.Unknown
+                        ? "SMS-провайдер не подтвердил отправку. Статус доставки пока неизвестен."
+                        : BuildSafeProviderError(result.ErrorCode),
                     ErrorIsSafe: true,
                     ProviderKey: settings.ProviderKey,
                     ProviderMessageId: result.ProviderMessageId,
@@ -555,7 +557,7 @@ public sealed class SystemSmsNotificationService : ISmsNotificationService
                         item.Status == NotificationDeliveryStatus.Sent
                         && (item.ProviderKey == null
                             || item.ProviderStatus == SmsProviderMessageStatuses.Delivered))
-                    .Max(item => item.ProviderStatusCheckedAt ?? item.SentAt ?? (DateTime?)item.CreatedAt),
+                    .Max(item => (DateTime?)(item.ProviderStatusCheckedAt ?? item.SentAt ?? item.CreatedAt)),
                 LastFailedDeliveryAt = group
                     .Where(item => item.Status == NotificationDeliveryStatus.Failed)
                     .Max(item => (DateTime?)item.CreatedAt),

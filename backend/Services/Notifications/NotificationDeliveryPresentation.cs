@@ -27,6 +27,13 @@ public static class NotificationDeliveryPresentation
         return channel;
     }
 
+    public static string? ResolveProviderStatus(NotificationDelivery delivery)
+        => ResolveChannel(delivery) == NotificationChannels.Sms
+            && delivery.ProviderStatus == SmsProviderMessageStatuses.Accepted
+            && (string.IsNullOrWhiteSpace(delivery.ProviderKey) || string.IsNullOrWhiteSpace(delivery.ProviderMessageId))
+                ? SmsProviderMessageStatuses.Unknown
+                : delivery.ProviderStatus;
+
     public static string ResolveRecipientAddress(NotificationDelivery delivery)
     {
         var address = delivery.RecipientAddress?.Trim() ?? string.Empty;

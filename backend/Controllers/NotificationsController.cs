@@ -689,7 +689,7 @@ public partial class NotificationsController : ControllerBase
             Status = item.Status,
             Error = NotificationDeliveryPresentation.ResolveError(item),
             ProviderKey = item.ProviderKey,
-            ProviderStatus = item.ProviderStatus,
+            ProviderStatus = NotificationDeliveryPresentation.ResolveProviderStatus(item),
             ProviderStatusCheckedAt = item.ProviderStatusCheckedAt,
             CreatedAt = item.CreatedAt,
             SentAt = item.SentAt

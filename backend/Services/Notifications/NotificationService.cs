@@ -1,8 +1,10 @@
+using System.Data;
 using System.Globalization;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Extensions;
@@ -19,7 +21,6 @@ namespace PayPlanner.Api.Services.Notifications;
 public sealed partial class NotificationService : INotificationService, ICaseDocumentNotificationLiveDispatcher, IDurableTaskStatusNotificationService, IDurablePaymentOverdueNotificationService
 {
     public const string CourtEventLeaderUserIdSettingKey = "notifications.courtEventLeaderUserId";
-    private static readonly SemaphoreSlim SmsRateLimitGate = new(1, 1);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly CultureInfo RuCulture = CultureInfo.GetCultureInfo("ru-RU");
     private static readonly IReadOnlyList<NotificationPurposeDefinition> PurposeDefinitions =
@@ -121,7 +122,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         TimeProvider? timeProvider = null,
         IHttpContextAccessor? httpContextAccessor = null,
         IMaxNotificationService? maxService = null,
-        IMaxOutboxService? maxOutboxService = null)
+        IMaxOutboxService? maxOutboxService = null,
+        IDataProtectionProvider? dataProtection = null)
     {
         _context = context;
         _configuration = configuration;
@@ -135,6 +137,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         _logger = logger;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _httpContextAccessor = httpContextAccessor;
+        _taskDeletionSmsProtector = dataProtection?.CreateProtector("PayPlanner.Notifications.TaskDeletionSms.v1");
     }
 
     public async Task<NotificationSettingsDto> GetSettingsAsync(CancellationToken cancellationToken = default)
@@ -1192,12 +1195,29 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             && item.EventKey == eventKey
             && (item.Type != UserNotificationTypes.TaskCompleted || item.TaskJournalItemId != taskId), ct);
 
-    public async Task<IReadOnlyList<NotificationDelivery>> NotifyTaskCancelledAsync(
+    public Task<IReadOnlyList<NotificationDelivery>> NotifyTaskCancelledAsync(
         TaskJournalItem task,
         string actorName,
         int actorUserId,
         string action,
         CancellationToken cancellationToken = default)
+        => NotifyTaskCancellationAsync(task, actorName, actorUserId, action, null, cancellationToken);
+
+    public Task<IReadOnlyList<NotificationDelivery>> PrepareTaskDeletionNotificationAsync(
+        TaskJournalItem task,
+        string actorName,
+        int actorUserId,
+        ICollection<Func<CancellationToken, Task>> smsAfterCommit,
+        CancellationToken cancellationToken = default)
+        => NotifyTaskCancellationAsync(task, actorName, actorUserId, "Удалена", smsAfterCommit, cancellationToken);
+
+    private async Task<IReadOnlyList<NotificationDelivery>> NotifyTaskCancellationAsync(
+        TaskJournalItem task,
+        string actorName,
+        int actorUserId,
+        string action,
+        ICollection<Func<CancellationToken, Task>>? smsAfterCommit,
+        CancellationToken cancellationToken)
     {
         var recipients = ResolveTaskNotificationUserIds(task, actorUserId);
         if (recipients.Count == 0)
@@ -1267,16 +1287,49 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             var enabledChannels = channels
                 .Where(recipientNotificationChannels[userId].Contains)
                 .ToList();
+            if (!deliveryRecipients.TryGetValue(userId, out var recipient))
+            {
+                continue;
+            }
+
+            var guardedMessage = WithObserverGuard(message, task, recipient.UserId);
+            if (smsAfterCommit is not null && enabledChannels.Remove(NotificationChannels.Sms)
+                && guardedMessage.ObserverTaskId is null)
+            {
+                // After deletion there is no active task to validate a subscription against.
+                if (DurableTaskDeletionSmsEnabled)
+                {
+                    StageTaskDeletionSms(task, userId, guardedMessage, eventKey);
+                }
+                else
+                {
+                    smsAfterCommit.Add(token => SendTaskDeletionSmsAsync(recipient, guardedMessage, eventKey, token));
+                }
+            }
+
             if (enabledChannels.Count > 0)
             {
-                if (deliveryRecipients.TryGetValue(userId, out var recipient))
-                {
-                    deliveries.AddRange(await SendAsync(recipient, WithObserverGuard(message, task, recipient.UserId), enabledChannels, eventKey, cancellationToken));
-                }
+                deliveries.AddRange(await SendAsync(recipient, guardedMessage, enabledChannels, eventKey, cancellationToken));
             }
         }
 
         return deliveries;
+    }
+
+    private async Task SendTaskDeletionSmsAsync(
+        NotificationRecipient recipient, NotificationMessage message, string eventKey, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await SendAsync(recipient, message, [NotificationChannels.Sms], eventKey, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(
+                "SMS delivery after task deletion failed for event hash {EventKeyHash} with {ExceptionType}.",
+                BuildStableTextHash(eventKey),
+                ex.GetType().Name);
+        }
     }
 
     public async Task NotifyCalendarAccessChangedAsync(
@@ -4422,13 +4475,24 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         => userId is int recipientId && TaskObserverAccess.ReliesOnSubscription(task, recipientId)
             ? message with { ObserverTaskId = task.Id } : message;
 
-    public async Task<IReadOnlyList<NotificationDelivery>> SendAsync(
+    public Task<IReadOnlyList<NotificationDelivery>> SendAsync(
         NotificationRecipient recipient,
         NotificationMessage message,
         IEnumerable<string>? channels,
         string? eventKey,
         CancellationToken cancellationToken,
         int? senderId = null)
+        => SendCoreAsync(recipient, message, channels, eventKey, cancellationToken, senderId);
+
+    private async Task<IReadOnlyList<NotificationDelivery>> SendCoreAsync(
+        NotificationRecipient recipient,
+        NotificationMessage message,
+        IEnumerable<string>? channels,
+        string? eventKey,
+        CancellationToken cancellationToken,
+        int? senderId = null,
+        NotificationSenderTarget? exactSmsTarget = null,
+        TaskDeletionSmsClaim? taskDeletionClaim = null)
     {
         if (message.ObserverTaskId is int observerTaskId
             && (recipient.UserId is not int observerId || !await TaskObserverAccess.CanDeliverAsync(_context, observerTaskId, observerId, cancellationToken)))
@@ -4515,15 +4579,17 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             var channelMessage = channel == NotificationChannels.Sms
                 ? protectedSmsMessage ?? message
                 : message;
-            var targets = await ResolveSenderTargetsAsync(
-                channel,
-                channelMessage.Purpose,
-                senderId,
-                cancellationToken,
-                smsSettings);
+            IReadOnlyList<NotificationSenderTarget> targets = exactSmsTarget is not null && channel == NotificationChannels.Sms
+                ? [exactSmsTarget]
+                : await ResolveSenderTargetsAsync(
+                    channel,
+                    channelMessage.Purpose,
+                    senderId,
+                    cancellationToken,
+                    smsSettings);
             foreach (var target in targets)
             {
-                if (!string.IsNullOrWhiteSpace(eventKey)
+                if (channel != NotificationChannels.Sms && !string.IsNullOrWhiteSpace(eventKey)
                     && await HasCompletedDeliveryAsync(eventKey, channel, recipient, target.Id, cancellationToken))
                 {
                     continue;
@@ -4546,36 +4612,11 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
 
                 if (channel == NotificationChannels.Sms)
                 {
-                    await SmsRateLimitGate.WaitAsync(cancellationToken);
-                    try
+                    if (!await TryReserveSmsDeliveryAsync(
+                            delivery, recipient, eventKey, smsRateLimitPolicy ?? SmsRateLimitPolicy.FromSettings(smsSettings),
+                            cancellationToken, taskDeletionClaim))
                     {
-                        var policy = smsRateLimitPolicy ?? SmsRateLimitPolicy.FromSettings(smsSettings);
-                        var snapshot = await LoadSmsRateLimitSnapshotAsync(
-                            delivery.RecipientAddress,
-                            delivery.CreatedAt,
-                            cancellationToken);
-                        var decision = SmsRateLimitEvaluator.Evaluate(policy, snapshot);
-                        if (!decision.IsAllowed)
-                        {
-                            _logger.LogWarning(
-                                "SMS delivery was not created for event hash {EventKeyHash}: {RateLimitReasonCode}. Daily {DailyCount}/{DailyLimit}, recipient {RecipientCount}/{RecipientLimit}, burst {BurstCount}/{BurstLimit}.",
-                                BuildStableTextHash(delivery.EventKey),
-                                decision.ReasonCode,
-                                snapshot.DailyCount,
-                                policy.DailyLimit,
-                                snapshot.RecipientDailyCount,
-                                policy.RecipientDailyLimit,
-                                snapshot.BurstCount,
-                                policy.BurstLimitPerMinute);
-                            continue;
-                        }
-
-                        _context.NotificationDeliveries.Add(delivery);
-                        await _context.SaveChangesAsync(cancellationToken);
-                    }
-                    finally
-                    {
-                        SmsRateLimitGate.Release();
+                        continue;
                     }
                 }
                 else
@@ -4776,6 +4817,14 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 return;
             }
 
+            if (delivery.RecipientUserId is int userId
+                && !await _context.Users.AsNoTracking().AnyAsync(user => user.Id == userId && user.IsActive, cancellationToken))
+            {
+                delivery.Status = NotificationDeliveryStatus.Skipped;
+                delivery.Error = "Получатель недоступен для SMS.";
+                return;
+            }
+
             var result = _smsService is null
                 ? new SmsSendResult(
                     false,
@@ -4843,6 +4892,84 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         return recipient.TelegramChatId;
     }
 
+    private async Task<bool> TryReserveSmsDeliveryAsync(
+        NotificationDelivery delivery,
+        NotificationRecipient recipient,
+        string? eventKey,
+        SmsRateLimitPolicy policy,
+        CancellationToken cancellationToken,
+        TaskDeletionSmsClaim? taskDeletionClaim = null)
+    {
+        if (_context.Database.CurrentTransaction is not null || System.Transactions.Transaction.Current is not null)
+        {
+            throw new InvalidOperationException("SMS admission requires its own transaction.");
+        }
+
+        var isPostgres = _context.Database.IsNpgsql();
+        if (!isPostgres && !_context.Database.IsSqlite())
+        {
+            throw new NotSupportedException("SMS admission supports SQLite and PostgreSQL only.");
+        }
+
+        // SQLite begins an immediate writer transaction at Serializable. On PostgreSQL, take
+        // the database-wide SMS lock before selecting the rolling counts at ReadCommitted.
+        await using var transaction = await _context.Database.BeginTransactionAsync(
+            isPostgres ? IsolationLevel.ReadCommitted : IsolationLevel.Serializable, cancellationToken);
+        if (isPostgres)
+        {
+            await _context.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(831036)", cancellationToken);
+        }
+
+        if (!string.IsNullOrWhiteSpace(eventKey)
+            && await HasCompletedDeliveryAsync(eventKey, NotificationChannels.Sms, recipient, delivery.NotificationSenderId,
+                cancellationToken))
+        {
+            return false;
+        }
+
+        delivery.CreatedAt = DateTime.UtcNow;
+        var snapshot = await LoadSmsRateLimitSnapshotAsync(delivery.RecipientAddress, delivery.CreatedAt, cancellationToken);
+        var decision = SmsRateLimitEvaluator.Evaluate(policy, snapshot);
+        if (!decision.IsAllowed)
+        {
+            _logger.LogWarning(
+                "SMS delivery was not created for event hash {EventKeyHash}: {RateLimitReasonCode}. Daily {DailyCount}/{DailyLimit}, recipient {RecipientCount}/{RecipientLimit}, burst {BurstCount}/{BurstLimit}.",
+                BuildStableTextHash(delivery.EventKey),
+                decision.ReasonCode,
+                snapshot.DailyCount,
+                policy.DailyLimit,
+                snapshot.RecipientDailyCount,
+                policy.RecipientDailyLimit,
+                snapshot.BurstCount,
+                policy.BurstLimitPerMinute);
+            return false;
+        }
+
+        if (taskDeletionClaim is not null)
+        {
+            if (delivery.EventKey != taskDeletionClaim.EventKey || delivery.RecipientUserId != taskDeletionClaim.UserId
+                || delivery.NotificationSenderId != taskDeletionClaim.SenderId)
+                throw new InvalidOperationException("Task deletion SMS admission identity changed.");
+            // Persist the handoff with the normal delivery receipt before the provider can be called.
+            if (!await AdvanceTaskDeletionSmsAsync(taskDeletionClaim, cancellationToken)) return false;
+        }
+
+        var entry = _context.NotificationDeliveries.Add(delivery);
+        try
+        {
+            await _context.SaveChangesAsync(acceptAllChangesOnSuccess: false, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch
+        {
+            entry.State = EntityState.Detached;
+            throw;
+        }
+
+        _context.ChangeTracker.AcceptAllChanges();
+        return true;
+    }
+
     private async Task<SmsRateLimitSnapshot> LoadSmsRateLimitSnapshotAsync(
         string recipientAddress,
         DateTime nowUtc,
@@ -4888,7 +5015,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 delivery.EventKey == eventKey
                 && delivery.Channel == channel
                 && delivery.NotificationSenderId == senderId
-                && delivery.Status != NotificationDeliveryStatus.Failed
+                && (delivery.Status != NotificationDeliveryStatus.Failed
+                    || (channel == NotificationChannels.Sms && delivery.ProviderStatus == SmsProviderMessageStatuses.Unknown))
                 && (recipientUserId.HasValue
                     ? delivery.RecipientUserId == recipientUserId
                     : delivery.RecipientAddress == recipientAddress),

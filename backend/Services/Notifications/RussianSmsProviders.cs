@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -191,19 +192,34 @@ public abstract class RussianSmsProviderBase(
             ErrorCode: code,
             ErrorMessage: "SMS provider rejected the message.");
 
-    protected static SmsProviderSendResult Unavailable(string code)
-        => new(
-            false,
-            null,
-            SmsProviderMessageStatuses.Failed,
-            ErrorCode: code,
-            ErrorMessage: "SMS provider returned an invalid response.",
-            IsTransient: true);
+    protected static SmsProviderSendResult ClassifySendHttpFailure(HttpResponseMessage response, string code)
+        => response.StatusCode switch
+        {
+            HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.PaymentRequired
+                or HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests
+                => SmsProviderFailureClassifier.Classify(response.StatusCode, retryAfter: response.Headers.RetryAfter?.Delta),
+            _ => UnconfirmedResponse(code),
+        };
+
+    protected static SmsProviderSendResult UnconfirmedResponse(string code)
+        => SmsProviderSendResult.Unconfirmed(code, "SMS provider returned an unconfirmed response.");
+
+    private protected static string? NormalizeReceiptMessageId(JsonElement value)
+    {
+        try
+        {
+            return SmsProviderStatusNormalizer.NormalizeMessageId(value.ToString());
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
 
     private protected static bool MatchesStatusMessageId(JsonElement data, string messageId)
         => !data.TryGetProperty("id", out var id)
             || ((id.ValueKind is JsonValueKind.Number or JsonValueKind.String)
-                && string.Equals(SmsProviderStatusNormalizer.NormalizeMessageId(id.ToString()), messageId, StringComparison.Ordinal));
+                && string.Equals(NormalizeReceiptMessageId(id), messageId, StringComparison.Ordinal));
 
     protected static bool TryReadInt32(JsonElement value, out int result)
         => value.ValueKind == JsonValueKind.Number
@@ -264,29 +280,47 @@ public sealed class SmsRuProvider(
             "sms/send",
             new FormUrlEncodedContent(form),
             cancellationToken);
-        using var json = await ReadJsonAsync(response, cancellationToken);
-        if (!response.IsSuccessStatusCode || json is null)
+        if (!response.IsSuccessStatusCode)
         {
-            return Unavailable("sms-ru-invalid-response");
+            return ClassifySendHttpFailure(response, "sms-ru-invalid-response");
         }
 
-        var root = json.RootElement;
-        if (!root.TryGetProperty("status", out var status)
-            || !string.Equals(status.GetString(), "OK", StringComparison.OrdinalIgnoreCase)
-            || !root.TryGetProperty("sms", out var sms)
-            || sms.ValueKind != JsonValueKind.Object
-            || !sms.TryGetProperty(phone, out var phoneResult)
-            || phoneResult.ValueKind != JsonValueKind.Object
-            || !phoneResult.TryGetProperty("status_code", out var statusCode)
-            || !TryReadInt32(statusCode, out var numericStatusCode)
-            || numericStatusCode != 100)
+        using var json = await ReadJsonAsync(response, cancellationToken);
+        if (json is null || json.RootElement.ValueKind != JsonValueKind.Object
+            || !json.RootElement.TryGetProperty("status", out var status) || status.ValueKind != JsonValueKind.String)
+        {
+            return UnconfirmedResponse("sms-ru-invalid-response");
+        }
+
+        if (string.Equals(status.GetString(), "ERROR", StringComparison.OrdinalIgnoreCase))
         {
             return Rejected("sms-ru-rejected");
         }
 
-        var messageId = phoneResult.TryGetProperty("sms_id", out var id)
-            ? SmsProviderStatusNormalizer.NormalizeMessageId(id.GetString())
+        if (!string.Equals(status.GetString(), "OK", StringComparison.OrdinalIgnoreCase)
+            || !json.RootElement.TryGetProperty("sms", out var sms)
+            || sms.ValueKind != JsonValueKind.Object
+            || !sms.TryGetProperty(phone, out var phoneResult)
+            || phoneResult.ValueKind != JsonValueKind.Object
+            || !phoneResult.TryGetProperty("status_code", out var statusCode)
+            || !TryReadInt32(statusCode, out var numericStatusCode))
+        {
+            return UnconfirmedResponse("sms-ru-invalid-response");
+        }
+
+        if (numericStatusCode != 100)
+        {
+            return Rejected("sms-ru-rejected");
+        }
+
+        var messageId = phoneResult.TryGetProperty("sms_id", out var id) && id.ValueKind == JsonValueKind.String
+            ? NormalizeReceiptMessageId(id)
             : null;
+        if (messageId is null)
+        {
+            return UnconfirmedResponse("sms-ru-invalid-response");
+        }
+
         return new SmsProviderSendResult(
             true,
             messageId,
@@ -420,23 +454,38 @@ public sealed class SmscRuProvider(
             "sys/send.php",
             new FormUrlEncodedContent(form),
             cancellationToken);
-        using var json = await ReadJsonAsync(response, cancellationToken);
-        if (!response.IsSuccessStatusCode || json is null)
+        if (!response.IsSuccessStatusCode)
         {
-            return Unavailable("smsc-ru-invalid-response");
+            return ClassifySendHttpFailure(response, "smsc-ru-invalid-response");
+        }
+
+        using var json = await ReadJsonAsync(response, cancellationToken);
+        if (json is null || json.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            return UnconfirmedResponse("smsc-ru-invalid-response");
         }
 
         var root = json.RootElement;
-        if (root.TryGetProperty("error_code", out _)
-            || !root.TryGetProperty("id", out var id)
-            || id.ValueKind is not (JsonValueKind.Number or JsonValueKind.String))
+        if (root.TryGetProperty("error_code", out var errorCode) && TryReadInt32(errorCode, out _))
         {
             return Rejected("smsc-ru-rejected");
         }
 
+        if (!root.TryGetProperty("id", out var id)
+            || id.ValueKind is not (JsonValueKind.Number or JsonValueKind.String))
+        {
+            return UnconfirmedResponse("smsc-ru-invalid-response");
+        }
+
+        var messageId = NormalizeReceiptMessageId(id);
+        if (messageId is null)
+        {
+            return UnconfirmedResponse("smsc-ru-invalid-response");
+        }
+
         return new SmsProviderSendResult(
             true,
-            SmsProviderStatusNormalizer.NormalizeMessageId(id.ToString()),
+            messageId,
             SmsProviderMessageStatuses.Accepted);
     }
 
@@ -566,24 +615,35 @@ public sealed class SmsAeroProvider(
                 ["sign"] = request.SenderName,
             }));
         using var response = await HttpClient.SendAsync(message, cancellationToken);
-        using var json = await ReadJsonAsync(response, cancellationToken);
-        if (!response.IsSuccessStatusCode || json is null)
+        if (!response.IsSuccessStatusCode)
         {
-            return Unavailable("sms-aero-invalid-response");
+            return ClassifySendHttpFailure(response, "sms-aero-invalid-response");
         }
 
-        var root = json.RootElement;
-        if (!root.TryGetProperty("success", out var success) || success.ValueKind != JsonValueKind.True)
+        using var json = await ReadJsonAsync(response, cancellationToken);
+        if (json is null || json.RootElement.ValueKind != JsonValueKind.Object
+            || !json.RootElement.TryGetProperty("success", out var success)
+            || success.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            return UnconfirmedResponse("sms-aero-invalid-response");
+        }
+
+        if (success.ValueKind == JsonValueKind.False)
         {
             return Rejected("sms-aero-rejected");
         }
 
-        var messageId = root.TryGetProperty("data", out var data)
+        var messageId = json.RootElement.TryGetProperty("data", out var data)
             && data.ValueKind == JsonValueKind.Object
             && data.TryGetProperty("id", out var id)
             && id.ValueKind is JsonValueKind.Number or JsonValueKind.String
-                ? SmsProviderStatusNormalizer.NormalizeMessageId(id.ToString())
+                ? NormalizeReceiptMessageId(id)
                 : null;
+        if (messageId is null)
+        {
+            return UnconfirmedResponse("sms-aero-invalid-response");
+        }
+
         return new SmsProviderSendResult(
             true,
             messageId,

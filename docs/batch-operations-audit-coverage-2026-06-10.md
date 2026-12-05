@@ -1,6 +1,6 @@
 ## Привязанные папки Яндекс.Диска
 
-Проверка кандидата охватывает 214 операций. При работе с папкой дела условные обновления удерживают строки попытки, привязки, объекта и квоты, фиксируют подтверждение байтов и результат обработки. Перед публикацией сервер заново проверяет права и версию привязки. Документ и связь с хранилищем сохраняются вместе с историей дела.
+В кандидате задокументировано операций — 222. При работе с папкой дела условные обновления удерживают строки попытки, привязки, объекта и квоты, фиксируют подтверждение байтов и результат обработки. Перед публикацией сервер заново проверяет права и версию привязки. Документ и связь с хранилищем сохраняются вместе с историей дела.
 
 Актуальные позиции изменённых операций:
 
@@ -38,6 +38,24 @@
 - `backend/Services/Storage/StorageOperationProcessor.cs:984`
 - `backend/Services/Storage/StorageReconciliationService.cs:246`
 - `backend/Services/Storage/StorageReconciliationService.cs:260`
+
+
+## Очередь SMS об удалении задач
+
+Условные обновления фиксируют аренду, список отправителей и продвижение очереди. Запись допуска SMS и продвижение позиции сохраняются в одной транзакции. Сверка статуса применяет только актуальный ответ для той же доставки. Очистка удаляет завершённые записи после истечения срока хранения. Остальные позиции изменились при объединении веток.
+
+- `backend/Controllers/TasksController.cs:6313`
+- `backend/Data/PaymentContext.cs:5322`
+- `backend/Data/PaymentContext.cs:5330`
+- `backend/Services/Notifications/NotificationDeliveryRetentionService.cs:154`
+- `backend/Services/Notifications/NotificationDeliveryRetentionService.cs:165`
+- `backend/Services/Notifications/NotificationService.TaskDeletionSms.cs:146`
+- `backend/Services/Notifications/NotificationService.TaskDeletionSms.cs:246`
+- `backend/Services/Notifications/NotificationService.TaskDeletionSms.cs:255`
+- `backend/Services/Notifications/NotificationService.TaskDeletionSms.cs:262`
+- `backend/Services/Notifications/NotificationService.TaskDeletionSms.cs:91`
+- `backend/Services/Notifications/SmsDeliveryStatusReconciliationService.cs:231`
+- `backend/Services/Notifications/SmsDeliveryStatusReconciliationService.cs:240`
 
 ## Инвентаризация выпуска от 4 декабря 2026
 

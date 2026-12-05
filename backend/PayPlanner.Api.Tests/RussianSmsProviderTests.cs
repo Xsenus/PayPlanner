@@ -201,6 +201,71 @@ public sealed class RussianSmsProviderTests
         Assert.Equal(0, handler.CallCount);
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.TooManyRequests, SmsProviderMessageStatuses.Accepted, 2)]
+    [InlineData(HttpStatusCode.PaymentRequired, SmsProviderMessageStatuses.Rejected, 1)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, SmsProviderMessageStatuses.Unknown, 1)]
+    public async Task SmsRu_SendRetriesOnlyAnExplicitTransientRejection(
+        HttpStatusCode initialStatus, string expectedStatus, int expectedCalls)
+    {
+        var responseStatus = initialStatus;
+        var handler = new RecordingHandler(_ =>
+        {
+            if (responseStatus == HttpStatusCode.OK)
+            {
+                return Json("""{"status":"OK","sms":{"79991112233":{"status_code":100,"sms_id":"sms-42"}}}""");
+            }
+
+            var response = new HttpResponseMessage(responseStatus);
+            responseStatus = HttpStatusCode.OK;
+            return response;
+        });
+        using var httpClient = CreateClient(handler, "https://sms.example.test/");
+        var provider = new SmsRuProvider(httpClient, new FixedCredentialStore());
+        var executor = new SmsProviderResilienceExecutor(provider, SmsProviderResilienceOptions.Default with
+        {
+            RetryDelay = TimeSpan.Zero,
+            MaxRetryDelay = TimeSpan.Zero,
+        });
+
+        var result = await executor.SendAsync(CreateRequest());
+
+        Assert.Equal(expectedStatus, result.Status);
+        Assert.Equal(expectedCalls, handler.CallCount);
+    }
+
+    [Theory]
+    [InlineData(SmsRuProvider.ProviderKey, """{"status":"OK"}""")]
+    [InlineData(SmscRuProvider.ProviderKey, "[]")]
+    [InlineData(SmsAeroProvider.ProviderKey, "{")]
+    [InlineData(SmsRuProvider.ProviderKey, """{"status":"OK","sms":{"79991112233":{"status_code":100}}}""")]
+    [InlineData(SmsRuProvider.ProviderKey, """{"status":"OK","sms":{"79991112233":{"status_code":100,"sms_id":"id\u0007bad"}}}""")]
+    [InlineData(SmscRuProvider.ProviderKey, """{"id":" "}""")]
+    [InlineData(SmscRuProvider.ProviderKey, """{"id":"id\u0007bad"}""")]
+    [InlineData(SmsAeroProvider.ProviderKey, """{"success":true}""")]
+    [InlineData(SmsAeroProvider.ProviderKey, """{"success":true,"data":{"id":"id\u0007bad"}}""")]
+    [InlineData(SmsAeroProvider.ProviderKey, """{"success":true,"data":{"id":"\uDEAD"}}""")]
+    public async Task Providers_KeepIncompleteSendReceiptsUnknown(string providerKey, string body)
+    {
+        var handler = new RecordingHandler(_ => Json(body));
+        using var httpClient = CreateClient(handler, "https://sms.example.test/");
+        var credentials = new FixedCredentialStore();
+        ISmsProvider provider = providerKey switch
+        {
+            SmsRuProvider.ProviderKey => new SmsRuProvider(httpClient, credentials),
+            SmscRuProvider.ProviderKey => new SmscRuProvider(httpClient, credentials),
+            SmsAeroProvider.ProviderKey => new SmsAeroProvider(httpClient, credentials),
+            _ => throw new ArgumentOutOfRangeException(nameof(providerKey)),
+        };
+
+        var result = await new SmsProviderResilienceExecutor(provider).SendAsync(CreateRequest(account: "owner@example.test"));
+
+        Assert.False(result.Accepted);
+        Assert.Null(result.ProviderMessageId);
+        Assert.Equal(SmsProviderMessageStatuses.Unknown, result.Status);
+        Assert.Equal(1, handler.CallCount);
+    }
+
     private static SmsProviderSendRequest CreateRequest(
         string phone = "+7 (999) 111-22-33",
         string account = "")

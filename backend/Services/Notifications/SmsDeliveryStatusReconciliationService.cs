@@ -119,18 +119,19 @@ public sealed class SmsDeliveryStatusReconciliationService : BackgroundService
             var recheckBefore = now - MinimumRecheckInterval;
             var createdAfter = now - MaximumTrackingAge;
 
-            var deliveries = await context.NotificationDeliveries
+            var candidates = context.NotificationDeliveries.AsNoTracking()
                 .Where(item =>
                     item.Channel == NotificationChannels.Sms
                     && item.Status == NotificationDeliveryStatus.Sent
                     && item.ProviderKey != null
                     && item.ProviderMessageId != null
                     && item.CreatedAt >= createdAfter
-                    && (item.ProviderStatusCheckedAt == null || item.ProviderStatusCheckedAt <= recheckBefore)
                     && item.ProviderStatus != SmsProviderMessageStatuses.Delivered
                     && item.ProviderStatus != SmsProviderMessageStatuses.Failed
                     && item.ProviderStatus != SmsProviderMessageStatuses.Expired
-                    && item.ProviderStatus != SmsProviderMessageStatuses.Rejected)
+                    && item.ProviderStatus != SmsProviderMessageStatuses.Rejected);
+            var deliveries = await candidates
+                .Where(item => item.ProviderStatusCheckedAt == null || item.ProviderStatusCheckedAt <= recheckBefore)
                 .OrderBy(item => item.ProviderStatusCheckedAt ?? item.CreatedAt)
                 .ThenBy(item => item.Id)
                 .Take(BatchSize)
@@ -142,7 +143,7 @@ public sealed class SmsDeliveryStatusReconciliationService : BackgroundService
             {
                 if (!providers.TryGetValue(delivery.ProviderKey!, out var provider))
                 {
-                    delivery.ProviderStatusCheckedAt = now;
+                    await RecordCheckAsync(candidates, delivery, now, null, cancellationToken);
                     continue;
                 }
 
@@ -163,7 +164,7 @@ public sealed class SmsDeliveryStatusReconciliationService : BackgroundService
                         "SMS status check failed for delivery {DeliveryId} with {ExceptionType}.",
                         delivery.Id,
                         ex.GetType().Name);
-                    delivery.ProviderStatusCheckedAt = now;
+                    await RecordCheckAsync(candidates, delivery, now, null, cancellationToken);
                     continue;
                 }
 
@@ -171,36 +172,15 @@ public sealed class SmsDeliveryStatusReconciliationService : BackgroundService
                     || !SmsProviderMessageStatuses.All.Contains(result.Status))
                 {
                     _logger.LogWarning("SMS provider returned an unexpected status result for delivery {DeliveryId}.", delivery.Id);
-                    delivery.ProviderStatusCheckedAt = now;
+                    await RecordCheckAsync(candidates, delivery, now, null, cancellationToken);
                     continue;
                 }
 
-                delivery.ProviderStatusCheckedAt = result.CheckedAtUtc;
-                if (string.Equals(result.Status, SmsProviderMessageStatuses.Unknown, StringComparison.Ordinal)
-                    || string.Equals(delivery.ProviderStatus, result.Status, StringComparison.Ordinal))
+                if (await RecordCheckAsync(candidates, delivery, result.CheckedAtUtc, result.Status, cancellationToken))
                 {
-                    continue;
+                    updatedCount++;
+                    if (SmsProviderMessageStatuses.Terminal.Contains(result.Status)) terminalCount++;
                 }
-
-                delivery.ProviderStatus = result.Status;
-                updatedCount++;
-                if (string.Equals(result.Status, SmsProviderMessageStatuses.Delivered, StringComparison.Ordinal))
-                {
-                    terminalCount++;
-                    continue;
-                }
-
-                if (SmsProviderMessageStatuses.Terminal.Contains(result.Status))
-                {
-                    delivery.Status = NotificationDeliveryStatus.Failed;
-                    delivery.Error = "SMS-провайдер сообщил, что сообщение не доставлено.";
-                    terminalCount++;
-                }
-            }
-
-            if (deliveries.Count > 0)
-            {
-                await context.SaveChangesAsync(cancellationToken);
             }
 
             var summary = deliveries.Count == 0
@@ -226,6 +206,39 @@ public sealed class SmsDeliveryStatusReconciliationService : BackgroundService
         {
             _runLock.Release();
         }
+    }
+
+    private static async Task<bool> RecordCheckAsync(
+        IQueryable<NotificationDelivery> candidates,
+        NotificationDelivery delivery,
+        DateTime checkedAt,
+        string? providerStatus,
+        CancellationToken ct)
+    {
+        // Another worker can reconcile this delivery while the provider request is in flight.
+        // Apply the result only to the same nonterminal message and never move its check time backwards.
+        var target = candidates.Where(item => item.Id == delivery.Id
+            && item.ProviderKey == delivery.ProviderKey
+            && item.ProviderMessageId == delivery.ProviderMessageId
+            && item.RecipientAddress == delivery.RecipientAddress
+            && (item.ProviderStatusCheckedAt == null || item.ProviderStatusCheckedAt <= checkedAt));
+
+        if (providerStatus is not null && providerStatus != SmsProviderMessageStatuses.Unknown)
+        {
+            var failed = providerStatus != SmsProviderMessageStatuses.Delivered
+                && SmsProviderMessageStatuses.Terminal.Contains(providerStatus);
+            var updated = await target.Where(item => item.ProviderStatus != providerStatus)
+                .ExecuteUpdateAsync(set => set
+                    .SetProperty(item => item.ProviderStatusCheckedAt, (DateTime?)checkedAt)
+                    .SetProperty(item => item.ProviderStatus, providerStatus)
+                    .SetProperty(item => item.Status, item => failed ? NotificationDeliveryStatus.Failed : item.Status)
+                    .SetProperty(item => item.Error, item => failed ? "SMS-провайдер сообщил, что сообщение не доставлено." : item.Error), ct);
+            if (updated != 0) return true;
+        }
+
+        await target.Where(item => item.ProviderStatusCheckedAt != checkedAt)
+            .ExecuteUpdateAsync(set => set.SetProperty(item => item.ProviderStatusCheckedAt, (DateTime?)checkedAt), ct);
+        return false;
     }
 
     private static bool ParseEnabled(string? value)

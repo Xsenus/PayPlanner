@@ -6038,13 +6038,15 @@ public class TasksController : ControllerBase
 
         }
 
+        var smsAfterCommit = new List<Func<CancellationToken, Task>>();
         var cascadeTiming = _db.ChangeTracker.CascadeDeleteTiming;
         try
         {
             if (_db.UseObjectAuditModel) _db.ChangeTracker.CascadeDeleteTiming = CascadeTiming.OnSaveChanges;
             foreach (var entity in toDelete)
             {
-                await _notificationService.NotifyTaskCancelledAsync(entity, access.DisplayName, access.UserId, "Удалена", ct);
+                await _notificationService.PrepareTaskDeletionNotificationAsync(
+                    entity, access.DisplayName, access.UserId, smsAfterCommit, ct);
                 _db.TaskJournalItems.Remove(entity);
             }
 
@@ -6052,12 +6054,21 @@ public class TasksController : ControllerBase
             {
                 await _db.SaveChangesAsync(ct);
                 await deleteTransaction.CommitAsync(ct);
-                await _realtimePublisher.PublishTaskJournalChangedAsync(ct);
             }
         }
         finally
         {
             _db.ChangeTracker.CascadeDeleteTiming = cascadeTiming;
+        }
+
+        if (toDelete.Count > 0)
+        {
+            foreach (var sendSms in smsAfterCommit)
+            {
+                await sendSms(ct);
+            }
+
+            await _realtimePublisher.PublishTaskJournalChangedAsync(ct);
         }
 
         return Ok(new
@@ -6330,7 +6341,9 @@ public class TasksController : ControllerBase
             }
         }
 
-        await _notificationService.NotifyTaskCancelledAsync(entity, access.DisplayName, access.UserId, "Удалена", ct);
+        var smsAfterCommit = new List<Func<CancellationToken, Task>>();
+        await _notificationService.PrepareTaskDeletionNotificationAsync(
+            entity, access.DisplayName, access.UserId, smsAfterCommit, ct);
         var cascadeTiming = _db.ChangeTracker.CascadeDeleteTiming;
         try
         {
@@ -6343,6 +6356,11 @@ public class TasksController : ControllerBase
             _db.ChangeTracker.CascadeDeleteTiming = cascadeTiming;
         }
         await deleteTransaction.CommitAsync(ct);
+        foreach (var sendSms in smsAfterCommit)
+        {
+            await sendSms(ct);
+        }
+
         await _realtimePublisher.PublishTaskJournalChangedAsync(ct);
         return NoContent();
     }
