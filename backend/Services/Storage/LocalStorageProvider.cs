@@ -50,28 +50,20 @@ public sealed class LocalStorageProvider : IStorageProvider, IStorageRepairDesti
             return new StorageWriteResult(StorageOperationStatus.Conflict, request.Locator, 0, null, Error: "Object already exists.");
         }
 
-        var temporaryPath = Path.Combine(
-            Path.GetDirectoryName(destinationPath)!,
-            $".{Path.GetFileName(destinationPath)}.{Guid.NewGuid():N}.tmp");
+        var directory = Path.GetDirectoryName(destinationPath)!;
+        string? temporaryPath = null;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(destinationPath)!);
+            Directory.CreateDirectory(directory);
             RejectLinkedPath(destinationPath);
+            await using var anonymous = request.Overwrite ? null
+                : LinuxLocalCopy.TryOpen(directory, request.ExpectedSizeBytes.GetValueOrDefault());
             long size = 0;
             string sha256;
-            // Ask supported filesystems for space before reading the source. This
-            // is not a quota/capacity certificate: unsupported platforms may ignore it.
-            await using (var output = new FileStream(temporaryPath, new FileStreamOptions
-            {
-                Mode = FileMode.CreateNew,
-                Access = FileAccess.Write,
-                Share = FileShare.None,
-                BufferSize = 81920,
-                Options = FileOptions.Asynchronous | FileOptions.SequentialScan,
-                PreallocationSize = request.ExpectedSizeBytes.GetValueOrDefault()
-            }))
+            await using (var named = anonymous is null ? OpenNamedCopy() : null)
             using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
             {
+                var output = anonymous?.Output ?? named!;
                 var buffer = new byte[81920];
                 int read;
                 while ((read = await request.Content.ReadAsync(buffer, cancellationToken)) > 0)
@@ -102,7 +94,23 @@ public sealed class LocalStorageProvider : IStorageProvider, IStorageRepairDesti
             try
             {
                 RejectLinkedPath(destinationPath);
-                File.Move(temporaryPath, destinationPath, request.Overwrite);
+                cancellationToken.ThrowIfCancellationRequested();
+                var published = anonymous?.TryPublish(Path.GetFileName(destinationPath));
+                if (published == false)
+                    return new(StorageOperationStatus.Conflict, request.Locator, size, sha256, Error: "Object already exists.");
+                if (published is null)
+                {
+                    if (anonymous is not null)
+                    {
+                        await using var named = OpenNamedCopy();
+                        anonymous.Output.Position = 0;
+                        await anonymous.Output.CopyToAsync(named, cancellationToken);
+                        await named.FlushAsync(cancellationToken);
+                    }
+                    RejectLinkedPath(destinationPath);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    File.Move(temporaryPath!, destinationPath, request.Overwrite);
+                }
             }
             catch (IOException) when (!request.Overwrite && File.Exists(destinationPath))
             {
@@ -117,7 +125,23 @@ public sealed class LocalStorageProvider : IStorageProvider, IStorageRepairDesti
         }
         finally
         {
-            TryDelete(temporaryPath);
+            if (temporaryPath is not null) TryDelete(temporaryPath);
+        }
+
+        FileStream OpenNamedCopy()
+        {
+            var path = Path.Combine(directory, $".{Path.GetFileName(destinationPath)}.{Guid.NewGuid():N}.tmp");
+            var output = new FileStream(path, new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                BufferSize = 81920,
+                Options = FileOptions.Asynchronous | FileOptions.SequentialScan,
+                PreallocationSize = request.ExpectedSizeBytes.GetValueOrDefault()
+            });
+            temporaryPath = path;
+            return output;
         }
     }
 

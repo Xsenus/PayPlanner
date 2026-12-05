@@ -31,6 +31,19 @@ internal static class StageWriterProbe
                 ?? throw new IOException("Native file identity is unavailable.")));
             return;
         }
+        if (args is ["local-copy", var localCopyRoot])
+        {
+            var ownedRoot = ValidateRoot(localCopyRoot);
+            RequireMailIsolation();
+            var settings = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                [LocalStoragePaths.RootConfigurationKey] = Path.Combine(ownedRoot, "objects")
+            }).Build();
+            var provider = new LocalStorageProvider(new ProbeEnvironment(ownedRoot), settings);
+            using var input = new PausedLocalCopyInput(ownedRoot);
+            await provider.PutAsync(new("copy.bin", input, "application/octet-stream", 81921), default);
+            throw new InvalidOperationException("Owned local copy unexpectedly passed its pause.");
+        }
         if (args.Length != 3 || args[0] is not ("sqlite" or "postgres")
             || args[2] is not ("missing" or "partial" or "complete" or "checkpoint-empty" or "checkpoint-planned" or "checkpoint-complete" or "checkpoint-partial-first" or "checkpoint-partial-next" or "generated-planned" or "generated-partial-next" or "original-empty" or "original-planned" or "original-complete" or "original-partial-first" or "original-partial-next" or "original-metrics" or "evidence-partial-first" or "evidence-partial-next" or "evidence-metrics" or "pdf-partial-first" or "pdf-partial-next" or "pdf-metrics" or "pdf-after-settlement" or "pdf-before-move" or "pdf-before-registration"))
             throw new ArgumentException("Owned stage probe arguments are invalid.");
@@ -786,6 +799,22 @@ internal static class StageWriterProbe
         if (Environment.GetEnvironmentVariable("Email__Enabled") != "false"
             || Environment.GetEnvironmentVariable("BackgroundServices__Enabled") != "false")
             throw new InvalidOperationException("Probe mail isolation is required.");
+    }
+
+    private sealed class PausedLocalCopyInput(string root) : MemoryStream(new byte[81920], writable: false)
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var count = await base.ReadAsync(buffer, cancellationToken);
+            if (count != 0) return count;
+            using var process = Process.GetCurrentProcess();
+            var identity = OwnedProcessIdentity.Capture(process);
+            var pending = Path.Combine(root, "copy-ready.pending");
+            await File.WriteAllTextAsync(pending, identity, cancellationToken);
+            File.Move(pending, Path.Combine(root, "copy-ready"), overwrite: false);
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
     }
 
     private static PostgreSqlPaymentContext CreatePostgres(string name, params IInterceptor[] interceptors)

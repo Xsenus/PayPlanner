@@ -10,6 +10,57 @@ namespace PayPlanner.Api.Tests;
 public sealed class LocalStorageProviderTests
 {
     [Fact]
+    public async Task InterruptedLocalCopyLeavesNoUnpublishedFileOnSupportingLinuxFilesystem()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        await using var fixture = new Fixture("pp_stage_fence_");
+        var storageRoot = Path.Combine(fixture.Root, "objects");
+        Directory.CreateDirectory(storageRoot);
+        var assembly = Path.Combine(AppContext.BaseDirectory, "PayPlanner.StorageStageWriterProbe.dll");
+        Assert.True(File.Exists(assembly));
+        var start = new ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false,
+            RedirectStandardError = true,
+            WorkingDirectory = fixture.Root
+        };
+        start.Environment["Email__Enabled"] = "false";
+        start.Environment["BackgroundServices__Enabled"] = "false";
+        start.ArgumentList.Add(assembly);
+        start.ArgumentList.Add("local-copy");
+        start.ArgumentList.Add(fixture.Root);
+        using var worker = Process.Start(start) ?? throw new InvalidOperationException("Owned local copy worker did not start.");
+        var identity = OwnedProcessIdentity.Capture(worker);
+        var errors = worker.StandardError.ReadToEndAsync();
+        try
+        {
+            var ready = Path.Combine(fixture.Root, "copy-ready");
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            while (!File.Exists(ready) && !worker.HasExited) await Task.Delay(50, deadline.Token);
+            Assert.True(File.Exists(ready), worker.HasExited ? await errors : "Owned copy worker did not pause.");
+            Assert.Equal(identity, await File.ReadAllTextAsync(ready));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(storageRoot));
+        }
+        finally
+        {
+            if (!worker.HasExited)
+            {
+                Assert.Equal(identity, OwnedProcessIdentity.Capture(worker));
+                worker.Kill();
+                await worker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+        }
+        Assert.Empty(Directory.EnumerateFileSystemEntries(storageRoot));
+        var bytes = new byte[81921];
+        var retry = await fixture.Provider.PutAsync(new("copy.bin", new MemoryStream(bytes),
+            "application/octet-stream", bytes.Length), default);
+        Assert.Equal(StorageOperationStatus.Succeeded, retry.Status);
+        var destination = Assert.Single(Directory.EnumerateFileSystemEntries(storageRoot));
+        Assert.Equal("copy.bin", Path.GetFileName(destination));
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(destination));
+    }
+
+    [Fact]
     public async Task PutHeadReadDelete_RoundTripsBytesAndChecksum()
     {
         await using var fixture = new Fixture();
@@ -209,12 +260,13 @@ public sealed class LocalStorageProviderTests
 
     private sealed class Fixture : IAsyncDisposable
     {
-        private readonly string _root = Path.Combine(Path.GetTempPath(), $"payplanner-local-provider-{Guid.NewGuid():N}");
+        private readonly string _root;
         public string Root => _root;
         public LocalStorageProvider Provider { get; }
 
-        public Fixture()
+        public Fixture(string prefix = "payplanner-local-provider-")
         {
+            _root = Path.Combine(Path.GetTempPath(), prefix + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(_root);
             var configuration = new ConfigurationBuilder()
                 .AddInMemoryCollection(new Dictionary<string, string?>
