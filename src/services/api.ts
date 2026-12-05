@@ -4879,14 +4879,14 @@ export class ApiService {
     status?: string | null;
     page?: number;
     pageSize?: number;
-  }) {
+  }, signal?: AbortSignal) {
     const q = buildQuery({
       channel: params?.channel,
       status: params?.status,
       page: params?.page ?? 1,
       pageSize: params?.pageSize ?? 20,
     });
-    return this.request<PagedResult<NotificationDeliveryDto>>(`/notifications/deliveries${q}`);
+    return this.request<PagedResult<NotificationDeliveryDto>>(`/notifications/deliveries${q}`, { signal });
   }
 
   async retryNotificationDelivery(id: number) {

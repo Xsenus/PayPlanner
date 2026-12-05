@@ -408,6 +408,15 @@ function toApiNotificationPreference(preferences: UserNotificationTypePreference
   };
 }
 
+const deliveryReadTimeoutMs = 10_000;
+
+type DeliveryLogRead = {
+  key: string;
+  items?: NotificationDeliveryDto[];
+  total?: number;
+  error?: string;
+};
+
 export function NotificationSettings({ canEdit = true }: NotificationSettingsProps) {
   const toast = useToast();
   const { confirm } = useDialog();
@@ -431,12 +440,13 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
   const [testSubject, setTestSubject] = useState('Тестовое уведомление PayPlanner');
   const [testMessage, setTestMessage] = useState('Проверка отправителя уведомлений.');
   const [message, setMessage] = useState<string | null>(null);
-  const [deliveries, setDeliveries] = useState<NotificationDeliveryDto[]>([]);
-  const [deliveriesTotal, setDeliveriesTotal] = useState(0);
-  const [deliveriesLoading, setDeliveriesLoading] = useState(false);
+  const [deliveryRead, setDeliveryRead] = useState<DeliveryLogRead | null>(null);
   const [deliveryStatus, setDeliveryStatus] = useState('failed');
   const [deliveryPage, setDeliveryPage] = useState(1);
   const [deliveryPageSize, setDeliveryPageSize] = useState(20);
+  const [deliveryRefresh, setDeliveryRefresh] = useState(0);
+  const deliveryReadKey = JSON.stringify([deliveryStatus, deliveryPage, deliveryPageSize, deliveryRefresh]);
+  const currentDeliveryRead = deliveryRead?.key === deliveryReadKey ? deliveryRead : null;
   const [retryingDeliveryId, setRetryingDeliveryId] = useState<number | null>(null);
   const [notificationTypes, setNotificationTypes] = useState<UserNotificationTypeDto[]>([]);
   const [rolePreferences, setRolePreferences] = useState<NotificationRolePreferenceDto[]>([]);
@@ -502,31 +512,39 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
     void loadRolePreferences();
   }, [loadRolePreferences]);
 
-  const loadDeliveries = useCallback(async () => {
-    setDeliveriesLoading(true);
-    try {
-      const result = await apiService.getNotificationDeliveries({
-        status: deliveryStatus === 'all' ? null : deliveryStatus,
-        page: deliveryPage,
-        pageSize: deliveryPageSize,
-      });
-      setDeliveries(result.items);
-      setDeliveriesTotal(result.total);
-    } catch (error) {
-      const text = extractDisplayErrorMessage(error, 'Не удалось загрузить журнал доставки');
-      toast.error(text, 'Уведомления');
-      setDeliveries([]);
-      setDeliveriesTotal(0);
-    } finally {
-      setDeliveriesLoading(false);
-    }
-  }, [deliveryPage, deliveryPageSize, deliveryStatus, toast]);
-
   useEffect(() => {
-    if (route.mode === 'list') {
-      void loadDeliveries();
-    }
-  }, [loadDeliveries, route.mode]);
+    if (route.mode !== 'list') return;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => {
+      controller.abort();
+      setDeliveryRead({
+        key: deliveryReadKey,
+        error: 'Журнал доставки не ответил вовремя. Нажмите «Обновить», чтобы повторить проверку.',
+      });
+    }, deliveryReadTimeoutMs);
+    void apiService.getNotificationDeliveries({
+      status: deliveryStatus === 'all' ? null : deliveryStatus,
+      page: deliveryPage,
+      pageSize: deliveryPageSize,
+    }, controller.signal).then((result) => {
+      if (!controller.signal.aborted) {
+        setDeliveryRead({ key: deliveryReadKey, items: result.items, total: result.total });
+      }
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) {
+        setDeliveryRead({
+          key: deliveryReadKey,
+          error: extractDisplayErrorMessage(error, 'Не удалось загрузить журнал доставки'),
+        });
+      }
+    }).finally(() => window.clearTimeout(timeout));
+    return () => {
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [deliveryPage, deliveryPageSize, deliveryReadKey, deliveryStatus, route.mode]);
+
+  const refreshDeliveries = () => setDeliveryRefresh((value) => value + 1);
 
   useEffect(() => {
     const handlePopState = () => setRoute(readNotificationRoute());
@@ -987,7 +1005,7 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
       } else {
         toast.error(text, 'Уведомления');
       }
-      void loadDeliveries();
+      refreshDeliveries();
     } catch (error) {
       const text = extractDisplayErrorMessage(error, 'Не удалось отправить тестовое уведомление');
       setMessage(text);
@@ -1011,7 +1029,7 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
       } else {
         toast.error(text, 'Уведомления');
       }
-      await loadDeliveries();
+      refreshDeliveries();
     } catch (error) {
       const text = extractDisplayErrorMessage(error, 'Не удалось повторить отправку уведомления');
       toast.error(text, 'Уведомления');
@@ -1626,12 +1644,13 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
           </div>
 
           <DeliveryLogPanel
-            items={deliveries}
-            total={deliveriesTotal}
+            items={currentDeliveryRead?.items ?? []}
+            total={currentDeliveryRead?.total ?? 0}
             status={deliveryStatus}
             page={deliveryPage}
             pageSize={deliveryPageSize}
-            loading={deliveriesLoading}
+            loading={currentDeliveryRead === null}
+            error={currentDeliveryRead?.error}
             retryingId={retryingDeliveryId}
             canEdit={canEdit}
             onStatusChange={(status) => {
@@ -1643,7 +1662,7 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
               setDeliveryPageSize(pageSize);
               setDeliveryPage(1);
             }}
-            onRefresh={loadDeliveries}
+            onRefresh={refreshDeliveries}
             onRetry={retryDelivery}
           />
         </div>
@@ -2740,6 +2759,7 @@ export function DeliveryLogPanel({
   page,
   pageSize,
   loading,
+  error,
   retryingId,
   canEdit,
   onStatusChange,
@@ -2754,6 +2774,7 @@ export function DeliveryLogPanel({
   page: number;
   pageSize: number;
   loading: boolean;
+  error?: string;
   retryingId: number | null;
   canEdit: boolean;
   onStatusChange: (status: string) => void;
@@ -2810,6 +2831,10 @@ export function DeliveryLogPanel({
             {loading ? (
               <tr>
                 <td colSpan={6} className="px-4 py-8 text-center text-sm text-gray-500">Загружаем журнал доставки...</td>
+              </tr>
+            ) : error ? (
+              <tr>
+                <td colSpan={6} className="px-4 py-6 text-center text-sm text-rose-700"><p role="alert">{error}</p></td>
               </tr>
             ) : items.length === 0 ? (
               <tr>
