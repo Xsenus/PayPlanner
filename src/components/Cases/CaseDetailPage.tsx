@@ -87,7 +87,6 @@ import type {
   ClientCaseCourtParty,
   ClientCaseCourtSyncLog,
   ClientCaseCourtSyncRun,
-  ClientCaseCourtSyncRunRequest,
   ClientCaseCourtSyncSearchResult,
   ClientCaseDocument,
   ClientCaseDocumentTemplate,
@@ -1749,6 +1748,7 @@ function CaseDetailScreen({
   const [reloadToken, setReloadToken] = useState(0);
   const [headerReloadToken, setHeaderReloadToken] = useState(0);
   const [documentReloadToken, setDocumentReloadToken] = useState(0);
+  const [courtSyncLogRevision, setCourtSyncLogRevision] = useState(0);
   const [creatingTask, setCreatingTask] = useState(false);
   const [savingHeader, setSavingHeader] = useState(false);
   const [reviewingPosition, setReviewingPosition] = useState(false);
@@ -1763,7 +1763,6 @@ function CaseDetailScreen({
   const [documentPreview, setDocumentPreview] = useState<DocumentPreviewState | null>(null);
   const [updatingDocumentId, setUpdatingDocumentId] = useState<number | null>(null);
   const [deletingDocumentId, setDeletingDocumentId] = useState<number | null>(null);
-  const [syncingCourt, setSyncingCourt] = useState(false);
   const [searchingCourtSync, setSearchingCourtSync] = useState(false);
   const [bindingCourtSyncSource, setBindingCourtSyncSource] = useState(false);
   const [savingCourtInstance, setSavingCourtInstance] = useState(false);
@@ -1907,7 +1906,12 @@ function CaseDetailScreen({
 
   const courtOwner = useNestedCaseOperationOwner(JSON.stringify(['case-court', activeTab, activeCourtInstance]), childCaseOwner);
   const courtPrompt = useRef<AbortController | null>(null);
-  useEffect(() => () => courtPrompt.current?.abort(), [courtOwner.scope]);
+  const courtSyncRequest = useRef<AbortController | null>(null);
+  const syncingCourt = courtOwner.kind === 'court:sync' || courtOwner.kind === 'court:manual-check';
+  useEffect(() => () => {
+    courtPrompt.current?.abort();
+    courtSyncRequest.current?.abort();
+  }, [courtOwner.scope]);
   const currentCourtRows = useRef({ instance: activeCourtInstance, courtInstances, courtEvents, courtParties, proceduralDeadlines, searchResults: courtSyncSearchResults });
   currentCourtRows.current = { instance: activeCourtInstance, courtInstances, courtEvents, courtParties, proceduralDeadlines, searchResults: courtSyncSearchResults };
   const courtContextIsCurrent = () => !!courtOwner.capture() && currentCourtRows.current.instance === activeCourtInstance;
@@ -2635,7 +2639,7 @@ function CaseDetailScreen({
     caseItem?.id,
     caseItem?.judicialUid,
     hasInstanceCourtBinding,
-    reloadToken, headerReloadToken,
+    reloadToken, headerReloadToken, courtSyncLogRevision,
   ]);
 
   useEffect(() => {
@@ -3383,10 +3387,8 @@ function CaseDetailScreen({
     }
   };
 
-  const performCourtSync = async (operation: DocumentDeliveryOperation, payload?: ClientCaseCourtSyncRunRequest) => {
-    const result = payload
-      ? await awaitOwnedUiResult(() => apiService.runCaseCourtSync(caseId, payload), operation.isCurrent)
-      : await awaitOwnedUiResult(() => apiService.runCaseCourtSync(caseId), operation.isCurrent);
+  const performCourtSync = async (operation: DocumentDeliveryOperation, request: () => Promise<ClientCaseCourtSyncRun>) => {
+    const result = await awaitOwnedUiResult(request, operation.isCurrent);
     if (!result || result.clientCaseId !== caseId) throw new Error('Не удалось подтвердить проверку текущего дела.');
     setLastCourtSyncResult(result);
     setNotice(result.status === 'external-sync-completed' ? null : result.message);
@@ -3394,31 +3396,49 @@ function CaseDetailScreen({
     setReloadToken((value) => value + 1);
   };
 
-  const runCourtSync = async (payload?: ClientCaseCourtSyncRunRequest) => {
-    if (!caseItem) return;
-    const operation = beginCourtCommand('court:sync'); if (!operation) return;
-    setSyncingCourt(true); setError(null); setNotice(null);
-    try { await performCourtSync(operation, payload); }
-    catch (err) { if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) reportCaseError(err, 'Не удалось запустить проверку судебного источника.'); }
-    finally { if (captureScreen()) setSyncingCourt(false); operation.finish(); }
+  const runCourtSync = async () => {
+    const operation = beginCourtCommand('court:sync');
+    if (!operation) return;
+    const controller = new AbortController();
+    courtSyncRequest.current = controller;
+    setError(null);
+    setNotice(null);
+    try {
+      await performCourtSync(operation, () => awaitAbortableRequest(controller,
+        (signal) => apiService.runCaseCourtSync(caseId, undefined, signal), 120_000,
+        'Проверка судебного источника не подтвердилась. Проверьте журнал судебных проверок и вкладку «Документы».',
+      ));
+    } catch (err) {
+      if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) {
+        reportCaseError(err, 'Не удалось запустить проверку судебного источника.');
+        if (controller.signal.aborted) {
+          setCourtSyncLogRevision((value) => value + 1);
+          setDocumentReloadToken((value) => value + 1);
+          setUploadRevision((value) => value + 1);
+        }
+      }
+    } finally {
+      if (courtSyncRequest.current === controller) courtSyncRequest.current = null;
+      operation.finish();
+    }
   };
 
   const recordManualCourtCheck = async () => {
     const operation = beginCourtCommand('court:manual-check'); if (!operation) return;
     const controller = new AbortController(); courtPrompt.current = controller;
-    setSyncingCourt(true); setError(null); setNotice(null);
+    setError(null); setNotice(null);
     try {
       const comment = await awaitOwnedUiResult(() => prompt({
         signal: controller.signal, title: 'Ручная проверка суда', label: 'Комментарий', multiline: true,
         confirmLabel: 'Сохранить', cancelLabel: 'Отмена',
       }), operation.isCurrent);
       if (comment === null) return;
-      await performCourtSync(operation, { manualOnly: true, comment: comment.trim() });
+      await performCourtSync(operation, () => apiService.runCaseCourtSync(caseId, { manualOnly: true, comment: comment.trim() }));
     } catch (err) {
       if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) reportCaseError(err, 'Не удалось сохранить ручную проверку суда.');
     } finally {
       if (courtPrompt.current === controller) courtPrompt.current = null;
-      controller.abort(); if (captureScreen()) setSyncingCourt(false); operation.finish();
+      controller.abort(); operation.finish();
     }
   };
 

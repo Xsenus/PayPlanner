@@ -8442,9 +8442,9 @@ export class ApiService {
     return saved;
   }
 
-  async runCaseCourtSync(caseId: number, payload?: ClientCaseCourtSyncRunRequest) {
+  async runCaseCourtSync(caseId: number, payload?: ClientCaseCourtSyncRunRequest, signal?: AbortSignal) {
     return this.request<ClientCaseCourtSyncRun>(`/v2/cases/${caseId}/court-sync/run`, {
-      method: 'POST',
+      method: 'POST', signal,
       ...(payload ? { body: JSON.stringify(payload) } : {}),
     });
   }

@@ -587,6 +587,57 @@ describe('CaseDetailPage', () => {
     expect(document.body.textContent).not.toContain('Private previous court response');
   });
 
+  it('refreshes court documents and the check log after an uncertain sync without resetting the instance draft', async () => {
+    await openCourtCommands();
+    const source = screen.getByRole<HTMLInputElement>('textbox', { name: 'Номер дела в суде' });
+    fireEvent.change(source, { target: { value: 'Черновик номера' } });
+    const sync = screen.getByRole<HTMLButtonElement>('button', { name: /Проверить источник/u });
+    const request = vi.mocked(apiService.runCaseCourtSync);
+    const documents = vi.mocked(apiService.getCaseDocuments);
+    const logs = vi.mocked(apiService.getCaseCourtSyncLogs);
+    const getCase = vi.mocked(apiService.getCaseV2);
+    const documentReads = documents.mock.calls.length;
+    const logReads = logs.mock.calls.length;
+    const caseReads = getCase.mock.calls.length;
+    const result = {
+      clientCaseId: 15, status: 'external-sync-completed', hasCourtBinding: true,
+      checkedAt: '2026-05-18T10:00:00Z', message: 'Запоздалый результат судебной проверки',
+    };
+    let finish!: (value: typeof result) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    fireEvent.click(sync);
+    expect(sync.disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(request.mock.calls[0][2]?.aborted).toBe(true);
+    expect(sync.disabled).toBe(false);
+    expect(source.value).toBe('Черновик номера');
+    expect(screen.getByText(/Проверка судебного источника не подтвердилась/u)).toBeTruthy();
+    expect(documents).toHaveBeenCalledTimes(documentReads + 1);
+    expect(logs).toHaveBeenCalledTimes(logReads + 1);
+    expect(getCase).toHaveBeenCalledTimes(caseReads);
+
+    await act(async () => { finish(result); });
+    expect(screen.queryByText(result.message)).toBeNull();
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it('releases the source check when the user switches tabs', async () => {
+    await openCourtCommands();
+    const request = vi.mocked(apiService.runCaseCourtSync);
+    request.mockImplementationOnce(() => new Promise(() => {}));
+    fireEvent.click(screen.getByRole('button', { name: /Проверить источник/u }));
+    expect(request.mock.calls[0][2]?.aborted).toBe(false);
+
+    const tabs = screen.getByRole('navigation', { name: 'Разделы дела' });
+    await act(async () => { fireEvent.click(within(tabs).getByRole('button', { name: 'Документы' })); });
+    expect(request.mock.calls[0][2]?.aborted).toBe(true);
+    expect(screen.queryByText(/Проверка судебного источника не подтвердилась/u)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Проверить суд по делу' }).matches(':disabled')).toBe(false);
+  });
+
 
   function publicationWorkOrder(): ClientCaseWorkOrder {
     return { id: 31, clientCaseId: 15, title: 'Publication order', status: 'approved', statusLabel: 'Согласован', currency: 'RUB', notes: null, totalAmount: 35, items: [] };
@@ -5573,7 +5624,7 @@ describe('CaseDetailPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Проверить суд по делу' }));
 
     await waitFor(() => {
-      expect(apiService.runCaseCourtSync).toHaveBeenCalledWith(15);
+      expect(apiService.runCaseCourtSync).toHaveBeenCalledWith(15, undefined, expect.any(AbortSignal));
       expect(apiService.getCaseV2).toHaveBeenCalledTimes(2);
     });
     expect(screen.getByText('Ручная проверка судебного источника зафиксирована.')).toBeTruthy();
@@ -5648,7 +5699,7 @@ describe('CaseDetailPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Проверить источник/u }));
     await waitFor(() => {
-      expect(apiService.runCaseCourtSync).toHaveBeenCalledWith(15);
+      expect(apiService.runCaseCourtSync).toHaveBeenCalledWith(15, undefined, expect.any(AbortSignal));
     });
   });
 
@@ -6087,7 +6138,7 @@ describe('CaseDetailPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Проверить источник/u }));
 
     await waitFor(() => {
-      expect(apiService.runCaseCourtSync).toHaveBeenCalledWith(15);
+      expect(apiService.runCaseCourtSync).toHaveBeenCalledWith(15, undefined, expect.any(AbortSignal));
       expect(screen.getByText('Судебный источник временно недоступен.')).toBeTruthy();
     });
   });
