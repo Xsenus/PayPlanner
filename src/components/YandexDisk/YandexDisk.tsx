@@ -26,6 +26,7 @@ import {
 import { ChangeEvent, ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import {
   apiService,
+  type YandexDiskCapacityDto,
   type UpsertYandexDiskConnectionRequest,
   type UpdateYandexDiskCrmSyncSettingsRequest,
   type YandexDiskConnectionDto,
@@ -39,6 +40,7 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { useDialog } from '../../hooks/useDialog';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
+import { useDocumentDeliveryOwner, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import { useToast } from '../../hooks/useToast';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { defaultRestrictedMenuPermissions } from '../../types/permissions';
@@ -51,6 +53,7 @@ type YandexDiskProps = {
 };
 
 type YandexDiskTab = 'connections' | 'files' | 'sync' | 'logs';
+type CapacityCheck = { owner: DocumentDeliveryRead } & ({ quota: YandexDiskCapacityDto } | { error: string });
 type YandexDiskMode = 'overview' | 'form';
 type PathDialogMode = 'folder' | 'copy' | 'move';
 
@@ -102,7 +105,7 @@ function normalizeTargetPath(value: string) {
 }
 
 function formatSize(size?: number | null) {
-  if (!size) return '-';
+  if (size == null) return '-';
   const units = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
   let value = size;
   let unitIndex = 0;
@@ -251,6 +254,7 @@ export function YandexDisk({ embedded = false }: YandexDiskProps = {}) {
   const [selectedConnectionId, setSelectedConnectionId] = useState<string | null>(null);
   const [currentPath, setCurrentPath] = useState('/');
   const [listing, setListing] = useState<YandexDiskListResponseDto | null>(null);
+  const [capacity, setCapacity] = useState<CapacityCheck | null>(null);
   const [connectionTest, setConnectionTest] = useState<YandexDiskConnectionTestDto | null>(null);
   const [crmSyncPreview, setCrmSyncPreview] = useState<YandexDiskCrmSyncPreviewDto | null>(null);
   const [crmSyncStatus, setCrmSyncStatus] = useState<YandexDiskCrmSyncStatusReportDto | null>(null);
@@ -271,6 +275,12 @@ export function YandexDisk({ embedded = false }: YandexDiskProps = {}) {
     () => connections.find((connection) => connection.id === selectedConnectionId) ?? connections[0] ?? null,
     [connections, selectedConnectionId],
   );
+  const capacityOwner = useDocumentDeliveryOwner(JSON.stringify([
+    user?.id, user?.role?.id, canView, mode, activeTab, selectedConnection?.id,
+    selectedConnection?.updatedAt, selectedConnection?.isEnabled, selectedConnection?.isConfigured,
+  ]));
+  const visibleCapacity = capacity?.owner.isCurrent() ? capacity : null;
+  const canCheckCapacity = canView && selectedConnection?.isEnabled && selectedConnection.isConfigured;
   const shellClassName = embedded ? 'w-full' : 'min-h-screen w-full bg-slate-50 px-4 py-5 sm:px-6 lg:px-8';
 
   const showError = (message: string) => {
@@ -881,6 +891,26 @@ export function YandexDisk({ embedded = false }: YandexDiskProps = {}) {
     );
   }
 
+  const checkCapacity = async () => {
+    if (!selectedConnection || !canCheckCapacity) return;
+    const owner = capacityOwner.capture();
+    if (!owner) return;
+    const operation = capacityOwner.begin();
+    if (!operation) return;
+
+    setCapacity(null);
+    try {
+      const quota = await apiService.getYandexDiskCapacity(selectedConnection.id);
+      if (operation.isCurrent()) setCapacity({ owner, quota });
+    } catch (failure) {
+      if (operation.isCurrent()) {
+        setCapacity({ owner, error: extractDisplayErrorMessage(failure, 'Не удалось проверить свободное место на Я.Диске.') });
+      }
+    } finally {
+      operation.finish();
+    }
+  };
+
   function renderFilesTab() {
     return (
       <section className="rounded-lg border border-slate-200 bg-white shadow-sm">
@@ -888,9 +918,18 @@ export function YandexDisk({ embedded = false }: YandexDiskProps = {}) {
           <div>
             <h3 className="text-base font-semibold text-slate-900">Файлы Я.Диска</h3>
             <p className="mt-1 text-sm text-slate-500">{selectedConnection ? `${selectedConnection.name}: ${currentPath}` : 'Выберите подключение'}</p>
+            <div role="status" className="text-xs text-slate-600">
+              {capacityOwner.busy ? 'Проверяем свободное место…' : null}
+              {visibleCapacity && ('quota' in visibleCapacity ? (
+                <p className="mt-1">
+                  Свободно {formatSize(visibleCapacity.quota.availableBytes)} из {formatSize(visibleCapacity.quota.totalBytes)}.
+                  {' '}Проверено {formatDate(visibleCapacity.quota.checkedAt, timeZoneId)}.
+                </p>
+              ) : <p className="mt-1 text-rose-700">{visibleCapacity.error}</p>)}
+            </div>
           </div>
           <div className="flex flex-wrap gap-2">
-            <SystemSelect value={selectedConnection?.id ?? ''} onChange={(event) => { setSelectedConnectionId(event.target.value || null); setCurrentPath('/'); }} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">
+            <SystemSelect aria-label="Подключение Я.Диска" value={selectedConnection?.id ?? ''} onChange={(event) => { setSelectedConnectionId(event.target.value || null); setCurrentPath('/'); }} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">
               {connections.map((connection) => <option key={connection.id} value={connection.id}>{connection.name}</option>)}
             </SystemSelect>
             <button type="button" onClick={() => void loadObjects(parentPath(currentPath))} disabled={!selectedConnection || currentPath === '/'} className={iconButtonClass()} title="Вверх">
@@ -908,6 +947,9 @@ export function YandexDisk({ embedded = false }: YandexDiskProps = {}) {
             <button type="button" onClick={() => void loadObjects(currentPath)} disabled={!selectedConnection} className={iconButtonClass()} title="Обновить">
               <RefreshCw className="h-4 w-4" />
               Обновить
+            </button>
+            <button type="button" onClick={() => void checkCapacity()} disabled={!canCheckCapacity || capacityOwner.busy} className={iconButtonClass()}>
+              Проверить место
             </button>
             <input ref={fileInputRef} type="file" className="hidden" onChange={uploadFile} />
           </div>

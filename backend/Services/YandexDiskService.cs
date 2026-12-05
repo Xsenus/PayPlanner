@@ -195,9 +195,8 @@ public sealed class YandexDiskService : IYandexDiskService
 
     public async Task<YandexDiskCapacity> GetCapacityAsync(string id, CancellationToken cancellationToken = default)
     {
-        var settings = await LoadConfiguredConnectionAsync(id, cancellationToken);
-        using var payload = await SendJsonAsync<JsonDocument>(HttpMethod.Get,
-            $"{ApiBaseUrl}?fields=total_space,used_space,user.uid", settings.OAuthToken!, null, cancellationToken);
+        var settings = await LoadConfiguredConnectionAsync(id, cancellationToken, persistLegacySettings: false);
+        using var payload = await ReadCapacityPayloadAsync(settings.OAuthToken!, cancellationToken);
         var root = payload.RootElement;
         // Missing values must never deserialize into a plausible zero-byte quota.
         if (root.ValueKind != JsonValueKind.Object
@@ -210,7 +209,24 @@ public sealed class YandexDiskService : IYandexDiskService
             || uidValue.GetString() is not { Length: > 0 and <= 128 } uid
             || uid.Any(c => c is < '0' or > '9'))
             throw new YandexDiskOperationException(502, "Яндекс.Диск не подтвердил квоту и владельца диска.");
+
+        var current = await LoadConfiguredConnectionAsync(id, cancellationToken, persistLegacySettings: false);
+        if (current != settings)
+            throw new YandexDiskOperationException(409, "Подключение Я.Диска изменилось. Проверьте свободное место ещё раз.");
         return new(uid, total, used);
+    }
+
+    private async Task<JsonDocument> ReadCapacityPayloadAsync(string token, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await SendJsonAsync<JsonDocument>(HttpMethod.Get,
+                $"{ApiBaseUrl}?fields=total_space,used_space,user.uid", token, null, cancellationToken);
+        }
+        catch (JsonException)
+        {
+            throw new YandexDiskOperationException(502, "Яндекс.Диск вернул некорректные данные о квоте.");
+        }
     }
 
     public async Task<YandexDiskSettingsDto> GetSettingsAsync(CancellationToken cancellationToken = default)
@@ -1110,10 +1126,11 @@ public sealed class YandexDiskService : IYandexDiskService
         return settings;
     }
 
-    private async Task<YandexDiskSettingsState> LoadConfiguredConnectionAsync(string id, CancellationToken cancellationToken)
+    private async Task<YandexDiskSettingsState> LoadConfiguredConnectionAsync(
+        string id, CancellationToken cancellationToken, bool persistLegacySettings = true)
     {
         var normalizedId = NormalizeConnectionId(id);
-        var connections = await LoadConnectionsAsync(cancellationToken);
+        var connections = await LoadConnectionsAsync(cancellationToken, persistLegacySettings);
         var settings = connections.FirstOrDefault(item => string.Equals(item.Id, normalizedId, StringComparison.OrdinalIgnoreCase))
             ?? throw new YandexDiskOperationException(404, "Подключение Я.Диска не найдено.");
 
@@ -1138,7 +1155,8 @@ public sealed class YandexDiskService : IYandexDiskService
             ?? new YandexDiskConnectionState(DefaultConnectionId, DefaultConnectionName, null, DefaultRootPath, true, null);
     }
 
-    private async Task<List<YandexDiskConnectionState>> LoadConnectionsAsync(CancellationToken cancellationToken)
+    private async Task<List<YandexDiskConnectionState>> LoadConnectionsAsync(
+        CancellationToken cancellationToken, bool persistLegacySettings = true)
     {
         var connectionSetting = await _db.SystemSettings
             .AsNoTracking()
@@ -1153,7 +1171,7 @@ public sealed class YandexDiskService : IYandexDiskService
                     .Where(item => !string.IsNullOrWhiteSpace(item.Id))
                     .Select(NormalizeStoredConnection)
                     .ToList();
-                if (!normalized.Any(item => item.TokenUnavailable)
+                if (persistLegacySettings && !normalized.Any(item => item.TokenUnavailable)
                     && stored.Any(item => !string.IsNullOrWhiteSpace(item.OAuthToken)
                         && !item.OAuthToken.StartsWith(ProtectedTokenPrefix, StringComparison.Ordinal)))
                 {
@@ -1175,7 +1193,7 @@ public sealed class YandexDiskService : IYandexDiskService
         }
 
         var migrated = new List<YandexDiskConnectionState> { legacy };
-        await SaveConnectionsAsync(migrated, cancellationToken);
+        if (persistLegacySettings) await SaveConnectionsAsync(migrated, cancellationToken);
         return migrated;
     }
 

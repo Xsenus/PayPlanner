@@ -15,6 +15,68 @@ namespace PayPlanner.Api.Tests;
 
 public sealed class YandexDiskControllerTests
 {
+    [Theory]
+    [InlineData(300L, 700L)]
+    [InlineData(1100L, 0L)]
+    public async Task Capacity_ViewPermissionReturnsOnlyQuotaAndCheckTime(long used, long available)
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var user = await SeedUserAsync(scope.Db, permission => permission with { CanView = true, CanEdit = false });
+        var service = new FakeYandexDiskService
+        {
+            ReadCapacity = (id, _) =>
+            {
+                Assert.Equal("work-disk", id);
+                return Task.FromResult(new YandexDiskCapacity("provider-account", 1000, used));
+            },
+        };
+        var controller = CreateController(scope.Db, service, CreateUserPrincipal(user.Id));
+
+        var startedAt = DateTimeOffset.UtcNow;
+        var result = Assert.IsType<YandexDiskCapacityDto>((await controller.GetCapacity("work-disk", CancellationToken.None)).Value);
+
+        Assert.Equal(1000, result.TotalBytes);
+        Assert.Equal(available, result.AvailableBytes);
+        Assert.InRange(result.CheckedAt, startedAt, DateTimeOffset.UtcNow);
+        Assert.DoesNotContain("provider-account", System.Text.Json.JsonSerializer.Serialize(result));
+        Assert.Empty(scope.Db.ObjectAuditEvents);
+    }
+
+    [Fact]
+    public async Task Capacity_DeniedPermissionDoesNotContactProvider()
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var user = await SeedUserAsync(scope.Db, permission => permission with { CanView = false });
+        var service = new FakeYandexDiskService();
+        var controller = CreateController(scope.Db, service, CreateUserPrincipal(user.Id));
+
+        var response = await controller.GetCapacity("work-disk", CancellationToken.None);
+
+        Assert.IsType<ForbidResult>(response.Result);
+    }
+
+    [Fact]
+    public async Task Capacity_DiscardsResultWhenAccessIsRevokedDuringRead()
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var user = await SeedUserAsync(scope.Db, permission => permission with { CanView = true });
+        var service = new FakeYandexDiskService
+        {
+            ReadCapacity = async (_, ct) =>
+            {
+                await scope.Db.RolePermissions
+                    .Where(permission => permission.RoleId == user.RoleId && permission.Section == RolePermissionCatalog.YandexDisk)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(permission => permission.CanView, false), ct);
+                return new YandexDiskCapacity("provider-account", 1000, 100);
+            },
+        };
+        var controller = CreateController(scope.Db, service, CreateUserPrincipal(user.Id));
+
+        var response = await controller.GetCapacity("work-disk", CancellationToken.None);
+
+        Assert.IsType<ForbidResult>(response.Result);
+    }
+
     [Fact]
     public async Task CreateFolder_AllowsRolePermissionAndWritesAudit()
     {
@@ -770,6 +832,7 @@ public sealed class YandexDiskControllerTests
 
     private sealed class FakeYandexDiskService : IYandexDiskService
     {
+        public Func<string, CancellationToken, Task<YandexDiskCapacity>>? ReadCapacity { get; init; }
         public YandexDiskOperationResultDto CreateFolderResult { get; set; } = new() { Success = true, Path = "/" };
         public bool ListCalled { get; private set; }
         public bool CopyCalled { get; private set; }
@@ -781,6 +844,9 @@ public sealed class YandexDiskControllerTests
         public bool SaveTextCalled { get; private set; }
         public bool TestConnectionCalled { get; private set; }
         public bool UploadCrmDocumentCalled { get; private set; }
+
+        public Task<YandexDiskCapacity> GetCapacityAsync(string id, CancellationToken cancellationToken = default)
+            => (ReadCapacity ?? throw new InvalidOperationException("Unexpected quota request."))(id, cancellationToken);
 
         public Task<YandexDiskSettingsDto> GetSettingsAsync(CancellationToken cancellationToken = default)
             => Task.FromResult(new YandexDiskSettingsDto { IsConfigured = true, RootPath = "disk:/PayPlanner" });

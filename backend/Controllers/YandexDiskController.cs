@@ -52,6 +52,24 @@ public sealed class YandexDiskController : ControllerBase
         return Ok(result);
     }
 
+    [HttpGet("connections/{id}/capacity")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<YandexDiskCapacityDto>> GetCapacity(string id, CancellationToken ct)
+    {
+        var forbidden = await RequirePermissionAsync(permission => permission.CanView, ct);
+        if (forbidden is not null) return forbidden;
+
+        var result = await ExecuteAsync(async () =>
+        {
+            var capacity = await _service.GetCapacityAsync(id, ct);
+            return new YandexDiskCapacityDto(
+                capacity.TotalBytes, Math.Max(0, capacity.TotalBytes - capacity.UsedBytes), DateTimeOffset.UtcNow);
+        });
+
+        forbidden = await RequirePermissionAsync(permission => permission.CanView, ct);
+        return forbidden is null ? result : forbidden;
+    }
+
     [HttpPut("connections")]
     public async Task<ActionResult<YandexDiskConnectionDto>> UpsertConnection(
         [FromBody] UpsertYandexDiskConnectionRequest request,

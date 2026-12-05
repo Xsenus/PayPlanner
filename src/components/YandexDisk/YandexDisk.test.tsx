@@ -1,5 +1,5 @@
 import { documentCopyTestSession } from '../../test/documentCopySession';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi, afterEach } from 'vitest';
 let sharedTimezoneTestSession: ReturnType<typeof documentCopyTestSession>;
 beforeEach(() => { sharedTimezoneTestSession = documentCopyTestSession(); });
@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   deleteYandexDiskConnectionMock: vi.fn(),
   testYandexDiskConnectionByIdMock: vi.fn(),
   listYandexDiskResourcesMock: vi.fn(),
+  getYandexDiskCapacityMock: vi.fn(),
   createYandexDiskFolderMock: vi.fn(),
   copyYandexDiskResourceMock: vi.fn(),
   moveYandexDiskResourceMock: vi.fn(),
@@ -75,6 +76,7 @@ vi.mock('../../services/api', () => ({
     deleteYandexDiskConnection: mocks.deleteYandexDiskConnectionMock,
     testYandexDiskConnectionById: mocks.testYandexDiskConnectionByIdMock,
     listYandexDiskResources: mocks.listYandexDiskResourcesMock,
+    getYandexDiskCapacity: mocks.getYandexDiskCapacityMock,
     createYandexDiskFolder: mocks.createYandexDiskFolderMock,
     copyYandexDiskResource: mocks.copyYandexDiskResourceMock,
     moveYandexDiskResource: mocks.moveYandexDiskResourceMock,
@@ -167,6 +169,9 @@ describe('YandexDisk', () => {
       offset: 0,
       total: 2,
     }));
+    mocks.getYandexDiskCapacityMock.mockReset().mockResolvedValue({
+      totalBytes: 1024, availableBytes: 0, checkedAt: '2026-06-01T12:00:00+07:00',
+    });
     mocks.createYandexDiskFolderMock.mockResolvedValue({ success: true, path: '/new-folder', fullPath: 'disk:/PayPlanner/new-folder' });
     mocks.copyYandexDiskResourceMock.mockResolvedValue({ success: true, path: '/copy-readme.txt', fullPath: 'disk:/PayPlanner/copy-readme.txt' });
     mocks.moveYandexDiskResourceMock.mockResolvedValue({ success: true, path: '/moved.txt', fullPath: 'disk:/PayPlanner/moved.txt' });
@@ -192,6 +197,67 @@ describe('YandexDisk', () => {
       recentItems: [],
     });
     mocks.updateYandexDiskCrmSyncSettingsMock.mockResolvedValue(buildSyncSettings());
+  });
+
+  it('checks space on demand, reports zero available space, and replaces an error on retry', async () => {
+    mocks.getYandexDiskCapacityMock.mockRejectedValueOnce(new Error('Сервис временно недоступен'));
+    render(<YandexDisk />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Файлы' }));
+    await screen.findByText('readme.txt');
+    expect(mocks.getYandexDiskCapacityMock).not.toHaveBeenCalled();
+
+    const button = screen.getByRole('button', { name: 'Проверить место' });
+    fireEvent.click(button);
+    await screen.findByText('Сервис временно недоступен');
+    expect(screen.queryByText(/Свободно/)).toBeNull();
+
+    fireEvent.click(button);
+    await screen.findByText(/Свободно 0 Б из 1 КБ/);
+    expect(screen.getByText(/Проверено 01\.06\.2026, 09:00/)).toBeTruthy();
+    expect(screen.queryByText('Сервис временно недоступен')).toBeNull();
+    expect(mocks.getYandexDiskCapacityMock.mock.calls).toEqual([['ya-main'], ['ya-main']]);
+  });
+
+  it('discards a delayed capacity result after switching disks', async () => {
+    let resolve!: (data: { totalBytes: number; availableBytes: number; checkedAt: string }) => void;
+    mocks.getYandexDiskCapacityMock.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    render(<YandexDisk />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Файлы' }));
+    await screen.findByText('readme.txt');
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить место' }));
+    expect(screen.getByText('Проверяем свободное место…')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('combobox', { name: /Подключение Я.Диска/ }));
+    fireEvent.click(screen.getByRole('option', { name: 'Я.Диск архив' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить место' }));
+    await screen.findByText(/Свободно 0 Б из 1 КБ/);
+    await act(async () => resolve({
+      totalBytes: 4096, availableBytes: 2048, checkedAt: '2026-06-01T12:00:00+07:00',
+    }));
+
+    expect(mocks.getYandexDiskCapacityMock.mock.calls).toEqual([['ya-main'], ['ya-archive']]);
+    expect(screen.getByText(/Свободно 0 Б из 1 КБ/)).toBeTruthy();
+    expect(screen.queryByText(/Свободно 2 КБ/)).toBeNull();
+  });
+
+  it('discards an old capacity result after a new login in the same component', async () => {
+    let resolve!: (data: { totalBytes: number; availableBytes: number; checkedAt: string }) => void;
+    mocks.getYandexDiskCapacityMock.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    const view = render(<YandexDisk />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Файлы' }));
+    await screen.findByText('readme.txt');
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить место' }));
+
+    sharedTimezoneTestSession.replace();
+    view.rerender(<YandexDisk />);
+    await act(async () => resolve({
+      totalBytes: 4096, availableBytes: 2048, checkedAt: '2026-06-01T12:00:00+07:00',
+    }));
+
+    expect(screen.queryByText(/Свободно 2 КБ/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить место' }));
+    await screen.findByText(/Свободно 0 Б из 1 КБ/);
+    expect(mocks.getYandexDiskCapacityMock).toHaveBeenCalledTimes(2);
   });
 
   it('renders several connection cards and main tabs', async () => {

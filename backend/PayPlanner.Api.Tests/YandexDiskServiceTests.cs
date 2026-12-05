@@ -93,6 +93,37 @@ public sealed class YandexDiskServiceTests
             DateTimeOffset.UtcNow, TimeSpan.FromMinutes(1)).CanSchedule);
     }
 
+    [Fact]
+    public async Task CapacityDiscardsResponseForReconfiguredConnection()
+    {
+        await using var scope = await CreateDbScopeAsync();
+        YandexDiskService service = null!;
+        string connectionId = string.Empty;
+        using var client = new HttpClient(new AsyncFakeYandexDiskHandler(async request =>
+        {
+            Assert.Equal("first-token", request.Headers.Authorization!.Parameter);
+            await service.UpsertConnectionAsync(new()
+            {
+                Id = connectionId,
+                Name = "Working disk",
+                OAuthToken = "replacement-token",
+                IsEnabled = true,
+            });
+            return JsonResponse("{\"total_space\":1000,\"used_space\":100,\"user\":{\"uid\":\"1\"}}");
+        }));
+        service = new YandexDiskService(scope.Db, client);
+        connectionId = (await service.UpsertConnectionAsync(new()
+        {
+            Name = "Working disk",
+            OAuthToken = "first-token",
+            IsEnabled = true,
+        })).Id;
+
+        var error = await Assert.ThrowsAsync<YandexDiskOperationException>(() => service.GetCapacityAsync(connectionId));
+
+        Assert.Equal(409, error.StatusCode);
+    }
+
     [Theory]
     [InlineData(401)]
     [InlineData(403)]

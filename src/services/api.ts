@@ -663,6 +663,12 @@ export interface YandexDiskConnectionsOverviewDto {
   oAuthCallbackUrl?: string | null;
 }
 
+export interface YandexDiskCapacityDto {
+  totalBytes: number;
+  availableBytes: number;
+  checkedAt: string;
+}
+
 export interface StartYandexDiskAuthRequest {
   connectionId?: string | null;
   name?: string | null;
@@ -3476,6 +3482,12 @@ export class ApiService {
 
   async getYandexDiskConnections() {
     return this.request<YandexDiskConnectionsOverviewDto>('/yandex-disk/connections');
+  }
+
+  async getYandexDiskCapacity(id: string) {
+    return this.request<YandexDiskCapacityDto>(
+      `/yandex-disk/connections/${encodeURIComponent(id)}/capacity`, { cache: 'no-store' },
+    );
   }
 
   async upsertYandexDiskConnection(payload: UpsertYandexDiskConnectionRequest) {

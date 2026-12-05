@@ -27,6 +27,8 @@ public sealed class YandexDiskConnectionsOverviewDto
     public string? OAuthCallbackUrl { get; set; }
 }
 
+public sealed record YandexDiskCapacityDto(long TotalBytes, long AvailableBytes, DateTimeOffset CheckedAt);
+
 public sealed class YandexDiskStartAuthResponseDto
 {
     public string State { get; set; } = string.Empty;
