@@ -96,6 +96,10 @@ public sealed partial class ManagedCaseDocumentWireTests : IClassFixture<SqliteM
     [InlineData("unknown-quota")]
     [InlineData("process-kill", false)]
     [InlineData("process-kill", true)]
+    [InlineData("before-commit", false)]
+    [InlineData("before-commit", true)]
+    [InlineData("after-commit", false)]
+    [InlineData("after-commit", true)]
     public async Task RealHttpCourtYandexCopiesPreserveImmediateControlsAndFrozenSummaryAcrossRestart(string failure, bool postgres = false)
     {
         SudrfCourtCaseData Source(string summary) => new()
@@ -173,6 +177,8 @@ public sealed partial class ManagedCaseDocumentWireTests : IClassFixture<SqliteM
             await AssertPendingAsync(); endpoint.FailUploadLink = false;
         }
         if (failure == "process-kill") await RestartAfterGeneratedSecondCopyCommitAsync(runtime, endpoint);
+        else if (failure is "before-commit" or "after-commit")
+            await RestartDuringGeneratedPublicationAsync(runtime, endpoint, failure);
         else await runtime.RestartAsync(TimeSpan.Zero);
         for (var retry = 0; retry < 5; retry++)
         {
@@ -228,8 +234,16 @@ public sealed partial class ManagedCaseDocumentWireTests : IClassFixture<SqliteM
     [InlineData(true, "low-quota")]
     [InlineData(false, "process-kill", false)]
     [InlineData(false, "process-kill", true)]
+    [InlineData(false, "before-commit", false)]
+    [InlineData(false, "before-commit", true)]
+    [InlineData(false, "after-commit", false)]
+    [InlineData(false, "after-commit", true)]
     [InlineData(true, "process-kill", false)]
     [InlineData(true, "process-kill", true)]
+    [InlineData(true, "before-commit", false)]
+    [InlineData(true, "before-commit", true)]
+    [InlineData(true, "after-commit", false)]
+    [InlineData(true, "after-commit", true)]
     public async Task RealHttpGeneratedYandexCopiesPublishFrozenDocumentOnceAcrossRestart(bool workOrder, string failure, bool postgres = false)
     {
         await using var endpoint = await LoopbackYandexDiskEndpoint.StartAsync();
@@ -301,6 +315,8 @@ public sealed partial class ManagedCaseDocumentWireTests : IClassFixture<SqliteM
             endpoint.FailUploadLink = false;
         }
         if (failure == "process-kill") await RestartAfterGeneratedSecondCopyCommitAsync(runtime, endpoint);
+        else if (failure is "before-commit" or "after-commit")
+            await RestartDuringGeneratedPublicationAsync(runtime, endpoint, failure);
         else await runtime.RestartAsync(TimeSpan.Zero);
         for (var attempt = 0; attempt < 5; attempt++)
         {

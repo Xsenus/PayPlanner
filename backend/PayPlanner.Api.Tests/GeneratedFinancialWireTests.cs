@@ -247,10 +247,22 @@ public sealed partial class ManagedCaseDocumentWireTests
     [InlineData("contract", "unknown-quota")]
     [InlineData("invoice", "process-kill", false)]
     [InlineData("invoice", "process-kill", true)]
+    [InlineData("invoice", "before-commit", false)]
+    [InlineData("invoice", "before-commit", true)]
+    [InlineData("invoice", "after-commit", false)]
+    [InlineData("invoice", "after-commit", true)]
     [InlineData("act", "process-kill", false)]
     [InlineData("act", "process-kill", true)]
+    [InlineData("act", "before-commit", false)]
+    [InlineData("act", "before-commit", true)]
+    [InlineData("act", "after-commit", false)]
+    [InlineData("act", "after-commit", true)]
     [InlineData("contract", "process-kill", false)]
     [InlineData("contract", "process-kill", true)]
+    [InlineData("contract", "before-commit", false)]
+    [InlineData("contract", "before-commit", true)]
+    [InlineData("contract", "after-commit", false)]
+    [InlineData("contract", "after-commit", true)]
     public async Task RealHttpFinancialYandexCopiesPublishOneFrozenFinancialResultAcrossRestart(string kind, string failure, bool postgres = false)
     {
         await using var endpoint = await LoopbackYandexDiskEndpoint.StartAsync();
@@ -317,6 +329,8 @@ public sealed partial class ManagedCaseDocumentWireTests
             endpoint.FailUploadLink = false;
         }
         if (failure == "process-kill") await RestartAfterGeneratedSecondCopyCommitAsync(runtime, endpoint);
+        else if (failure is "before-commit" or "after-commit")
+            await RestartDuringGeneratedPublicationAsync(runtime, endpoint, failure);
         else await runtime.RestartAsync(TimeSpan.Zero);
         for (var retry = 0; retry < 5; retry++)
         {

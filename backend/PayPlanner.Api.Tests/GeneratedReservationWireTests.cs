@@ -275,6 +275,109 @@ public sealed partial class ManagedCaseDocumentWireTests
         finally { endpoint.FailUploadLink = false; }
     }
 
+    private static async Task RestartDuringGeneratedPublicationAsync(
+        SyntheticWritableBackendProcess runtime, LoopbackYandexDiskEndpoint endpoint, string boundary)
+    {
+        var committed = boundary == "after-commit";
+        var fault = Path.Combine(runtime.Root, SyntheticYandexHostingStartup.PublicationCommitFaultFile);
+        var paused = Path.Combine(runtime.Root, SyntheticYandexHostingStartup.PublicationCommitPausedFile);
+        await File.WriteAllTextAsync(fault, boundary);
+        await using (var db = runtime.OpenDatabase())
+        {
+            // Exercise the case publication consumer. Financial recovery also scans unfinished attempts.
+            var later = DateTime.SpecifyKind(DateTime.UtcNow.AddHours(1), DateTimeKind.Unspecified);
+            await db.GeneratedFinancialDocumentAttempts.Where(a => a.PublishedDocumentId == null)
+                .ExecuteUpdateAsync(s => s.SetProperty(a => a.RecoveryNextAttemptAt, later));
+        }
+
+        StorageOperation? interrupted = null;
+        int? durableDocumentId = null;
+        for (var attempt = 0; attempt < 5 && interrupted is null; attempt++)
+        {
+            var due = DateTime.UtcNow.AddSeconds(-1);
+            await using (var db = runtime.OpenDatabase())
+                await db.StorageOperations.Where(o => o.Status == StorageOperationStatuses.Pending
+                    || o.Status == StorageOperationStatuses.Failed || o.Status == StorageOperationStatuses.Unknown)
+                    .ExecuteUpdateAsync(s => s.SetProperty(o => o.NextAttemptAt, due));
+            var worker = runtime.RunOwnedYandexWorkerAsync();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            while (!File.Exists(paused) && !worker.IsCompleted)
+                await Task.Delay(25, timeout.Token);
+            if (!File.Exists(paused))
+            {
+                Assert.Equal(0, (await worker).DeadLettered);
+                continue;
+            }
+            Assert.False(worker.IsCompleted);
+            await using (var db = runtime.OpenDatabase())
+            {
+                interrupted = await db.StorageOperations.AsNoTracking().SingleAsync(o =>
+                    o.OperationType == StorageOperationTypes.PublishCaseDocument);
+                Assert.Equal(StorageOperationStatuses.Running, interrupted.Status);
+                Assert.NotNull(interrupted.LeaseOwner);
+                Assert.True(interrupted.LeaseExpiresAt > DateTime.UtcNow);
+                Assert.Null(interrupted.CompletedAt);
+                var copies = await db.StorageReplicas.AsNoTracking()
+                    .Where(r => r.StorageObjectGenerationId == interrupted.StorageObjectGenerationId).ToArrayAsync();
+                Assert.Equal(2, copies.Length);
+                Assert.All(copies, r => Assert.Equal(StorageReplicaStatuses.Available, r.Status));
+                var cloud = Assert.Single(copies, r => r.ProviderKey == "yandex-disk");
+                var bytes = endpoint.GetBytes(cloud.Locator[(cloud.Locator.IndexOf('/') + 1)..]);
+                Assert.Equal(cloud.Sha256, Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant());
+
+                if (committed)
+                {
+                    durableDocumentId = (await db.ClientCaseDocuments.SingleAsync()).Id;
+                    var binding = await db.StorageProductBindings.SingleAsync();
+                    Assert.Equal((long)durableDocumentId.Value, binding.SourceId);
+                    Assert.Equal(interrupted.StorageObjectId, binding.StorageObjectId);
+                }
+                else
+                {
+                    Assert.False(await db.ClientCaseDocuments.AnyAsync());
+                    Assert.False(await db.StorageProductBindings.AnyAsync());
+                }
+            }
+            await runtime.RestartAsync(TimeSpan.Zero);
+            await Assert.ThrowsAnyAsync<HttpRequestException>(async () => { await worker; });
+        }
+
+        Assert.NotNull(interrupted);
+        Assert.Equal(1, endpoint.PutAttempts);
+        Assert.Equal(1, endpoint.PutCount);
+        Assert.False(File.Exists(fault));
+        Assert.Equal(boundary, await File.ReadAllTextAsync(paused));
+        await using (var db = runtime.OpenDatabase())
+        {
+            var retained = await db.StorageOperations.AsNoTracking().SingleAsync(o => o.Id == interrupted.Id);
+            Assert.Equal(interrupted.LeaseOwner, retained.LeaseOwner);
+            Assert.Equal(interrupted.LeaseExpiresAt, retained.LeaseExpiresAt);
+            Assert.Equal(StorageOperationStatuses.Running, retained.Status);
+            Assert.Equal(durableDocumentId, await db.ClientCaseDocuments.Select(d => (int?)d.Id).SingleOrDefaultAsync());
+        }
+        Assert.Equal(0, (await runtime.RunOwnedYandexWorkerAsync()).Claimed);
+        await using (var db = runtime.OpenDatabase())
+        {
+            var expired = DateTime.UtcNow.AddSeconds(-1);
+            Assert.Equal(1, await db.StorageOperations.Where(o => o.Id == interrupted.Id
+                    && o.Status == StorageOperationStatuses.Running && o.LeaseOwner == interrupted.LeaseOwner)
+                .ExecuteUpdateAsync(s => s.SetProperty(o => o.LeaseExpiresAt, expired)));
+        }
+        var resumed = await runtime.RunOwnedYandexWorkerAsync();
+        Assert.Equal(1, resumed.Succeeded);
+        Assert.Equal(0, resumed.DeadLettered);
+        await using (var db = runtime.OpenDatabase())
+        {
+            var settled = await db.StorageOperations.AsNoTracking().SingleAsync(o => o.Id == interrupted.Id);
+            Assert.Equal(StorageOperationStatuses.Succeeded, settled.Status);
+            Assert.Null(settled.LeaseOwner);
+            var document = await db.ClientCaseDocuments.SingleAsync();
+            if (durableDocumentId.HasValue) Assert.Equal(durableDocumentId.Value, document.Id);
+            Assert.Equal((long)document.Id, (await db.StorageProductBindings.SingleAsync()).SourceId);
+        }
+        Assert.Equal(1, endpoint.PutAttempts);
+    }
+
     private static async Task<(string Key, string Path, byte[] Bytes)> ReadAndAgeTemporaryStageAsync(
         SyntheticWritableBackendProcess runtime)
     {
