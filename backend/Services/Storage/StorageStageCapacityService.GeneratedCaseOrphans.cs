@@ -36,8 +36,9 @@ public sealed partial class StorageStageCapacityService
         var cutoff = DateTime.UtcNow - minimumAge;
         var resource = StorageCapacityAdmission.ResourceKey("local", null);
         var query = db.StorageCapacityReservations.AsNoTracking().Where(row =>
-            row.ResourceKey == resource && row.Status == StorageCapacityReservationStatuses.Released
-            && row.ReleasedAt <= cutoff && row.UpdatedAt <= cutoff
+            row.ResourceKey == resource && row.UpdatedAt <= cutoff
+            && ((row.Status == StorageCapacityReservationStatuses.Released && row.ReleasedAt <= cutoff)
+                || (row.Status == StorageCapacityReservationStatuses.Pending && row.ReleasedAt == null))
             && row.LocalLocator.StartsWith(GeneratedCaseStagePrefix) && row.IdempotencyKey.StartsWith(FencedStagePrefix)
             && !row.StageWriterAdmissionPending && row.StageFileReceiptJson != null);
         if (afterKey is not null) query = query.Where(row => string.Compare(row.IdempotencyKey, afterKey) > 0);
@@ -49,7 +50,8 @@ public sealed partial class StorageStageCapacityService
         {
             ct.ThrowIfCancellationRequested();
             var status = await ReconcileAbandonedGeneratedCaseStageAsync(row, apply, ct);
-            if (status is "eligibleAbandonedGeneratedStage" or "abandonedGeneratedStageRemoved" or "abandonedGeneratedStageRetained")
+            if (status is "eligibleAbandonedGeneratedStage" or "abandonedGeneratedStageRemoved" or "abandonedGeneratedStageRetained"
+                or "eligibleMissingGeneratedStage" or "releasedMissingGeneratedStage")
                 eligible++;
             if (status == "abandonedGeneratedStageRemoved") removed++;
             items.Add(ToRecoveryItem(row, status));
@@ -69,7 +71,7 @@ public sealed partial class StorageStageCapacityService
             || !TryResolvePendingPath(row, out var path, out var root)
             || !StorageStageFileReceipt.TryParse(row.StageFileReceiptJson, out var file) || file is null
             || file.ObjectId != row.ObjectId || file.AdmissionBindingHash != row.BindingHash
-            || file.UpperBound != row.Bytes || file.PlannedBytes != row.Bytes)
+            || file.UpperBound != row.Bytes)
             return "invalidAuthority";
 
         var volume = LocalStorageCapacityProbe.Observe(root, row.ResourceKey, 0);
@@ -80,23 +82,58 @@ public sealed partial class StorageStageCapacityService
         try
         {
             await using var fence = await StorageStageWriterFence.OpenForRecoveryAsync(root, ticket, ct);
-            if (!HasTemporaryStageCandidate(path)) return "stageAlreadyAbsent";
+            var pending = row.Status == StorageCapacityReservationStatuses.Pending;
+            if (!HasTemporaryStageCandidate(path))
+            {
+                if (!pending) return "stageAlreadyAbsent";
+                if (!await ConfirmStageSnapshotAsync(row, ct)) return "changedAuthority";
+                if (!apply) return "eligibleMissingGeneratedStage";
+                if (!TryResolvePendingPath(row, out _, out _) || HasTemporaryStageCandidate(path)) return "changedAuthority";
+                await ReleaseGeneratedStageAsync();
+                return "releasedMissingGeneratedStage";
+            }
+
+            if (!pending && file.PlannedBytes != row.Bytes) return "unconfirmedGeneratedStageBytes";
+            var attributes = File.GetAttributes(path);
+            if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                return "unavailableGeneratedStage";
+            var observedBytes = new FileInfo(path).Length;
+            string sha256;
+            if (observedBytes == file.PlannedBytes) sha256 = file.PlannedSha256;
+            else if (pending && observedBytes == file.PreviousBytes) sha256 = file.PreviousSha256;
+            else return "unconfirmedGeneratedStageBytes";
+
             await using (var content = await VerifiedOriginalReadFile.OpenVerifiedAsync(path, file.FileIdentity,
-                file.PlannedBytes, file.PlannedSha256, () => { }, ct, deleteOnDispose: false))
+                observedBytes, sha256, () => { }, ct, deleteOnDispose: false))
             {
                 if (content is null) return "unavailableGeneratedStage";
             }
 
-            if (!await ConfirmReleasedStageAsync(row, ct)) return "changedAuthority";
+            if (!await ConfirmStageSnapshotAsync(row, ct)) return "changedAuthority";
             if (!apply) return "eligibleAbandonedGeneratedStage";
             ct.ThrowIfCancellationRequested();
-            return TryResolvePendingPath(row, out _, out _)
-                && await VerifiedOriginalReadFile.TryDeleteAsync(path, file.FileIdentity, file.PlannedBytes, file.PlannedSha256)
-                ? "abandonedGeneratedStageRemoved" : "abandonedGeneratedStageRetained";
+            if (!TryResolvePendingPath(row, out _, out _)
+                || !await VerifiedOriginalReadFile.TryDeleteAsync(path, file.FileIdentity, observedBytes, sha256))
+                return "abandonedGeneratedStageRetained";
+
+            // Keep the debt until the file is gone. If this update is
+            // interrupted, the next apply can release the missing stage.
+            if (pending) await ReleaseGeneratedStageAsync();
+            return "abandonedGeneratedStageRemoved";
+
+            async Task ReleaseGeneratedStageAsync()
+            {
+                await MarkReleasedAsync(ticket, ct, new(row.StageFileReceiptJson, null, false));
+                await fence.RetireAndConfirmAbsenceAsync();
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             return "writerNotProvenStopped";
+        }
+        catch (InvalidOperationException)
+        {
+            return "changedAuthority";
         }
     }
 }

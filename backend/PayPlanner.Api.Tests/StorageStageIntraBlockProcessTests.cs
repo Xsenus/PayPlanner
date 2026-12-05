@@ -12,13 +12,15 @@ namespace PayPlanner.Api.Tests;
 public sealed partial class StorageStageCapacityServiceTests
 {
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public async Task IndependentPartialCheckpointFaultRetainsBytesAndDebtAcrossKill(bool postgres, bool afterFirst)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    public async Task IndependentPartialCheckpointFaultRetainsBytesAndDebtAcrossKill(bool postgres, bool afterFirst, bool generated)
     {
-        var phase = afterFirst ? "checkpoint-partial-next" : "checkpoint-partial-first";
+        var phase = generated ? "generated-partial-next" : afterFirst ? "checkpoint-partial-next" : "checkpoint-partial-first";
         const int blockSize = StorageStageFileReceipt.MaximumBlockBytes;
         var first = new byte[blockSize]; Array.Fill(first, (byte)0x31);
         var planned = afterFirst ? first.Concat(Enumerable.Repeat((byte)0x52, blockSize)).ToArray() : first;
@@ -133,6 +135,15 @@ public sealed partial class StorageStageCapacityServiceTests
             Assert.Equal(json, await f.Db.StorageCapacityReservations.AsNoTracking().Select(r => r.StageFileReceiptJson).SingleAsync());
             Assert.Equal(1, await f.Db.StorageCapacityReservations.CountAsync());
             Assert.Equal(0, await f.Db.StorageObjects.CountAsync());
+            if (generated)
+            {
+                var age = TimeSpan.FromMinutes(10);
+                var retained = await recovery.ReconcileAbandonedGeneratedCaseStagesAsync(true, 10, age, default);
+                Assert.Equal("unconfirmedGeneratedStageBytes", Assert.Single(retained.Items).Status);
+                Assert.Equal(0, retained.Removed);
+                Assert.Equal(physical, await File.ReadAllBytesAsync(ticket.AbsolutePath));
+                Assert.Equal(StorageCapacityReservationStatuses.Pending, await f.StatusAsync(ticket.Key));
+            }
         }
         catch (SqliteException failure) when (!postgres)
         {

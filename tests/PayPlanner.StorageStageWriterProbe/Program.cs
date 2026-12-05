@@ -32,12 +32,14 @@ internal static class StageWriterProbe
             return;
         }
         if (args.Length != 3 || args[0] is not ("sqlite" or "postgres")
-            || args[2] is not ("missing" or "partial" or "complete" or "checkpoint-empty" or "checkpoint-planned" or "checkpoint-complete" or "checkpoint-partial-first" or "checkpoint-partial-next" or "original-empty" or "original-planned" or "original-complete" or "original-partial-first" or "original-partial-next" or "original-metrics" or "evidence-partial-first" or "evidence-partial-next" or "evidence-metrics" or "pdf-partial-first" or "pdf-partial-next" or "pdf-metrics" or "pdf-after-settlement" or "pdf-before-move" or "pdf-before-registration"))
+            || args[2] is not ("missing" or "partial" or "complete" or "checkpoint-empty" or "checkpoint-planned" or "checkpoint-complete" or "checkpoint-partial-first" or "checkpoint-partial-next" or "generated-planned" or "generated-partial-next" or "original-empty" or "original-planned" or "original-complete" or "original-partial-first" or "original-partial-next" or "original-metrics" or "evidence-partial-first" or "evidence-partial-next" or "evidence-metrics" or "pdf-partial-first" or "pdf-partial-next" or "pdf-metrics" or "pdf-after-settlement" or "pdf-before-move" or "pdf-before-registration"))
             throw new ArgumentException("Owned stage probe arguments are invalid.");
         var root = ValidateRoot(args[1]);
         var name = Path.GetFileName(root);
         RequireMailIsolation();
-        var partialBlock = args[2] is "checkpoint-partial-first" or "checkpoint-partial-next";
+        var generated = args[2] is "generated-planned" or "generated-partial-next";
+        var afterFirst = args[2] is "checkpoint-partial-next" or "generated-partial-next";
+        var partialBlock = args[2] == "checkpoint-partial-first" || afterFirst;
         var checkpointClock = Stopwatch.StartNew();
         ReportCheckpoint("startup");
         var pause = new CheckpointPause();
@@ -50,7 +52,7 @@ internal static class StageWriterProbe
             throw new InvalidOperationException("Owned fixture must disable database email.");
         ReportCheckpoint("database-ready");
         var storageRoot = Path.Combine(root, "objects");
-        var stageDirectory = Path.Combine(storageRoot, ".process-stage");
+        var stageDirectory = Path.Combine(storageRoot, generated ? ".generated-case-staging-v1" : ".process-stage");
         Directory.CreateDirectory(stageDirectory);
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -518,14 +520,14 @@ internal static class StageWriterProbe
             }
             throw new InvalidOperationException("Original producer unexpectedly passed its pause boundary.");
         }
-        var path = Path.Combine(stageDirectory, "original.tmp");
-        var upper = partialBlock ? StorageStageFileReceipt.MaximumBlockBytes * (args[2] == "checkpoint-partial-next" ? 2L : 1L) : 4;
+        var path = Path.Combine(stageDirectory, generated ? $"{Guid.NewGuid():N}.tmp" : "original.tmp");
+        var upper = partialBlock ? StorageStageFileReceipt.MaximumBlockBytes * (afterFirst ? 2L : 1L) : 4;
         var admission = await stages.ReserveAsync("process-probe:" + name, path, upper, default);
         var ticket = admission.Ticket ?? throw new InvalidOperationException(admission.Error);
         ReportCheckpoint("reservation-committed");
         try
         {
-            if (args[2].StartsWith("checkpoint-", StringComparison.Ordinal))
+            if (generated || args[2].StartsWith("checkpoint-", StringComparison.Ordinal))
             {
                 await using var checkpoint = await stages.OpenCheckpointWriterAsync(ticket, default);
                 ReportCheckpoint("writer-open");
@@ -533,10 +535,13 @@ internal static class StageWriterProbe
                 {
                     var first = new byte[StorageStageFileReceipt.MaximumBlockBytes];
                     Array.Fill(first, (byte)0x31);
-                    if (args[2] == "checkpoint-partial-next") await checkpoint.WriteBlockAsync(first, default);
-                    if (args[2] == "checkpoint-partial-next") ReportCheckpoint("first-block-written");
-                    var block = args[2] == "checkpoint-partial-next" ? new byte[first.Length] : first;
-                    if (args[2] == "checkpoint-partial-next") Array.Fill(block, (byte)0x52);
+                    if (afterFirst)
+                    {
+                        await checkpoint.WriteBlockAsync(first, default);
+                        ReportCheckpoint("first-block-written");
+                    }
+                    var block = afterFirst ? new byte[first.Length] : first;
+                    if (afterFirst) Array.Fill(block, (byte)0x52);
                     // Controlled I/O fault in this owned test process only. Use
                     // the real CreateNew descriptor, never reopen by pathname.
                     // This is not a claim of interrupting the OS WriteAsync call.
@@ -571,7 +576,7 @@ internal static class StageWriterProbe
                     await WriteCheckpointReadyAsync(root, ticket);
                     await Task.Delay(Timeout.Infinite);
                 }
-                if (args[2] == "checkpoint-planned")
+                if (args[2] is "checkpoint-planned" or "generated-planned")
                     pause.AfterCommitted = async () => { await WriteCheckpointReadyAsync(root, ticket); await Task.Delay(Timeout.Infinite); };
                 await checkpoint.WriteBlockAsync(new byte[] { 1, 2, 3, 4 }, default);
                 await checkpoint.CompleteAsync(default);
