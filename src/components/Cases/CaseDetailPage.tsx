@@ -70,6 +70,7 @@ import { captureAuthSessionIdentity } from '../../services/authService';
 import { USER_NOTIFICATIONS_EVENT, type UserNotificationsChangedDetail } from '../../utils/userNotifications';
 import { useDialog } from '../../hooks/useDialog';
 import { useNestedCaseOperationOwner, type CaseOperationParent } from '../../hooks/useNestedCaseOperationOwner';
+import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
 import { awaitOwnedUiResult, StaleUiOperationError } from '../../utils/StaleUiOperationError';
 import { ObjectAuditHistoryCard } from '../ui/ObjectAuditHistoryCard';
 import { ExternalWorkOrderApprovalHistoryPanel, ExternalWorkOrderApprovalPreview, ExternalWorkOrderApprovalStatusLabel } from './ExternalWorkOrderApprovalReview';
@@ -1753,7 +1754,6 @@ function CaseDetailScreen({
   const [reviewingPosition, setReviewingPosition] = useState(false);
   const [confirmingNextHearing, setConfirmingNextHearing] = useState(false);
   const [requestingAccess, setRequestingAccess] = useState(false);
-  const [generatingDocument, setGeneratingDocument] = useState(false);
   const [uploadingDocument, setUploadingDocument] = useState(false);
   const [uploadRevision, setUploadRevision] = useState(0);
   const [uploadingDocumentVersionId, setUploadingDocumentVersionId] = useState<number | null>(null);
@@ -1786,7 +1786,7 @@ function CaseDetailScreen({
   const [savingWorkOrderItem, setSavingWorkOrderItem] = useState(false);
   const [deletingWorkOrderItemId, setDeletingWorkOrderItemId] = useState<number | null>(null);
   const [printingWorkOrder, setPrintingWorkOrder] = useState(false);
-  const workOrderGenerationRequest = useRef<AbortController | null>(null);
+  const documentGenerationRequest = useRef<AbortController | null>(null);
   const [workOrderApprovalAction, setWorkOrderApprovalAction] = useState<'submit' | 'approve' | 'revision' | null>(null);
   const [workOrderApprovalComment, setWorkOrderApprovalComment] = useState('');
   const [externalApprovalAvailable, setExternalApprovalAvailable] = useState(false);
@@ -1814,7 +1814,8 @@ function CaseDetailScreen({
   const childCaseOwner = useNestedCaseOperationOwner(JSON.stringify(['case-detail-children', caseId, taskAccessKey, canEdit, canDelete, canViewFinance, canViewTasks, editPageOpen]),
     { ...screenOwner, begin: beginCaseOperation }, caseItem?.id === caseId);
   const savingCaseEdit = childCaseOwner.kind === 'case-edit:save';
-  useEffect(() => () => workOrderGenerationRequest.current?.abort(), [childCaseOwner.scope]);
+  const generatingDocument = childCaseOwner.kind === 'document:generateDocument';
+  useEffect(() => () => documentGenerationRequest.current?.abort(), [childCaseOwner.scope]);
   const participantDeletePrompt = useRef<AbortController | null>(null);
   useEffect(() => () => participantDeletePrompt.current?.abort(), [childCaseOwner.scope]);
   const documentReadOwner = useDocumentDeliveryOwner(JSON.stringify(['case-document-content', screenOwner.scope, editPageOpen]));
@@ -3055,8 +3056,10 @@ function CaseDetailScreen({
     const operation = childCaseOwner.begin('document:generateDocument');
     if (!operation) return;
 
-    setGeneratingDocument(true);
+    const controller = new AbortController();
+    documentGenerationRequest.current = controller;
     setError(null);
+    setNotice(null);
     try {
       const selectedTemplate = availableDocumentTemplates.find((item) => item.key === documentTemplateKey)
         ?? availableDocumentTemplates[0];
@@ -3064,21 +3067,19 @@ function CaseDetailScreen({
         throw new Error('Нет доступных шаблонов документов для типа этого дела.');
       }
 
-      await awaitOwnedUiResult(() => apiService.generateCaseDocumentTemplate(caseItem.id, {
+      await awaitOwnedUiResult(() => awaitAbortableRequest(controller, (signal) => apiService.generateCaseDocumentTemplate(caseItem.id, {
         templateKey: selectedTemplate.key,
         documentType: selectedTemplate.documentType,
         status: 'Подготовлен',
-      }), operation.isCurrent);
+      }, signal), 30_000, 'Формирование документа не подтвердилось. Проверьте состояние во вкладке «Документы».'), operation.isCurrent);
       setNotice(`Документ по шаблону «${selectedTemplate.label}» сформирован.`);
       setActiveTab('documents');
       setReloadToken((value) => value + 1);
     } catch (err) {
       if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) setError(extractDisplayErrorMessage(err, 'Не удалось сформировать документ по делу.'));
     } finally {
-      if (operation.isCurrent()) {
-        setGeneratingDocument(false);
-        setUploadRevision((value) => value + 1);
-      }
+      if (documentGenerationRequest.current === controller) documentGenerationRequest.current = null;
+      if (operation.isCurrent()) setUploadRevision((value) => value + 1);
       operation.finish();
     }
   };
@@ -4195,29 +4196,23 @@ function CaseDetailScreen({
     if (!operation) return;
 
     const controller = new AbortController();
-    const { signal } = controller;
-    workOrderGenerationRequest.current = controller;
-    const cancelled = new Promise<never>((_, reject) => {
-      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-    });
-    const deadline = window.setTimeout(() => {
-      controller.abort(new Error('Подготовка заказ-наряда не подтвердилась. Проверьте состояние во вкладке «Документы».'));
-    }, 30_000);
+    documentGenerationRequest.current = controller;
     setError(null);
     setNotice(null);
     try {
-      const document = await Promise.race([cancelled, apiService.generateCaseWorkOrderDocument(caseItem.id, signal)]);
-      if (signal.aborted || !operation.isCurrent()) return;
+      const document = await awaitOwnedUiResult(() => awaitAbortableRequest(controller,
+        (signal) => apiService.generateCaseWorkOrderDocument(caseItem.id, signal), 30_000,
+        'Подготовка заказ-наряда не подтвердилась. Проверьте состояние во вкладке «Документы».',
+      ), operation.isCurrent);
       setReloadToken((value) => value + 1);
       setNotice(`Заказ-наряд сохранен в документы дела: ${document.originalFileName}.`);
       setActiveTab('documents');
     } catch (err) {
-      if (operation.isCurrent() && !(err instanceof DOMException && err.name === 'AbortError')) {
+      if (operation.isCurrent() && !(err instanceof StaleUiOperationError) && !(err instanceof DOMException && err.name === 'AbortError')) {
         setError(extractDisplayErrorMessage(err, 'Не удалось сохранить заказ-наряд в документы дела.'));
       }
     } finally {
-      window.clearTimeout(deadline);
-      if (workOrderGenerationRequest.current === controller) workOrderGenerationRequest.current = null;
+      if (documentGenerationRequest.current === controller) documentGenerationRequest.current = null;
       if (operation.isCurrent()) setUploadRevision((value) => value + 1);
       operation.finish();
     }

@@ -4518,6 +4518,29 @@ describe('generated template retry identity', () => {
     await apiService.generateCaseDocumentTemplate(7, payload);
     expect(key(request.mock.calls[2][1])).not.toBe(first);
   });
+  it('preserves the attempt after an aborted request receives a late confirmation', async () => {
+    login();
+    const controller = new AbortController();
+    let finish!: (response: Response) => void;
+    const request = vi.fn<typeof fetch>().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockImplementation(async (_url, options) => new Response(JSON.stringify(document), { status: 201,
+        headers: { 'content-type': 'application/json', 'X-Upload-Key': key(options) } }));
+    vi.stubGlobal('fetch', request);
+
+    const pending = apiService.generateCaseDocumentTemplate(7, payload, controller.signal);
+    const rejection = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    expect(request.mock.calls[0][1]?.signal).toBe(controller.signal);
+    controller.abort();
+    finish(new Response(JSON.stringify(document), { status: 201,
+      headers: { 'content-type': 'application/json', 'X-Upload-Key': key(request.mock.calls[0][1]) } }));
+    await rejection;
+    expect(request).toHaveBeenCalledOnce();
+
+    expect(await apiService.generateCaseDocumentTemplate(7, payload)).toEqual(document);
+    expect(key(request.mock.calls[1][1])).toBe(key(request.mock.calls[0][1]));
+  });
+
   it.each(['pending', 'foreign-case', 'foreign-key'])('keeps identity when a %s response does not prove completion', async (failure) => {
     login();
     const request = vi.fn<typeof fetch>(async (_url, options) => new Response(JSON.stringify(

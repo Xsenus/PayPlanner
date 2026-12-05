@@ -923,9 +923,69 @@ describe('CaseModal', () => {
         templateKey: 'claim',
         documentType: 'Иск',
         status: 'Подготовлен',
-      });
+      }, expect.any(AbortSignal));
     });
     expect(apiService.getCaseDocuments).toHaveBeenCalledWith(1, expect.any(AbortSignal));
+  });
+
+  it('keeps the unsaved draft when template generation times out', async () => {
+    vi.mocked(apiService.getCaseDocuments).mockResolvedValue([{ ...actionFile(), originalFileName: 'claim.pdf' }]);
+    render(<CaseModal isOpen onClose={vi.fn()} caseData={createCase()} onSave={vi.fn()} />);
+    await screen.findByText('claim.pdf');
+    const request = vi.mocked(apiService.generateCaseDocumentTemplate);
+    const pending = deferred<Awaited<ReturnType<typeof apiService.generateCaseDocumentTemplate>>>();
+    request.mockReturnValueOnce(pending.promise);
+    const generate = screen.getByRole<HTMLButtonElement>('button', { name: 'Сформировать' });
+    const title = screen.getByLabelText('Название дела');
+    fireEvent.change(title, { target: { value: 'Несохранённый черновик' } });
+    const reads = vi.mocked(apiService.getCaseDocuments).mock.calls.length;
+    vi.useFakeTimers();
+
+    try {
+      fireEvent.click(generate);
+      expect(generate.disabled).toBe(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(request.mock.calls[0][2]?.aborted).toBe(true);
+      expect(generate.disabled).toBe(false);
+      expect(title).toHaveProperty('value', 'Несохранённый черновик');
+      expect(screen.getByText(/Формирование документа не подтвердилось/)).toBeTruthy();
+      await act(async () => { pending.resolve(actionFile()); });
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(apiService.getCaseDocuments).toHaveBeenCalledTimes(reads);
+
+      await act(async () => { fireEvent.click(generate); });
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(apiService.getCaseDocuments).toHaveBeenCalledTimes(reads + 1);
+      expect(title).toHaveProperty('value', 'Несохранённый черновик');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('releases the form after a confirmed generation if reading the file list stalls', async () => {
+    vi.mocked(apiService.getCaseDocuments).mockResolvedValue([{ ...actionFile(), originalFileName: 'claim.pdf' }]);
+    render(<CaseModal isOpen onClose={vi.fn()} caseData={createCase()} onSave={vi.fn()} />);
+    await screen.findByText('claim.pdf');
+    const pending = deferred<Awaited<ReturnType<typeof apiService.getCaseDocuments>>>();
+    const read = vi.mocked(apiService.getCaseDocuments);
+    read.mockReturnValueOnce(pending.promise);
+    const generate = screen.getByRole<HTMLButtonElement>('button', { name: 'Сформировать' });
+    vi.useFakeTimers();
+
+    try {
+      await act(async () => { fireEvent.click(generate); });
+      const signal = read.mock.lastCall?.[1];
+      expect(generate.disabled).toBe(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(signal?.aborted).toBe(true);
+      expect(generate.disabled).toBe(false);
+      expect(screen.getByText(/Документ сформирован/)).toBeTruthy();
+      await act(async () => { pending.resolve([actionFile()]); });
+      expect(screen.queryByText('Файл проверки.pdf')).toBeNull();
+      read.mockResolvedValueOnce([actionFile()]);
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Обновить список файлов' })); });
+      expect(screen.getByText('Файл проверки.pdf')).toBeTruthy();
+      expect(screen.queryByText(/Документ сформирован/)).toBeNull();
+      expect(apiService.generateCaseDocumentTemplate).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
   });
 
   it('shows finance summary for the current case', async () => {
@@ -1265,7 +1325,8 @@ describe('CaseModal', () => {
   it.each((['upload', 'generate', 'download', 'delete', 'update'] as const).flatMap(kind => (['case', 'role', 'close', 'login'] as const).flatMap(change => ['success', 'error'].map(outcome => ({ kind, change, outcome })))))('case file boundary: $kind ignores $outcome after $change without old followups', async ({ kind, change, outcome }) => {
     const pending = deferred<unknown>(); fileCommandMock(kind).mockReturnValueOnce(pending.promise as never); vi.mocked(apiService.getCaseDocuments).mockImplementation(async id => [{ ...actionFile(), clientCaseId: id }]);
     const props = { isOpen: true, caseData: createCase(), onClose: vi.fn(), onSave: vi.fn() }; const view = render(<CaseModal {...props} />); await screen.findByText('Файл проверки.pdf'); await act(async () => {}); startFileCommand(kind); await waitFor(() => expect(fileCommandMock(kind)).toHaveBeenCalledOnce());
-    const signal = kind === 'download' ? vi.mocked(apiService.downloadCaseDocument).mock.calls[0][2]?.signal : undefined;
+    const signal = kind === 'download' ? vi.mocked(apiService.downloadCaseDocument).mock.calls[0][2]?.signal
+      : kind === 'generate' ? vi.mocked(apiService.generateCaseDocumentTemplate).mock.calls[0][2] : undefined;
     if (change === 'case') view.rerender(<CaseModal {...props} caseData={createCase({ id: 2, title: 'Новое дело' })} />);
     else if (change === 'role') { caseAuth.roleId++; view.rerender(<CaseModal {...props} />); }
     else if (change === 'close') fireEvent.click(screen.getByRole('button', { name: 'Закрыть' })); else caseReadSession.replace();

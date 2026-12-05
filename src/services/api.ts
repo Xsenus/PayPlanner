@@ -9258,7 +9258,8 @@ export class ApiService {
     return saved;
   }
 
-  async generateCaseDocumentTemplate(caseId: number, payload: { templateKey?: string; documentType?: string; status?: string }) {
+  async generateCaseDocumentTemplate(caseId: number, payload: { templateKey?: string; documentType?: string; status?: string }, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const normalized = {
       templateKey: payload.templateKey?.trim() || undefined,
       documentType: payload.documentType?.trim() || undefined,
@@ -9269,8 +9270,9 @@ export class ApiService {
       normalized.templateKey ?? '', normalized.documentType ?? '', normalized.status]), token);
     const saved = await this.request<ClientCaseDocument>(`/v2/cases/${caseId}/documents/generate-template`, {
       method: 'POST', body: JSON.stringify(normalized), headers: { 'X-Upload-Key': attempt.key },
-      expectedStatus: 201, caseGenerationKey: attempt.key, caseUploadActorToken: token ?? undefined,
+      expectedStatus: 201, caseGenerationKey: attempt.key, caseUploadActorToken: token ?? undefined, signal,
     });
+    signal?.throwIfAborted();
     if (!saved || !Number.isSafeInteger(saved.id) || saved.id <= 0 || saved.clientCaseId !== caseId
       || !Number.isSafeInteger(saved.version) || saved.version <= 0 || !saved.documentKey?.startsWith('template-')
       || saved.status !== normalized.status || (normalized.documentType && saved.documentType !== normalized.documentType))

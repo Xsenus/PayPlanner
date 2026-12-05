@@ -5001,7 +5001,7 @@ describe('CaseDetailPage', () => {
         templateKey: 'case-summary',
         documentType: 'Карточка дела',
         status: 'Подготовлен',
-      });
+      }, expect.any(AbortSignal));
       expect(apiService.getCaseDocuments).toHaveBeenCalledTimes(1);
     });
   });
@@ -5019,9 +5019,37 @@ describe('CaseDetailPage', () => {
         templateKey: 'claim',
         documentType: 'Иск',
         status: 'Подготовлен',
-      });
+      }, expect.any(AbortSignal));
     });
     expect(await screen.findByText('Документ по шаблону «Исковое заявление» сформирован.')).toBeTruthy();
+  });
+
+  it('releases template generation after a timeout and applies only an explicit retry', async () => {
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Документы' }));
+    const generate = await screen.findByRole<HTMLButtonElement>('button', { name: /^Сформировать$/u });
+    await waitFor(() => expect(generate.disabled).toBe(false));
+    fireEvent.change(screen.getByLabelText('Шаблон документа дела'), { target: { value: 'claim' } });
+    const request = vi.mocked(apiService.generateCaseDocumentTemplate);
+    let finish!: (result: ClientCaseDocument) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    fireEvent.click(generate);
+    expect(generate.disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(request.mock.calls[0][2]?.aborted).toBe(true);
+    expect(generate.disabled).toBe(false);
+    expect(screen.getByText(/Формирование документа не подтвердилось/)).toBeTruthy();
+    expect(screen.getByLabelText('Шаблон документа дела')).toHaveProperty('value', 'claim');
+    await act(async () => { finish(createCaseDocument()); });
+    expect(screen.queryByText(/Исковое заявление» сформирован/)).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+
+    await act(async () => { fireEvent.click(generate); });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Документ по шаблону «Исковое заявление» сформирован.')).toBeTruthy();
   });
 
   it('filters case documents by search, type, status and latest version', async () => {
