@@ -2031,6 +2031,35 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         });
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.CaseYandexFolderBinding", b =>
+                {
+                    b.Property<int>("ClientCaseId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("AccountUid")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("ConnectionId")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<string>("FolderPath")
+                        .IsRequired()
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<Guid>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.HasKey("ClientCaseId");
+
+                    b.ToTable("CaseYandexFolderBindings");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ClientCase", b =>
                 {
                     b.Property<int>("Id")
@@ -15869,6 +15898,15 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Navigation("LegalEntity");
 
                     b.Navigation("Payment");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.CaseYandexFolderBinding", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ClientCase", null)
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.CaseYandexFolderBinding", "ClientCaseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.ClientCase", b =>

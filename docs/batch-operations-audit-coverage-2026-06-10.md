@@ -1,3 +1,44 @@
+## Привязанные папки Яндекс.Диска
+
+Проверка кандидата охватывает 211 операций. При работе с папкой дела условные обновления удерживают строки попытки, привязки, объекта и квоты, фиксируют подтверждение байтов и результат обработки. Перед публикацией сервер заново проверяет права и версию привязки. Документ и связь с хранилищем сохраняются вместе с историей дела.
+
+Актуальные позиции изменённых операций:
+
+- `backend/Controllers/V2/CasesV2Controller.cs:5560`
+- `backend/Controllers/V2/CasesV2Controller.cs:5800`
+- `backend/Controllers/V2/CasesV2Controller.cs:5969`
+- `backend/Data/PaymentContext.cs:5305`
+- `backend/Data/PaymentContext.cs:5308`
+- `backend/Data/PaymentContext.cs:5316`
+- `backend/Services/Storage/ManagedCaseDocumentUploadService.cs:564`
+- `backend/Services/Storage/ManagedCaseDocumentUploadService.cs:615`
+- `backend/Services/Storage/ManagedCaseDocumentUploadService.cs:622`
+- `backend/Services/Storage/StorageCapacityAdmission.cs:195`
+- `backend/Services/Storage/StorageCapacityAdmission.cs:202`
+- `backend/Services/Storage/StorageObjectService.cs:370`
+- `backend/Services/Storage/StorageObjectService.cs:676`
+- `backend/Services/Storage/StorageObjectService.cs:713`
+- `backend/Services/Storage/StorageObjectService.cs:749`
+- `backend/Services/Storage/StorageOperationProcessor.cs:224`
+- `backend/Services/Storage/StorageOperationProcessor.cs:278`
+- `backend/Services/Storage/StorageOperationProcessor.cs:313`
+- `backend/Services/Storage/StorageOperationProcessor.cs:414`
+- `backend/Services/Storage/StorageOperationProcessor.cs:418`
+- `backend/Services/Storage/StorageOperationProcessor.cs:425`
+- `backend/Services/Storage/StorageOperationProcessor.cs:430`
+- `backend/Services/Storage/StorageOperationProcessor.cs:431`
+- `backend/Services/Storage/StorageOperationProcessor.cs:747`
+- `backend/Services/Storage/StorageOperationProcessor.cs:755`
+- `backend/Services/Storage/StorageOperationProcessor.cs:768`
+- `backend/Services/Storage/StorageOperationProcessor.cs:778`
+- `backend/Services/Storage/StorageOperationProcessor.cs:796`
+- `backend/Services/Storage/StorageOperationProcessor.cs:810`
+- `backend/Services/Storage/StorageOperationProcessor.cs:813`
+- `backend/Services/Storage/StorageOperationProcessor.cs:829`
+- `backend/Services/Storage/StorageOperationProcessor.cs:984`
+- `backend/Services/Storage/StorageReconciliationService.cs:246`
+- `backend/Services/Storage/StorageReconciliationService.cs:260`
+
 ## Инвентаризация выпуска от 4 декабря 2026
 
 Проверка охватывает 200 операций. Две добавленные операции обслуживают списки в счётчиках меню.

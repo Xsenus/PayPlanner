@@ -2142,6 +2142,18 @@ public class PaymentContext : DbContext
             entity.HasIndex(e => e.BirthDate).HasDatabaseName("IX_Clients_BirthDate");
         });
 
+        modelBuilder.Entity<CaseYandexFolderBinding>(entity =>
+        {
+            entity.HasKey(binding => binding.ClientCaseId);
+            entity.Property(binding => binding.ClientCaseId).ValueGeneratedNever();
+            entity.Property(binding => binding.ConnectionId).HasMaxLength(80).IsRequired();
+            entity.Property(binding => binding.AccountUid).HasMaxLength(128).IsRequired();
+            entity.Property(binding => binding.FolderPath).HasMaxLength(2048).IsRequired();
+            entity.Property(binding => binding.Version).IsConcurrencyToken();
+            entity.HasOne<ClientCase>().WithOne().HasForeignKey<CaseYandexFolderBinding>(binding => binding.ClientCaseId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         // ------------------ ClientCase ------------------
         modelBuilder.Entity<ClientCase>(entity =>
         {
@@ -5833,6 +5845,8 @@ public class PaymentContext : DbContext
     /// Дела (кейсы) клиентов.
     /// </summary>
     public DbSet<ClientCase> ClientCases { get; set; }
+
+    public DbSet<CaseYandexFolderBinding> CaseYandexFolderBindings { get; set; }
 
     public DbSet<ClientCaseCourtRecoveryPayment> ClientCaseCourtRecoveryPayments { get; set; }
 

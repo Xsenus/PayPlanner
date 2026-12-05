@@ -19,6 +19,7 @@ import { CourtRecoveryPanel } from './CourtRecoveryPanel';
 import { CourtPartiesReadError, CourtPartiesSummary } from './CourtPartiesSummary';
 import { ExecutiveWritDocumentUpload } from './ExecutiveWritDocumentUpload';
 import { CaseDocumentUploadStatusPanel } from './CaseDocumentUploadStatusPanel';
+import { CaseYandexFolderPanel } from './CaseYandexFolderPanel';
 import { MessengerDocumentDeliveryModal } from './MessengerDocumentDeliveryModal';
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
@@ -138,6 +139,7 @@ interface CaseDetailPageProps {
   canExportTasks?: boolean;
   canSendMessenger?: boolean;
   canSendToYandexDisk?: boolean;
+  canBindYandexDiskFolder?: boolean;
 }
 
 type CaseDetailTab = 'overview' | 'participants' | 'tasks' | 'court' | 'events' | 'finance' | 'workOrder' | 'documents' | 'conversation' | 'history';
@@ -1582,7 +1584,8 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
     user?.id, user?.role?.id, user?.departmentId, user?.department,
     props.canEdit ?? true, props.canDelete ?? true, props.canViewFinance ?? true, props.canViewTasks ?? true,
     props.canCreateTasks ?? true, props.canEditTasks ?? false, props.canEditTaskBilling ?? props.canEditTasks ?? false,
-    props.canExportTasks ?? false, props.canSendMessenger ?? false, props.canSendToYandexDisk ?? false, session, explicitAccessRevision]);
+    props.canExportTasks ?? false, props.canSendMessenger ?? false, props.canSendToYandexDisk ?? false,
+    props.canBindYandexDiskFolder ?? false, session, explicitAccessRevision]);
   // Keep at most one in-memory draft across a connection refresh. A different
   // case, session, actor or permission scope discards it before the next render.
   const retainedEditor = useRef({ scope: accessScope, draft: { current: null as CaseEditDraft | null } });
@@ -1628,6 +1631,7 @@ function CaseDetailScreen({
   canExportTasks = false,
   canSendMessenger = false,
   canSendToYandexDisk = false,
+  canBindYandexDiskFolder = false,
 }: CaseDetailPageProps & { screenOwner: CaseOperationParent; canPreviewClientPortal: boolean; retainedEditorDraft: { current: CaseEditDraft | null }; markedViewedCaseIdRef: { current: number | null } }) {
   const { confirm, prompt } = useDialog();
   const { capture: captureScreen, begin: beginScreenOperation, busy: pageBusy } = screenOwner;
@@ -5197,6 +5201,14 @@ function CaseDetailScreen({
                   </div>
                 )}
               </div>
+              {caseReadConfirmed.current ? (
+                <CaseYandexFolderPanel key={childCaseOwner.scope} caseId={caseItem.id} owner={childCaseOwner}
+                  canBind={canEdit && canBindYandexDiskFolder} canUpload={canManageDocuments}
+                  onUploadChanged={(published) => {
+                    setUploadRevision((value) => value + 1);
+                    if (published) setDocumentReloadToken((value) => value + 1);
+                  }} />
+              ) : null}
               {canManageDocuments ? (
                 <fieldset disabled={pageBusy} className="rounded-xl border border-slate-200 p-4">
                   <h2 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Загрузить файл</h2>

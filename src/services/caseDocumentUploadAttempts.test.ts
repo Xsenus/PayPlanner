@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { beginCaseDocumentGeneration, beginCaseDocumentUpload, confirmCaseDocumentUpload, confirmPublishedCaseDocumentUploads, confirmRetiredCaseDocumentUpload } from './caseDocumentUploadAttempts';
+import { beginCaseDocumentGeneration, beginCaseDocumentUpload, confirmCaseDocumentUpload, confirmPublishedCaseDocumentUploads,
+  confirmRetiredCaseDocumentUpload, getUnconfirmedCaseDocumentUploadKeys } from './caseDocumentUploadAttempts';
 import { API_BASE_URL } from './apiBaseUrl';
 import { ApiService } from './api';
 import { AuthSessionChangedError, authService } from './authService';
@@ -163,6 +164,41 @@ describe('case document attempt identity', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('owned persistence failure'); });
     await expect(new ApiService().uploadCaseDocument(15, file())).rejects.toThrow('попытка не отправлена');
     expect(request).not.toHaveBeenCalled();
+  });
+});
+
+describe('bound case folder uploads', () => {
+  const version = 'e2f3bf04-8481-4f6c-8968-882ca2a1937c';
+  const changed = '52e8b95a-862b-4a71-ab07-5cb61f568579';
+
+  it('reuses the attempt only for the same folder and keeps ordinary uploads independent', async () => {
+    const request = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ message: 'Подтверждаем копию.' }), {
+      status: 503, headers: { 'content-type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', request);
+    localStorage.setItem('pp_token', token(1));
+    for (const target of [version.toUpperCase(), version, changed, undefined]) {
+      await expect(new ApiService().uploadCaseDocument(15, file(), { caseFolderBindingVersion: target })).rejects.toThrow('503');
+    }
+    const posts = request.mock.calls.filter((call) => call[1]?.method === 'POST');
+    const keys = posts.map((call) => new Headers(call[1]?.headers).get('X-Upload-Key'));
+    expect(keys[0]).toBe(keys[1]);
+    expect(new Set(keys).size).toBe(3);
+    expect(posts.map((call) => (call[1]?.body as FormData).get('caseFolderBindingVersion'))).toEqual([version, version, changed, null]);
+    expect(getUnconfirmedCaseDocumentUploadKeys(15, API_BASE_URL, token(1))).toEqual([keys[0], keys[2], keys[3]]);
+    await expect(new ApiService().uploadCaseDocument(15, file(), { caseFolderBindingVersion: '' })).rejects.toThrow('Откройте папку');
+    expect(request.mock.calls.filter((call) => call[1]?.method === 'POST')).toHaveLength(4);
+  });
+
+  it('acknowledges a published attempt only with its original folder version', () => {
+    const scope = JSON.stringify(['case-folder', API_BASE_URL, 15, '', 'Документ', 'Подготовлен', version]);
+    const attempt = beginCaseDocumentUpload(scope, file(), token(1));
+    const receipt = { uploadKey: attempt.key, status: 'uploaded', documentId: 17, version: 1 };
+    confirmPublishedCaseDocumentUploads(15, API_BASE_URL, [receipt], token(1), token(1));
+    confirmPublishedCaseDocumentUploads(15, API_BASE_URL, [{ ...receipt, caseFolderBindingVersion: changed }], token(1), token(1));
+    expect(beginCaseDocumentUpload(scope, file(), token(1))).toEqual(attempt);
+    confirmPublishedCaseDocumentUploads(15, API_BASE_URL, [{ ...receipt, caseFolderBindingVersion: version }], token(1), token(1));
+    expect(sessionStorage.getItem('pp.case-document-upload-attempts.v1')).toBeNull();
   });
 });
 

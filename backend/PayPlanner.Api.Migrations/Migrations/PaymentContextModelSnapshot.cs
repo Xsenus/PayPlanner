@@ -1986,6 +1986,35 @@ namespace PayPlanner.Api.Migrations
                         });
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.CaseYandexFolderBinding", b =>
+                {
+                    b.Property<int>("ClientCaseId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("AccountUid")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ConnectionId")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("FolderPath")
+                        .IsRequired()
+                        .HasMaxLength(2048)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ClientCaseId");
+
+                    b.ToTable("CaseYandexFolderBindings");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ClientCase", b =>
                 {
                     b.Property<int>("Id")
@@ -15557,6 +15586,15 @@ namespace PayPlanner.Api.Migrations
                     b.Navigation("LegalEntity");
 
                     b.Navigation("Payment");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.CaseYandexFolderBinding", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ClientCase", null)
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.CaseYandexFolderBinding", "ClientCaseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.ClientCase", b =>

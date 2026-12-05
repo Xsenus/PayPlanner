@@ -4865,7 +4865,8 @@ public partial class CasesV2Controller : ControllerBase
         [FromForm] string? documentType,
         [FromForm] string? status,
         [FromForm] string? documentKey,
-        CancellationToken ct)
+        CancellationToken ct,
+        [FromForm] Guid? caseFolderBindingVersion = null)
     {
         if (await RequireCasesPermissionAsync(static permission => permission.CanEdit, ct) is { } forbidden)
         {
@@ -4893,7 +4894,7 @@ public partial class CasesV2Controller : ControllerBase
             status,
             documentKey,
             requireExistingDocument: false,
-            ct);
+            ct, caseFolderBindingVersion);
     }
 
     [HttpPost("/api/case-documents/{documentId:int}/versions")]
@@ -4903,7 +4904,8 @@ public partial class CasesV2Controller : ControllerBase
         [FromForm] IFormFile? file,
         [FromForm] string? documentType,
         [FromForm] string? status,
-        CancellationToken ct)
+        CancellationToken ct,
+        [FromForm] Guid? caseFolderBindingVersion = null)
     {
         if (await RequireCasesPermissionAsync(static permission => permission.CanEdit, ct) is { } forbidden)
         {
@@ -4939,7 +4941,7 @@ public partial class CasesV2Controller : ControllerBase
             NormalizeOptional(status) ?? baseDocument.Status,
             baseDocument.DocumentKey,
             requireExistingDocument: true,
-            ct);
+            ct, caseFolderBindingVersion);
     }
 
     [HttpPost("{id:int}/documents/generate-template")]
@@ -5217,8 +5219,13 @@ public partial class CasesV2Controller : ControllerBase
     private async Task<IActionResult?> TryDownloadManagedDocumentAsync(ClientCase clientCase, ClientCaseDocument document, CancellationToken ct)
     {
         if (_productStorageReader is null) return null;
-        var managed = await _productStorageReader.OpenReadAsync(LegacyStorageSources.CaseDocuments,
-            document.Id, document.OriginalFileName, document.ContentType, ct);
+        var managed = await _productStorageReader.OpenCaseDocumentReadAsync(clientCase.Id,
+            document.Id, document.OriginalFileName, document.ContentType, async token =>
+            {
+                var access = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Cases, token, requireApprovedUser: true);
+                return access?.Permission?.CanView == true && await _db.ClientCases.AsNoTracking()
+                    .ApplyClientCaseVisibility(access.Visibility).AnyAsync(c => c.Id == clientCase.Id, token);
+            }, ct);
         if (managed.Status == ProductStorageReadStatus.Legacy) return null;
         if (managed.Status == ProductStorageReadStatus.Deleted) return NotFound();
         if (managed.Status != ProductStorageReadStatus.Available || managed.File is not { } file)
@@ -5321,8 +5328,12 @@ public partial class CasesV2Controller : ControllerBase
         string? status,
         string? documentKey,
         bool requireExistingDocument,
-        CancellationToken ct)
+        CancellationToken ct, Guid? caseFolderBindingVersion)
     {
+        if (caseFolderBindingVersion == Guid.Empty)
+            return BadRequest(new { message = "Обновите папку дела и выберите актуальную версию привязки." });
+        if (caseFolderBindingVersion is not null && _managedCaseUploads?.Enabled != true)
+            return StatusCode(503, new { message = "Проверенная загрузка в папку дела пока недоступна." });
         var uploadError = UploadValidationHelper.ValidateRequiredFile(
             file,
             "Выберите файл для загрузки.",
@@ -5376,7 +5387,7 @@ public partial class CasesV2Controller : ControllerBase
             if (actorId is null) return Unauthorized();
             var managed = await _managedCaseUploads.UploadAsync(new(clientCase.Id, actorId.Value, User.GetDisplayName(), uploadKey,
                 uploadFile, SanitizeFileName(uploadFile.FileName), NormalizeRequired(documentType, "Документ"),
-                NormalizeRequired(status, "Подготовлен"), normalizedDocumentKey, allowInitialSourceDocument), async (document, token) =>
+                NormalizeRequired(status, "Подготовлен"), normalizedDocumentKey, allowInitialSourceDocument, caseFolderBindingVersion), async (document, token) =>
             {
                 await new CaseDocumentPublicationRecords(_db, CreateCaseDocumentNotifications())
                     .PersistUploadAsync(clientCase, document, document.Version == 1,

@@ -128,6 +128,24 @@ public sealed class S3StorageProvider(IS3StorageService service) : IStorageProvi
 public sealed class YandexDiskStorageProvider(IYandexDiskService service) : IStorageProvider, IStorageRepairDestinationProvider, IStorageConnectedLocatorProvider, IStorageCapacityProvider
 {
     public string Key => "yandex-disk";
+
+    internal static string CapacityGroupId(string accountUid) => "yandex-disk-account:" + accountUid;
+
+    internal Task PutCaseFolderReplicaAsync(YandexDiskCaseFolderLocation location, string child, Stream content,
+        string contentType, Func<CancellationToken, Task<bool>> beforePut, CancellationToken ct)
+        => RequireCaseFolderService().UploadCaseFolderReplicaAsync(location, child, content, contentType, beforePut, ct);
+
+    internal Task<bool> VerifyCaseFolderReplicaAsync(YandexDiskCaseFolderLocation location, string child,
+        long size, string sha, CancellationToken ct)
+        => RequireCaseFolderService().VerifyCaseFolderReplicaAsync(location, child, size, sha, ct);
+
+    internal Task<FileStream?> StageCaseFolderReplicaReadAsync(YandexDiskCaseFolderLocation location, string child,
+        long size, Func<Stream, CancellationToken, Task<FileStream?>> stage, CancellationToken ct)
+        => RequireCaseFolderService().StageCaseFolderReplicaReadAsync(location, child, size, stage, ct);
+
+    private YandexDiskService RequireCaseFolderService() => service as YandexDiskService
+        ?? throw new YandexDiskOperationException(409, "Отсутствует проверенное подключение папки дела.");
+
     public StorageCapacityDomain CapacityDomain => StorageCapacityDomain.Remote;
     public async Task<StorageCapacityResource> ObserveCapacityAsync(string resourceKey, string? connectionId,
         long minimumFreeBytes, CancellationToken ct)
@@ -140,7 +158,7 @@ public sealed class YandexDiskStorageProvider(IYandexDiskService service) : ISto
             var capacity = await service.GetCapacityAsync(connectionId, ct);
             // Different connections/folders on one account consume the same quota.
             // Trash is already part of used_space and must not be subtracted twice.
-            return new(resourceKey, "yandex-disk-account:" + capacity.AccountUid,
+            return new(resourceKey, CapacityGroupId(capacity.AccountUid),
                 capacity.UsedBytes >= capacity.TotalBytes ? 0 : capacity.TotalBytes - capacity.UsedBytes,
                 minimumFreeBytes, DateTimeOffset.UtcNow);
         }

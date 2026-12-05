@@ -49,6 +49,215 @@ public sealed class ManagedCaseDocumentUploadServiceTests : IClassFixture<Curren
         => Fixture.CreateFromTemplateAsync(postgresMigrations, migrated ? sqliteMigrations : currentModel.Sqlite,
             postgres, requiredCopies, migrated, modelTemplate, beforeReady);
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ScopedUploadFreezesItsDestinationAndRequiresItsConfirmedCopy(bool postgres, bool rebind)
+    {
+        await using var f = await CreateFixtureAsync(postgres);
+        var wire = new YandexDiskControllerTests.CaseFolderReplicaWire();
+        using var http = new HttpClient(wire);
+        var disk = new YandexDiskService(f.Db, http);
+        var connection = await YandexDiskControllerTests.SeedCaseFolderConnectionAsync(disk);
+        var binding = new CaseYandexFolderBinding
+        {
+            ClientCaseId = f.Case.Id,
+            Version = Guid.NewGuid(),
+            ConnectionId = connection.Id,
+            AccountUid = wire.AccountUid,
+            FolderPath = YandexDiskControllerTests.CaseFolderReplicaWire.FolderPath,
+        };
+        f.Db.CaseYandexFolderBindings.Add(binding);
+        await f.Db.SaveChangesAsync();
+        f.Options.ProviderConnections["yandex-disk"] = connection.Id;
+        f.Options.DefaultPolicy.WriteProviders.Add("yandex-disk");
+        // The generic policy allows one copy. A scoped upload still requires the exact Yandex copy.
+        var registry = Providers(disk);
+        var key = Guid.NewGuid();
+        var upload = $"case-document:{f.Case.Id}:{f.User.Id}:{key:N}";
+        var commitKey = StorageObjectService.GetCommitOperationKey(upload);
+        var copyKey = StorageObjectService.BuildOperationKey(upload, "yandex-disk");
+
+        wire.AccountUid = "8888";
+        Assert.Equal(503, Assert.IsType<ObjectResult>((await Upload(binding.Version)).Result).StatusCode);
+        Assert.True(wire.AccountChecks > 0);
+        Assert.False(await f.Db.StorageOperations.AnyAsync(o => o.IdempotencyKey == commitKey));
+        Assert.False(await f.Db.StorageCapacityReservations.AnyAsync(r => r.IdempotencyKey == StorageObjectService.GetCapacityReservationKey(upload)));
+        wire.AccountUid = binding.AccountUid;
+
+        Assert.Equal(503, Assert.IsType<ObjectResult>((await Upload(binding.Version)).Result).StatusCode);
+        Assert.True(await f.Db.StorageOperations.AnyAsync(o => o.IdempotencyKey == commitKey));
+        Assert.IsType<ConflictObjectResult>((await Upload(null)).Result);
+        Assert.IsType<ConflictObjectResult>((await Upload(Guid.NewGuid())).Result);
+        Assert.Empty(await f.Db.ClientCaseDocuments.ToListAsync());
+        var commit = await f.Db.StorageOperations.AsNoTracking().SingleAsync(o => o.IdempotencyKey == commitKey);
+        var copy = await f.Db.StorageOperations.AsNoTracking().SingleAsync(o => o.IdempotencyKey == copyKey);
+        Assert.Equal(StorageOperationTypes.ReplicateCaseFolder, copy.OperationType);
+        var plan = Assert.IsType<CaseFolderReplicaPlan>(CaseFolderReplicaPlan.Parse(copy));
+        Assert.Equal(commit.StorageObjectGenerationId, copy.StorageObjectGenerationId);
+        Assert.Equal(binding.Version, plan.BindingVersion);
+        Assert.Equal(binding.AccountUid, plan.Location.AccountUid);
+        Assert.Equal(binding.FolderPath, plan.Location.FolderPath);
+        Assert.Equal(plan.GetTarget(), ManagedCaseDocumentUploadService.ParseIntent(commit.PayloadJson)?.CaseFolder);
+        wire.FilePath = binding.FolderPath + "/" + CaseFolderReplicaPlan.FileName(copy.Id);
+        var pending = await ReadStatusAsync();
+        Assert.NotEqual("uploaded", pending.Status);
+        Assert.Equal(binding.Version, pending.CaseFolderBindingVersion);
+        var reads = f.Local.ReadCount;
+        var early = await f.Managed.ResumeAsync(commit.Id, (_, _, _) => Task.FromResult(true),
+            (_, _) => throw new InvalidOperationException("Publication requires the exact copy first."), f.GeneratedAtomic, default);
+        Assert.Equal("pending", early.Status);
+        Assert.Equal(reads, f.Local.ReadCount);
+
+        var clock = new YandexDiskControllerTests.CaseFolderReplicaClock();
+        Assert.Equal(1, (await ProcessCopyAsync("scoped-first")).Unknown);
+        Assert.Equal(503, Assert.IsType<ObjectResult>((await Upload(binding.Version)).Result).StatusCode);
+        Assert.Empty(await f.Db.ClientCaseDocuments.ToListAsync());
+        clock.Advance();
+        Assert.Equal(1, (await ProcessCopyAsync("scoped-replay")).Succeeded);
+        Assert.Equal(1, wire.PutCalls);
+        Assert.Equal("owned case bytes"u8.ToArray(), wire.SavedBytes);
+
+        if (rebind)
+        {
+            var changed = Guid.NewGuid();
+            Assert.Equal(1, await f.Db.CaseYandexFolderBindings.Where(b => b.ClientCaseId == f.Case.Id)
+                .ExecuteUpdateAsync(set => set.SetProperty(b => b.Version, changed)));
+            Assert.IsType<ConflictObjectResult>((await Upload(binding.Version)).Result);
+            Assert.IsType<ConflictObjectResult>((await Upload(changed)).Result);
+            Assert.Empty(await f.Db.ClientCaseDocuments.ToListAsync());
+        }
+        else
+        {
+            var published = f.Created(await Upload(binding.Version));
+            Assert.Equal(published.Id, f.Created(await Upload(binding.Version)).Id);
+            Assert.Equal(published.Id, (await f.Db.ClientCaseDocuments.SingleAsync()).Id);
+            Assert.Equal(commit.StorageObjectId, (await f.Db.StorageProductBindings.SingleAsync()).StorageObjectId);
+            var receipt = await ReadStatusAsync();
+            Assert.Equal("uploaded", receipt.Status);
+            Assert.Equal(published.Id, receipt.DocumentId);
+            Assert.Equal(binding.Version, receipt.CaseFolderBindingVersion);
+            await VerifyScopedCaseFolderDownloadAsync(f, registry, wire, binding, published, commit.StorageObjectId);
+        }
+        Assert.Equal(1, wire.PutCalls);
+
+        Task<ActionResult<ClientCaseDocumentDto>> Upload(Guid? version)
+            => f.Upload(key, caseFolderBindingVersion: version, registry: registry);
+
+        StorageProviderRegistry Providers(YandexDiskService service)
+            => new([f.Local, f.Registry.GetRequired("legacy-local"), new YandexDiskStorageProvider(service)]);
+
+        async Task<StorageOperationBatchResult> ProcessCopyAsync(string workerId)
+        {
+            await using var workerDb = f.OpenSiblingContext();
+            var worker = new StorageOperationProcessor(workerDb, Providers(new YandexDiskService(workerDb, http)),
+                f.Monitor, clock, NullLogger<StorageOperationProcessor>.Instance);
+            return await worker.ProcessBatchAsync(workerId, default);
+        }
+
+        async Task<CaseDocumentUploadState> ReadStatusAsync()
+        {
+            var states = await new CaseDocumentUploadStatusReader(f.Db, f.Monitor).ReadAsync(f.Case.Id, f.User.Id, [key], default);
+            return Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<CaseDocumentUploadState>>(states));
+        }
+    }
+
+    private static async Task VerifyScopedCaseFolderDownloadAsync(Fixture f, IStorageProviderRegistry registry,
+        YandexDiskControllerTests.CaseFolderReplicaWire wire, CaseYandexFolderBinding binding, ClientCaseDocumentDto document, Guid objectId)
+    {
+        var role = new Role
+        {
+            Name = "owned-case-folder-reader",
+            Permissions = [new RolePermission { Section = RolePermissionCatalog.Cases, CanView = true, ViewScope = DataVisibilityScope.All }],
+        };
+        var reader = new User
+        {
+            Email = "case-reader@example.local",
+            FullName = "Читатель дела",
+            PasswordHash = "synthetic",
+            IsActive = true,
+            IsApproved = true,
+            Role = role
+        };
+        f.Db.Users.Add(reader);
+        await f.Db.SaveChangesAsync();
+
+        var providerReads = wire.FileReads;
+        await AssertDocumentBytesAsync(await DownloadAsync());
+        Assert.Equal(providerReads, wire.FileReads);
+
+        var localLocator = await f.Db.StorageReplicas.AsNoTracking()
+            .Where(r => r.StorageObjectGeneration.StorageObjectId == objectId && r.ProviderKey == "local")
+            .Select(r => r.Locator).SingleAsync();
+        Assert.Equal(StorageOperationStatus.Succeeded, (await f.Local.DeleteAsync(localLocator, default)).Status);
+        await AssertUnavailableAsync();
+        Assert.Equal(providerReads, wire.FileReads);
+
+        f.Options.DefaultPolicy.ReadProviders.Add("yandex-disk");
+        var policies = new StoragePolicyService(f.Monitor, registry);
+        var storage = new StorageObjectService(f.Db, policies, registry, f.Monitor);
+        var product = new ProductStorageReader(f.Db, storage, f.Monitor);
+        Assert.Equal(ProductStorageReadStatus.Unavailable, (await product.OpenReadAsync(LegacyStorageSources.CaseDocuments,
+            document.Id, document.OriginalFileName, document.ContentType, default)).Status);
+        Assert.Equal(providerReads, wire.FileReads);
+        Assert.IsType<NotFoundResult>(await f.Controller(reader, registry: registry).DownloadDocument(f.Case.Id + 1, document.Id, default));
+        Assert.Equal(providerReads, wire.FileReads);
+
+        await AssertDocumentBytesAsync(await DownloadAsync());
+        Assert.Equal(providerReads + 1, wire.FileReads);
+        await AssertDocumentBytesAsync(await f.Controller(reader, registry: registry).DownloadDocument(f.Case.Id, document.Id, default));
+        Assert.Equal(providerReads + 2, wire.FileReads);
+
+        // The document retains its identity when the original uploader is removed.
+        Assert.Equal(1, await f.Db.ClientCaseDocuments.Where(d => d.Id == document.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(d => d.UploadedByUserId, (int?)null)));
+        await AssertDocumentBytesAsync(await DownloadAsync());
+
+        wire.ReadBytes = Assert.IsType<byte[]>(wire.SavedBytes).ToArray();
+        wire.ReadBytes[0] ^= 1;
+        await AssertUnavailableAsync();
+        wire.ReadBytes = null;
+
+        var originalAccount = wire.AccountUid;
+        wire.BeforeRead = () => { wire.AccountUid = "8888"; return Task.CompletedTask; };
+        await AssertUnavailableAsync();
+        wire.AccountUid = originalAccount;
+
+        var changedVersion = Guid.NewGuid();
+        wire.BeforeRead = () => ChangeBindingAsync(changedVersion);
+        await AssertUnavailableAsync();
+        wire.BeforeRead = null;
+        var links = wire.DownloadLinks;
+        await AssertUnavailableAsync();
+        Assert.Equal(links, wire.DownloadLinks);
+        await ChangeBindingAsync(binding.Version);
+
+        wire.BeforeRead = () => f.Db.RolePermissions.Where(p => p.RoleId == role.Id && p.Section == RolePermissionCatalog.Cases)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.CanView, false));
+        await AssertUnavailableAsync();
+        Assert.IsType<ForbidResult>(await DownloadAsync());
+
+        Task<IActionResult> DownloadAsync() => f.Controller(reader, registry: registry).DownloadDocumentById(document.Id, default);
+
+        async Task AssertUnavailableAsync() => Assert.Equal(503, Assert.IsType<ObjectResult>(await DownloadAsync()).StatusCode);
+
+        Task<int> ChangeBindingAsync(Guid version) => f.Db.CaseYandexFolderBindings.Where(b => b.ClientCaseId == f.Case.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(b => b.Version, version));
+
+        static async Task AssertDocumentBytesAsync(IActionResult result)
+        {
+            var file = Assert.IsType<FileStreamResult>(result);
+            Assert.Equal("evidence.txt", file.FileDownloadName);
+            Assert.True(file.EnableRangeProcessing);
+            await using var stream = file.FileStream;
+            using var bytes = new MemoryStream();
+            await stream.CopyToAsync(bytes);
+            Assert.Equal("owned case bytes"u8.ToArray(), bytes.ToArray());
+        }
+    }
+
     [Fact]
     public async Task ModelFixtureClonesKeepSeedsRootsAndRecreatedFaultInterceptorsIndependent()
     {
@@ -4206,14 +4415,17 @@ public sealed class ManagedCaseDocumentUploadServiceTests : IClassFixture<Curren
         private string? ConnectionString { get; init; }
         private bool RetainPostgresConnection { get; init; }
 
-        public CasesV2Controller Controller(User? actor = null, PaymentContext? scope = null, ICaseDocumentStorage? caseFiles = null)
+        public CasesV2Controller Controller(User? actor = null, PaymentContext? scope = null,
+            ICaseDocumentStorage? caseFiles = null, IStorageProviderRegistry? registry = null)
         {
             var db = scope ?? Db;
-            var policies = new StoragePolicyService(Monitor, Registry);
-            var storage = scope is null ? Storage : new StorageObjectService(db, policies, Registry, Monitor);
-            var managed = scope is null ? Managed : new ManagedCaseDocumentUploadService(db, storage,
+            var providers = registry ?? Registry;
+            var ownServices = scope is not null || registry is not null;
+            var policies = new StoragePolicyService(Monitor, providers);
+            var storage = ownServices ? new StorageObjectService(db, policies, providers, Monitor) : Storage;
+            var managed = ownServices ? new ManagedCaseDocumentUploadService(db, storage,
                 new ProductStorageBindingService(db, policies), Environment, Configuration, Monitor,
-                new StorageStageCapacityService(db, Registry, Monitor, Environment, Configuration));
+                new StorageStageCapacityService(db, providers, Monitor, Environment, Configuration)) : Managed;
             return new(db, Environment, caseDocumentStorage: caseFiles ?? CaseStorage, configuration: Configuration,
                 managedCaseUploads: managed, productStorageReader: new ProductStorageReader(db, storage, Monitor),
                 caseUploadStatusReader: new CaseDocumentUploadStatusReader(db, Monitor))
@@ -4431,13 +4643,13 @@ public sealed class ManagedCaseDocumentUploadServiceTests : IClassFixture<Curren
         }
         public async Task<ActionResult<ClientCaseDocumentDto>> Upload(Guid key, string body = "owned case bytes", string name = "evidence.txt",
             string type = "Документ", string status = "Подготовлен", string contentType = "text/plain", string? documentKey = null, int? versionOf = null,
-            int? caseId = null, User? actor = null)
+            int? caseId = null, User? actor = null, Guid? caseFolderBindingVersion = null, IStorageProviderRegistry? registry = null)
         {
-            var controller = Controller(actor);
+            var controller = Controller(actor, registry: registry);
             controller.Request.Headers["X-Upload-Key"] = key.ToString();
             return versionOf.HasValue
-                ? await controller.UploadDocumentVersionById(versionOf.Value, CreateFile(body, name, contentType), type, status, CancellationToken.None)
-                : await controller.UploadDocument(caseId ?? Case.Id, CreateFile(body, name, contentType), type, status, documentKey, CancellationToken.None);
+                ? await controller.UploadDocumentVersionById(versionOf.Value, CreateFile(body, name, contentType), type, status, CancellationToken.None, caseFolderBindingVersion)
+                : await controller.UploadDocument(caseId ?? Case.Id, CreateFile(body, name, contentType), type, status, documentKey, CancellationToken.None, caseFolderBindingVersion);
         }
         public Task<ActionResult<ClientCaseDocumentDto>> GenerateTemplateHttp(Guid key)
         {

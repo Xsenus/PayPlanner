@@ -14,6 +14,10 @@ public interface IProductStorageReader
 {
     Task<ProductStorageReadResult> OpenReadAsync(string source, long fileId, string logicalName,
         string contentType, CancellationToken cancellationToken);
+
+    Task<ProductStorageReadResult> OpenCaseDocumentReadAsync(int caseId, int documentId, string logicalName,
+        string contentType, Func<CancellationToken, Task<bool>> canReadCase, CancellationToken ct)
+        => OpenReadAsync(LegacyStorageSources.CaseDocuments, documentId, logicalName, contentType, ct);
 }
 
 public sealed class ProductStorageReader(
@@ -21,8 +25,19 @@ public sealed class ProductStorageReader(
     IStorageObjectService storage,
     IOptionsMonitor<StorageOrchestrationOptions> options) : IProductStorageReader
 {
-    public async Task<ProductStorageReadResult> OpenReadAsync(string source, long fileId, string logicalName,
+    private sealed record CaseReadScope(int CaseId, int DocumentId, Func<CancellationToken, Task<bool>> CanReadCase);
+
+    public Task<ProductStorageReadResult> OpenReadAsync(string source, long fileId, string logicalName,
         string contentType, CancellationToken cancellationToken)
+        => OpenReadCoreAsync(source, fileId, logicalName, contentType, null, cancellationToken);
+
+    public Task<ProductStorageReadResult> OpenCaseDocumentReadAsync(int caseId, int documentId, string logicalName,
+        string contentType, Func<CancellationToken, Task<bool>> canReadCase, CancellationToken ct)
+        => OpenReadCoreAsync(LegacyStorageSources.CaseDocuments, documentId, logicalName, contentType,
+            new(caseId, documentId, canReadCase), ct);
+
+    private async Task<ProductStorageReadResult> OpenReadCoreAsync(string source, long fileId, string logicalName,
+        string contentType, CaseReadScope? caseScope, CancellationToken cancellationToken)
     {
         var dataClass = LegacyStorageSources.GetDataClass(source);
         if (fileId <= 0)
@@ -51,6 +66,14 @@ public sealed class ProductStorageReader(
             return new(ProductStorageReadStatus.Unavailable);
 
         var file = await storage.OpenReadAsync(objectId, cancellationToken);
+        var usingCaseFolder = false;
+        if (file is null && binding is not null && caseScope is not null && storage is StorageObjectService managedStorage
+            && await caseScope.CanReadCase(cancellationToken))
+        {
+            usingCaseFolder = true;
+            file = await managedStorage.OpenVerifiedCaseFolderReadAsync(objectId, entry.Version, caseScope.CaseId,
+                caseScope.DocumentId, expectedName, expectedContentType, cancellationToken);
+        }
         if (file is null) return new(ProductStorageReadStatus.Unavailable);
         var handedOff = false;
         try
@@ -73,7 +96,7 @@ public sealed class ProductStorageReader(
                 current = current.Where(item => db.StorageProductBindings.Any(pointer => pointer.Source == source
                     && pointer.SourceId == fileId && pointer.StorageObjectId == objectId && pointer.Version == expectedBindingVersion));
             }
-            if (!await current.AnyAsync(cancellationToken))
+            if (!await current.AnyAsync(cancellationToken) || usingCaseFolder && !await caseScope!.CanReadCase(cancellationToken))
                 return new(ProductStorageReadStatus.Unavailable);
             handedOff = true;
             return new(ProductStorageReadStatus.Available, file);

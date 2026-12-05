@@ -15,14 +15,16 @@ internal static class StorageCapacityAdmission
 
     internal sealed record Observation(IReadOnlyDictionary<string, StorageCapacityResource> Resources, string? Error, long Epoch);
     internal sealed record Debt(IReadOnlyList<StorageCapacityDemand> Demands, string? Error);
-    internal sealed record PendingCopyGroup(string? ProviderKey, string? ConnectionId, long Invalid, decimal? Bytes);
+    internal sealed record PendingCopyGroup(string? ProviderKey, string? ConnectionId, long Invalid, decimal? Bytes,
+        bool HasBoundCaseFolderCopy);
 
     public static string ResourceKey(string provider, string? connection)
         => JsonSerializer.Serialize(new[] { provider.ToLowerInvariant(), connection });
 
     private static IQueryable<StorageOperation> PendingCopies(PaymentContext db)
         => db.StorageOperations.AsNoTracking().Where(o =>
-            (o.OperationType == StorageOperationTypes.Replicate || o.OperationType == StorageOperationTypes.Repair)
+            (o.OperationType == StorageOperationTypes.Replicate || o.OperationType == StorageOperationTypes.Repair
+                || o.OperationType == StorageOperationTypes.ReplicateCaseFolder)
             && o.Status != StorageOperationStatuses.Succeeded && o.Status != StorageOperationStatuses.DeadLetter);
 
     private static IQueryable<StorageCapacityReservation> PendingReservations(PaymentContext db)
@@ -108,6 +110,10 @@ internal static class StorageCapacityAdmission
             demands.Add(new(resource, bytes, "copy-debt:" + resource));
             demands.Add(new(SpoolKey, bytes, "spool-debt:" + resource));
         }
+        if (groups.Any(group => group.HasBoundCaseFolderCopy)
+            && !await CheckBoundCopyAuthorityAsync(db, resources, ct))
+            return new([], "Pending case folder copy has invalid or changed capacity authority.");
+
         var reserved = await PendingReservations(db).TagWith("storage-capacity-pending-reservations")
             .GroupBy(r => new { r.ResourceKey, r.GroupId })
             .Select(group => new
@@ -134,6 +140,38 @@ internal static class StorageCapacityAdmission
         return new(demands, null);
     }
 
+    private static async Task<bool> CheckBoundCopyAuthorityAsync(PaymentContext db,
+        IReadOnlyDictionary<string, StorageCapacityResource> resources, CancellationToken ct)
+    {
+        // The released row is a receipt for the account that assumed this copy's
+        // debt. It was released when the object and copy were committed together.
+        const string yandexResourcePrefix = "[\"yandex-disk\",";
+        var receipts = db.StorageCapacityReservations.AsNoTracking().Where(r =>
+            r.Status == StorageCapacityReservationStatuses.Released && r.ReleasedAt != null
+            && r.ResourceKey.StartsWith(yandexResourcePrefix)
+            && r.IdempotencyKey.StartsWith("write:case-document:") && r.IdempotencyKey.EndsWith(":capacity"));
+        var authorities = await (from copy in PendingCopies(db).TagWith("storage-capacity-case-folder-authority")
+                                 where copy.OperationType == StorageOperationTypes.ReplicateCaseFolder
+                                 join receipt in receipts on new { ObjectId = copy.StorageObjectId, copy.IdempotencyKey }
+                                     equals new { receipt.ObjectId, IdempotencyKey = receipt.IdempotencyKey.Replace(":capacity", ":yandex-disk") }
+                                     into matchingReceipts
+                                 from receipt in matchingReceipts.DefaultIfEmpty()
+                                 select new
+                                 {
+                                     copy.ConnectionId,
+                                     ResourceKey = receipt == null ? null : receipt.ResourceKey,
+                                     GroupId = receipt == null ? null : receipt.GroupId,
+                                     Invalid = copy.ProviderKey != "yandex-disk" || receipt == null
+                                         || copy.StorageObjectGeneration == null || copy.StorageObjectGeneration.SizeBytes != receipt.Bytes
+                                 })
+            .Distinct().OrderBy(row => row.ConnectionId).ThenBy(row => row.ResourceKey).ThenBy(row => row.GroupId)
+            .ThenBy(row => row.Invalid).Take(MaximumResources + 1).ToArrayAsync(ct);
+        return authorities.Length is > 0 and <= MaximumResources && authorities.All(row =>
+            !row.Invalid && !string.IsNullOrWhiteSpace(row.ConnectionId) && !string.IsNullOrWhiteSpace(row.GroupId)
+            && row.ResourceKey is not null && row.ResourceKey == ResourceKey("yandex-disk", row.ConnectionId)
+            && resources.TryGetValue(row.ResourceKey, out var observed) && observed.GroupId == row.GroupId);
+    }
+
     // One shared SQL projection for scheduling and checkpoint verification.
     // The queue stays in SQL; only at most 41 destination groups are returned.
     internal static Task<PendingCopyGroup[]> ReadPendingCopyGroupsAsync(PaymentContext db, CancellationToken ct)
@@ -145,7 +183,8 @@ internal static class StorageCapacityAdmission
                 g.Key.ConnectionId,
                 g.LongCount(o => o.StorageObjectGeneration == null || o.StorageObjectGeneration.SizeBytes < 0
                     || o.IdempotencyKey == "" || o.IdempotencyKey.Trim() == ""),
-                g.Sum(o => (decimal?)o.StorageObjectGeneration!.SizeBytes)))
+                g.Sum(o => (decimal?)o.StorageObjectGeneration!.SizeBytes),
+                g.LongCount(o => o.OperationType == StorageOperationTypes.ReplicateCaseFolder) > 0))
             .Take(MaximumResources + 1).ToArrayAsync(ct);
 
     // Must be executed inside the same serializable transaction as new durable

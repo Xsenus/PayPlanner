@@ -39,7 +39,7 @@ internal static class StorageUploadCapacityReservations
     public static async Task<(Ticket? Ticket, string? Error)> PrepareAsync(PaymentContext db,
         IStorageProviderRegistry providers, IOptionsMonitor<StorageOrchestrationOptions> options,
         StoragePolicyEvaluation policy, StorageObjectWriteRequest request, string key,
-        Guid proposedObjectId, string proposedLocator, CancellationToken ct)
+        Guid proposedObjectId, string proposedLocator, CancellationToken ct, CaseFolderUploadTarget? caseFolder = null)
     {
         if (request.ExpectedSizeBytes is not { } size || size < 0
             || request.ExpectedSha256 is not { Length: 64 } sha
@@ -89,6 +89,9 @@ internal static class StorageUploadCapacityReservations
             || resource.ObservedAt > checkedAt || checkedAt - resource.ObservedAt > TimeSpan.FromMinutes(1)))
             return (null, "Upload capacity authority is unavailable.");
         var groups = amounts.Keys.ToDictionary(key => key, key => observed.Resources[key].GroupId, StringComparer.Ordinal);
+        if (caseFolder is not null && groups.GetValueOrDefault(StorageCapacityAdmission.ResourceKey("yandex-disk", caseFolder.Location.ConnectionId))
+            != YandexDiskStorageProvider.CapacityGroupId(caseFolder.Location.AccountUid))
+            return (null, "Case folder capacity belongs to a different Disk account.");
         var existing = await db.StorageCapacityReservations.AsNoTracking()
             .Where(r => r.IdempotencyKey == key).Take(41).ToArrayAsync(ct);
         if (existing.Length > 0)

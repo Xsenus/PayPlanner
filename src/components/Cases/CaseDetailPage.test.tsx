@@ -11,7 +11,7 @@ import { StrictMode, useState } from 'react';
 function detailViewStateKey(caseId: number) {
   return `pp.case-detail.${caseId}.view.v2.${encodeURIComponent(captureAuthSessionIdentity().actor!)}`;
 }
-import { apiService, type ContactDirectoryItemDto } from '../../services/api';
+import { apiService, type CaseYandexDiskListingDto, type ContactDirectoryItemDto } from '../../services/api';
 import type { ClientCase, ClientCaseRelatedParty, ClientCaseCourtEvent, ClientCaseDocument, ClientCaseWorkOrder, ClientCaseCourtComplaint, ExternalWorkOrderApprovalPreview, ExternalWorkOrderApprovalStatus } from '../../types';
 import type { TaskJournalItem } from '../../utils/taskJournalStore';
 import { CaseDetailPage, CourtSourceProvenance, type CaseDetailNavigation } from './CaseDetailPage';
@@ -96,6 +96,11 @@ vi.mock('../../services/api', () => ({
     getLegalEntityDirectoryPage: vi.fn(),
     getContacts: vi.fn(),
     getCaseDocuments: vi.fn(),
+    getCaseYandexDiskFolder: vi.fn(),
+    getCaseYandexDiskBindingOptions: vi.fn(),
+    bindCaseYandexDiskFolder: vi.fn(),
+    listCaseYandexDiskFolder: vi.fn(),
+    downloadCaseYandexDiskFile: vi.fn(),
     getPendingCaseDocumentUploads: vi.fn(),
     retireCaseDocumentUpload: vi.fn(),
     getCaseDocumentUploadStates: vi.fn(),
@@ -2200,6 +2205,352 @@ describe('CaseDetailPage', () => {
     await act(async () => { reject(new Error('Late failure')); });
     expect(screen.getByText('Заявление.docx')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  describe('bound Yandex folder', () => {
+    const version = 'e2f3bf04-8481-4f6c-8968-882ca2a1937c';
+    const folderName = 'Папка дела на Яндекс.Диске';
+    const checkedLabel = 'Папка проверена';
+    const firstCheck = '2026-12-01T08:01:00+00:00';
+    const nextCheck = '2026-12-01T08:02:00+00:00';
+    const listing = (path: string, items: CaseYandexDiskListingDto['page']['items'], offset = 0, total = items.length): CaseYandexDiskListingDto =>
+      ({ bindingVersion: version, page: { path, items, offset, total, limit: 100 } });
+
+    beforeEach(() => {
+      vi.mocked(apiService.getCaseYandexDiskFolder).mockReset().mockResolvedValue({ version });
+      vi.mocked(apiService.listCaseYandexDiskFolder).mockReset();
+      vi.mocked(apiService.downloadCaseYandexDiskFile).mockReset();
+    });
+
+    async function openDocuments() {
+      await screen.findByText('ЗЕМЦОВ - банкротство');
+      fireEvent.click(screen.getByRole('button', { name: 'Документы' }));
+      return within(await screen.findByRole('region', { name: folderName }));
+    }
+
+    it('keeps the selected file and exact folder version through a retried upload', async () => {
+      vi.mocked(apiService.listCaseYandexDiskFolder)
+        .mockResolvedValueOnce(listing('', []))
+        .mockResolvedValueOnce({
+          ...listing('', [{ name: 'копия.txt', path: 'копия.txt', type: 'file' }]),
+          checkedAt: nextCheck,
+        });
+      vi.mocked(apiService.uploadCaseDocument).mockRejectedValueOnce(new Error('HTTP 503 Service Unavailable - {"message":"Подтверждаем копию."}'));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+      const panel = await openDocuments();
+      expect(panel.queryByLabelText('Файл для папки дела')).toBeNull();
+      fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+      const input = await panel.findByLabelText('Файл для папки дела');
+      const file = new File(['test document'], 'копия.txt', { type: 'text/plain' });
+      fireEvent.change(input, { target: { files: [file] } });
+      fireEvent.click(panel.getByRole('button', { name: 'Загрузить в папку дела' }));
+      expect((await panel.findByRole('alert')).textContent).toContain('Подтверждаем копию');
+      expect(apiService.listCaseYandexDiskFolder).toHaveBeenCalledTimes(1);
+      const reads = vi.mocked(apiService.getCaseDocuments).mock.calls.length;
+      fireEvent.click(panel.getByRole('button', { name: 'Загрузить в папку дела' }));
+      expect(await panel.findByText('Документ добавлен в дело.')).toBeTruthy();
+      expect(await panel.findByRole('button', { name: 'Скачать файл копия.txt' })).toBeTruthy();
+      expect(apiService.listCaseYandexDiskFolder).toHaveBeenCalledTimes(2);
+      expect(apiService.listCaseYandexDiskFolder).toHaveBeenLastCalledWith(15, '', 100, 0, expect.any(AbortSignal));
+      expect(apiService.uploadCaseDocument).toHaveBeenCalledTimes(2);
+      expect(apiService.uploadCaseDocument).toHaveBeenNthCalledWith(1, 15, file, { caseFolderBindingVersion: version });
+      expect(apiService.uploadCaseDocument).toHaveBeenNthCalledWith(2, 15, file, { caseFolderBindingVersion: version });
+      await waitFor(() => expect(vi.mocked(apiService.getCaseDocuments).mock.calls.length).toBeGreaterThan(reads));
+    });
+
+    it('browses only direct relative folders and bounded pages for a read-only case viewer', async () => {
+      const path = 'Документы';
+      const subfolder = 'عقود ١';
+      const subpath = `${path}/${subfolder}`;
+      const root = {
+        ...listing('', [
+          { name: path, path, type: 'dir' },
+          { name: 'Копия.pdf', path: 'Копия.pdf', type: 'file' },
+          { name: 'Чужая папка', path: '../Чужая папка', type: 'dir' },
+        ], 0, 101),
+        checkedAt: firstCheck,
+      };
+      vi.mocked(apiService.listCaseYandexDiskFolder)
+        .mockResolvedValueOnce(root)
+        .mockResolvedValueOnce(listing(path, [{ name: subfolder, path: subpath, type: 'dir' }]))
+        .mockResolvedValueOnce(listing(subpath, [{ name: 'عقد.pdf', path: `${subpath}/عقد.pdf`, type: 'file' }]))
+        .mockResolvedValueOnce(listing(path, [{ name: subfolder, path: subpath, type: 'dir' }]))
+        .mockResolvedValueOnce(root)
+        .mockResolvedValueOnce({
+          ...listing('', [{ name: 'Последний.pdf', path: 'Последний.pdf', type: 'file' }], 100, 101),
+          checkedAt: nextCheck,
+        })
+        .mockResolvedValueOnce(root);
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit={false} canSendToYandexDisk={false} />);
+      const panel = await openDocuments();
+      expect(apiService.getCaseYandexDiskFolder).not.toHaveBeenCalled();
+      expect(apiService.listCaseYandexDiskFolder).not.toHaveBeenCalled();
+      fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+      await panel.findByText('Копия.pdf');
+      expect(panel.queryByLabelText('Файл для папки дела')).toBeNull();
+      expect(panel.getByText(checkedLabel).querySelector('time')?.dateTime).toBe(firstCheck);
+      expect(panel.getByRole('button', { name: 'Скачать файл Копия.pdf' })).toBeTruthy();
+      expect(panel.queryByRole('button', { name: 'Чужая папка' })).toBeNull();
+      fireEvent.click(panel.getByRole('button', { name: path }));
+      const openSubfolder = await panel.findByRole('button', { name: subfolder });
+      expect(panel.queryByText(checkedLabel)).toBeNull();
+      fireEvent.click(openSubfolder);
+      await panel.findByText('عقد.pdf');
+      fireEvent.click(panel.getByRole('button', { name: 'На уровень выше' }));
+      await panel.findByRole('button', { name: subfolder });
+      fireEvent.click(panel.getByRole('button', { name: 'На уровень выше' }));
+      fireEvent.click(await panel.findByRole('button', { name: 'Следующая страница' }));
+      await panel.findByText('Последний.pdf');
+      expect(panel.getByText(checkedLabel).querySelector('time')?.dateTime).toBe(nextCheck);
+      expect(panel.getByRole('button', { name: 'Следующая страница' })).toHaveProperty('disabled', true);
+      fireEvent.click(panel.getByRole('button', { name: 'Предыдущая страница' }));
+      await panel.findByText('Копия.pdf');
+      expect(apiService.getCaseYandexDiskFolder).toHaveBeenCalledExactlyOnceWith(15, expect.any(AbortSignal));
+      expect(vi.mocked(apiService.listCaseYandexDiskFolder).mock.calls.map(call => call.slice(0, 4))).toEqual([
+        [15, '', 100, 0], [15, path, 100, 0], [15, subpath, 100, 0], [15, path, 100, 0],
+        [15, '', 100, 0], [15, '', 100, 100], [15, '', 100, 0],
+      ]);
+    });
+
+    it.each(['success', 'close', 'binding'])('keeps a download tied to the current case page and file on %s', async outcome => {
+      const name = 'Акт #1.pdf';
+      const blob = new Blob(['synthetic file bytes'], { type: 'application/octet-stream' });
+      const root = listing('', [
+        { name, path: name, type: 'file' },
+        { name: 'Чужой.pdf', path: '../Чужой.pdf', type: 'file' },
+      ]);
+      vi.mocked(apiService.listCaseYandexDiskFolder).mockResolvedValueOnce(root);
+      const createUrl = vi.fn(() => 'blob:case-folder-test');
+      const old = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
+      Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createUrl });
+      const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+      onTestFinished(() => {
+        click.mockRestore();
+        if (old) Object.defineProperty(URL, 'createObjectURL', old);
+        else Reflect.deleteProperty(URL, 'createObjectURL');
+      });
+      const fetchFile = vi.mocked(apiService.downloadCaseYandexDiskFile);
+      let finish!: (file: { blob: Blob; fileName: string }) => void;
+      fetchFile.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      if (outcome === 'binding') fetchFile.mockRejectedValueOnce(new Error('HTTP 409 Conflict'));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit={false} canSendToYandexDisk={false} />);
+      const panel = await openDocuments();
+      fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+      const button = await panel.findByRole('button', { name: `Скачать файл ${name}` });
+      expect(panel.queryByRole('button', { name: 'Скачать файл Чужой.pdf' })).toBeNull();
+      fireEvent.click(button);
+      expect(fetchFile).toHaveBeenCalledExactlyOnceWith(15, version, name, expect.any(AbortSignal));
+      expect(button).toHaveProperty('disabled', true);
+      if (outcome === 'close') {
+        fireEvent.click(panel.getByRole('button', { name: 'Закрыть папку' }));
+        expect(fetchFile.mock.calls[0][3].aborted).toBe(true);
+      }
+      await act(async () => { finish({ blob, fileName: name }); });
+      if (outcome === 'close') {
+        expect(createUrl).not.toHaveBeenCalled();
+        expect(click).not.toHaveBeenCalled();
+        return;
+      }
+      expect(createUrl).toHaveBeenCalledExactlyOnceWith(blob);
+      expect(click).toHaveBeenCalledOnce();
+      if (outcome === 'binding') {
+        fireEvent.click(button);
+        expect((await panel.findByRole('alert')).textContent).toContain('Привязка папки дела изменилась');
+        expect(panel.queryByText(name)).toBeNull();
+        expect(click).toHaveBeenCalledOnce();
+      }
+    });
+
+    it('shows a safe empty binding state without requesting resources', async () => {
+      vi.mocked(apiService.getCaseYandexDiskFolder).mockRejectedValueOnce(new Error('HTTP 404 Not Found'));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      const panel = await openDocuments();
+      fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+      expect((await panel.findByRole('alert')).textContent).toContain('не привязана или недоступна');
+      expect(apiService.listCaseYandexDiskFolder).not.toHaveBeenCalled();
+    });
+
+    it('does not list resources when access changes during the binding read', async () => {
+      let finish!: (value: { version: string }) => void;
+      vi.mocked(apiService.getCaseYandexDiskFolder).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      const panel = await openDocuments();
+      fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+      const signal = vi.mocked(apiService.getCaseYandexDiskFolder).mock.calls[0][1];
+      vi.mocked(apiService.getCaseV2).mockRejectedValue(new Error('HTTP 403 Forbidden'));
+      fireEvent(window, new CustomEvent(USER_NOTIFICATIONS_EVENT, {
+        detail: { source: 'realtime', reason: 'role-permissions-changed' },
+      }));
+      expect(signal.aborted).toBe(true);
+      expect(screen.queryByRole('region', { name: folderName })).toBeNull();
+      await act(async () => { finish({ version }); });
+      expect(apiService.listCaseYandexDiskFolder).not.toHaveBeenCalled();
+    });
+
+    it.each([403, 409, 200])('discards the previous page on HTTP %s or a mismatched binding', async status => {
+      vi.mocked(apiService.listCaseYandexDiskFolder).mockResolvedValueOnce({
+        ...listing('', [{ name: 'Исходный.pdf', path: 'Исходный.pdf', type: 'file' }], 0, 101),
+        checkedAt: firstCheck,
+      });
+      if (status === 200) {
+        vi.mocked(apiService.listCaseYandexDiskFolder).mockResolvedValueOnce({
+          ...listing('', [{ name: 'Другая привязка.pdf', path: 'Другая привязка.pdf', type: 'file' }], 100, 101),
+          bindingVersion: '56e6b813-8bda-433e-828e-08dcfbdd98b6',
+          checkedAt: nextCheck,
+        });
+      } else {
+        vi.mocked(apiService.listCaseYandexDiskFolder).mockRejectedValueOnce(new Error(`HTTP ${status} Changed`));
+      }
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      const panel = await openDocuments();
+      fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+      await panel.findByText('Исходный.pdf');
+      expect(panel.getByText(checkedLabel)).toBeTruthy();
+      fireEvent.click(panel.getByRole('button', { name: 'Следующая страница' }));
+      expect(panel.queryByText('Исходный.pdf')).toBeNull();
+      expect(panel.queryByText(checkedLabel)).toBeNull();
+      expect((await panel.findByRole('alert')).textContent).toContain(status === 403 ? 'Нет доступа' : 'Привязка папки дела изменилась');
+      expect(panel.queryByText('Другая привязка.pdf')).toBeNull();
+      expect(panel.queryByText(checkedLabel)).toBeNull();
+    });
+
+    it.each(['case', 'access', 'session', 'close'])('aborts a pending page and ignores its contents after %s changes', async boundary => {
+      const session = documentCopyTestSession(); onTestFinished(() => session.restore());
+      let finish!: (value: CaseYandexDiskListingDto) => void;
+      vi.mocked(apiService.listCaseYandexDiskFolder)
+        .mockResolvedValueOnce({
+          ...listing('', [{ name: 'Исходный.pdf', path: 'Исходный.pdf', type: 'file' }], 0, 101),
+          checkedAt: firstCheck,
+        })
+        .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const props = { caseId: 15, onBack: vi.fn(), caseAccessKey: 'old' };
+      const view = render(<CaseDetailPage {...props} />);
+      const panel = await openDocuments();
+      fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+      await panel.findByText('Исходный.pdf');
+      expect(panel.getByText(checkedLabel)).toBeTruthy();
+      fireEvent.click(panel.getByRole('button', { name: 'Следующая страница' }));
+      expect(panel.queryByText('Исходный.pdf')).toBeNull();
+      expect(panel.queryByText(checkedLabel)).toBeNull();
+      const signal = vi.mocked(apiService.listCaseYandexDiskFolder).mock.calls[1][4];
+      if (boundary === 'close') fireEvent.click(panel.getByRole('button', { name: 'Закрыть папку' }));
+      else if (boundary === 'case') {
+        vi.mocked(apiService.getCaseV2).mockResolvedValue(createCase({ id: 16, title: 'Другое дело' }));
+        view.rerender(<CaseDetailPage {...props} caseId={16} />);
+      } else if (boundary === 'access') {
+        vi.mocked(apiService.getCaseV2).mockRejectedValue(new Error('HTTP 403 Forbidden'));
+        view.rerender(<CaseDetailPage {...props} caseAccessKey="revoked" />);
+      } else {
+        session.replace('logout');
+        view.rerender(<CaseDetailPage {...props} />);
+      }
+      expect(signal.aborted).toBe(true);
+      await act(async () => {
+        finish({
+          ...listing('', [{ name: 'Чужой ответ.pdf', path: 'Чужой ответ.pdf', type: 'file' }], 100, 101),
+          checkedAt: nextCheck,
+        });
+      });
+      expect(screen.queryByText('Исходный.pdf')).toBeNull();
+      expect(screen.queryByText('Чужой ответ.pdf')).toBeNull();
+      expect(screen.queryByText(checkedLabel)).toBeNull();
+      expect(apiService.listCaseYandexDiskFolder).toHaveBeenCalledTimes(2);
+    });
+
+    describe('binding form', () => {
+      const connections = [{ id: 'fixture-disk', name: 'Тестовый диск', rootPath: 'disk:/Клиенты' }];
+      const freshVersion = '56e6b813-8bda-433e-828e-08dcfbdd98b6';
+      const path = 'Клиент/عقود + #/  ';
+
+      beforeEach(() => {
+        vi.mocked(apiService.getCaseYandexDiskBindingOptions).mockReset();
+        vi.mocked(apiService.bindCaseYandexDiskFolder).mockReset();
+      });
+
+      async function openBinding(panel: ReturnType<typeof within>) {
+        fireEvent.click(panel.getByRole('button', { name: 'Настроить привязку папки' }));
+        const form = within(await panel.findByRole('form', { name: 'Привязка папки Яндекс.Диска' }));
+        await form.findByLabelText('Путь к существующей папке');
+        return form;
+      }
+
+      function chooseFolder(form: ReturnType<typeof within>, selectedPath: string) {
+        fireEvent.change(form.getByLabelText('Подключение Яндекс.Диска'), { target: { value: 'fixture-disk' } });
+        fireEvent.change(form.getByLabelText('Путь к существующей папке'), { target: { value: selectedPath } });
+      }
+
+      it.each([
+        { failure: new Error('HTTP 409 Conflict'), message: 'подтвердите выбор заново' },
+        { failure: new TypeError('Failed to fetch'), message: 'Не удалось подтвердить изменение' },
+      ])('keeps the selected folder explicit and refreshes version only after $message', async ({ failure, message }) => {
+        vi.mocked(apiService.getCaseYandexDiskBindingOptions)
+          .mockResolvedValueOnce({ version: null, connections })
+          .mockResolvedValueOnce({ version: freshVersion, connections });
+        vi.mocked(apiService.bindCaseYandexDiskFolder)
+          .mockRejectedValueOnce(failure)
+          .mockResolvedValueOnce({ version });
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit canBindYandexDiskFolder />);
+        const panel = await openDocuments();
+        expect(apiService.getCaseYandexDiskBindingOptions).not.toHaveBeenCalled();
+        const form = await openBinding(panel);
+        expect(form.getByLabelText('Подключение Яндекс.Диска')).toHaveProperty('value', '');
+        expect(form.getByLabelText('Путь к существующей папке')).toHaveProperty('value', '');
+        const submit = form.getByRole('button', { name: 'Привязать папку' });
+        expect(submit).toHaveProperty('disabled', true);
+        chooseFolder(form, '../Соседнее дело');
+        expect(submit).toHaveProperty('disabled', true);
+        expect(apiService.bindCaseYandexDiskFolder).not.toHaveBeenCalled();
+        chooseFolder(form, path);
+        fireEvent.click(submit);
+        expect((await form.findByRole('alert')).textContent).toContain(message);
+        expect(apiService.bindCaseYandexDiskFolder).toHaveBeenCalledExactlyOnceWith(15, {
+          connectionId: 'fixture-disk', folderPath: path, expectedVersion: null,
+        }, expect.any(AbortSignal));
+        expect(apiService.getCaseYandexDiskBindingOptions).toHaveBeenCalledTimes(1);
+        expect(form.queryByRole('button', { name: 'Заменить привязку' })).toBeNull();
+
+        fireEvent.click(form.getByRole('button', { name: 'Обновить сведения о привязке' }));
+        const replace = await form.findByRole('button', { name: 'Заменить привязку' });
+        expect(replace).toHaveProperty('disabled', true);
+        expect(form.getByLabelText('Подключение Яндекс.Диска')).toHaveProperty('value', '');
+        expect(form.getByLabelText('Путь к существующей папке')).toHaveProperty('value', '');
+        chooseFolder(form, path);
+        fireEvent.click(replace);
+        expect(await panel.findByText('Папка привязана.')).toBeTruthy();
+        expect(apiService.bindCaseYandexDiskFolder).toHaveBeenNthCalledWith(2, 15, {
+          connectionId: 'fixture-disk', folderPath: path, expectedVersion: freshVersion,
+        }, expect.any(AbortSignal));
+        expect(apiService.listCaseYandexDiskFolder).not.toHaveBeenCalled();
+      });
+
+      it('withholds editing without both permissions and ignores a save after revocation', async () => {
+        vi.mocked(apiService.getCaseYandexDiskBindingOptions).mockResolvedValue({ version: null, connections });
+        let finish!: (value: { version: string }) => void;
+        vi.mocked(apiService.bindCaseYandexDiskFolder).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+        const props = { caseId: 15, onBack: vi.fn() };
+        const view = render(<CaseDetailPage {...props} canEdit={false} canBindYandexDiskFolder />);
+        let panel = await openDocuments();
+        expect(panel.queryByRole('button', { name: 'Настроить привязку папки' })).toBeNull();
+        view.rerender(<CaseDetailPage {...props} canEdit canBindYandexDiskFolder={false} />);
+        panel = await openDocuments();
+        expect(panel.queryByRole('button', { name: 'Настроить привязку папки' })).toBeNull();
+        expect(apiService.getCaseYandexDiskBindingOptions).not.toHaveBeenCalled();
+
+        view.rerender(<CaseDetailPage {...props} canEdit canBindYandexDiskFolder />);
+        panel = await openDocuments();
+        const form = await openBinding(panel);
+        chooseFolder(form, path);
+        fireEvent.click(form.getByRole('button', { name: 'Привязать папку' }));
+        expect(apiService.bindCaseYandexDiskFolder).toHaveBeenCalledTimes(1);
+        const signal = vi.mocked(apiService.bindCaseYandexDiskFolder).mock.calls[0][2];
+        view.rerender(<CaseDetailPage {...props} canEdit canBindYandexDiskFolder={false} />);
+        expect(signal.aborted).toBe(true);
+        expect(screen.queryByRole('form', { name: 'Привязка папки Яндекс.Диска' })).toBeNull();
+        await act(async () => { finish({ version }); });
+        expect(screen.queryByText('Папка привязана.')).toBeNull();
+        expect(apiService.listCaseYandexDiskFolder).not.toHaveBeenCalled();
+      });
+    });
   });
 
   it('finds canonically equivalent document names without changing their stored names', async () => {

@@ -14,7 +14,7 @@ import { authService, assertAuthSessionIdentity, captureAuthSessionIdentity, Aut
 import { TaskFileUploadAcceptedError } from './taskFileUploadReceipt';
 import { beginCaseDocumentUpload, beginCaseDocumentGeneration, confirmCaseDocumentUpload, confirmPublishedCaseDocumentUploads,
   confirmRetiredCaseDocumentUpload, confirmCompletedCaseDocumentUpload, isCaseDocumentUploadActorCurrent,
-  getUnconfirmedCaseDocumentUploadKeys } from './caseDocumentUploadAttempts';
+  getUnconfirmedCaseDocumentUploadKeys, isCaseFolderBindingVersion } from './caseDocumentUploadAttempts';
 import type { TaskStickerStyles } from '../utils/taskStickerStyles';
 
 export const AUTH_SESSION_EXPIRED_EVENT = 'payplanner:auth-session-expired';
@@ -61,6 +61,7 @@ export interface CaseDocumentUploadState {
   requestedStatus: string | null;
   message: string;
   generation?: CaseDocumentGenerationState | null;
+  caseFolderBindingVersion?: string;
 }
 export interface CaseDocumentUploadPage {
   items: CaseDocumentUploadState[];
@@ -722,6 +723,31 @@ export interface YandexDiskListResponseDto {
   limit: number;
   offset: number;
   total: number;
+}
+
+export interface CaseYandexDiskResourceDto {
+  name: string;
+  path: string;
+  type: 'dir' | 'file';
+  size?: number | null;
+  modified?: string | null;
+}
+
+export interface CaseYandexDiskBindingOptionsDto {
+  version: string | null;
+  connections: { id: string; name: string; rootPath: string }[];
+}
+
+export interface CaseYandexDiskListingDto {
+  bindingVersion: string;
+  checkedAt?: string;
+  page: {
+    path: string;
+    items: CaseYandexDiskResourceDto[];
+    limit: number;
+    offset: number;
+    total: number;
+  };
 }
 
 export interface YandexDiskOperationResultDto {
@@ -3573,6 +3599,36 @@ export class ApiService {
     return this.request<YandexDiskListResponseDto>(`${base}?${query}`);
   }
 
+  async getCaseYandexDiskFolder(caseId: number, signal: AbortSignal) {
+    return this.request<{ version: string }>(`/yandex-disk/cases/${caseId}/folder`, { signal, cache: 'no-store' });
+  }
+
+  async getCaseYandexDiskBindingOptions(caseId: number, signal: AbortSignal) {
+    return this.request<CaseYandexDiskBindingOptionsDto>(`/yandex-disk/cases/${caseId}/folder/binding-options`, {
+      signal, cache: 'no-store',
+    });
+  }
+
+  async bindCaseYandexDiskFolder(
+    caseId: number, binding: { connectionId: string; folderPath: string; expectedVersion: string | null }, signal: AbortSignal,
+  ) {
+    return this.request<{ version: string }>(`/yandex-disk/cases/${caseId}/folder`, {
+      method: 'PUT', body: JSON.stringify(binding), signal, cache: 'no-store',
+    });
+  }
+
+  async listCaseYandexDiskFolder(caseId: number, path: string, limit: number, offset: number, signal: AbortSignal) {
+    const query = new URLSearchParams({ path, limit: String(limit), offset: String(offset) });
+    return this.request<CaseYandexDiskListingDto>(`/yandex-disk/cases/${caseId}/folder/resources?${query}`, {
+      signal, cache: 'no-store',
+    });
+  }
+
+  async downloadCaseYandexDiskFile(caseId: number, expectedVersion: string, path: string, signal: AbortSignal) {
+    const query = new URLSearchParams({ expectedVersion, path });
+    return this.downloadYandexDiskResource(`/yandex-disk/cases/${caseId}/folder/download?${query}`, path, signal);
+  }
+
   async createYandexDiskFolder(path: string, connectionId?: string | null) {
     const url = connectionId ? `/yandex-disk/connections/${encodeURIComponent(connectionId)}/folders` : '/yandex-disk/folders';
     return this.request<YandexDiskOperationResultDto>(url, {
@@ -3623,9 +3679,15 @@ export class ApiService {
     const base = connectionId
       ? `/yandex-disk/connections/${encodeURIComponent(connectionId)}/download`
       : '/yandex-disk/download';
+    return this.downloadYandexDiskResource(`${base}?path=${encodeURIComponent(path)}`, path);
+  }
+
+  private async downloadYandexDiskResource(endpoint: string, path: string, signal?: AbortSignal) {
+    if (signal?.aborted) throw new DOMException('Запрос отменён.', 'AbortError');
     const session = captureAuthSessionIdentity();
-    const url = `${API_BASE_URL}${base}?path=${encodeURIComponent(path)}`;
-    const { response, sessionRefreshed } = await this.fetchWithSessionRefresh(url, {});
+    const { response, sessionRefreshed } = await this.fetchWithSessionRefresh(
+      `${API_BASE_URL}${endpoint}`, signal ? { signal, cache: 'no-store' } : {},
+    );
 
     assertAuthSessionIdentity(session);
     if (!response.ok) {
@@ -3638,6 +3700,7 @@ export class ApiService {
     }
 
     const blob = await response.blob();
+    if (signal?.aborted) throw new DOMException('Запрос отменён.', 'AbortError');
     assertAuthSessionIdentity(session);
     return {
       blob,
@@ -8974,7 +9037,8 @@ export class ApiService {
     };
   }
 
-  async uploadCaseDocument(caseId: number, file: File, payload?: { documentType?: string; status?: string; documentKey?: string }) {
+  async uploadCaseDocument(caseId: number, file: File,
+    payload?: { documentType?: string; status?: string; documentKey?: string; caseFolderBindingVersion?: string }) {
     const form = new FormData();
     form.append('file', file);
     if (payload?.documentType) {
@@ -8986,9 +9050,13 @@ export class ApiService {
     if (payload?.documentKey) {
       form.append('documentKey', payload.documentKey);
     }
-
-    const attempt = beginCaseDocumentUpload(JSON.stringify(['case', API_BASE_URL, caseId, payload?.documentKey ?? '',
-      payload?.documentType?.trim() || 'Документ', payload?.status?.trim() || 'Подготовлен']), file, getAuthToken());
+    const bindingVersion = payload?.caseFolderBindingVersion?.toLowerCase();
+    if (bindingVersion !== undefined) {
+      if (!isCaseFolderBindingVersion(bindingVersion)) throw new Error('Откройте папку дела заново перед загрузкой.');
+      form.append('caseFolderBindingVersion', bindingVersion);
+    }
+    const attempt = beginCaseDocumentUpload(JSON.stringify([bindingVersion ? 'case-folder' : 'case', API_BASE_URL, caseId, payload?.documentKey ?? '',
+      payload?.documentType?.trim() || 'Документ', payload?.status?.trim() || 'Подготовлен', ...(bindingVersion ? [bindingVersion] : [])]), file, getAuthToken());
     let saved: ClientCaseDocument;
     try {
       saved = await this.request<ClientCaseDocument>(`/v2/cases/${caseId}/documents`, {
@@ -8998,6 +9066,7 @@ export class ApiService {
       const recovered = await this.recoverCaseDocumentUpload(caseId, attempt.key, file, error, {
         documentKey: payload?.documentKey?.trim() || null,
         documentType: payload?.documentType?.trim() || 'Документ', status: payload?.status?.trim() || 'Подготовлен',
+        caseFolderBindingVersion: bindingVersion,
       });
       if (!recovered) throw error;
       saved = recovered;
@@ -9130,7 +9199,7 @@ export class ApiService {
   }
 
   private async recoverCaseDocumentUpload(caseId: number | undefined, uploadKey: string, file: File, error: unknown,
-    expected: { documentKey: string | null; documentType: string; status: string } | null) {
+    expected: { documentKey: string | null; documentType: string; status: string; caseFolderBindingVersion?: string } | null) {
     // A definitive rejection must never turn into success for an earlier file
     // with the same browser metadata. Unknown outcomes require an exact byte proof.
     if (!caseId || !expected || file.size > 25 * 1024 * 1024 || (error instanceof ApiHttpFailure && error.status < 500)) return null;
@@ -9143,6 +9212,7 @@ export class ApiService {
       if (state?.status !== 'uploaded' || state.generation != null || !state.documentId || !state.version || !state.sha256?.match(/^[a-f0-9]{64}$/i)) return null;
       if (state.requestedDocumentKey !== expected.documentKey || state.documentType !== expected.documentType
         || state.requestedStatus !== expected.status || state.fileName !== file.name
+        || state.caseFolderBindingVersion?.toLowerCase() !== expected.caseFolderBindingVersion
         || state.contentType !== (file.type.trim() || 'application/octet-stream') || !state.documentKey) return null;
       const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
       const sha = Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, '0')).join('');

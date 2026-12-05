@@ -39,6 +39,14 @@ public interface IYandexDiskService
         => throw new NotSupportedException();
     Task<YandexDiskListResponseDto> ListAsync(string id, string? path, int limit, int offset, CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
+    Task<IReadOnlyList<CaseYandexDiskConnectionOptionDto>> ListCaseFolderConnectionsAsync(CancellationToken ct)
+        => throw new NotSupportedException();
+    Task<YandexDiskCaseFolderLocation> VerifyCaseFolderAsync(string connectionId, string folder, CancellationToken ct)
+        => throw new NotSupportedException();
+    Task<CaseYandexDiskFolderPageDto> ListCaseFolderAsync(YandexDiskCaseFolderLocation location, string? path, int limit, int offset, CancellationToken ct)
+        => throw new NotSupportedException();
+    Task<YandexDiskStreamDownload> OpenCaseFolderFileAsync(YandexDiskCaseFolderLocation location, string path, CancellationToken ct)
+        => throw new NotSupportedException();
     Task<YandexDiskOperationResultDto> CreateFolderAsync(string id, string? path, CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
     Task<YandexDiskOperationResultDto> CopyAsync(string id, string? fromPath, string? toPath, bool overwrite, CancellationToken cancellationToken = default)
@@ -128,7 +136,7 @@ public sealed class YandexDiskOperationException : Exception
     public bool OutcomeUnknown { get; init; }
 }
 
-public sealed class YandexDiskService : IYandexDiskService
+public sealed partial class YandexDiskService : IYandexDiskService
 {
     private const string OAuthTokenSettingKey = "integrations.yandexDisk.oauthToken";
     private const string RootPathSettingKey = "integrations.yandexDisk.rootPath";
@@ -204,10 +212,7 @@ public sealed class YandexDiskService : IYandexDiskService
             || !totalValue.TryGetInt64(out var total) || total < 0
             || !root.TryGetProperty("used_space", out var usedValue) || usedValue.ValueKind != JsonValueKind.Number
             || !usedValue.TryGetInt64(out var used) || used < 0
-            || !root.TryGetProperty("user", out var user) || user.ValueKind != JsonValueKind.Object
-            || !user.TryGetProperty("uid", out var uidValue) || uidValue.ValueKind != JsonValueKind.String
-            || uidValue.GetString() is not { Length: > 0 and <= 128 } uid
-            || uid.Any(c => c is < '0' or > '9'))
+            || ReadDiskAccountUid(root) is not { } uid)
             throw new YandexDiskOperationException(502, "Яндекс.Диск не подтвердил квоту и владельца диска.");
 
         var current = await LoadConfiguredConnectionAsync(id, cancellationToken, persistLegacySettings: false);
@@ -821,6 +826,19 @@ public sealed class YandexDiskService : IYandexDiskService
         var parentPath = separatorIndex > 0 ? relativePath[..separatorIndex] : string.Empty;
         await EnsureFolderPathAsync(settings, parentPath, cancellationToken);
         var fullPath = BuildFullPath(settings.RootPath, relativePath);
+        await UploadFullPathAsync(settings, fullPath, content, contentType, overwrite, cancellationToken);
+        return BuildResult(relativePath);
+    }
+
+    private async Task UploadFullPathAsync(
+        YandexDiskSettingsState settings,
+        string fullPath,
+        Stream content,
+        string? contentType,
+        bool overwrite,
+        CancellationToken cancellationToken,
+        Func<CancellationToken, Task<bool>>? beforePut = null)
+    {
         var token = settings.OAuthToken!;
         var link = await SendJsonAsync<YandexDiskLinkPayload>(
             HttpMethod.Get,
@@ -834,6 +852,9 @@ public sealed class YandexDiskService : IYandexDiskService
         {
             streamContent.Headers.ContentType = MediaTypeHeaderValue.Parse(contentType);
         }
+
+        if (beforePut is not null && !await beforePut(cancellationToken))
+            throw new YandexDiskOperationException(409, "Привязка папки или право на загрузку изменились.");
 
         try
         {
@@ -852,7 +873,6 @@ public sealed class YandexDiskService : IYandexDiskService
         {
             throw new YandexDiskOperationException(ex.StatusCode, ex.Message) { OutcomeUnknown = true };
         }
-        return BuildResult(relativePath);
     }
 
     public async Task<YandexDiskDownload> DownloadAsync(string? path, CancellationToken cancellationToken = default)
@@ -897,6 +917,17 @@ public sealed class YandexDiskService : IYandexDiskService
     {
         var relativePath = NormalizeRequiredRelativePath(path, "Выберите файл для скачивания.");
         var fullPath = BuildFullPath(settings.RootPath, relativePath);
+        var fileName = Path.GetFileName(relativePath.Replace('\\', '/'));
+        return await OpenReadAtDiskPathAsync(settings, fullPath, fileName, expectedSize: null, cancellationToken);
+    }
+
+    private async Task<YandexDiskStreamDownload> OpenReadAtDiskPathAsync(
+        YandexDiskSettingsState settings,
+        string fullPath,
+        string fileName,
+        long? expectedSize,
+        CancellationToken cancellationToken)
+    {
         var link = await SendJsonAsync<YandexDiskLinkPayload>(
             HttpMethod.Get,
             $"{ApiBaseUrl}/resources/download?path={Uri.EscapeDataString(fullPath)}",
@@ -908,6 +939,12 @@ public sealed class YandexDiskService : IYandexDiskService
         {
             await EnsureSuccessAsync(response, cancellationToken);
             var size = response.Content.Headers.ContentLength;
+            if (expectedSize is long verifiedSize)
+            {
+                if (size.HasValue && size != verifiedSize)
+                    throw InvalidCaseFolderResponse();
+                size = verifiedSize;
+            }
             if (size is null)
             {
                 // Chunked downloads do not declare a length. Do not turn an unknown
@@ -919,7 +956,6 @@ public sealed class YandexDiskService : IYandexDiskService
                 size = resource.Size;
             }
             var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-            var fileName = Path.GetFileName(relativePath.Replace('\\', '/'));
             var ownedContent = new Storage.OwnedProviderStream(stream, new DelegateAsyncDisposable(response.Dispose));
             return new YandexDiskStreamDownload(
                 string.IsNullOrWhiteSpace(fileName) ? "yandex-disk-file" : fileName,
@@ -1193,7 +1229,8 @@ public sealed class YandexDiskService : IYandexDiskService
         }
 
         var migrated = new List<YandexDiskConnectionState> { legacy };
-        if (persistLegacySettings) await SaveConnectionsAsync(migrated, cancellationToken);
+        if (persistLegacySettings)
+            await SaveConnectionsAsync(migrated, cancellationToken);
         return migrated;
     }
 

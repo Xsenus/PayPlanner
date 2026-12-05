@@ -63,4 +63,50 @@ describe('case detail read transport', () => {
     expect(String(fetch.mock.calls[0][0])).toMatch(/\/v2\/cases\/court-directory\?includeInactive=true$/);
     expect(String(fetch.mock.calls[1][0])).toMatch(/\/v2\/cases\/15\/court-parties\?includeArchived=true$/);
   });
+
+  it('uses only scoped GETs and preserves the exact relative case Yandex folder path', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json({}));
+    vi.stubGlobal('fetch', fetch);
+    const { signal } = new AbortController();
+    await apiService.getCaseYandexDiskFolder(15, signal);
+    await apiService.listCaseYandexDiskFolder(15, '', 100, 0, signal);
+    const path = 'Документы/عقود + #/  ';
+    await apiService.listCaseYandexDiskFolder(15, path, 100, 100, signal);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    const urls = fetch.mock.calls.map(([url, init]) => {
+      expect(init?.method ?? 'GET').toBe('GET');
+      expect(init?.body).toBeUndefined();
+      expect(init).toMatchObject({ signal, cache: 'no-store' });
+      return new URL(String(url), 'http://fixture.test');
+    });
+    expect(urls.map(url => url.pathname)).toEqual([
+      '/api/yandex-disk/cases/15/folder',
+      '/api/yandex-disk/cases/15/folder/resources',
+      '/api/yandex-disk/cases/15/folder/resources',
+    ]);
+    expect(urls[0].search).toBe('');
+    expect([...urls[1].searchParams]).toEqual([['path', ''], ['limit', '100'], ['offset', '0']]);
+    expect([...urls[2].searchParams]).toEqual([['path', path], ['limit', '100'], ['offset', '100']]);
+    expect(urls[2].hash).toBe('');
+  });
+
+  it('loads confined case Yandex folder binding options and sends an explicit expected version', async () => {
+    const options = { version: null, connections: [{ id: 'fixture', name: 'Тест', rootPath: 'disk:/Корень' }] };
+    const success = { version: '56e6b813-8bda-433e-828e-08dcfbdd98b6' };
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json(options)).mockResolvedValueOnce(Response.json(success));
+    vi.stubGlobal('fetch', fetch);
+    const { signal } = new AbortController();
+    expect(await apiService.getCaseYandexDiskBindingOptions(15, signal)).toEqual(options);
+    const request = { connectionId: 'fixture', folderPath: 'Документы/عقود + #/  ', expectedVersion: null };
+    expect(await apiService.bindCaseYandexDiskFolder(15, request, signal)).toEqual(success);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const [metadata, save] = fetch.mock.calls;
+    expect(String(metadata[0])).toMatch(/\/api\/yandex-disk\/cases\/15\/folder\/binding-options$/u);
+    expect(metadata[1]?.method ?? 'GET').toBe('GET');
+    expect(metadata[1]).toMatchObject({ signal, cache: 'no-store' });
+    expect(metadata[1]?.body).toBeUndefined();
+    expect(String(save[0])).toMatch(/\/api\/yandex-disk\/cases\/15\/folder$/u);
+    expect(save[1]).toMatchObject({ method: 'PUT', signal, cache: 'no-store', body: JSON.stringify(request) });
+  });
 });

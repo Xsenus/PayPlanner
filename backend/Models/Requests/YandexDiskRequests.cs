@@ -1,4 +1,17 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace PayPlanner.Api.Models.Requests;
+
+public sealed class BindCaseYandexDiskFolderRequest
+{
+    [Required, StringLength(80)]
+    public string ConnectionId { get; set; } = string.Empty;
+
+    [Required(AllowEmptyStrings = true), StringLength(2048)]
+    public string? FolderPath { get; set; }
+
+    public Guid? ExpectedVersion { get; set; }
+}
 
 public sealed class UpdateYandexDiskSettingsRequest
 {

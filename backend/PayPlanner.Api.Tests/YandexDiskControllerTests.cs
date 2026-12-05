@@ -13,7 +13,7 @@ using Xunit;
 
 namespace PayPlanner.Api.Tests;
 
-public sealed class YandexDiskControllerTests
+public sealed partial class YandexDiskControllerTests
 {
     [Theory]
     [InlineData(300L, 700L)]

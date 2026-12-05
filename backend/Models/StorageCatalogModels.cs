@@ -28,6 +28,7 @@ public static class StorageOperationStatuses
 public static class StorageOperationTypes
 {
     public const string Replicate = "replicate";
+    public const string ReplicateCaseFolder = "replicateCaseFolder";
     public const string Verify = "verify";
     public const string Delete = "delete";
     public const string Repair = "repair";

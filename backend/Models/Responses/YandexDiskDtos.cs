@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace PayPlanner.Api.Models.Responses;
 
 public sealed class YandexDiskSettingsDto
@@ -67,6 +69,25 @@ public sealed class YandexDiskListResponseDto
     public int Offset { get; set; }
     public int Total { get; set; }
 }
+
+public sealed record CaseYandexDiskBindingDto(Guid Version);
+
+public sealed record CaseYandexDiskConnectionOptionDto(string Id, string Name, string RootPath);
+
+public sealed record CaseYandexDiskBindingOptionsDto(
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] Guid? Version,
+    IReadOnlyList<CaseYandexDiskConnectionOptionDto> Connections);
+
+public sealed record CaseYandexDiskResourceDto(string Name, string Path, string Type, long? Size, DateTime? Modified);
+
+public sealed record CaseYandexDiskFolderPageDto(
+    string Path,
+    IReadOnlyList<CaseYandexDiskResourceDto> Items,
+    int Limit,
+    int Offset,
+    int Total);
+
+public sealed record CaseYandexDiskListingDto(Guid BindingVersion, CaseYandexDiskFolderPageDto Page, DateTimeOffset CheckedAt);
 
 public sealed class YandexDiskTextFileDto
 {

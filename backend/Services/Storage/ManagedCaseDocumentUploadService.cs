@@ -14,7 +14,7 @@ namespace PayPlanner.Api.Services.Storage;
 
 public sealed record ManagedCaseDocumentUploadRequest(int CaseId, int ActorId, string ActorName, Guid UploadKey,
     IFormFile File, string FileName, string DocumentType, string Status, string? DocumentKey,
-    bool AllowInitialSourceDocument = false);
+    bool AllowInitialSourceDocument = false, Guid? CaseFolderBindingVersion = null);
 public sealed record ManagedCaseDocumentUploadResult(string Status, int? DocumentId = null, bool IsReplay = false);
 // Supplied by a server writer, never bound from the public multipart upload API.
 public sealed record ManagedCaseDocumentGeneration(string Kind, string RequestSha256, string FrozenDomainJson);
@@ -100,6 +100,12 @@ public sealed class ManagedCaseDocumentUploadService(PaymentContext db, IStorage
             return await CanPublishAsync(intent.ActorId, intent.CaseId, ct)
                 && await authorizePublication(intent.ActorId, intent.CaseId, ct) ? receipt : new("forbidden");
         }
+        if (intent.CaseFolder is { } folder)
+        {
+            if (!await folder.CurrentBinding(db, intent.CaseId).AnyAsync(ct)) return new("conflict");
+            if (!await CaseFolderCopyIsVerifiedAsync(operation.StorageObjectId, operation.Generation, intent, folder, ct))
+                return new("pending");
+        }
         await using var read = await storage.OpenReadAsync(operation.StorageObjectId, ct);
         if (read is null) return new("unavailable");
         if (read.ObjectId != operation.StorageObjectId || read.Generation != operation.Generation
@@ -113,7 +119,8 @@ public sealed class ManagedCaseDocumentUploadService(PaymentContext db, IStorage
         return await UploadAsync(new(intent.CaseId, intent.ActorId, intent.ActorName, intent.UploadKey,
             new FormFile(read.Content, 0, intent.SizeBytes, "file", intent.FileName)
             { Headers = new HeaderDictionary(), ContentType = intent.ContentType },
-            intent.FileName, intent.DocumentType, intent.Status, intent.RequestedDocumentKey), async (document, token) =>
+            intent.FileName, intent.DocumentType, intent.Status, intent.RequestedDocumentKey,
+            CaseFolderBindingVersion: intent.CaseFolder?.BindingVersion), async (document, token) =>
             {
                 // Invoked under the ordinary writer's publication lock, before any domain records are saved.
                 if (!await authorizePublication(intent.ActorId, intent.CaseId, token)) throw new PublicationFailure("forbidden");
@@ -161,7 +168,8 @@ public sealed class ManagedCaseDocumentUploadService(PaymentContext db, IStorage
         && (i.RequestedDocumentKey is null || CaseDocumentKeys.IsValid(i.RequestedDocumentKey))
         && (i.RequestedDocumentKey is null || i.RequestedDocumentKey == i.DocumentKey)
         && i.Sha256 is { Length: 64 } && i.Sha256.All(Uri.IsHexDigit)
-        && (i.Generation is null || ValidGeneration(i.Generation));
+        && (i.Generation is null || ValidGeneration(i.Generation))
+        && (i.CaseFolder is null || i.Generation is null && CaseFolderUploadTarget.IsValid(i.CaseFolder));
 
     private static bool ResumeOperationMatchesIntent(ResumeIntentRow operation, UploadIntent intent)
         => operation.IdempotencyKey == StorageObjectService.GetCommitOperationKey($"case-document:{intent.CaseId}:{intent.ActorId}:{intent.UploadKey:N}")
@@ -395,6 +403,7 @@ public sealed class ManagedCaseDocumentUploadService(PaymentContext db, IStorage
             || request.ActorName.Length > 256 || contentType.Length > 200
             || string.IsNullOrWhiteSpace(request.DocumentType) || request.DocumentType.Length > 120
             || string.IsNullOrWhiteSpace(request.Status) || request.Status.Length > 120
+            || request.CaseFolderBindingVersion == Guid.Empty || request.CaseFolderBindingVersion is not null && generation is not null
             || (request.DocumentKey is not null && !CaseDocumentKeys.IsValid(request.DocumentKey)))
             return new("invalid");
         if (!await CanPublishAsync(request.ActorId, request.CaseId, ct)) return new("forbidden");
@@ -437,6 +446,16 @@ public sealed class ManagedCaseDocumentUploadService(PaymentContext db, IStorage
                 }
                 else
                 {
+                    CaseFolderUploadTarget? caseFolder = null;
+                    if (request.CaseFolderBindingVersion is { } expectedVersion)
+                    {
+                        caseFolder = await db.CaseYandexFolderBindings.AsNoTracking()
+                            .Where(binding => binding.ClientCaseId == request.CaseId && binding.Version == expectedVersion)
+                            .Select(binding => new CaseFolderUploadTarget(binding.Version,
+                                new YandexDiskCaseFolderLocation(binding.ConnectionId, binding.AccountUid, binding.FolderPath)))
+                            .SingleOrDefaultAsync(ct);
+                        if (caseFolder is null || !CaseFolderUploadTarget.IsValid(caseFolder)) return new("conflict");
+                    }
                     var documentKey = request.DocumentKey ?? Guid.NewGuid().ToString("N");
                     var latest = await LatestVersionAsync(request.CaseId, documentKey, ct);
                     if (request.DocumentKey is not null && latest == 0 && generation is null
@@ -448,7 +467,7 @@ public sealed class ManagedCaseDocumentUploadService(PaymentContext db, IStorage
                     var uploadedAt = new DateTime(now.Ticks - now.Ticks % 10, DateTimeKind.Utc);
                     intent = new(request.CaseId, request.ActorId, request.ActorName, request.UploadKey,
                         request.DocumentKey, documentKey, latest + 1, request.FileName, contentType,
-                        request.DocumentType, request.Status, request.File.Length, sha, uploadedAt, Generation: generation);
+                        request.DocumentType, request.Status, request.File.Length, sha, uploadedAt, Generation: generation, CaseFolder: caseFolder);
                 }
             }
             else
@@ -457,6 +476,8 @@ public sealed class ManagedCaseDocumentUploadService(PaymentContext db, IStorage
                 if (!Matches(intent, request, contentType, sha, generation)) return new("conflict");
                 if (intent!.DocumentId.HasValue) return await PublishedResultAsync(intent, existing.ObjectId, ct);
             }
+            if (intent!.CaseFolder is { } frozen && !await frozen.CurrentBinding(db, intent.CaseId).AnyAsync(ct))
+                return new("conflict");
             var intentJson = JsonSerializer.Serialize(intent, JsonOptions);
             if (intentJson.Length > 65536) return new("invalid");
             var caseStorage = new LocalCaseDocumentStorage(environment, configuration);
@@ -508,7 +529,8 @@ public sealed class ManagedCaseDocumentUploadService(PaymentContext db, IStorage
             intent = ParseIntent(existing?.Json);
             if (existing is null || existing.ObjectId != write.ObjectId || !Matches(intent, request, contentType, sha, generation)) return new("conflict");
             if (intent!.DocumentId.HasValue) return await PublishedResultAsync(intent, existing.ObjectId, ct);
-            if (write.Status != "available") return new("pending");
+            if (write.Status != "available" || intent.CaseFolder is { } requiredFolder
+                && !await CaseFolderCopyIsVerifiedAsync(write.ObjectId, write.Generation, intent, requiredFolder, ct)) return new("pending");
             // A racing first writer chooses the durable document key. Use its exact intent.
             extension = Path.GetExtension(intent.FileName);
             storedName = $"{intent.DocumentKey}-v{intent.Version}-{request.UploadKey:N}{(extension.Length <= 24 ? extension : "")}";
@@ -557,6 +579,14 @@ public sealed class ManagedCaseDocumentUploadService(PaymentContext db, IStorage
                     }
                     if (currentIntent != intent || await LatestVersionAsync(request.CaseId, intent.DocumentKey, ct) != intent.Version - 1)
                         throw new PublicationFailure("conflict");
+                    if (intent.CaseFolder is { } destination)
+                    {
+                        if (await destination.CurrentBinding(db, intent.CaseId)
+                            .ExecuteUpdateAsync(s => s.SetProperty(b => b.Version, b => b.Version), ct) != 1)
+                            throw new PublicationFailure("conflict");
+                        if (!await CaseFolderCopyIsVerifiedAsync(write.ObjectId, write.Generation, intent, destination, ct))
+                            throw new PublicationFailure("pending");
+                    }
                     var document = new ClientCaseDocument
                     {
                         ClientCaseId = intent.CaseId,
@@ -623,6 +653,14 @@ public sealed class ManagedCaseDocumentUploadService(PaymentContext db, IStorage
     private Task<bool> CanPublishAsync(int actorId, int caseId, CancellationToken ct)
         => CaseDocumentUploadAuthorization.CanPublishAsync(db, actorId, caseId, ct);
 
+    private async Task<bool> CaseFolderCopyIsVerifiedAsync(Guid objectId, long generation, UploadIntent intent,
+        CaseFolderUploadTarget destination, CancellationToken ct)
+    {
+        if (options.CurrentValue.ProviderConnections.GetValueOrDefault("yandex-disk")?.Trim() != destination.Location.ConnectionId)
+            return false;
+        return await CaseFolderReplicaPlan.FindVerifiedAsync(db, objectId, generation, intent, destination, ct) is not null;
+    }
+
     private async Task<ManagedCaseDocumentUploadResult> PublishedResultAsync(UploadIntent intent, Guid objectId, CancellationToken ct, long? generation = null)
     {
         var owner = intent.DocumentId!.Value.ToString(CultureInfo.InvariantCulture);
@@ -662,7 +700,9 @@ public sealed class ManagedCaseDocumentUploadService(PaymentContext db, IStorage
             && intent.RequestedDocumentKey == request.DocumentKey && intent.FileName == request.FileName && intent.ContentType == contentType
             && intent.DocumentType == request.DocumentType && intent.Status == request.Status && intent.SizeBytes == request.File.Length && intent.Sha256 == sha
             && intent.Version > 0 && intent.DocumentId is null or > 0 && intent.ActorName is { Length: <= 256 }
-            && intent.UploadedAt != default && CaseDocumentKeys.IsValid(intent.DocumentKey) && intent.Generation == generation;
+            && intent.UploadedAt != default && CaseDocumentKeys.IsValid(intent.DocumentKey) && intent.Generation == generation
+            && intent.CaseFolder?.BindingVersion == request.CaseFolderBindingVersion
+            && (intent.CaseFolder is null || CaseFolderUploadTarget.IsValid(intent.CaseFolder));
 
     private static async Task EnsureCompatibilityAsync(string stage, string target, UploadIntent intent,
         StorageStageCapacityTicket? ticket, CancellationToken ct)
@@ -696,5 +736,6 @@ public sealed class ManagedCaseDocumentUploadService(PaymentContext db, IStorage
     internal sealed record UploadIntent(int CaseId, int ActorId, string ActorName, Guid UploadKey, string? RequestedDocumentKey,
         string DocumentKey, int Version, string FileName, string ContentType, string DocumentType, string Status,
         long SizeBytes, string Sha256, DateTime UploadedAt, int? DocumentId = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagedCaseDocumentGeneration? Generation = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagedCaseDocumentGeneration? Generation = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CaseFolderUploadTarget? CaseFolder = null);
 }
