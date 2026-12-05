@@ -964,6 +964,24 @@ class InstalledAndreyTests(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, 'Reviewed installed Andrey baseline differs'):
                     self.compare('startup')
 
+    def test_release_969_preserves_the_installed_968_scope_and_allows_only_its_seed(self):
+        self.plan = proof.read_json(Path(__file__).with_name('deployment-baseline-1.14.968-installed.json'))
+        self.assertEqual(proof.validate_candidate_plan(self.plan), [])
+        seed, = self.plan['expectedReleaseSeeds']
+        self.assertEqual((seed['releaseId'], seed['version'], len(seed['items'])),
+                         ('2026-12-05-task-review-counters-login', '1.14.969', 3))
+        unchanged = self.compare('unchanged')
+        self.assertEqual(unchanged['protectedTables'], 16)
+        self.assertEqual(unchanged['migrationBaselineCount'], 267)
+        self.assertTrue(unchanged['releaseCatalogUnchanged'])
+        with self.assertRaisesRegex(AssertionError, 'Unexpected release insertion/removal'):
+            self.compare('startup')
+        self.add_seed(seed)
+        self.assertEqual(self.compare('startup')['reviewedReleaseSeeds'], 1)
+        self.after['fingerprints'][0]['hash'] = 'f' * 32
+        with self.assertRaisesRegex(AssertionError, 'Protected rows'):
+            self.compare('startup')
+
 
 
 if __name__ == '__main__':

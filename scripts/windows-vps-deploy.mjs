@@ -21,7 +21,7 @@ export const linuxFiles = Object.freeze([
   'deploy-act-annual-review.json', 'deploy-act-annual-delta.json',
   'deployment-baseline-unified.json', 'deploy-unified-review.json', 'deploy-unified-delta.json',
   'deployment-baseline-andrey.json', 'deployment-baseline-andrey-installed.json', 'deployment-baseline-crm-follow-up.json',
-  'deployment-baseline-1.14.967-installed.json',
+  'deployment-baseline-1.14.967-installed.json', 'deployment-baseline-1.14.968-installed.json',
   'deploy-andrey-review.json', 'deploy-andrey-delta.json',
   'deploy-stopped-archive.py', 'deploy-stopped-archive.test.py',
   'deploy-history-source-proof.py', 'deploy-stopped-source-proof.py',

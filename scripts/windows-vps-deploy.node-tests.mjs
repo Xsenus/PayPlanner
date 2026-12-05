@@ -132,7 +132,7 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
   assert.ok(preflightTransfer, 'Linux checks must receive their files before they run');
   for (const name of ['deployment-baseline.json', 'deployment-baseline-current.json', 'deployment-baseline-act-annual.json',
     'deployment-baseline-unified.json', 'deployment-baseline-andrey-installed.json', 'deployment-baseline-crm-follow-up.json',
-    'deployment-baseline-1.14.967-installed.json']) {
+    'deployment-baseline-1.14.967-installed.json', 'deployment-baseline-1.14.968-installed.json']) {
     assert.ok(preflightTransfer.args.some(arg => basename(arg) === name), name + ' is required by the Linux database proof tests');
     assert.ok(script.includes('  ' + name + '\n'), name + ' must be verified after transfer');
   }
