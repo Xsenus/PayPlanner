@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Security.Cryptography;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
@@ -136,6 +137,127 @@ public sealed partial class ElectronicSignaturePreparationRaceTests : IClassFixt
         {
             if (lease is not null) await lease.DisposeAsync();
             if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConcurrentPreparedCancellationKeepsOneEventAndImmutableSnapshot(bool postgres)
+    {
+        const string prefix = "pp_esign_cancel_";
+        var root = Path.Combine(Path.GetTempPath(), prefix + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            await using var lease = postgres ? await postgresTemplate.CreateDatabaseAsync(prefix) : null;
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ElectronicSignature:PreparationEnabled"] = "true",
+                ["ElectronicSignature:StorageRoot"] = Path.Combine(root, "esign"),
+                ["Email:Enabled"] = "false",
+                ["BackgroundServices:Enabled"] = "false"
+            }).Build();
+            var protection = DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(root, "keys")));
+            var environment = new RaceEnvironment(root);
+            PaymentContext CreateContext(params IInterceptor[] interceptors) => lease is null
+                ? new PaymentContext(new DbContextOptionsBuilder<PaymentContext>()
+                    .UseSqlite($"Data Source={Path.Combine(root, "race.db")};Pooling=False")
+                    .AddInterceptors(interceptors).Options, useObjectAuditModel: false)
+                : new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+                    .UseNpgsql(lease.ConnectionString).AddInterceptors(interceptors).Options, useObjectAuditModel: false);
+            ElectronicSignatureService CreateService(PaymentContext context) => new(context, configuration, protection, environment);
+
+            var bytes = "%PDF-1.7 immutable cancellation snapshot"u8.ToArray();
+            ElectronicSignatureEnvelope prepared;
+            int actorId;
+            await using (var setup = CreateContext())
+            {
+                if (!postgres) await setup.Database.EnsureCreatedAsync();
+                var actor = new User
+                {
+                    Email = "esign-cancellation@example.test",
+                    FullName = "Тест отмены",
+                    PasswordHash = "hash",
+                    Role = new Role { Name = "admin", Description = "Тест" },
+                    IsActive = true,
+                    IsApproved = true
+                };
+                var client = new Client { Name = "Синтетический клиент", IsActive = true };
+                setup.AddRange(actor, client);
+                await setup.SaveChangesAsync();
+                actorId = actor.Id;
+                var request = new ElectronicSignaturePreparation("invoice", 101, 1, client.Id,
+                    ElectronicSignatureTypes.Qualified, ElectronicSignatureSigningOrders.Sequential,
+                    "KonturDiadoc", 10, false, actorId, [new("Клиент", "client@example.test")]);
+                using var input = new MemoryStream(bytes);
+                prepared = await CreateService(setup).PrepareAsync(request, input, "invoice.pdf", CancellationToken.None);
+                Assert.Equal(ElectronicSignatureEnvelopeStatuses.Prepared, prepared.Status);
+            }
+
+            var firstReadyToCommit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var repeatStarting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using var firstContext = CreateContext(new HoldCancellationCommit(firstReadyToCommit, repeatStarting.Task));
+            await using var repeatContext = CreateContext(new ObserveCancellationStart(repeatStarting));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            const string firstReason = "Документ заменён";
+            const string repeatReason = "Повтор запроса";
+            var first = CreateService(firstContext).CancelPreparedAsync(prepared.PublicId, actorId, firstReason, timeout.Token);
+            var repeat = Task.Run(async () =>
+            {
+                await firstReadyToCommit.Task.WaitAsync(timeout.Token);
+                return await CreateService(repeatContext).CancelPreparedAsync(prepared.PublicId, actorId, repeatReason, timeout.Token);
+            });
+            var cancelled = await Task.WhenAll(first, repeat);
+
+            await using var verification = CreateContext();
+            var persisted = await verification.ElectronicSignatureEnvelopes.AsNoTracking()
+                .Include(item => item.Events).SingleAsync();
+            Assert.Equal(prepared.Id, persisted.Id);
+            Assert.Equal(prepared.PublicId, persisted.PublicId);
+            Assert.Equal(ElectronicSignatureEnvelopeStatuses.Cancelled, persisted.Status);
+            Assert.NotNull(persisted.CancelledAt);
+            Assert.All(cancelled, result =>
+            {
+                Assert.NotNull(result);
+                Assert.Equal(persisted.PublicId, result.PublicId);
+                Assert.Equal(persisted.Status, result.Status);
+                Assert.Equal(persisted.CancelledAt, result.CancelledAt);
+                Assert.Equal(prepared.ChecksumSha256, result.ChecksumSha256);
+            });
+            Assert.Equal(2, persisted.Events.Count);
+            var auditEvent = Assert.Single(persisted.Events, item => item.EventType == "cancelled-by-user");
+            Assert.Equal($"Подготовленная версия отменена пользователем #{actorId}. Причина: {firstReason}", auditEvent.Message);
+            Assert.Equal(persisted.CancelledAt, auditEvent.OccurredAt);
+            Assert.Equal(persisted.CancelledAt, auditEvent.ReceivedAt);
+            Assert.Equal(prepared.SnapshotPath, persisted.SnapshotPath);
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), persisted.ChecksumSha256);
+            Assert.Equal(bytes, await File.ReadAllBytesAsync(persisted.SnapshotPath));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private sealed class HoldCancellationCommit(TaskCompletionSource ready, Task repeatStarting) : DbTransactionInterceptor
+    {
+        public override async ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction,
+            TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
+        {
+            ready.SetResult();
+            await repeatStarting.WaitAsync(cancellationToken);
+            return result;
+        }
+    }
+
+    private sealed class ObserveCancellationStart(TaskCompletionSource starting) : DbTransactionInterceptor
+    {
+        public override ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(DbConnection connection,
+            TransactionStartingEventData eventData, InterceptionResult<DbTransaction> result, CancellationToken cancellationToken = default)
+        {
+            starting.TrySetResult();
+            return ValueTask.FromResult(result);
         }
     }
 

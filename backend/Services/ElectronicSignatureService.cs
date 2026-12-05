@@ -127,12 +127,15 @@ public static class ElectronicSignatureStateMachine
         }
 
         if (string.Equals(next, ElectronicSignatureEnvelopeStatuses.Completed, StringComparison.OrdinalIgnoreCase)
-            && (!envelope.Artifacts.Any()
-                || envelope.Artifacts.Any(item => !string.Equals(item.VerificationStatus, "verified", StringComparison.OrdinalIgnoreCase))))
+            && !HasVerifiedArtifacts(envelope))
         {
             throw new InvalidOperationException("Нельзя завершить подписание без проверенных криптографических артефактов.");
         }
     }
+
+    internal static bool HasVerifiedArtifacts(ElectronicSignatureEnvelope envelope) =>
+        envelope.Artifacts.Count > 0
+        && envelope.Artifacts.All(item => string.Equals(item.VerificationStatus, "verified", StringComparison.OrdinalIgnoreCase));
 }
 
 public interface IElectronicSignatureService
@@ -739,6 +742,13 @@ public sealed class ElectronicSignatureService : IElectronicSignatureService
         if (envelope is null) return null;
         if (envelope.Artifacts.Count > MaxEvidenceArtifacts)
             throw new InvalidOperationException("Доказательный пакет содержит слишком много артефактов.");
+        if (string.Equals(envelope.Status, ElectronicSignatureEnvelopeStatuses.Completed, StringComparison.OrdinalIgnoreCase)
+            && !ElectronicSignatureStateMachine.HasVerifiedArtifacts(envelope))
+            throw new InvalidOperationException("Доказательный архив подписанной версии недоступен без проверенных криптографических артефактов.");
+
+        var signerIds = envelope.Signers.Select(item => item.Id).ToHashSet();
+        if (envelope.Artifacts.Any(item => item.SignerId is int signerId && !signerIds.Contains(signerId)))
+            throw new InvalidOperationException("Не удалось подтвердить связь артефакта с подписантом этой версии.");
 
         var sources = new List<EvidenceSource>
         {

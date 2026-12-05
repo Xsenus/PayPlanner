@@ -213,8 +213,8 @@
 - `backend/Services/DatabaseBackupService.cs:1110`
 - `backend/Services/DatabaseRestoreManagedReplicas.cs:29`
 - `backend/Services/DatabaseRestoreManagedReplicas.cs:92`
-- `backend/Services/ElectronicSignatureService.cs:484`
-- `backend/Services/ElectronicSignatureService.cs:681`
+- `backend/Services/ElectronicSignatureService.cs:487`
+- `backend/Services/ElectronicSignatureService.cs:684`
 - `backend/Services/ExternalAuthService.cs:937`
 - `backend/Services/ExternalAuthService.cs:960`
 - `backend/Services/GoogleCalendarSyncService.cs:192`
@@ -409,8 +409,8 @@
 | backend/Services/DatabaseBackupService.cs:1110 | ExecuteUpdateAsync |
 | backend/Services/DatabaseRestoreManagedReplicas.cs:29 | ExecuteUpdateAsync |
 | backend/Services/DatabaseRestoreManagedReplicas.cs:92 | ExecuteUpdateAsync |
-| backend/Services/ElectronicSignatureService.cs:484 | ExecuteUpdateAsync |
-| backend/Services/ElectronicSignatureService.cs:681 | ExecuteUpdateAsync |
+| backend/Services/ElectronicSignatureService.cs:487 | ExecuteUpdateAsync |
+| backend/Services/ElectronicSignatureService.cs:684 | ExecuteUpdateAsync |
 | backend/Services/ExternalAuthService.cs:937 | ExecuteUpdateAsync |
 | backend/Services/ExternalAuthService.cs:960 | ExecuteUpdateAsync |
 | backend/Services/GoogleCalendarSyncService.cs:192 | ExecuteUpdateAsync |
