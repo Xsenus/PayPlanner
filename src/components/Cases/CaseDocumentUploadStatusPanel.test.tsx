@@ -400,8 +400,12 @@ describe('CaseDocumentUploadStatusPanel', () => {
     render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
     await flush();
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-    expect(screen.queryByText('document.pdf')).toBeNull();
-    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.getByText('document.pdf')).toBeTruthy();
+    expect(screen.getByText('another.pdf')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('Показано последнее подтверждённое состояние');
+    expect(screen.getAllByRole('button', { name: 'Подготовить новую загрузку' }).every(button => button.matches(':disabled'))).toBe(true);
+    expect(screen.getByRole('button', { name: 'Следующая страница' }).matches(':disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Обновить загрузки' }).matches(':disabled')).toBe(false);
     expect(onPublished).not.toHaveBeenCalled();
 
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
@@ -414,6 +418,7 @@ describe('CaseDocumentUploadStatusPanel', () => {
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByText('Добавлен')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Следующая страница' })).toHaveProperty('disabled', false);
+    expect(screen.getByRole('button', { name: 'Подготовить новую загрузку' })).toHaveProperty('disabled', false);
     expect(api.retireCaseDocumentUpload).not.toHaveBeenCalled();
     expect(api.uploadCaseDocument).not.toHaveBeenCalled();
   });
@@ -432,7 +437,8 @@ describe('CaseDocumentUploadStatusPanel', () => {
     expect(oldSignal.aborted).toBe(false);
     await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
     expect(oldSignal.aborted).toBe(true);
-    expect(screen.queryByText('document.pdf')).toBeNull();
+    expect(screen.getByText('document.pdf')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Подготовить новую загрузку' })).toHaveProperty('disabled', true);
     expect(onPublished).not.toHaveBeenCalled();
 
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });

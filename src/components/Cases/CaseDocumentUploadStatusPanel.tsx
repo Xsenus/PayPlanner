@@ -149,17 +149,26 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
         }
       } catch (cause) {
         if (!isCurrent() || sequence !== readSequence.current) return;
-        // Do not retain sensitive names when access can no longer be confirmed.
-        setStates([]);
-        setNextCursor(null);
-        setError(cause instanceof Error && /HTTP (401|403|404)\b/.test(cause.message)
+        const accessDenied = cause instanceof Error && /HTTP (401|403|404)\b/.test(cause.message);
+        const temporaryStatusFailure = readingUploadStatuses && isTemporaryPollFailure(cause);
+        const showLastConfirmed = temporaryStatusFailure && known.length > 0;
+        if (showLastConfirmed) {
+          setStates(known);
+          setNextCursor(knownNextCursor);
+        } else {
+          setStates([]);
+          setNextCursor(null);
+        }
+        setError(accessDenied
           ? 'Нет доступа к состоянию загрузок этого дела.'
+          : showLastConfirmed
+          ? 'Не удалось проверить состояние загрузок. Показано последнее подтверждённое состояние.'
           : 'Не удалось обновить состояние загрузок. Прикреплённые документы можно посмотреть в списке документов.');
-        if (cause instanceof Error && /HTTP (401|403|404)\b/.test(cause.message)) {
+        if (accessDenied) {
           needsDocumentRefresh.current = false;
         } else if (readingUploadStatuses) {
           const delay = pollRetryDelaysMs[pollFailures];
-          if (delay !== undefined && isTemporaryPollFailure(cause)) {
+          if (delay !== undefined && temporaryStatusFailure) {
             pollFailures += 1;
             timer = setTimeout(() => { void read(); }, delay);
           }
@@ -177,7 +186,7 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
   }, [caseId, revision, after, refresh, captureOwner]);
 
   const retire = async (item: CaseDocumentUploadState) => {
-    if (action.current || item.status === 'uploaded' || released.current.has(item.uploadKey) || !currentStates.current.includes(item)) return;
+    if (error || action.current || item.status === 'uploaded' || released.current.has(item.uploadKey) || !currentStates.current.includes(item)) return;
     const operation = owner.begin('document:retire-upload'); if (!operation) return;
     const generated = item.generation != null;
     const controller = new AbortController();
@@ -235,6 +244,7 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
   };
 
   const controlsDisabled = retiring !== null || owner.busy;
+  const pageActionsDisabled = controlsDisabled || error !== null;
   const visibleNotice = notice?.caseId === caseId && notice.revision === revision ? notice.text : null;
   const visibleActionError = actionError?.caseId === caseId && actionError.revision === revision ? actionError.text : null;
   if (states.length === 0 && !error && !visibleNotice && !visibleActionError && page === 1 && !hasMore) return null;
@@ -258,7 +268,7 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
             <div className="flex flex-wrap justify-between gap-2"><span className="break-all font-medium">{item.fileName ?? (item.generation ? 'Формирование документа' : 'Загрузка документа')}</span><span>{labels[item.status]}</span></div>
             <p className="mt-1 text-xs text-slate-600">{item.message}</p>
             {item.status !== 'uploaded' && !released.current.has(item.uploadKey) ? <button type="button"
-              disabled={controlsDisabled} onClick={() => { void retire(item); }}
+              disabled={pageActionsDisabled} onClick={() => { void retire(item); }}
               className="mt-1 text-xs font-semibold text-blue-700 disabled:opacity-50">
               {retiring === item.uploadKey ? 'Проверяем результат…' : item.generation ? 'Прекратить формирование' : 'Подготовить новую загрузку'}
             </button> : null}
@@ -266,9 +276,9 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
         ))}
       </ul>
       {page > 1 || hasMore ? <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
-        <button type="button" disabled={page === 1 || controlsDisabled} onClick={() => { if (captureOwner()) setNavigation({ ...position, index: position.index - 1 }); }}>Предыдущая страница</button>
+        <button type="button" disabled={page === 1 || pageActionsDisabled} onClick={() => { if (captureOwner()) setNavigation({ ...position, index: position.index - 1 }); }}>Предыдущая страница</button>
         <span className="whitespace-nowrap">Страница {page}</span>
-        <button type="button" disabled={!hasMore || page >= 10000 || controlsDisabled} onClick={() => { if (captureOwner()) setNavigation({ ...position,
+        <button type="button" disabled={!hasMore || page >= 10000 || pageActionsDisabled} onClick={() => { if (captureOwner()) setNavigation({ ...position,
           index: position.index + 1, cursors: [...position.cursors.slice(0, position.index + 1), nextCursor!] }); }}>Следующая страница</button>
       </div> : null}
     </section>
