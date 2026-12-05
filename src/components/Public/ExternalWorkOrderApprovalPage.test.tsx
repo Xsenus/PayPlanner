@@ -85,6 +85,31 @@ describe('ExternalWorkOrderApprovalPage', () => {
     expect(await screen.findByText('Заказ-наряд согласован')).toBeTruthy();
   });
 
+  it('records a refusal separately from a request for changes', async () => {
+    apiServiceMock.decidePublicWorkOrderApproval.mockResolvedValue({
+      status: 'rejected',
+      decision: 'rejected',
+      decisionAt: '2026-07-31T05:00:00Z',
+    });
+    render(<ExternalWorkOrderApprovalPage />);
+
+    fireEvent.change(await screen.findByLabelText('Код из письма'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByLabelText(/Я проверил/));
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуть с замечаниями' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Опишите, что нужно исправить.');
+    expect(apiServiceMock.decidePublicWorkOrderApproval).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Отклонить' }));
+    expect(await screen.findByText('Заказ-наряд отклонён')).toBeTruthy();
+    expect(apiServiceMock.decidePublicWorkOrderApproval).toHaveBeenCalledExactlyOnceWith(PUBLIC_ID, {
+      token: 'safe-token',
+      otp: '123456',
+      decision: 'rejected',
+      comment: '',
+    });
+    expect(screen.queryByRole('button', { name: 'Согласовать' })).toBeNull();
+  });
+
   it('downloads only an explicitly listed attachment through a short-lived grant', async () => {
     const createObjectUrl = vi.fn(() => 'blob:work-order-attachment');
     const revokeObjectUrl = vi.fn();

@@ -8137,13 +8137,24 @@ export class ApiService {
     );
   }
 
-  async createExternalWorkOrderApproval(caseId: number, payload: {
-    recipientName: string;
-    recipientEmail: string;
-    recipientType: 'client' | 'representative';
-    documentIds?: number[];
-    deliveryChannel?: 'email' | 'email_and_max';
-  }) {
+  async previewExternalWorkOrderApproval(caseId: number, payload: ExternalWorkOrderApprovalInput, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    return this.request<ExternalWorkOrderApprovalPreview>(
+      `/v2/cases/${caseId}/work-order/external-approval/preview`,
+      { method: 'POST', body: JSON.stringify(payload), signal, cache: 'no-store' },
+    );
+  }
+
+  async getExternalWorkOrderApprovalHistory(caseId: number, beforeVersion?: number, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const query = beforeVersion === undefined ? '' : `?beforeVersion=${beforeVersion}`;
+    return this.request<ExternalWorkOrderApprovalHistory>(
+      `/v2/cases/${caseId}/work-order/external-approval/history${query}`,
+      { signal, cache: 'no-store' },
+    );
+  }
+
+  async createExternalWorkOrderApproval(caseId: number, payload: ExternalWorkOrderApprovalInput & { expectedPreviewKey?: string }) {
     return this.request<ExternalWorkOrderApprovalStatus>(
       `/v2/cases/${caseId}/work-order/external-approval`,
       { method: 'POST', body: JSON.stringify(payload) },
@@ -8200,7 +8211,7 @@ export class ApiService {
   async decidePublicWorkOrderApproval(publicId: string, payload: {
     token: string;
     otp: string;
-    decision: 'approved' | 'revision_requested';
+    decision: WorkOrderApprovalDecision;
     comment?: string;
   }) {
     return this.request<PublicWorkOrderApprovalDecision>(
@@ -10871,8 +10882,12 @@ import type {
   ClientCaseWorkOrderContract,
   ClientCaseWorkOrderInvoice,
   ExternalWorkOrderApprovalStatus,
+  ExternalWorkOrderApprovalInput,
+  ExternalWorkOrderApprovalPreview,
+  ExternalWorkOrderApprovalHistory,
   PublicWorkOrderApproval,
   PublicWorkOrderApprovalDecision,
+  WorkOrderApprovalDecision,
   AccountSuggestion,
   SummaryStats,
   PeriodKey,

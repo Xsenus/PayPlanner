@@ -1659,6 +1659,27 @@ export interface ExternalWorkOrderApprovalStatus {
   decisionAt?: string | null;
 }
 
+export interface ExternalWorkOrderApprovalInput {
+  recipientName: string;
+  recipientEmail: string;
+  recipientType: 'client' | 'representative';
+  documentIds?: number[];
+  deliveryChannel?: 'email' | 'email_and_max';
+}
+
+export interface ExternalWorkOrderApprovalPreview {
+  recipientName: string;
+  recipientEmail: string;
+  recipientType: string;
+  snapshot: ExternalWorkOrderSnapshot;
+  previewKey: string;
+}
+
+export interface ExternalWorkOrderApprovalHistory {
+  items: ExternalWorkOrderApprovalStatus[];
+  nextBeforeVersion: number | null;
+}
+
 export interface ExternalWorkOrderSnapshotItem {
   serviceName: string;
   description?: string | null;
@@ -1698,6 +1719,8 @@ export interface PublicWorkOrderApproval {
   decisionComment?: string | null;
   decisionAt?: string | null;
 }
+
+export type WorkOrderApprovalDecision = 'approved' | 'revision_requested' | 'rejected';
 
 export interface PublicWorkOrderApprovalDecision {
   status: string;

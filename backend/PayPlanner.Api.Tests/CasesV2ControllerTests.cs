@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -13398,6 +13399,59 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
     }
 
     [Fact]
+    public async Task ExternalWorkOrderApprovalHistoryAndPreview_EnforceAccessBeforeCallingService()
+    {
+        await using var db = await CreateContextAsync();
+        var viewer = await CreateUserAsync(db, "external-approval-history-viewer@example.test", "Наблюдатель");
+        viewer.Role!.Permissions.Single(permission => permission.Section == RolePermissionCatalog.Cases).CanEdit = false;
+        var editor = await CreateUserAsync(db, "external-approval-preview-editor@example.test", "Редактор");
+        var noView = await CreateUserAsync(db, "external-approval-history-no-view@example.test", "Без просмотра");
+        noView.Role!.Permissions.Single(permission => permission.Section == RolePermissionCatalog.Cases).CanView = false;
+        var viewerCase = NewCase(viewer);
+        var editorCase = NewCase(editor);
+        db.ClientCases.AddRange(viewerCase, editorCase);
+        await db.SaveChangesAsync();
+
+        var history = new ExternalWorkOrderApprovalHistoryDto([new() { Version = 6, Status = "opened" }], 6);
+        var preview = new ExternalWorkOrderApprovalPreviewDto(
+            "Клиент", "client@example.test", "client", new ExternalWorkOrderSnapshotDto { Version = 1 }, "test-preview");
+        var service = new RecordingExternalWorkOrderApprovalService { History = history, Preview = preview };
+        var viewerController = CreateController(db, viewer, externalWorkOrderApprovalService: service);
+        var editorController = CreateController(db, editor, externalWorkOrderApprovalService: service);
+        var noViewController = CreateController(db, noView, externalWorkOrderApprovalService: service);
+        var request = new CreateExternalWorkOrderApprovalRequest { RecipientEmail = preview.RecipientEmail };
+        var ct = CancellationToken.None;
+
+        Assert.IsType<ForbidResult>((await noViewController.GetExternalWorkOrderApprovalHistory(viewerCase.Id, 7, ct)).Result);
+        Assert.IsType<NotFoundResult>((await viewerController.GetExternalWorkOrderApprovalHistory(editorCase.Id, 7, ct)).Result);
+        Assert.IsType<ForbidResult>((await viewerController.PreviewExternalWorkOrderApproval(viewerCase.Id, request, ct)).Result);
+        Assert.IsType<NotFoundResult>((await editorController.PreviewExternalWorkOrderApproval(viewerCase.Id, request, ct)).Result);
+        Assert.Equal(0, service.HistoryCalls);
+        Assert.Equal(0, service.PreviewCalls);
+
+        var historyResult = await viewerController.GetExternalWorkOrderApprovalHistory(viewerCase.Id, 7, ct);
+        Assert.Same(history, Assert.IsType<OkObjectResult>(historyResult.Result).Value);
+        Assert.Equal(viewerCase.Id, service.LastCaseId);
+        Assert.Equal(7, service.LastBeforeVersion);
+        Assert.Equal(1, service.HistoryCalls);
+
+        var previewResult = await editorController.PreviewExternalWorkOrderApproval(editorCase.Id, request, ct);
+        Assert.Same(preview, Assert.IsType<OkObjectResult>(previewResult.Result).Value);
+        Assert.Equal(editorCase.Id, service.LastCaseId);
+        Assert.Same(request, service.LastPreviewRequest);
+        Assert.Equal(1, service.PreviewCalls);
+
+        static ClientCase NewCase(User owner)
+            => new()
+            {
+                Client = new Client { Name = "Клиент", IsActive = true, ResponsibleUserId = owner.Id },
+                Title = "Дело внешнего согласования",
+                Status = ClientCaseStatus.Open,
+                ResponsibleUserId = owner.Id,
+            };
+    }
+
+    [Fact]
     public async Task WorkOrder_ForbidsReadAndPrintWithoutCaseViewPermission()
     {
         await using var db = await CreateContextAsync();
@@ -14317,6 +14371,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         var draftInvoiceResult = await controller.CreateInvoiceFromWorkOrder(clientCase.Id, new CasesV2Controller.CreateClientCaseWorkOrderInvoiceRequest(), CancellationToken.None);
 
         Assert.IsType<BadRequestObjectResult>(draftInvoiceResult.Result);
+        Assert.False(db.ChangeTracker.HasChanges());
 
         var submitResult = await controller.SubmitWorkOrderApproval(clientCase.Id, new CasesV2Controller.ClientCaseWorkOrderApprovalRequest
         {
@@ -14501,6 +14556,264 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
 
         await db.Entry(clientCase).ReloadAsync();
         Assert.Contains("возвращен на доработку", clientCase.EventHistory, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WorkOrder_ExternalSubmissionPreventsSavingThroughStaleEditors(bool postgres)
+    {
+        await using var database = postgres ? await modelTemplate.CreateDatabaseAsync() : null;
+        await using var db = database is null ? await CreateContextAsync() : CreatePostgresContext();
+        var owner = await CreateUserAsync(db, "work-order-stale-editor@example.test", "Редактор");
+        var workOrder = new ClientCaseWorkOrder
+        {
+            ClientCase = new ClientCase
+            {
+                Client = new Client { Name = "Клиент", IsActive = true, ResponsibleUserId = owner.Id },
+                Title = "Дело с внешним согласованием",
+                Status = ClientCaseStatus.Open,
+                ResponsibleUserId = owner.Id,
+            },
+            Title = "Исходный расчёт",
+            TotalAmount = 1000,
+            Items =
+            [
+                new ClientCaseWorkOrderItem
+                {
+                    ServiceName = "Исходная услуга",
+                    Quantity = 1,
+                    UnitPrice = 1000,
+                    TotalAmount = 1000,
+                    SortOrder = 1,
+                },
+            ],
+        };
+        db.ClientCaseWorkOrders.Add(workOrder);
+        await db.SaveChangesAsync();
+        var caseId = workOrder.ClientCaseId;
+        var itemId = workOrder.Items.Single().Id;
+        var updateItem = new CasesV2Controller.UpsertClientCaseWorkOrderItemRequest
+        {
+            ServiceName = "Изменённая услуга",
+            Quantity = 1,
+            UnitPrice = 2000,
+        };
+        Func<CasesV2Controller, Task<IActionResult?>>[] edits =
+        [
+            async controller => (await controller.UpdateWorkOrder(caseId, new() { Title = "Новое название" }, CancellationToken.None)).Result,
+            async controller => await controller.DeleteWorkOrder(caseId, CancellationToken.None),
+            async controller => (await controller.AddWorkOrderItem(caseId, updateItem, CancellationToken.None)).Result,
+            async controller => (await controller.UpdateWorkOrderItem(caseId, itemId, updateItem, CancellationToken.None)).Result,
+            async controller => (await controller.DeleteWorkOrderItem(caseId, itemId, CancellationToken.None)).Result,
+        ];
+        var editContexts = new List<PaymentContext>();
+        try
+        {
+            foreach (var _ in edits)
+            {
+                var editorDb = database is null
+                    ? new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(db.Database.GetDbConnection()).Options)
+                    : CreatePostgresContext();
+                editContexts.Add(editorDb);
+                var trackedDraft = await editorDb.ClientCaseWorkOrders.Include(item => item.Items).SingleAsync();
+                Assert.Equal("draft", trackedDraft.Status);
+            }
+
+            var service = new ExternalWorkOrderApprovalService(db, new NoopEmailService(),
+                new ConfigurationBuilder().Build(), new EnabledExternalWorkOrderApprovalOptions());
+            var sender = CreateController(db, owner, externalWorkOrderApprovalService: service);
+            var sent = await sender.CreateExternalWorkOrderApproval(caseId, new()
+            {
+                RecipientName = "Клиент",
+                RecipientEmail = "external@example.test",
+            }, CancellationToken.None);
+            Assert.IsType<OkObjectResult>(sent.Result);
+
+            for (var index = 0; index < edits.Length; index++)
+            {
+                var error = Assert.IsType<BadRequestObjectResult>(
+                    await edits[index](CreateController(editContexts[index], owner)));
+                var message = JsonSerializer.SerializeToElement(error.Value).GetProperty("message").GetString();
+                Assert.Contains("на согласовании", message, StringComparison.OrdinalIgnoreCase);
+            }
+
+            var stored = await db.ClientCaseWorkOrders.AsNoTracking().Include(item => item.Items).SingleAsync();
+            Assert.Equal("pending_approval", stored.Status);
+            Assert.Equal("Исходный расчёт", stored.Title);
+            Assert.Equal(1000, stored.TotalAmount);
+            var item = Assert.Single(stored.Items);
+            Assert.Equal(itemId, item.Id);
+            Assert.Equal("Исходная услуга", item.ServiceName);
+            var snapshot = await db.ExternalWorkOrderApprovalRequests.AsNoTracking().SingleAsync();
+            Assert.Equal("pending", snapshot.Status);
+            var savedVersion = JsonSerializer.Deserialize<ExternalWorkOrderSnapshotDto>(snapshot.SnapshotJson, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            Assert.Equal("Исходный расчёт", savedVersion!.Title);
+            Assert.Equal(1000, savedVersion.TotalAmount);
+        }
+        finally
+        {
+            foreach (var editorDb in editContexts) await editorDb.DisposeAsync();
+        }
+
+        PostgreSqlPaymentContext CreatePostgresContext()
+            => new(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database!.ConnectionString).Options);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WorkOrder_ItemMutationConflictsWhileExternalApprovalHoldsOrder(bool update)
+    {
+        await using var database = await modelTemplate.CreateDatabaseAsync();
+        var options = new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database.ConnectionString).Options;
+        await using var db = new PostgreSqlPaymentContext(options);
+        var owner = await CreateUserAsync(db, "work-order-concurrent-approval@example.test", "Редактор");
+        var order = new ClientCaseWorkOrder
+        {
+            ClientCase = new ClientCase
+            {
+                Client = new Client { Name = "Клиент", IsActive = true, ResponsibleUserId = owner.Id },
+                Title = "Дело с внешним согласованием",
+                Status = ClientCaseStatus.Open,
+                ResponsibleUserId = owner.Id,
+            },
+            Title = "Заказ-наряд",
+            TotalAmount = 1000,
+            Items =
+            [
+                new ClientCaseWorkOrderItem
+                {
+                    ServiceName = "Исходная услуга",
+                    Quantity = 1,
+                    UnitPrice = 1000,
+                    TotalAmount = 1000,
+                    SortOrder = 1,
+                },
+            ],
+        };
+        db.ClientCaseWorkOrders.Add(order);
+        await db.SaveChangesAsync();
+
+        var itemId = order.Items.Single().Id;
+        var caseId = order.ClientCaseId;
+        var initialHistory = order.ClientCase.EventHistory;
+        var itemRequest = new CasesV2Controller.UpsertClientCaseWorkOrderItemRequest
+        {
+            ServiceName = "Изменённая услуга",
+            Quantity = 1,
+            UnitPrice = 2000,
+        };
+
+        await using var approval = new PostgreSqlPaymentContext(options);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using (var heldOrder = await approval.Database.BeginTransactionAsync(deadline.Token))
+        {
+            await approval.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT \"Id\" FROM \"ClientCaseWorkOrders\" WHERE \"Id\" = {order.Id} FOR UPDATE", deadline.Token);
+            var controller = CreateController(db, owner);
+            var result = update
+                ? await controller.UpdateWorkOrderItem(caseId, itemId, itemRequest, deadline.Token)
+                : await controller.AddWorkOrderItem(caseId, itemRequest, deadline.Token);
+            Assert.IsType<ConflictObjectResult>(result.Result);
+            Assert.Null(db.Database.CurrentTransaction);
+        }
+
+        var saved = await db.ClientCaseWorkOrders.AsNoTracking()
+            .Include(item => item.Items).Include(item => item.ClientCase)
+            .SingleAsync(item => item.Id == order.Id);
+        Assert.Equal("draft", saved.Status);
+        Assert.Equal(1000, saved.TotalAmount);
+        Assert.Equal("Исходная услуга", Assert.Single(saved.Items).ServiceName);
+        Assert.Equal(initialHistory, saved.ClientCase.EventHistory);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WorkOrder_InternalTransitionsRevokeSupersededExternalLink(bool postgres)
+    {
+        await using var database = postgres ? await modelTemplate.CreateDatabaseAsync() : null;
+        await using var db = database is null
+            ? await CreateContextAsync()
+            : new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+                .UseNpgsql(database.ConnectionString).Options);
+        var owner = await CreateUserAsync(db, "work-order-internal-approver@example.test", "Согласующий");
+        var order = new ClientCaseWorkOrder
+        {
+            ClientCase = new ClientCase
+            {
+                Client = new Client { Name = "Клиент", IsActive = true, ResponsibleUserId = owner.Id },
+                Title = "Дело",
+                Status = ClientCaseStatus.Open,
+                ResponsibleUserId = owner.Id,
+            },
+            Title = "Заказ-наряд",
+            TotalAmount = 1000,
+            Items =
+            [
+                new ClientCaseWorkOrderItem
+                {
+                    ServiceName = "Услуга",
+                    Quantity = 1,
+                    UnitPrice = 1000,
+                    TotalAmount = 1000,
+                    SortOrder = 1,
+                },
+            ],
+        };
+        db.ClientCaseWorkOrders.Add(order);
+        await db.SaveChangesAsync();
+        var caseId = order.ClientCaseId;
+        var ct = CancellationToken.None;
+        string? lastEmail = null;
+        var service = new ExternalWorkOrderApprovalService(db, new NoopEmailService(body => lastEmail = body),
+            new ConfigurationBuilder().Build(), new EnabledExternalWorkOrderApprovalOptions());
+        var controller = CreateController(db, owner, externalWorkOrderApprovalService: service);
+        var change = new CasesV2Controller.ClientCaseWorkOrderApprovalRequest { Comment = "Решение сотрудника" };
+        (string ExpectedStatus, Func<Task<ActionResult<CasesV2Controller.ClientCaseWorkOrderDto>>> Apply)[] commands =
+        [
+            ("pending_approval", () => controller.SubmitWorkOrderApproval(caseId, change, ct)),
+            ("approved", () => controller.ApproveWorkOrder(caseId, change, ct)),
+            ("revision_required", () => controller.RequestWorkOrderRevision(caseId, change, ct)),
+        ];
+
+        for (var index = 0; index < commands.Length; index++)
+        {
+            var sent = await controller.CreateExternalWorkOrderApproval(caseId, new()
+            {
+                RecipientName = "Клиент",
+                RecipientEmail = "external@example.test",
+            }, ct);
+            var request = Assert.IsType<ExternalWorkOrderApprovalStatusDto>(Assert.IsType<OkObjectResult>(sent.Result).Value);
+            var token = Uri.UnescapeDataString(Regex.Match(lastEmail!, @"#token=([^""&<]+)").Groups[1].Value);
+            var otp = Regex.Match(lastEmail!, @">(\d{6})</strong>").Groups[1].Value;
+            Assert.NotEmpty(token);
+            Assert.NotEmpty(otp);
+            if (index != 0) Assert.Equal("opened", (await service.OpenAsync(request.PublicId, token, ct)).Status);
+
+            var result = await commands[index].Apply();
+            var saved = Assert.IsType<CasesV2Controller.ClientCaseWorkOrderDto>(
+                Assert.IsType<OkObjectResult>(result.Result).Value);
+            Assert.Equal(commands[index].ExpectedStatus, saved.Status);
+            var revoked = await db.ExternalWorkOrderApprovalRequests.AsNoTracking()
+                .SingleAsync(item => item.PublicId == request.PublicId);
+            Assert.Equal("revoked", revoked.Status);
+            Assert.NotNull(revoked.RevokedAt);
+            Assert.Equal(owner.Id, revoked.RevokedByUserId);
+            Assert.NotEmpty(revoked.RevocationReason);
+
+            var openError = await Assert.ThrowsAsync<ExternalWorkOrderApprovalException>(() =>
+                service.OpenAsync(request.PublicId, token, ct));
+            Assert.Equal("link_unavailable", openError.Code);
+            var decisionError = await Assert.ThrowsAsync<ExternalWorkOrderApprovalException>(() =>
+                service.DecideAsync(request.PublicId, new() { Token = token, Otp = otp, Decision = "approved" }, null, null, ct));
+            Assert.Equal("link_unavailable", decisionError.Code);
+        }
+
+        Assert.Equal("revision_required", await db.ClientCaseWorkOrders
+            .AsNoTracking().Where(item => item.Id == order.Id).Select(item => item.Status).SingleAsync());
+        Assert.Equal(3, await db.ExternalWorkOrderApprovalRequests.CountAsync(item => item.Status == "revoked"));
     }
 
     [Fact]
@@ -15080,7 +15393,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             NullLogger<NotificationService>.Instance);
     }
 
-    private sealed class NoopEmailService : IEmailService
+    private sealed class NoopEmailService(Action<string>? recordBody = null) : IEmailService
     {
         public Task SendRegistrationPendingEmailAsync(string toEmail, string fullName) => Task.CompletedTask;
         public Task SendRegistrationApprovedEmailAsync(string toEmail, string fullName) => Task.CompletedTask;
@@ -15094,10 +15407,25 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             bool isHtml = false,
             CancellationToken cancellationToken = default,
             EmailSendSettings? settings = null)
-            => Task.CompletedTask;
+        {
+            recordBody?.Invoke(body);
+            return Task.CompletedTask;
+        }
 
         public Task SendEmailWithAttachmentAsync(string toEmail, string subject, string body, string attachmentFileName, byte[] attachmentBytes, string attachmentContentType)
             => Task.CompletedTask;
+    }
+
+    private sealed class EnabledExternalWorkOrderApprovalOptions : IOptionsMonitor<AppFeatureFlagsOptions>
+    {
+        public AppFeatureFlagsOptions CurrentValue { get; } = new()
+        {
+            Legal = new LegalFeatureFlagsOptions { ExternalWorkOrderApproval = true },
+        };
+
+        public AppFeatureFlagsOptions Get(string? name) => CurrentValue;
+
+        public IDisposable? OnChange(Action<AppFeatureFlagsOptions, string?> listener) => null;
     }
 
     private sealed class NoopTelegramNotificationService : ITelegramNotificationService
@@ -15132,22 +15460,45 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
     private sealed class RecordingExternalWorkOrderApprovalService : IExternalWorkOrderApprovalService
     {
         public ExternalWorkOrderApprovalStatusDto? LatestStatus { get; init; }
+        public ExternalWorkOrderApprovalHistoryDto History { get; init; } = new([], null);
+        public ExternalWorkOrderApprovalPreviewDto Preview { get; init; } = new("", "", "", new(), "");
         public ExternalWorkOrderApprovalStatusDto CreatedStatus { get; init; } = new();
         public bool RevokeResult { get; init; }
         public int GetCalls { get; private set; }
+        public int HistoryCalls { get; private set; }
+        public int PreviewCalls { get; private set; }
         public int CreateCalls { get; private set; }
         public int RevokeCalls { get; private set; }
         public Guid? LastExpectedPublicId { get; private set; }
         public int LastCaseId { get; private set; }
+        public int? LastBeforeVersion { get; private set; }
         public int? LastActorUserId { get; private set; }
         public string LastActorName { get; private set; } = string.Empty;
         public CreateExternalWorkOrderApprovalRequest? LastCreateRequest { get; private set; }
+        public CreateExternalWorkOrderApprovalRequest? LastPreviewRequest { get; private set; }
 
         public Task<ExternalWorkOrderApprovalStatusDto?> GetLatestStatusAsync(int caseId, CancellationToken ct)
         {
             GetCalls++;
             LastCaseId = caseId;
             return Task.FromResult(LatestStatus);
+        }
+
+        public Task<ExternalWorkOrderApprovalHistoryDto> GetHistoryAsync(int caseId, int? beforeVersion, CancellationToken ct)
+        {
+            HistoryCalls++;
+            LastCaseId = caseId;
+            LastBeforeVersion = beforeVersion;
+            return Task.FromResult(History);
+        }
+
+        public Task<ExternalWorkOrderApprovalPreviewDto> PreviewAsync(
+            int caseId, CreateExternalWorkOrderApprovalRequest request, CancellationToken ct)
+        {
+            PreviewCalls++;
+            LastCaseId = caseId;
+            LastPreviewRequest = request;
+            return Task.FromResult(Preview);
         }
 
         public Task<ExternalWorkOrderApprovalStatusDto> CreateAsync(

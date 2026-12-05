@@ -71,6 +71,7 @@ import { useDialog } from '../../hooks/useDialog';
 import { useNestedCaseOperationOwner, type CaseOperationParent } from '../../hooks/useNestedCaseOperationOwner';
 import { awaitOwnedUiResult, StaleUiOperationError } from '../../utils/StaleUiOperationError';
 import { ObjectAuditHistoryCard } from '../ui/ObjectAuditHistoryCard';
+import { ExternalWorkOrderApprovalHistoryPanel, ExternalWorkOrderApprovalPreview, ExternalWorkOrderApprovalStatusLabel } from './ExternalWorkOrderApprovalReview';
 import type {
   ActResponsible,
   Client,
@@ -94,6 +95,8 @@ import type {
   ClientCaseTimelineEntry,
   ClientCaseWorkOrder,
   ClientCaseWorkOrderItem,
+  ExternalWorkOrderApprovalInput,
+  ExternalWorkOrderApprovalPreview as WorkOrderApprovalPreview,
   ExternalWorkOrderApprovalStatus,
   DocumentStatusEntity,
   ProceduralDeadlineCalculationResult,
@@ -4227,40 +4230,37 @@ function CaseDetailScreen({
     }
   };
 
-  const sendExternalWorkOrderApproval = async () => {
-    if (!caseItem || !externalApprovalRecipientName.trim() || !externalApprovalRecipientEmail.trim()) {
-      setError('Укажите имя и email клиента или представителя.');
-      return;
-    }
+  const sendExternalWorkOrderApproval = async (request: ExternalWorkOrderApprovalInput,
+    preview: WorkOrderApprovalPreview, signal: AbortSignal) => {
+    const owner = captureScreen();
+    if (!caseItem || !canEdit || !owner || signal.aborted) return false;
 
     const confirmed = await confirm({
-      title: externalApprovalStatus ? 'Отправить новую версию?' : 'Отправить клиенту?',
-      description: externalApprovalStatus
-        ? `Предыдущая активная ссылка будет отозвана. Получатель получит новую ссылку, код и ${externalApprovalDocumentIds.length} вложений.`
-        : `Получатель получит одноразовую ссылку, код подтверждения и ${externalApprovalDocumentIds.length} вложений по email${externalApprovalDeliveryChannel === 'email_and_max' ? ', а безопасную кнопку перехода — также в MAX' : ''}.`,
+      signal,
+      title: `Отправить версию ${preview.snapshot.version}?`,
+      description: `Получатель: ${preview.recipientName} (${preview.recipientEmail}). Ссылка и код подтверждения придут по email${request.deliveryChannel === 'email_and_max' ? ', ссылка также придёт в MAX' : ''}.${externalApprovalStatus ? ' Предыдущая активная ссылка будет отозвана.' : ''}`,
       confirmLabel: 'Отправить',
     });
-    if (!confirmed) return;
+    if (!confirmed || signal.aborted || !owner.isCurrent()) return false;
 
     setExternalApprovalSaving(true);
     setError(null);
     try {
       const status = await apiService.createExternalWorkOrderApproval(caseItem.id, {
-        recipientName: externalApprovalRecipientName.trim(),
-        recipientEmail: externalApprovalRecipientEmail.trim(),
-        recipientType: externalApprovalRecipientType,
-        documentIds: externalApprovalDocumentIds,
-        deliveryChannel: externalApprovalDeliveryChannel,
+        ...request,
+        expectedPreviewKey: preview.previewKey,
       });
+      if (!owner.isCurrent()) return true;
       setExternalApprovalStatus(status);
       setNotice(`Версия ${status.version} отправлена на ${status.recipientEmail}.`);
       const loadedWorkOrder = await apiService.getCaseWorkOrder(caseItem.id);
-      applyLoadedWorkOrder(loadedWorkOrder);
+      if (owner.isCurrent()) applyLoadedWorkOrder(loadedWorkOrder);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось отправить заказ-наряд клиенту.');
+      if (owner.isCurrent()) setError(extractDisplayErrorMessage(err, 'Не удалось отправить заказ-наряд клиенту.'));
     } finally {
-      setExternalApprovalSaving(false);
+      if (owner.isCurrent()) setExternalApprovalSaving(false);
     }
+    return true;
   };
 
   const revokeExternalWorkOrderApproval = async () => {
@@ -5110,6 +5110,7 @@ function CaseDetailScreen({
 
           {activeTab === 'workOrder' ? (
             <WorkOrderPanel
+              caseId={caseId}
               workOrder={workOrder}
               draft={workOrderDraft}
               itemDrafts={workOrderItemDrafts}
@@ -5128,6 +5129,8 @@ function CaseDetailScreen({
               approvalAction={workOrderApprovalAction}
               approvalComment={workOrderApprovalComment}
               externalApprovalAvailable={externalApprovalAvailable}
+              canEditExternalApproval={canEdit}
+              captureApprovalOwner={captureScreen}
               externalApprovalStatus={externalApprovalStatus}
               externalApprovalRecipientName={externalApprovalRecipientName}
               externalApprovalRecipientEmail={externalApprovalRecipientEmail}
@@ -5145,7 +5148,7 @@ function CaseDetailScreen({
               onExternalApprovalRecipientTypeChange={setExternalApprovalRecipientType}
               onExternalApprovalDeliveryChannelChange={setExternalApprovalDeliveryChannel}
               onExternalApprovalDocumentIdsChange={setExternalApprovalDocumentIds}
-              onSendExternalApproval={() => void sendExternalWorkOrderApproval()}
+              onSendExternalApproval={sendExternalWorkOrderApproval}
               onRevokeExternalApproval={() => void revokeExternalWorkOrderApproval()}
               onSaveHeader={() => void saveWorkOrderHeader()}
               onDeleteHeader={() => void deleteWorkOrder()}
@@ -6187,6 +6190,7 @@ function canAttachToExternalWorkOrder(document: ClientCaseDocument) {
 }
 
 function WorkOrderPanel({
+  caseId,
   workOrder,
   draft,
   itemDrafts,
@@ -6205,6 +6209,8 @@ function WorkOrderPanel({
   approvalAction,
   approvalComment,
   externalApprovalAvailable,
+  canEditExternalApproval,
+  captureApprovalOwner,
   externalApprovalStatus,
   externalApprovalRecipientName,
   externalApprovalRecipientEmail,
@@ -6238,6 +6244,7 @@ function WorkOrderPanel({
   onUpdateItem,
   onDeleteItem,
 }: {
+  caseId: number;
   workOrder: ClientCaseWorkOrder | null;
   draft: WorkOrderHeaderDraft;
   itemDrafts: Record<number, WorkOrderItemDraft>;
@@ -6256,6 +6263,8 @@ function WorkOrderPanel({
   approvalAction: 'submit' | 'approve' | 'revision' | null;
   approvalComment: string;
   externalApprovalAvailable: boolean;
+  canEditExternalApproval: boolean;
+  captureApprovalOwner: () => DocumentDeliveryRead | null;
   externalApprovalStatus: ExternalWorkOrderApprovalStatus | null;
   externalApprovalRecipientName: string;
   externalApprovalRecipientEmail: string;
@@ -6273,7 +6282,7 @@ function WorkOrderPanel({
   onExternalApprovalRecipientEmailChange: (value: string) => void;
   onExternalApprovalRecipientTypeChange: (value: 'client' | 'representative') => void;
   onExternalApprovalDeliveryChannelChange: (value: 'email' | 'email_and_max') => void;
-  onSendExternalApproval: () => void;
+  onSendExternalApproval: (request: ExternalWorkOrderApprovalInput, preview: WorkOrderApprovalPreview, signal: AbortSignal) => Promise<boolean>;
   onRevokeExternalApproval: () => void;
   onSaveHeader: () => void;
   onDeleteHeader: () => void;
@@ -6292,6 +6301,16 @@ function WorkOrderPanel({
   const [auditItemId, setAuditItemId] = useState<number | null>(null);
   const items = workOrder?.items ?? [];
   const hasWorkOrder = Boolean(workOrder?.id);
+  const approvalRequest = {
+    recipientName: externalApprovalRecipientName.trim(),
+    recipientEmail: externalApprovalRecipientEmail.trim(),
+    recipientType: externalApprovalRecipientType,
+    deliveryChannel: externalApprovalDeliveryChannel,
+    documentIds: externalApprovalDocumentIds,
+  } satisfies ExternalWorkOrderApprovalInput;
+  const approvalHistoryKey = JSON.stringify([
+    workOrder?.id, externalApprovalStatus?.publicId, externalApprovalStatus?.status,
+  ]);
   const status = workOrder?.status ?? draft.status;
   const isWorkOrderLocked = status === 'pending_approval' || status === 'approved' || status === 'invoice_created';
   const canSubmitApproval = hasWorkOrder && items.length > 0 && (workOrder?.totalAmount ?? 0) > 0 && status !== 'pending_approval' && status !== 'approved' && status !== 'invoice_created';
@@ -6452,7 +6471,7 @@ function WorkOrderPanel({
         </section>
       ) : null}
 
-      {hasWorkOrder && externalApprovalAvailable ? (
+      {workOrder && hasWorkOrder && workOrder.clientCaseId === caseId && externalApprovalAvailable ? (
         <section className="rounded-xl border border-blue-200 bg-blue-50/40 p-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -6467,20 +6486,14 @@ function WorkOrderPanel({
               <div className="rounded-lg bg-white px-3 py-2 text-xs text-slate-600 shadow-sm">
                 <strong className="text-slate-900">Версия {externalApprovalStatus.version}</strong>
                 <span className="mx-1">·</span>
-                {externalApprovalStatus.status === 'pending' ? 'Отправлено'
-                  : externalApprovalStatus.status === 'opened' ? 'Открыто клиентом'
-                    : externalApprovalStatus.status === 'approved' ? 'Согласовано'
-                      : externalApprovalStatus.status === 'revision_requested' ? 'Есть замечания'
-                        : externalApprovalStatus.status === 'revoked' ? 'Отозвано'
-                          : externalApprovalStatus.status === 'expired' ? 'Истекло'
-                            : externalApprovalStatus.status === 'locked' ? 'Заблокировано'
-                              : externalApprovalStatus.status}
+                <ExternalWorkOrderApprovalStatusLabel status={externalApprovalStatus.status} />
               </div>
             ) : null}
           </div>
 
-          <div className="mt-3 grid gap-2 md:grid-cols-2 xl:grid-cols-[140px_1fr_1fr_170px_auto]">
+          {canEditExternalApproval ? <div className="mt-3 grid gap-2 md:grid-cols-2 xl:grid-cols-[140px_1fr_170px_1fr]">
             <select
+              aria-label="Тип получателя согласования"
               value={externalApprovalRecipientType}
               onChange={(event) => onExternalApprovalRecipientTypeChange(event.target.value as 'client' | 'representative')}
               className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100">
@@ -6495,6 +6508,7 @@ function WorkOrderPanel({
               className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
             />
             <select
+              aria-label="Канал доставки согласования"
               value={externalApprovalDeliveryChannel}
               onChange={(event) => onExternalApprovalDeliveryChannelChange(event.target.value as 'email' | 'email_and_max')}
               className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100">
@@ -6509,17 +6523,9 @@ function WorkOrderPanel({
               placeholder="Email получателя"
               className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
             />
-            <button
-              type="button"
-              onClick={onSendExternalApproval}
-              disabled={externalApprovalSaving || !items.length || (workOrder?.totalAmount ?? 0) <= 0}
-              className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">
-              {externalApprovalSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-              {externalApprovalStatus ? 'Новая версия' : 'Отправить'}
-            </button>
-          </div>
+          </div> : null}
 
-          {availableExternalDocuments.length ? (
+          {canEditExternalApproval && availableExternalDocuments.length ? (
             <fieldset className="mt-3 rounded-lg border border-blue-100 bg-white/80 p-3">
               <legend className="px-1 text-xs font-semibold uppercase tracking-[0.1em] text-slate-500">
                 Документы клиенту · до 10
@@ -6555,12 +6561,22 @@ function WorkOrderPanel({
             </fieldset>
           ) : null}
 
+          {canEditExternalApproval ? (
+            <ExternalWorkOrderApprovalPreview
+              key={JSON.stringify([approvalHistoryKey, workOrder.updatedAt, approvalRequest])}
+              caseId={caseId} captureOwner={captureApprovalOwner} formatDate={formatRuDateTime}
+              request={approvalRequest} saving={externalApprovalSaving} hasPreviousVersion={Boolean(externalApprovalStatus)}
+              disabled={loading || !items.length || workOrder.totalAmount <= 0 || !approvalRequest.recipientName || !approvalRequest.recipientEmail}
+              onSend={onSendExternalApproval}
+            />
+          ) : null}
+
           {externalApprovalStatus ? (
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-blue-100 pt-3 text-xs text-slate-500">
               <span>
                 {externalApprovalStatus.recipientName} · {externalApprovalStatus.recipientEmail} · до {formatRuDateTime(externalApprovalStatus.expiresAt)}
               </span>
-              {(externalApprovalStatus.status === 'pending' || externalApprovalStatus.status === 'opened') ? (
+              {canEditExternalApproval && (externalApprovalStatus.status === 'pending' || externalApprovalStatus.status === 'opened') ? (
                 <button
                   type="button"
                   onClick={onRevokeExternalApproval}
@@ -6571,6 +6587,8 @@ function WorkOrderPanel({
               ) : null}
             </div>
           ) : null}
+          <ExternalWorkOrderApprovalHistoryPanel key={approvalHistoryKey} caseId={caseId}
+            captureOwner={captureApprovalOwner} formatDate={formatRuDateTime} />
         </section>
       ) : null}
 

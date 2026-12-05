@@ -7227,6 +7227,49 @@ public partial class CasesV2Controller : ControllerBase
         }
     }
 
+    [HttpGet("{id:int}/work-order/external-approval/history")]
+    public async Task<ActionResult<ExternalWorkOrderApprovalHistoryDto>> GetExternalWorkOrderApprovalHistory(
+        int id, [FromQuery] int? beforeVersion, CancellationToken ct)
+    {
+        if (await RequireCasesPermissionAsync(static permission => permission.CanView, ct) is { } forbidden)
+            return forbidden;
+        if (!await CanAccessCaseAsync(id, ct))
+            return NotFound();
+        if (_externalWorkOrderApprovalService is null)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Модуль внешнего согласования недоступен." });
+
+        try
+        {
+            return Ok(await _externalWorkOrderApprovalService.GetHistoryAsync(id, beforeVersion, ct));
+        }
+        catch (ExternalWorkOrderApprovalException ex)
+        {
+            return MapExternalWorkOrderApprovalError(ex);
+        }
+    }
+
+    [HttpPost("{id:int}/work-order/external-approval/preview")]
+    public async Task<ActionResult<ExternalWorkOrderApprovalPreviewDto>> PreviewExternalWorkOrderApproval(
+        int id, [FromBody] CreateExternalWorkOrderApprovalRequest? request, CancellationToken ct)
+    {
+        if (await RequireCasesPermissionAsync(static permission => permission.CanEdit, ct) is { } forbidden)
+            return forbidden;
+        if (!await CanAccessCaseAsync(id, ct))
+            return NotFound();
+        if (_externalWorkOrderApprovalService is null)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Модуль внешнего согласования недоступен." });
+
+        try
+        {
+            return Ok(await _externalWorkOrderApprovalService.PreviewAsync(
+                id, request ?? new CreateExternalWorkOrderApprovalRequest(), ct));
+        }
+        catch (ExternalWorkOrderApprovalException ex)
+        {
+            return MapExternalWorkOrderApprovalError(ex);
+        }
+    }
+
     [HttpPost("{id:int}/work-order/external-approval")]
     public async Task<ActionResult<ExternalWorkOrderApprovalStatusDto>> CreateExternalWorkOrderApproval(
         int id,
@@ -7543,7 +7586,14 @@ public partial class CasesV2Controller : ControllerBase
             return forbidden;
         }
 
-        var loadResult = await LoadEditableWorkOrderAsync(id, ct);
+        var (mutation, error) = await BeginWorkOrderMutationAsync(id, ct);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        await using var transaction = mutation!;
+        var loadResult = await LoadEditableWorkOrderAsync(id, ct, refreshTracking: true);
         if (loadResult.Result is not null)
         {
             return loadResult.Result;
@@ -7605,6 +7655,7 @@ public partial class CasesV2Controller : ControllerBase
         _db.SetAuditReason($"Предварительный расчет обновлен в деле #{id}: {string.Join("; ", changes)}.");
         AppendCaseEvent(clientCase, $"Предварительный расчет обновлен: {string.Join("; ", changes)}. Изменил: {User.GetDisplayName()}.");
         await _db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
 
         return Ok(MapWorkOrder(workOrder));
     }
@@ -7617,7 +7668,14 @@ public partial class CasesV2Controller : ControllerBase
             return forbidden;
         }
 
-        var loadResult = await LoadEditableWorkOrderAsync(id, ct);
+        var (mutation, error) = await BeginWorkOrderMutationAsync(id, ct);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        await using var transaction = mutation!;
+        var loadResult = await LoadEditableWorkOrderAsync(id, ct, refreshTracking: true);
         if (loadResult.Result is not null)
         {
             return loadResult.Result;
@@ -7638,6 +7696,7 @@ public partial class CasesV2Controller : ControllerBase
         _db.SetAuditReason($"Предварительный расчет удален из дела #{id}: {workOrder.Title}.");
         AppendCaseEvent(clientCase, $"Предварительный расчет «{workOrder.Title}» удален. Удалил: {User.GetDisplayName()}.");
         await _db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
 
         return NoContent();
     }
@@ -7658,6 +7717,7 @@ public partial class CasesV2Controller : ControllerBase
             if (await ContractTerminationConfirmationState.IsWaitingForCaseAsync(_db, id, ct))
                 return Conflict(new { message = "Изменение услуг приостановлено до письменного подтверждения расторжения." });
 
+            await ExternalWorkOrderApprovalTransaction.LockForCaseMutationAsync(_db, id, ct);
             var loadResult = await LoadEditableWorkOrderAsync(id, ct);
             if (loadResult.Result is not null)
             {
@@ -7711,6 +7771,7 @@ public partial class CasesV2Controller : ControllerBase
             if (await ContractTerminationConfirmationState.IsWaitingForCaseAsync(_db, id, ct))
                 return Conflict(new { message = "Изменение услуг приостановлено до письменного подтверждения расторжения." });
 
+            await ExternalWorkOrderApprovalTransaction.LockForCaseMutationAsync(_db, id, ct);
             var loadResult = await LoadEditableWorkOrderAsync(id, ct);
             if (loadResult.Result is not null)
             {
@@ -7762,7 +7823,14 @@ public partial class CasesV2Controller : ControllerBase
             return forbidden;
         }
 
-        var loadResult = await LoadEditableWorkOrderAsync(id, ct);
+        var (mutation, error) = await BeginWorkOrderMutationAsync(id, ct);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        await using var transaction = mutation!;
+        var loadResult = await LoadEditableWorkOrderAsync(id, ct, refreshTracking: true);
         if (loadResult.Result is not null)
         {
             return loadResult.Result;
@@ -7787,6 +7855,7 @@ public partial class CasesV2Controller : ControllerBase
         _db.SetAuditReason($"Позиция предварительного расчета удалена из дела #{id}: {item.ServiceName}.");
         AppendCaseEvent(clientCase, $"Позиция предварительного расчета «{item.ServiceName}» удалена. Удалил: {User.GetDisplayName()}.");
         await _db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
 
         return Ok(MapWorkOrder(workOrder));
     }
@@ -7821,8 +7890,7 @@ public partial class CasesV2Controller : ControllerBase
         var legacyAdmission = await BeginLegacyFinancialAsync(clientCase, workOrder, GeneratedFinancialDocumentKind.Invoice, ct);
         if (legacyAdmission.Blocked is { } admissionBlocked) return admissionBlocked;
         await using var legacyFinancialTransaction = legacyAdmission.Transaction!;
-        RecalculateWorkOrder(workOrder);
-        if (workOrder.TotalAmount <= 0m || workOrder.Items.Count == 0)
+        if (!WorkOrderHasPositiveTotal(workOrder))
         {
             return BadRequest(new { message = "Добавьте услуги с ненулевой стоимостью перед созданием счета." });
         }
@@ -7831,6 +7899,7 @@ public partial class CasesV2Controller : ControllerBase
             return BadRequest(new { message = "Перед созданием счета согласуйте заказ-наряд." });
         }
 
+        RecalculateWorkOrder(workOrder);
         var statusClock = await ResolveCaseStatusClockAsync(ct);
         var invoiceDate = request?.Date?.Date ?? statusClock.TodayDate;
         var dueDate = request?.DueDate?.Date ?? invoiceDate;
@@ -8238,19 +8307,26 @@ public partial class CasesV2Controller : ControllerBase
             return forbidden;
         }
 
-        var loadResult = await LoadEditableWorkOrderAsync(id, ct);
+        var (mutation, error) = await BeginWorkOrderMutationAsync(id, ct);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        await using var transaction = mutation!;
+        var loadResult = await LoadEditableWorkOrderAsync(id, ct, refreshTracking: true);
         if (loadResult.Result is not null)
         {
             return loadResult.Result;
         }
 
         var (clientCase, workOrder) = loadResult.Value;
-        RecalculateWorkOrder(workOrder);
-        if (workOrder.TotalAmount <= 0m || workOrder.Items.Count == 0)
+        if (!WorkOrderHasPositiveTotal(workOrder))
         {
             return BadRequest(new { message = "Добавьте услуги с ненулевой стоимостью перед отправкой заказ-наряда на согласование." });
         }
 
+        RecalculateWorkOrder(workOrder);
         var now = DateTime.UtcNow;
         workOrder.Status = "pending_approval";
         workOrder.ApprovalRequestedAt = now;
@@ -8263,7 +8339,9 @@ public partial class CasesV2Controller : ControllerBase
         StampWorkOrderUpdate(workOrder);
         _db.SetAuditReason($"Заказ-наряд дела #{id} отправлен на согласование.");
         AppendCaseEvent(clientCase, $"Заказ-наряд «{workOrder.Title}» отправлен на согласование. Инициатор: {User.GetDisplayName()}.{FormatOptionalComment(workOrder.ApprovalComment)}");
+        await RevokeSupersededExternalWorkOrderApprovalsAsync(workOrder.Id, "Заказ-наряд направлен на внутреннее согласование.", ct);
         await _db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
 
         return Ok(MapWorkOrder(workOrder));
     }
@@ -8279,7 +8357,14 @@ public partial class CasesV2Controller : ControllerBase
             return forbidden;
         }
 
-        var loadResult = await LoadEditableWorkOrderAsync(id, ct);
+        var (mutation, error) = await BeginWorkOrderMutationAsync(id, ct);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        await using var transaction = mutation!;
+        var loadResult = await LoadEditableWorkOrderAsync(id, ct, refreshTracking: true);
         if (loadResult.Result is not null)
         {
             return loadResult.Result;
@@ -8294,7 +8379,9 @@ public partial class CasesV2Controller : ControllerBase
         ApplyWorkOrderApprovalDecision(workOrder, "approved", request?.Comment);
         _db.SetAuditReason($"Заказ-наряд дела #{id} согласован.");
         AppendCaseEvent(clientCase, $"Заказ-наряд «{workOrder.Title}» согласован. Согласующий: {User.GetDisplayName()}.{FormatOptionalComment(workOrder.ApprovalComment)}");
+        await RevokeSupersededExternalWorkOrderApprovalsAsync(workOrder.Id, "Заказ-наряд согласован сотрудником CRM.", ct);
         await _db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
 
         return Ok(MapWorkOrder(workOrder));
     }
@@ -8310,7 +8397,14 @@ public partial class CasesV2Controller : ControllerBase
             return forbidden;
         }
 
-        var loadResult = await LoadEditableWorkOrderAsync(id, ct);
+        var (mutation, error) = await BeginWorkOrderMutationAsync(id, ct);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        await using var transaction = mutation!;
+        var loadResult = await LoadEditableWorkOrderAsync(id, ct, refreshTracking: true);
         if (loadResult.Result is not null)
         {
             return loadResult.Result;
@@ -8326,7 +8420,9 @@ public partial class CasesV2Controller : ControllerBase
         ApplyWorkOrderApprovalDecision(workOrder, "revision_required", request?.Comment);
         _db.SetAuditReason($"Заказ-наряд дела #{id} возвращен на доработку.");
         AppendCaseEvent(clientCase, $"Заказ-наряд «{workOrder.Title}» возвращен на доработку. Согласующий: {User.GetDisplayName()}.{FormatOptionalComment(workOrder.ApprovalComment)}");
+        await RevokeSupersededExternalWorkOrderApprovalsAsync(workOrder.Id, "Заказ-наряд возвращён на доработку сотрудником CRM.", ct);
         await _db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
 
         return Ok(MapWorkOrder(workOrder));
     }
@@ -13007,14 +13103,65 @@ public partial class CasesV2Controller : ControllerBase
     private static string? NormalizeFinanceInvoiceNumber(string? value)
         => string.IsNullOrWhiteSpace(value) ? null : value.Trim().ToLowerInvariant();
 
+    private async Task<(ExternalWorkOrderApprovalTransaction? Transaction, ActionResult? Error)> BeginWorkOrderMutationAsync(
+        int id, CancellationToken ct)
+    {
+        var visibility = await ResolveCasesVisibilityAsync(ct);
+        if (visibility is null)
+            return (null, Unauthorized());
+        if (!await _db.ClientCases.AsNoTracking()
+            .ApplyClientCaseVisibility(visibility).AnyAsync(item => item.Id == id, ct))
+            return (null, NotFound());
+
+        try
+        {
+            return (await ExternalWorkOrderApprovalTransaction.BeginForCaseAsync(_db, id, ct, clearTracker: false), null);
+        }
+        catch (ExternalWorkOrderApprovalException ex) when (ex.Code == "approval_busy")
+        {
+            return (null, MapExternalWorkOrderApprovalError(ex));
+        }
+    }
+
+    private async Task RevokeSupersededExternalWorkOrderApprovalsAsync(int workOrderId, string reason, CancellationToken ct)
+    {
+        var active = await _db.ExternalWorkOrderApprovalRequests
+            .Where(item => item.ClientCaseWorkOrderId == workOrderId && (item.Status == "pending" || item.Status == "opened"))
+            .ToListAsync(ct);
+        var actorId = User.GetUserId();
+        var actorName = User.GetDisplayName();
+        foreach (var request in active)
+            ExternalWorkOrderApprovalService.Revoke(request, actorId, actorName, reason);
+    }
+
     private async Task<ActionResult<(ClientCase ClientCase, ClientCaseWorkOrder WorkOrder)>> LoadEditableWorkOrderAsync(
         int id,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool refreshTracking = false)
     {
         var visibility = await ResolveCasesVisibilityAsync(ct);
         if (visibility is null)
         {
             return Unauthorized();
+        }
+
+        if (refreshTracking)
+        {
+            var trackedCase = _db.ClientCases.Local.SingleOrDefault(item => item.Id == id);
+            if (trackedCase is not null) await _db.Entry(trackedCase).ReloadAsync(ct);
+            // The Include below must load the current order and all its items in one query.
+            var trackedOrder = _db.ClientCaseWorkOrders.Local.SingleOrDefault(item => item.ClientCaseId == id);
+            var orderId = trackedOrder?.Id;
+            if (orderId is null && _db.ClientCaseWorkOrderItems.Local.Count > 0)
+                orderId = await _db.ClientCaseWorkOrders.Where(item => item.ClientCaseId == id)
+                    .Select(item => (int?)item.Id).SingleOrDefaultAsync(ct);
+            if (orderId.HasValue)
+            {
+                var trackedItems = _db.ClientCaseWorkOrderItems.Local
+                    .Where(item => item.ClientCaseWorkOrderId == orderId.Value).ToArray();
+                foreach (var item in trackedItems) _db.Entry(item).State = EntityState.Detached;
+            }
+            if (trackedOrder is not null) _db.Entry(trackedOrder).State = EntityState.Detached;
         }
 
         var clientCase = await _db.ClientCases
@@ -13103,11 +13250,17 @@ public partial class CasesV2Controller : ControllerBase
     {
         foreach (var item in workOrder.Items)
         {
-            item.TotalAmount = decimal.Round(item.Quantity * item.UnitPrice, 2, MidpointRounding.AwayFromZero);
+            item.TotalAmount = CalculateWorkOrderItemTotal(item);
         }
 
         workOrder.TotalAmount = decimal.Round(workOrder.Items.Sum(item => item.TotalAmount), 2, MidpointRounding.AwayFromZero);
     }
+
+    private static bool WorkOrderHasPositiveTotal(ClientCaseWorkOrder workOrder)
+        => decimal.Round(workOrder.Items.Sum(CalculateWorkOrderItemTotal), 2, MidpointRounding.AwayFromZero) > 0m;
+
+    private static decimal CalculateWorkOrderItemTotal(ClientCaseWorkOrderItem item)
+        => decimal.Round(item.Quantity * item.UnitPrice, 2, MidpointRounding.AwayFromZero);
 
     private void StampWorkOrderUpdate(ClientCaseWorkOrder workOrder)
     {

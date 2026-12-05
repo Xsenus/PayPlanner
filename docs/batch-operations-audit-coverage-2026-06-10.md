@@ -611,3 +611,5 @@ EF-операции `ExecuteUpdateAsync` и `ExecuteDeleteAsync` обходят 
 
 - Подготовка writer: `backend/Services/Storage/StorageStageCapacityService.cs:171` — условный UPDATE Pending/подготовка на точном ключе, объекте, пути, binding, группе и размере блокирует строку до создания маркера и commit активации. Снятие долга не выполняется, несохранённые tracked изменения не сохраняются.
 - Прекращение подготовки: `backend/Services/Storage/StorageStagePreparationRecovery.cs:61` — условный UPDATE той же точной старой подготовки под Serializable; отсутствие файла и физическая authority проверяются после захвата строки. Epoch обновляется в той же транзакции; живой/подменённый marker, существующие байты и изменённая строка сохраняются. Preview не выполняет UPDATE.
+
+- Обработка истёкшей ссылки согласования: `backend/Services/ExternalWorkOrderApprovalNotifications.cs:214` — условно записать время обработки, пока отметка отсутствует. Текущее решение по наряду не меняется.

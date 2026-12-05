@@ -1,11 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Clock3, Download, FileCheck2, Loader2, Paperclip, RotateCcw } from 'lucide-react';
+import { CheckCircle2, Clock3, Download, FileCheck2, Loader2, Paperclip, RotateCcw, XCircle } from 'lucide-react';
 
 import { apiService } from '../../services/api';
-import type { PublicWorkOrderApproval } from '../../types';
+import type { PublicWorkOrderApproval, WorkOrderApprovalDecision } from '../../types';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { getExternalWorkOrderApprovalPublicId } from '../../utils/externalWorkOrderApprovalRoute';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
+
+const decisionPresentation = {
+  approved: { icon: CheckCircle2, title: 'Заказ-наряд согласован', panel: 'border-emerald-200 bg-emerald-50', iconColor: 'text-emerald-600' },
+  revision_requested: { icon: RotateCcw, title: 'Заказ-наряд возвращён с замечаниями', panel: 'border-amber-200 bg-amber-50', iconColor: 'text-amber-600' },
+  rejected: { icon: XCircle, title: 'Заказ-наряд отклонён', panel: 'border-rose-200 bg-rose-50', iconColor: 'text-rose-600' },
+};
 
 function formatMoney(value: number, currency: string) {
   return new Intl.NumberFormat('ru-RU', {
@@ -40,7 +46,7 @@ export function ExternalWorkOrderApprovalPage() {
   const [token] = useState(() => readToken(publicId));
   const [approval, setApproval] = useState<PublicWorkOrderApproval | null>(null);
   const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState<'approved' | 'revision_requested' | null>(null);
+  const [submitting, setSubmitting] = useState<WorkOrderApprovalDecision | null>(null);
   const [otp, setOtp] = useState('');
   const [comment, setComment] = useState('');
   const [confirmed, setConfirmed] = useState(false);
@@ -61,7 +67,7 @@ export function ExternalWorkOrderApprovalPage() {
       .finally(() => setLoading(false));
   }, [publicId, token]);
 
-  const decide = async (decision: 'approved' | 'revision_requested') => {
+  const decide = async (decision: WorkOrderApprovalDecision) => {
     if (!confirmed) {
       setError('Подтвердите, что вы проверили состав и сумму заказ-наряда.');
       return;
@@ -141,7 +147,10 @@ export function ExternalWorkOrderApprovalPage() {
   }
 
   const snapshot = approval.snapshot;
-  const decided = approval.status === 'approved' || approval.status === 'revision_requested';
+  const status = approval.status;
+  const outcome = status === 'approved' || status === 'revision_requested' || status === 'rejected'
+    ? decisionPresentation[status] : null;
+  const OutcomeIcon = outcome?.icon;
 
   return (
     <main className="min-h-screen bg-slate-50 px-3 py-5 sm:px-5">
@@ -210,15 +219,11 @@ export function ExternalWorkOrderApprovalPage() {
           </section>
         ) : null}
 
-        {decided ? (
-          <section className={`rounded-2xl border p-5 shadow-sm ${
-            approval.status === 'approved'
-              ? 'border-emerald-200 bg-emerald-50'
-              : 'border-amber-200 bg-amber-50'
-          }`}>
+        {outcome && OutcomeIcon ? (
+          <section className={`rounded-2xl border p-5 shadow-sm ${outcome.panel}`}>
             <div className="flex items-center gap-2 font-semibold text-slate-900">
-              {approval.status === 'approved' ? <CheckCircle2 className="h-5 w-5 text-emerald-600" /> : <RotateCcw className="h-5 w-5 text-amber-600" />}
-              {approval.status === 'approved' ? 'Заказ-наряд согласован' : 'Заказ-наряд возвращён с замечаниями'}
+              <OutcomeIcon className={`h-5 w-5 ${outcome.iconColor}`} />
+              {outcome.title}
             </div>
             <p className="mt-1 text-sm text-slate-600">Решение зафиксировано {formatDate(approval.decisionAt)}.</p>
             {approval.decisionComment ? <p className="mt-3 whitespace-pre-wrap rounded-lg bg-white/70 p-3 text-sm text-slate-700">{approval.decisionComment}</p> : null}
@@ -255,7 +260,14 @@ export function ExternalWorkOrderApprovalPage() {
               Я проверил(а) состав услуг, сроки и итоговую сумму этой версии заказ-наряда.
             </label>
             {error ? <div role="alert" className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div> : null}
-            <div className="mt-4 grid gap-2 sm:grid-cols-2">
+            <div className="mt-4 grid gap-2 sm:grid-cols-3">
+              <button
+                type="button"
+                onClick={() => void decide('rejected')}
+                disabled={Boolean(submitting)}
+                className="inline-flex items-center justify-center gap-2 rounded-lg border border-rose-300 px-4 py-2.5 text-sm font-semibold text-rose-800 hover:bg-rose-50 disabled:opacity-50">
+                {submitting === 'rejected' ? <Loader2 className="h-4 w-4 animate-spin" /> : <XCircle className="h-4 w-4" />} Отклонить
+              </button>
               <button
                 type="button"
                 onClick={() => void decide('revision_requested')}

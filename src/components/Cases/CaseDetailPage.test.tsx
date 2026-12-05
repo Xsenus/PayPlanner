@@ -12,7 +12,7 @@ function detailViewStateKey(caseId: number) {
   return `pp.case-detail.${caseId}.view.v2.${encodeURIComponent(captureAuthSessionIdentity().actor!)}`;
 }
 import { apiService, type ContactDirectoryItemDto } from '../../services/api';
-import type { ClientCase, ClientCaseRelatedParty, ClientCaseCourtEvent, ClientCaseDocument, ClientCaseWorkOrder, ClientCaseCourtComplaint } from '../../types';
+import type { ClientCase, ClientCaseRelatedParty, ClientCaseCourtEvent, ClientCaseDocument, ClientCaseWorkOrder, ClientCaseCourtComplaint, ExternalWorkOrderApprovalPreview, ExternalWorkOrderApprovalStatus } from '../../types';
 import type { TaskJournalItem } from '../../utils/taskJournalStore';
 import { CaseDetailPage, CourtSourceProvenance, type CaseDetailNavigation } from './CaseDetailPage';
 const detailAuth = vi.hoisted(() => ({ user: { id: 7, role: { id: 10 } } }));
@@ -151,6 +151,8 @@ vi.mock('../../services/api', () => ({
     getCaseWorkOrder: vi.fn(),
     getFeatureFlags: vi.fn(),
     getExternalWorkOrderApproval: vi.fn(),
+    previewExternalWorkOrderApproval: vi.fn(),
+    getExternalWorkOrderApprovalHistory: vi.fn(),
     createExternalWorkOrderApproval: vi.fn(),
     revokeExternalWorkOrderApproval: vi.fn(),
     createCaseWorkOrder: vi.fn(),
@@ -932,6 +934,9 @@ describe('CaseDetailPage', () => {
     vi.mocked(apiService.getExternalWorkOrderApproval).mockReset();
     vi.mocked(apiService.getExternalWorkOrderApproval).mockResolvedValue(undefined);
     vi.mocked(apiService.revokeExternalWorkOrderApproval).mockReset();
+    vi.mocked(apiService.previewExternalWorkOrderApproval).mockReset();
+    vi.mocked(apiService.getExternalWorkOrderApprovalHistory).mockReset();
+    vi.mocked(apiService.createExternalWorkOrderApproval).mockReset();
     vi.mocked(apiService.getUserSetting).mockReset();
     vi.mocked(apiService.getUserSetting).mockResolvedValue(null);
     vi.mocked(apiService.updateCaseV2).mockReset();
@@ -3416,6 +3421,112 @@ describe('CaseDetailPage', () => {
     expect(screen.queryByRole('button', { name: 'Финансы дела' })).toBeNull();
     expect(onCreateInvoice).not.toHaveBeenCalled();
     expect(onCreatePayment).not.toHaveBeenCalled();
+  });
+
+  const externalPreview: ExternalWorkOrderApprovalPreview = {
+    recipientName: 'Представитель', recipientEmail: 'representative@example.test', recipientType: 'representative',
+    previewKey: 'synthetic-preview-key',
+    snapshot: {
+      version: 2, organizationName: 'Организация', clientName: 'Клиент', caseTitle: 'Дело', caseNumber: '1',
+      title: 'Заказ-наряд на проверку', currency: 'RUB', totalAmount: 24000,
+      items: [{ serviceName: 'Подготовка заявления', quantity: 2, unitPrice: 12000, totalAmount: 24000 }],
+      attachments: [{ publicId: 'public-file', fileName: 'Согласованный документ.pdf', contentType: 'application/pdf', sizeBytes: 256 }],
+    },
+  };
+  const externalStatus: ExternalWorkOrderApprovalStatus = {
+    publicId: 'version-2', version: 2, status: 'pending', recipientName: externalPreview.recipientName,
+    recipientEmail: externalPreview.recipientEmail, recipientType: externalPreview.recipientType,
+    createdAt: '2026-11-20T10:00:00Z', expiresAt: '2026-11-23T10:00:00Z',
+  };
+
+  async function openExternalApprovalPanel(canEdit = true, workOrderCaseId = 15) {
+    vi.mocked(apiService.getFeatureFlags).mockResolvedValue({ legal: {
+      externalCourtSync: false, externalCalendarSync: false, courtEvents: false, documentTemplateLibrary: false,
+      externalWorkOrderApproval: true, clientPortal: false, offlineCalendarReadOnly: false,
+    } });
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue({
+      id: 31, clientCaseId: workOrderCaseId, title: 'Наряд', status: 'draft', statusLabel: 'Черновик', currency: 'RUB', totalAmount: 24000,
+      items: [{ ...externalPreview.snapshot.items[0], id: 41, clientCaseWorkOrderId: 31, sortOrder: 1 }],
+    });
+    const view = render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit={canEdit} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Заказ-наряд' }));
+    await screen.findByDisplayValue('Наряд');
+    if (workOrderCaseId === 15) await screen.findByText('Внешнее согласование с клиентом');
+    return view;
+  }
+
+  function selectExternalApprovalRecipient() {
+    fireEvent.change(screen.getByLabelText('Тип получателя согласования'), { target: { value: 'representative' } });
+    fireEvent.change(screen.getByPlaceholderText('ФИО получателя'), { target: { value: externalPreview.recipientName } });
+    fireEvent.change(screen.getByPlaceholderText('Email получателя'), { target: { value: externalPreview.recipientEmail } });
+  }
+
+  it('external approval requires a fresh preview and sends its exact confirmation key', async () => {
+    vi.mocked(apiService.previewExternalWorkOrderApproval).mockResolvedValue(externalPreview);
+    vi.mocked(apiService.createExternalWorkOrderApproval).mockResolvedValue(externalStatus);
+    await openExternalApprovalPanel();
+    selectExternalApprovalRecipient();
+    expect(screen.getByRole('button', { name: /^Отправить$/ }).matches(':disabled')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Предпросмотр' }));
+    const preview = await screen.findByRole('region', { name: 'Предпросмотр отправляемой версии' });
+    expect(within(preview).getByText(/Версия 2 · Заказ-наряд на проверку/)).toBeTruthy();
+    expect(within(preview).getByText(/representative@example.test/)).toBeTruthy();
+    expect(within(preview).getByText(/Согласованный документ.pdf/)).toBeTruthy();
+
+    fireEvent.change(screen.getByPlaceholderText('Email получателя'), { target: { value: 'changed@example.test' } });
+    expect(screen.queryByRole('region', { name: 'Предпросмотр отправляемой версии' })).toBeNull();
+    expect(screen.getByRole('button', { name: /^Отправить$/ }).matches(':disabled')).toBe(true);
+    vi.mocked(apiService.previewExternalWorkOrderApproval).mockResolvedValue({ ...externalPreview,
+      recipientEmail: 'changed@example.test', previewKey: 'updated-synthetic-key' });
+    fireEvent.click(screen.getByRole('button', { name: 'Предпросмотр' }));
+    expect(await screen.findByText(/Получатель: Представитель · changed@example.test/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^Отправить$/ }));
+    await waitFor(() => expect(apiService.createExternalWorkOrderApproval).toHaveBeenCalledWith(15, {
+      recipientName: 'Представитель', recipientEmail: 'changed@example.test', recipientType: 'representative',
+      deliveryChannel: 'email', documentIds: [], expectedPreviewKey: 'updated-synthetic-key',
+    }));
+    expect(dialogMock.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'Отправить версию 2?' }));
+  });
+
+  it('external approval discards a late preview after the recipient changes', async () => {
+    let resolve!: (value: ExternalWorkOrderApprovalPreview) => void;
+    vi.mocked(apiService.previewExternalWorkOrderApproval).mockReturnValue(new Promise(done => { resolve = done; }));
+    await openExternalApprovalPanel();
+    selectExternalApprovalRecipient();
+    fireEvent.click(screen.getByRole('button', { name: 'Предпросмотр' }));
+    const signal = vi.mocked(apiService.previewExternalWorkOrderApproval).mock.calls[0]?.[2];
+    fireEvent.change(screen.getByPlaceholderText('Email получателя'), { target: { value: 'changed@example.test' } });
+    expect(signal?.aborted).toBe(true);
+    await act(async () => { resolve(externalPreview); });
+    expect(screen.queryByRole('region', { name: 'Предпросмотр отправляемой версии' })).toBeNull();
+    expect(screen.getByRole('button', { name: /^Отправить$/ }).matches(':disabled')).toBe(true);
+  });
+
+  it('external approval history is read-only and loads previous versions on demand', async () => {
+    vi.mocked(apiService.getExternalWorkOrderApprovalHistory)
+      .mockResolvedValueOnce({ items: [externalStatus], nextBeforeVersion: 2 })
+      .mockResolvedValueOnce({ items: [{ ...externalStatus, publicId: 'version-1', version: 1,
+        status: 'rejected', decisionAt: '2026-11-21T10:00:00Z', decisionComment: 'Нужна другая услуга.' }], nextBeforeVersion: null });
+    await openExternalApprovalPanel(false);
+    expect(screen.queryByRole('button', { name: 'Предпросмотр' })).toBeNull();
+    expect(apiService.getExternalWorkOrderApprovalHistory).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'История версий' }));
+    expect(await screen.findByText(/Версия 2 · Отправлено/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Ещё версии' }));
+    expect(await screen.findByText(/Версия 1 · Отклонено клиентом/)).toBeTruthy();
+    expect(screen.getByText('Нужна другая услуга.')).toBeTruthy();
+    expect(screen.getByText(/Версия 2 · Отправлено/)).toBeTruthy();
+    expect(apiService.getExternalWorkOrderApprovalHistory).toHaveBeenNthCalledWith(2, 15, 2, expect.any(AbortSignal));
+  });
+
+  it('external approval will not preview or open history for an unrelated work order response', async () => {
+    await openExternalApprovalPanel(true, 16);
+    await waitFor(() => expect(apiService.getExternalWorkOrderApproval).toHaveBeenCalledWith(15, expect.any(Object)));
+    expect(screen.queryByRole('button', { name: 'Предпросмотр' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'История версий' })).toBeNull();
+    expect(apiService.previewExternalWorkOrderApproval).not.toHaveBeenCalled();
+    expect(apiService.getExternalWorkOrderApprovalHistory).not.toHaveBeenCalled();
   });
 
   it('hides work order document creation actions without finance permission', async () => {
