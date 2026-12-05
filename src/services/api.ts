@@ -9058,37 +9058,47 @@ export class ApiService {
 
   async getPendingCaseDocumentUploads(caseId: number, after?: string | null, signal?: AbortSignal)
     : Promise<CaseDocumentUploadPage & { localPublicationConfirmed?: boolean }> {
+    const session = captureAuthSessionIdentity();
     const requestToken = getAuthToken();
+    const requireCurrentToken = () => {
+      assertAuthSessionIdentity(session);
+      const token = getAuthToken();
+      if (requestToken !== token && !isCaseDocumentUploadActorCurrent(requestToken, token))
+        throw new ApiHttpFailure(403, 'HTTP 403: сессия изменилась. Обновите состояние загрузок.');
+      return token;
+    };
     const query = new URLSearchParams();
     if (after != null) query.set('after', after);
     const page = await this.request<CaseDocumentUploadPage>(`/v2/cases/${caseId}/documents/uploads/pending${query.size ? `?${query}` : ''}`,
       { signal, cache: 'no-store' });
-    if (requestToken !== getAuthToken() && !isCaseDocumentUploadActorCurrent(requestToken, getAuthToken()))
-      throw new ApiHttpFailure(403, 'HTTP 403: сессия изменилась. Обновите состояние загрузок.');
-    if (!signal?.aborted) confirmPublishedCaseDocumentUploads(caseId, API_BASE_URL, page.items, requestToken, getAuthToken());
-    let localPublicationConfirmed = false;
-    if (after == null && !signal?.aborted) {
+    let currentToken = requireCurrentToken();
+    if (signal?.aborted) return page;
+    const exactReceipts = new Map<string, CaseDocumentUploadState>();
+    if (after == null) {
       const keys = getUnconfirmedCaseDocumentUploadKeys(caseId, API_BASE_URL, requestToken, page.items.map((item) => item.uploadKey));
       // The registry contains at most 64 attempts. Read at most two bounded
       // batches, never upload again or turn discovery into published history.
       for (let offset = 0; offset < keys.length; offset += 50) {
-        if (signal?.aborted) return page;
-        if (requestToken !== getAuthToken() && !isCaseDocumentUploadActorCurrent(requestToken, getAuthToken()))
-          throw new ApiHttpFailure(403, 'HTTP 403: сессия изменилась. Обновите состояние загрузок.');
         const batch = keys.slice(offset, offset + 50);
         const requested = new Set(batch);
         const receipts = await this.getCaseDocumentUploadStates(caseId, batch, signal);
+        currentToken = requireCurrentToken();
         if (signal?.aborted) return page;
-        if (requestToken !== getAuthToken() && !isCaseDocumentUploadActorCurrent(requestToken, getAuthToken()))
-          throw new ApiHttpFailure(403, 'HTTP 403: сессия изменилась. Обновите состояние загрузок.');
         for (const receipt of receipts) {
           if (typeof receipt.uploadKey !== 'string' || !requested.has(receipt.uploadKey.toLowerCase())
             || receipt.status !== 'uploaded' || !receipt.sha256?.match(/^[a-f0-9]{64}$/i)
             || typeof receipt.documentKey !== 'string' || !receipt.documentKey.trim()) continue;
-          if (confirmCompletedCaseDocumentUpload(caseId, API_BASE_URL, receipt, requestToken, getAuthToken()))
-            localPublicationConfirmed = true;
+          exactReceipts.set(receipt.uploadKey.toLowerCase(), receipt);
         }
       }
+    }
+    // A later read can fail before the caller sees publication proof. Preserve
+    // every local retry identity until the full discovery result can be returned.
+    confirmPublishedCaseDocumentUploads(caseId, API_BASE_URL, page.items, requestToken, currentToken);
+    let localPublicationConfirmed = false;
+    for (const receipt of exactReceipts.values()) {
+      if (confirmCompletedCaseDocumentUpload(caseId, API_BASE_URL, receipt, requestToken, currentToken))
+        localPublicationConfirmed = true;
     }
     if (localPublicationConfirmed) return { ...page, localPublicationConfirmed: true };
     return page;

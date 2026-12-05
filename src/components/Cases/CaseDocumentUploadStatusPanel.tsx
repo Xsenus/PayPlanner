@@ -15,6 +15,17 @@ const labels: Record<CaseDocumentUploadState['status'], string> = {
   failed: 'Не завершено', manualRetry: 'Нужен повтор', uploaded: 'Добавлен', unknown: 'Не подтверждено', retired: 'Попытка прекращена',
 };
 
+const activePollDelayMs = 5000;
+const pausedPollDelayMs = 30000;
+const pollTimeoutMs = 10000;
+const pollRetryDelaysMs = [activePollDelayMs, pausedPollDelayMs];
+
+function isTemporaryPollFailure(cause: unknown) {
+  return cause instanceof TypeError
+    || (cause instanceof DOMException && cause.name === 'TimeoutError')
+    || (cause instanceof Error && /^HTTP (408|502|503|504)\b/.test(cause.message));
+}
+
 export function CaseDocumentUploadStatusPanel(props: Props) {
   const owner = useNestedCaseOperationOwner(JSON.stringify(['case-upload-status', props.caseId]), props.actionOwner);
   return owner.active ? <OwnedUploadStatusPanel key={owner.scope} {...props} owner={owner} /> : null;
@@ -51,7 +62,10 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
     const controller = new AbortController();
     const isCurrent = () => !controller.signal.aborted && readOwner.isCurrent();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let latestRead: AbortController | undefined;
     let known: CaseDocumentUploadState[] = [];
+    let knownNextCursor: string | null = null;
+    let pollFailures = 0;
     let firstRead = true;
     setStates([]);
     setError(null);
@@ -63,16 +77,46 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
       needsDocumentRefresh.current = false;
       publicationCaseId.current = caseId;
     }
+    const readWithinDeadline = async <T,>(request: (signal: AbortSignal) => Promise<T>) => {
+      const poll = new AbortController();
+      latestRead = poll;
+      let interrupt!: (cause: DOMException) => void;
+      const interrupted = new Promise<never>((_resolve, reject) => { interrupt = reject; });
+      const cancel = () => {
+        interrupt(new DOMException('Проверка отменена.', 'AbortError'));
+        poll.abort();
+      };
+      controller.signal.addEventListener('abort', cancel, { once: true });
+      const timeout = setTimeout(() => {
+        interrupt(new DOMException('Истекло время проверки состояния загрузки.', 'TimeoutError'));
+        poll.abort();
+      }, pollTimeoutMs);
+      try {
+        return await Promise.race([
+          request(poll.signal),
+          interrupted,
+        ]);
+      } finally {
+        clearTimeout(timeout);
+        controller.signal.removeEventListener('abort', cancel);
+      }
+    };
     const read = async () => {
       if (!isCurrent()) return;
-      if (action.current) { timer = setTimeout(() => { void read(); }, 5000); return; }
+      if (action.current) { timer = setTimeout(() => { void read(); }, activePollDelayMs); return; }
       const sequence = readSequence.current;
+      let readingUploadStatuses = false;
       try {
         const active = known.filter((item) => item.status === 'waiting' || item.status === 'retrying' || item.status === 'paused');
-        const discovery = firstRead ? await apiService.getPendingCaseDocumentUploads(caseId, after, controller.signal) : null;
+        readingUploadStatuses = firstRead || active.length > 0;
+        const discovery = firstRead
+          ? await readWithinDeadline((signal) => apiService.getPendingCaseDocumentUploads(caseId, after, signal)) : null;
         const received = discovery?.items ?? (active.length > 0
-          ? await apiService.getCaseDocumentUploadStates(caseId, active.map((item) => item.uploadKey), controller.signal,
-            { acknowledgePublishedAttempts: true }) : []);
+          ? await readWithinDeadline((signal) => apiService.getCaseDocumentUploadStates(
+            caseId, active.map((item) => item.uploadKey), signal, { acknowledgePublishedAttempts: true },
+          )) : []);
+        if (readingUploadStatuses) pollFailures = 0;
+        readingUploadStatuses = false;
         if (!isCurrent() || sequence !== readSequence.current) return;
         const current = received.map((item): CaseDocumentUploadState => item.status === 'uploaded'
           && (item.documentId == null || item.documentId <= 0 || item.version == null || item.version <= 0)
@@ -91,7 +135,8 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
           ...current.filter((item) => !previousKeys.has(item.uploadKey))];
         setStates(known);
         setError(null);
-        if (discovery) setNextCursor(discovery.nextCursor);
+        if (discovery) knownNextCursor = discovery.nextCursor;
+        setNextCursor(knownNextCursor);
         firstRead = false;
         if (needsDocumentRefresh.current) {
           await callback.current(controller.signal);
@@ -103,7 +148,7 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
         }
         const pending = known.filter((item) => item.status === 'waiting' || item.status === 'retrying' || item.status === 'paused');
         if (pending.length > 0) {
-          timer = setTimeout(() => { void read(); }, pending.every((item) => item.status === 'paused') ? 30000 : 5000);
+          timer = setTimeout(() => { void read(); }, pending.every((item) => item.status === 'paused') ? pausedPollDelayMs : activePollDelayMs);
         }
       } catch (cause) {
         if (!isCurrent() || sequence !== readSequence.current) return;
@@ -115,15 +160,22 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
           : 'Не удалось обновить состояние загрузок. Прикреплённые документы можно посмотреть в списке документов.');
         if (cause instanceof Error && /HTTP (401|403|404)\b/.test(cause.message)) {
           needsDocumentRefresh.current = false;
+        } else if (readingUploadStatuses) {
+          const delay = pollRetryDelaysMs[pollFailures];
+          if (delay !== undefined && isTemporaryPollFailure(cause)) {
+            pollFailures += 1;
+            timer = setTimeout(() => { void read(); }, delay);
+          }
         } else if (needsDocumentRefresh.current) {
           // Retry the document list, using the saved receipt; never upload again.
-          timer = setTimeout(() => { void read(); }, 5000);
+          timer = setTimeout(() => { void read(); }, activePollDelayMs);
         }
       }
     };
     void read();
     return () => {
       controller.abort(); if (timer) clearTimeout(timer);
+      latestRead?.abort();
       action.current?.abort(); action.current = null;
     };
   }, [caseId, revision, after, refresh, captureOwner]);

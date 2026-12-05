@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
 import { apiService, type CaseDocumentUploadState } from './api';
 import { API_BASE_URL } from './apiBaseUrl';
-import { beginCaseDocumentGeneration, getUnconfirmedCaseDocumentUploadKeys } from './caseDocumentUploadAttempts';
+import { beginCaseDocumentGeneration, beginCaseDocumentUpload, getUnconfirmedCaseDocumentUploadKeys } from './caseDocumentUploadAttempts';
 import { AuthSessionChangedError } from './authService';
 
 const token = (id = 1, iat = 1) => `header.${btoa(JSON.stringify({ sub: String(id), iss: 'owned-fixture', iat }))}.signature`;
@@ -115,6 +115,66 @@ describe('published local case attempt recovery', () => {
     expect(sizes).toEqual([50, 10]); expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(sessionStorage.getItem('pp.case-document-upload-attempts.v1')).toBeNull();
   });
+
+  it.each(['503', 'abort', 'actor switch', 'new login'] as const)(
+    'preserves manual upload receipts until both proof batches finish after %s',
+    async failure => {
+      const owner = token();
+      const epochKey = 'pp.auth-session-epoch.v1';
+      localStorage.setItem(epochKey, 'original-upload-session');
+      const uploadScope = JSON.stringify(['case', API_BASE_URL, 7, '', 'Документ', 'Подготовлен']);
+      const files = Array.from({ length: 52 }, (_, number) =>
+        new File(['synthetic PDF'], `upload-${number}.pdf`, { type: 'application/pdf', lastModified: 1 }));
+      const keys = files.map(file => beginCaseDocumentUpload(uploadScope, file, owner).key);
+      const [observedKey, ...unobservedKeys] = keys;
+      const manualReceipt = (index: number): CaseDocumentUploadState => ({
+        ...ready(keys[index]), generation: null, documentId: index + 20,
+        documentKey: `document-${index}`, requestedDocumentKey: `document-${index}`,
+        fileName: files[index].name, contentType: 'application/pdf', documentType: 'Документ', requestedStatus: 'Подготовлен',
+      });
+      const controller = new AbortController();
+      const page = { items: [manualReceipt(0)], nextCursor: null };
+      const firstReceipt = { ...manualReceipt(1), uploadKey: keys[1].toUpperCase() };
+      const unrequestedReceipt = manualReceipt(51);
+      const registryKey = 'pp.case-document-upload-attempts.v1';
+      const before = sessionStorage.getItem(registryKey);
+      const batches: string[][] = [];
+      let failLastBatch = true;
+      const fetchMock = vi.fn<typeof fetch>(async url => {
+        const requested = new URL(String(url)).searchParams.getAll('uploadKeys');
+        if (!requested.length) return response(page);
+        batches.push(requested);
+        if (requested.length === 50) return response([firstReceipt, unrequestedReceipt]);
+        if (!failLastBatch) return response([]);
+        if (failure === '503') return new Response('', { status: 503, statusText: 'Unavailable' });
+        if (failure === 'abort') controller.abort();
+        if (failure === 'actor switch') localStorage.setItem('pp_token', token(2));
+        if (failure === 'new login') localStorage.setItem(epochKey, 'replacement-upload-session');
+        return response([]);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const interrupted = apiService.getPendingCaseDocumentUploads(7, undefined, controller.signal);
+      if (failure === '503') await expect(interrupted).rejects.toThrow('503');
+      else if (failure === 'abort') await expect(interrupted).resolves.toEqual(page);
+      else await expect(interrupted).rejects.toBeInstanceOf(AuthSessionChangedError);
+      expect(sessionStorage.getItem(registryKey)).toBe(before);
+      expect(beginCaseDocumentUpload(uploadScope, files[0], owner).key).toBe(observedKey);
+      expect(beginCaseDocumentUpload(uploadScope, files[1], owner).key).toBe(keys[1]);
+
+      localStorage.setItem('pp_token', owner);
+      localStorage.setItem(epochKey, 'resumed-upload-session');
+      failLastBatch = false;
+      expect(await apiService.getPendingCaseDocumentUploads(7)).toEqual({ ...page, localPublicationConfirmed: true });
+      expect(getUnconfirmedCaseDocumentUploadKeys(7, API_BASE_URL, owner)).toEqual(keys.slice(2));
+      expect(batches).toEqual([
+        unobservedKeys.slice(0, 50), unobservedKeys.slice(50),
+        unobservedKeys.slice(0, 50), unobservedKeys.slice(50),
+      ]);
+      expect(fetchMock).toHaveBeenCalledTimes(6);
+      expect(fetchMock.mock.calls.every(([, options]) => (options?.method ?? 'GET') === 'GET' && options?.body === undefined)).toBe(true);
+    },
+  );
 
   it.each(['corrupt', 'denied'])('keeps %s identities without disabling authorized server discovery', async change => {
     const pendingKey = crypto.randomUUID();
