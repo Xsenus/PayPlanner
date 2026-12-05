@@ -25,7 +25,7 @@ function describe(section: MenuUnreadSection, invoiceMode?: MenuUnreadRegisterDt
     case 'invoices':
       return invoiceMode === 'unopened'
         ? 'Здесь доступны счета, которые вы ещё не открывали. Откройте карточку или отметьте список просмотренным.'
-        : 'Здесь доступны счета, за которые вы отвечаете и по которым ещё есть непрочитанное уведомление о создании.';
+        : 'Учитываются счета, за которые вы отвечаете. Счёт исчезнет из списка после прочтения последнего уведомления о его создании. Открытие карточки само по себе счётчик не уменьшает.';
     case 'messages':
       return 'Здесь чаты с непрочитанными сообщениями. Счётчик показывает число сообщений, а в списке они сгруппированы по чатам.';
   }
@@ -117,6 +117,9 @@ export function MenuUnreadRegisterDialog({ section, onClose, onOpenRecord }: Pro
           <div>
             <h2 className="text-lg font-semibold text-slate-900">{title}</h2>
             {section !== 'invoices' || page ? <p className="mt-1 text-sm text-slate-600">{describe(section, page?.invoiceMode)}</p> : null}
+            {section !== 'messages' && page?.items.length ? (
+              <p className="mt-1 text-xs text-slate-600">Кнопка «{readLabel}» действует на все страницы этого списка.</p>
+            ) : null}
           </div>
           <button ref={closeRef} type="button" onClick={onClose} aria-label="Закрыть список"
             className="shrink-0 rounded p-1 text-slate-600 hover:bg-slate-100">
