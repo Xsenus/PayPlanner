@@ -23,7 +23,7 @@ public interface IExternalWorkOrderApprovalService
         int? actorUserId,
         string actorName,
         CancellationToken ct);
-    Task<bool> RevokeAsync(int caseId, int? actorUserId, string actorName, CancellationToken ct);
+    Task<bool> RevokeAsync(int caseId, int? actorUserId, string actorName, CancellationToken ct, Guid? expectedPublicId = null);
     Task<PublicWorkOrderApprovalDto> OpenAsync(Guid publicId, string token, CancellationToken ct);
     Task<PublicWorkOrderApprovalDecisionDto> DecideAsync(
         Guid publicId,
@@ -304,7 +304,7 @@ public sealed class ExternalWorkOrderApprovalService : IExternalWorkOrderApprova
         return MapStatus(entity);
     }
 
-    public async Task<bool> RevokeAsync(int caseId, int? actorUserId, string actorName, CancellationToken ct)
+    public async Task<bool> RevokeAsync(int caseId, int? actorUserId, string actorName, CancellationToken ct, Guid? expectedPublicId = null)
     {
         EnsureEnabled();
         var active = await _db.ExternalWorkOrderApprovalRequests
@@ -315,6 +315,11 @@ public sealed class ExternalWorkOrderApprovalService : IExternalWorkOrderApprova
         if (active is null)
         {
             return false;
+        }
+
+        if (expectedPublicId.HasValue && active.PublicId != expectedPublicId.Value)
+        {
+            throw new ExternalWorkOrderApprovalException("approval_changed", "Активная версия согласования изменилась. Обновите карточку дела.");
         }
 
         Revoke(active, actorUserId, actorName, "Запрос отозван сотрудником CRM.");

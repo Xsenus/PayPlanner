@@ -931,6 +931,7 @@ describe('CaseDetailPage', () => {
     });
     vi.mocked(apiService.getExternalWorkOrderApproval).mockReset();
     vi.mocked(apiService.getExternalWorkOrderApproval).mockResolvedValue(undefined);
+    vi.mocked(apiService.revokeExternalWorkOrderApproval).mockReset();
     vi.mocked(apiService.getUserSetting).mockReset();
     vi.mocked(apiService.getUserSetting).mockResolvedValue(null);
     vi.mocked(apiService.updateCaseV2).mockReset();
@@ -6025,6 +6026,36 @@ describe('CaseDetailPage', () => {
     const calls = vi.mocked(apiService.getCaseV2).mock.calls;
     expect(calls.at(-1)?.[1]?.signal?.aborted).toBe(false);
     expect(calls.slice(0, -1).every(call => call[1]?.signal?.aborted)).toBe(true);
+  });
+
+  it.each(['same session', 'new login'] as const)('revokes only the confirmed version in a %s', async (boundary) => {
+    const session = documentCopyTestSession(); onTestFinished(() => session.restore());
+    const status = {
+      publicId: 'e1bad13a-009c-4513-8a78-aae2808f92af', version: 2, status: 'pending',
+      recipientName: 'Тестовый получатель', recipientEmail: 'client@example.test', recipientType: 'client',
+      createdAt: '2026-12-05T10:00:00Z', expiresAt: '2026-12-08T10:00:00Z',
+    };
+    const flags = await apiService.getFeatureFlags();
+    vi.mocked(apiService.getFeatureFlags).mockResolvedValue({ ...flags, legal: { ...flags.legal, externalWorkOrderApproval: true } });
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue(publicationWorkOrder());
+    vi.mocked(apiService.getExternalWorkOrderApproval).mockResolvedValue(status);
+    vi.mocked(apiService.revokeExternalWorkOrderApproval).mockResolvedValue(undefined);
+    let approve!: (value: boolean) => void;
+    dialogMock.confirm.mockReturnValueOnce(new Promise(resolve => { approve = resolve; }));
+
+    window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'workOrder' }));
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Отозвать ссылку' }));
+    expect(dialogMock.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'Отозвать ссылку на версию 2?' }));
+    if (boundary === 'new login') session.replace();
+    await act(async () => approve(true));
+
+    if (boundary === 'new login') {
+      expect(apiService.revokeExternalWorkOrderApproval).not.toHaveBeenCalled();
+    } else {
+      expect(apiService.revokeExternalWorkOrderApproval).toHaveBeenCalledExactlyOnceWith(15, status.publicId);
+      expect(await screen.findByText('Внешняя ссылка отозвана.')).toBeTruthy();
+    }
   });
 
   it('page read owner: does not continue external-approval reads after a new login before React renders', async () => {

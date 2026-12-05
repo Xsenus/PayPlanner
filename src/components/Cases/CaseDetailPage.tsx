@@ -1789,6 +1789,8 @@ function CaseDetailScreen({
   const [externalApprovalRecipientType, setExternalApprovalRecipientType] = useState<'client' | 'representative'>('client');
   const [externalApprovalDeliveryChannel, setExternalApprovalDeliveryChannel] = useState<'email' | 'email_and_max'>('email');
   const [externalApprovalSaving, setExternalApprovalSaving] = useState(false);
+  const revokeApprovalConfirmation = useRef<AbortController | null>(null);
+  useEffect(() => () => revokeApprovalConfirmation.current?.abort(), [screenOwner.scope]);
   const [externalApprovalDocumentIds, setExternalApprovalDocumentIds] = useState<number[]>([]);
   const [copiedLink, setCopiedLink] = useState(false);
   const [editPageOpen, setEditPageOpen] = useState(() => retainedEditorDraft.current !== null);
@@ -4262,25 +4264,34 @@ function CaseDetailScreen({
   };
 
   const revokeExternalWorkOrderApproval = async () => {
-    if (!caseItem) return;
-    const confirmed = await confirm({
-      title: 'Отозвать внешнюю ссылку?',
-      description: 'Клиент больше не сможет открыть ссылку или принять решение по этой версии.',
-      confirmLabel: 'Отозвать',
-      variant: 'danger',
-    });
-    if (!confirmed) return;
-
-    setExternalApprovalSaving(true);
-    setError(null);
+    const owner = captureScreen();
+    if (!caseItem || !canEdit || !owner || !externalApprovalStatus || externalApprovalSaving || revokeApprovalConfirmation.current) return;
+    const { publicId, version } = externalApprovalStatus;
+    const controller = new AbortController();
+    revokeApprovalConfirmation.current = controller;
+    const isCurrent = () => !controller.signal.aborted && owner.isCurrent();
     try {
-      await apiService.revokeExternalWorkOrderApproval(caseItem.id);
-      setExternalApprovalStatus((current) => current ? { ...current, status: 'revoked' } : current);
+      const confirmed = await confirm({
+        signal: controller.signal,
+        title: `Отозвать ссылку на версию ${version}?`,
+        description: 'Клиент больше не сможет открыть ссылку или принять решение по этой версии.',
+        confirmLabel: 'Отозвать',
+        variant: 'danger',
+      });
+      if (!confirmed || !isCurrent()) return;
+
+      setExternalApprovalSaving(true);
+      setError(null);
+      await apiService.revokeExternalWorkOrderApproval(caseItem.id, publicId);
+      if (!isCurrent()) return;
+      setExternalApprovalStatus(current => current?.publicId === publicId ? { ...current, status: 'revoked' } : current);
       setNotice('Внешняя ссылка отозвана.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось отозвать внешнюю ссылку.');
+      if (isCurrent()) setError(extractDisplayErrorMessage(err, 'Не удалось отозвать внешнюю ссылку.'));
     } finally {
-      setExternalApprovalSaving(false);
+      revokeApprovalConfirmation.current = null;
+      if (isCurrent()) setExternalApprovalSaving(false);
+      controller.abort();
     }
   };
 

@@ -140,6 +140,25 @@ public sealed class ExternalWorkOrderApprovalServiceTests
     }
 
     [Fact]
+    public async Task RevokeRejectsASupersededVersionAndKeepsTheCurrentLinkActive()
+    {
+        await using var fixture = await Fixture.CreateAsync(enabled: true);
+        var first = await fixture.SendAsync();
+        var replacement = await fixture.SendAsync();
+
+        var conflict = await Assert.ThrowsAsync<ExternalWorkOrderApprovalException>(() => fixture.Service.RevokeAsync(
+            fixture.CaseId, 7, "Менеджер", CancellationToken.None, first.PublicId));
+
+        Assert.Equal("approval_changed", conflict.Code);
+        var current = await fixture.Db.ExternalWorkOrderApprovalRequests.AsNoTracking()
+            .SingleAsync(item => item.PublicId == replacement.PublicId);
+        Assert.Equal("pending", current.Status);
+        Assert.Null(current.RevokedAt);
+        Assert.True(await fixture.Service.RevokeAsync(fixture.CaseId, 7, "Менеджер", CancellationToken.None, replacement.PublicId));
+        Assert.False(await fixture.Service.RevokeAsync(fixture.CaseId, 7, "Менеджер", CancellationToken.None, replacement.PublicId));
+    }
+
+    [Fact]
     public async Task Five_invalid_codes_lock_request()
     {
         await using var fixture = await Fixture.CreateAsync(enabled: true);

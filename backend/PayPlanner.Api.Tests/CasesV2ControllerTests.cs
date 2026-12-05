@@ -13164,8 +13164,10 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal(1, service.CreateCalls);
     }
 
-    [Fact]
-    public async Task RevokeExternalWorkOrderApproval_ReturnsNotFoundWhenActiveRequestIsMissing()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RevokeExternalWorkOrderApproval_ReturnsNotFoundWhenActiveRequestIsMissing(bool targetsVersion)
     {
         await using var db = await CreateContextAsync();
         var owner = await CreateUserAsync(db, "external-approval-revoke@example.com", "Сотрудник отзыва");
@@ -13181,13 +13183,15 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         var service = new RecordingExternalWorkOrderApprovalService { RevokeResult = false };
         var controller = CreateController(db, owner, externalWorkOrderApprovalService: service);
 
-        var result = await controller.RevokeExternalWorkOrderApproval(clientCase.Id, CancellationToken.None);
+        var expectedPublicId = targetsVersion ? Guid.NewGuid() : (Guid?)null;
+        var result = await controller.RevokeExternalWorkOrderApproval(clientCase.Id, CancellationToken.None, expectedPublicId);
 
         var notFound = Assert.IsType<NotFoundObjectResult>(result);
         var message = notFound.Value?.GetType().GetProperty("message")?.GetValue(notFound.Value) as string;
         Assert.Contains("не найден", message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(owner.Id, service.LastActorUserId);
         Assert.Equal(1, service.RevokeCalls);
+        Assert.Equal(expectedPublicId, service.LastExpectedPublicId);
     }
 
     [Fact]
@@ -14969,6 +14973,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         public int GetCalls { get; private set; }
         public int CreateCalls { get; private set; }
         public int RevokeCalls { get; private set; }
+        public Guid? LastExpectedPublicId { get; private set; }
         public int LastCaseId { get; private set; }
         public int? LastActorUserId { get; private set; }
         public string LastActorName { get; private set; } = string.Empty;
@@ -14996,9 +15001,10 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             return Task.FromResult(CreatedStatus);
         }
 
-        public Task<bool> RevokeAsync(int caseId, int? actorUserId, string actorName, CancellationToken ct)
+        public Task<bool> RevokeAsync(int caseId, int? actorUserId, string actorName, CancellationToken ct, Guid? expectedPublicId = null)
         {
             RevokeCalls++;
+            LastExpectedPublicId = expectedPublicId;
             LastCaseId = caseId;
             LastActorUserId = actorUserId;
             LastActorName = actorName;

@@ -8191,8 +8191,11 @@ export class ApiService {
     return response.blob();
   }
 
-  async revokeExternalWorkOrderApproval(caseId: number) {
-    return this.request<void>(`/v2/cases/${caseId}/work-order/external-approval`, { method: 'DELETE' });
+  async revokeExternalWorkOrderApproval(caseId: number, expectedPublicId: string) {
+    return this.request<void>(
+      `/v2/cases/${caseId}/work-order/external-approval?expectedPublicId=${encodeURIComponent(expectedPublicId)}`,
+      { method: 'DELETE' },
+    );
   }
 
   async openPublicWorkOrderApproval(publicId: string, token: string) {

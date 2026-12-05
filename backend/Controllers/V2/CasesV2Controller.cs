@@ -7358,7 +7358,8 @@ public partial class CasesV2Controller : ControllerBase
     }
 
     [HttpDelete("{id:int}/work-order/external-approval")]
-    public async Task<IActionResult> RevokeExternalWorkOrderApproval(int id, CancellationToken ct)
+    public async Task<IActionResult> RevokeExternalWorkOrderApproval(
+        int id, CancellationToken ct, [FromQuery] Guid? expectedPublicId = null)
     {
         if (await RequireCasesPermissionAsync(static permission => permission.CanEdit, ct) is { } forbidden)
         {
@@ -7381,7 +7382,8 @@ public partial class CasesV2Controller : ControllerBase
                 id,
                 User.GetUserId(),
                 User.GetDisplayName(),
-                ct)
+                ct,
+                expectedPublicId)
                 ? NoContent()
                 : NotFound(new { message = "Активный запрос внешнего согласования не найден." });
         }
