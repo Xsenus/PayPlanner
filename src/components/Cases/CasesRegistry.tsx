@@ -1147,7 +1147,9 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
   };
 
   const normalizedBulkReminderReason = bulkReminderReason.trim();
-  const bulkReminderReasonRequired = bulkReminderState === 'off' && selectedItems.some((item) => item.inactivityRemindersEnabled !== false);
+  const bulkReminderReasonRequired = bulkReminderState === 'off' && (
+    selectedItems.length < selectedIds.length || selectedItems.some((item) => item.inactivityRemindersEnabled !== false)
+  );
   const canApplyBulkUpdate = Boolean(bulkStatus || bulkResponsibleUserId || bulkStage.trim() || bulkPriority
     || bulkControlState !== 'keep' || bulkReminderState !== 'keep')
     && (!bulkReminderReasonRequired || normalizedBulkReminderReason.length > 0);

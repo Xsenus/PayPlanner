@@ -1237,6 +1237,36 @@ describe('CasesRegistry', () => {
     expect(apiService.bulkUpdateCases).toHaveBeenCalledOnce();
   });
 
+  it('requires a reason when disabling reminders for a selection that extends beyond the current page', async () => {
+    const selectedIds = Array.from({ length: 26 }, (_, index) => index + 1);
+    const caseOnPage = createCase({ inactivityRemindersEnabled: false });
+    vi.mocked(apiService.getCasesV2).mockImplementation(async (params) => ({
+      items: params?.includeSelectionIds ? [] : [caseOnPage],
+      total: selectedIds.length,
+      page: 1,
+      pageSize: params?.pageSize ?? 25,
+      selectionIds: params?.includeSelectionIds ? selectedIds : undefined,
+    }));
+    vi.mocked(apiService.bulkUpdateCases).mockResolvedValue({ updated: 26, requested: 26 });
+    render(<CasesRegistry />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Выбрать все дела (26)' }));
+    await screen.findByText('Выбрано дел: 26');
+    fireEvent.change(screen.getByLabelText('Массово изменить напоминания о бездействии'), { target: { value: 'off' } });
+
+    const apply = screen.getByRole<HTMLButtonElement>('button', { name: 'Применить' });
+    expect(apply.disabled).toBe(true);
+    expect(apiService.bulkUpdateCases).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('Причина отключения напоминаний'), { target: { value: 'Ожидаем документы' } });
+    fireEvent.click(apply);
+    await waitFor(() => expect(apiService.bulkUpdateCases).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      ids: selectedIds,
+      inactivityRemindersEnabled: false,
+      inactivityRemindersDisabledReason: 'Ожидаем документы',
+    })));
+  });
+
   it.each(['apply', 'archive'])('case bulk boundary: %s reports the visible subset instead of the selected count', async action => {
     vi.mocked(apiService.getCasesV2).mockResolvedValue({ items: [createCase(), createCase({ id: 2, caseNumber: '2026-002', title: 'Второе дело' })], total: 2, page: 1, pageSize: 25 });
     vi.mocked(apiService.bulkUpdateCases).mockResolvedValue({ updated: 1, requested: 2 });
