@@ -566,13 +566,42 @@ public sealed class ManagedCaseDocumentUploadService(PaymentContext db, IStorage
                     compatibilityTicket = capacity.Ticket;
                 }
             }
+            var compatibilityRoot = ApplicationFileStoragePaths.ResolveRoot(environment, configuration);
+            var compatibilityDirectory = Path.GetDirectoryName(durableTarget)!;
+            var rootIdentity = generation is null ? null : StorageStageRootIdentity.Observe(compatibilityRoot);
+            var directoryIdentity = generation is null ? null : StorageStageRootIdentity.Observe(compatibilityDirectory);
+            bool SameCompatibilityDirectory() => rootIdentity is not null && directoryIdentity is not null
+                && StorageStageRootIdentity.Observe(compatibilityRoot) == rootIdentity
+                && StorageStageRootIdentity.Observe(compatibilityDirectory) == directoryIdentity;
+
+            if (generation is not null && (rootIdentity is null || directoryIdentity is null
+                || compatibilityTicket is not null && rootIdentity != compatibilityTicket.RootIdentity)) return new("unavailable");
             try { await EnsureCompatibilityAsync(stage, durableTarget, intent, compatibilityTicket, ct); }
             catch (InvalidDataException) { return new("conflict"); }
+            await using var compatibilityFile = generation is null ? null : VerifiedOriginalReadFile.OpenReadOnly(durableTarget);
+            var compatibilityIdentity = StorageStageFileIdentity.Observe(compatibilityFile?.SafeFileHandle);
+            if (generation is not null)
+            {
+                if (compatibilityFile is null || compatibilityIdentity is null || !SameCompatibilityDirectory()
+                    || !VerifiedOriginalReadFile.HasSamePathIdentity(durableTarget, compatibilityIdentity)) return new("unavailable");
+                if (!await VerifiedOriginalReadFile.MatchesAsync(compatibilityFile, compatibilityIdentity,
+                        intent.SizeBytes, intent.Sha256, ct)) return new("conflict");
+            }
+
+            void VerifyCompatibilityPublication()
+            {
+                if (compatibilityIdentity is not null && (!SameCompatibilityDirectory()
+                    || StorageStageFileIdentity.Observe(compatibilityFile!.SafeFileHandle) != compatibilityIdentity
+                    || !VerifiedOriginalReadFile.HasSamePathIdentity(durableTarget, compatibilityIdentity)))
+                    throw new PublicationFailure("unavailable");
+            }
+
             try
             {
                 return await atomicPublication(relativePath, async () =>
                 {
                     if (db.Database.CurrentTransaction is null) throw new InvalidOperationException("Case publication requires its domain transaction.");
+                    VerifyCompatibilityPublication();
                     if (await db.ClientCases.Where(c => c.Id == request.CaseId)
                             .ExecuteUpdateAsync(s => s.SetProperty(c => c.Title, c => c.Title), ct) != 1)
                         throw new PublicationFailure("notFound");
@@ -634,6 +663,7 @@ public sealed class ManagedCaseDocumentUploadService(PaymentContext db, IStorage
                     if (await db.StorageOperations.Where(o => o.Id == current.OperationId && o.PayloadJson == current.Json)
                             .ExecuteUpdateAsync(s => s.SetProperty(o => o.PayloadJson, publishedJson), ct) != 1)
                         throw new PublicationFailure("conflict");
+                    VerifyCompatibilityPublication();
                     return new("uploaded", document.Id);
                 }, ct);
             }
@@ -732,7 +762,11 @@ public sealed class ManagedCaseDocumentUploadService(PaymentContext db, IStorage
             if (stream.Length != intent.SizeBytes || Convert.ToHexString(await SHA256.HashDataAsync(stream, ct)).ToLowerInvariant() != intent.Sha256)
                 throw new InvalidDataException("Existing case compatibility copy does not match this upload.");
         }
-        if (File.Exists(target)) { await VerifyAsync(); return; }
+        if (File.Exists(target))
+        {
+            if (intent.Generation is null) await VerifyAsync();
+            return;
+        }
         if (ticket is null) throw new InvalidOperationException("Case compatibility copy requires capacity reservation.");
         if (intent.Generation is not null)
         {
@@ -742,7 +776,10 @@ public sealed class ManagedCaseDocumentUploadService(PaymentContext db, IStorage
                 await ExclusiveUploadFileWriter.PublishVerifiedCopyAsync(source, ticket.AbsolutePath, target,
                     intent.SizeBytes, intent.Sha256, ct);
             }
-            catch (IOException) when (File.Exists(target)) { await VerifyAsync(); }
+            catch (IOException) when (File.Exists(target))
+            {
+                // The retained read below the caller's publication gate verifies the winning file.
+            }
             return;
         }
         var ownsTemporary = false;

@@ -55,6 +55,20 @@ internal sealed class VerifiedOriginalReadFile : FileStream
         }
     }
 
+    internal static FileStream? OpenReadOnly(string path)
+    {
+        var handle = Open(path, allowSharedRead: true);
+        if (handle is null) return null;
+        try { return new FileStream(handle, FileAccess.Read, 81920, isAsync: OperatingSystem.IsWindows()); }
+        catch { handle.Dispose(); throw; }
+    }
+
+    internal static bool HasSamePathIdentity(string path, string identity)
+    {
+        using var current = Open(path, allowSharedRead: true);
+        return StorageStageFileIdentity.Observe(current) == identity;
+    }
+
     internal bool TryMarkForDeletion()
     {
         var disposition = new Disposition { Delete = 1 };

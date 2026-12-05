@@ -923,6 +923,81 @@ public sealed partial class ManagedGeneratedCaseDocumentTests : IClassFixture<Po
         Assert.Single(await f.Db.ObjectAuditEvents.Where(a => a.ObjectType == "client-case-document").ToArrayAsync());
     }
 
+    [Theory]
+    [InlineData(false, "same-bytes")]
+    [InlineData(true, "same-bytes")]
+    [InlineData(false, "different-bytes")]
+    [InlineData(true, "different-bytes")]
+    [InlineData(false, "directory")]
+    [InlineData(true, "directory")]
+    public async Task GeneratedPublicationPreservesFilesWhenCompatibilityPathChanges(bool postgres, string change)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var interceptor = new CompatibilityCopyChangedAfterSave();
+        await using var f = await CreateFixtureAsync(postgres, 2, false, interceptor);
+        var input = new CourtDocumentSourceInput("sudrf-act-" + new string('b', 32), "retained-copy.html",
+            "Проверка копии", f.Case.CourtUrl, "<html>Original compatibility bytes</html>");
+        var registry = new CourtDocumentSourceRegistry(f.Db);
+        var receipt = Assert.Single((await registry.RecordAcceptedBatchAsync(f.Case.Id, f.User.Id, f.User.FullName,
+            f.Case.CourtUrl, DateTime.UtcNow, [input], default)).Sources);
+        Assert.Equal("pending", (await f.PublishCourt(receipt)).Status);
+        await f.CopyPendingAsync();
+        f.Db.ChangeTracker.Clear();
+
+        var original = Encoding.UTF8.GetBytes(input.RenderedHtml);
+        var replacement = original.ToArray();
+        if (change == "different-bytes") replacement[^1] ^= 1;
+        string? path = null;
+        string? retainedPath = null;
+        interceptor.Change = relativePath =>
+        {
+            path = f.LocalCaseStorage.ResolvePath(relativePath);
+            if (change == "directory")
+            {
+                var directory = Path.GetDirectoryName(path)!;
+                var retainedDirectory = directory + ".retained";
+                Directory.Move(directory, retainedDirectory);
+                Directory.CreateDirectory(directory);
+                retainedPath = Path.Combine(retainedDirectory, Path.GetFileName(path));
+            }
+            else
+            {
+                retainedPath = path + ".retained";
+                File.Move(path, retainedPath);
+            }
+            File.WriteAllBytes(path, replacement);
+        };
+        Assert.Equal("unavailable", (await f.PublishCourt(receipt)).Status);
+        Assert.True(interceptor.Triggered);
+        Assert.NotNull(path);
+        Assert.NotNull(retainedPath);
+        f.Db.ChangeTracker.Clear();
+        Assert.Empty(await f.Db.ClientCaseDocuments.ToArrayAsync());
+        Assert.Empty(await f.Db.StorageProductBindings.ToArrayAsync());
+        Assert.Equal(original, await File.ReadAllBytesAsync(retainedPath));
+        Assert.Equal(replacement, await File.ReadAllBytesAsync(path));
+
+        if (change == "directory")
+        {
+            var directory = Path.GetDirectoryName(path)!;
+            Directory.Move(directory, directory + ".replacement");
+            Directory.Move(Path.GetDirectoryName(retainedPath)!, directory);
+        }
+        else
+        {
+            File.Move(path, path + ".replacement");
+            File.Move(retainedPath, path);
+        }
+
+        var recovered = await f.PublishCourt(receipt);
+        Assert.Equal("uploaded", recovered.Status);
+        Assert.Equal(recovered.DocumentId, (await f.Db.ClientCaseDocuments.SingleAsync()).Id);
+        Assert.Single(await f.Db.StorageProductBindings.ToArrayAsync());
+        Assert.Equal(original, await File.ReadAllBytesAsync(path));
+        Assert.Equal(1, f.Local.PutCount);
+        Assert.Equal(1, f.Mirror.PutCount);
+    }
+
     private static SudrfCourtCaseData CourtSourceWithSummary(string url, string summary, string? actSourceUrl = null, string? actResult = null) => new()
     {
         SourceUrl = url,
@@ -1920,6 +1995,24 @@ public sealed partial class ManagedGeneratedCaseDocumentTests : IClassFixture<Po
         public override DateTimeOffset GetUtcNow() => DateTimeOffset.UtcNow + offset;
         public void Advance(TimeSpan duration) => offset += duration;
     }
+    private sealed class CompatibilityCopyChangedAfterSave : SaveChangesInterceptor
+    {
+        public Action<string>? Change { get; set; }
+        public bool Triggered { get; private set; }
+
+        public override ValueTask<int> SavedChangesAsync(SaveChangesCompletedEventData eventData, int result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Change is { } change && !Triggered && eventData.Context is PaymentContext db && db.Database.CurrentTransaction is not null
+                && db.ChangeTracker.Entries<ClientCaseDocument>().Select(entry => entry.Entity.StoragePath).SingleOrDefault() is { } path)
+            {
+                Triggered = true;
+                change(path);
+            }
+            return ValueTask.FromResult(result);
+        }
+    }
+
     private sealed class CourtRecordsSavedInterceptor(Action expireLease) : SaveChangesInterceptor
     {
         public bool Armed { get; set; }
