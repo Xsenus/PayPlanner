@@ -1219,6 +1219,8 @@ export interface SmsNotificationDiagnosticsDto {
   lastFailedDeliveryAt?: string | null;
   lastDeliveryError?: string | null;
   pendingCount: number;
+  queuedCount?: number;
+  acceptedCount?: number;
   failedCount: number;
   deliveredCount: number;
   deliverySampleSize: number;

@@ -7,7 +7,7 @@
 
 - Разделов frontend: 56.
 - Backend-контроллеров: 160.
-- HTTP endpoints: 1065; с прямой тестовой связью: 778.
+- HTTP endpoints: 1065; с прямой тестовой связью: 779.
 - HTTP endpoints с точной ссылкой из документации: 285; критичных без такой ссылки: 585.
 - Критичных endpoints без прямой тестовой связи: 238.
 - Реальных HTML-форм: 24; с найденной тестовой связью: 19.
@@ -1188,7 +1188,7 @@
 | PUT | api/notifications/senders/{id:int}/telegram/profile | NotificationsController | ApplyTelegramBotProfile | backend/Controllers/NotificationsController.cs:363 | [Authorize] | нет | нет |
 | GET | api/notifications/senders/{id:int}/telegram/photo | NotificationsController | GetTelegramBotProfilePhoto | backend/Controllers/NotificationsController.cs:389 | [Authorize] | нет | нет |
 | POST | api/notifications/telegram/{senderId:int}/webhook | NotificationsController | TelegramWebhook | backend/Controllers/NotificationsController.cs:411 | публичный ([AllowAnonymous]) | да | нет |
-| GET | api/notifications/deliveries | NotificationsController | GetDeliveries | backend/Controllers/NotificationsController.cs:434 | [Authorize] | нет | нет |
+| GET | api/notifications/deliveries | NotificationsController | GetDeliveries | backend/Controllers/NotificationsController.cs:434 | [Authorize] | да | нет |
 | POST | api/notifications/deliveries/{id:int}/retry | NotificationsController | RetryDelivery | backend/Controllers/NotificationsController.cs:476 | [Authorize] | нет | нет |
 | POST | api/notifications/test | NotificationsController | SendTest | backend/Controllers/NotificationsController.cs:511 | [Authorize] | да | нет |
 | POST | api/notifications/users/{id:int}/issue-password | NotificationsController | IssuePassword | backend/Controllers/NotificationsController.cs:573 | [Authorize] | нет | нет |

@@ -536,6 +536,12 @@ public sealed class SystemSmsNotificationService : ISmsNotificationService
                     || (item.Status == NotificationDeliveryStatus.Sent
                         && item.ProviderKey != null
                         && item.ProviderStatus != SmsProviderMessageStatuses.Delivered)),
+                QueuedCount = group.Count(item => item.Status == NotificationDeliveryStatus.Pending),
+                AcceptedCount = group.Count(item =>
+                    item.Status == NotificationDeliveryStatus.Sent
+                    && item.ProviderStatus == SmsProviderMessageStatuses.Accepted
+                    && !string.IsNullOrWhiteSpace(item.ProviderKey)
+                    && !string.IsNullOrWhiteSpace(item.ProviderMessageId)),
                 FailedCount = group.Count(item =>
                     item.CreatedAt >= deliveredRateFrom
                     && item.Status == NotificationDeliveryStatus.Failed),
@@ -549,7 +555,7 @@ public sealed class SystemSmsNotificationService : ISmsNotificationService
                         item.Status == NotificationDeliveryStatus.Sent
                         && (item.ProviderKey == null
                             || item.ProviderStatus == SmsProviderMessageStatuses.Delivered))
-                    .Max(item => item.ProviderStatusCheckedAt ?? item.SentAt ?? item.CreatedAt),
+                    .Max(item => item.ProviderStatusCheckedAt ?? item.SentAt ?? (DateTime?)item.CreatedAt),
                 LastFailedDeliveryAt = group
                     .Where(item => item.Status == NotificationDeliveryStatus.Failed)
                     .Max(item => (DateTime?)item.CreatedAt),
@@ -574,6 +580,8 @@ public sealed class SystemSmsNotificationService : ISmsNotificationService
             LastFailedDeliveryAt = deliveryStats?.LastFailedDeliveryAt,
             LastDeliveryError = NormalizeDiagnosticError(deliveryStats?.LastDeliveryError),
             PendingCount = deliveryStats?.PendingCount ?? 0,
+            QueuedCount = deliveryStats?.QueuedCount ?? 0,
+            AcceptedCount = deliveryStats?.AcceptedCount ?? 0,
             FailedCount = deliveryStats?.FailedCount ?? 0,
             DeliveredCount = deliveryStats?.DeliveredCount ?? 0,
             DeliverySampleSize = sampleSize,

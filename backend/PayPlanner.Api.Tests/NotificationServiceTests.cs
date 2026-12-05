@@ -309,6 +309,48 @@ public partial class NotificationServiceTests
     }
 
     [Fact]
+    public async Task SmsDeliveryLog_MasksRecipientsForTheOrdinaryViewPermission()
+    {
+        await using var db = await CreateContextAsync();
+        var viewer = await CreateUserAsync(db, "sms-journal-viewer@example.test");
+        db.RolePermissions.Add(new RolePermission
+        {
+            RoleId = viewer.RoleId,
+            Section = RolePermissionCatalog.Notifications,
+            CanView = true,
+            CanEdit = false
+        });
+        await db.SaveChangesAsync();
+        const string validAddress = "+79991234567";
+        const string legacyAddress = "legacy unparsed address";
+        var valid = await CreateSmsDeliveryAsync(db, validAddress, NotificationDeliveryStatus.Sent, DateTime.UtcNow);
+        var legacy = await CreateSmsDeliveryAsync(db, legacyAddress, NotificationDeliveryStatus.Failed, DateTime.UtcNow);
+        var controller = new NotificationsController(db, null!, null!, null!)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity([
+                        new Claim(ClaimTypes.NameIdentifier, viewer.Id.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                    ], "fixture"))
+                }
+            }
+        };
+
+        var action = await controller.GetDeliveries(NotificationChannels.Sms, status: null);
+        var response = Assert.IsType<OkObjectResult>(action.Result);
+        var page = Assert.IsType<PagedResponse<NotificationDeliveryDto>>(response.Value);
+        Assert.Equal(2, page.Total);
+        Assert.Equal("SMS-номер •••• 4567", Assert.Single(page.Items, item => item.Id == valid.Id).RecipientAddress);
+        Assert.Equal("SMS-номер", Assert.Single(page.Items, item => item.Id == legacy.Id).RecipientAddress);
+        Assert.Equal(validAddress, await db.NotificationDeliveries.Where(item => item.Id == valid.Id)
+            .Select(item => item.RecipientAddress).SingleAsync());
+        Assert.Equal(legacyAddress, await db.NotificationDeliveries.Where(item => item.Id == legacy.Id)
+            .Select(item => item.RecipientAddress).SingleAsync());
+    }
+
+    [Fact]
     public async Task SmsChannel_IsSkippedAndLoggedWhenProviderIsDisabled()
     {
         await using var db = await CreateContextAsync();
@@ -696,7 +738,13 @@ public partial class NotificationServiceTests
                 Status = NotificationDeliveryStatus.Sent,
                 CreatedAt = now.AddDays(-45),
                 SentAt = now.AddDays(-45).AddMinutes(1)
-            });
+            },
+            ProviderDelivery("accepted", NotificationDeliveryStatus.Sent, SmsProviderMessageStatuses.Accepted, "receipt-1"),
+            ProviderDelivery("accepted-without-id", NotificationDeliveryStatus.Sent, SmsProviderMessageStatuses.Accepted, null),
+            ProviderDelivery("accepted-with-blank-id", NotificationDeliveryStatus.Sent, SmsProviderMessageStatuses.Accepted, " "),
+            ProviderDelivery("unknown", NotificationDeliveryStatus.Sent, SmsProviderMessageStatuses.Unknown, "receipt-2"),
+            ProviderDelivery("confirmed", NotificationDeliveryStatus.Sent, SmsProviderMessageStatuses.Delivered, "receipt-3"),
+            ProviderDelivery("unconfirmed", NotificationDeliveryStatus.Failed, SmsProviderMessageStatuses.Unknown, null));
         await db.SaveChangesAsync();
         var smsService = new SystemSmsNotificationService(db);
         await smsService.SaveDiagnosticsAsync(new SmsProviderDiagnosticsSnapshot(
@@ -715,10 +763,12 @@ public partial class NotificationServiceTests
         Assert.Equal(1_250.50m, diagnostics.Balance);
         Assert.Equal("RUB", diagnostics.BalanceCurrency);
         Assert.Equal(now.AddMinutes(-5), diagnostics.LastCheckedAt);
-        Assert.Equal(1, diagnostics.PendingCount);
-        Assert.Equal(1, diagnostics.DeliveredCount);
-        Assert.Equal(1, diagnostics.FailedCount);
-        Assert.Equal(2, diagnostics.DeliverySampleSize);
+        Assert.Equal(5, diagnostics.PendingCount);
+        Assert.Equal(1, diagnostics.QueuedCount);
+        Assert.Equal(1, diagnostics.AcceptedCount);
+        Assert.Equal(2, diagnostics.DeliveredCount);
+        Assert.Equal(2, diagnostics.FailedCount);
+        Assert.Equal(4, diagnostics.DeliverySampleSize);
         Assert.Equal(50m, diagnostics.DeliveredRatePercent);
         Assert.Equal(
             "Подробности ошибки скрыты. Проверьте настройки и журнал SMS-доставок.",
@@ -728,6 +778,40 @@ public partial class NotificationServiceTests
         Assert.Equal(now.AddDays(-2).AddMinutes(1), diagnostics.LastSuccessfulDeliveryAt);
         Assert.Single(interceptor.ReaderCommands, command =>
             command.Contains("FROM \"NotificationDeliveries\"", StringComparison.Ordinal));
+
+        NotificationDelivery ProviderDelivery(string scenario, string status, string providerStatus, string? receipt)
+            => new()
+            {
+                EventKey = $"sms:diagnostics:{scenario}",
+                Channel = NotificationChannels.Sms,
+                RecipientAddress = "+79990000005",
+                Status = status,
+                ProviderKey = SmsRuProvider.ProviderKey,
+                ProviderStatus = providerStatus,
+                ProviderMessageId = receipt,
+                CreatedAt = now.AddDays(-3)
+            };
+    }
+
+    [Fact]
+    public async Task SmsSettings_ReturnsQueueWithoutAnyCompletedDelivery()
+    {
+        await using var db = await CreateContextAsync();
+        db.NotificationDeliveries.Add(new NotificationDelivery
+        {
+            EventKey = "sms:diagnostics:queue-only",
+            Channel = NotificationChannels.Sms,
+            RecipientAddress = "+79990000005",
+            Status = NotificationDeliveryStatus.Pending,
+        });
+        await db.SaveChangesAsync();
+
+        var settings = await new SystemSmsNotificationService(db).GetSettingsAsync();
+
+        Assert.Equal(1, settings.Diagnostics.QueuedCount);
+        Assert.Equal(0, settings.Diagnostics.AcceptedCount);
+        Assert.Null(settings.Diagnostics.LastSuccessfulDeliveryAt);
+        Assert.Null(settings.Diagnostics.LastFailedDeliveryAt);
     }
 
     [Fact]

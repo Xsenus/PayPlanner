@@ -6,6 +6,7 @@ import {
   notificationDeliveryChannelLabel,
   DeliveryLogPanel,
   SenderTable,
+  SmsDeliveryQueueSummary,
   SMS_TEST_DELIVERY_GRID_CLASS,
 } from './NotificationSettings';
 
@@ -57,6 +58,29 @@ describe('адаптивная раскладка уведомлений', () =>
     expect(SMS_TEST_DELIVERY_GRID_CLASS).toContain('min-w-0');
     expect(SMS_TEST_DELIVERY_GRID_CLASS).toContain('2xl:grid-cols-[minmax(0,0.8fr)_minmax(0,1.4fr)_auto]');
     expect(SMS_TEST_DELIVERY_GRID_CLASS).not.toContain('lg:grid-cols');
+  });
+});
+
+describe('сводка SMS', () => {
+  it('разделяет очередь CRM и принятые шлюзом сообщения при наличии отдельных счётчиков', () => {
+    const diagnostics = { pendingCount: 10, failedCount: 4 };
+    const { rerender } = render(<SmsDeliveryQueueSummary diagnostics={diagnostics} />);
+
+    expect(screen.getByText('10')).not.toBeNull();
+    expect(screen.getByText('ожидают отправки или подтверждения')).not.toBeNull();
+    expect(screen.queryByText('Принято шлюзом')).toBeNull();
+
+    rerender(<SmsDeliveryQueueSummary diagnostics={{ ...diagnostics, queuedCount: 0, acceptedCount: 3 }} />);
+
+    expect(screen.getByText('В очереди CRM').nextElementSibling?.textContent).toBe('0');
+    expect(screen.getByText('Принято шлюзом').nextElementSibling?.textContent).toBe('3');
+    expect(screen.getByText('Статус уточняется').nextElementSibling?.textContent).toBe('7');
+    expect(screen.getByText('ошибок за 30 дней: 4')).not.toBeNull();
+    expect(screen.queryByText('10')).toBeNull();
+    expect(screen.queryByText('ожидают отправки или подтверждения')).toBeNull();
+
+    rerender(<SmsDeliveryQueueSummary diagnostics={{ pendingCount: 3, failedCount: 0, queuedCount: 0, acceptedCount: 3 }} />);
+    expect(screen.queryByText('Статус уточняется')).toBeNull();
   });
 });
 

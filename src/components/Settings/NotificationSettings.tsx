@@ -12,6 +12,7 @@ import {
   type NotificationPurposeDto,
   type NotificationSenderDto,
   type NotificationSettingsDto,
+  type SmsNotificationDiagnosticsDto,
   type MaxOutboxMessageDto,
   type NotificationTemplateDto,
   type UpsertNotificationSenderRequest,
@@ -1996,13 +1997,7 @@ function SmsSettingsPanel({
             {diagnostics?.deliveredCount ?? 0} из {diagnostics?.deliverySampleSize ?? 0} доставлено
           </div>
         </div>
-        <div className="rounded-xl border border-gray-200 bg-white p-3">
-          <div className="text-xs font-semibold uppercase text-gray-500">Очередь</div>
-          <div className="mt-2 text-sm font-semibold text-gray-900">{diagnostics?.pendingCount ?? 0}</div>
-          <div className="mt-1 text-xs text-gray-500">
-            ошибок за 30 дней: {diagnostics?.failedCount ?? 0}
-          </div>
-        </div>
+        <SmsDeliveryQueueSummary diagnostics={diagnostics} />
         <div className="rounded-xl border border-gray-200 bg-white p-3">
           <div className="text-xs font-semibold uppercase text-gray-500">Последняя доставка</div>
           <div className="mt-2 text-sm text-gray-700">
@@ -2698,6 +2693,44 @@ function smsProviderStatusLabel(status?: string | null) {
     default:
       return status || '';
   }
+}
+
+export function SmsDeliveryQueueSummary({ diagnostics }: {
+  diagnostics?: Pick<SmsNotificationDiagnosticsDto, 'queuedCount' | 'acceptedCount' | 'pendingCount' | 'failedCount'>;
+}) {
+  const queued = diagnostics?.queuedCount;
+  const accepted = diagnostics?.acceptedCount;
+  const unconfirmed = (diagnostics?.pendingCount ?? 0) - (queued ?? 0) - (accepted ?? 0);
+
+  return (
+    <div className="rounded-xl border border-gray-200 bg-white p-3">
+      <div className="text-xs font-semibold uppercase text-gray-500">SMS в работе</div>
+      {queued != null && accepted != null ? (
+        <dl className="mt-2 space-y-1 text-xs text-gray-500">
+          <div className="flex items-baseline justify-between gap-2">
+            <dt>В очереди CRM</dt>
+            <dd className="text-sm font-semibold text-gray-900">{queued}</dd>
+          </div>
+          <div className="flex items-baseline justify-between gap-2">
+            <dt>Принято шлюзом</dt>
+            <dd className="text-sm font-semibold text-gray-900">{accepted}</dd>
+          </div>
+          {unconfirmed > 0 && (
+            <div className="flex items-baseline justify-between gap-2">
+              <dt>Статус уточняется</dt>
+              <dd className="text-sm font-semibold text-gray-900">{unconfirmed}</dd>
+            </div>
+          )}
+        </dl>
+      ) : (
+        <>
+          <div className="mt-2 text-sm font-semibold text-gray-900">{diagnostics?.pendingCount ?? '—'}</div>
+          <div className="mt-1 text-xs text-gray-500">ожидают отправки или подтверждения</div>
+        </>
+      )}
+      <div className="mt-1 text-xs text-gray-500">ошибок за 30 дней: {diagnostics?.failedCount ?? 0}</div>
+    </div>
+  );
 }
 
 export function DeliveryLogPanel({

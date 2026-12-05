@@ -102,6 +102,8 @@ public class SmsNotificationDiagnosticsDto
     public DateTime? LastFailedDeliveryAt { get; set; }
     public string? LastDeliveryError { get; set; }
     public int PendingCount { get; set; }
+    public int QueuedCount { get; set; }
+    public int AcceptedCount { get; set; }
     public int FailedCount { get; set; }
     public int DeliveredCount { get; set; }
     public int DeliverySampleSize { get; set; }
