@@ -38,6 +38,7 @@ internal sealed class SignatureSnapshotRegistrationBoundary(string behavior) : D
 
     private static string? FindRegistration(DbCommand command)
         => command.CommandText.Contains("UPDATE \"StorageCapacityReservations\"", StringComparison.Ordinal)
+            && command.CommandText.Contains("SET \"ProductContextJson\" =", StringComparison.Ordinal)
             ? command.Parameters.Cast<DbParameter>().Select(p => p.Value).OfType<string>()
                 .FirstOrDefault(s => s.Contains("\"SignatureSnapshot\":", StringComparison.Ordinal)) : null;
 
