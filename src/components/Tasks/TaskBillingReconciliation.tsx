@@ -39,6 +39,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
   const invoiceSearchInput = useRef<HTMLInputElement>(null);
   const active = useRef(false);
   const saving = useRef(false);
+  const initialSelection = useRef(new Set(initialIds));
   const [selectedIds, setSelectedIds] = useState(() => new Set(initialIds));
   const [taskPage, setTaskPage] = useState(1);
   const [invoicePage, setInvoicePage] = useState(1);
@@ -75,6 +76,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
   }
   const reloadRows = (ids: number[]) => {
     const changed = new Set(ids);
+    for (const id of changed) initialSelection.current.delete(id);
     setSelectedIds(previous => new Set([...previous].filter(id => !changed.has(id))));
     setTaskPage(1);
     if (fixedSelection) setTasks(previous => {
@@ -114,11 +116,30 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
     setTaskError('');
     void apiService.getTaskJournalItems({ clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
       billingStatus: 'unbilled', page: taskPage, pageSize: taskPageSize }, { signal: controller.signal })
-      .then(page => {
+      .then(async page => {
         if (controller.signal.aborted) return;
-        const items = page.items.filter(task => (task.clientId ?? null) === (clientId ?? null)
-          && (task.legalEntityId ?? null) === (legalEntityId ?? null) && task.billingStatus === 'unbilled');
-        setTasks({ items, total: page.total });
+        const belongsInReconciliation = (task: TaskJournalItem) =>
+          (task.clientId ?? null) === (clientId ?? null)
+          && (task.legalEntityId ?? null) === (legalEntityId ?? null) && task.billingStatus === 'unbilled';
+        const items = page.items.filter(belongsInReconciliation);
+        const pageIds = new Set(items.map(task => task.id));
+        const missingIds = [...initialSelection.current].filter(id => !pageIds.has(id));
+        const recovered: TaskJournalItem[] = [];
+        for (let offset = 0; offset < missingIds.length; offset += 4) {
+          const ids = missingIds.slice(offset, offset + 4);
+          const reads = await Promise.allSettled(ids.map(id =>
+            apiService.getTaskJournalItem(id, { cache: 'no-store', signal: controller.signal })));
+          if (controller.signal.aborted) return;
+          reads.forEach((read, index) => {
+            if (read.status === 'fulfilled' && read.value.id === ids[index] && belongsInReconciliation(read.value)) {
+              recovered.push(read.value);
+            }
+          });
+        }
+        if (recovered.length < missingIds.length) {
+          setTaskError('Некоторые выбранные задачи недоступны или их учёт изменился. Проверьте список перед продолжением.');
+        }
+        setTasks({ items: [...recovered, ...items], total: page.total });
       })
       .catch(error => { if (!controller.signal.aborted) setTaskError(extractDisplayErrorMessage(error, 'Не удалось загрузить задачи.')); });
     return () => controller.abort();
@@ -164,6 +185,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
     return next;
   });
   const changeTaskPage = (page: number) => {
+    initialSelection.current.clear();
     setSelectedIds(new Set());
     setTasks(null);
     setTaskPage(page);
