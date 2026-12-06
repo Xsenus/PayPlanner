@@ -369,6 +369,7 @@ export function useTaskBulkBilling(params: Params) {
       requirePreview={params.requirePreview} onInspect={canSubmit ? () => void inspect() : undefined}
       onApply={canApply ? () => void apply() : undefined} onRefresh={() => void refresh()}
       onReconcile={params.onReviewInvoice || params.onReconcile ? reviewInvoice : undefined}
+      onReviewContract={params.onReviewInvoice ? reviewInvoice : undefined}
       onIncludeContractsInRetry={canIncludeContractsInRetry ? () => void refresh('includeContracts') : undefined}
       onIncludeCompletedInRetry={canIncludeCompletedInRetry ? () => void refresh('includeCompleted') : undefined}
       onIncludeBoth={canIncludeBoth ? includeBoth : undefined}

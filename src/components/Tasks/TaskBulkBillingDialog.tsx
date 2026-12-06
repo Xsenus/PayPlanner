@@ -68,7 +68,7 @@ function describeInspection(row: TaskBillingBulkPreviewItem): string {
   return row.reason ? BILLING_REASONS[row.reason] : '';
 }
 
-export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, readErrors, refreshedTaskIds, retryBlocks, confirmedInvoiceCount, invoiceAccessKey, canReplace, onTarget, onIncludeCompleted, inspection, inspectionError, inspecting, requirePreview, onInspect, onApply, onRefresh, onReconcile, onIncludeContractsInRetry, onIncludeCompletedInRetry, onIncludeBoth, onContinueWithoutContracts, onReplace, onClose }: {
+export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, readErrors, refreshedTaskIds, retryBlocks, confirmedInvoiceCount, invoiceAccessKey, canReplace, onTarget, onIncludeCompleted, inspection, inspectionError, inspecting, requirePreview, onInspect, onApply, onRefresh, onReconcile, onReviewContract, onIncludeContractsInRetry, onIncludeCompletedInRetry, onIncludeBoth, onContinueWithoutContracts, onReplace, onClose }: {
   snapshot: BillingSnapshot | null; outcomes: TaskBillingBulkItemResult[]; target: BillingTarget; includeCompleted: boolean;
   policyReady: boolean; policyLoading: boolean; policyError: string; contractMode: ContractTaskBillingMode; allowContracts: boolean;
   onAllowContracts: (value: boolean) => void; onPolicyRetry: () => void;
@@ -77,6 +77,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   onTarget: (value: BillingTarget) => void; onIncludeCompleted: (value: boolean) => void;
   inspection: TaskBillingBulkPreview | null; inspectionError: string; inspecting: boolean; onInspect?: () => void;
   requirePreview?: boolean; onApply?: () => void; onReconcile?: (task: TaskJournalItem) => void; onRefresh: () => void; onReplace: () => void; onClose: () => void;
+  onReviewContract?: (task: TaskJournalItem) => void;
   onIncludeContractsInRetry?: () => void;
   onIncludeCompletedInRetry?: () => void;
   onIncludeBoth?: () => void;
@@ -151,8 +152,13 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
             const contractDetail = item?.contractBlock ? CONTRACT_BILLING_BLOCKS[item.contractBlock] : undefined;
             const contractReviewStillApplies = (item?.contractBlock === 'reviewRequired' || item?.contractBlock === 'financialHistory')
               && (!retryReason || retryReason === 'contractual');
-            const needsInvoiceReview = (inspected ? inspected.contractBlock : item?.contractBlock) === 'financialHistory'
+            const contractBlock = inspected ? inspected.contractBlock
+              : !retryReason || retryReason === 'contractual' ? item?.contractBlock : undefined;
+            const needsContractReview = contractBlock === 'reviewRequired';
+            const canOpenReview = scopeCurrent && !busy && !readErrors[task.id];
+            const canOpenClientReview = (needsContractReview || contractBlock === 'financialHistory')
               && task.billingStatus === 'unbilled' && Boolean(task.clientId) !== Boolean(task.legalEntityId);
+            const openClientReview = needsContractReview ? onReviewContract : onReconcile;
             const contractDisabled = policyReady && contractMode !== 'allowFutureClassification';
             const contractNextStep = contractDisabled ? 'Смена договорного учёта выключена в настройках журнала задач.'
               : 'Выберите «Неоплачиваемая по договору» выше и повторите проверку.';
@@ -169,12 +175,20 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
             return <li key={task.id} className="rounded border border-slate-200 p-2"><span className="font-semibold">#{task.id} · {task.title}</span>
               {!inspected && !item && classifyWithoutInvoice && !allowContracts && hasTaskBillingContract(task)
                 ? <div>{contractNextStep}</div> : <div>{details}</div>}
-              {invoiceAccessKey && scopeCurrent && !busy && invoiceLinked && !readErrors[task.id] ? (
+              {invoiceAccessKey && invoiceLinked && canOpenReview ? (
                 <LinkedInvoiceLookup key={JSON.stringify([invoiceAccessKey, task.updatedAt, task.billingInvoiceId])} taskId={task.id} />
               ) : null}
-              {needsInvoiceReview && onReconcile && invoiceAccessKey && scopeCurrent && !busy ? (
-                <button type="button" onClick={() => onReconcile(task)} className="mt-1 text-sm font-medium text-blue-700 underline">
-                  Сверить с существующим счётом
+              {needsContractReview && canOpenReview ? (
+                <div className="mt-1 text-sm">
+                  <p>В карточке задачи проверьте, какой договор указан и совпадают ли клиент и дело. Если договор недоступен, передайте номер задачи сотруднику с доступом.</p>
+                  <a href={`/tasks/${task.id}`} target="_blank" rel="noopener noreferrer" className="font-medium text-blue-700 underline">
+                    Открыть задачу
+                  </a>
+                </div>
+              ) : null}
+              {canOpenClientReview && openClientReview && invoiceAccessKey && canOpenReview ? (
+                <button type="button" onClick={() => openClientReview(task)} className="mt-1 text-sm font-medium text-blue-700 underline">
+                  {needsContractReview ? 'Открыть сверку по клиенту' : 'Сверить с существующим счётом'}
                 </button>
               ) : null}
               {readErrors[task.id] ? <div className="text-xs text-amber-800">Обновление перед повтором: {readErrors[task.id]}</div> : null}

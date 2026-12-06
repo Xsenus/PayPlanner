@@ -408,7 +408,10 @@ describe('TaskJournal', () => {
     );
   });
 
-  it('previews a mixed selection in the general journal and returns from read-only invoice review', async () => {
+  it.each([
+    { contractBlock: 'financialHistory', reason: /без однозначной привязки/, reviewLabel: 'Сверить с существующим счётом' },
+    { contractBlock: 'reviewRequired', reason: /нужна отдельная проверка договора/, reviewLabel: 'Открыть сверку по клиенту' },
+  ] as const)('resumes the same mixed journal selection after read-only review for $contractBlock', async ({ contractBlock, reason, reviewLabel }) => {
     const ordinary = createTask({ id: 450, title: 'Разовая работа без дела', clientCaseId: undefined,
       billingStatus: 'unbilled', clientBillingClassification: 'billable', updatedAt: '2026-12-04T08:00:00.1234567Z' });
     const protectedTask = createTask({ ...ordinary, id: 451, title: 'Работа по договору с оплатой',
@@ -418,7 +421,7 @@ describe('TaskJournal', () => {
     apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
     apiMock.previewTaskBilling.mockResolvedValue({ requested: 2, items: [
       { id: ordinary.id, outcome: 'eligible', reason: null },
-      { id: protectedTask.id, outcome: 'skipped', reason: 'contractual', contractBlock: 'financialHistory' },
+      { id: protectedTask.id, outcome: 'skipped', reason: 'contractual', contractBlock },
     ] });
     apiMock.bulkUpdateTaskJournalItems.mockResolvedValue({ requested: 1, updated: 1, unchanged: 0, skipped: 0, conflicted: 0,
       items: [{ id: ordinary.id, outcome: 'updated', reason: null, updatedAt: '2026-12-04T09:00:00Z' }] });
@@ -437,7 +440,11 @@ describe('TaskJournal', () => {
     expect(includeContracts).toHaveProperty('checked', false);
     fireEvent.click(includeContracts);
     fireEvent.click(billing.getByRole('button', { name: 'Проверить без изменения' }));
-    expect(await billing.findByText(/без однозначной привязки/)).toBeTruthy();
+    expect(await billing.findByText(reason)).toBeTruthy();
+    if (contractBlock === 'reviewRequired') {
+      expect(billing.getByRole('link', { name: 'Открыть задачу' }).getAttribute('href')).toBe(`/tasks/${protectedTask.id}`);
+      expect(billing.getByText(/проверьте, какой договор указан/)).toBeTruthy();
+    }
     expect(billing.getByText('Можно перевести → «Внутренняя».')).toBeTruthy();
     expect(apiMock.bulkUpdateTaskJournalItems).not.toHaveBeenCalled();
 
@@ -447,7 +454,7 @@ describe('TaskJournal', () => {
       allowContractClassification: true, expectedUpdatedAtById: { [ordinary.id]: ordinary.updatedAt },
     }));
     expect(dialogMock.confirm).toHaveBeenCalledTimes(1);
-    fireEvent.click(await billing.findByRole('button', { name: 'Сверить с существующим счётом' }));
+    fireEvent.click(await billing.findByRole('button', { name: reviewLabel }));
     const reconciliation = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
     expect(reconciliation.getByText(protectedTask.title)).toBeTruthy();
     expect(reconciliation.queryByText(ordinary.title)).toBeNull();
@@ -459,7 +466,7 @@ describe('TaskJournal', () => {
     billing = within(await screen.findByRole('dialog', { name: 'Массовая смена учёта задач' }));
     expect(billing.getByText(/Зафиксировано: 2/)).toBeTruthy();
     expect(billing.getByText('Учёт изменён → «Внутренняя».')).toBeTruthy();
-    expect(billing.getByText(/без однозначной привязки/)).toBeTruthy();
+    expect(billing.getByText(reason)).toBeTruthy();
     expect(billing.getByRole('button', { name: 'Подтвердить повтор оставшихся' })).toHaveProperty('disabled', true);
     expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledTimes(1);
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
@@ -604,13 +611,14 @@ describe('TaskJournal', () => {
     { change: 'invoice access', unbilledEntry: true },
     { change: 'invoice access', unbilledEntry: false },
     { change: 'filter', unbilledEntry: true },
-  ])('guards a paused invoice review after $change (unbilled entry: $unbilledEntry)', async ({ change, unbilledEntry }) => {
+    { change: 'invoice access', unbilledEntry: true, contractBlock: 'reviewRequired' },
+  ])('guards a paused invoice review after $change (unbilled entry: $unbilledEntry)', async ({ change, unbilledEntry, contractBlock = 'financialHistory' }) => {
     authState.isAdmin = false;
     const ordinary = createTask({ id: 440, title: 'Работа для счета', billingStatus: 'unbilled', authorUserId: authState.user.id });
     const protectedTask = createTask({ ...ordinary, id: 441, title: 'Работа по договору', billingContractId: 89, billingMode: 'Actual' });
     apiMock.previewTaskBilling.mockResolvedValue({ requested: 2, items: [
       { id: ordinary.id, outcome: 'eligible', reason: null },
-      { id: protectedTask.id, outcome: 'skipped', reason: 'contractual', contractBlock: 'financialHistory' },
+      { id: protectedTask.id, outcome: 'skipped', reason: 'contractual', contractBlock },
     ] });
     await renderJournal([ordinary, protectedTask], { billingAnalysisMode: unbilledEntry, initialBillingFilter: unbilledEntry ? 'unbilled' : undefined,
       withRoleRerender: true, withRoute: true, settings: { contractTaskBillingMode: 'allowFutureClassification' } });
@@ -629,7 +637,9 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(billing.getByRole('button', { name: 'Изменить учёт' })).toHaveProperty('disabled', false));
     dialogMock.confirm.mockResolvedValueOnce(false);
     fireEvent.click(billing.getByRole('button', { name: 'Изменить учёт' }));
-    const reviewButton = await billing.findByRole('button', { name: 'Сверить с существующим счётом' });
+    const reviewButton = await billing.findByRole('button', {
+      name: contractBlock === 'reviewRequired' ? 'Открыть сверку по клиенту' : 'Сверить с существующим счётом',
+    });
     fireEvent.click(reviewButton);
     const review = await screen.findByRole('dialog', { name: 'Сверка по клиенту' });
     const resume = within(review).getByRole('button', { name: 'Вернуться к проверке учёта' });
@@ -664,6 +674,7 @@ describe('TaskJournal', () => {
       const reopened = within(await screen.findByRole('dialog', { name: 'Массовая смена учёта задач' }));
       expect(reopened.getByText(/Изменилась область или права/)).toBeTruthy();
       expect(reopened.queryByText(/без однозначной привязки/)).toBeNull();
+      expect(reopened.queryByRole('link', { name: 'Открыть задачу' })).toBeNull();
       expect(reopened.getByRole('button', { name: 'Изменить учёт' })).toHaveProperty('disabled', true);
     }
     expect(dialogMock.confirm).toHaveBeenCalledTimes(1);
