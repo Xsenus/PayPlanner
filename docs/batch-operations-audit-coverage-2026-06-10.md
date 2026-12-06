@@ -1,3 +1,10 @@
+## Публикация сформированных документов
+
+- `backend/Services/Storage/ManagedCaseDocumentUploadService.cs:606`, `backend/Services/Storage/ManagedCaseDocumentUploadService.cs:627` — удерживают дело и текущую привязку папки на время проверки и публикации.
+- `backend/Services/Storage/ManagedCaseDocumentUploadService.cs:657`, `backend/Services/Storage/ManagedCaseDocumentUploadService.cs:664` — связывают подтверждённый объект и результат попытки с опубликованным документом в одной транзакции.
+- `backend/Services/Storage/StorageObjectService.cs:369`, `backend/Services/Storage/StorageObjectService.cs:679`, `backend/Services/Storage/StorageObjectService.cs:716`, `backend/Services/Storage/StorageObjectService.cs:752` — актуальные позиции условных обновлений привязки, объекта и реплик.
+- `backend/Services/Storage/StorageStageCapacityService.cs:193`, `backend/Services/Storage/StorageStageCapacityService.cs:213`, `backend/Services/Storage/StorageStageCapacityService.cs:348`, `backend/Services/Storage/StorageStageCapacityService.cs:679` — актуальные позиции регистрации писателя, сверки размера и освобождения резерва.
+
 ## Привязанные папки Яндекс.Диска
 
 В кандидате задокументировано операций — 222. При работе с папкой дела условные обновления удерживают строки попытки, привязки, объекта и квоты, фиксируют подтверждение байтов и результат обработки. Перед публикацией сервер заново проверяет права и версию привязки. Документ и связь с хранилищем сохраняются вместе с историей дела.

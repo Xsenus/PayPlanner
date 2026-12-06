@@ -29,7 +29,8 @@ public static class StorageStageRootIdentity
             }
             if (OperatingSystem.IsLinux())
             {
-                var fd = OpenLinux(full, 0x10000 | 0x20000 | 0x80000 | 0x800); // DIRECTORY | NOFOLLOW | CLOEXEC | NONBLOCK
+                var fd = OpenLinux(full, LinuxStorageOpenFlags.DirectoryOnly | LinuxStorageOpenFlags.NoFollow
+                    | LinuxStorageOpenFlags.CloseOnExec | LinuxStorageOpenFlags.NonBlocking);
                 if (fd < 0) return null;
                 using var handle = new SafeFileHandle(new IntPtr(fd), ownsHandle: true);
                 return StorageStageFileIdentity.ObserveDirectory(handle);

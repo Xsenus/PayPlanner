@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
+using static PayPlanner.Api.Services.Storage.LinuxStorageOpenFlags;
 
 namespace PayPlanner.Api.Services.Storage;
 
@@ -10,11 +11,10 @@ namespace PayPlanner.Api.Services.Storage;
 internal sealed class LinuxLocalCopy(SafeFileHandle directory, string directoryPath, string directoryIdentity,
     FileStream output) : IAsyncDisposable
 {
-    private const int OpenDirectory = 0x10000;
-    private const int NoFollow = 0x20000;
-    private const int CloseOnExec = 0x80000;
-    private const int AnonymousFile = 0x410000;
+    private const int AnonymousFile = 0x400000;
     private const int ReadWrite = 2;
+    private const int Exclusive = 0x80;
+    private const int PrivateMode = 0x180; // 0600
     private const int KeepSize = 1;
     private const int AtCurrentDirectory = -100;
     private const int FollowSourceLink = 0x400;
@@ -22,26 +22,30 @@ internal sealed class LinuxLocalCopy(SafeFileHandle directory, string directoryP
 
     internal FileStream Output => output;
 
+    internal static FileStream? TryOpenPrivateSpool(string directoryPath)
+    {
+        if (!SupportsAnonymousFiles()) return null;
+        using var directory = new SafeFileHandle((IntPtr)Open(directoryPath, DirectoryOnly | CloseOnExec), ownsHandle: true);
+        // With O_TMPFILE, O_EXCL prevents giving this inode a name later.
+        var file = TryOpenAnonymousFile(directory, Exclusive, PrivateMode);
+        if (file is null) return null;
+        try { return new FileStream(file, FileAccess.ReadWrite, 81920, isAsync: false); }
+        catch { file.Dispose(); throw; }
+    }
+
     internal static LinuxLocalCopy? TryOpen(string directoryPath, long expectedBytes)
     {
-        if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64)
-            || !Directory.Exists("/proc/self/fd")) return null;
+        if (!SupportsAnonymousFiles() || !Directory.Exists("/proc/self/fd")) return null;
 
-        var directory = new SafeFileHandle((IntPtr)Open(directoryPath, OpenDirectory | NoFollow | CloseOnExec), ownsHandle: true);
+        var directory = new SafeFileHandle((IntPtr)Open(directoryPath, DirectoryOnly | NoFollow | CloseOnExec), ownsHandle: true);
         SafeFileHandle? file = null;
         var handedOff = false;
         try
         {
             var identity = StorageStageRootIdentity.ObserveDescriptor(directory);
             if (identity is null || StorageStageRootIdentity.Observe(directoryPath) != identity) return null;
-            var descriptor = OpenAt(directory, ".", AnonymousFile | ReadWrite | CloseOnExec, 0x1b6); // 0666, subject to umask
-            if (descriptor < 0)
-            {
-                var error = Marshal.GetLastPInvokeError();
-                if (error is 21 or 22 or 38 or 95) return null; // filesystem or kernel does not implement O_TMPFILE
-                throw Failure("Could not create the unpublished local copy", error);
-            }
-            file = new SafeFileHandle((IntPtr)descriptor, ownsHandle: true);
+            file = TryOpenAnonymousFile(directory, 0, 0x1b6); // 0666, subject to umask
+            if (file is null) return null;
             if (expectedBytes > 0 && Allocate(file, KeepSize, 0, expectedBytes) != 0)
             {
                 var error = Marshal.GetLastPInvokeError();
@@ -61,6 +65,20 @@ internal sealed class LinuxLocalCopy(SafeFileHandle directory, string directoryP
                 directory.Dispose();
             }
         }
+    }
+
+    private static bool SupportsAnonymousFiles()
+        => OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.Arm64;
+
+    private static SafeFileHandle? TryOpenAnonymousFile(SafeFileHandle directory, int additionalFlags, uint mode)
+    {
+        if (directory.IsInvalid)
+            throw Failure("Could not open the temporary file directory", Marshal.GetLastPInvokeError());
+        var descriptor = OpenAt(directory, ".", AnonymousFile | DirectoryOnly | ReadWrite | CloseOnExec | additionalFlags, mode);
+        if (descriptor >= 0) return new SafeFileHandle((IntPtr)descriptor, ownsHandle: true);
+        var error = Marshal.GetLastPInvokeError();
+        if (error is 21 or 22 or 38 or 95) return null; // filesystem or kernel does not implement O_TMPFILE
+        throw Failure("Could not create an unnamed temporary file", error);
     }
 
     internal bool? TryPublish(string fileName)

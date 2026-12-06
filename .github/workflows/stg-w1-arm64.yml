@@ -1,0 +1,76 @@
+name: STG-W1 Linux ARM64
+
+on:
+  push:
+    branches: [feature/ci-stg-w1-published-document-list]
+    paths:
+      - '.github/workflows/stg-w1-arm64.yml'
+      - 'backend/**'
+      - 'tests/PayPlanner.StorageStageWriterProbe/**'
+      - 'tools/PayPlanner.TestShards/**'
+      - 'Directory.Build.*'
+      - 'global.json'
+
+permissions:
+  contents: read
+
+jobs:
+  native-storage:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      BackgroundServices__Enabled: "false"
+      Email__Enabled: "false"
+      DOTNET_PROCESSOR_COUNT: "1"
+      DOTNET_gcServer: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "9.0.x"
+
+      - name: Verify the native runner
+        run: |
+          test "$(uname -m)" = aarch64
+          dotnet --info > "$RUNNER_TEMP/dotnet-info.txt"
+          grep -Eq 'Architecture:[[:space:]]+arm64' "$RUNNER_TEMP/dotnet-info.txt"
+
+      - name: Restore and build the API test project
+        run: |
+          project=backend/PayPlanner.Api.Tests/PayPlanner.Api.Tests.csproj
+          dotnet restore "$project" --disable-parallel -p:PayPlannerReleaseAudit=true
+          dotnet build "$project" --no-restore -c Release -m:1 -nr:false -p:UseSharedCompilation=false
+
+      - name: Run the native storage and PDF scenarios
+        run: |
+          mkdir -p test-results/arm64
+          cp "$RUNNER_TEMP/dotnet-info.txt" test-results/arm64/
+          printf '%s\n' "$GITHUB_SHA" > test-results/arm64/revision.txt
+          runtime=backend/PayPlanner.Api.Tests/bin/Release/net9.0
+          sha256sum "$runtime/PayPlanner.Api.dll" "$runtime/PayPlanner.Api.Tests.dll" > test-results/arm64/assemblies.sha256
+          printf '%s\n' '<RunSettings><RunConfiguration><TreatNoTestsAsError>true</TreatNoTestsAsError></RunConfiguration></RunSettings>' > test-results/arm64/gate.runsettings
+          dotnet vstest "$runtime/PayPlanner.Api.Tests.dll" \
+            --Settings:test-results/arm64/gate.runsettings \
+            '--Logger:trx;LogFileName=results.trx' --ResultsDirectory:test-results/arm64 \
+            '--TestCaseFilter:FullyQualifiedName~StorageStageRootIdentityTests|FullyQualifiedName~VerifiedSignatureSnapshotTests|FullyQualifiedName~VerifiedStorageReadLoadTests'
+          python3 - <<'PY'
+          from xml.etree import ElementTree as ET
+
+          counters = ET.parse("test-results/arm64/results.trx").find(".//{*}Counters")
+          if counters is None or any(counters.get(key) != "16" for key in ("total", "executed", "passed")) or counters.get("failed") != "0":
+              raise SystemExit("Expected all 16 native storage scenarios to pass.")
+          PY
+
+      - name: Retain the native storage results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: stg-w1-linux-arm64-${{ github.run_attempt }}
+          path: test-results/arm64/
+          if-no-files-found: ignore
+          retention-days: 14

@@ -130,6 +130,11 @@ public partial class ProviderSpecificSqlTests
     [InlineData("act-rollback-wrong-id")]
     [InlineData("act-rollback-without-id-guard")]
     [InlineData("act-rollback-early-number-scope")]
+    [InlineData("approval-wrong-provider")]
+    [InlineData("approval-without-transaction")]
+    [InlineData("approval-wrong-order")]
+    [InlineData("approval-without-sqlite-transaction")]
+    [InlineData("approval-mutation-without-nowait")]
     [InlineData("passport-backfill-wrong-provider")]
     [InlineData("passport-backfill-unbounded")]
     [InlineData("passport-backfill-wrong-checkpoint")]
@@ -140,6 +145,9 @@ public partial class ProviderSpecificSqlTests
         AssertRepositoryForUpdateSql(root);
         var relativePath = mutation switch
         {
+            "approval-wrong-provider" or "approval-without-transaction" or "approval-wrong-order"
+                or "approval-without-sqlite-transaction" or "approval-mutation-without-nowait"
+                => "backend/Services/ExternalWorkOrderApprovalTransaction.cs",
             "passport-backfill-wrong-provider" or "passport-backfill-unbounded"
                 or "passport-backfill-wrong-checkpoint" or "passport-backfill-missing-checkpoint-lock"
                 => "backend/Services/ClientPassportEncryptionBackfillService.cs",
@@ -181,6 +189,11 @@ public partial class ProviderSpecificSqlTests
             ? "" : File.ReadAllText(Path.Combine(root, relativePath));
         var changed = mutation switch
         {
+            "approval-wrong-provider" => original.Replace("if (db.Database.IsNpgsql())", "if (true)", StringComparison.Ordinal),
+            "approval-without-transaction" => original.Replace("tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);", "", StringComparison.Ordinal),
+            "approval-wrong-order" => original.Replace("{orderId} FOR UPDATE", "{0} FOR UPDATE", StringComparison.Ordinal),
+            "approval-without-sqlite-transaction" => original.Replace("tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);", "", StringComparison.Ordinal),
+            "approval-mutation-without-nowait" => original.Replace("FOR UPDATE NOWAIT", "FOR UPDATE", StringComparison.Ordinal),
             "passport-backfill-wrong-provider" => original.Replace("var postgres = _db.Database.IsNpgsql();", "var postgres = true;", StringComparison.Ordinal),
             "passport-backfill-unbounded" => original.Replace("LIMIT {batchSize}", "LIMIT 1000000", StringComparison.Ordinal),
             "passport-backfill-wrong-checkpoint" => original.Replace("WHERE \"Id\" > {checkpoint}", "WHERE \"Id\" > {checkpoint} OR TRUE", StringComparison.Ordinal),
@@ -950,10 +963,36 @@ public partial class ProviderSpecificSqlTests
         Approve(yandexPath, yandexSource, "ResolvePendingChangeAsync", reviewStart, reviewEnd,
             ["""$"SELECT \"Id\" FROM \"TaskJournalItems\" WHERE \"Id\" = {taskId} FOR UPDATE", ct);"""]);
 
-        Assert.Equal(118, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
+        const string approvalPath = "backend/Services/ExternalWorkOrderApprovalTransaction.cs";
+        var approvalSource = ReadSource(approvalPath);
+        var approvalCaseStart = approvalSource.IndexOf("BeginForCaseAsync(", StringComparison.Ordinal);
+        var approvalOrderStart = approvalSource.IndexOf("BeginForOrderAsync(", StringComparison.Ordinal);
+        var approvalMutationStart = approvalSource.IndexOf("LockForCaseMutationAsync(", StringComparison.Ordinal);
+        var approvalTransactionStart = approvalSource.IndexOf("private static async Task<ExternalWorkOrderApprovalTransaction> BeginAsync(", StringComparison.Ordinal);
+        var approvalTransactionEnd = approvalSource.IndexOf("public async Task CommitAsync(", StringComparison.Ordinal);
+        Assert.True(approvalCaseStart >= 0 && approvalOrderStart > approvalCaseStart && approvalMutationStart > approvalOrderStart
+            && approvalTransactionStart > approvalMutationStart && approvalTransactionEnd > approvalTransactionStart);
+        var approvalTransaction = approvalSource[approvalTransactionStart..approvalTransactionEnd];
+        AssertOrdered(approvalTransaction, "PaymentContext db, FormattableString lockOrder",
+            "if (db.Database.CurrentTransaction is not null || db.ChangeTracker.HasChanges())",
+            "if (db.Database.IsNpgsql())", "tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);",
+            "await db.Database.ExecuteSqlInterpolatedAsync(lockOrder, ct);", "else if (db.Database.IsSqlite())",
+            "tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);",
+            "else throw new NotSupportedException(", "return new ExternalWorkOrderApprovalTransaction(tx);");
+        Assert.Single(approvalTransaction.Split('\n'), line => line.Contains("ExecuteSql", StringComparison.Ordinal));
+        Approve(approvalPath, approvalSource, "BeginForCaseAsync", approvalCaseStart, approvalOrderStart,
+            ["""=> BeginAsync(db, $"SELECT \"Id\" FROM \"ClientCaseWorkOrders\" WHERE \"ClientCaseId\" = {caseId} FOR UPDATE", ct, clearTracker);"""]);
+        Approve(approvalPath, approvalSource, "BeginForOrderAsync", approvalOrderStart, approvalMutationStart,
+            ["""=> BeginAsync(db, $"SELECT \"Id\" FROM \"ClientCaseWorkOrders\" WHERE \"Id\" = {orderId} FOR UPDATE", ct);"""]);
+        AssertOrdered(approvalSource[approvalMutationStart..approvalTransactionStart],
+            "if (db.Database.IsNpgsql())", "await db.Database.ExecuteSqlInterpolatedAsync(", "{caseId} FOR UPDATE NOWAIT");
+        Approve(approvalPath, approvalSource, "LockForCaseMutationAsync", approvalMutationStart, approvalTransactionStart,
+            ["""$"SELECT \"Id\" FROM \"ClientCaseWorkOrders\" WHERE \"ClientCaseId\" = {caseId} FOR UPDATE NOWAIT", ct);"""]);
+
+        Assert.Equal(121, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
         Assert.Equal(131, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));
         Assert.Equal(1, approved.Count(statement => statement.Contains("FOR NO KEY UPDATE", StringComparison.Ordinal)));
-        Assert.Equal(250, approved.Count);
+        Assert.Equal(253, approved.Count);
 
         // Exact identities include owner, method range, line and complete SQL call.
         // An extra statement in any other production file/method remains a failure.
