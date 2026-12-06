@@ -7878,10 +7878,11 @@ export class ApiService {
     inactivityRemindersEnabled?: boolean;
     inactivityRemindersDisabledReason?: string;
     isUnderControl?: boolean;
-  }) {
+  }, signal?: AbortSignal) {
     return this.request<{ updated: number; requested: number }>('/v2/cases/bulk-update', {
       method: 'POST',
       body: JSON.stringify(payload),
+      signal,
     });
   }
 

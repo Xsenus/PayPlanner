@@ -54,7 +54,8 @@ function createTaskJournalItem(overrides: Partial<TaskJournalItem> = {}): TaskJo
   };
 }
 
-vi.mock('../../services/api', () => ({
+vi.mock('../../services/api', async (importOriginal) => ({
+  ApiHttpFailure: (await importOriginal<typeof import('../../services/api')>()).ApiHttpFailure,
   apiService: {
     getCasesV2: vi.fn(),
     exportCasesRegistryCsv: vi.fn(),
@@ -1196,7 +1197,7 @@ describe('CasesRegistry', () => {
         stage: 'Судебное производство',
         priority: 'urgent',
         isUnderControl: true,
-      });
+      }, expect.any(AbortSignal));
     });
     expect(await screen.findByText('Массовое изменение применено: обновлено дел 1.')).toBeTruthy();
   });
@@ -1232,7 +1233,7 @@ describe('CasesRegistry', () => {
       ids: [1, 2],
       inactivityRemindersEnabled: choice === 'on',
       inactivityRemindersDisabledReason: choice === 'off' ? 'Ожидаем судебное решение' : undefined,
-    })));
+    }), expect.any(AbortSignal)));
     expect(await screen.findByText('Массовое изменение применено: обновлено дел 2.')).toBeTruthy();
     expect(apiService.bulkUpdateCases).toHaveBeenCalledOnce();
   });
@@ -1265,7 +1266,51 @@ describe('CasesRegistry', () => {
     vi.mocked(apiService.bulkUpdateCases).mockResolvedValue({ updated: 2, requested: 1 });
     render(<CasesRegistry />); await screen.findByText('ЗЕМЦОВ - банкротство'); fireEvent.click(screen.getAllByLabelText('Выбрать дело 2026-001')[0]); fireEvent.change(screen.getByDisplayValue('Не менять статус'), { target: { value: 'OnHold' } }); fireEvent.click(screen.getByRole('button', { name: 'Применить' }));
     expect(await screen.findByText('Не удалось подтвердить результат массового изменения. Обновите список дел перед повторной попыткой.')).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Применить' }).disabled).toBe(true);
     expect((screen.getAllByLabelText('Выбрать дело 2026-001')[0] as HTMLInputElement).checked).toBe(true); expect(apiService.bulkUpdateCases).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the bulk draft through a lost response and unlocks writes after a successful refresh', async () => {
+    const update = vi.mocked(apiService.bulkUpdateCases);
+    const read = vi.mocked(apiService.getCasesV2);
+    let finishLate!: (result: { updated: number; requested: number }) => void;
+    update.mockImplementationOnce(() => new Promise(resolve => { finishLate = resolve; }));
+    render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getAllByLabelText('Выбрать дело 2026-001')[0]);
+    const draft = screen.getByLabelText<HTMLInputElement>('Массово сменить стадию');
+    fireEvent.change(draft, { target: { value: 'Подготовка отчёта' } });
+    const apply = screen.getByRole<HTMLButtonElement>('button', { name: 'Применить' });
+    const refresh = screen.getByRole('button', { name: /^Обновить$/u });
+    read.mockClear();
+    read.mockRejectedValueOnce(new Error('Реестр недоступен')).mockResolvedValueOnce({
+      items: [createCase({ title: 'Дело после обновления', stage: 'Подготовка отчёта' })], total: 1, page: 1, pageSize: 25,
+    });
+
+    vi.useFakeTimers();
+    onTestFinished(() => vi.useRealTimers());
+    fireEvent.click(apply);
+    fireEvent.change(draft, { target: { value: 'Следующее изменение' } });
+    expect(apply.disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(update.mock.calls[0][1]?.aborted).toBe(true);
+    expect(screen.getByRole('alert').textContent).toContain('Обновите список дел перед повторной попыткой');
+    expect(apply.disabled).toBe(true);
+    expect(draft.value).toBe('Следующее изменение');
+    expect(read).not.toHaveBeenCalled();
+
+    await act(async () => { fireEvent.click(refresh); });
+    expect(screen.getByText('Реестр недоступен')).toBeTruthy();
+    expect(apply.disabled).toBe(true);
+    await act(async () => { fireEvent.click(refresh); });
+    expect(screen.getByText('Дело после обновления')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(apply.disabled).toBe(false);
+    expect(draft.value).toBe('Следующее изменение');
+    await act(async () => { finishLate({ updated: 1, requested: 1 }); });
+    expect(screen.queryByText('Массовое изменение применено: обновлено дел 1.')).toBeNull();
+    expect((screen.getAllByLabelText('Выбрать дело 2026-001')[0] as HTMLInputElement).checked).toBe(true);
+    expect(update).toHaveBeenCalledOnce();
   });
 
   it.each((['selection', 'role', 'permission', 'draft', 'login', 'unmount'] as const).flatMap(change => ['success', 'error'].map(outcome => ({ change, outcome }))))('case bulk ownership: late $outcome cannot follow $change', async ({ change, outcome }) => {
@@ -1299,7 +1344,7 @@ describe('CasesRegistry', () => {
       expect(apiService.bulkUpdateCases).toHaveBeenCalledWith({
         ids: [1],
         status: 'Closed',
-      });
+      }, expect.any(AbortSignal));
     });
   });
 
