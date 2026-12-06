@@ -308,6 +308,7 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
   const filePickerRef = useRef<DiskFilePicker | null>(null);
   const activeFileRequestRef = useRef<FilePosition | null>(null);
   const fileContentRequests = useRef(new Set<AbortController>());
+  const capacityRequest = useRef<AbortController | null>(null);
   const oauthPopupRef = useRef<Window | null>(null);
   const oauthPollRef = useRef<number | null>(null);
   const overviewRequest = useRef<AbortController | null>(null);
@@ -726,14 +727,24 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
     }
   };
 
+  useEffect(() => () => {
+    capacityRequest.current?.abort();
+    capacityRequest.current = null;
+  }, [capacityOwner.scope]);
+
   const checkCapacity = async () => {
     if (!connectionId || !canCheckCapacity) return;
     const read = capacityOwner.capture();
     const operation = capacityOwner.begin('check-capacity');
     if (!read || !operation) return;
+    const controller = new AbortController();
+    capacityRequest.current = controller;
     setCapacityCheck(null);
     try {
-      const data = await awaitOwnedUiResult(() => apiService.getYandexDiskCapacity(connectionId), operation.isCurrent);
+      const data = await awaitAbortableRequest(
+        controller, signal => apiService.getYandexDiskCapacity(connectionId, signal), 10_000,
+        'Яндекс.Диск долго не отвечает. Повторите проверку свободного места.',
+      );
       if (operation.isCurrent()) setCapacityCheck({ read, data });
     } catch (capacityError) {
       if (operation.isCurrent()) {
@@ -743,6 +754,7 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
         });
       }
     } finally {
+      if (capacityRequest.current === controller) capacityRequest.current = null;
       operation.finish();
     }
   };
