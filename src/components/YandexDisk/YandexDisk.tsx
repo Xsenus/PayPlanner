@@ -33,6 +33,7 @@ import {
   type YandexDiskConnectionTestDto,
   type YandexDiskConnectionsOverviewDto,
   type YandexDiskCrmSyncPreviewDto,
+  type YandexDiskCrmSyncSettingsDto,
   type YandexDiskCrmSyncStatusReportDto,
   type YandexDiskListResponseDto,
   type YandexDiskResourceDto,
@@ -310,6 +311,7 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
   const oauthPopupRef = useRef<Window | null>(null);
   const oauthPollRef = useRef<number | null>(null);
   const overviewRequest = useRef<AbortController | null>(null);
+  const syncRequest = useRef<AbortController | null>(null);
   const [overview, setOverview] = useState<YandexDiskConnectionsOverviewDto | null>(null);
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<YandexDiskTab>('connections');
@@ -330,6 +332,9 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
   const [loadingAction, setLoadingAction] = useState(false);
   const [savingConnection, setSavingConnection] = useState(false);
   const [connectingOAuth, setConnectingOAuth] = useState(false);
+  const [syncReady, setSyncReady] = useState(false);
+  const [syncLoading, setSyncLoading] = useState(true);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [savingSync, setSavingSync] = useState(false);
 
   const connections = useMemo(() => overview?.connections ?? [], [overview]);
@@ -397,32 +402,56 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
     }
   };
 
-  const loadSync = async () => {
-    const isCurrent = captureView();
-    if (!isCurrent()) return;
+  const applySyncSettings = (settings: YandexDiskCrmSyncSettingsDto) => {
+    setCrmSyncDraft({
+      enabled: settings.enabled,
+      syncInvoices: settings.syncInvoices,
+      syncActs: settings.syncActs,
+      syncContracts: settings.syncContracts,
+      syncCaseDocuments: settings.syncCaseDocuments,
+      syncTaskFiles: settings.syncTaskFiles,
+      overwriteExisting: settings.overwriteExisting,
+      conflictResolutionMode: settings.conflictResolutionMode ?? 'yandexDiskMaster',
+      folderTemplate: settings.folderTemplate,
+      fileNameTemplate: settings.fileNameTemplate,
+    });
+  };
+
+  const loadSync = async (includeSettings: boolean) => {
+    const isCurrentView = captureView();
+    if (!isCurrentView()) return;
+    syncRequest.current?.abort();
+    const controller = new AbortController();
+    syncRequest.current = controller;
+    const isCurrent = () => isCurrentView() && syncRequest.current === controller;
+    setSyncLoading(true);
+    setSyncError(null);
     try {
-      const [settings, preview, status] = await Promise.all([
-        apiService.getYandexDiskCrmSyncSettings(),
-        apiService.getYandexDiskCrmSyncPreview(),
-        apiService.getYandexDiskCrmSyncStatus(),
-      ]);
+      const [settings, preview, status] = await awaitAbortableRequest(
+        controller,
+        signal => Promise.all([
+          includeSettings ? apiService.getYandexDiskCrmSyncSettings(signal) : null,
+          apiService.getYandexDiskCrmSyncPreview(signal),
+          apiService.getYandexDiskCrmSyncStatus(signal),
+        ]),
+        10_000,
+        'Загрузка данных синхронизации Я.Диска заняла слишком много времени.',
+      );
       if (!isCurrent()) return;
+      if (settings) {
+        applySyncSettings(settings);
+        setSyncReady(true);
+      }
       setCrmSyncPreview(preview);
       setCrmSyncStatus(status);
-      setCrmSyncDraft({
-        enabled: settings.enabled,
-        syncInvoices: settings.syncInvoices,
-        syncActs: settings.syncActs,
-        syncContracts: settings.syncContracts,
-        syncCaseDocuments: settings.syncCaseDocuments,
-        syncTaskFiles: settings.syncTaskFiles,
-        overwriteExisting: settings.overwriteExisting,
-        conflictResolutionMode: settings.conflictResolutionMode ?? 'yandexDiskMaster',
-        folderTemplate: settings.folderTemplate,
-        fileNameTemplate: settings.fileNameTemplate,
-      });
     } catch (syncError) {
-      if (isCurrent()) showError(extractYandexDiskErrorMessage(syncError, 'Не удалось загрузить настройки синхронизации Я.Диска.'));
+      if (isCurrent()) {
+        setSyncError(extractYandexDiskErrorMessage(syncError, 'Не удалось загрузить данные синхронизации Я.Диска.'));
+      }
+      controller.abort();
+    } finally {
+      if (isCurrent()) setSyncLoading(false);
+      if (syncRequest.current === controller) syncRequest.current = null;
     }
   };
 
@@ -440,7 +469,7 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
 
   useEffect(() => {
     void loadOverview();
-    void loadSync();
+    void loadSync(true);
     // The session and effective permissions determine the lifetime of the screen.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -448,6 +477,8 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
   useEffect(() => () => {
     overviewRequest.current?.abort();
     overviewRequest.current = null;
+    syncRequest.current?.abort();
+    syncRequest.current = null;
     if (oauthPollRef.current !== null) {
       window.clearInterval(oauthPollRef.current);
     }
@@ -879,30 +910,15 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
 
   const saveSyncSettings = async () => {
     const isCurrent = captureView();
-    if (!canEdit || !isCurrent()) return;
+    if (!canEdit || !syncReady || syncLoading || savingSync || !isCurrent()) return;
     setSavingSync(true);
+    setError(null);
     try {
       const updated = await apiService.updateYandexDiskCrmSyncSettings(crmSyncDraft);
       if (!isCurrent()) return;
-      setCrmSyncDraft({
-        enabled: updated.enabled,
-        syncInvoices: updated.syncInvoices,
-        syncActs: updated.syncActs,
-        syncContracts: updated.syncContracts,
-        syncCaseDocuments: updated.syncCaseDocuments,
-        syncTaskFiles: updated.syncTaskFiles,
-        overwriteExisting: updated.overwriteExisting,
-        conflictResolutionMode: updated.conflictResolutionMode ?? 'yandexDiskMaster',
-        folderTemplate: updated.folderTemplate,
-        fileNameTemplate: updated.fileNameTemplate,
-      });
-      const preview = await apiService.getYandexDiskCrmSyncPreview();
-      if (!isCurrent()) return;
-      setCrmSyncPreview(preview);
-      const status = await apiService.getYandexDiskCrmSyncStatus();
-      if (!isCurrent()) return;
-      setCrmSyncStatus(status);
+      applySyncSettings(updated);
       toast.success('Правила синхронизации сохранены.', 'Я.Диск');
+      await loadSync(false);
     } catch (syncError) {
       if (isCurrent()) showError(extractYandexDiskErrorMessage(syncError, 'Не удалось сохранить правила синхронизации.'));
     } finally {
@@ -1217,13 +1233,13 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
             <h3 className="text-base font-semibold text-slate-900">Синхронизация CRM-документов</h3>
             <p className="mt-1 text-sm text-slate-500">Автоматическая отправка документов использует первое включенное и настроенное подключение Я.Диска.</p>
           </div>
-          <button type="button" onClick={saveSyncSettings} disabled={!canEdit || savingSync} className={iconButtonClass('primary')} title="Сохранить правила синхронизации">
+          <button type="button" onClick={saveSyncSettings} disabled={!canEdit || !syncReady || syncLoading || savingSync} className={iconButtonClass('primary')} title="Сохранить правила синхронизации">
             {savingSync ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
             Сохранить
           </button>
         </div>
 
-        <div className="mt-5 grid gap-4 lg:grid-cols-2">
+        <fieldset disabled={!canEdit || !syncReady} className="mt-5 grid gap-4 lg:grid-cols-2">
           <label className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700">
             <SystemCheckbox type="checkbox" checked={crmSyncDraft.enabled} onChange={(event) => setCrmSyncDraft((draft) => ({ ...draft, enabled: event.target.checked }))} className="h-4 w-4 rounded border-slate-300 text-sky-600" />
             Включить синхронизацию CRM-документов
@@ -1253,7 +1269,7 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
             <span className="text-sm font-semibold text-slate-700">Шаблон имени файла</span>
             <input value={crmSyncDraft.fileNameTemplate ?? ''} onChange={(event) => setCrmSyncDraft((draft) => ({ ...draft, fileNameTemplate: event.target.value }))} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
           </label>
-        </div>
+        </fieldset>
 
         {crmSyncPreview ? (
           <div className="mt-5 rounded-lg border border-slate-200">
@@ -1316,7 +1332,7 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
                 {item.lastError ? <div className="mt-1 text-xs text-rose-600">{item.lastError}</div> : null}
               </div>
             )) : (
-              <div className="px-4 py-8 text-center text-sm text-slate-500">Событий пока нет.</div>
+              <div className="px-4 py-8 text-center text-sm text-slate-500">{crmSyncStatus ? 'Событий пока нет.' : 'Журнал ещё не загружен.'}</div>
             )}
           </div>
         </section>
@@ -1400,6 +1416,18 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
         {renderTabs()}
         {activeTab === 'connections' ? renderConnectionsTab() : null}
         {activeTab === 'files' ? renderFilesTab() : null}
+        {(activeTab === 'sync' || activeTab === 'logs') && (syncLoading || syncError) ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {syncLoading ? <p role="status" className="text-sm text-slate-600">Загружаем данные синхронизации…</p> : null}
+            {syncError ? (
+              <>
+                <p role="alert" className="text-sm text-rose-700">{syncError}</p>
+                <button type="button" onClick={() => void loadSync(!syncReady)} disabled={savingSync}
+                  className={iconButtonClass()}>Обновить данные синхронизации</button>
+              </>
+            ) : null}
+          </div>
+        ) : null}
         {activeTab === 'sync' ? renderSyncTab() : null}
         {activeTab === 'logs' ? renderLogsTab() : null}
       </div>

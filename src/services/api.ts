@@ -3721,16 +3721,16 @@ export class ApiService {
     });
   }
 
-  async getYandexDiskCrmSyncSettings() {
-    return this.request<YandexDiskCrmSyncSettingsDto>('/yandex-disk/crm-sync/settings');
+  async getYandexDiskCrmSyncSettings(signal?: AbortSignal) {
+    return this.request<YandexDiskCrmSyncSettingsDto>('/yandex-disk/crm-sync/settings', { signal, cache: 'no-store' });
   }
 
-  async getYandexDiskCrmSyncPreview() {
-    return this.request<YandexDiskCrmSyncPreviewDto>('/yandex-disk/crm-sync/preview');
+  async getYandexDiskCrmSyncPreview(signal?: AbortSignal) {
+    return this.request<YandexDiskCrmSyncPreviewDto>('/yandex-disk/crm-sync/preview', { signal, cache: 'no-store' });
   }
 
-  async getYandexDiskCrmSyncStatus() {
-    return this.request<YandexDiskCrmSyncStatusReportDto>('/yandex-disk/crm-sync/status');
+  async getYandexDiskCrmSyncStatus(signal?: AbortSignal) {
+    return this.request<YandexDiskCrmSyncStatusReportDto>('/yandex-disk/crm-sync/status', { signal, cache: 'no-store' });
   }
 
   async updateYandexDiskCrmSyncSettings(payload: UpdateYandexDiskCrmSyncSettingsRequest) {

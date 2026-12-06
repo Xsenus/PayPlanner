@@ -227,6 +227,56 @@ describe('YandexDisk', () => {
     expect(filesButton.getAttribute('title')).toBe('Открыть файлы');
   });
 
+  it('retries timed-out sync reads and enables saving only after the settings load', async () => {
+    const preview = mocks.getYandexDiskCrmSyncPreviewMock;
+    preview.mockImplementationOnce(() => new Promise(() => {}));
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    render(<YandexDisk />);
+    fireEvent.click(screen.getByRole('button', { name: /^Синхронизация$/ }));
+    const save = screen.getByRole('button', { name: /^Сохранить$/ });
+    expect(save).toHaveProperty('disabled', true);
+    expect(screen.getByLabelText('Шаблон папки').matches(':disabled')).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(screen.getByRole('alert').textContent).toContain('Загрузка данных синхронизации Я.Диска заняла слишком много времени');
+    expect(preview.mock.calls[0][0]).toHaveProperty('aborted', true);
+    fireEvent.click(save);
+    expect(mocks.updateYandexDiskCrmSyncSettingsMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Обновить данные синхронизации' }));
+    });
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: /^Сохранить$/ })).toHaveProperty('disabled', false);
+    expect(screen.getByLabelText('Шаблон папки')).toHaveProperty('value', buildSyncSettings().folderTemplate);
+  });
+
+  it('preserves a confirmed save when refreshing the preview times out', async () => {
+    render(<YandexDisk />);
+    fireEvent.click(await screen.findByRole('button', { name: /^Синхронизация$/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Сохранить$/ })).toHaveProperty('disabled', false));
+    const folder = screen.getByLabelText('Шаблон папки');
+    const preview = mocks.getYandexDiskCrmSyncPreviewMock;
+    preview.mockImplementationOnce(() => new Promise(() => {}));
+    mocks.updateYandexDiskCrmSyncSettingsMock.mockResolvedValueOnce({ ...buildSyncSettings(), folderTemplate: 'Новый шаблон' });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    fireEvent.change(folder, { target: { value: 'Новый шаблон' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Сохранить$/ })); });
+    expect(mocks.toastSuccessMock).toHaveBeenCalledWith('Правила синхронизации сохранены.', 'Я.Диск');
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(preview.mock.calls[1][0]).toHaveProperty('aborted', true);
+    expect(screen.getByRole('alert').textContent).toContain('Загрузка данных синхронизации Я.Диска заняла слишком много времени');
+    fireEvent.change(folder, { target: { value: 'Несохранённый шаблон' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Обновить данные синхронизации' })); });
+    expect(preview).toHaveBeenCalledTimes(3);
+    expect(mocks.getYandexDiskCrmSyncSettingsMock).toHaveBeenCalledTimes(1);
+    expect(mocks.updateYandexDiskCrmSyncSettingsMock).toHaveBeenCalledTimes(1);
+    expect(folder).toHaveProperty('value', 'Несохранённый шаблон');
+  });
+
   it('shows a recoverable reconnect state when the protected token is unavailable', async () => {
     mocks.getYandexDiskConnectionsMock.mockResolvedValue({
       connections: [buildConnection({
