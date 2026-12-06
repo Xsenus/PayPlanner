@@ -34,6 +34,27 @@ describe('PendingChatSends', () => {
     expect(api.resumeSend).not.toHaveBeenCalled();
   });
 
+  it('removes an unverified send after a 404 while keeping other pending sends available', async () => {
+    const other = { ...item, attemptId: 'other-attempt', clientRequestId: second };
+    api.getPendingSends.mockResolvedValue({ status: 'pending', items: [item, other] });
+    api.getSendStatus.mockRejectedValueOnce(new ApiHttpFailure(404, 'Отправка не найдена.'));
+    const onPublished = vi.fn();
+    render(<PendingChatSends threadId={12} actorId={7} initialKey={null} incoming={waiting} onPublished={onPublished} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Обновить состояние' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Отправка не найдена.');
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Продолжить отправку' })).toBeNull();
+    expect(screen.getByText('Незавершённые отправки: 1')).toBeTruthy();
+    expect(screen.queryByText('Доступ к отправкам закрыт.')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить проверку' }));
+    expect((await screen.findByRole('status')).textContent).toContain(waiting.description);
+    expect(api.getSendStatus).toHaveBeenLastCalledWith(12, key, expect.any(AbortSignal));
+    expect(api.resumeSend).not.toHaveBeenCalled();
+    expect(onPublished).not.toHaveBeenCalled();
+  });
+
   it.each([401, 403])('hides saved sends when an exact status read returns %i', async (status) => {
     const onPublished = vi.fn();
     api.getSendStatus.mockRejectedValueOnce(new ApiHttpFailure(status, 'Доступ к отправкам закрыт.'));
@@ -73,6 +94,23 @@ describe('PendingChatSends', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('Доступ к отправкам закрыт.');
     expect(screen.queryByRole('status')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Продолжить отправку' })).toBeNull();
+    expect(api.resumeSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves continuation unavailable when a lost response is followed by a missing receipt', async () => {
+    api.resumeSend.mockRejectedValueOnce(new TypeError('Connection closed'));
+    api.getSendStatus.mockRejectedValueOnce(new ApiHttpFailure(404, 'Отправка не найдена.'))
+      .mockResolvedValueOnce({ ...waiting, status: 'published', message });
+    const onPublished = vi.fn();
+    render(<PendingChatSends threadId={12} actorId={7} initialKey={null} incoming={waiting} onPublished={onPublished} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Продолжить отправку' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Отправка не найдена.');
+    expect(screen.queryByRole('button', { name: 'Продолжить отправку' })).toBeNull();
+    expect(onPublished).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить проверку' }));
+    await waitFor(() => expect(onPublished).toHaveBeenCalledExactlyOnceWith(key, message));
     expect(api.resumeSend).toHaveBeenCalledTimes(1);
   });
 

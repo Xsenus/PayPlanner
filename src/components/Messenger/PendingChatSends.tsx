@@ -9,6 +9,10 @@ function isSendAccessDenied(cause: unknown): boolean {
   return cause instanceof ApiHttpFailure && (cause.status === 401 || cause.status === 403);
 }
 
+function isSendNotFound(cause: unknown): boolean {
+  return cause instanceof ApiHttpFailure && cause.status === 404;
+}
+
 class ChatReadTimeout extends Error {
   constructor() {
     super('Проверка отправки заняла слишком много времени.');
@@ -107,13 +111,13 @@ export function PendingChatSends({ threadId, actorId, initialKey, statusRevision
     const controller = new AbortController();
     request.current = controller;
     setBusy(true);
+    const exactKey = key.toLowerCase();
     try {
-      const exactKey = key.toLowerCase();
       const check = async () => {
         try {
           return await requestWithDeadline(controller.signal, (signal) => internalChatApi.getSendStatus(threadId, key, signal));
         } catch (cause) {
-          if (!isSendAccessDenied(cause) && unconfirmedResumes.current.has(exactKey)) {
+          if (!isSendAccessDenied(cause) && !isSendNotFound(cause) && unconfirmedResumes.current.has(exactKey)) {
             throw new Error('Не удалось подтвердить продолжение отправки. Обновите её состояние.', { cause });
           }
           throw cause;
@@ -146,6 +150,12 @@ export function PendingChatSends({ threadId, actorId, initialKey, statusRevision
     } catch (cause) {
       if (!controller.signal.aborted) {
         if (isSendAccessDenied(cause)) denyAccess();
+        else if (isSendNotFound(cause)) {
+          setItems((current) => current.filter((item) => item.clientRequestId.toLowerCase() !== exactKey));
+          setState((current) => current?.clientRequestId.toLowerCase() === exactKey ? null : current);
+          if (!silent || unconfirmedResumes.current.has(exactKey))
+            setStatusError({ key, message: 'Отправка не найдена.' });
+        }
         else if (!silent || cause instanceof ChatReadTimeout) setStatusError({
           key, message: cause instanceof Error ? cause.message : 'Не удалось получить состояние отправки.',
         });
