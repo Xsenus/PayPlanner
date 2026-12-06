@@ -2258,6 +2258,50 @@ describe('CaseDetailPage', () => {
       await waitFor(() => expect(vi.mocked(apiService.getCaseDocuments).mock.calls.length).toBeGreaterThan(reads));
     });
 
+    it.each(['timeout', 'temporary failure', 'access denied', 'binding changed'] as const)(
+      'handles a folder refresh %s after a confirmed upload',
+      async (outcome) => {
+        const read = vi.mocked(apiService.listCaseYandexDiskFolder);
+        const file = new File(['test document'], 'Загруженный файл.txt', { type: 'text/plain' });
+        const updated = listing('', [{ name: file.name, path: file.name, type: 'file' }]);
+        read.mockResolvedValueOnce(listing('', []));
+        if (outcome === 'timeout') read.mockImplementationOnce(() => new Promise(() => {}));
+        else if (outcome === 'temporary failure') read.mockRejectedValueOnce(new Error('HTTP 503 Service Unavailable'));
+        else if (outcome === 'access denied') read.mockRejectedValueOnce(new Error('HTTP 403 Forbidden'));
+        else read.mockResolvedValueOnce({ ...updated, bindingVersion: 'another-version' });
+        read.mockResolvedValueOnce(updated);
+
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+        const panel = await openDocuments();
+        fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+        fireEvent.change(await panel.findByLabelText('Файл для папки дела'), { target: { files: [file] } });
+        const submit = panel.getByRole('button', { name: 'Загрузить в папку дела' });
+        vi.useFakeTimers();
+        onTestFinished(() => { vi.useRealTimers(); });
+        await act(async () => { fireEvent.click(submit); });
+        if (outcome === 'timeout') {
+          await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+          expect(read.mock.calls[1][4].aborted).toBe(true);
+        }
+        const keepsConfirmation = outcome === 'timeout' || outcome === 'temporary failure';
+        const notice = 'Документ добавлен в дело.';
+        expect(Boolean(panel.queryByText(notice))).toBe(keepsConfirmation);
+        expect(panel.getByRole('alert')).toBeTruthy();
+        expect(panel.queryByLabelText('Файл для папки дела')).toBeNull();
+        if (keepsConfirmation) {
+          await act(async () => { fireEvent.click(panel.getByRole('button', { name: 'Обновить список файлов папки' })); });
+          expect(panel.getByText(notice)).toBeTruthy();
+          expect(panel.getByRole('button', { name: `Скачать файл ${file.name}` })).toBeTruthy();
+          expect(read).toHaveBeenLastCalledWith(15, '', 100, 0, expect.any(AbortSignal));
+          expect(apiService.getCaseYandexDiskFolder).toHaveBeenCalledTimes(1);
+        } else {
+          expect(panel.queryByRole('button', { name: 'Обновить список файлов папки' })).toBeNull();
+          expect(panel.queryByRole('button', { name: `Скачать файл ${file.name}` })).toBeNull();
+        }
+        expect(apiService.uploadCaseDocument).toHaveBeenCalledExactlyOnceWith(15, file, { caseFolderBindingVersion: version });
+      },
+    );
+
     it('browses only direct relative folders and bounded pages for a read-only case viewer', async () => {
       const path = 'Документы';
       const subfolder = 'عقود ١';

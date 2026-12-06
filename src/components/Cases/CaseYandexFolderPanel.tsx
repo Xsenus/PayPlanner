@@ -41,26 +41,26 @@ function folderError(error: unknown) {
 
 type UploadProps = { caseId: number; owner: CaseOperationParent; onUploadChanged: (published: boolean) => void };
 
-function CaseYandexFolderUpload({ caseId, owner, onUploadChanged, version }: UploadProps & { version: string }) {
+function CaseYandexFolderUpload({ caseId, owner, onUploadChanged, onFileSelected, version }: UploadProps & {
+  onFileSelected: () => void;
+  version: string;
+}) {
   const uploadOwner = useNestedCaseOperationOwner(`case-folder-upload:${version}`, owner);
   const input = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
 
   const upload = async () => {
     if (!file) return;
     const operation = uploadOwner.begin('case-folder-upload');
     if (!operation) return;
     setError('');
-    setNotice('');
     let published = false;
     try {
       await awaitOwnedUiResult(() => apiService.uploadCaseDocument(caseId, file, { caseFolderBindingVersion: version }), operation.isCurrent);
       published = true;
       if (input.current) input.current.value = '';
       setFile(null);
-      setNotice('Документ добавлен в дело.');
     } catch (cause) {
       if (operation.isCurrent() && !(cause instanceof StaleUiOperationError))
         setError(extractDisplayErrorMessage(cause, 'Не удалось загрузить документ в папку дела.'));
@@ -81,14 +81,13 @@ function CaseYandexFolderUpload({ caseId, owner, onUploadChanged, version }: Upl
           onChange={(event) => {
             setFile(event.target.files?.[0] ?? null);
             setError('');
-            setNotice('');
+            onFileSelected();
           }} />
         <button type="submit" className={buttonClass} disabled={!file || uploadOwner.busy}>
           {uploadOwner.kind === 'case-folder-upload' ? 'Загружаем…' : 'Загрузить в папку дела'}
         </button>
       </div>
       {error ? <p role="alert" className="text-sm text-amber-900">{error}</p> : null}
-      {notice ? <p role="status" className="text-sm text-emerald-800">{notice}</p> : null}
     </form>
   );
 }
@@ -100,6 +99,7 @@ export function CaseYandexFolderPanel({ caseId, owner, canBind, canUpload, onUpl
   const [view, setView] = useState<View>({ state: 'closed' });
   const [downloading, setDownloading] = useState(false);
   const [fileError, setFileError] = useState('');
+  const [uploadConfirmed, setUploadConfirmed] = useState(false);
   const [bindingOpen, setBindingOpen] = useState(false);
   const [bindingSaved, setBindingSaved] = useState(false);
   useEffect(() => () => {
@@ -118,6 +118,7 @@ export function CaseYandexFolderPanel({ caseId, owner, canBind, canUpload, onUpl
     pending.current?.abort();
     pending.current = null;
     clearDownload();
+    setUploadConfirmed(false);
     setView({ state: 'closed' });
   };
 
@@ -129,12 +130,15 @@ export function CaseYandexFolderPanel({ caseId, owner, canBind, canUpload, onUpl
     pending.current = controller;
     const current = () => pending.current === controller && read.isCurrent();
     setBindingSaved(false);
-    if (!keepListing) {
+    if (!keepListing) setUploadConfirmed(false);
+    if (!keepListing || view.state === 'error') {
       clearDownload();
       setView({ state: 'loading' });
     }
+    const retryPage = { path, offset, bindingVersion };
     const fail = (message: string, retry?: { path: string; offset: number; bindingVersion?: string }) => {
       clearDownload();
+      if (!retry) setUploadConfirmed(false);
       setView({ state: 'error', message, retry });
     };
     try {
@@ -164,7 +168,9 @@ export function CaseYandexFolderPanel({ caseId, owner, canBind, canUpload, onUpl
     } catch (error) {
       if (!current()) return;
       if (controller.signal.aborted) {
-        if (error instanceof Error && error.message === folderReadTimeout) fail(folderReadTimeout, { path, offset, bindingVersion });
+        if (error instanceof Error && error.message === folderReadTimeout) fail(folderReadTimeout, retryPage);
+      } else if (keepListing && ![401, 403, 404, 409].some(status => isHttpErrorStatus(error, status))) {
+        fail('Не удалось обновить список файлов папки.', retryPage);
       } else {
         fail(folderError(error));
       }
@@ -192,6 +198,7 @@ export function CaseYandexFolderPanel({ caseId, owner, canBind, canUpload, onUpl
         return;
       }
       if ([401, 403, 409].some(status => isHttpErrorStatus(error, status))) {
+        setUploadConfirmed(false);
         setView({ state: 'error', message: folderError(error) });
       } else {
         setFileError(isHttpErrorStatus(error, 404) ? 'Файл больше недоступен.' : 'Не удалось скачать файл.');
@@ -237,12 +244,15 @@ export function CaseYandexFolderPanel({ caseId, owner, canBind, canUpload, onUpl
         }} />
       ) : null}
       {bindingSaved ? <p role="status" className="mt-3 text-sm text-emerald-800">Папка привязана.</p> : null}
+      {uploadConfirmed ? <p role="status" className="mt-3 text-sm text-emerald-800">Документ добавлен в дело.</p> : null}
       {view.state === 'loading' ? <p role="status" className="mt-3 text-sm text-slate-600">Загружаем папку…</p> : null}
       {view.state === 'error' ? (
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <p role="alert" className="text-sm text-amber-900">{view.message}</p>
           <button type="button" className={buttonClass}
-            onClick={() => void load(view.retry?.path, view.retry?.offset, view.retry?.bindingVersion)}>Открыть заново</button>
+            onClick={() => void load(view.retry?.path, view.retry?.offset, view.retry?.bindingVersion, uploadConfirmed)}>
+            {uploadConfirmed ? 'Обновить список файлов папки' : 'Открыть заново'}
+          </button>
         </div>
       ) : null}
       {listing && page ? (
@@ -292,9 +302,12 @@ export function CaseYandexFolderPanel({ caseId, owner, canBind, canUpload, onUpl
           ) : null}
           {canUpload && !page.path && isCaseFolderBindingVersion(listing.bindingVersion) ? (
             <CaseYandexFolderUpload key={listing.bindingVersion} caseId={caseId} owner={owner}
-              version={listing.bindingVersion} onUploadChanged={(published) => {
+              version={listing.bindingVersion} onFileSelected={() => setUploadConfirmed(false)} onUploadChanged={(published) => {
                 onUploadChanged(published);
-                if (published) void load(page.path, page.offset, listing.bindingVersion, true);
+                if (published) {
+                  setUploadConfirmed(true);
+                  void load(page.path, page.offset, listing.bindingVersion, true);
+                }
               }} />
           ) : null}
         </div>
