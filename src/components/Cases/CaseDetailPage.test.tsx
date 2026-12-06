@@ -2547,6 +2547,75 @@ describe('CaseDetailPage', () => {
         fireEvent.change(form.getByLabelText('Путь к существующей папке'), { target: { value: selectedPath } });
       }
 
+      it('retries binding options after a timeout and discards the late response', async () => {
+        let finish!: (value: { version: string; connections: typeof connections }) => void;
+        const read = vi.mocked(apiService.getCaseYandexDiskBindingOptions);
+        read.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+          .mockResolvedValueOnce({ version: null, connections });
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit canBindYandexDiskFolder />);
+        const panel = await openDocuments();
+        vi.useFakeTimers();
+        try {
+          fireEvent.click(panel.getByRole('button', { name: 'Настроить привязку папки' }));
+          const form = within(panel.getByRole('form', { name: 'Привязка папки Яндекс.Диска' }));
+          const signal = read.mock.calls[0][1];
+          await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+          expect(signal.aborted).toBe(true);
+          expect(form.getByRole('alert').textContent).toContain('Сведения о привязке папки не успели загрузиться');
+          await act(async () => {
+            fireEvent.click(form.getByRole('button', { name: 'Обновить сведения о привязке' }));
+          });
+          expect(form.getByRole('button', { name: 'Привязать папку' })).toBeTruthy();
+          await act(async () => { finish({ version: freshVersion, connections: [] }); });
+          expect(form.getByRole('button', { name: 'Привязать папку' })).toBeTruthy();
+          expect(read).toHaveBeenCalledTimes(2);
+          expect(apiService.bindCaseYandexDiskFolder).not.toHaveBeenCalled();
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('checks the current binding after a save timeout before allowing another change', async () => {
+        let finish!: (value: { version: string }) => void;
+        const read = vi.mocked(apiService.getCaseYandexDiskBindingOptions);
+        read.mockResolvedValueOnce({ version: null, connections })
+          .mockResolvedValueOnce({ version: freshVersion, connections });
+        const save = vi.mocked(apiService.bindCaseYandexDiskFolder);
+        save.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+          .mockResolvedValueOnce({ version });
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit canBindYandexDiskFolder />);
+        const panel = await openDocuments();
+        const form = await openBinding(panel);
+        chooseFolder(form, path);
+        vi.useFakeTimers();
+        try {
+          fireEvent.click(form.getByRole('button', { name: 'Привязать папку' }));
+          await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+          expect(save.mock.calls[0][2].aborted).toBe(true);
+          expect(form.getByRole('alert').textContent).toContain('Сохранение привязки не подтвердилось');
+          expect(save).toHaveBeenCalledOnce();
+          expect(read).toHaveBeenCalledOnce();
+          await act(async () => {
+            fireEvent.click(form.getByRole('button', { name: 'Обновить сведения о привязке' }));
+          });
+          expect(form.getByRole('button', { name: 'Заменить привязку' })).toHaveProperty('disabled', true);
+          expect(form.getByLabelText('Путь к существующей папке')).toHaveProperty('value', '');
+          await act(async () => { finish({ version: freshVersion }); });
+          expect(panel.queryByText('Папка привязана.')).toBeNull();
+          expect(save).toHaveBeenCalledOnce();
+          chooseFolder(form, 'Клиент/Новая папка');
+          await act(async () => {
+            fireEvent.click(form.getByRole('button', { name: 'Заменить привязку' }));
+          });
+          expect(save).toHaveBeenNthCalledWith(2, 15, {
+            connectionId: 'fixture-disk', folderPath: 'Клиент/Новая папка', expectedVersion: freshVersion,
+          }, expect.any(AbortSignal));
+          expect(panel.getByText('Папка привязана.')).toBeTruthy();
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
       it.each([
         { failure: new Error('HTTP 409 Conflict'), message: 'подтвердите выбор заново' },
         { failure: new TypeError('Failed to fetch'), message: 'Не удалось подтвердить изменение' },
