@@ -460,12 +460,17 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
     const isCurrent = captureView();
     if (!isCurrent()) return;
     activeFileRequestRef.current = fileRequest;
-    let cancelled = false;
+    const controller = new AbortController();
     const { connectionId, path, offset } = fileRequest;
     setError(null);
-    void apiService.listYandexDiskResources(path, connectionId, filesPageSize, offset)
+    void awaitAbortableRequest(
+      controller,
+      signal => apiService.listYandexDiskResources(path, connectionId, filesPageSize, offset, signal),
+      30_000,
+      'Загрузка файлов Я.Диска заняла слишком много времени. Нажмите «Обновить».',
+    )
       .then((data) => {
-        if (cancelled || !isCurrent()) return;
+        if (activeFileRequestRef.current !== fileRequest || !isCurrent()) return;
         const limit = data.limit || filesPageSize;
         const lastOffset = Math.max(0, Math.ceil(data.total / limit) - 1) * limit;
         if (offset > lastOffset && data.items.length === 0) {
@@ -475,13 +480,13 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
         setFilePage({ request: fileRequest, data });
       })
       .catch((loadError: unknown) => {
-        if (cancelled || !isCurrent()) return;
+        if (activeFileRequestRef.current !== fileRequest || !isCurrent()) return;
         setFilePage({ request: fileRequest, data: null });
         showError(extractYandexDiskErrorMessage(loadError, 'Не удалось загрузить файлы Я.Диска.'));
       });
     return () => {
-      cancelled = true;
       activeFileRequestRef.current = null;
+      controller.abort();
     };
     // File loading follows the selected request. Toast changes do not reload the files.
     // eslint-disable-next-line react-hooks/exhaustive-deps

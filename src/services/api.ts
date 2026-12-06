@@ -3591,12 +3591,12 @@ export class ApiService {
     });
   }
 
-  async listYandexDiskResources(path = '/', connectionId?: string | null, limit = 100, offset = 0) {
+  async listYandexDiskResources(path = '/', connectionId?: string | null, limit = 100, offset = 0, signal?: AbortSignal) {
     const base = connectionId
       ? `/yandex-disk/connections/${encodeURIComponent(connectionId)}/resources`
       : '/yandex-disk/resources';
     const query = new URLSearchParams({ path, limit: String(limit), offset: String(offset) });
-    return this.request<YandexDiskListResponseDto>(`${base}?${query}`);
+    return this.request<YandexDiskListResponseDto>(`${base}?${query}`, { signal, cache: 'no-store' });
   }
 
   async getCaseYandexDiskFolder(caseId: number, signal: AbortSignal) {
