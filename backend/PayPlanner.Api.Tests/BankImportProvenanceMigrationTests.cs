@@ -158,6 +158,7 @@ public sealed class BankImportProvenanceMigrationTests
             "20261201223912_TrackFinalActSendEscalationPostgres",
             "20261201230331_PrepareTerminationRefundOrderPostgres",
             "20261201233003_TrackTerminationRefundOrderEscalationPostgres",
+            "20261202174510_AddCaseYandexFolderBindingsPostgreSql",
             "20261203095501_AddTaskOverdueEscalationPostgres",
             "20261203153001_AddTaskObserverSubscriptionsPostgres",
         } : new[]
@@ -212,6 +213,7 @@ public sealed class BankImportProvenanceMigrationTests
             "20261201223904_TrackFinalActSendEscalation",
             "20261201230321_PrepareTerminationRefundOrder",
             "20261201232955_TrackTerminationRefundOrderEscalation",
+            "20261202174500_AddCaseYandexFolderBindings",
             "20261203095500_AddTaskOverdueEscalation",
             "20261203153000_AddTaskObserverSubscriptions",
         };
