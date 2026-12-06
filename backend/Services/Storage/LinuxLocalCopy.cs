@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
+using static PayPlanner.Api.Services.Storage.LinuxStorageOpenFlags;
 
 namespace PayPlanner.Api.Services.Storage;
 
@@ -10,10 +11,6 @@ namespace PayPlanner.Api.Services.Storage;
 internal sealed class LinuxLocalCopy(SafeFileHandle directory, string directoryPath, string directoryIdentity,
     FileStream output) : IAsyncDisposable
 {
-    // Linux arm64 uses the AArch32 ABI values for these two flags.
-    private static readonly int OpenDirectory = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? 0x4000 : 0x10000;
-    private static readonly int NoFollow = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? 0x8000 : 0x20000;
-    private const int CloseOnExec = 0x80000;
     private const int AnonymousFile = 0x400000;
     private const int ReadWrite = 2;
     private const int Exclusive = 0x80;
@@ -28,7 +25,7 @@ internal sealed class LinuxLocalCopy(SafeFileHandle directory, string directoryP
     internal static FileStream? TryOpenPrivateSpool(string directoryPath)
     {
         if (!SupportsAnonymousFiles()) return null;
-        using var directory = new SafeFileHandle((IntPtr)Open(directoryPath, OpenDirectory | CloseOnExec), ownsHandle: true);
+        using var directory = new SafeFileHandle((IntPtr)Open(directoryPath, DirectoryOnly | CloseOnExec), ownsHandle: true);
         // With O_TMPFILE, O_EXCL prevents giving this inode a name later.
         var file = TryOpenAnonymousFile(directory, Exclusive, PrivateMode);
         if (file is null) return null;
@@ -40,7 +37,7 @@ internal sealed class LinuxLocalCopy(SafeFileHandle directory, string directoryP
     {
         if (!SupportsAnonymousFiles() || !Directory.Exists("/proc/self/fd")) return null;
 
-        var directory = new SafeFileHandle((IntPtr)Open(directoryPath, OpenDirectory | NoFollow | CloseOnExec), ownsHandle: true);
+        var directory = new SafeFileHandle((IntPtr)Open(directoryPath, DirectoryOnly | NoFollow | CloseOnExec), ownsHandle: true);
         SafeFileHandle? file = null;
         var handedOff = false;
         try
@@ -77,7 +74,7 @@ internal sealed class LinuxLocalCopy(SafeFileHandle directory, string directoryP
     {
         if (directory.IsInvalid)
             throw Failure("Could not open the temporary file directory", Marshal.GetLastPInvokeError());
-        var descriptor = OpenAt(directory, ".", AnonymousFile | OpenDirectory | ReadWrite | CloseOnExec | additionalFlags, mode);
+        var descriptor = OpenAt(directory, ".", AnonymousFile | DirectoryOnly | ReadWrite | CloseOnExec | additionalFlags, mode);
         if (descriptor >= 0) return new SafeFileHandle((IntPtr)descriptor, ownsHandle: true);
         var error = Marshal.GetLastPInvokeError();
         if (error is 21 or 22 or 38 or 95) return null; // filesystem or kernel does not implement O_TMPFILE
