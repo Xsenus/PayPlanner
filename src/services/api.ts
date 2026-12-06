@@ -8897,17 +8897,17 @@ export class ApiService {
     };
   }
 
-  async getElectronicSignatureConfiguration() {
-    return this.request<ElectronicSignatureConfigurationDto>('/electronic-signatures/configuration');
+  async getElectronicSignatureConfiguration(signal?: AbortSignal) {
+    return this.request<ElectronicSignatureConfigurationDto>('/electronic-signatures/configuration', { signal });
   }
 
-  async getElectronicSignatureRecipients(clientId: number) {
+  async getElectronicSignatureRecipients(clientId: number, signal?: AbortSignal) {
     const query = buildQuery({ clientId });
-    return this.request<ElectronicSignatureRecipientDto[]>(`/electronic-signatures/recipients${query}`);
+    return this.request<ElectronicSignatureRecipientDto[]>(`/electronic-signatures/recipients${query}`, { signal });
   }
 
-  async getElectronicSignatureHistory(documentType: 'invoice' | 'act' | 'contract', documentId: number) {
-    return this.request<ElectronicSignatureEnvelopeDto[]>(`/electronic-signatures/financial-documents/${documentType}/${documentId}`);
+  async getElectronicSignatureHistory(documentType: 'invoice' | 'act' | 'contract', documentId: number, signal?: AbortSignal) {
+    return this.request<ElectronicSignatureEnvelopeDto[]>(`/electronic-signatures/financial-documents/${documentType}/${documentId}`, { signal });
   }
 
   async prepareElectronicSignatureEnvelope(
