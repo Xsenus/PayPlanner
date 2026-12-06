@@ -2753,22 +2753,22 @@ function deliveryStatusClass(status: string) {
   }
 }
 
-function smsProviderStatusLabel(status?: string | null) {
+function smsProviderDeliveryBadge(status?: string | null) {
   switch (status) {
     case 'accepted':
-      return 'Принято шлюзом';
+      return { label: 'Принято шлюзом', status: 'pending' };
     case 'delivered':
-      return 'Доставлено';
+      return { label: 'Доставлено', status: 'sent' };
     case 'failed':
-      return 'Не доставлено';
+      return { label: 'Не доставлено', status: 'failed' };
     case 'expired':
-      return 'Срок доставки истёк';
+      return { label: 'Срок доставки истёк', status: 'failed' };
     case 'rejected':
-      return 'Отклонено шлюзом';
+      return { label: 'Отклонено шлюзом', status: 'failed' };
     case 'unknown':
-      return 'Статус уточняется';
+      return { label: 'Статус уточняется', status: 'pending' };
     default:
-      return status || '';
+      return null;
   }
 }
 
@@ -2904,7 +2904,7 @@ export function DeliveryLogPanel({
               items.map((item) => {
                 const canRetry = (item.status === 'failed' || item.status === 'skipped')
                   && (item.channel === 'email' || item.channel === 'telegram');
-                const smsStatusUnconfirmed = item.channel === 'sms' && item.providerStatus === 'unknown';
+                const providerBadge = item.channel === 'sms' ? smsProviderDeliveryBadge(item.providerStatus) : null;
                 return (
                   <tr key={item.id} className="align-top hover:bg-gray-50">
                     <td className="whitespace-nowrap px-4 py-3 text-gray-700">{formatDeliveryDate(item.createdAt)}</td>
@@ -2919,17 +2919,17 @@ export function DeliveryLogPanel({
                     </td>
                     <td className="px-4 py-3">
                       <span
-                        className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-semibold ${deliveryStatusClass(smsStatusUnconfirmed ? 'pending' : item.status)}`}
-                        title={smsStatusUnconfirmed && item.providerStatusCheckedAt ? `Проверено: ${formatDeliveryDate(item.providerStatusCheckedAt)}` : undefined}
+                        className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-semibold ${deliveryStatusClass(providerBadge?.status ?? item.status)}`}
+                        title={providerBadge && item.providerStatusCheckedAt ? `Проверено: ${formatDeliveryDate(item.providerStatusCheckedAt)}` : undefined}
                       >
-                        {smsStatusUnconfirmed ? smsProviderStatusLabel(item.providerStatus) : deliveryStatusLabel(item.status)}
+                        {providerBadge?.label ?? deliveryStatusLabel(item.status)}
                       </span>
-                      {item.channel === 'sms' && item.providerStatus && !smsStatusUnconfirmed ? (
+                      {item.channel === 'sms' && item.providerStatus && !providerBadge ? (
                         <div
                           className="mt-1 text-xs text-gray-500"
                           title={item.providerStatusCheckedAt ? `Проверено: ${formatDeliveryDate(item.providerStatusCheckedAt)}` : undefined}
                         >
-                          {smsProviderStatusLabel(item.providerStatus)}
+                          {item.providerStatus}
                         </div>
                       ) : null}
                     </td>
