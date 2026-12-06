@@ -6593,6 +6593,55 @@ describe('CaseDetailPage', () => {
     expect(screen.getByText(/Новый получатель · current@example.test/)).toBeTruthy();
   });
 
+  it('retries the current external approval status without reloading the work order or losing the recipient', async () => {
+    const flags = await apiService.getFeatureFlags();
+    vi.mocked(apiService.getFeatureFlags).mockResolvedValue({ ...flags, legal: { ...flags.legal, externalWorkOrderApproval: true } });
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue({
+      ...publicationWorkOrder(),
+      items: [{ id: 41, clientCaseWorkOrderId: 31, serviceName: 'Тестовая услуга', description: null,
+        executorUserId: null, executorName: null, dueDate: null, quantity: 1, unitPrice: 35, totalAmount: 35, sortOrder: 1 }],
+    });
+    const stale = {
+      publicId: 'e1bad13a-009c-4513-8a78-aae2808f92af', version: 2, status: 'pending',
+      recipientName: 'Прежний получатель', recipientEmail: 'previous@example.test', recipientType: 'client',
+      createdAt: '2026-12-05T10:00:00Z', expiresAt: '2026-12-08T10:00:00Z',
+    };
+    const current = { ...stale, publicId: 'e1bad13a-009c-4513-8a78-aae2808f92b0', version: 3, recipientName: 'Новый получатель' };
+    let finish!: (value: typeof stale) => void;
+    const read = vi.mocked(apiService.getExternalWorkOrderApproval);
+    read.mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce(current);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+    const tab = await screen.findByRole('button', { name: 'Заказ-наряд' });
+    vi.useFakeTimers();
+    try {
+      await act(async () => { fireEvent.click(tab); });
+      const recipient = screen.getByPlaceholderText('Email получателя');
+      fireEvent.change(screen.getByPlaceholderText('ФИО получателя'), { target: { value: 'Тестовое имя' } });
+      fireEvent.change(recipient, { target: { value: 'draft@example.test' } });
+      const signal = read.mock.calls[0][1]?.signal;
+      const workOrderReads = vi.mocked(apiService.getCaseWorkOrder).mock.calls.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(signal?.aborted).toBe(true);
+      expect(screen.getByText('Сведения о внешнем согласовании не успели загрузиться.')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Предпросмотр' })).toHaveProperty('disabled', true);
+      expect(screen.queryByRole('button', { name: 'Отозвать ссылку' })).toBeNull();
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Обновить сведения о согласовании' }));
+      });
+      expect(screen.getByText('Версия 3')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Предпросмотр' })).toHaveProperty('disabled', false);
+      expect(recipient).toHaveProperty('value', 'draft@example.test');
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(apiService.getCaseWorkOrder).toHaveBeenCalledTimes(workOrderReads);
+      await act(async () => { finish(stale); });
+      expect(screen.queryByText('Версия 2')).toBeNull();
+      expect(apiService.createExternalWorkOrderApproval).not.toHaveBeenCalled();
+      expect(apiService.revokeExternalWorkOrderApproval).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('page read owner: does not continue external-approval reads after a new login before React renders', async () => {
     const session = documentCopyTestSession(); onTestFinished(() => session.restore());
     let resolve!: (value: Awaited<ReturnType<typeof apiService.getFeatureFlags>>) => void;
