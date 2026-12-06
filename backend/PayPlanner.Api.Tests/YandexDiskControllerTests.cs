@@ -108,7 +108,10 @@ public sealed partial class YandexDiskControllerTests
         var service = new YandexDiskService(scope.Db, client);
         var archive = await service.UpsertConnectionAsync(new()
         {
-            Name = "Архив", OAuthToken = "synthetic-test-token", RootPath = "/Archive", IsReadOnly = true,
+            Name = "Архив",
+            OAuthToken = "synthetic-test-token",
+            RootPath = "/Archive",
+            IsReadOnly = true,
         });
         var controller = CreateController(scope.Db, service, CreateUserPrincipal(user.Id));
         var request = new CreateYandexDiskFolderRequest { Path = "/New" };

@@ -408,7 +408,10 @@ public sealed class YandexDiskServiceTests
         var service = new YandexDiskService(scope.Db, client);
         var archive = await service.UpsertConnectionAsync(new()
         {
-            Name = "Архив", RootPath = "/Archive", OAuthToken = "archive-token", IsReadOnly = true,
+            Name = "Архив",
+            RootPath = "/Archive",
+            OAuthToken = "archive-token",
+            IsReadOnly = true,
         });
         Assert.True(archive.IsReadOnly);
         Assert.True((await service.UpsertConnectionAsync(new() { Id = archive.Id, Name = "Архив дел" })).IsReadOnly);
@@ -461,7 +464,10 @@ public sealed class YandexDiskServiceTests
         var service = new YandexDiskService(scope.Db, client);
         var archive = await service.UpsertConnectionAsync(new()
         {
-            Name = "Архив", RootPath = "/Missing", OAuthToken = "archive-token", IsReadOnly = true,
+            Name = "Архив",
+            RootPath = "/Missing",
+            OAuthToken = "archive-token",
+            IsReadOnly = true,
         });
 
         var result = await Assert.ThrowsAsync<YandexDiskOperationException>(() => service.ListAsync(archive.Id, "/", 100, 0));
@@ -498,7 +504,9 @@ public sealed class YandexDiskServiceTests
         httpContext.Request.Host = new HostString("payplanner.test");
         var started = await service.StartOAuthAsync(7, new()
         {
-            Name = "Архив", RootPath = "/Archive", IsReadOnly = true,
+            Name = "Архив",
+            RootPath = "/Archive",
+            IsReadOnly = true,
         }, httpContext.Request);
 
         var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri(started.AuthUrl).Query);
