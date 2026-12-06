@@ -621,6 +621,63 @@ describe('CasesRegistry', () => {
     expect(requestSignal?.aborted).toBe(true);
   });
 
+  it('retries timed-out access requests without reloading the registry or showing the old response', async () => {
+    const current = {
+      clientCaseId: 15, caseNumber: 'CASE-15', title: 'Текущий запрос',
+      ownerName: 'Клиент', responsibleName: 'Ответственный', requestedByUserName: 'Сотрудник', reason: '',
+      requestedAt: '2026-05-19T09:00:00Z', isHiddenFromExecutor: true,
+    };
+    let finish!: (items: typeof current[]) => void;
+    const read = vi.mocked(apiService.getCaseAccessRequests);
+    read.mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce([current]);
+    vi.useFakeTimers();
+    try {
+      await act(async () => { render(<CasesRegistry />); });
+      const signal = read.mock.calls[0][0]?.signal;
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(signal?.aborted).toBe(true);
+      expect(screen.getByText('Запросы доступа не успели загрузиться.')).toBeTruthy();
+      const registryReads = vi.mocked(apiService.getCasesV2).mock.calls.length;
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Обновить запросы доступа' }));
+      });
+      expect(screen.getByText(/Текущий запрос/u)).toBeTruthy();
+      expect(apiService.getCaseAccessRequests).toHaveBeenCalledTimes(2);
+      expect(apiService.getCasesV2).toHaveBeenCalledTimes(registryReads);
+      await act(async () => { finish([{ ...current, title: 'Запоздавший запрос' }]); });
+      expect(screen.queryByText(/Запоздавший запрос/u)).toBeNull();
+      expect(apiService.resolveCaseAccessRequest).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears access requests and ignores a pending decision after the editor loses permission', async () => {
+    authState.isAdmin = false;
+    const read = vi.mocked(apiService.getCaseAccessRequests);
+    read.mockResolvedValueOnce([{
+      clientCaseId: 15, caseNumber: 'CASE-15', title: 'Тестовый запрос доступа',
+      ownerName: 'Клиент', responsibleName: 'Ответственный', requestedByUserName: 'Сотрудник', reason: '',
+      requestedAt: '2026-05-19T09:00:00Z', isHiddenFromExecutor: true,
+    }]);
+    const resolve = vi.mocked(apiService.resolveCaseAccessRequest);
+    const response = {
+      clientCaseId: 15, granted: true, resolvedAt: '2026-05-19T10:00:00Z',
+      resolvedByUserName: 'Администратор', isHiddenFromExecutor: false,
+    };
+    let finish!: (result: typeof response) => void;
+    resolve.mockReturnValueOnce(new Promise(done => { finish = done; }));
+    const view = render(<CasesRegistry />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Разрешить' }));
+    expect(resolve).toHaveBeenCalledOnce();
+    permissionsState.casesCanEdit = false;
+    view.rerender(<CasesRegistry />);
+    expect(screen.queryByText(/Тестовый запрос доступа/u)).toBeNull();
+    await act(async () => { finish(response); });
+    expect(screen.queryByText(/Доступ к делу .* открыт/u)).toBeNull();
+    expect(read).toHaveBeenCalledOnce();
+  });
+
   it('aborts an obsolete active registry request', async () => {
     render(<CasesRegistry />);
 
@@ -1288,7 +1345,7 @@ describe('CasesRegistry', () => {
     });
 
     vi.useFakeTimers();
-    onTestFinished(() => vi.useRealTimers());
+    onTestFinished(() => { vi.useRealTimers(); });
     fireEvent.click(apply);
     fireEvent.change(draft, { target: { value: 'Следующее изменение' } });
     expect(apply.disabled).toBe(true);

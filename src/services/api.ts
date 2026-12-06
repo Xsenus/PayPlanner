@@ -7902,7 +7902,7 @@ export class ApiService {
 
   async getCaseAccessRequests(options?: { signal?: AbortSignal }) {
     return this.request<ClientCaseAccessRequest[]>('/v2/cases/access-requests', {
-      signal: options?.signal,
+      signal: options?.signal, cache: 'no-store',
     });
   }
 

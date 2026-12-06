@@ -492,9 +492,18 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
       ? { ...current, items: update(current.items) }
       : current);
   };
-  const [accessRequests, setAccessRequests] = useState<ClientCaseAccessRequest[]>([]);
-  const [accessRequestsLoading, setAccessRequestsLoading] = useState(false);
-  const [resolvingAccessCaseId, setResolvingAccessCaseId] = useState<number | null>(null);
+  const { scope: accessRequestScope, capture: captureAccessRequests } =
+    useDocumentDeliveryOwner(JSON.stringify([registryScope, canManageCaseAccess]));
+  const [accessRequestsResult, setAccessRequestsResult] = useState<{
+    scope: string; items: ClientCaseAccessRequest[]; loading?: boolean; error?: string;
+  } | null>(null);
+  const [accessRequestsAttempt, setAccessRequestsAttempt] = useState(0);
+  const pendingAccessDecisions = useRef(new Map<number, { scope: string }>());
+  const [resolvingAccess, setResolvingAccess] = useState<{ scope: string; ids: number[] } | null>(null);
+  const currentAccessRequests = accessRequestsResult?.scope === accessRequestScope ? accessRequestsResult : null;
+  const accessRequests = currentAccessRequests?.items ?? [];
+  const accessRequestsLoading = currentAccessRequests?.loading;
+  const accessRequestsError = currentAccessRequests?.error;
   const [responsibles, setResponsibles] = useState<ActResponsible[]>([]);
   const [loadingPage, setLoading] = useState(true);
   const loading = canViewCases && (loadingPage || !currentResult);
@@ -691,36 +700,33 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
 
   useEffect(() => {
     if (!canManageCaseAccess) {
-      setAccessRequests([]);
-      setAccessRequestsLoading(false);
-      return undefined;
+      setAccessRequestsResult(null);
+      return;
     }
-
-    let cancelled = false;
+    const owner = captureAccessRequests();
+    if (!owner) return;
     const controller = new AbortController();
-    setAccessRequestsLoading(true);
-    void apiService.getCaseAccessRequests({ signal: controller.signal })
+    let active = true;
+    const current = () => active && owner.isCurrent();
+    setAccessRequestsResult({ scope: accessRequestScope, items: [], loading: true });
+    void awaitAbortableRequest(controller, signal => apiService.getCaseAccessRequests({ signal }),
+      10_000, 'Запросы доступа не успели загрузиться.')
       .then((result) => {
-        if (!cancelled) {
-          setAccessRequests(result ?? []);
-        }
+        if (current()) setAccessRequestsResult({ scope: accessRequestScope, items: result ?? [] });
       })
-      .catch(() => {
-        if (!cancelled) {
-          setAccessRequests([]);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setAccessRequestsLoading(false);
-        }
+      .catch(error => {
+        if (current()) setAccessRequestsResult({
+          scope: accessRequestScope,
+          items: [],
+          error: extractDisplayErrorMessage(error, 'Не удалось загрузить запросы доступа.'),
+        });
       });
 
     return () => {
-      cancelled = true;
+      active = false;
       controller.abort();
     };
-  }, [canManageCaseAccess, reloadToken]);
+  }, [accessRequestScope, accessRequestsAttempt, canManageCaseAccess, captureAccessRequests, reloadToken]);
 
   useEffect(() => {
     if (!canViewCases || registryFiltersPending) return undefined;
@@ -1076,20 +1082,35 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
   };
 
   const resolveAccessRequest = async (request: ClientCaseAccessRequest, grant: boolean) => {
-    setResolvingAccessCaseId(request.clientCaseId);
+    const operation = canManageCaseAccess && accessRequests.includes(request) ? captureAccessRequests() : null;
+    if (!operation) return;
+    const caseId = request.clientCaseId;
+    if (pendingAccessDecisions.current.get(caseId)?.scope === accessRequestScope) return;
+    const decision = { scope: accessRequestScope };
+    pendingAccessDecisions.current.set(caseId, decision);
+    setResolvingAccess(current => ({
+      scope: accessRequestScope,
+      ids: [...(current?.scope === accessRequestScope ? current.ids : []), caseId],
+    }));
     setError(null);
     setNotice(null);
     try {
       await apiService.resolveCaseAccessRequest(request.clientCaseId, { grant });
-      setAccessRequests((current) => current.filter((item) => item.clientCaseId !== request.clientCaseId));
+      if (!operation.isCurrent()) return;
+      setAccessRequestsResult(current => current?.scope === accessRequestScope
+        ? { ...current, items: current.items.filter(item => item.clientCaseId !== request.clientCaseId) }
+        : current);
       setNotice(grant
         ? `Доступ к делу «${request.title || request.caseNumber || request.clientCaseId}» открыт.`
         : `Запрос доступа к делу «${request.title || request.caseNumber || request.clientCaseId}» отклонен.`);
       setReloadToken((value) => value + 1);
     } catch (err) {
-      setError(extractDisplayErrorMessage(err, 'Не удалось обработать запрос доступа к делу.'));
+      if (operation.isCurrent()) setError(extractDisplayErrorMessage(err, 'Не удалось обработать запрос доступа к делу.'));
     } finally {
-      setResolvingAccessCaseId(null);
+      if (pendingAccessDecisions.current.get(caseId) === decision) pendingAccessDecisions.current.delete(caseId);
+      if (operation.isCurrent()) setResolvingAccess(current => current?.scope === accessRequestScope
+        ? { ...current, ids: current.ids.filter(id => id !== caseId) }
+        : current);
     }
   };
 
@@ -2012,7 +2033,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
           </div>
         </div>
 
-        {canManageCaseAccess && (accessRequestsLoading || accessRequests.length > 0) ? (
+        {canManageCaseAccess && (accessRequestsLoading || accessRequestsError || accessRequests.length > 0) ? (
           <section className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 shadow-sm">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <div>
@@ -2020,15 +2041,24 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
                   <LockKeyhole className="h-4 w-4" />
                   Запросы доступа к скрытым делам
                 </div>
-                <div className="mt-1 text-xs text-amber-800">
-                  {accessRequestsLoading ? 'Проверяем ожидающие запросы...' : `Ожидает решения: ${accessRequests.length}`}
-                </div>
+                {accessRequestsError ? (
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-amber-900">
+                    <p role="alert">{accessRequestsError}</p>
+                    <button type="button" onClick={() => setAccessRequestsAttempt(value => value + 1)}
+                      className="font-semibold underline">Обновить запросы доступа</button>
+                  </div>
+                ) : (
+                  <div className="mt-1 text-xs text-amber-800">
+                    {accessRequestsLoading ? 'Проверяем ожидающие запросы...' : `Ожидает решения: ${accessRequests.length}`}
+                  </div>
+                )}
               </div>
             </div>
             {accessRequests.length > 0 ? (
               <div className="mt-3 grid gap-3 xl:grid-cols-2">
                 {accessRequests.map((request) => {
                   const caseLabel = request.caseNumber ? `№ ${request.caseNumber}` : `#${request.clientCaseId}`;
+                  const resolving = resolvingAccess?.scope === accessRequestScope && resolvingAccess.ids.includes(request.clientCaseId);
                   return (
                     <article key={request.clientCaseId} className="rounded-lg border border-amber-200 bg-white p-3">
                       <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
@@ -2057,14 +2087,14 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
                           <button
                             type="button"
                             onClick={() => void resolveAccessRequest(request, true)}
-                            disabled={resolvingAccessCaseId === request.clientCaseId}
+                            disabled={resolving}
                             className="h-9 rounded-lg bg-emerald-600 px-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
                             Разрешить
                           </button>
                           <button
                             type="button"
                             onClick={() => void resolveAccessRequest(request, false)}
-                            disabled={resolvingAccessCaseId === request.clientCaseId}
+                            disabled={resolving}
                             className="h-9 rounded-lg border border-rose-200 bg-rose-50 px-3 text-sm font-medium text-rose-700 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50">
                             Отклонить
                           </button>
