@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { apiService } from '../../services/api';
 import type { ClientCaseDocument } from '../../types';
@@ -90,6 +90,35 @@ describe('ExecutiveWritDocumentUpload', () => {
 
     expect((await screen.findByRole('alert')).textContent).toContain('Файл недоступен');
     expect((screen.getByRole('button', { name: 'Скачать скан Исполнительный лист.pdf' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('releases the card after a stalled download and retries the same scan on click', async () => {
+    const download = vi.mocked(apiService.downloadCaseDocument);
+    const late = deferred<Awaited<ReturnType<typeof apiService.downloadCaseDocument>>>();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    download.mockReturnValueOnce(late.promise).mockResolvedValueOnce({ blob: new Blob(['fresh']), fileName: 'writ.pdf' });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    render(<ExecutiveWritDocumentUpload caseId={15} canUpload documents={[scan]} onUploaded={vi.fn()} />);
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Скачать скан Исполнительный лист.pdf' });
+    const input = screen.getByLabelText<HTMLInputElement>('Загрузить скан исполнительного листа');
+
+    fireEvent.click(button);
+    expect(input.disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(screen.getByRole('alert').textContent).toContain('Скачивание скана заняло слишком много времени');
+    expect(input.disabled).toBe(false);
+    expect(button.disabled).toBe(false);
+    expect(download.mock.calls[0][2]?.signal?.aborted).toBe(true);
+    await act(async () => { late.resolve({ blob: new Blob(['stale']), fileName: 'old.pdf' }); });
+    expect(click).not.toHaveBeenCalled();
+    expect(download).toHaveBeenCalledTimes(1);
+
+    await act(async () => { fireEvent.click(button); });
+    expect(download).toHaveBeenLastCalledWith(15, scan.id, { signal: expect.any(AbortSignal) });
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alert')).toBeNull();
   });
   it('nested writ baseline: late upload cannot refresh a different case', async () => {
     const pending=deferred<ClientCaseDocument>();vi.mocked(apiService.uploadCaseDocument).mockReturnValueOnce(pending.promise);const props={caseId:15,canUpload:true,documents:[scan],onUploaded:vi.fn(),onAttemptSettled:vi.fn()};const view=render(<ExecutiveWritDocumentUpload {...props}/>);fireEvent.change(screen.getByLabelText('Загрузить скан исполнительного листа'),{target:{files:[new File(['x'],'writ.pdf')]}});view.rerender(<ExecutiveWritDocumentUpload {...props} caseId={16} documents={[]}/>);await act(async()=>pending.resolve(scan));expect(props.onUploaded).not.toHaveBeenCalled();expect(props.onAttemptSettled).not.toHaveBeenCalled();

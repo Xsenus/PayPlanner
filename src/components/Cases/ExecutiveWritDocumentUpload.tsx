@@ -3,6 +3,7 @@ import { Download, Loader2, UploadCloud } from 'lucide-react';
 
 import { apiService } from '../../services/api';
 import { useNestedCaseOperationOwner, type CaseOperationParent, type NestedCaseOperationOwner } from '../../hooks/useNestedCaseOperationOwner';
+import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
 import { awaitOwnedUiResult, StaleUiOperationError } from '../../utils/StaleUiOperationError';
 import { downloadBlob } from '../../utils/downloadBlob';
 import type { ClientCaseDocument } from '../../types';
@@ -38,7 +39,12 @@ function OwnedWritUpload({ caseId, canUpload, documents, onUploaded, onAttemptSe
     const controller = new AbortController(); downloadController.current = controller;
     setError(null);
     try {
-      const result = await awaitOwnedUiResult(() => apiService.downloadCaseDocument(caseId, document.id, { signal: controller.signal }), operation.isCurrent);
+      const result = await awaitOwnedUiResult(() => awaitAbortableRequest(
+        controller,
+        signal => apiService.downloadCaseDocument(caseId, document.id, { signal }),
+        120_000,
+        'Скачивание скана заняло слишком много времени. Нажмите на файл ещё раз.',
+      ), operation.isCurrent);
       if (!currentScans.current.some(row => row.id === document.id && row.documentKey === document.documentKey && row.version === document.version)) throw new StaleUiOperationError();
       downloadBlob(result.blob, result.fileName || document.originalFileName);
     } catch (cause) {
