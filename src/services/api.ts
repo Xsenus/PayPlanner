@@ -8258,10 +8258,10 @@ export class ApiService {
     return response.blob();
   }
 
-  async revokeExternalWorkOrderApproval(caseId: number, expectedPublicId: string) {
+  async revokeExternalWorkOrderApproval(caseId: number, expectedPublicId: string, signal?: AbortSignal) {
     return this.request<void>(
       `/v2/cases/${caseId}/work-order/external-approval?expectedPublicId=${encodeURIComponent(expectedPublicId)}`,
-      { method: 'DELETE' },
+      { method: 'DELETE', signal },
     );
   }
 

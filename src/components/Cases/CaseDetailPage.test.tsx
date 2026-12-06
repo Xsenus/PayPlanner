@@ -70,7 +70,8 @@ const dialogMock = vi.hoisted(() => ({
   prompt: vi.fn(),
 }));
 
-vi.mock('../../services/api', () => ({
+vi.mock('../../services/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../services/api')>()),
   getAuthToken: () => 'owned-form-session',
   apiService: {
     getCaseV2: vi.fn(),
@@ -6546,9 +6547,50 @@ describe('CaseDetailPage', () => {
     if (boundary === 'new login') {
       expect(apiService.revokeExternalWorkOrderApproval).not.toHaveBeenCalled();
     } else {
-      expect(apiService.revokeExternalWorkOrderApproval).toHaveBeenCalledExactlyOnceWith(15, status.publicId);
+      expect(apiService.revokeExternalWorkOrderApproval).toHaveBeenCalledExactlyOnceWith(15, status.publicId, expect.any(AbortSignal));
       expect(await screen.findByText('Внешняя ссылка отозвана.')).toBeTruthy();
     }
+  });
+
+  it('checks the selected revocation after a timeout and keeps the replacement link active', async () => {
+    const session = documentCopyTestSession(); onTestFinished(() => session.restore());
+    const selected = {
+      publicId: 'e1bad13a-009c-4513-8a78-aae2808f92af', version: 2, status: 'pending',
+      recipientName: 'Прежний получатель', recipientEmail: 'previous@example.test', recipientType: 'client',
+      createdAt: '2026-12-05T10:00:00Z', expiresAt: '2026-12-08T10:00:00Z',
+    };
+    const latest = {
+      ...selected, publicId: 'e1bad13a-009c-4513-8a78-aae2808f92b0', version: 3,
+      recipientName: 'Новый получатель', recipientEmail: 'current@example.test',
+    };
+    const flags = await apiService.getFeatureFlags();
+    vi.mocked(apiService.getFeatureFlags).mockResolvedValue({ ...flags, legal: { ...flags.legal, externalWorkOrderApproval: true } });
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue(publicationWorkOrder());
+    vi.mocked(apiService.getExternalWorkOrderApproval).mockResolvedValueOnce(selected).mockResolvedValue(latest);
+    vi.mocked(apiService.getExternalWorkOrderApprovalHistory)
+      .mockRejectedValueOnce(new Error('История недоступна'))
+      .mockResolvedValue({ items: [{ ...selected, status: 'revoked' }], nextBeforeVersion: null });
+    let finish!: () => void;
+    vi.mocked(apiService.revokeExternalWorkOrderApproval).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'workOrder' }));
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+    const revoke = await screen.findByRole('button', { name: 'Отозвать ссылку' });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    await act(async () => { fireEvent.click(revoke); });
+    const command = vi.mocked(apiService.revokeExternalWorkOrderApproval).mock.calls[0][2];
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(command?.aborted).toBe(true);
+    expect(apiService.getExternalWorkOrderApprovalHistory).toHaveBeenCalledExactlyOnceWith(15, 3, expect.any(AbortSignal));
+    expect(screen.getByText('Не удалось проверить отзыв ссылки. Повторите проверку состояния.')).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Проверить отзыв ссылки' })); });
+    expect(apiService.getExternalWorkOrderApprovalHistory).toHaveBeenCalledTimes(2);
+    expect(apiService.revokeExternalWorkOrderApproval).toHaveBeenCalledOnce();
+    expect(screen.getByText('Внешняя ссылка отозвана.')).toBeTruthy();
+    expect(screen.getByText(/Новый получатель · current@example.test/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Отозвать ссылку' })).toBeTruthy();
+    await act(async () => { finish(); });
+    expect(screen.getByText(/Новый получатель · current@example.test/)).toBeTruthy();
   });
 
   it('page read owner: does not continue external-approval reads after a new login before React renders', async () => {
