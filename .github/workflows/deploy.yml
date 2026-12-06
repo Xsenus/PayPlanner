@@ -133,7 +133,6 @@ jobs:
       run:
         shell: bash
     env:
-      BACKEND_KEY: ${{ needs.backend-format.outputs.backend-key }}
       EXPECTED_SHA256: ${{ needs.backend-format.outputs.backend-sha }}
     outputs:
       backend-artifact-id: ${{ steps.backend-upload.outputs.artifact-id }}
@@ -154,23 +153,17 @@ jobs:
         run: node scripts/verify-xsenus-runner.mjs build
       - name: Verify local artifact store
         run: node scripts/xsenus-artifact-store.mjs check
-      - name: Verify exact backend cache key
-        run: node scripts/hosted-release/transfer.mjs verify-key backend "$BACKEND_KEY"
-      - name: Restore only the original backend archive for this run
-        id: backend
-        uses: actions/cache/restore@v5
+      - name: Verify exact backend artifact ID
         env:
-          PATH: 'C:\Program Files\Git\usr\bin;C:\Windows\System32;C:\Windows'
+          BACKEND_ARTIFACT_ID: ${{ needs.backend-format.outputs.backend-hosted-artifact-id }}
+        run: node scripts/hosted-release/transfer.mjs verify-artifact-id "$BACKEND_ARTIFACT_ID"
+      - name: Import the backend archive from this release run
+        uses: actions/download-artifact@v7
         with:
-          path: backend.tar.gz
-          key: ${{ needs.backend-format.outputs.backend-key }}
-          fail-on-cache-miss: true
+          artifact-ids: ${{ needs.backend-format.outputs.backend-hosted-artifact-id }}
+          path: .
       - name: Verify the producer SHA-256 before retaining the backend archive
-        env:
-          CACHE_HIT: ${{ steps.backend.outputs.cache-hit }}
-        run: |
-          test "$CACHE_HIT" = true
-          node scripts/hosted-release/transfer.mjs verify backend.tar.gz "$EXPECTED_SHA256"
+        run: node scripts/hosted-release/transfer.mjs verify backend.tar.gz "$EXPECTED_SHA256"
       - name: Retain backend under the private typed artifact contract
         id: backend-upload
         env:
