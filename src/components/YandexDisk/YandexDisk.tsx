@@ -46,6 +46,7 @@ import { useToast } from '../../hooks/useToast';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { captureAuthSessionIdentity, isAuthSessionIdentityCurrent, type AuthSessionIdentity } from '../../services/authService';
 import { defaultRestrictedMenuPermissions } from '../../types/permissions';
+import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { awaitOwnedUiResult } from '../../utils/StaleUiOperationError';
@@ -307,7 +308,9 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
   const activeFileRequestRef = useRef<FilePosition | null>(null);
   const oauthPopupRef = useRef<Window | null>(null);
   const oauthPollRef = useRef<number | null>(null);
+  const overviewRequest = useRef<AbortController | null>(null);
   const [overview, setOverview] = useState<YandexDiskConnectionsOverviewDto | null>(null);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<YandexDiskTab>('connections');
   const [mode, setMode] = useState<YandexDiskMode>('overview');
   const [draft, setDraft] = useState<ConnectionDraft>(() => emptyDraft());
@@ -362,12 +365,19 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
   };
 
   const loadOverview = async () => {
-    const isCurrent = captureView();
-    if (!isCurrent()) return;
+    const isCurrentView = captureView();
+    if (!isCurrentView()) return;
+    overviewRequest.current?.abort();
+    const controller = new AbortController();
+    overviewRequest.current = controller;
+    const isCurrent = () => isCurrentView() && overviewRequest.current === controller;
     setLoading(true);
-    setError(null);
+    setOverviewError(null);
     try {
-      const loaded = await apiService.getYandexDiskConnections();
+      const loaded = await awaitAbortableRequest(
+        controller, signal => apiService.getYandexDiskConnections(signal), 10_000,
+        'Загрузка подключений Я.Диска заняла слишком много времени. Нажмите «Обновить».',
+      );
       if (!isCurrent()) return;
       setOverview(loaded);
       setSelectedConnectionId((current) => {
@@ -379,9 +389,10 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
           ?? null;
       });
     } catch (loadError) {
-      if (isCurrent()) showError(extractYandexDiskErrorMessage(loadError, 'Не удалось загрузить подключения Я.Диска.'));
+      if (isCurrent()) setOverviewError(extractYandexDiskErrorMessage(loadError, 'Не удалось загрузить подключения Я.Диска.'));
     } finally {
       if (isCurrent()) setLoading(false);
+      if (overviewRequest.current === controller) overviewRequest.current = null;
     }
   };
 
@@ -434,6 +445,8 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
   }, []);
 
   useEffect(() => () => {
+    overviewRequest.current?.abort();
+    overviewRequest.current = null;
     if (oauthPollRef.current !== null) {
       window.clearInterval(oauthPollRef.current);
     }
@@ -1008,9 +1021,11 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
   }
 
   function renderConnectionsTab() {
-    if (loading) {
+    if (loading && !overview) {
       return <div className="rounded-lg border border-slate-200 bg-white p-6 text-sm text-slate-500">Загружаем подключения...</div>;
     }
+
+    if (!overview && overviewError) return null;
 
     if (!connections.length) {
       return (
@@ -1354,6 +1369,7 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
           </div>
         </header>
 
+        {overviewError ? <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{overviewError}</div> : null}
         {error ? <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div> : null}
 
         {renderTabs()}

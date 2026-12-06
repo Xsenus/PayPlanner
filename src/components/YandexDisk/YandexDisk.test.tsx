@@ -1,6 +1,6 @@
 import { documentCopyTestSession } from '../../test/documentCopySession';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi, afterEach } from 'vitest';
+import { beforeEach, describe, expect, it, vi, afterEach, onTestFinished } from 'vitest';
 let sharedTimezoneTestSession: ReturnType<typeof documentCopyTestSession>;
 beforeEach(() => { sharedTimezoneTestSession = documentCopyTestSession(); });
 afterEach(() => sharedTimezoneTestSession.restore());
@@ -326,6 +326,45 @@ describe('YandexDisk', () => {
     fireEvent.click(within(copyForm).getByRole('button', { name: /^Копировать$/i }));
 
     await waitFor(() => expect(mocks.copyYandexDiskResourceMock).toHaveBeenCalledWith('/readme.txt', '/copy-readme.txt', false, 'ya-main'));
+  });
+
+  it('retries the connection list after timeout and renders only the confirmed result', async () => {
+    const connections = mocks.getYandexDiskConnectionsMock;
+    let finishLate!: (value: { connections: ReturnType<typeof buildConnection>[] }) => void;
+    connections.mockImplementationOnce(() => new Promise(resolve => { finishLate = resolve; }));
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    render(<YandexDisk />);
+    expect(screen.getByText('Загружаем подключения...')).toBeTruthy();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(screen.getByRole('alert').textContent).toContain('Загрузка подключений Я.Диска заняла слишком много времени');
+    expect(screen.queryByText(/Подключений пока нет/)).toBeNull();
+    expect((connections.mock.calls[0][0] as AbortSignal).aborted).toBe(true);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Обновить$/ })); });
+    await act(async () => { finishLate({ connections: [buildConnection({ name: 'Устаревшее подключение' })] }); });
+
+    expect(connections).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Я.Диск основной')).toBeTruthy();
+    expect(screen.queryByText('Устаревшее подключение')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('cancels the previous overview when refresh is requested again', async () => {
+    const connections = mocks.getYandexDiskConnectionsMock;
+    let finishLate!: (value: { connections: ReturnType<typeof buildConnection>[] }) => void;
+    connections.mockImplementationOnce(() => new Promise(resolve => { finishLate = resolve; }));
+    const view = render(<YandexDisk />);
+    fireEvent.click(screen.getByRole('button', { name: /^Обновить$/ }));
+    expect((connections.mock.calls[0][0] as AbortSignal).aborted).toBe(true);
+    await screen.findByText('Я.Диск основной');
+    await act(async () => { finishLate({ connections: [] }); });
+    expect(screen.getByText('Я.Диск основной')).toBeTruthy();
+
+    connections.mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.click(screen.getByRole('button', { name: /^Обновить$/ }));
+    view.unmount();
+    expect((connections.mock.calls[2][0] as AbortSignal).aborted).toBe(true);
   });
 
   it('clears the previous connection and file list when a new session opens', async () => {

@@ -3536,8 +3536,8 @@ export class ApiService {
     return this.request<YandexDiskSettingsDto>('/yandex-disk/settings');
   }
 
-  async getYandexDiskConnections() {
-    return this.request<YandexDiskConnectionsOverviewDto>('/yandex-disk/connections');
+  async getYandexDiskConnections(signal?: AbortSignal) {
+    return this.request<YandexDiskConnectionsOverviewDto>('/yandex-disk/connections', { signal, cache: 'no-store' });
   }
 
   async getYandexDiskCapacity(id: string) {
