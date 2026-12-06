@@ -3,6 +3,7 @@ import { Download, FileSignature, Loader2, ShieldCheck, X } from 'lucide-react';
 
 import {
   apiService,
+  ApiHttpFailure,
   type ElectronicSignatureConfigurationDto,
   type ElectronicSignatureEnvelopeDto,
   type ElectronicSignatureRecipientDto,
@@ -27,6 +28,7 @@ type Props = {
 const signatureLoadTimeoutMs = 10_000;
 const signatureArchiveTimeoutMs = 120_000;
 const signaturePdfTimeoutMs = 120_000;
+const signatureCancelTimeoutMs = 15_000;
 
 const statusLabels: Record<string, string> = {
   draft: 'Черновик', prepared: 'Подготовлено', sending: 'Отправляется', pending: 'Ожидает подписания', completed: 'Подписано',
@@ -56,9 +58,11 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
   const pendingLoad = useRef<AbortController | null>(null);
   const pendingArchive = useRef<AbortController | null>(null);
   const pendingPdf = useRef<AbortController | null>(null);
+  const pendingCancellation = useRef<AbortController | null>(null);
   const submitting = delivery.busy;
   const [downloadingId, setDownloadingId] = useState<number | null>(null);
   const [cancelCandidate, setCancelCandidate] = useState<ElectronicSignatureEnvelopeDto | null>(null);
+  const [unconfirmedCancellation, setUnconfirmedCancellation] = useState<ElectronicSignatureEnvelopeDto | null>(null);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
@@ -111,6 +115,7 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
   useEffect(() => () => {
     pendingArchive.current?.abort();
     pendingPdf.current?.abort();
+    pendingCancellation.current?.abort();
   }, []);
 
   const selectedProvider = useMemo(
@@ -186,24 +191,59 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
     }
   };
 
-  const cancelPrepared = async (item: ElectronicSignatureEnvelopeDto) => {
+  const cancelPrepared = async (item: ElectronicSignatureEnvelopeDto, checkOnly = false) => {
+    if (!checkOnly && unconfirmedCancellation) return;
     const operation = delivery.begin('cancel');
     if (!operation) return;
+    const controller = new AbortController();
+    pendingCancellation.current = controller;
+    const isCurrent = () => !controller.signal.aborted && operation.isCurrent();
+    const matchesSnapshot = (result: ElectronicSignatureEnvelopeDto) => result.id === item.id
+      && result.publicId?.toLowerCase() === item.publicId.toLowerCase()
+      && result.documentType === documentType && result.documentId === documentId;
     setError('');
     setSuccess('');
+    let checking = checkOnly;
     try {
-      const cancelled = await apiService.cancelElectronicSignatureEnvelope(item.publicId);
-      if (!operation.isCurrent()) return;
-      if (cancelled?.id !== item.id || cancelled.publicId?.toLowerCase() !== item.publicId.toLowerCase()
-        || cancelled.documentType !== documentType || cancelled.documentId !== documentId || cancelled.status !== 'cancelled') {
-        throw new Error('Не удалось подтвердить отмену подготовленной версии.');
+      let latest: ElectronicSignatureEnvelopeDto | undefined;
+      if (!checking) {
+        const command = new AbortController();
+        try {
+          const result = await awaitAbortableRequest(command,
+            signal => apiService.cancelElectronicSignatureEnvelope(item.publicId, undefined, signal),
+            signatureCancelTimeoutMs, 'Сервер долго не отвечает.', controller.signal);
+          if (!isCurrent()) return;
+          if (result && matchesSnapshot(result) && result.status === 'cancelled') latest = result;
+          else checking = true;
+        } catch (cause) {
+          if (!isCurrent()) return;
+          if (!(command.signal.aborted || cause instanceof TypeError || cause instanceof SyntaxError
+            || cause instanceof ApiHttpFailure && (cause.status >= 500 || cause.status === 408))) throw cause;
+          checking = true;
+        }
       }
-      setHistory((current) => current.map((version) => version.id === item.id ? cancelled : version));
-      setSuccess('Подготовленная версия отменена. PDF и история сохранены.');
+      if (checking) {
+        setUnconfirmedCancellation(item);
+        const history = await awaitAbortableRequest(new AbortController(),
+          signal => apiService.getElectronicSignatureHistory(documentType, documentId, signal),
+          signatureLoadTimeoutMs, 'История подписи долго не отвечает.', controller.signal);
+        if (!isCurrent()) return;
+        const matches = history.filter(matchesSnapshot);
+        if (matches.length !== 1) throw new Error('Не удалось найти снимок в истории подписи.');
+        [latest] = matches;
+      }
+      if (!isCurrent() || !latest) return;
+      const confirmed = latest;
+      setUnconfirmedCancellation(null);
+      setHistory((current) => current.map((version) => matchesSnapshot(version) ? confirmed : version));
+      if (confirmed.status === 'cancelled') setSuccess('Подготовленная версия отменена. PDF и история сохранены.');
+      else setError('История обновлена. Отмена этой версии не подтверждена.');
     } catch (cause) {
-      if (!operation.isCurrent()) return;
-      setError(cause instanceof Error ? cause.message : 'Не удалось отменить подготовленную версию.');
+      if (!isCurrent()) return;
+      setError(checking ? 'Не удалось проверить отмену. Повторите проверку состояния.'
+        : cause instanceof Error ? cause.message : 'Не удалось отменить подготовленную версию.');
     } finally {
+      if (pendingCancellation.current === controller) pendingCancellation.current = null;
       operation.finish();
     }
   };
@@ -244,7 +284,7 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
       <div className="max-h-[94vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
         <header className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3">
           <div><h2 className="flex items-center gap-2 font-semibold text-slate-900"><FileSignature className="h-5 w-5 text-blue-600" /> Электронная подпись</h2><p className="mt-1 text-xs text-slate-500">{documentName}</p></div>
-          <button type="button" onClick={() => { delivery.invalidate(); pendingLoad.current?.abort(); pendingArchive.current?.abort(); pendingPdf.current?.abort(); onClose(); }} aria-label="Закрыть" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X className="h-4 w-4" /></button>
+          <button type="button" onClick={() => { delivery.invalidate(); pendingLoad.current?.abort(); pendingArchive.current?.abort(); pendingPdf.current?.abort(); pendingCancellation.current?.abort(); onClose(); }} aria-label="Закрыть" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X className="h-4 w-4" /></button>
         </header>
         <div className="space-y-3 p-4">
           {loading ? <div className="flex items-center gap-2 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />Загрузка…</div> : null}
@@ -252,6 +292,12 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
             <p role="alert">{loadError}</p>
             <button type="button" onClick={() => void load()} className="font-semibold underline">Повторить загрузку</button>
           </div> : null}
+          {unconfirmedCancellation && !history.some((item) => item.publicId === unconfirmedCancellation.publicId) ? (
+            <button type="button" disabled={submitting} onClick={() => void cancelPrepared(unconfirmedCancellation, true)}
+              className="text-sm font-semibold text-slate-700 underline disabled:opacity-50">
+              Проверить состояние снимка PDF #{unconfirmedCancellation.id}
+            </button>
+          ) : null}
           {!loading && !loadError && recipients.length === 0 ? <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Сначала выдайте клиенту или представителю явный доступ к делу в клиентском кабинете.</div> : null}
           <fieldset className="min-w-0 space-y-3" disabled={submitting || loading}>
             {recipients.length > 0 ? <section className="rounded-xl border border-slate-200 p-3"><h3 className="text-sm font-semibold text-slate-800">Подписанты</h3><div className="mt-2 grid gap-2 sm:grid-cols-2">{recipients.map((item) => <label key={item.id} className="flex items-start gap-2 rounded-lg bg-slate-50 p-2 text-sm"><SystemCheckbox checked={signerIds.includes(item.id)} onChange={() => toggleSigner(item.id)} /><span><strong className="block text-slate-800">{item.displayName}</strong><span className="text-xs text-slate-500">{item.email} · {item.isRepresentative ? 'представитель' : 'клиент'}</span></span></label>)}</div></section> : null}
@@ -327,10 +373,15 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
                             <Download className="h-3 w-3" />
                             {downloadingId === item.id ? 'Сборка…' : 'Архив'}
                           </button>
-                          {item.status === 'prepared' ? (
+                          {unconfirmedCancellation?.publicId === item.publicId ? (
+                            <button type="button" disabled={submitting} onClick={() => void cancelPrepared(item, true)}
+                              className="rounded-md border border-slate-200 bg-white px-2 py-1 font-semibold disabled:opacity-50">
+                              Проверить состояние
+                            </button>
+                          ) : item.status === 'prepared' ? (
                             <button
                               type="button"
-                              disabled={submitting}
+                              disabled={submitting || !!unconfirmedCancellation}
                               onClick={() => setCancelCandidate(item)}
                               className="rounded-md border border-rose-200 bg-white px-2 py-1 font-semibold text-rose-700 disabled:opacity-50"
                             >

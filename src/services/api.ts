@@ -8907,7 +8907,7 @@ export class ApiService {
   }
 
   async getElectronicSignatureHistory(documentType: 'invoice' | 'act' | 'contract', documentId: number, signal?: AbortSignal) {
-    return this.request<ElectronicSignatureEnvelopeDto[]>(`/electronic-signatures/financial-documents/${documentType}/${documentId}`, { signal });
+    return this.request<ElectronicSignatureEnvelopeDto[]>(`/electronic-signatures/financial-documents/${documentType}/${documentId}`, { signal, cache: 'no-store' });
   }
 
   async prepareElectronicSignatureEnvelope(
@@ -8943,10 +8943,11 @@ export class ApiService {
     );
   }
 
-  async cancelElectronicSignatureEnvelope(publicId: string, reason?: string) {
+  async cancelElectronicSignatureEnvelope(publicId: string, reason?: string, signal?: AbortSignal) {
     return this.request<ElectronicSignatureEnvelopeDto>(`/electronic-signatures/${publicId}/cancel`, {
       method: 'POST',
       body: JSON.stringify({ reason: reason?.trim() || null }),
+      signal,
     });
   }
 
