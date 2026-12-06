@@ -1606,4 +1606,41 @@ describe('InternalMessenger', () => {
     expect(screen.queryByText('документ')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Повторить загрузку сообщений' })).toBeNull();
   });
+
+  it.each([401, 403])('hides the open conversation after HTTP %s and restores the draft when allowed again', async (status) => {
+    const attachment = { id: 81, fileName: 'Снимок.png', contentType: 'image/png', size: 16 };
+    const restored = { ...message, text: 'Актуальная переписка' };
+    let finishOlder!: (value: unknown) => void;
+    chatApiMock.getAttachmentBlob.mockImplementation(() => new Promise(() => {}));
+    chatApiMock.getMessages
+      .mockResolvedValueOnce({ items: [{ ...message, attachments: [attachment] }], hasMore: true })
+      .mockImplementationOnce(() => new Promise(resolve => { finishOlder = resolve; }))
+      .mockRejectedValueOnce(new ApiHttpFailure(status, 'Доступ запрещён'))
+      .mockResolvedValueOnce({ items: [restored], hasMore: false });
+    render(<InternalMessenger />);
+    await screen.findByText('документ');
+    const draft = 'Мой черновик';
+    fireEvent.change(screen.getByPlaceholderText('Напишите сообщение…'), { target: { value: draft } });
+    fireEvent.click(screen.getByRole('button', { name: 'Показать более ранние' }));
+    const earlier = chatApiMock.getMessages.mock.calls[1][1].signal as AbortSignal;
+    const image = chatApiMock.getAttachmentBlob.mock.calls[0][1] as AbortSignal;
+
+    const historyRefresh = connectionMock.on.mock.calls
+      .filter(([name]) => name === 'taskJournalChanged').map(([, handler]) => handler);
+    await act(async () => { historyRefresh.forEach(handler => handler()); });
+    expect(screen.getByText('Доступ к чату закрыт.')).toBeTruthy();
+    expect(earlier.aborted).toBe(true);
+    expect(image.aborted).toBe(true);
+    expect(screen.queryByText('документ')).toBeNull();
+    expect(screen.queryByPlaceholderText('Напишите сообщение…')).toBeNull();
+    expect(sessionStorage.getItem('payplanner.chatDraft.v1.7.12')).toBe(draft);
+
+    await act(async () => { finishOlder({ items: [{ ...message, text: 'Запоздавшая переписка' }], hasMore: false }); });
+    expect(screen.queryByText('Запоздавшая переписка')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить доступ' }));
+    await screen.findByText(restored.text);
+    expect(screen.getByPlaceholderText<HTMLTextAreaElement>('Напишите сообщение…').value).toBe(draft);
+    expect(screen.queryByText('Снимок.png')).toBeNull();
+    expect(chatApiMock.sendMessage).not.toHaveBeenCalled();
+  });
 });

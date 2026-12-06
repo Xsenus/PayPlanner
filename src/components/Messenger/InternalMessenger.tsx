@@ -1,4 +1,5 @@
 import { AuthSessionChangedError } from '../../services/authService';
+import { ApiHttpFailure } from '../../services/api';
 import { createClientRequestId } from '../../utils/clientRequestId';
 import { restoredPhotoUrl } from '../../services/restoredRealtime';
 import {
@@ -68,6 +69,10 @@ function validHistoryState(value: InternalChatHistoryState): boolean {
   return Boolean(value) && Number.isSafeInteger(value.revision) && value.revision >= 0
     && Number.isSafeInteger(value.latestMessageId) && value.latestMessageId >= 0
     && (value.hiddenThroughMessageId === null || Number.isSafeInteger(value.hiddenThroughMessageId) && value.hiddenThroughMessageId >= 0);
+}
+
+function isHistoryAccessDenied(error: unknown): boolean {
+  return error instanceof ApiHttpFailure && (error.status === 401 || error.status === 403);
 }
 
 type PendingChatSend = {
@@ -347,6 +352,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [loadingNewer, setLoadingNewer] = useState(false);
   const [messagePageError, setMessagePageError] = useState<{ text: string; page: MessagePageRequest } | null>(null);
+  const [historyAccessDenied, setHistoryAccessDenied] = useState(false);
   const [hasMore, setHasMore] = useState(false);
   const [hasNewer, setHasNewer] = useState(false);
   const [unreadOutsidePage, setUnreadOutsidePage] = useState(false);
@@ -410,6 +416,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   const [sendStatusRevision, setSendStatusRevision] = useState(0);
   const loadRequestId = useRef(0);
   const messagePageRequest = useRef<AbortController | null>(null);
+  const historyAccessDeniedRef = useRef(false);
   const threadMemberIdsKey = `${(thread.memberUserIds ?? []).join(',')}|${(thread.guestUserIds ?? []).join(',')}`;
   const peopleById = useMemo(() => new Map(people.map((person) => [person.id, person])), [people]);
   const otherMemberNames = (thread.memberUserIds ?? [])
@@ -484,6 +491,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
 
   const markLatestReadIfAtBottom = useCallback(() => {
     const container = messagesContainerRef.current;
+    if (historyAccessDeniedRef.current) return;
     if (document.visibilityState !== 'visible') return;
     if (!container || unreadOutsidePage || hasNewer || appliedSearch || authorUserId || dateFrom || dateTo || mentionedMe) return;
     if (container.scrollHeight - container.scrollTop - container.clientHeight > 96) return;
@@ -534,6 +542,42 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     setHistoryReloadSerial(value => value + 1);
   }, [currentUserId, thread.id]);
 
+  const hideUnavailableHistory = useCallback(() => {
+    historyAccessDeniedRef.current = true;
+    setHistoryAccessDenied(true);
+    const scope = editScopeRef.current;
+    if (scope) editScopeRef.current = { ...scope };
+    loadRequestId.current += 1;
+    messagePageRequest.current?.abort();
+    messagePageRequest.current = null;
+    setMessages([]);
+    setHasMore(false);
+    setHasNewer(false);
+    setUnreadOutsidePage(false);
+    setVisibleLastMessage(null);
+    hasLoadedMessagesRef.current = false;
+    historyRevisionRef.current = null;
+    setHistoryState(null);
+    setHistoryPending(null);
+    historyBusyRef.current = false;
+    setHistoryBusy(false);
+    setActionsFor(null);
+    setReplyTo(null);
+    setRestoredReplyId(null);
+    setProfilePerson(null);
+    setTaskSource(null);
+    setMembersOpen(false);
+    setManagedSendState(null);
+    editRevisionRef.current += 1;
+    if (editingRef.current) setText(draftBeforeEditRef.current);
+    setEditing(null);
+    setSending(false);
+    setLoading(false);
+    setLoadingEarlier(false);
+    setLoadingNewer(false);
+    setMessagePageError(null);
+  }, []);
+
   const loadMessages = useCallback(async (...pageRequest: MessagePageRequest) => {
     if (!editScopeRef.current) return;
     const [beforeId, appendEarlier = false, afterId, replaceWithUnread = false, forceBottom = false] = pageRequest;
@@ -558,6 +602,8 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
         signal,
       }), chatHistoryReadTimeoutMs, 'Чат долго не отвечает.');
       if (requestId !== loadRequestId.current) return;
+      historyAccessDeniedRef.current = false;
+      setHistoryAccessDenied(false);
       const revision = page.historyVisibilityRevision;
       const cutoff = page.historyHiddenThroughMessageId ?? null;
       const validRevision = Number.isSafeInteger(revision) && (revision ?? -1) >= 0
@@ -617,7 +663,8 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       else if (!appendEarlier && (isFiltered || forceBottom)) setHasNewer(false);
     } catch (error) {
       if (messagePageRequest.current === controller && requestId === loadRequestId.current) {
-        setMessagePageError({ text: errorMessage(error), page: pageRequest });
+        if (isHistoryAccessDenied(error)) hideUnavailableHistory();
+        else setMessagePageError({ text: errorMessage(error), page: pageRequest });
       }
     } finally {
       if (messagePageRequest.current === controller && requestId === loadRequestId.current) {
@@ -627,7 +674,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
         setLoadingNewer(false);
       }
     }
-  }, [appliedSearch, authorUserId, currentUserId, dateFrom, dateTo, mentionedMe, resetHistoryView, thread.id]);
+  }, [appliedSearch, authorUserId, currentUserId, dateFrom, dateTo, hideUnavailableHistory, mentionedMe, resetHistoryView, thread.id]);
 
   useEffect(() => {
     setMemberUserIds(threadMemberIdsKey.split('|')[0].split(',').filter(Boolean).map(Number));
@@ -652,9 +699,11 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       historyRevisionRef.current = next.revision;
       setHistoryState(next);
       if (changed) resetHistoryView();
-    } catch { /* Existing conversation remains available; next refresh can retry. */ }
+    } catch (error) {
+      if (editScopeRef.current === scope && isHistoryAccessDenied(error)) hideUnavailableHistory();
+    }
     finally { historySyncRef.current = false; }
-  }, [resetHistoryView, thread.id]);
+  }, [hideUnavailableHistory, resetHistoryView, thread.id]);
 
   useEffect(() => {
     const connection = createNotificationsHubConnection();
@@ -965,7 +1014,8 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   };
 
   const submitTask = async () => {
-    if (!taskSource || !taskTitle.trim() || !taskDueAt) return;
+    const scope = editScopeRef.current;
+    if (!scope || !taskSource || !taskTitle.trim() || !taskDueAt) return;
     setTaskSaving(true);
     try {
       const created = await internalChatApi.createTask(taskSource.id, {
@@ -974,6 +1024,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
         dueAt: new Date(taskDueAt).toISOString(),
         assigneeUserId: taskAssigneeId ? Number(taskAssigneeId) : null,
       });
+      if (editScopeRef.current !== scope) return;
       setMessages((current) => mergeChatMessages(current, [created]));
       setTaskSource(null);
       setTaskTitle('');
@@ -981,7 +1032,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       setTaskDueAt('');
       setTaskAssigneeId('');
       toast.success('Задача создана и связана с сообщением.');
-    } catch (error) { toast.error(errorMessage(error)); }
+    } catch (error) { if (editScopeRef.current === scope) toast.error(errorMessage(error)); }
     finally { setTaskSaving(false); }
   };
 
@@ -997,6 +1048,17 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     } catch (error) { toast.error(errorMessage(error)); }
     finally { setMembersSaving(false); }
   };
+
+  if (historyAccessDenied) return (
+    <section className="min-w-0 flex-1 p-3">
+      <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+        Доступ к чату закрыт.
+        <button type="button" disabled={loading} onClick={() => void loadMessages()} className="font-semibold underline disabled:opacity-50">Проверить доступ</button>
+        {messagePageError ? <span>{messagePageError.text}</span> : null}
+        {onBack ? <button type="button" onClick={onBack} className="font-semibold underline lg:hidden">К списку чатов</button> : null}
+      </div>
+    </section>
+  );
 
   return (
     <section className={`flex min-h-0 flex-1 flex-col overflow-hidden bg-white ${compact ? 'rounded-xl border border-slate-200' : ''}`}>
