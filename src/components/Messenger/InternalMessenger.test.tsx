@@ -181,6 +181,49 @@ describe('InternalMessenger', () => {
     expect(second.aborted).toBe(true);
   });
 
+  it.each([
+    { preview: true, status: 401 },
+    { preview: false, status: 403 },
+  ])('hides the conversation after an attachment request is denied (preview: $preview)', async ({ preview, status }) => {
+    const attachment = { id: 82, fileName: 'Файл чата', contentType: preview ? 'image/png' : 'text/plain', size: 16 };
+    const restoredMessage = { ...message, text: 'Переписка после проверки доступа' };
+    chatApiMock.getMessages
+      .mockResolvedValueOnce({ items: [{ ...message, attachments: [attachment] }], hasMore: false })
+      .mockResolvedValueOnce({ items: [restoredMessage], hasMore: false });
+    const request = preview ? chatApiMock.getAttachmentBlob : chatApiMock.downloadAttachment;
+    let rejectAttachment!: (error: ApiHttpFailure) => void;
+    request.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectAttachment = reject; }));
+
+    render(<InternalMessenger />);
+    const file = await screen.findByRole('button', { name: /Файл чата/ });
+    const draft = 'Черновик после отказа';
+    fireEvent.change(screen.getByPlaceholderText('Напишите сообщение…'), { target: { value: draft } });
+    if (!preview) fireEvent.click(file);
+    await waitFor(() => expect(request).toHaveBeenCalledOnce());
+    await act(async () => { rejectAttachment(new ApiHttpFailure(status, 'Доступ запрещён')); });
+
+    expect(screen.getByText('Доступ к чату закрыт.')).toBeTruthy();
+    expect(screen.queryByText('документ')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Файл чата/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить доступ' }));
+    await screen.findByText(restoredMessage.text);
+    expect(screen.getByPlaceholderText<HTMLTextAreaElement>('Напишите сообщение…').value).toBe(draft);
+    expect(request).toHaveBeenCalledOnce();
+    expect(chatApiMock.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('keeps the conversation visible if only the attachment is missing', async () => {
+    const attachment = { id: 82, fileName: 'Вложение.txt', contentType: 'text/plain', size: 16 };
+    chatApiMock.getMessages.mockResolvedValue({ items: [{ ...message, attachments: [attachment] }], hasMore: false });
+    chatApiMock.downloadAttachment.mockRejectedValueOnce(new ApiHttpFailure(404, 'Не удалось загрузить файл.'));
+    render(<InternalMessenger />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Вложение\.txt/ }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Не удалось загрузить файл.');
+    expect(screen.getByText('документ')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Проверить доступ' })).toBeNull();
+  });
+
   it('does not promote another pending key when an old status response arrives', async () => {
     const key = '9914bb8f-e85a-4cc8-a4a1-b6d8eef2cc1c';
     const replacement = '6edb5c44-84dc-41aa-bde8-e14bdc1c7238';

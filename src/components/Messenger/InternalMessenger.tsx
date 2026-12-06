@@ -227,7 +227,11 @@ const chatAttachmentSendBaseTimeoutMs = 120_000;
 const chatAttachmentSendBytesPerSecond = 128 * 1024;
 const chatHistoryReadTimeoutMs = 10_000;
 
-function ChatAttachment({ attachment, mine }: { attachment: InternalChatMessage['attachments'][number]; mine: boolean }) {
+function ChatAttachment({ attachment, mine, onAccessDenied }: {
+  attachment: InternalChatMessage['attachments'][number];
+  mine: boolean;
+  onAccessDenied: () => void;
+}) {
   const isImage = attachment.contentType.startsWith('image/');
   const [url, setUrl] = useState<string | null>(null);
   const [previewAttempt, setPreviewAttempt] = useState(0);
@@ -253,14 +257,16 @@ function ChatAttachment({ attachment, mine }: { attachment: InternalChatMessage[
       objectUrl = URL.createObjectURL(blob);
       setUrl(objectUrl);
     }).catch(error => {
-      if (active && !(error instanceof AuthSessionChangedError)) setPreviewError(errorMessage(error));
+      if (!active || error instanceof AuthSessionChangedError) return;
+      if (isHistoryAccessDenied(error)) onAccessDenied();
+      else setPreviewError(errorMessage(error));
     });
     return () => {
       active = false;
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [attachment.id, isImage, previewAttempt]);
+  }, [attachment.id, isImage, onAccessDenied, previewAttempt]);
 
   useEffect(() => () => {
     downloadInFlight.current?.abort();
@@ -281,9 +287,9 @@ function ChatAttachment({ attachment, mine }: { attachment: InternalChatMessage[
         'Скачивание файла заняло слишком много времени. Нажмите на файл ещё раз.',
       );
     } catch (error) {
-      if (downloadInFlight.current === controller && !(error instanceof AuthSessionChangedError)) {
-        setDownloadError(errorMessage(error));
-      }
+      if (downloadInFlight.current !== controller || error instanceof AuthSessionChangedError) return;
+      if (isHistoryAccessDenied(error)) onAccessDenied();
+      else setDownloadError(errorMessage(error));
     } finally {
       if (downloadInFlight.current === controller) {
         downloadInFlight.current = null;
@@ -1165,7 +1171,9 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
                       {deleted ? <span>Сообщение удалено</span> : <div className="whitespace-pre-wrap break-words">{renderFormattedText(message.text, peopleById, onOpenTask, setProfilePerson)}</div>}
                       {!deleted && message.attachments.length ? (
                         <div className="mt-2 space-y-1.5">
-                          {message.attachments.map(attachment => <ChatAttachment key={attachment.id} attachment={attachment} mine={mine} />)}
+                          {message.attachments.map(attachment => (
+                            <ChatAttachment key={attachment.id} attachment={attachment} mine={mine} onAccessDenied={hideUnavailableHistory} />
+                          ))}
                         </div>
                       ) : null}
                       {message.createdTaskJournalItemId ? <button type="button" onClick={() => onOpenTask?.(message.createdTaskJournalItemId!)} className="mt-2 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white">Открыть задачу #{message.createdTaskJournalItemId}</button> : null}

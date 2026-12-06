@@ -219,7 +219,7 @@ export const internalChatApi = {
     });
     signal?.throwIfAborted();
     assertAuthSessionIdentity(session);
-    if (!response.ok) throw new Error('Не удалось загрузить файл.');
+    if (!response.ok) throw new ApiHttpFailure(response.status, 'Не удалось загрузить файл.');
     const blob = await response.blob();
     signal?.throwIfAborted();
     assertAuthSessionIdentity(session);

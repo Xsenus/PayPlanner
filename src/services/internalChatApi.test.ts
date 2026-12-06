@@ -112,6 +112,16 @@ describe('internalChatApi managed send continuation', () => {
 describe('internalChatApi attachment access', () => {
   beforeEach(() => fetchMock.mockReset());
 
+  it.each([401, 403, 404])('exposes HTTP %s when it cannot read the attachment', async (status) => {
+    const blob = vi.fn();
+    fetchMock.mockResolvedValue({ ok: false, status, blob });
+
+    await expect(internalChatApi.getAttachmentBlob(7)).rejects.toMatchObject({
+      status, message: 'Не удалось загрузить файл.',
+    });
+    expect(blob).not.toHaveBeenCalled();
+  });
+
   it('suppresses the native download if file content finishes after cancellation', async () => {
     const controller = new AbortController();
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
