@@ -535,6 +535,7 @@ interface DocumentPreviewState {
 }
 
 const MAX_INLINE_TEXT_PREVIEW_BYTES = 2 * 1024 * 1024;
+const DOCUMENT_CONTENT_TIMEOUT_MS = 120_000;
 
 interface WorkOrderHeaderDraft {
   title: string;
@@ -3157,7 +3158,10 @@ function CaseDetailScreen({
     setError(null);
     setNotice(null);
     try {
-      const result = await awaitOwnedUiResult(() => apiService.downloadCaseDocument(caseItem.id, caseDocument.id, { signal: controller.signal }), operation.isCurrent);
+      const result = await awaitOwnedUiResult(() => awaitAbortableRequest(controller,
+        (signal) => apiService.downloadCaseDocument(caseItem.id, caseDocument.id, { signal }),
+        DOCUMENT_CONTENT_TIMEOUT_MS, 'Не удалось дождаться скачивания документа. Повторите попытку.',
+      ), operation.isCurrent);
       downloadBlob(result.blob, result.fileName || caseDocument.originalFileName || `case-document-${caseDocument.id}`);
       setNotice(`Документ «${caseDocument.originalFileName}» подготовлен к скачиванию.`);
     } catch (err) {
@@ -3184,22 +3188,34 @@ function CaseDetailScreen({
     setError(null);
     setNotice(null);
     try {
-      const result = await awaitOwnedUiResult(() => apiService.downloadCaseDocument(caseItem.id, caseDocument.id, { signal: controller.signal }), operation.isCurrent);
-      const contentType = result.blob.type || caseDocument.contentType || '';
-      const normalizedContentType = contentType.toLowerCase();
-      const isHtml = normalizedContentType.includes('html');
-      const isText = normalizedContentType.startsWith('text/') && !isHtml;
-      const readableContent = (isHtml || (isText && result.blob.size <= MAX_INLINE_TEXT_PREVIEW_BYTES))
-        ? await awaitOwnedUiResult(() => result.blob.text(), operation.isCurrent)
-        : undefined;
+      const { result, contentType, htmlContent, textContent } = await awaitOwnedUiResult(
+        () => awaitAbortableRequest(controller, async (signal) => {
+          const result = await apiService.downloadCaseDocument(caseItem.id, caseDocument.id, { signal });
+          signal.throwIfAborted();
+          const contentType = result.blob.type || caseDocument.contentType || '';
+          const normalizedContentType = contentType.toLowerCase();
+          const isHtml = normalizedContentType.includes('html');
+          const isText = normalizedContentType.startsWith('text/') && !isHtml;
+          const readableContent = (isHtml || (isText && result.blob.size <= MAX_INLINE_TEXT_PREVIEW_BYTES))
+            ? await result.blob.text()
+            : undefined;
+          return {
+            result,
+            contentType,
+            htmlContent: isHtml ? readableContent : undefined,
+            textContent: isText ? readableContent : undefined,
+          };
+        }, DOCUMENT_CONTENT_TIMEOUT_MS, 'Не удалось дождаться предпросмотра документа. Повторите попытку.'),
+        operation.isCurrent,
+      );
       const url = URL.createObjectURL(result.blob);
       setDocumentPreview({
         document: caseDocument,
         url,
         contentType,
         fileName: result.fileName || caseDocument.originalFileName || `case-document-${caseDocument.id}`,
-        htmlContent: isHtml ? readableContent : undefined,
-        textContent: isText ? readableContent : undefined,
+        htmlContent,
+        textContent,
       });
     } catch (err) {
       if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) setError(err instanceof Error ? err.message : 'Не удалось открыть предпросмотр документа по делу.');
@@ -3382,7 +3398,10 @@ function CaseDetailScreen({
     setError(null);
     setNotice(null);
     try {
-      const result = await awaitOwnedUiResult(() => apiService.downloadCaseDocument(caseItem.id, attachment.documentId, { signal: controller.signal }), operation.isCurrent);
+      const result = await awaitOwnedUiResult(() => awaitAbortableRequest(controller,
+        (signal) => apiService.downloadCaseDocument(caseItem.id, attachment.documentId, { signal }),
+        DOCUMENT_CONTENT_TIMEOUT_MS, 'Не удалось дождаться скачивания вложения. Повторите попытку.',
+      ), operation.isCurrent);
       downloadBlob(result.blob, result.fileName || attachment.fileName || `case-conversation-attachment-${attachment.documentId}`);
       setNotice(`Файл «${attachment.fileName || result.fileName}» подготовлен к скачиванию.`);
     } catch (err) {

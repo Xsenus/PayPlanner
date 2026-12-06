@@ -5347,6 +5347,49 @@ describe('CaseDetailPage', () => {
     await waitFor(() => expect(revokeObjectUrl).toHaveBeenCalledWith('blob:case-document'), { timeout: 2000 });
   });
 
+  it.each([
+    { tab: 'Документы', label: 'Скачать документ Заявление.docx', preview: false },
+    { tab: 'Документы', label: 'Предпросмотр документа Заявление.docx', preview: true },
+    { tab: 'Переписка', label: 'Скачать вложение scan.pdf', preview: false },
+  ])('releases $label after a stalled read', async ({ tab, label, preview }) => {
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:current-document');
+    onTestFinished(() => { click.mockRestore(); createUrl.mockRestore(); vi.useRealTimers(); });
+    const request = vi.mocked(apiService.downloadCaseDocument);
+    let resolveLate!: (result: Awaited<ReturnType<typeof apiService.downloadCaseDocument>>) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { resolveLate = resolve; }));
+    vi.mocked(apiService.getCaseConversation).mockResolvedValue([{
+      id: 71, clientCaseId: 15, kind: 'message', text: 'Сообщение с вложением', occurredAt: '2026-11-04T00:00:00Z',
+      attachments: [{ documentId: 7, fileName: 'scan.pdf', contentType: 'application/pdf', sizeBytes: 12 }],
+    }]);
+
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: tab }));
+    if (tab === 'Документы') await openDocumentDetails();
+    const button = await screen.findByRole<HTMLButtonElement>('button', { name: label });
+    vi.useFakeTimers();
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(request).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(request.mock.calls[0][2]?.signal?.aborted).toBe(true);
+    expect(screen.getByText(/Не удалось дождаться.*Повторите попытку/)).toBeTruthy();
+    expect(button.disabled).toBe(false);
+
+    await act(async () => {
+      resolveLate({ blob: new Blob(['old']), fileName: 'old.pdf' });
+    });
+    expect(createUrl).not.toHaveBeenCalled();
+    expect(click).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledOnce();
+
+    await act(async () => { fireEvent.click(button); });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(createUrl).toHaveBeenCalledOnce();
+    if (preview) expect(screen.getByTitle('Предпросмотр Исковое заявление.pdf')).toBeTruthy();
+    else expect(click).toHaveBeenCalledOnce();
+  });
+
   it('opens a case document preview from the documents tab', async () => {
     const createObjectUrl = vi.fn(() => 'blob:case-document-preview');
     const revokeObjectUrl = vi.fn();

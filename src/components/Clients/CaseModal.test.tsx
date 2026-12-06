@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { CaseModal } from './CaseModal';
 import { downloadBlob } from '../../utils/downloadBlob';
@@ -1336,6 +1336,34 @@ describe('CaseModal', () => {
   it('case file baseline: a late download cannot start after changing role', async () => {
     vi.mocked(apiService.getCaseDocuments).mockResolvedValue([actionFile()]);const pending=deferred<{blob:Blob;fileName:string}>();vi.mocked(apiService.downloadCaseDocument).mockReturnValueOnce(pending.promise);const props={isOpen:true,caseData:createCase(),onClose:vi.fn(),onSave:vi.fn()};const view=render(<CaseModal {...props}/>);await screen.findByText('Файл проверки.pdf');fireEvent.click(screen.getByRole('button',{name:'Скачать Файл проверки.pdf'}));caseAuth.roleId++;view.rerender(<CaseModal {...props}/>);await act(async()=>pending.resolve({blob:new Blob(['late']),fileName:'old.pdf'}));expect(downloadBlob).not.toHaveBeenCalled();
   });
+  it('releases download after a stalled read and keeps the unsaved case draft', async () => {
+    vi.mocked(apiService.getCaseDocuments).mockResolvedValue([actionFile()]);
+    const request = vi.mocked(apiService.downloadCaseDocument);
+    const pending = deferred<Awaited<ReturnType<typeof apiService.downloadCaseDocument>>>();
+    request.mockReturnValueOnce(pending.promise);
+    render(<CaseModal isOpen caseData={createCase()} onClose={vi.fn()} onSave={vi.fn()} />);
+    const button = await screen.findByRole<HTMLButtonElement>('button', { name: 'Скачать Файл проверки.pdf' });
+    const title = screen.getByLabelText('Название дела');
+    fireEvent.change(title, { target: { value: 'Несохранённое название' } });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    fireEvent.click(button);
+    expect(button.disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(request.mock.calls[0][2]?.signal?.aborted).toBe(true);
+    expect(screen.getByText('Не удалось дождаться скачивания документа. Повторите попытку.')).toBeTruthy();
+    expect(button.disabled).toBe(false);
+    expect(title).toHaveProperty('value', 'Несохранённое название');
+
+    await act(async () => pending.resolve({ blob: new Blob(['old']), fileName: 'old.pdf' }));
+    expect(downloadBlob).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledOnce();
+    await act(async () => { fireEvent.click(button); });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(downloadBlob).toHaveBeenCalledExactlyOnceWith(expect.any(Blob), 'file.pdf');
+  });
+
   it('case party baseline: a forged choice outside the current catalogue cannot create a link', async () => {
     render(<CaseModal isOpen caseData={createCase()} onClose={vi.fn()} onSave={vi.fn()}/>);await act(async()=>{});const select=screen.getByLabelText('Связанное лицо');const option=document.createElement('option');option.value='client:999';option.textContent='Прежний клиент';select.append(option);fireEvent.change(select,{target:{value:'client:999'}});fireEvent.click(screen.getByRole('button',{name:'Добавить'}));await act(async()=>{});expect(apiService.addCaseRelatedParty).not.toHaveBeenCalled();
   });

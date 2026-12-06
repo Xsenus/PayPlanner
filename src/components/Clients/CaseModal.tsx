@@ -904,7 +904,10 @@ export function CaseModal({
       requireCurrentDocument(document);
       const controller = new AbortController(); fileDownload.current = controller;
       try {
-        const result = await awaitOwnedUiResult(() => apiService.downloadCaseDocument(caseData.id, document.id, { signal: controller.signal }), isCurrent);
+        const result = await awaitOwnedUiResult(() => awaitAbortableRequest(controller,
+          (signal) => apiService.downloadCaseDocument(caseData.id, document.id, { signal }),
+          120_000, 'Не удалось дождаться скачивания документа. Повторите попытку.',
+        ), isCurrent);
         requireCurrentDocument(document);
         downloadBlob(result.blob, result.fileName || document.originalFileName);
       } finally {
