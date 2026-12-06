@@ -73,6 +73,12 @@ jobs:
       - name: Test bounded execution diagnostics
         run: node --test scripts/report-backend-execution.node-tests.mjs
 
+      - name: Fetch the reviewed Andrey migration sources
+        run: |
+          if ! git cat-file -e '2f64e5edadc2deb2f2babca7a3c521d65b684b83^{tree}'; then
+            git fetch --no-tags --depth=1 origin 2f64e5edadc2deb2f2babca7a3c521d65b684b83
+          fi
+
       - name: Test reviewed deployment plan
         run: node --test scripts/prepare-deployment-plan.node-tests.mjs
 
