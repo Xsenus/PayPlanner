@@ -198,8 +198,8 @@ export const internalChatApi = {
   setNoReplyReminder: (messageId: number, enabled: boolean) => chatRequest<InternalChatMessage>(`/messages/${messageId}/no-reply-reminder`, {
     method: 'POST', body: JSON.stringify({ enabled }),
   }),
-  markRead: (threadId: number, messageId?: number) => chatRequest<void>(`/threads/${threadId}/read`, {
-    method: 'POST', body: JSON.stringify({ messageId: messageId ?? null }),
+  markRead: (threadId: number, messageId?: number, signal?: AbortSignal) => chatRequest<void>(`/threads/${threadId}/read`, {
+    method: 'POST', body: JSON.stringify({ messageId: messageId ?? null }), signal,
   }),
   setNotificationMode: (threadId: number, mode: InternalChatNotificationMode) => chatRequest<void>(`/threads/${threadId}/notification-mode`, {
     method: 'PUT', body: JSON.stringify({ mode }),

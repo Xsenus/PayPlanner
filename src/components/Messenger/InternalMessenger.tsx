@@ -397,6 +397,12 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   const scrollIntentRef = useRef<{ mode: 'bottom' | 'preserve' | 'prepend' | 'unread'; height: number; top: number; unreadId?: number } | null>(null);
   const hasLoadedMessagesRef = useRef(false);
   const lastReadMessageIdRef = useRef(thread.lastReadMessageId ?? 0);
+  const readMarkerRequest = useRef<{ controller: AbortController; messageId: number; newerMessageVisible: boolean } | null>(null);
+  const [readMarkerRevision, setReadMarkerRevision] = useState(0);
+  const cancelReadMarker = useCallback(() => {
+    readMarkerRequest.current?.controller.abort();
+    readMarkerRequest.current = null;
+  }, []);
   const initialUnreadCountRef = useRef(thread.unreadCount);
   const firstUnreadMessageIdRef = useRef(thread.firstUnreadMessageId);
   const draftBeforeEditRef = useRef('');
@@ -431,10 +437,11 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       ? { actorId: currentUserId, threadId: thread.id } : null;
     return () => {
       editScopeRef.current = null;
+      cancelReadMarker();
       messagePageRequest.current?.abort();
       messagePageRequest.current = null;
     };
-  }, [currentUserId, thread.id, user?.id]);
+  }, [cancelReadMarker, currentUserId, thread.id, user?.id]);
 
   useEffect(() => {
     lastReadMessageIdRef.current = Math.max(lastReadMessageIdRef.current, thread.lastReadMessageId ?? 0);
@@ -489,48 +496,8 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     return () => { active = false; observer.disconnect(); };
   }, [currentUserId, loading, messages, thread.id]);
 
-  const markLatestReadIfAtBottom = useCallback(() => {
-    const container = messagesContainerRef.current;
-    if (historyAccessDeniedRef.current) return;
-    if (document.visibilityState !== 'visible') return;
-    if (!container || unreadOutsidePage || hasNewer || appliedSearch || authorUserId || dateFrom || dateTo || mentionedMe) return;
-    if (container.scrollHeight - container.scrollTop - container.clientHeight > 96) return;
-    const latestId = messages.at(-1)?.id;
-    if (!latestId || latestId <= lastReadMessageIdRef.current) return;
-    if (typeof IntersectionObserver !== 'undefined' && (visibleLastMessage?.userId !== currentUserId
-      || visibleLastMessage.threadId !== thread.id || visibleLastMessage.messageId !== latestId)) return;
-    const previousReadId = lastReadMessageIdRef.current;
-    const scope = editScopeRef.current;
-    if (!scope) return;
-    lastReadMessageIdRef.current = latestId;
-    void internalChatApi.markRead(thread.id, latestId)
-      .then(() => {
-        if (editScopeRef.current !== scope) return;
-        emitUserNotificationsChanged({ source: 'inbox', reason: 'chat-read' });
-        onThreadChanged?.();
-      })
-      .catch((error: unknown) => {
-        if (editScopeRef.current !== scope) return;
-        if (lastReadMessageIdRef.current === latestId) lastReadMessageIdRef.current = previousReadId;
-        showError(error);
-      });
-  }, [appliedSearch, authorUserId, currentUserId, dateFrom, dateTo, hasNewer, mentionedMe, messages, onThreadChanged, showError, thread.id, unreadOutsidePage, visibleLastMessage]);
-
-  useEffect(() => { markLatestReadIfAtBottom(); }, [markLatestReadIfAtBottom]);
-
-  useEffect(() => {
-    const retryAfterReconnect = () => {
-      if (document.visibilityState === 'visible' && navigator.onLine) markLatestReadIfAtBottom();
-    };
-    window.addEventListener('online', retryAfterReconnect);
-    document.addEventListener('visibilitychange', retryAfterReconnect);
-    return () => {
-      window.removeEventListener('online', retryAfterReconnect);
-      document.removeEventListener('visibilitychange', retryAfterReconnect);
-    };
-  }, [markLatestReadIfAtBottom]);
-
   const resetHistoryView = useCallback(() => {
+    cancelReadMarker();
     loadRequestId.current += 1;
     messagePageRequest.current?.abort();
     setMessagePageError(null);
@@ -540,9 +507,10 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     initialUnreadCountRef.current = 0; firstUnreadMessageIdRef.current = undefined;
     setHasNewer(false); setUnreadOutsidePage(false);
     setHistoryReloadSerial(value => value + 1);
-  }, [currentUserId, thread.id]);
+  }, [cancelReadMarker, currentUserId, thread.id]);
 
   const hideUnavailableHistory = useCallback(() => {
+    cancelReadMarker();
     historyAccessDeniedRef.current = true;
     setHistoryAccessDenied(true);
     const scope = editScopeRef.current;
@@ -576,7 +544,61 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     setLoadingEarlier(false);
     setLoadingNewer(false);
     setMessagePageError(null);
-  }, []);
+  }, [cancelReadMarker]);
+
+  const markLatestReadIfAtBottom = useCallback(() => {
+    const container = messagesContainerRef.current;
+    if (historyAccessDeniedRef.current || document.visibilityState !== 'visible') return;
+    if (!container || unreadOutsidePage || hasNewer || appliedSearch || authorUserId || dateFrom || dateTo || mentionedMe) return;
+    if (container.scrollHeight - container.scrollTop - container.clientHeight > 96) return;
+    const latestId = messages.at(-1)?.id;
+    if (!latestId || latestId <= lastReadMessageIdRef.current) return;
+    if (typeof IntersectionObserver !== 'undefined' && (visibleLastMessage?.userId !== currentUserId
+      || visibleLastMessage.threadId !== thread.id || visibleLastMessage.messageId !== latestId)) return;
+    const scope = editScopeRef.current;
+    if (!scope) return;
+    const pending = readMarkerRequest.current;
+    if (pending) {
+      if (latestId > pending.messageId) pending.newerMessageVisible = true;
+      return;
+    }
+
+    const controller = new AbortController();
+    const request = { controller, messageId: latestId, newerMessageVisible: false };
+    readMarkerRequest.current = request;
+    const isCurrent = () => editScopeRef.current === scope && readMarkerRequest.current === request;
+    void awaitAbortableRequest(controller, signal => internalChatApi.markRead(thread.id, latestId, signal),
+      chatHistoryReadTimeoutMs, 'Не удалось подтвердить отметку «прочитано». Прокрутите чат вниз, чтобы повторить.')
+      .then(() => {
+        if (!isCurrent()) return;
+        lastReadMessageIdRef.current = Math.max(lastReadMessageIdRef.current, latestId);
+        if (request.newerMessageVisible) setReadMarkerRevision(value => value + 1);
+        emitUserNotificationsChanged({ source: 'inbox', reason: 'chat-read' });
+        onThreadChanged?.();
+      })
+      .catch((error: unknown) => {
+        if (!isCurrent()) return;
+        if (isHistoryAccessDenied(error)) hideUnavailableHistory();
+        else showError(error);
+      })
+      .finally(() => {
+        if (readMarkerRequest.current === request) readMarkerRequest.current = null;
+      });
+  }, [appliedSearch, authorUserId, currentUserId, dateFrom, dateTo, hasNewer, hideUnavailableHistory, mentionedMe, messages, onThreadChanged, showError, thread.id, unreadOutsidePage, visibleLastMessage]);
+
+  useEffect(() => { markLatestReadIfAtBottom(); }, [markLatestReadIfAtBottom, readMarkerRevision]);
+
+  useEffect(() => {
+    const retryAfterReconnect = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) markLatestReadIfAtBottom();
+    };
+    window.addEventListener('online', retryAfterReconnect);
+    document.addEventListener('visibilitychange', retryAfterReconnect);
+    return () => {
+      window.removeEventListener('online', retryAfterReconnect);
+      document.removeEventListener('visibilitychange', retryAfterReconnect);
+    };
+  }, [markLatestReadIfAtBottom]);
 
   const loadMessages = useCallback(async (...pageRequest: MessagePageRequest) => {
     if (!editScopeRef.current) return;

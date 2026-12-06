@@ -1346,7 +1346,7 @@ describe('InternalMessenger', () => {
     chatApiMock.openTask.mockResolvedValue({ ...thread, id: 44, kind: 'task', taskJournalItemId: 101, name: 'Задача №101' });
     render(<TaskChatPanel taskId={101} />);
 
-    await waitFor(() => expect(chatApiMock.markRead).toHaveBeenCalledWith(44, 22));
+    await waitFor(() => expect(chatApiMock.markRead).toHaveBeenCalledWith(44, 22, expect.any(AbortSignal)));
     chatApiMock.markRead.mockClear();
     chatApiMock.getMessages.mockClear();
     fireEvent.click(screen.getByRole('button', { name: 'Поиск' }));
@@ -1362,6 +1362,38 @@ describe('InternalMessenger', () => {
     expect(screen.queryByPlaceholderText('Текст сообщения')).toBeNull();
   });
 
+  it.each(['messenger', 'task'] as const)('retries a timed-out read marker on the next scroll: %s', async (host) => {
+    let finish!: () => void;
+    chatApiMock.markRead.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    chatApiMock.openTask.mockResolvedValue({ ...thread, id: 44, kind: 'task', taskJournalItemId: 101, name: 'Задача №101' });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    render(host === 'task' ? <TaskChatPanel taskId={101} /> : <InternalMessenger />);
+    await act(async () => {});
+    expect(chatApiMock.markRead).toHaveBeenCalledOnce();
+    const firstSignal = chatApiMock.markRead.mock.calls[0][2] as AbortSignal;
+    const messages = screen.getByLabelText('Сообщения чата');
+    fireEvent.scroll(messages);
+    expect(chatApiMock.markRead).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(firstSignal.aborted).toBe(true);
+    expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining('Не удалось подтвердить отметку'));
+    await act(async () => { fireEvent.scroll(messages); });
+    expect(chatApiMock.markRead).toHaveBeenCalledTimes(2);
+    expect(chatApiMock.markRead).toHaveBeenLastCalledWith(host === 'task' ? 44 : 12, 22, expect.any(AbortSignal));
+    await act(async () => { finish(); });
+    expect(chatApiMock.markRead).toHaveBeenCalledTimes(2);
+  });
+
+  it('hides the open conversation when the mark-read request loses access', async () => {
+    chatApiMock.markRead.mockRejectedValueOnce(new ApiHttpFailure(403, 'Доступ закрыт'));
+    render(<InternalMessenger />);
+    expect(await screen.findByRole('button', { name: 'Проверить доступ' })).toBeTruthy();
+    expect(screen.queryByText('документ')).toBeNull();
+    fireEvent(window, new Event('online'));
+    expect(chatApiMock.markRead).toHaveBeenCalledOnce();
+  });
+
   it.each(['messenger', 'task'] as const)('retries a failed read marker on the next scroll: %s', async (host) => {
     chatApiMock.markRead.mockRejectedValueOnce(new Error('Сеть недоступна'));
     chatApiMock.openTask.mockResolvedValue({ ...thread, id: 44, kind: 'task', taskJournalItemId: 101, name: 'Задача №101' });
@@ -1370,7 +1402,7 @@ describe('InternalMessenger', () => {
     await waitFor(() => expect(toastMock.error).toHaveBeenCalled());
     fireEvent.scroll(screen.getByLabelText('Сообщения чата'));
     await waitFor(() => expect(chatApiMock.markRead).toHaveBeenCalledTimes(2));
-    expect(chatApiMock.markRead).toHaveBeenLastCalledWith(host === 'task' ? 44 : 12, 22);
+    expect(chatApiMock.markRead).toHaveBeenLastCalledWith(host === 'task' ? 44 : 12, 22, expect.any(AbortSignal));
   });
 
   it.each(['messenger', 'task'] as const)('retries a failed read marker when network returns: %s', async (host) => {
@@ -1380,7 +1412,7 @@ describe('InternalMessenger', () => {
     await waitFor(() => expect(toastMock.error).toHaveBeenCalled());
     fireEvent(window, new Event('online'));
     await waitFor(() => expect(chatApiMock.markRead).toHaveBeenCalledTimes(2));
-    expect(chatApiMock.markRead).toHaveBeenLastCalledWith(host === 'task' ? 44 : 12, 22);
+    expect(chatApiMock.markRead).toHaveBeenLastCalledWith(host === 'task' ? 44 : 12, 22, expect.any(AbortSignal));
   });
 
   it('does not retry a read marker on reconnect while viewing older messages', async () => {
@@ -1422,7 +1454,7 @@ describe('InternalMessenger', () => {
       expect(chatApiMock.markRead).not.toHaveBeenCalled();
       visibility.mockReturnValue('visible');
       fireEvent(document, new Event('visibilitychange'));
-      await waitFor(() => expect(chatApiMock.markRead).toHaveBeenCalledWith(host === 'task' ? 44 : 12, 22));
+      await waitFor(() => expect(chatApiMock.markRead).toHaveBeenCalledWith(host === 'task' ? 44 : 12, 22, expect.any(AbortSignal)));
     } finally {
       visibility.mockRestore();
     }
@@ -1430,7 +1462,7 @@ describe('InternalMessenger', () => {
 
   it('keeps a new message unread when realtime refresh occurs in a hidden tab', async () => {
     render(<InternalMessenger />);
-    await waitFor(() => expect(chatApiMock.markRead).toHaveBeenCalledWith(12, 22));
+    await waitFor(() => expect(chatApiMock.markRead).toHaveBeenCalledWith(12, 22, expect.any(AbortSignal)));
     const visibility = vi.spyOn(document, 'visibilityState', 'get');
     try {
       visibility.mockReturnValue('hidden');
@@ -1441,7 +1473,7 @@ describe('InternalMessenger', () => {
       expect(chatApiMock.markRead).toHaveBeenCalledTimes(1);
       visibility.mockReturnValue('visible');
       fireEvent(document, new Event('visibilitychange'));
-      await waitFor(() => expect(chatApiMock.markRead).toHaveBeenLastCalledWith(12, 23));
+      await waitFor(() => expect(chatApiMock.markRead).toHaveBeenLastCalledWith(12, 23, expect.any(AbortSignal)));
     } finally {
       visibility.mockRestore();
     }
@@ -1466,7 +1498,7 @@ describe('InternalMessenger', () => {
       await act(async () => notify([{ target: observed.at(-1)!, isIntersecting: false, intersectionRatio: 0 } as IntersectionObserverEntry], {} as IntersectionObserver));
       expect(chatApiMock.markRead).not.toHaveBeenCalled();
       await act(async () => notify([{ target: observed.at(-1)!, isIntersecting: true, intersectionRatio: 1 } as IntersectionObserverEntry], {} as IntersectionObserver));
-      await waitFor(() => expect(chatApiMock.markRead).toHaveBeenCalledWith(host === 'task' ? 44 : 12, 22));
+      await waitFor(() => expect(chatApiMock.markRead).toHaveBeenCalledWith(host === 'task' ? 44 : 12, 22, expect.any(AbortSignal)));
     } finally {
       vi.unstubAllGlobals();
     }
