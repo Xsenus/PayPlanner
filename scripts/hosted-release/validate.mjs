@@ -8,7 +8,7 @@ const prerequisites = ['frontend', 'frontend-integration', 'backend-format', 'ba
 const outputs = Object.freeze({
   'frontend-artifact-id': 'frontend',
   'frontend-sha': 'frontend',
-  'backend-key': 'backend-build',
+  'backend-hosted-artifact-id': 'backend-build',
   'backend-sha': 'backend-build',
   'manifest-sha': 'backend-build',
   'sdk-version': 'backend-build',
@@ -70,10 +70,32 @@ function verifyHostedCall(workflow, jobs) {
   assert.equal(workflow.env.PayPlannerSkipMigrationsBuild, undefined);
 }
 
-function checkCachedTransfer(job, name, path, key) {
-  const receipt = step(job, name);
-  assert.equal(receipt.uses, 'actions/cache/restore@v5');
-  assert.deepEqual({ ...receipt.with }, { path, key, 'fail-on-cache-miss': true }, 'Restore only the exact producer key');
+function checkArtifactProducer(job, name, id, artifactName, path) {
+  const upload = step(job, name);
+  assert.equal(upload.id, id);
+  assert.equal(upload.uses, 'actions/upload-artifact@v6');
+  assert.deepEqual({ ...upload.with }, {
+    name: artifactName + '-' + expression('github.run_attempt'),
+    path,
+    'if-no-files-found': 'error',
+    'compression-level': '0',
+    'retention-days': '3',
+  });
+}
+
+function checkArtifactDownload(job, kind, name, artifact, verifyName) {
+  const idCheck = step(job, 'Verify exact ' + kind + ' artifact ID');
+  const variable = kind.toUpperCase() + '_ARTIFACT_ID';
+  assert.deepEqual({ ...idCheck.env }, { [variable]: expression(artifact) });
+  assert.equal(idCheck.run, 'node scripts/hosted-release/transfer.mjs verify-artifact-id "$' + variable + '"');
+
+  const download = step(job, name);
+  assert.equal(download.uses, 'actions/download-artifact@v7');
+  assert.deepEqual({ ...download.with }, {
+    'artifact-ids': expression(artifact), path: '.',
+  }, 'Download one artifact from this run by its producer ID');
+  assert.equal(job.steps.indexOf(idCheck) + 1, job.steps.indexOf(download));
+  assert.equal(job.steps.indexOf(download) + 1, job.steps.indexOf(step(job, verifyName)));
 }
 
 export function validateHostedRelease({ entry, checks, shard, legacy }) {
@@ -124,10 +146,13 @@ export function validateHostedRelease({ entry, checks, shard, legacy }) {
     'node scripts/hosted-release/transfer.mjs verify frontend.tar.gz "$FRONTEND_SHA"');
   requireCommand(guarded.frontend, 'Retain frontend under the private typed artifact contract',
     'node scripts/xsenus-artifact-store.mjs put --kind frontend --source frontend.tar.gz --retention-days 3');
-  checkCachedTransfer(guarded['backend-build'], 'Restore only the original backend archive for this run',
-    'backend.tar.gz', expression('needs.backend-format.outputs.backend-key'));
-  assert.match(step(guarded['backend-build'], 'Verify the producer SHA-256 before retaining the backend archive').run,
-    /node scripts\/hosted-release\/transfer\.mjs verify backend\.tar\.gz "\$EXPECTED_SHA256"$/);
+  const retainBackend = 'Verify the producer SHA-256 before retaining the backend archive';
+  const backendTransfer = guarded['backend-build'];
+  checkArtifactDownload(backendTransfer, 'backend', 'Import the backend archive from this release run',
+    'needs.backend-format.outputs.backend-hosted-artifact-id', retainBackend);
+  assert.equal(backendTransfer.env.EXPECTED_SHA256, expression('needs.backend-format.outputs.backend-sha'));
+  requireCommand(backendTransfer, retainBackend,
+    'node scripts/hosted-release/transfer.mjs verify backend.tar.gz "$EXPECTED_SHA256"');
   requireCommand(guarded['backend-build'], 'Retain backend under the private typed artifact contract',
     'node scripts/xsenus-artifact-store.mjs put --kind backend --source backend.tar.gz --retention-days 3');
 
@@ -158,9 +183,9 @@ export function validateHostedRelease({ entry, checks, shard, legacy }) {
         shard: Array.from({ length: shardCount }, (_, index) => String(index)),
       });
       assert.equal(job.uses, './.github/workflows/release-shard.yml');
-      assert.deepEqual(Object.keys(job.with).sort(), ['manifest-sha', 'runtime-key', 'runtime-sha', 'sdk-version', 'shard']);
+      assert.deepEqual(Object.keys(job.with).sort(), ['manifest-sha', 'runtime-artifact-id', 'runtime-sha', 'sdk-version', 'shard']);
       assert.equal(job.with.shard, expression('matrix.shard'));
-      for (const field of ['runtime-key', 'runtime-sha', 'manifest-sha', 'sdk-version']) {
+      for (const field of ['runtime-artifact-id', 'runtime-sha', 'manifest-sha', 'sdk-version']) {
         assert.equal(job.with[field], expression(`needs.backend-build.outputs.${field}`));
       }
     } else {
@@ -172,7 +197,29 @@ export function validateHostedRelease({ entry, checks, shard, legacy }) {
   assert.equal(shard.jobs.shard.defaults.run.shell, 'bash');
   assert.equal(shard.jobs.shard['timeout-minutes'], '300');
   requireCommand(shard.jobs.shard, 'Run exact backend test shard', 'bash scripts/hosted-release/run.sh shard "$SHARD"');
-  checkCachedTransfer(shard.jobs.shard, 'Restore exact compiled test runtime', 'test-runtime.tar.gz', expression('inputs.runtime-key'));
+  const producer = hosted['backend-build'];
+  checkArtifactProducer(producer, 'Retain compiled test runtime for the current run', 'runtime-upload', 'test-runtime', 'test-runtime.tar.gz');
+  checkArtifactProducer(producer, 'Retain backend release archive for the current run', 'backend-upload', 'backend', 'backend.tar.gz');
+  requireCommand(producer, 'Record exact runtime SHA-256', 'node scripts/hosted-release/transfer.mjs seal test-runtime.tar.gz');
+  requireCommand(producer, 'Record exact backend SHA-256', 'node scripts/hosted-release/transfer.mjs seal backend.tar.gz');
+  assert.equal(producer.outputs['runtime-artifact-id'], expression('steps.runtime-upload.outputs.artifact-id'));
+  assert.equal(producer.outputs['backend-hosted-artifact-id'], expression('steps.backend-upload.outputs.artifact-id'));
+  assert.equal(producer.outputs['runtime-sha'], expression('steps.runtime.outputs.sha256'));
+  assert.equal(producer.outputs['backend-sha'], expression('steps.backend.outputs.sha256'));
+
+  for (const [job, source] of [
+    [shard.jobs.shard, 'inputs'],
+    [hosted['backend-union'], 'needs.backend-build.outputs'],
+    [hosted['backend-browser'], 'needs.backend-build.outputs'],
+  ]) {
+    checkArtifactDownload(job, 'runtime', 'Download exact compiled test runtime',
+      source + '.runtime-artifact-id', 'Verify and unpack compiled test runtime');
+    const env = job === shard.jobs.shard ? shard.env : job.env;
+    assert.equal(env.EXPECTED_SHA256, expression(source + '.runtime-sha'));
+    assert.equal(env.EXPECTED_MANIFEST_SHA, expression(source + '.manifest-sha'));
+    assert.equal(env.EXPECTED_SDK_VERSION, expression(source + '.sdk-version'));
+    requireCommand(job, 'Verify and unpack compiled test runtime', 'bash scripts/hosted-release/run.sh unpack-runtime');
+  }
   requireCommand(hosted['backend-browser'], 'Verify restored CRM through HTTP and browser', 'bash scripts/hosted-release/run.sh restored');
   requireCommand(hosted['linux-filesystem'], 'Run the exact Linux installer tests on isolated fixtures', 'bash scripts/hosted-release/run.sh linux');
   assert.equal(shard.on.workflow_call.inputs['artifact-prefix'].default, 'backend-shard');
@@ -220,8 +267,13 @@ export function validateHostedRelease({ entry, checks, shard, legacy }) {
     assert.equal(checks.on.workflow_call.outputs[name].value, expression(`jobs.${producer}.outputs.${name}`));
   }
   assert.equal(hosted.package.outputs['package-manifest-sha'], expression('steps.package.outputs.sha256'));
-  assert.ok(step(hosted.package, 'Verify the original release archives and assemble the package').run.includes(
-    'node scripts/prepare-deployment-package.mjs out "$GITHUB_SHA"'));
+  const assemble = 'Verify the original release archives and assemble the package';
+  checkArtifactDownload(hosted.package, 'backend', 'Download exact backend release archive',
+    'needs.backend-build.outputs.backend-hosted-artifact-id', assemble);
+  assert.equal(hosted.package.env.BACKEND_SHA, expression('needs.backend-build.outputs.backend-sha'));
+  const packageCommand = step(hosted.package, assemble).run;
+  assert.match(packageCommand, /^node scripts\/hosted-release\/transfer\.mjs verify frontend\.tar\.gz "\$FRONTEND_SHA"\nnode scripts\/hosted-release\/transfer\.mjs verify backend\.tar\.gz "\$BACKEND_SHA"\n/);
+  assert.ok(packageCommand.includes('node scripts/prepare-deployment-package.mjs out "$GITHUB_SHA"'));
   const artifacts = ['Download backend artifact', 'Download frontend artifact']
     .map(name => step(delivery, name).env.EXPECTED_ARTIFACT_ID);
   return { valid: true, gates: ['frontend', 'backend-format', 'backend'],
