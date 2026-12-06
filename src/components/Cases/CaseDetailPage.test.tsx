@@ -5384,7 +5384,9 @@ describe('CaseDetailPage', () => {
     });
     expect(createUrl).not.toHaveBeenCalledWith(lateBlob);
     expect(createUrl).not.toHaveBeenCalledWith(currentBlob);
-    const fileDownloads = () => click.mock.contexts.filter(anchor => ['old.pdf', 'Исковое заявление.pdf'].includes(anchor.download));
+    const fileDownloads = () => click.mock.contexts.filter(anchor =>
+      anchor instanceof HTMLAnchorElement && ['old.pdf', 'Исковое заявление.pdf'].includes(anchor.download),
+    );
     expect(fileDownloads()).toHaveLength(0);
     expect(request).toHaveBeenCalledOnce();
 
