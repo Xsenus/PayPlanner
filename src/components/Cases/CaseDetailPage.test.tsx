@@ -18,6 +18,19 @@ import { CaseDetailPage, CourtSourceProvenance, type CaseDetailNavigation } from
 const detailAuth = vi.hoisted(() => ({ user: { id: 7, role: { id: 10 } } }));
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => detailAuth }));
 
+function mockWorkOrderPrintTab() {
+  const tab = {
+    opener: window as Window | null,
+    document: document.implementation.createHTMLDocument(),
+    location: { replace: vi.fn() },
+    close: vi.fn(),
+    closed: false,
+  };
+  const open = vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window);
+  onTestFinished(() => open.mockRestore());
+  return { tab, open };
+}
+
 function createJournalEvent(overrides: Partial<ClientCaseCourtEvent> = {}): ClientCaseCourtEvent {
   return { id: 80, clientCaseId: 15, eventType: 'hearing', eventTypeLabel: 'Заседание', title: 'Заседание',
     scheduledAt: '2026-10-12T09:30:00Z', allDay: false, courtInstance: 'first', courtInstanceLabel: 'Первая инстанция',
@@ -4154,7 +4167,7 @@ describe('CaseDetailPage', () => {
     ]);
     const createObjectUrl = vi.fn(() => 'blob:case-work-order');
     const revokeObjectUrl = vi.fn();
-    const openSpy = vi.spyOn(window, 'open').mockReturnValue(window);
+    const { tab, open } = mockWorkOrderPrintTab();
     Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectUrl });
     Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeObjectUrl });
 
@@ -4171,10 +4184,87 @@ describe('CaseDetailPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Печать' }));
 
     await waitFor(() => {
-      expect(apiService.getCaseWorkOrderPrintHtml).toHaveBeenCalledWith(15);
+      expect(apiService.getCaseWorkOrderPrintHtml).toHaveBeenCalledWith(15, expect.any(AbortSignal));
       expect(createObjectUrl).toHaveBeenCalledTimes(1);
-      expect(openSpy).toHaveBeenCalledWith('blob:case-work-order', '_blank', 'noopener,noreferrer');
+      expect(open).toHaveBeenCalledWith('', '_blank');
+      expect(open.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(apiService.getCaseWorkOrderPrintHtml).mock.invocationCallOrder[0]);
+      expect(tab.opener).toBeNull();
+      expect(tab.location.replace).toHaveBeenCalledWith('blob:case-work-order');
+      expect(tab.close).not.toHaveBeenCalled();
     });
+  });
+
+  it.each(['timeout', 'closed tab', 'access change', 'leave tab'] as const)(
+    'discards a pending work order print on %s and can print again',
+    async (boundary) => {
+      vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue({
+        id: 31, clientCaseId: 15, title: 'Предварительный расчет', status: 'draft',
+        statusLabel: 'Черновик', currency: 'RUB', totalAmount: 0, items: [],
+      });
+      let finishFirst!: (html: string) => void;
+      vi.mocked(apiService.getCaseWorkOrderPrintHtml)
+        .mockReturnValueOnce(new Promise(resolve => { finishFirst = resolve; }));
+      const first = mockWorkOrderPrintTab();
+      const props = { caseId: 15, onBack: vi.fn(), caseAccessKey: 'first' };
+      window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'workOrder' }));
+      const view = render(<CaseDetailPage {...props} />);
+      const print = await screen.findByRole('button', { name: 'Печать' });
+      vi.useFakeTimers();
+      try {
+        fireEvent.click(print);
+        fireEvent.click(print);
+        expect(vi.mocked(apiService.getCaseWorkOrderPrintHtml)).toHaveBeenCalledOnce();
+        const signal = vi.mocked(apiService.getCaseWorkOrderPrintHtml).mock.calls[0][1];
+        expect(signal?.aborted).toBe(false);
+        if (boundary === 'timeout') {
+          await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+          expect(screen.getByText(/Заказ-наряд не успел подготовиться к печати/)).toBeTruthy();
+        } else if (boundary === 'closed tab') {
+          first.tab.closed = true;
+          await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+        } else if (boundary === 'access change') {
+          view.rerender(<CaseDetailPage {...props} caseAccessKey="second" />);
+        } else {
+          fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
+        }
+        expect(signal?.aborted).toBe(true);
+        await act(async () => { finishFirst('<p>Просроченная форма</p>'); });
+        expect(first.tab.location.replace).not.toHaveBeenCalled();
+        expect(first.tab.close).toHaveBeenCalledTimes(boundary === 'closed tab' ? 0 : 1);
+      } finally {
+        vi.useRealTimers();
+      }
+      first.open.mockRestore();
+      const retry = mockWorkOrderPrintTab();
+      if (boundary === 'leave tab') fireEvent.click(screen.getByRole('button', { name: 'Заказ-наряд' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Печать' }));
+      await waitFor(() => expect(retry.tab.location.replace).toHaveBeenCalledOnce());
+      expect(apiService.getCaseWorkOrderPrintHtml).toHaveBeenCalledTimes(2);
+      expect(apiService.generateCaseWorkOrderDocument).not.toHaveBeenCalled();
+    },
+  );
+
+  it('downloads the work order print form when the browser blocks its tab', async () => {
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue({
+      id: 31, clientCaseId: 15, title: 'Предварительный расчет', status: 'draft',
+      statusLabel: 'Черновик', currency: 'RUB', totalAmount: 0, items: [],
+    });
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    const downloads: Array<{ name: string; url: string }> = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      downloads.push({ name: this.download, url: this.href });
+    });
+    const objectUrl = vi.fn(() => 'blob:work-order-fallback');
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: objectUrl });
+    onTestFinished(() => { open.mockRestore(); click.mockRestore(); });
+    window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'workOrder' }));
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Печать' }));
+    await waitFor(() => expect(downloads).toEqual([{ name: 'case-15-work-order.html', url: 'blob:work-order-fallback' }]));
+    expect(objectUrl).toHaveBeenCalledOnce();
+    expect(apiService.getCaseWorkOrderPrintHtml).toHaveBeenCalledOnce();
+    expect(apiService.generateCaseWorkOrderDocument).not.toHaveBeenCalled();
   });
 
   it('locks work order editing after approval', async () => {

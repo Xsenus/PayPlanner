@@ -8421,8 +8421,8 @@ export class ApiService {
     });
   }
 
-  async getCaseWorkOrderPrintHtml(caseId: number) {
-    return this.request<string>(`/v2/cases/${caseId}/work-order/print`);
+  async getCaseWorkOrderPrintHtml(caseId: number, signal?: AbortSignal) {
+    return this.request<string>(`/v2/cases/${caseId}/work-order/print`, { signal, cache: 'no-store', expectedStatus: 200 });
   }
 
   async generateCaseWorkOrderDocument(caseId: number, signal?: AbortSignal) {

@@ -1785,7 +1785,6 @@ function CaseDetailScreen({
   const [deletingWorkOrder, setDeletingWorkOrder] = useState(false);
   const [savingWorkOrderItem, setSavingWorkOrderItem] = useState(false);
   const [deletingWorkOrderItemId, setDeletingWorkOrderItemId] = useState<number | null>(null);
-  const [printingWorkOrder, setPrintingWorkOrder] = useState(false);
   const documentGenerationRequest = useRef<AbortController | null>(null);
   const [workOrderApprovalAction, setWorkOrderApprovalAction] = useState<'submit' | 'approve' | 'revision' | null>(null);
   const [workOrderApprovalComment, setWorkOrderApprovalComment] = useState('');
@@ -1818,6 +1817,21 @@ function CaseDetailScreen({
   useEffect(() => () => documentGenerationRequest.current?.abort(), [childCaseOwner.scope]);
   const participantDeletePrompt = useRef<AbortController | null>(null);
   useEffect(() => () => participantDeletePrompt.current?.abort(), [childCaseOwner.scope]);
+  const workOrderPrintOwner = useDocumentDeliveryOwner(JSON.stringify([screenOwner.scope, activeTab, editPageOpen]));
+  const pendingWorkOrderPrint = useRef<{ controller: AbortController; tab: Window | null } | null>(null);
+  useEffect(() => {
+    const cancel = () => {
+      const pending = pendingWorkOrderPrint.current;
+      pendingWorkOrderPrint.current = null;
+      pending?.controller.abort();
+      if (pending?.tab && !pending.tab.closed) pending.tab.close();
+    };
+    window.addEventListener('pagehide', cancel);
+    return () => {
+      window.removeEventListener('pagehide', cancel);
+      cancel();
+    };
+  }, [workOrderPrintOwner.scope]);
   const documentReadOwner = useDocumentDeliveryOwner(JSON.stringify(['case-document-content', screenOwner.scope, editPageOpen]));
   const documentContentRead = useRef<AbortController | null>(null);
   const documentDeletePrompt = useRef<AbortController | null>(null);
@@ -4217,30 +4231,60 @@ function CaseDetailScreen({
   };
 
   const printWorkOrder = async () => {
-    if (!caseItem || !workOrder?.id) return;
-
-    setPrintingWorkOrder(true);
+    const screen = captureScreen();
+    if (!screen || !caseReadConfirmed.current || !caseItem
+      || caseItem.id !== caseId || workOrder?.clientCaseId !== caseId || !workOrder.id) return;
+    const operation = workOrderPrintOwner.begin('work-order:print');
+    if (!operation) return;
+    const controller = new AbortController();
+    const isCurrent = () => operation.isCurrent() && screen.isCurrent() && caseReadConfirmed.current;
+    let closeCheck: number | undefined;
     setError(null);
     setNotice(null);
     try {
-      const html = await apiService.getCaseWorkOrderPrintHtml(caseItem.id);
+      const tab = window.open('', '_blank');
+      pendingWorkOrderPrint.current = { controller, tab };
+      if (tab) {
+        tab.opener = null;
+        tab.document.title = 'Подготовка заказ-наряда к печати';
+        tab.document.body.textContent = 'Подготавливаем заказ-наряд к печати…';
+        closeCheck = window.setInterval(() => {
+          if (tab.closed) controller.abort();
+        }, 500);
+      }
+      const html = await awaitAbortableRequest(controller,
+        signal => apiService.getCaseWorkOrderPrintHtml(caseId, signal), 60_000,
+        'Заказ-наряд не успел подготовиться к печати. Нажмите «Печать» ещё раз.',
+      );
+      if (!isCurrent() || tab?.closed) return;
+      if (typeof html !== 'string' || !html.trim()) throw new Error('Сервер не вернул печатную форму заказ-наряда.');
       const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
       const url = URL.createObjectURL(blob);
-      const opened = window.open(url, '_blank', 'noopener,noreferrer');
-      if (!opened) {
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      if (tab) {
+        tab.location.replace(url);
+      } else {
         const link = window.document.createElement('a');
         link.href = url;
-        link.download = `case-${caseItem.id}-work-order.html`;
+        link.download = `case-${caseId}-work-order.html`;
         window.document.body.appendChild(link);
         link.click();
         link.remove();
       }
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      pendingWorkOrderPrint.current = null;
       setNotice('Печатная форма заказ-наряда подготовлена.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось подготовить печатную форму заказ-наряда.');
+      if (isCurrent() && !(err instanceof DOMException && err.name === 'AbortError')) {
+        setError(extractDisplayErrorMessage(err, 'Не удалось подготовить печатную форму заказ-наряда.'));
+      }
     } finally {
-      setPrintingWorkOrder(false);
+      window.clearInterval(closeCheck);
+      const pending = pendingWorkOrderPrint.current;
+      if (pending?.controller === controller) {
+        pendingWorkOrderPrint.current = null;
+        if (pending.tab && !pending.tab.closed) pending.tab.close();
+      }
+      operation.finish();
     }
   };
 
@@ -5201,7 +5245,7 @@ function CaseDetailScreen({
               creatingInvoice={childCaseOwner.kind === 'work-order:invoice'}
               creatingAct={childCaseOwner.kind === 'work-order:act'}
               creatingContract={childCaseOwner.kind === 'work-order:contract'}
-              printing={printingWorkOrder}
+              printing={workOrderPrintOwner.busy}
               generatingDocument={childCaseOwner.kind === 'work-order:generate'}
               approvalAction={workOrderApprovalAction}
               approvalComment={workOrderApprovalComment}
