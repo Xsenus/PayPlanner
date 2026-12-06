@@ -639,6 +639,8 @@ internal sealed class SyntheticWritableBackendProcess : IAsyncDisposable
         foreach (var (key, value) in inherited)
             if (new[] { "PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramFiles(x86)", "USERPROFILE", "HOME", "XDG_CACHE_HOME", "PLAYWRIGHT_BROWSERS_PATH" }
                 .Contains(key, StringComparer.OrdinalIgnoreCase)) start.Environment[key] = value;
+        // The isolated browser must be able to save the same Unicode filenames as the application.
+        if (OperatingSystem.IsLinux()) start.Environment["LC_ALL"] = "C.UTF-8";
         // These scenarios qualify the release UI against the production-mode API.
         // Keep development-only StrictMode mount repetitions out of this profile.
         start.Environment["NODE_ENV"] = "production";
