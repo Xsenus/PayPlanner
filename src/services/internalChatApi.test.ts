@@ -11,6 +11,16 @@ vi.mock('./api', async (importOriginal) => ({
 }));
 vi.mock('./apiTransport', () => ({ apiFetch: fetchMock }));
 
+it('passes the history page cursor, search and abort signal to the chat request', async () => {
+  fetchMock.mockReset();
+  const page = { items: [], hasMore: false };
+  fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => page });
+  const controller = new AbortController();
+  expect(await internalChatApi.getMessages(12, { beforeId: 25, search: 'draft', signal: controller.signal })).toEqual(page);
+  expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/api/internal-chat/threads/12/messages?beforeId=25&search=draft',
+    expect.objectContaining({ signal: controller.signal }));
+});
+
 describe('internalChatApi.sendMessage', () => {
   beforeEach(() => {
     fetchMock.mockReset();

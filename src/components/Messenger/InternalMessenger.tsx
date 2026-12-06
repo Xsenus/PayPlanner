@@ -220,6 +220,7 @@ const chatAttachmentDownloadTimeoutMs = 120_000;
 const chatTextSendTimeoutMs = 30_000;
 const chatAttachmentSendBaseTimeoutMs = 120_000;
 const chatAttachmentSendBytesPerSecond = 128 * 1024;
+const chatHistoryReadTimeoutMs = 10_000;
 
 function ChatAttachment({ attachment, mine }: { attachment: InternalChatMessage['attachments'][number]; mine: boolean }) {
   const isImage = attachment.contentType.startsWith('image/');
@@ -327,6 +328,14 @@ interface ConversationProps {
   onOpenTask?: (taskId: number) => void;
 }
 
+type MessagePageRequest = [
+  beforeId?: number,
+  appendEarlier?: boolean,
+  afterId?: number,
+  replaceWithUnread?: boolean,
+  forceBottom?: boolean,
+];
+
 function ChatConversation({ thread, people, currentUserId, compact = false, onBack, onThreadChanged, onMembershipChanged, onOpenTask }: ConversationProps) {
   const { user, isAdmin } = useAuth();
   const permissions = useRolePermissions(user?.role?.id);
@@ -337,6 +346,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   const [loading, setLoading] = useState(true);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [loadingNewer, setLoadingNewer] = useState(false);
+  const [messagePageError, setMessagePageError] = useState<{ text: string; page: MessagePageRequest } | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [hasNewer, setHasNewer] = useState(false);
   const [unreadOutsidePage, setUnreadOutsidePage] = useState(false);
@@ -399,6 +409,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   const [initialSendKey, setInitialSendKey] = useState(() => readPendingChatSend(currentUserId, thread.id)?.id ?? null);
   const [sendStatusRevision, setSendStatusRevision] = useState(0);
   const loadRequestId = useRef(0);
+  const messagePageRequest = useRef<AbortController | null>(null);
   const threadMemberIdsKey = `${(thread.memberUserIds ?? []).join(',')}|${(thread.guestUserIds ?? []).join(',')}`;
   const peopleById = useMemo(() => new Map(people.map((person) => [person.id, person])), [people]);
   const otherMemberNames = (thread.memberUserIds ?? [])
@@ -411,7 +422,11 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   useLayoutEffect(() => {
     editScopeRef.current = user?.id === currentUserId && currentUserId > 0
       ? { actorId: currentUserId, threadId: thread.id } : null;
-    return () => { editScopeRef.current = null; };
+    return () => {
+      editScopeRef.current = null;
+      messagePageRequest.current?.abort();
+      messagePageRequest.current = null;
+    };
   }, [currentUserId, thread.id, user?.id]);
 
   useEffect(() => {
@@ -509,6 +524,8 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
 
   const resetHistoryView = useCallback(() => {
     loadRequestId.current += 1;
+    messagePageRequest.current?.abort();
+    setMessagePageError(null);
     editRevisionRef.current += 1;
     setReplyTo(null); setRestoredReplyId(readPendingChatSend(currentUserId, thread.id)?.replyToId ?? null); setActionsFor(null); setMessages([]);
     hasLoadedMessagesRef.current = false;
@@ -517,14 +534,20 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     setHistoryReloadSerial(value => value + 1);
   }, [currentUserId, thread.id]);
 
-  const loadMessages = useCallback(async (beforeId?: number, appendEarlier = false, afterId?: number, replaceWithUnread = false, forceBottom = false) => {
+  const loadMessages = useCallback(async (...pageRequest: MessagePageRequest) => {
+    if (!editScopeRef.current) return;
+    const [beforeId, appendEarlier = false, afterId, replaceWithUnread = false, forceBottom = false] = pageRequest;
     const requestId = ++loadRequestId.current;
+    messagePageRequest.current?.abort();
+    const controller = new AbortController();
+    messagePageRequest.current = controller;
     const container = messagesContainerRef.current;
+    setMessagePageError(null);
     if (appendEarlier) setLoadingEarlier(true);
     else if (afterId !== undefined) setLoadingNewer(true);
     else if (!hasLoadedMessagesRef.current) setLoading(true);
     try {
-      const page = await internalChatApi.getMessages(thread.id, {
+      const page = await awaitAbortableRequest(controller, signal => internalChatApi.getMessages(thread.id, {
         beforeId,
         afterId,
         search: appliedSearch || undefined,
@@ -532,7 +555,8 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
         from: dateFrom ? new Date(`${dateFrom}T00:00:00`).toISOString() : undefined,
         to: dateTo ? new Date(`${dateTo}T23:59:59.999`).toISOString() : undefined,
         mentionedMe,
-      });
+        signal,
+      }), chatHistoryReadTimeoutMs, 'Чат долго не отвечает.');
       if (requestId !== loadRequestId.current) return;
       const revision = page.historyVisibilityRevision;
       const cutoff = page.historyHiddenThroughMessageId ?? null;
@@ -592,15 +616,18 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       else if (afterId !== undefined) setHasNewer(Boolean(page.hasNewer));
       else if (!appendEarlier && (isFiltered || forceBottom)) setHasNewer(false);
     } catch (error) {
-      if (requestId === loadRequestId.current) toast.error(errorMessage(error));
+      if (messagePageRequest.current === controller && requestId === loadRequestId.current) {
+        setMessagePageError({ text: errorMessage(error), page: pageRequest });
+      }
     } finally {
-      if (requestId === loadRequestId.current) {
+      if (messagePageRequest.current === controller && requestId === loadRequestId.current) {
+        messagePageRequest.current = null;
         setLoading(false);
         setLoadingEarlier(false);
         setLoadingNewer(false);
       }
     }
-  }, [appliedSearch, authorUserId, currentUserId, dateFrom, dateTo, mentionedMe, resetHistoryView, thread.id, toast]);
+  }, [appliedSearch, authorUserId, currentUserId, dateFrom, dateTo, mentionedMe, resetHistoryView, thread.id]);
 
   useEffect(() => {
     setMemberUserIds(threadMemberIdsKey.split('|')[0].split(',').filter(Boolean).map(Number));
@@ -1027,11 +1054,17 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
         </div>
       ) : null}
 
+      {messagePageError ? (
+        <div role="alert" className="shrink-0 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          {messagePageError.text}{' '}
+          <button type="button" onClick={() => void loadMessages(...messagePageError.page)} className="font-semibold underline">Повторить загрузку сообщений</button>
+        </div>
+      ) : null}
       <div className="relative min-h-0 flex-1">
       <div ref={messagesContainerRef} onScroll={handleMessagesScroll} aria-label="Сообщения чата" className={`h-full min-h-0 overflow-y-auto bg-slate-50/60 p-3 ${compact ? 'max-h-[420px]' : ''}`}>
         {unreadOutsidePage ? <button type="button" onClick={() => void loadMessages(undefined, false, lastReadMessageIdRef.current, true)} className="mx-auto mb-3 block rounded-full border border-blue-200 bg-blue-50 px-4 py-1.5 text-xs font-semibold text-blue-700">К первому непрочитанному</button> : null}
         {hasMore ? <button type="button" disabled={loadingEarlier} onClick={() => void loadMessages(messages[0]?.id, true)} className="mx-auto mb-3 block rounded-full border border-slate-200 bg-white px-4 py-1.5 text-xs font-semibold text-slate-600">{loadingEarlier ? 'Загрузка...' : 'Показать более ранние'}</button> : null}
-        {loading ? <div className="flex h-full items-center justify-center text-sm text-slate-500"><Loader2 className="mr-2 h-4 w-4 animate-spin" />Загружаем сообщения</div> : messages.length === 0 ? <div className="flex h-full min-h-48 items-center justify-center text-sm text-slate-500">Сообщений пока нет. Начните обсуждение.</div> : groupedMessages.map((group) => (
+        {loading ? <div className="flex h-full items-center justify-center text-sm text-slate-500"><Loader2 className="mr-2 h-4 w-4 animate-spin" />Загружаем сообщения</div> : messages.length === 0 && !messagePageError ? <div className="flex h-full min-h-48 items-center justify-center text-sm text-slate-500">Сообщений пока нет. Начните обсуждение.</div> : groupedMessages.map((group) => (
           <div key={group.day}>
             <div className="sticky top-0 z-10 mx-auto my-3 w-fit rounded-full bg-white/95 px-3 py-1 text-[11px] font-semibold text-slate-500 shadow-sm ring-1 ring-slate-200">{formatDay(group.items[0].createdAt)}</div>
             <div className="space-y-2">

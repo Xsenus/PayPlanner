@@ -1556,8 +1556,54 @@ describe('InternalMessenger', () => {
     fireEvent.change(screen.getByPlaceholderText('Текст сообщения'), { target: { value: 'Найдено' } });
     fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
     expect(await screen.findByText('Найдено')).toBeTruthy();
+    expect(chatApiMock.getMessages.mock.calls[0][1].signal.aborted).toBe(true);
     await act(async () => { resolveInitial({ items: [{ ...message, text: 'Старое' }], hasMore: false, nextBeforeId: 22 }); });
     expect(screen.queryByText('Старое')).toBeNull();
     expect(chatApiMock.markRead).not.toHaveBeenCalled();
+  });
+
+  it('retries the same earlier page after a timeout and keeps the open history', async () => {
+    const older = { ...message, id: 21, text: 'Предыдущее сообщение' };
+    let finishPrevious!: (value: unknown) => void;
+    chatApiMock.getMessages.mockResolvedValueOnce({ items: [message], hasMore: true });
+    chatApiMock.getMessages.mockImplementationOnce(() => new Promise(resolve => { finishPrevious = resolve; }));
+    chatApiMock.getMessages.mockResolvedValueOnce({ items: [older], hasMore: false });
+    render(<InternalMessenger />);
+    await screen.findByText('документ');
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Показать более ранние' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(9_999); });
+    expect(screen.queryByRole('button', { name: 'Повторить загрузку сообщений' })).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const [threadId, previous] = chatApiMock.getMessages.mock.calls[1];
+    expect(previous.signal.aborted).toBe(true);
+    expect(screen.getByText('Чат долго не отвечает.')).toBeTruthy();
+    expect(screen.getByText('документ')).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку сообщений' })); });
+    expect(chatApiMock.getMessages).toHaveBeenLastCalledWith(threadId, { ...previous, signal: expect.any(AbortSignal) });
+    expect(chatApiMock.getMessages.mock.calls[2][1].signal).not.toBe(previous.signal);
+    expect(screen.getByText(older.text)).toBeTruthy();
+    expect(screen.getByText('документ')).toBeTruthy();
+
+    await act(async () => { finishPrevious({ items: [{ ...older, text: 'Запоздавшая история' }], hasMore: false }); });
+    expect(screen.queryByText('Запоздавшая история')).toBeNull();
+  });
+
+  it('aborts a pending history read when opening a different chat', async () => {
+    const next = { ...thread, id: 13, name: 'Другой канал' };
+    chatApiMock.getThreads.mockResolvedValue([thread, next]);
+    let finishPrevious!: (value: unknown) => void;
+    chatApiMock.getMessages.mockImplementationOnce(() => new Promise(resolve => { finishPrevious = resolve; }));
+    chatApiMock.getMessages.mockResolvedValue({ items: [{ ...message, threadId: 13, text: 'Другой разговор' }], hasMore: false });
+    render(<InternalMessenger />);
+    await waitFor(() => expect(chatApiMock.getMessages).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole('button', { name: /^Другой канал/ }));
+    await screen.findByText('Другой разговор');
+    expect(chatApiMock.getMessages.mock.calls[0][1].signal.aborted).toBe(true);
+    await act(async () => { finishPrevious({ items: [message], hasMore: false }); });
+    expect(screen.queryByText('документ')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Повторить загрузку сообщений' })).toBeNull();
   });
 });

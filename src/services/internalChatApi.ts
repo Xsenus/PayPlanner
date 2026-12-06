@@ -163,7 +163,8 @@ export const internalChatApi = {
   setPersonalState: (threadId: number, state: 'visible' | 'hidden' | 'archived') => chatRequest<void>(`/threads/${threadId}/personal-state`, {
     method: 'PUT', body: JSON.stringify({ state }),
   }),
-  getMessages: (threadId: number, params: { beforeId?: number; afterId?: number; search?: string; authorUserId?: number; from?: string; to?: string; mentionedMe?: boolean } = {}) => {
+  getMessages: (threadId: number, params: { beforeId?: number; afterId?: number; search?: string;
+    authorUserId?: number; from?: string; to?: string; mentionedMe?: boolean; signal?: AbortSignal } = {}) => {
     const query = new URLSearchParams();
     if (params.beforeId) query.set('beforeId', String(params.beforeId));
     if (params.afterId !== undefined) query.set('afterId', String(params.afterId));
@@ -172,7 +173,7 @@ export const internalChatApi = {
     if (params.from) query.set('from', params.from);
     if (params.to) query.set('to', params.to);
     if (params.mentionedMe) query.set('mentionedMe', 'true');
-    return chatRequest<InternalChatMessagePage>(`/threads/${threadId}/messages${query.size ? `?${query}` : ''}`);
+    return chatRequest<InternalChatMessagePage>(`/threads/${threadId}/messages${query.size ? `?${query}` : ''}`, { signal: params.signal });
   },
   sendMessage: (threadId: number, text: string, files: File[], replyToMessageId?: number | null,
     mentionUserIds: number[] = [], clientRequestId?: string, signal?: AbortSignal) => {
