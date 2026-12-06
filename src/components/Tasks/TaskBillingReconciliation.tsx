@@ -39,7 +39,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
   const invoiceSearchInput = useRef<HTMLInputElement>(null);
   const active = useRef(false);
   const saving = useRef(false);
-  const initialSelection = useRef(new Set(initialIds));
+  const selectionToLoad = useRef(new Set(initialIds));
   const [selectedIds, setSelectedIds] = useState(() => new Set(initialIds));
   const [taskPage, setTaskPage] = useState(1);
   const [invoicePage, setInvoicePage] = useState(1);
@@ -76,8 +76,9 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
   }
   const reloadRows = (ids: number[]) => {
     const changed = new Set(ids);
-    for (const id of changed) initialSelection.current.delete(id);
-    setSelectedIds(previous => new Set([...previous].filter(id => !changed.has(id))));
+    const remainingIds = new Set([...selectedIds].filter(id => !changed.has(id)));
+    selectionToLoad.current = remainingIds;
+    setSelectedIds(remainingIds);
     setTaskPage(1);
     if (fixedSelection) setTasks(previous => {
       const items = previous?.items.filter(task => !changed.has(task.id)) ?? [];
@@ -123,7 +124,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
           && (task.legalEntityId ?? null) === (legalEntityId ?? null) && task.billingStatus === 'unbilled';
         const items = page.items.filter(belongsInReconciliation);
         const pageIds = new Set(items.map(task => task.id));
-        const missingIds = [...initialSelection.current].filter(id => !pageIds.has(id));
+        const missingIds = [...selectionToLoad.current].filter(id => !pageIds.has(id));
         const recovered: TaskJournalItem[] = [];
         for (let offset = 0; offset < missingIds.length; offset += 4) {
           const ids = missingIds.slice(offset, offset + 4);
@@ -185,7 +186,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
     return next;
   });
   const changeTaskPage = (page: number) => {
-    initialSelection.current.clear();
+    selectionToLoad.current = new Set();
     setSelectedIds(new Set());
     setTasks(null);
     setTaskPage(page);
@@ -194,6 +195,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
     setInvoices(null); setInvoice(null); setInvoiceId(null); setInvoicePage(page);
   };
   const refresh = () => {
+    selectionToLoad.current = selectedIds;
     setWriteError(''); setResult(''); setInvoice(null); setInvoices(null); setTasks(null);
     setReload(value => value + 1);
   };

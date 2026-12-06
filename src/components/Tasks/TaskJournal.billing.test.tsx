@@ -786,6 +786,37 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
   });
 
+  it('refreshes the current reconciliation selection when a newly selected task moves off the page', async () => {
+    const initial = createTask({ id: 460, title: 'Задача, с которой открыли сверку', billingStatus: 'unbilled' });
+    const added = createTask({ ...initial, id: 461, title: 'Задача, выбранная внутри сверки' });
+    const unrelated = createTask({ ...initial, id: 462, title: 'Другая работа клиента' });
+    let reconciliationPage = [initial, added, unrelated];
+    await renderJournal([initial], { billingAnalysisMode: true, initialBillingFilter: 'unbilled' });
+    apiMock.getTaskJournalItems.mockImplementation(async (params: Record<string, unknown> = {}) =>
+      params.clientId === initial.clientId && params.page === 1 && params.pageSize === 100
+        ? { items: reconciliationPage, total: 102, page: 1, pageSize: 100 }
+        : { items: [initial], total: 1, page: 1, pageSize: 100 });
+    const refreshed = { ...added, title: 'Свежая работа, выбранная внутри сверки', updatedAt: '2026-11-03T08:00:00Z' };
+    apiMock.getTaskJournalItem.mockImplementation(async id => id === added.id ? refreshed : initial);
+
+    fireEvent.click(await screen.findByRole('checkbox', { name: `Выбрать задачу ${initial.title}` }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    fireEvent.click(await dialog.findByRole('checkbox', { name: new RegExp(added.title) }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: new RegExp(initial.title) }));
+    expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
+
+    reconciliationPage = [unrelated];
+    fireEvent.click(dialog.getByRole('button', { name: 'Обновить' }));
+    expect(await dialog.findByRole('checkbox', { name: new RegExp(refreshed.title) })).toHaveProperty('checked', true);
+    expect(dialog.queryByText(initial.title)).toBeNull();
+    expect(dialog.getByRole('checkbox', { name: new RegExp(unrelated.title) })).toHaveProperty('checked', false);
+    expect(dialog.getByText('Выбрано задач: 1')).toBeTruthy();
+    expect(apiMock.getTaskJournalItem).toHaveBeenCalledExactlyOnceWith(added.id, expect.objectContaining({ cache: 'no-store' }));
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+    expect(apiMock.bulkUpdateTaskJournalItems).not.toHaveBeenCalled();
+  });
+
   it('prepares one invoice draft from selected unbilled client tasks', async () => {
     const onCreateInvoiceDraft = vi.fn();
     const unbilledTask = createTask({
