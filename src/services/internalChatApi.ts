@@ -1,4 +1,4 @@
-import { getApiBaseUrl, getAuthToken } from './api';
+import { ApiHttpFailure, getApiBaseUrl, getAuthToken } from './api';
 import { apiFetch as fetch } from './apiTransport';
 
 export type InternalChatThreadKind = 'task' | 'channel' | 'direct';
@@ -122,7 +122,7 @@ async function chatRequest<T>(path: string, options: RequestOptions = {}): Promi
     } catch {
       // The API may return a plain, user-readable validation message.
     }
-    throw new Error(message.replace(/^"|"$/g, ''));
+    throw new ApiHttpFailure(response.status, message.replace(/^"|"$/g, ''));
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;

@@ -3,7 +3,11 @@ import { internalChatApi } from './internalChatApi';
 
 const fetchMock = vi.hoisted(() => vi.fn());
 
-vi.mock('./api', () => ({ getApiBaseUrl: () => '/api', getAuthToken: () => null }));
+vi.mock('./api', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./api')>(),
+  getApiBaseUrl: () => '/api',
+  getAuthToken: () => null,
+}));
 vi.mock('./apiTransport', () => ({ apiFetch: fetchMock }));
 
 describe('internalChatApi.sendMessage', () => {
@@ -86,6 +90,8 @@ describe('internalChatApi managed send continuation', () => {
   it('preserves a friendly backend error instead of treating a failed continuation as a message', async () => {
     fetchMock.mockResolvedValue({ ok: false, status: 503,
       text: async () => JSON.stringify({ message: 'Продолжение отправки временно недоступно.' }) });
-    await expect(internalChatApi.resumeSend(12, key)).rejects.toThrow('Продолжение отправки временно недоступно.');
+    await expect(internalChatApi.resumeSend(12, key)).rejects.toMatchObject({
+      status: 503, message: 'Продолжение отправки временно недоступно.',
+    });
   });
 });

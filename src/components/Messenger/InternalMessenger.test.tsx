@@ -894,6 +894,26 @@ describe('InternalMessenger', () => {
     expect(chatApiMock.resumeSend).toHaveBeenCalledWith(12, key, expect.any(AbortSignal));
   });
 
+  it('recovers a lost continuation in the same chat while preserving newer text', async () => {
+    const key = '9914bb8f-e85a-4cc8-a4a1-b6d8eef2cc1c';
+    sessionStorage.setItem('payplanner.chatDraft.v1.7.12', 'Новый черновик');
+    sessionStorage.setItem('payplanner.chatSend.v1.7.12', JSON.stringify({ id: key, text: 'Прежнее сообщение',
+      replyToId: null, files: [{ name: 'proof.txt', size: 8, lastModified: 1 }], managed: true }));
+    chatApiMock.getSendStatus.mockResolvedValueOnce({ clientRequestId: key, status: 'paused', automaticRecovery: false,
+      description: 'Отправка приостановлена.' }).mockResolvedValueOnce({ clientRequestId: key, status: 'published',
+      automaticRecovery: false, message: { ...message, id: 23, authorUserId: 7, text: 'Прежнее сообщение' }, description: 'Отправлено.' });
+    chatApiMock.resumeSend.mockRejectedValueOnce(new TypeError('Connection closed'));
+    render(<InternalMessenger />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Продолжить отправку' }));
+    await waitFor(() => expect(sessionStorage.getItem('payplanner.chatSend.v1.7.12')).toBeNull());
+    expect(screen.getByDisplayValue('Новый черновик')).toBeTruthy();
+    expect(chatApiMock.getSendStatus).toHaveBeenCalledTimes(2);
+    expect(chatApiMock.getSendStatus).toHaveBeenLastCalledWith(12, key, expect.any(AbortSignal));
+    expect(chatApiMock.resumeSend).toHaveBeenCalledTimes(1);
+    expect(chatApiMock.sendMessage).not.toHaveBeenCalled();
+  });
+
   it('preserves a changed draft when a saved send publishes during recovery', async () => {
     const key = '9914bb8f-e85a-4cc8-a4a1-b6d8eef2cc1c';
     sessionStorage.setItem('payplanner.chatDraft.v1.7.12', 'Новый текст');
