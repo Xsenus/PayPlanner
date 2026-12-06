@@ -134,7 +134,7 @@ public sealed class ManagedTaskFilePostgreSqlTests(ITestOutputHelper output)
                     sp.GetRequiredService<IStorageObjectService>(), registry, legacy));
                 // Only cancellation is captured. No real transport or hosted
                 // background sender is registered in this in-memory host.
-                services.AddSingleton(DispatchProxy.Create<INotificationService, CancellationOnlyNotifications>());
+                services.AddSingleton(DispatchProxy.Create<INotificationService, TaskDeletionOnlyNotifications>());
                 services.AddScoped<TasksController>(sp => new TasksController(sp.GetRequiredService<PaymentContext>(), sp.GetRequiredService<INotificationService>(), environment,
                     configuration: config, productStorageReader: sp.GetRequiredService<IProductStorageReader>(),
                     managedTaskUploads: sp.GetRequiredService<IManagedTaskFileUploadService>(),
@@ -745,10 +745,10 @@ public sealed class ManagedTaskFilePostgreSqlTests(ITestOutputHelper output)
         }
     }
 
-    public class CancellationOnlyNotifications : DispatchProxy
+    public class TaskDeletionOnlyNotifications : DispatchProxy
     {
         protected override object? Invoke(MethodInfo? method, object?[]? args)
-            => method?.Name == nameof(INotificationService.NotifyTaskCancelledAsync)
+            => method?.Name == nameof(INotificationService.PrepareTaskDeletionNotificationAsync)
                 ? Task.FromResult<IReadOnlyList<NotificationDelivery>>([])
                 : throw new InvalidOperationException("Unexpected notification in isolated upload/delete host.");
     }
