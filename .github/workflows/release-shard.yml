@@ -6,7 +6,7 @@ on:
       shard:
         type: number
         required: true
-      runtime-key:
+      runtime-artifact-id:
         type: string
         required: true
       runtime-sha:
@@ -38,7 +38,6 @@ env:
   BackgroundServices__Enabled: "false"
   Email__Enabled: "false"
   SHARD: ${{ inputs.shard }}
-  RUNTIME_KEY: ${{ inputs.runtime-key }}
   EXPECTED_SHA256: ${{ inputs.runtime-sha }}
   EXPECTED_MANIFEST_SHA: ${{ inputs.manifest-sha }}
   EXPECTED_SDK_VERSION: ${{ inputs.sdk-version }}
@@ -93,21 +92,17 @@ jobs:
           npm install --global @playwright/cli@0.1.22
           printf 'PAYPLANNER_TEST_PLAYWRIGHT_CLI=%s/@playwright/cli/playwright-cli.js\n' "$(npm root --global)" >> "$GITHUB_ENV"
           printf 'PAYPLANNER_TEST_BROWSER=chrome\n' >> "$GITHUB_ENV"
-      - name: Verify exact runtime cache key
-        run: node scripts/hosted-release/transfer.mjs verify-key runtime "$RUNTIME_KEY"
-      - name: Restore exact compiled test runtime
-        id: runtime
-        uses: actions/cache/restore@v5
-        with:
-          path: test-runtime.tar.gz
-          key: ${{ inputs.runtime-key }}
-          fail-on-cache-miss: true
-      - name: Verify and unpack compiled test runtime
+      - name: Verify exact runtime artifact ID
         env:
-          CACHE_HIT: ${{ steps.runtime.outputs.cache-hit }}
-        run: |
-          test "$CACHE_HIT" = true
-          bash scripts/hosted-release/run.sh unpack-runtime
+          RUNTIME_ARTIFACT_ID: ${{ inputs.runtime-artifact-id }}
+        run: node scripts/hosted-release/transfer.mjs verify-artifact-id "$RUNTIME_ARTIFACT_ID"
+      - name: Download exact compiled test runtime
+        uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ inputs.runtime-artifact-id }}
+          path: .
+      - name: Verify and unpack compiled test runtime
+        run: bash scripts/hosted-release/run.sh unpack-runtime
       - name: Run exact backend test shard
         run: bash scripts/hosted-release/run.sh shard "$SHARD"
       - name: Report bounded execution diagnostics
