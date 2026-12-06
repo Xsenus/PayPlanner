@@ -527,6 +527,24 @@ describe('explicit retirement API proof', () => {
     await expect(new ApiService().retireCaseDocumentUpload(15, attempt.key, controller.signal)).rejects.toThrow();
     expect(request).toHaveBeenCalledTimes(1); expect(sessionStorage.getItem('pp.case-document-upload-attempts.v1')).toBe(before);
   });
+  it.each(['lost response', 'server response'])('preserves the original attempt after a same-user new login and a %s', async (mode) => {
+    const attempt = prepare();
+    localStorage.setItem('pp.auth-session-epoch.v1', 'original-login');
+    const before = sessionStorage.getItem('pp.case-document-upload-attempts.v1');
+    const request = vi.fn<typeof fetch>(async (_url, options) => {
+      if (options?.method === 'POST') {
+        localStorage.setItem('pp.auth-session-epoch.v1', 'new-login');
+        if (mode === 'lost response') throw new TypeError('lost ACK');
+        return response({}, 503);
+      }
+      return response([proof(attempt.key)]);
+    });
+    vi.stubGlobal('fetch', request);
+
+    await expect(new ApiService().retireCaseDocumentUpload(15, attempt.key)).rejects.toBeInstanceOf(AuthSessionChangedError);
+    expect(request.mock.calls.map((call) => call[1]?.method)).toEqual(['POST']);
+    expect(sessionStorage.getItem('pp.case-document-upload-attempts.v1')).toBe(before);
+  });
   it('does not transmit when the confirmation belongs to an earlier actor', async () => {
     const attempt = prepare(); localStorage.setItem('pp_token', token(2));
     const request = vi.fn<typeof fetch>(); vi.stubGlobal('fetch', request);

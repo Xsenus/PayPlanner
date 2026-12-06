@@ -9072,10 +9072,12 @@ export class ApiService {
     requestToken: string | null = getAuthToken()): Promise<CaseDocumentUploadState> {
     if (!Number.isSafeInteger(caseId) || caseId <= 0 || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(uploadKey))
       throw new Error('Некорректный идентификатор попытки загрузки.');
+    const session = captureAuthSessionIdentity();
     const guard = () => {
       if (signal?.aborted) throw new DOMException('Запрос отменён.', 'AbortError');
       if (!isCaseDocumentUploadActorCurrent(requestToken, getAuthToken()))
         throw new ApiHttpFailure(403, 'HTTP 403: сессия изменилась. Обновите состояние загрузок.');
+      assertAuthSessionIdentity(session);
     };
     guard();
     const perform = async <T>(path: string, method: 'POST' | 'GET', timeoutMs: number): Promise<T> => {
