@@ -362,13 +362,18 @@ export function useTaskBulkBilling(params: Params) {
       scopeCurrent={currentScope()} refreshRequired={refreshRequired} remaining={remaining.length} readyCount={candidates.length} readErrors={freshReadExpired ? {} : readErrors}
       refreshedTaskIds={retryIds} retryBlocks={retryBlocks} confirmedInvoiceCount={confirmedInvoiceCount} invoiceAccessKey={params.invoiceAccessKey}
       canReplace={params.canEdit && !params.loading && params.tasks.length > 0}
-      onTarget={(value) => { setInspection(null); setTarget(value); }}
+      onTarget={(value, includeContracts) => {
+        setInspection(null);
+        setTarget(value);
+        setAllowContracts(includeContracts);
+      }}
       onIncludeCompleted={(value) => { setInspection(null); setIncludeCompleted(value); }}
       inspection={visibleSnapshot ? currentInspection?.result ?? null : null}
       inspectionError={visibleSnapshot ? currentInspection?.error ?? '' : ''} inspecting={inspecting}
       requirePreview={params.requirePreview} onInspect={canSubmit ? () => void inspect() : undefined}
       onApply={canApply ? () => void apply() : undefined} onRefresh={() => void refresh()}
       onReconcile={params.onReviewInvoice || params.onReconcile ? reviewInvoice : undefined}
+      onReviewContract={params.onReviewInvoice ? reviewInvoice : undefined}
       onIncludeContractsInRetry={canIncludeContractsInRetry ? () => void refresh('includeContracts') : undefined}
       onIncludeCompletedInRetry={canIncludeCompletedInRetry ? () => void refresh('includeCompleted') : undefined}
       onIncludeBoth={canIncludeBoth ? includeBoth : undefined}

@@ -2843,7 +2843,7 @@ export function TaskJournal({
     anchor: TaskJournalItem;
     initialIds: number[];
     scope: string;
-    fixedSelection?: TaskJournalItem[];
+    fixedSelection?: boolean;
     review?: { billingScope: string; resume: () => void };
   } | null>(null);
   const [bulkAssigneeUserId, setBulkAssigneeUserId] = useState('');
@@ -5132,7 +5132,7 @@ export function TaskJournal({
     includeCompletedByDefault: unbilledEntry,
     onReviewInvoice: (task, resume) => {
       if (!canReadReconciliation || !hasCounterparty(task)) return false;
-      setBillingReconciliation({ anchor: task, initialIds: [task.id], scope: reconciliationScope, fixedSelection: [task],
+      setBillingReconciliation({ anchor: task, initialIds: [task.id], scope: reconciliationScope, fixedSelection: true,
         review: { billingScope: bulkBillingScope, resume } });
       return true;
     },
@@ -7439,7 +7439,7 @@ export function TaskJournal({
             fixedSelection={activeReconciliation.fixedSelection}
             requireBillingPreview={Boolean(initialBillingFilter)}
             identityKey={reconciliationScope}
-            canLink={!activeReconciliation.review && (isAdminUser || permissions.accounts.canEdit)}
+            canLink={isAdminUser || permissions.accounts.canEdit}
             canCreate={!activeReconciliation.review && Boolean(onCreateInvoiceDraft)}
             canEdit={!activeReconciliation.review && (isAdminUser || permissions.tasks.canEdit || permissions.tasks.canEditOthers)}
             canEditTask={task => !isTaskReadOnlyForCurrentUser(task, currentUserId, isAdminUser, taskSettings, permissions.tasks)}

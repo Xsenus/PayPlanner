@@ -16,7 +16,7 @@ const amountFormatter = new Intl.NumberFormat('ru-RU', { style: 'currency', curr
 type Props = {
   anchor: TaskJournalItem;
   initialIds: number[];
-  fixedSelection?: TaskJournalItem[];
+  fixedSelection?: boolean;
   requireBillingPreview?: boolean;
   returningToBilling?: boolean;
   identityKey: string;
@@ -39,6 +39,8 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
   const invoiceSearchInput = useRef<HTMLInputElement>(null);
   const active = useRef(false);
   const saving = useRef(false);
+  const selectionToLoad = useRef(new Set(initialIds));
+  const fixedIds = useRef(fixedSelection ? new Set(initialIds) : null);
   const [selectedIds, setSelectedIds] = useState(() => new Set(initialIds));
   const [taskPage, setTaskPage] = useState(1);
   const [invoicePage, setInvoicePage] = useState(1);
@@ -46,9 +48,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
   const [reload, setReload] = useState(0);
   const [search, setSearch] = useState('');
   const [invoiceSearch, setInvoiceSearch] = useState('');
-  const [tasks, setTasks] = useState<{ items: TaskJournalItem[]; total: number } | null>(
-    () => fixedSelection ? { items: fixedSelection, total: fixedSelection.length } : null,
-  );
+  const [tasks, setTasks] = useState<{ items: TaskJournalItem[]; total: number } | null>(null);
   const [invoices, setInvoices] = useState<{ items: Invoice[]; total: number } | null>(null);
   const [invoice, setInvoice] = useState<Invoice | null>(null);
   const [taskError, setTaskError] = useState('');
@@ -62,11 +62,19 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
   const hasOwner = (item: { clientId?: number | null; legalEntityId?: number | null }) =>
     (item.clientId ?? null) === (clientId ?? null) && (item.legalEntityId ?? null) === (legalEntityId ?? null);
   const selected = tasks?.items.filter(task => selectedIds.has(task.id)) ?? [];
-  const allEditable = selected.length > 0 && selected.every(canEditTask);
+  const taskLinkBlock = (task: TaskJournalItem) => {
+    if (!canEditTask(task)) return 'Недостаточно прав на изменение этой задачи.';
+    if (task.billingInvoiceId != null) return 'Работа уже привязана к счёту.';
+    if (task.status === 'cancelled') return 'Отменённую задачу нельзя привязать к счёту.';
+    if (task.billingMode === 'Fixed') return 'Работа по фиксированной сумме входит в договор.';
+    if (!task.clientCaseId) return 'У задачи нет дела. Проверьте её привязку в карточке.';
+    return null;
+  };
   const hasCases = selected.length > 0 && selected.every(task => Boolean(task.clientCaseId));
   const invoiceCases = new Set([invoice?.clientCaseId, ...(invoice?.clientCaseIds ?? []), ...(invoice?.clientCases ?? []).map(item => item.id)]
     .filter((id): id is number => typeof id === 'number' && id > 0));
   const matchesInvoice = hasCases && (!invoiceCases.size || selected.every(task => invoiceCases.has(task.clientCaseId!)));
+  const canLinkSelected = canLink && matchesInvoice && selected.every(task => !taskLinkBlock(task));
   const pageGroups = new Map<number | null, TaskJournalItem[]>();
   for (const task of tasks?.items ?? []) {
     const key = task.clientCaseId ?? null;
@@ -75,13 +83,12 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
   }
   const reloadRows = (ids: number[]) => {
     const changed = new Set(ids);
-    setSelectedIds(previous => new Set([...previous].filter(id => !changed.has(id))));
+    for (const id of changed) fixedIds.current?.delete(id);
+    const remainingIds = new Set([...selectedIds].filter(id => !changed.has(id)));
+    selectionToLoad.current = remainingIds;
+    setSelectedIds(remainingIds);
     setTaskPage(1);
-    if (fixedSelection) setTasks(previous => {
-      const items = previous?.items.filter(task => !changed.has(task.id)) ?? [];
-      return { items, total: items.length };
-    });
-    else setTasks(null);
+    setTasks(null);
     setInvoice(null);
     setInvoices(null);
     setReload(value => value + 1);
@@ -109,18 +116,40 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
 
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   useEffect(() => {
-    if (fixedSelection) return;
     const controller = new AbortController();
+    const { signal } = controller;
     setTaskError('');
-    void apiService.getTaskJournalItems({ clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
-      billingStatus: 'unbilled', page: taskPage, pageSize: taskPageSize }, { signal: controller.signal })
-      .then(page => {
-        if (controller.signal.aborted) return;
-        const items = page.items.filter(task => (task.clientId ?? null) === (clientId ?? null)
-          && (task.legalEntityId ?? null) === (legalEntityId ?? null) && task.billingStatus === 'unbilled');
-        setTasks({ items, total: page.total });
-      })
-      .catch(error => { if (!controller.signal.aborted) setTaskError(extractDisplayErrorMessage(error, 'Не удалось загрузить задачи.')); });
+    const belongsInReconciliation = (task: TaskJournalItem) =>
+      (task.clientId ?? null) === (clientId ?? null)
+      && (task.legalEntityId ?? null) === (legalEntityId ?? null) && task.billingStatus === 'unbilled';
+    const load = async () => {
+      const page = fixedSelection ? null : await apiService.getTaskJournalItems({
+        clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,
+        billingStatus: 'unbilled', page: taskPage, pageSize: taskPageSize,
+      }, { signal });
+      if (signal.aborted) return;
+      const items = page?.items.filter(belongsInReconciliation) ?? [];
+      const pageIds = new Set(items.map(task => task.id));
+      const missingIds = [...(fixedIds.current ?? selectionToLoad.current)].filter(id => !pageIds.has(id));
+      const recovered: TaskJournalItem[] = [];
+      for (let offset = 0; offset < missingIds.length; offset += 4) {
+        const ids = missingIds.slice(offset, offset + 4);
+        const reads = await Promise.allSettled(ids.map(id => apiService.getTaskJournalItem(id, { cache: 'no-store', signal })));
+        if (signal.aborted) return;
+        reads.forEach((read, index) => {
+          if (read.status === 'fulfilled' && read.value?.id === ids[index] && belongsInReconciliation(read.value)) {
+            recovered.push(read.value);
+          }
+        });
+      }
+      if (recovered.length < missingIds.length) {
+        setTaskError('Некоторые выбранные задачи недоступны или их учёт изменился. Проверьте список перед продолжением.');
+      }
+      setTasks({ items: [...recovered, ...items], total: page?.total ?? recovered.length });
+    };
+    void load().catch(error => {
+      if (!signal.aborted) setTaskError(extractDisplayErrorMessage(error, 'Не удалось загрузить задачи.'));
+    });
     return () => controller.abort();
   }, [clientId, legalEntityId, fixedSelection, taskPage, reload]);
 
@@ -164,6 +193,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
     return next;
   });
   const changeTaskPage = (page: number) => {
+    selectionToLoad.current = new Set();
     setSelectedIds(new Set());
     setTasks(null);
     setTaskPage(page);
@@ -172,11 +202,12 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
     setInvoices(null); setInvoice(null); setInvoiceId(null); setInvoicePage(page);
   };
   const refresh = () => {
+    selectionToLoad.current = selectedIds;
     setWriteError(''); setResult(''); setInvoice(null); setInvoices(null); setTasks(null);
     setReload(value => value + 1);
   };
   const linkSelected = async () => {
-    if (saving.current || !canLink || !allEditable || !matchesInvoice || !invoice || invoice.id !== invoiceId || !hasOwner(invoice) || writeError) return;
+    if (saving.current || !canLinkSelected || !invoice || invoice.id !== invoiceId || !hasOwner(invoice) || writeError) return;
     saving.current = true;
     setBusy(true);
     setResult('');
@@ -214,7 +245,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div><h2 className="text-lg font-bold">Сверка по клиенту</h2><p className="text-sm">{anchor.clientName || anchor.legalEntityName || anchor.objectName}</p></div>
           <div className="flex gap-2">
-            {!fixedSelection ? <button type="button" className="rounded border px-3 py-1.5 text-sm" disabled={busy} onClick={refresh}>Обновить</button> : null}
+            <button type="button" className="rounded border px-3 py-1.5 text-sm" disabled={busy} onClick={refresh}>Обновить</button>
             <button type="button" className="rounded border px-3 py-1.5 text-sm" disabled={busy} onClick={close}>{returningToBilling ? 'Вернуться к проверке учёта' : 'Закрыть'}</button>
           </div>
         </div>
@@ -237,19 +268,26 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
                     </button> : null}
                   </div>
                   <ul className="divide-y">
-                    {group.map(task => <li key={task.id}>
-                      <label className="flex items-start gap-2 py-2 text-sm">
-                        <input type="checkbox" checked={selectedIds.has(task.id)} disabled={busy} onChange={event => setTaskSelection([task.id], event.target.checked)} />
-                        <span><span className="block font-medium">{task.title}</span>
-                          <span className="block text-xs text-slate-600">№{task.id} от {dateFormatter.format(new Date(task.createdAt))}{task.billingContractNumber ? ` · Договор №${task.billingContractNumber}` : ''}</span>
-                        </span>
-                      </label>
-                      {task.description || task.result ? <details className="mb-2 ml-5 text-xs text-slate-700">
-                        <summary className="cursor-pointer">Описание и результат</summary>
-                        {task.description ? <p className="mt-1 whitespace-pre-wrap">{task.description}</p> : null}
-                        {task.result ? <p className="mt-1 whitespace-pre-wrap">Результат: {task.result}</p> : null}
-                      </details> : null}
-                    </li>)}
+                    {group.map(task => {
+                      const restriction = taskLinkBlock(task);
+                      return <li key={task.id}>
+                        <label className="flex items-start gap-2 py-2 text-sm">
+                          <input type="checkbox" checked={selectedIds.has(task.id)} disabled={busy} onChange={event => setTaskSelection([task.id], event.target.checked)} />
+                          <span><span className="block font-medium">{task.title}</span>
+                            <span className="block text-xs text-slate-600">№{task.id} от {dateFormatter.format(new Date(task.createdAt))}{task.billingContractNumber ? ` · Договор №${task.billingContractNumber}` : ''}</span>
+                          </span>
+                        </label>
+                        {restriction ? <p className="mb-2 ml-5 text-xs text-amber-800">{restriction}
+                          {fixedSelection ? <a className="ml-1 font-medium underline" href={`/tasks/${task.id}`}
+                            target="_blank" rel="noopener noreferrer">Открыть задачу</a> : null}
+                        </p> : null}
+                        {task.description || task.result ? <details className="mb-2 ml-5 text-xs text-slate-700">
+                          <summary className="cursor-pointer">Описание и результат</summary>
+                          {task.description ? <p className="mt-1 whitespace-pre-wrap">{task.description}</p> : null}
+                          {task.result ? <p className="mt-1 whitespace-pre-wrap">Результат: {task.result}</p> : null}
+                        </details> : null}
+                      </li>;
+                    })}
                   </ul>
                 </div>;
               })}
@@ -295,8 +333,9 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
               <p className="text-sm text-slate-600">Для подготовки или привязки счёта выберите задачи с делом.</p>
             ) : null}
             {selected.length > 0 && invoice && hasCases && !matchesInvoice ? (
-              <p className="text-sm text-amber-800">Выбранный счёт относится к другому делу.</p>
+              <p className="text-sm text-amber-800">Выбранный счёт относится к другому делу. Проверьте состав и выберите счёт по делу задачи.</p>
             ) : null}
+            {!canLink ? <p className="text-sm text-slate-600">Для привязки нужен доступ на изменение счетов. Состав счёта можно сверить здесь.</p> : null}
           </section>
         </div>
         {writeError || bulk.error ? <p role="alert" className="text-sm text-rose-700">{writeError || bulk.error}</p> : null}
@@ -304,7 +343,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
         <div className="flex flex-wrap items-center justify-end gap-2 text-sm">
           <span className="mr-auto">Выбрано задач: {selected.length}</span>
           {canLink ? <button type="button" className="rounded bg-emerald-700 px-3 py-1.5 text-white disabled:opacity-50"
-            disabled={busy || !invoice || !allEditable || !matchesInvoice || Boolean(writeError)} onClick={() => void linkSelected()}>Привязать к счёту</button> : null}
+            disabled={busy || !invoice || !canLinkSelected || Boolean(writeError)} onClick={() => void linkSelected()}>Привязать к счёту</button> : null}
           {canCreate ? <button type="button" className="rounded bg-blue-700 px-3 py-1.5 text-white disabled:opacity-50"
             disabled={busy || !hasCases} onClick={() => onCreate(selected)}>Подготовить новый счёт</button> : null}
           {canEdit ? <button type="button" className="rounded border px-3 py-1.5 disabled:opacity-50" disabled={busy || selected.length === 0} onClick={bulk.begin}>Изменить учёт выбранных задач</button> : null}

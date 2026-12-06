@@ -44,6 +44,8 @@ describe('shared safe bulk billing dialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Проверить без изменения' }));
     expect(await screen.findByText(/Проверено 2\. Можно изменить 1\..*С ограничениями 1\./u)).toBeTruthy();
     expect(screen.getByText('Перед сменой учёта нужна отдельная проверка договора и его связи с задачей.')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Открыть задачу' }).getAttribute('href')).toBe('/tasks/2');
+    expect(screen.queryByRole('button', { name: 'Открыть сверку по клиенту' })).toBeNull();
     expect(mocks.preview).toHaveBeenCalledExactlyOnceWith({ ids: [1, 2], billingClassification: 'internal', includeCompleted: false, allowContractClassification: true,
       expectedUpdatedAtById: { '1': rows[0].updatedAt, '2': null } }, expect.any(AbortSignal));
     expect(mocks.confirm).not.toHaveBeenCalled(); expect(mocks.bulk).not.toHaveBeenCalled();
