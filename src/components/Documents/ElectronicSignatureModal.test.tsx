@@ -351,7 +351,7 @@ describe('ElectronicSignatureModal', () => {
     try {
       fireEvent.click(secondRow.getByRole('button', { name: 'Архив' }));
       await waitFor(() => expect(click).toHaveBeenCalledOnce());
-      expect(apiServiceMock.downloadElectronicSignatureEvidencePackage).toHaveBeenCalledExactlyOnceWith(second.publicId);
+      expect(apiServiceMock.downloadElectronicSignatureEvidencePackage).toHaveBeenCalledExactlyOnceWith(second.publicId, expect.any(AbortSignal));
     } finally {
       click.mockRestore();
     }
@@ -365,6 +365,40 @@ describe('ElectronicSignatureModal', () => {
     expect(apiServiceMock.cancelElectronicSignatureEnvelope).toHaveBeenCalledExactlyOnceWith(first.publicId);
     expect(firstRow.queryByRole('button', { name: 'Отменить' })).toBeNull();
     expect(secondRow.getByRole('button', { name: 'Отменить' })).toBeTruthy();
+  });
+
+  it('retries a delayed archive for the same snapshot and ignores its late result', async () => {
+    apiServiceMock.getElectronicSignatureHistory.mockResolvedValue([preparedSnapshot]);
+    const download = apiServiceMock.downloadElectronicSignatureEvidencePackage;
+    let finishOld!: (value: { blob: Blob; fileName: string }) => void;
+    const fresh = { blob: new Blob(['fresh archive']), fileName: 'fresh.zip' };
+    download.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; })).mockResolvedValueOnce(fresh);
+    const blobUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:evidence-retry');
+    blobUrl.mockClear();
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      render(<ElectronicSignatureModal documentType="invoice" documentId={15} documentName="Счёт 15" clientId={3} preparePdf={vi.fn()} onClose={vi.fn()} />);
+      const button = await screen.findByRole('button', { name: 'Архив' });
+      vi.useFakeTimers();
+      fireEvent.click(button);
+      await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+      expect(screen.getByText('Архив подписи не успел загрузиться. Повторите попытку.')).toBeTruthy();
+      expect(download.mock.calls[0][1]).toHaveProperty('aborted', true);
+      expect(button).toHaveProperty('disabled', false);
+      await act(async () => { fireEvent.click(button); });
+      expect(download).toHaveBeenLastCalledWith(preparedSnapshot.publicId, expect.any(AbortSignal));
+      expect(download).toHaveBeenCalledTimes(2);
+      await act(async () => { finishOld({ blob: new Blob(['late archive']), fileName: 'late.zip' }); });
+      expect(blobUrl).toHaveBeenCalledTimes(1);
+      expect(blobUrl.mock.calls[0][0]).toBe(fresh.blob);
+      expect(click).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      blobUrl.mockRestore();
+      revoke.mockRestore();
+      click.mockRestore();
+    }
   });
 
   it('downloads an internal evidence package for a prepared version', async () => {
@@ -386,7 +420,7 @@ describe('ElectronicSignatureModal', () => {
     render(<ElectronicSignatureModal documentType="invoice" documentId={15} documentName="Счёт 15" clientId={3} preparePdf={vi.fn()} onClose={() => undefined} />);
     fireEvent.click(await screen.findByRole('button', { name: /Архив/ }));
 
-    await waitFor(() => expect(apiServiceMock.downloadElectronicSignatureEvidencePackage).toHaveBeenCalledWith(prepared.publicId));
+    await waitFor(() => expect(apiServiceMock.downloadElectronicSignatureEvidencePackage).toHaveBeenCalledWith(prepared.publicId, expect.any(AbortSignal)));
     expect(createObjectUrl).toHaveBeenCalledTimes(1);
     expect(revokeObjectUrl).toHaveBeenCalledWith('blob:evidence');
     click.mockRestore();

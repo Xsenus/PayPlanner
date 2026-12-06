@@ -8950,10 +8950,11 @@ export class ApiService {
     });
   }
 
-  async downloadElectronicSignatureEvidencePackage(publicId: string) {
+  async downloadElectronicSignatureEvidencePackage(publicId: string, signal?: AbortSignal) {
     const token = getAuthToken();
     const response = await fetch(`${API_BASE_URL}/electronic-signatures/${encodeURIComponent(publicId)}/evidence-package`, {
       method: 'GET',
+      signal,
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     });
     if (!response.ok) {

@@ -25,6 +25,7 @@ type Props = {
 };
 
 const signatureLoadTimeoutMs = 10_000;
+const signatureArchiveTimeoutMs = 120_000;
 
 const statusLabels: Record<string, string> = {
   draft: 'Черновик', prepared: 'Подготовлено', sending: 'Отправляется', pending: 'Ожидает подписания', completed: 'Подписано',
@@ -52,6 +53,7 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const pendingLoad = useRef<AbortController | null>(null);
+  const pendingArchive = useRef<AbortController | null>(null);
   const submitting = delivery.busy;
   const [downloadingId, setDownloadingId] = useState<number | null>(null);
   const [cancelCandidate, setCancelCandidate] = useState<ElectronicSignatureEnvelopeDto | null>(null);
@@ -103,6 +105,8 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
       controller?.abort();
     };
   }, [load]);
+
+  useEffect(() => () => pendingArchive.current?.abort(), []);
 
   const selectedProvider = useMemo(
     () => configuration?.providers.find((item) => item.name === provider),
@@ -195,10 +199,17 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
   const downloadEvidence = async (item: ElectronicSignatureEnvelopeDto) => {
     const operation = delivery.begin('archive');
     if (!operation) return;
+    const controller = new AbortController();
+    pendingArchive.current = controller;
     setDownloadingId(item.id);
     setError('');
     try {
-      const result = await apiService.downloadElectronicSignatureEvidencePackage(item.publicId);
+      const result = await awaitAbortableRequest(
+        controller,
+        (signal) => apiService.downloadElectronicSignatureEvidencePackage(item.publicId, signal),
+        signatureArchiveTimeoutMs,
+        'Архив подписи не успел загрузиться. Повторите попытку.',
+      );
       if (!operation.isCurrent()) return;
       const url = URL.createObjectURL(result.blob);
       const anchor = document.createElement('a');
@@ -210,6 +221,7 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
       if (!operation.isCurrent()) return;
       setError(cause instanceof Error ? cause.message : 'Не удалось сформировать доказательный пакет.');
     } finally {
+      if (pendingArchive.current === controller) pendingArchive.current = null;
       if (operation.isCurrent()) setDownloadingId(null);
       operation.finish();
     }
@@ -220,7 +232,7 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
       <div className="max-h-[94vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
         <header className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3">
           <div><h2 className="flex items-center gap-2 font-semibold text-slate-900"><FileSignature className="h-5 w-5 text-blue-600" /> Электронная подпись</h2><p className="mt-1 text-xs text-slate-500">{documentName}</p></div>
-          <button type="button" onClick={() => { delivery.invalidate(); pendingLoad.current?.abort(); onClose(); }} aria-label="Закрыть" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X className="h-4 w-4" /></button>
+          <button type="button" onClick={() => { delivery.invalidate(); pendingLoad.current?.abort(); pendingArchive.current?.abort(); onClose(); }} aria-label="Закрыть" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X className="h-4 w-4" /></button>
         </header>
         <div className="space-y-3 p-4">
           {loading ? <div className="flex items-center gap-2 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />Загрузка…</div> : null}
