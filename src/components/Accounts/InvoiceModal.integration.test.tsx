@@ -4519,6 +4519,7 @@ describe('InvoiceModal integration', () => {
   describe('canonical delivery image defaults', () => {
     it.each(['Мессенджер', 'Э-подпись'])('does not send from %s after a rejected invoice PDF and permits only an explicit retry', async channel => {
       Object.assign(printAuthState.user.role, { name: 'admin' });
+      const pdfRequest = channel === 'Э-подпись' ? [660, 'pdf', { signal: expect.any(AbortSignal) }] : [660, 'pdf'];
       const pdf = configureDocumentDeliveryTestApi('invoice', 660, 11);
       const download = vi.mocked(apiService.downloadInvoiceDocument); download.mockClear(); download.mockRejectedValueOnce(new Error('PDF недоступен')).mockResolvedValueOnce(pdf);
       const invoice = { id: 660, clientId: 11, number: '660', date: '2026-04-08', type: 'Income', amount: 100, status: 'Pending', lineItems: [] } as unknown as Invoice;
@@ -4528,14 +4529,15 @@ describe('InvoiceModal integration', () => {
       else { fireEvent.click(await screen.findByText('Подписант PDF')); fireEvent.click(screen.getByLabelText(/Подтверждаю выбранную неизменяемую PDF-версию/)); }
       const name = channel === 'Мессенджер' ? 'Подготовить и отправить' : 'Подготовить неизменяемую версию';
       fireEvent.click(screen.getByRole('button', { name })); await screen.findByText('PDF недоступен');
-      expect(download).toHaveBeenCalledExactlyOnceWith(660, 'pdf');
+      expect(download).toHaveBeenCalledExactlyOnceWith(...pdfRequest);
       expect(apiService.prepareFinancialDocumentMessengerDelivery).not.toHaveBeenCalled(); expect(apiService.prepareElectronicSignatureEnvelope).not.toHaveBeenCalled(); expect(apiService.queueMessengerDocumentDelivery).not.toHaveBeenCalled();
       fireEvent.click(screen.getByRole('button', { name }));
       await waitFor(() => expect(channel === 'Мессенджер' ? apiService.queueMessengerDocumentDelivery : apiService.prepareElectronicSignatureEnvelope).toHaveBeenCalledOnce());
-      expect(download.mock.calls).toEqual([[660, 'pdf'], [660, 'pdf']]);
+      expect(download.mock.calls).toEqual([pdfRequest, pdfRequest]);
     });
     it.each(['Мессенджер', 'Э-подпись'])('prepares the invoice PDF for %s without overriding saved image choices', async channel => {
       Object.assign(printAuthState.user.role, { name: 'admin' });
+      const pdfRequest = channel === 'Э-подпись' ? [660, 'pdf', { signal: expect.any(AbortSignal) }] : [660, 'pdf'];
       const pdf = configureDocumentDeliveryTestApi('invoice', 660, 11);
       const download = vi.mocked(apiService.downloadInvoiceDocument); download.mockClear(); download.mockResolvedValueOnce(pdf);
       const invoice = { id: 660, clientId: 11, number: '660', date: '2026-04-08', type: 'Income', amount: 100, status: 'Pending', lineItems: [] } as unknown as Invoice;
@@ -4556,7 +4558,7 @@ describe('InvoiceModal integration', () => {
         await waitFor(() => expect(apiService.prepareElectronicSignatureEnvelope).toHaveBeenCalledExactlyOnceWith('invoice', 660, pdf, expect.objectContaining({ clientId: 11, signerAccountIds: [7], confirmSnapshotAndSigners: true })));
         expect(apiService.queueMessengerDocumentDelivery).not.toHaveBeenCalled();
       }
-      expect(download).toHaveBeenCalledExactlyOnceWith(660, 'pdf');
+      expect(download).toHaveBeenCalledExactlyOnceWith(...pdfRequest);
     });
   });
 

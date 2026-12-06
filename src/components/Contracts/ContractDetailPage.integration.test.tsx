@@ -681,7 +681,8 @@ describe('ContractDetailPage integration', () => {
         await waitFor(() => expect(apiService.prepareElectronicSignatureEnvelope).toHaveBeenCalledExactlyOnceWith('contract', 77, pdf, expect.objectContaining({ clientId: 10, signerAccountIds: [7], confirmSnapshotAndSigners: true })));
         expect(apiService.queueMessengerDocumentDelivery).not.toHaveBeenCalled();
       }
-      expect(apiService.downloadContractDocument).toHaveBeenCalledExactlyOnceWith(77, 'pdf');
+      const pdfRequest = channel === 'Э-подпись' ? [77, 'pdf', { signal: expect.any(AbortSignal) }] : [77, 'pdf'];
+      expect(apiService.downloadContractDocument).toHaveBeenCalledExactlyOnceWith(...pdfRequest);
     });
   });
 

@@ -1474,7 +1474,7 @@ export function ActDetailPage({ actId, onBack, onOpenClient, onOpenInvoice }: Ac
           documentId={act.id}
           documentName={`Акт ${act.number || act.id}`}
           documentType="act"
-          preparePdf={() => apiService.downloadActDocument(act.id, 'pdf')}
+          preparePdf={(signal) => apiService.downloadActDocument(act.id, 'pdf', { signal })}
           onClose={() => setElectronicSignatureOpen(null)}
         />
       ) : null}

@@ -342,6 +342,7 @@ describe('ActDetailPage', () => {
   describe('canonical delivery image defaults', () => {
     it.each(['Мессенджер', 'Э-подпись'])('does not send from %s after a rejected act PDF and permits only an explicit retry', async channel => {
       Object.assign(authState.user.role, { name: 'admin' });
+      const pdfRequest = channel === 'Э-подпись' ? [32, 'pdf', { signal: expect.any(AbortSignal) }] : [32, 'pdf'];
       const pdf = configureDocumentDeliveryTestApi('act', 32, 11);
       downloadActDocumentMock.mockClear().mockResolvedValueOnce(new Blob(['<p>preview</p>'], { type: 'text/html' })).mockRejectedValueOnce(new Error('PDF недоступен')).mockResolvedValueOnce(pdf);
       getActMock.mockResolvedValue({ id: 32, clientId: 11, number: '32', date: '2026-04-10', amount: 100, status: 'Created', type: 'Income', lineItems: [] });
@@ -352,14 +353,15 @@ describe('ActDetailPage', () => {
       else { fireEvent.click(await screen.findByText('Подписант PDF')); fireEvent.click(screen.getByLabelText(/Подтверждаю выбранную неизменяемую PDF-версию/)); }
       const name = channel === 'Мессенджер' ? 'Подготовить и отправить' : 'Подготовить неизменяемую версию';
       fireEvent.click(screen.getByRole('button', { name })); await screen.findByText('PDF недоступен');
-      expect(downloadActDocumentMock.mock.calls.filter(([, format]) => format === 'pdf')).toEqual([[32, 'pdf']]);
+      expect(downloadActDocumentMock.mock.calls.filter(([, format]) => format === 'pdf')).toEqual([pdfRequest]);
       expect(apiService.prepareFinancialDocumentMessengerDelivery).not.toHaveBeenCalled(); expect(apiService.prepareElectronicSignatureEnvelope).not.toHaveBeenCalled(); expect(apiService.queueMessengerDocumentDelivery).not.toHaveBeenCalled();
       fireEvent.click(screen.getByRole('button', { name }));
       await waitFor(() => expect(channel === 'Мессенджер' ? apiService.queueMessengerDocumentDelivery : apiService.prepareElectronicSignatureEnvelope).toHaveBeenCalledOnce());
-      expect(downloadActDocumentMock.mock.calls.filter(([, format]) => format === 'pdf')).toEqual([[32, 'pdf'], [32, 'pdf']]);
+      expect(downloadActDocumentMock.mock.calls.filter(([, format]) => format === 'pdf')).toEqual([pdfRequest, pdfRequest]);
     });
     it.each(['Мессенджер', 'Э-подпись'])('prepares the act PDF for %s without overriding saved image choices', async channel => {
       Object.assign(authState.user.role, { name: 'admin' });
+      const pdfRequest = channel === 'Э-подпись' ? [32, 'pdf', { signal: expect.any(AbortSignal) }] : [32, 'pdf'];
       const pdf = configureDocumentDeliveryTestApi('act', 32, 11);
       downloadActDocumentMock.mockClear().mockResolvedValueOnce(new Blob(['<p>preview</p>'], { type: 'text/html' })).mockResolvedValueOnce(pdf);
       getActMock.mockResolvedValue({ id: 32, clientId: 11, number: '32', date: '2026-04-10', amount: 100, status: 'Created', type: 'Income', lineItems: [] });
@@ -381,7 +383,7 @@ describe('ActDetailPage', () => {
         await waitFor(() => expect(apiService.prepareElectronicSignatureEnvelope).toHaveBeenCalledExactlyOnceWith('act', 32, pdf, expect.objectContaining({ clientId: 11, signerAccountIds: [7], confirmSnapshotAndSigners: true })));
         expect(apiService.queueMessengerDocumentDelivery).not.toHaveBeenCalled();
       }
-      expect(downloadActDocumentMock.mock.calls.filter(([, format]) => format === 'pdf')).toEqual([[32, 'pdf']]);
+      expect(downloadActDocumentMock.mock.calls.filter(([, format]) => format === 'pdf')).toEqual([pdfRequest]);
     });
   });
 

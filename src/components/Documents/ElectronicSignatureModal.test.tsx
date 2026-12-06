@@ -126,8 +126,38 @@ describe('ElectronicSignatureModal', () => {
       expect(screen.getByLabelText('Требуется МЧД').matches(':disabled')).toBe(false);
     });
 
+    it('retries timed-out PDF reading without preparing a snapshot from the late response', async () => {
+      const pending = deferred<Blob>();
+      const preparePdf = vi.fn<(signal: AbortSignal) => Promise<Blob>>()
+        .mockReturnValueOnce(pending.promise).mockResolvedValueOnce(pdf);
+      render(<ElectronicSignatureModal {...props()} preparePdf={preparePdf} />);
+      fireEvent.click(await screen.findByText('Иван Иванов'));
+      fireEvent.click(screen.getByText(/Подтверждаю выбранную неизменяемую PDF-версию/));
+      const prepare = screen.getByRole('button', { name: 'Подготовить неизменяемую версию' });
+      vi.useFakeTimers();
+      try {
+        fireEvent.click(prepare);
+        await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+        expect(screen.getByText(/Получение исходного PDF заняло слишком много времени/)).toBeTruthy();
+        expect(preparePdf.mock.calls[0][0].aborted).toBe(true);
+        expect(apiServiceMock.prepareElectronicSignatureEnvelope).not.toHaveBeenCalled();
+        await act(async () => pending.resolve(new Blob(['obsolete'], { type: 'application/pdf' })));
+        expect(apiServiceMock.prepareElectronicSignatureEnvelope).not.toHaveBeenCalled();
+
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'Подготовить неизменяемую версию' }));
+        });
+        expect(preparePdf).toHaveBeenCalledTimes(2);
+        expect(apiServiceMock.prepareElectronicSignatureEnvelope).toHaveBeenCalledExactlyOnceWith(
+          'invoice', 15, pdf, expect.objectContaining({ signerAccountIds: [7], confirmSnapshotAndSigners: true }),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it.each(['close', 'document', 'client', 'rights', 'session', 'unmount'] as const)('stops before envelope creation on %s', async change => {
-      const pending = deferred<Blob>(); const current = { ...props(), preparePdf: vi.fn(() => pending.promise) };
+      const pending = deferred<Blob>(); const current = { ...props(), preparePdf: vi.fn<(signal: AbortSignal) => Promise<Blob>>(() => pending.promise) };
       if (change === 'session') localStorage.setItem('pp_token', `synthetic.${btoa(JSON.stringify({ sub: '7' }))}.signature`);
       const view = render(<ElectronicSignatureModal {...current} />); await start();
       expect(current.preparePdf).toHaveBeenCalledOnce();
@@ -138,6 +168,7 @@ describe('ElectronicSignatureModal', () => {
       if (change === 'rights') view.rerender(<ElectronicSignatureModal {...current} ownerScope="actor7:no-export" />);
       if (change === 'session') localStorage.setItem('pp.auth-session-epoch.v1', 'replaced');
       try {
+        if (change !== 'session') expect(current.preparePdf.mock.calls[0][0].aborted).toBe(true);
         await act(async () => pending.resolve(pdf));
         expect(apiServiceMock.prepareElectronicSignatureEnvelope).not.toHaveBeenCalled();
       } finally { localStorage.removeItem('pp.auth-session-epoch.v1'); localStorage.removeItem('pp_token'); }
