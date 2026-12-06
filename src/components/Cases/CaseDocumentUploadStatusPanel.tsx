@@ -157,6 +157,8 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
           : 'Не удалось обновить состояние загрузок. Прикреплённые документы можно посмотреть в списке документов.');
         if (cause instanceof Error && /HTTP (401|403|404)\b/.test(cause.message)) {
           needsDocumentRefresh.current = false;
+          setNotice(null);
+          setActionError((previous) => previous?.kind === 'documents' ? null : previous);
         } else if (readingUploadStatuses) {
           const delay = pollRetryDelaysMs[pollFailures];
           if (delay !== undefined && isTemporaryPollFailure(cause)) {
