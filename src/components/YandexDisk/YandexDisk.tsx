@@ -98,6 +98,7 @@ type ConnectionDraft = UpsertYandexDiskConnectionRequest & {
   rootPath: string;
   oAuthToken: string;
   isEnabled: boolean;
+  isReadOnly: boolean;
 };
 
 const defaultCrmSyncDraft: UpdateYandexDiskCrmSyncSettingsRequest = {
@@ -182,6 +183,7 @@ function emptyDraft(): ConnectionDraft {
     rootPath: 'disk:/PayPlanner',
     oAuthToken: '',
     isEnabled: true,
+    isReadOnly: false,
   };
 }
 
@@ -192,6 +194,7 @@ function draftFromConnection(connection: YandexDiskConnectionDto): ConnectionDra
     rootPath: connection.rootPath || 'disk:/PayPlanner',
     oAuthToken: '',
     isEnabled: connection.isEnabled,
+    isReadOnly: connection.isReadOnly === true,
   };
 }
 
@@ -337,12 +340,16 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
     [connections, selectedConnectionId],
   );
   const connectionId = selectedConnection?.id;
+  const archiveReadOnly = selectedConnection?.isReadOnly === true;
+  const canCreateFile = canCreate && !archiveReadOnly;
+  const canEditFile = canEdit && !archiveReadOnly;
+  const canDeleteFile = canDelete && !archiveReadOnly;
   const fileRequest = useMemo<FilePosition | null>(() => {
     if (activeTab !== 'files' || !connectionId) return null;
     return filePosition?.connectionId === connectionId ? { ...filePosition } : { connectionId, path: '/', offset: 0 };
   }, [activeTab, connectionId, filePosition]);
   const fileOwner = useDocumentDeliveryOwner(JSON.stringify([
-    mode, activeTab, fileRequest?.connectionId, fileRequest?.path, fileRequest?.offset, selectedConnection?.updatedAt,
+    mode, activeTab, fileRequest?.connectionId, fileRequest?.path, fileRequest?.offset, selectedConnection?.updatedAt, archiveReadOnly,
   ]));
   const capacityScope = JSON.stringify([
     mode, activeTab, connectionId, selectedConnection?.updatedAt, selectedConnection?.isEnabled, selectedConnection?.isConfigured,
@@ -513,6 +520,7 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
         rootPath: draft.rootPath.trim() || 'disk:/PayPlanner',
         oAuthToken: draft.oAuthToken.trim() || undefined,
         isEnabled: draft.isEnabled,
+        isReadOnly: draft.isReadOnly,
       });
       if (!isCurrent()) return;
       toast.success(draft.id ? 'Подключение Я.Диска обновлено.' : 'Подключение Я.Диска создано.', 'Я.Диск');
@@ -544,6 +552,7 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
         name: draft.name.trim(),
         rootPath: draft.rootPath.trim() || 'disk:/PayPlanner',
         isEnabled: draft.isEnabled,
+        isReadOnly: draft.isReadOnly,
         returnUrl: '/?ppTab=settings&settingsSection=yandex-disk',
       });
       if (!isCurrent()) return;
@@ -708,12 +717,12 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
 
   const openPathDialog = (draft: PathDialogDraft) => {
     const read = fileOwner.capture();
-    if (!fileRequest || !read || !(draft.mode === 'move' ? canEdit : canCreate)) return;
+    if (!fileRequest || !read || !(draft.mode === 'move' ? canEditFile : canCreateFile)) return;
     setPathDialog({ ...draft, read, connectionId: fileRequest.connectionId, folderPath: currentPath });
   };
 
   const submitPathDialog = async () => {
-    if (!pathDialog?.read.isCurrent() || !(pathDialog.mode === 'move' ? canEdit : canCreate)) return;
+    if (!pathDialog?.read.isCurrent() || !(pathDialog.mode === 'move' ? canEditFile : canCreateFile)) return;
     const value = normalizeTargetPath(pathDialog.value);
     if (!value) {
       setPathDialog((dialog) => (dialog ? { ...dialog, error: 'Укажите путь.' } : dialog));
@@ -752,7 +761,7 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
   const openFilePicker = () => {
     const input = fileInputRef.current;
     const read = fileOwner.capture();
-    if (!input || !fileRequest || !read || !canCreate || filesLoading || fileOwner.busy) return;
+    if (!input || !fileRequest || !read || !canCreateFile || filesLoading || fileOwner.busy) return;
     filePickerRef.current = { read, connectionId: fileRequest.connectionId, folderPath: currentPath };
     input.click();
   };
@@ -762,7 +771,7 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
     event.target.value = '';
     const picker = filePickerRef.current;
     filePickerRef.current = null;
-    if (!file || !picker?.read.isCurrent() || !canCreate) return;
+    if (!file || !picker?.read.isCurrent() || !canCreateFile) return;
 
     const operation = fileOwner.begin('upload-file');
     if (!operation) return;
@@ -795,7 +804,7 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
   };
 
   const deleteResource = async (item: YandexDiskResourceDto) => {
-    if (!fileRequest || !selectedConnection || !canDelete) return;
+    if (!fileRequest || !selectedConnection || !canDeleteFile) return;
     const operation = fileOwner.begin('delete-resource');
     if (!operation) return;
     try {
@@ -822,7 +831,7 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
 
   const openTextEditor = async (item: YandexDiskResourceDto) => {
     const read = fileOwner.capture();
-    if (!fileRequest || !canEdit || item.type !== 'file' || !read) return;
+    if (!fileRequest || !canEditFile || item.type !== 'file' || !read) return;
     const operation = fileOwner.begin('open-editor');
     if (!operation) return;
     try {
@@ -838,7 +847,7 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
   };
 
   const saveTextEditor = async () => {
-    if (!editor || !editor.read.isCurrent() || !canEdit) return;
+    if (!editor || !editor.read.isCurrent() || !canEditFile) return;
     const operation = fileOwner.begin('save-editor');
     if (!operation) return;
     try {
@@ -933,6 +942,10 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
               <label className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700">
                 <SystemCheckbox type="checkbox" checked={draft.isEnabled} onChange={(event) => setDraft((current) => ({ ...current, isEnabled: event.target.checked }))} className="h-4 w-4 rounded border-slate-300 text-sky-600" />
                 Включить подключение
+              </label>
+              <label className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700">
+                <SystemCheckbox type="checkbox" checked={draft.isReadOnly} onChange={(event) => setDraft((current) => ({ ...current, isReadOnly: event.target.checked }))} className="h-4 w-4 rounded border-slate-300 text-sky-600" />
+                Архивный диск (только чтение)
               </label>
               <div className="rounded-lg border border-sky-200 bg-sky-50 p-3 lg:col-span-2">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -1044,7 +1057,10 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <h3 className="truncate text-base font-semibold text-slate-900">{connection.name}</h3>
-                <div className="mt-2 flex flex-wrap gap-2">{statusBadge(connection)}</div>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {statusBadge(connection)}
+                  {connection.isReadOnly && <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">Только чтение</span>}
+                </div>
               </div>
               <Cloud className="h-5 w-5 text-sky-600" />
             </div>
@@ -1089,6 +1105,7 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
           <div>
             <h3 className="text-base font-semibold text-slate-900">Файлы Я.Диска</h3>
             <p className="mt-1 text-sm text-slate-500">{selectedConnection ? `${selectedConnection.name}: ${currentPath}` : 'Выберите подключение'}</p>
+            {archiveReadOnly && <p className="mt-1 text-sm text-slate-600">Архивный диск доступен только для чтения.</p>}
             <div role="status" className="text-xs text-slate-600">
               {capacityOwner.busy ? 'Проверяем свободное место…' : null}
               {currentCapacity && ('data' in currentCapacity ? (
@@ -1107,11 +1124,11 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
               <ArrowUp className="h-4 w-4" />
               Вверх
             </button>
-            <button type="button" onClick={() => openPathDialog({ mode: 'folder', value: '' })} disabled={!selectedConnection || !canCreate || filesLoading} className={iconButtonClass()} title="Создать папку">
+            <button type="button" onClick={() => openPathDialog({ mode: 'folder', value: '' })} disabled={!selectedConnection || !canCreateFile || filesLoading} className={iconButtonClass()} title="Создать папку">
               <Folder className="h-4 w-4" />
               Папка
             </button>
-            <button type="button" onClick={openFilePicker} disabled={!selectedConnection || !canCreate || filesLoading || fileOwner.busy} className={iconButtonClass('primary')} title="Загрузить файл">
+            <button type="button" onClick={openFilePicker} disabled={!selectedConnection || !canCreateFile || filesLoading || fileOwner.busy} className={iconButtonClass('primary')} title="Загрузить файл">
               <UploadCloud className="h-4 w-4" />
               Загрузить
             </button>
@@ -1151,10 +1168,10 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
                   <td className="px-4 py-3">
                     <div className="flex justify-end gap-2">
                       {item.type === 'file' && cardActionButton({ label: 'Скачать', icon: <Download className="h-4 w-4" />, onClick: () => void downloadFile(item), disabled: !canExport })}
-                      {item.type === 'file' && cardActionButton({ label: 'Редактировать', icon: <Edit3 className="h-4 w-4" />, onClick: () => void openTextEditor(item), disabled: !canEdit })}
-                      {cardActionButton({ label: 'Копировать', icon: <Copy className="h-4 w-4" />, onClick: () => openPathDialog({ mode: 'copy', item, value: joinPath(parentPath(item.path), `copy-${item.name}`) }), disabled: !canCreate })}
-                      {cardActionButton({ label: 'Переместить', icon: <MoveRight className="h-4 w-4" />, onClick: () => openPathDialog({ mode: 'move', item, value: item.path }), disabled: !canEdit })}
-                      {cardActionButton({ label: 'Удалить', icon: <Trash2 className="h-4 w-4" />, tone: 'danger', onClick: () => void deleteResource(item), disabled: !canDelete })}
+                      {item.type === 'file' && cardActionButton({ label: 'Редактировать', icon: <Edit3 className="h-4 w-4" />, onClick: () => void openTextEditor(item), disabled: !canEditFile })}
+                      {cardActionButton({ label: 'Копировать', icon: <Copy className="h-4 w-4" />, onClick: () => openPathDialog({ mode: 'copy', item, value: joinPath(parentPath(item.path), `copy-${item.name}`) }), disabled: !canCreateFile })}
+                      {cardActionButton({ label: 'Переместить', icon: <MoveRight className="h-4 w-4" />, onClick: () => openPathDialog({ mode: 'move', item, value: item.path }), disabled: !canEditFile })}
+                      {cardActionButton({ label: 'Удалить', icon: <Trash2 className="h-4 w-4" />, tone: 'danger', onClick: () => void deleteResource(item), disabled: !canDeleteFile })}
                     </div>
                   </td>
                 </tr>

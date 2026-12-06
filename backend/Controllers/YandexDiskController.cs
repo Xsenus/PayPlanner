@@ -85,7 +85,7 @@ public sealed class YandexDiskController : ControllerBase
             await AddAuditAsync(
                 isNew ? "ConnectionCreated" : "ConnectionUpdated",
                 isNew ? "Создано подключение Я.Диска." : "Обновлено подключение Я.Диска.",
-                new { value.Id, value.Name, value.RootPath, value.IsEnabled, value.IsConfigured, request.ClearToken },
+                new { value.Id, value.Name, value.RootPath, value.IsEnabled, value.IsReadOnly, value.IsConfigured, request.ClearToken },
                 ct);
         }
 
@@ -975,6 +975,9 @@ public sealed class YandexDiskController : ControllerBase
 
     private static ActionResult MapError(YandexDiskOperationException ex)
     {
+        if (ex.ArchiveReadOnly)
+            return new ObjectResult(ex.Message) { StatusCode = StatusCodes.Status403Forbidden };
+
         if (ex.StatusCode >= 400 && ex.StatusCode < 500)
         {
             return new BadRequestObjectResult(ex.Message);

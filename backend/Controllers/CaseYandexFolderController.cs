@@ -199,6 +199,7 @@ public sealed class CaseYandexFolderController(IYandexDiskService service, Payme
             return ex.StatusCode switch
             {
                 400 => BadRequest(new { message = "Проверьте путь папки, подключение и параметры страницы." }),
+                403 when ex.ArchiveReadOnly => StatusCode(403, new { message = ex.Message }),
                 404 => NotFound(new { message = "Папка или подключение к Яндекс.Диску недоступны." }),
                 409 => CaseFolderBindingChanged(),
                 _ => StatusCode(502, new { message = "Не удалось проверить папку или подключение к Яндекс.Диску." }),

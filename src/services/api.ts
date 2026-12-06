@@ -652,6 +652,7 @@ export interface YandexDiskConnectionDto {
   id: string;
   name: string;
   isEnabled: boolean;
+  isReadOnly?: boolean;
   isConfigured: boolean;
   requiresReconnect: boolean;
   rootPath: string;
@@ -675,6 +676,7 @@ export interface StartYandexDiskAuthRequest {
   name?: string | null;
   rootPath?: string | null;
   isEnabled?: boolean;
+  isReadOnly?: boolean;
   returnUrl?: string | null;
 }
 
@@ -703,6 +705,7 @@ export interface UpsertYandexDiskConnectionRequest extends UpdateYandexDiskSetti
   id?: string | null;
   name?: string | null;
   isEnabled?: boolean;
+  isReadOnly?: boolean;
 }
 
 export interface YandexDiskResourceDto {

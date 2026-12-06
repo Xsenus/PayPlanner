@@ -134,6 +134,7 @@ public sealed class YandexDiskOperationException : Exception
     // Only a transfer that has reached the blob PUT can have committed bytes
     // without a reliable acknowledgement. REST/link failures remain unavailable.
     public bool OutcomeUnknown { get; init; }
+    public bool ArchiveReadOnly { get; init; }
 }
 
 public sealed partial class YandexDiskService : IYandexDiskService
@@ -158,7 +159,8 @@ public sealed partial class YandexDiskService : IYandexDiskService
     private const string ApiBaseUrl = "https://cloud-api.yandex.net/v1/disk";
     private const string YandexAuthEndpoint = "https://oauth.yandex.ru/authorize";
     private const string YandexTokenEndpoint = "https://oauth.yandex.ru/token";
-    private const string YandexDiskScopes = "cloud_api:disk.read cloud_api:disk.write";
+    private const string YandexDiskReadScope = "cloud_api:disk.read";
+    private const string YandexDiskWriteScope = "cloud_api:disk.write";
     private const string ProtectedTokenPrefix = "protected:v1:";
     private const int OAuthPollIntervalMs = 2000;
     private const int MaxTextFileBytes = 2 * 1024 * 1024;
@@ -293,6 +295,7 @@ public sealed partial class YandexDiskService : IYandexDiskService
             now)
         {
             TokenUnavailable = tokenUnavailable,
+            IsReadOnly = request.IsReadOnly ?? existing?.IsReadOnly ?? false,
         };
 
         if (existing is null)
@@ -346,7 +349,11 @@ public sealed partial class YandexDiskService : IYandexDiskService
             null,
             now,
             now.Add(OAuthRequestLifetime),
-            null);
+            null)
+        {
+            IsReadOnly = request.IsReadOnly ?? existing?.IsReadOnly ?? false,
+            ConnectionUpdatedAt = existing?.UpdatedAt,
+        };
 
         await OAuthRequestLock.WaitAsync(cancellationToken);
         try
@@ -368,7 +375,7 @@ public sealed partial class YandexDiskService : IYandexDiskService
             ["client_id"] = oauthSettings.ClientId,
             ["redirect_uri"] = callbackUrl,
             ["state"] = state,
-            ["scope"] = YandexDiskScopes,
+            ["scope"] = authRequest.IsReadOnly == true ? YandexDiskReadScope : $"{YandexDiskReadScope} {YandexDiskWriteScope}",
             ["force_confirm"] = "yes",
             ["device_id"] = $"pp-yd-{connectionId}",
             ["device_name"] = "PayPlanner CRM — общий Яндекс.Диск",
@@ -557,19 +564,24 @@ public sealed partial class YandexDiskService : IYandexDiskService
     {
         var token = settings.OAuthToken!;
         var checkedAt = DateTime.UtcNow;
+        var steps = new List<YandexDiskConnectionTestStepDto>();
+
+        await CheckConnectionRootAsync(settings, cancellationToken);
+        steps.Add(BuildConnectionTestStep("root", "Проверка корневой папки", "Корневая папка доступна."));
+        if (settings.IsReadOnly)
+        {
+            return new YandexDiskConnectionTestDto
+            {
+                Success = true,
+                RootPath = settings.RootPath,
+                CheckedAt = checkedAt,
+                Steps = steps,
+            };
+        }
+
         var testFolderPath = NormalizeConnectionTestFolderPath(request.TestFolderPath);
         var marker = $"payplanner-connection-test-{checkedAt:yyyyMMddHHmmss}.txt";
         var testFilePath = $"{testFolderPath}/{marker}";
-        var steps = new List<YandexDiskConnectionTestStepDto>();
-
-        await SendJsonAsync<YandexDiskResourcePayload>(
-            HttpMethod.Get,
-            $"{ApiBaseUrl}/resources?path={Uri.EscapeDataString(settings.RootPath)}&limit=1&offset=0",
-            token,
-            null,
-            cancellationToken);
-        steps.Add(BuildConnectionTestStep("root", "Проверка корневой папки", "Корневая папка доступна."));
-
         try
         {
             await SendAndDiscardAsync(
@@ -696,7 +708,9 @@ public sealed partial class YandexDiskService : IYandexDiskService
                 null,
                 cancellationToken);
         }
-        catch (YandexDiskOperationException ex) when (ex.StatusCode == StatusCodes.Status404NotFound && string.IsNullOrWhiteSpace(NormalizeRelativePath(path)))
+        catch (YandexDiskOperationException ex) when (!settings.IsReadOnly
+            && ex.StatusCode == StatusCodes.Status404NotFound
+            && string.IsNullOrWhiteSpace(NormalizeRelativePath(path)))
         {
             await EnsureRootPathAsync(settings, cancellationToken);
             resource = await SendJsonAsync<YandexDiskResourcePayload>(
@@ -734,6 +748,7 @@ public sealed partial class YandexDiskService : IYandexDiskService
         string? path,
         CancellationToken cancellationToken)
     {
+        RequireWritableConnection(settings);
         var relativePath = NormalizeRequiredRelativePath(path, "Укажите путь новой папки.");
         var fullPath = BuildFullPath(settings.RootPath, relativePath);
         var token = settings.OAuthToken!;
@@ -777,6 +792,7 @@ public sealed partial class YandexDiskService : IYandexDiskService
         bool permanently,
         CancellationToken cancellationToken)
     {
+        RequireWritableConnection(settings);
         var relativePath = NormalizeRequiredRelativePath(path, "Выберите файл или папку для удаления.");
         var fullPath = BuildFullPath(settings.RootPath, relativePath);
         var token = settings.OAuthToken!;
@@ -821,6 +837,7 @@ public sealed partial class YandexDiskService : IYandexDiskService
         bool overwrite,
         CancellationToken cancellationToken)
     {
+        RequireWritableConnection(settings);
         var relativePath = NormalizeRequiredRelativePath(path, "Укажите путь файла для загрузки.");
         var separatorIndex = relativePath.LastIndexOf('/');
         var parentPath = separatorIndex > 0 ? relativePath[..separatorIndex] : string.Empty;
@@ -839,6 +856,7 @@ public sealed partial class YandexDiskService : IYandexDiskService
         CancellationToken cancellationToken,
         Func<CancellationToken, Task<bool>>? beforePut = null)
     {
+        RequireWritableConnection(settings);
         var token = settings.OAuthToken!;
         var link = await SendJsonAsync<YandexDiskLinkPayload>(
             HttpMethod.Get,
@@ -1097,7 +1115,7 @@ public sealed partial class YandexDiskService : IYandexDiskService
 
         try
         {
-            return await UploadAsync(targetPath, upload.Content, upload.ContentType, overwrite, cancellationToken);
+            return await UploadAsync(settings, targetPath, upload.Content, upload.ContentType, overwrite, cancellationToken);
         }
         catch (YandexDiskOperationException ex) when (ex.StatusCode == 409 && !overwrite)
         {
@@ -1135,6 +1153,7 @@ public sealed partial class YandexDiskService : IYandexDiskService
         var settings = string.IsNullOrWhiteSpace(connectionId)
             ? await LoadConfiguredSettingsAsync(cancellationToken)
             : await LoadConfiguredConnectionAsync(connectionId, cancellationToken);
+        RequireWritableConnection(settings);
         var fromRelative = NormalizeRequiredRelativePath(fromPath, "Выберите исходный файл или папку.");
         var toRelative = NormalizeRequiredRelativePath(toPath, "Укажите новый путь.");
         var fromFullPath = BuildFullPath(settings.RootPath, fromRelative);
@@ -1386,15 +1405,31 @@ public sealed partial class YandexDiskService : IYandexDiskService
     {
         var connections = await LoadConnectionsAsync(cancellationToken);
         var existingIndex = connections.FindIndex(item => string.Equals(item.Id, authRequest.ConnectionId, StringComparison.OrdinalIgnoreCase));
+        var existing = existingIndex < 0 ? null : connections[existingIndex];
+        if (authRequest.ConnectionUpdatedAt is { } expected && existing?.UpdatedAt != expected)
+            throw new YandexDiskOperationException(409, "Подключение изменилось. Повторите вход через Яндекс.");
+
         var updated = new YandexDiskConnectionState(
             authRequest.ConnectionId,
             authRequest.Name,
             accessToken,
             authRequest.RootPath,
             authRequest.IsEnabled,
-            DateTime.UtcNow);
+            DateTime.UtcNow)
+        {
+            IsReadOnly = authRequest.IsReadOnly ?? existing?.IsReadOnly ?? false,
+        };
 
-        await EnsureRootPathAsync(updated, cancellationToken);
+        if (updated.IsReadOnly)
+            await CheckConnectionRootAsync(updated, cancellationToken);
+        else
+            await EnsureRootPathAsync(updated, cancellationToken);
+
+        connections = await LoadConnectionsAsync(cancellationToken);
+        existingIndex = connections.FindIndex(item => string.Equals(item.Id, authRequest.ConnectionId, StringComparison.OrdinalIgnoreCase));
+        if ((existingIndex < 0 ? null : connections[existingIndex]) != existing)
+            throw new YandexDiskOperationException(409, "Подключение изменилось. Повторите вход через Яндекс.");
+
         if (existingIndex < 0)
         {
             connections.Add(updated);
@@ -1746,6 +1781,7 @@ public sealed partial class YandexDiskService : IYandexDiskService
             Id = settings.Id,
             Name = settings.Name,
             IsEnabled = settings.IsEnabled,
+            IsReadOnly = settings.IsReadOnly,
             IsConfigured = !settings.TokenUnavailable && !string.IsNullOrWhiteSpace(settings.OAuthToken),
             RequiresReconnect = settings.TokenUnavailable,
             RootPath = settings.RootPath,
@@ -2039,8 +2075,29 @@ public sealed partial class YandexDiskService : IYandexDiskService
         }
     }
 
+    private async Task CheckConnectionRootAsync(YandexDiskSettingsState settings, CancellationToken cancellationToken)
+    {
+        var resource = await SendJsonAsync<YandexDiskResourcePayload>(HttpMethod.Get,
+            $"{ApiBaseUrl}/resources?path={Uri.EscapeDataString(settings.RootPath)}&limit=1&offset=0",
+            settings.OAuthToken!, null, cancellationToken);
+        if (settings.IsReadOnly && resource.Type != "dir")
+            throw new YandexDiskOperationException(400, "Укажите существующую папку архивного Яндекс.Диска.");
+    }
+
+    private static void RequireWritableConnection(YandexDiskSettingsState settings)
+    {
+        if (settings.IsReadOnly)
+        {
+            throw new YandexDiskOperationException(StatusCodes.Status403Forbidden, "Архивный Яндекс.Диск доступен только для чтения.")
+            {
+                ArchiveReadOnly = true,
+            };
+        }
+    }
+
     private async Task EnsureRootPathAsync(YandexDiskSettingsState settings, CancellationToken cancellationToken)
     {
+        RequireWritableConnection(settings);
         var normalizedRoot = NormalizeRootPath(settings.RootPath);
         var relativeRoot = NormalizeRelativePath(normalizedRoot);
         if (string.IsNullOrWhiteSpace(relativeRoot))
@@ -2279,6 +2336,8 @@ public sealed partial class YandexDiskService : IYandexDiskService
         bool IsEnabled,
         DateTime? UpdatedAt)
     {
+        public bool IsReadOnly { get; init; }
+
         [JsonIgnore]
         public bool TokenUnavailable { get; init; }
     }
@@ -2308,7 +2367,11 @@ public sealed partial class YandexDiskService : IYandexDiskService
         string? Error,
         DateTime CreatedAt,
         DateTime ExpiresAt,
-        DateTime? CompletedAt);
+        DateTime? CompletedAt)
+    {
+        public bool? IsReadOnly { get; init; }
+        public DateTime? ConnectionUpdatedAt { get; init; }
+    }
 
     private sealed class YandexDiskLinkPayload
     {

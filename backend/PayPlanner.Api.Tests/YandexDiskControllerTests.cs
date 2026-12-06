@@ -100,6 +100,28 @@ public sealed partial class YandexDiskControllerTests
     }
 
     [Fact]
+    public async Task CreateFolder_ArchiveRejectsAnAuthorizedUserWithForbiddenBeforeProviderCall()
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var user = await SeedUserAsync(scope.Db, permission => permission with { CanView = true, CanCreate = true });
+        using var client = new HttpClient(new UntouchedArchiveProvider());
+        var service = new YandexDiskService(scope.Db, client);
+        var archive = await service.UpsertConnectionAsync(new()
+        {
+            Name = "Архив", OAuthToken = "synthetic-test-token", RootPath = "/Archive", IsReadOnly = true,
+        });
+        var controller = CreateController(scope.Db, service, CreateUserPrincipal(user.Id));
+        var request = new CreateYandexDiskFolderRequest { Path = "/New" };
+
+        var selected = await controller.CreateFolder(archive.Id, request, CancellationToken.None);
+        var legacy = await controller.CreateFolder(request, CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status403Forbidden, Assert.IsType<ObjectResult>(selected.Result).StatusCode);
+        Assert.Equal(StatusCodes.Status403Forbidden, Assert.IsType<ObjectResult>(legacy.Result).StatusCode);
+        Assert.Empty(scope.Db.ObjectAuditEvents);
+    }
+
+    [Fact]
     public async Task List_AllowsViewPermission()
     {
         await using var scope = await CreateDbScopeAsync();
@@ -828,6 +850,12 @@ public sealed partial class YandexDiskControllerTests
         await db.Database.EnsureCreatedAsync();
 
         return new TestDbScope(connection, db);
+    }
+
+    private sealed class UntouchedArchiveProvider : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+            => throw new InvalidOperationException("A blocked write must not contact the archive provider.");
     }
 
     private sealed class FakeYandexDiskService : IYandexDiskService

@@ -16,7 +16,8 @@ public sealed partial class YandexDiskService
     public async Task<IReadOnlyList<CaseYandexDiskConnectionOptionDto>> ListCaseFolderConnectionsAsync(CancellationToken ct)
     {
         var connections = await LoadConnectionsAsync(ct, persistLegacySettings: false);
-        return connections.Where(item => item.IsEnabled && !item.TokenUnavailable && !string.IsNullOrWhiteSpace(item.OAuthToken))
+        return connections.Where(item => item.IsEnabled && !item.IsReadOnly
+                && !item.TokenUnavailable && !string.IsNullOrWhiteSpace(item.OAuthToken))
             .Select(item => new CaseYandexDiskConnectionOptionDto(item.Id, item.Name, item.RootPath)).ToArray();
     }
 
@@ -29,6 +30,7 @@ public sealed partial class YandexDiskService
         }
 
         var settings = await LoadConfiguredConnectionAsync(connectionId, ct, persistLegacySettings: false);
+        RequireWritableConnection(settings);
         var fullPath = BuildCaseFolderPath(GetCaseFolderConnectionRoot(settings.RootPath), folder);
         if (fullPath.Length > 2048)
             throw new YandexDiskOperationException(400, "Путь папки слишком длинный.");
