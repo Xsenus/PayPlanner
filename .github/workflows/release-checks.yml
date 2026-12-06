@@ -7,8 +7,8 @@ on:
         value: ${{ jobs.frontend.outputs.frontend-artifact-id }}
       frontend-sha:
         value: ${{ jobs.frontend.outputs.frontend-sha }}
-      backend-key:
-        value: ${{ jobs.backend-build.outputs.backend-key }}
+      backend-hosted-artifact-id:
+        value: ${{ jobs.backend-build.outputs.backend-hosted-artifact-id }}
       backend-sha:
         value: ${{ jobs.backend-build.outputs.backend-sha }}
       manifest-sha:
@@ -256,9 +256,9 @@ jobs:
     outputs:
       manifest-sha: ${{ steps.plan.outputs.manifest-sha }}
       sdk-version: ${{ steps.plan.outputs.sdk-version }}
-      runtime-key: ${{ steps.runtime.outputs.key }}
+      runtime-artifact-id: ${{ steps.runtime-upload.outputs.artifact-id }}
       runtime-sha: ${{ steps.runtime.outputs.sha256 }}
-      backend-key: ${{ steps.backend.outputs.key }}
+      backend-hosted-artifact-id: ${{ steps.backend-upload.outputs.artifact-id }}
       backend-sha: ${{ steps.backend.outputs.sha256 }}
     steps:
       - name: Checkout
@@ -328,15 +328,19 @@ jobs:
       - name: Pack compiled test runtime
         run: tar -czf test-runtime.tar.gz test-plan.json test-plan.summary.json backend/PayPlanner.Api.Tests/bin/Release/net9.0 tools/PayPlanner.TestShards/bin/Release/net9.0
 
-      - name: Record exact runtime cache key and SHA-256
+      - name: Record exact runtime SHA-256
         id: runtime
-        run: node scripts/hosted-release/transfer.mjs seal test-runtime.tar.gz runtime
+        run: node scripts/hosted-release/transfer.mjs seal test-runtime.tar.gz
 
       - name: Retain compiled test runtime for the current run
-        uses: actions/cache/save@v5
+        id: runtime-upload
+        uses: actions/upload-artifact@v6
         with:
+          name: test-runtime-${{ github.run_attempt }}
           path: test-runtime.tar.gz
-          key: ${{ steps.runtime.outputs.key }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
 
       - name: Publish backend
         run: dotnet publish "${{ env.BE_CSPROJ }}" -c Release --no-build --no-restore -o "${{ env.OUT_DIR }}/be"
@@ -347,18 +351,19 @@ jobs:
       - name: Pack backend artifact
         run: tar -czf backend.tar.gz -C "${{ env.OUT_DIR }}" be
 
-      - name: Record exact backend cache key and SHA-256
+      - name: Record exact backend SHA-256
         id: backend
-        run: node scripts/hosted-release/transfer.mjs seal backend.tar.gz backend
+        run: node scripts/hosted-release/transfer.mjs seal backend.tar.gz
 
-      # Use the same gzip cache format on hosted Windows and XSENUS.
       - name: Retain backend release archive for the current run
-        uses: actions/cache/save@v5
-        env:
-          PATH: 'C:\Program Files\Git\usr\bin;C:\Windows\System32;C:\Windows'
+        id: backend-upload
+        uses: actions/upload-artifact@v6
         with:
+          name: backend-${{ github.run_attempt }}
           path: backend.tar.gz
-          key: ${{ steps.backend.outputs.key }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
 
   backend-test:
     name: Backend shard ${{ matrix.shard }}
@@ -371,7 +376,7 @@ jobs:
     uses: ./.github/workflows/release-shard.yml
     with:
       shard: ${{ matrix.shard }}
-      runtime-key: ${{ needs.backend-build.outputs.runtime-key }}
+      runtime-artifact-id: ${{ needs.backend-build.outputs.runtime-artifact-id }}
       runtime-sha: ${{ needs.backend-build.outputs.runtime-sha }}
       manifest-sha: ${{ needs.backend-build.outputs.manifest-sha }}
       sdk-version: ${{ needs.backend-build.outputs.sdk-version }}
@@ -381,7 +386,6 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 15
     env:
-      RUNTIME_KEY: ${{ needs.backend-build.outputs.runtime-key }}
       EXPECTED_SHA256: ${{ needs.backend-build.outputs.runtime-sha }}
       EXPECTED_MANIFEST_SHA: ${{ needs.backend-build.outputs.manifest-sha }}
       EXPECTED_SDK_VERSION: ${{ needs.backend-build.outputs.sdk-version }}
@@ -401,21 +405,17 @@ jobs:
         uses: actions/setup-dotnet@v5
         with:
           dotnet-version: ${{ needs.backend-build.outputs.sdk-version }}
-      - name: Verify exact runtime cache key
-        run: node scripts/hosted-release/transfer.mjs verify-key runtime "$RUNTIME_KEY"
-      - name: Restore exact compiled test runtime
-        id: runtime
-        uses: actions/cache/restore@v5
-        with:
-          path: test-runtime.tar.gz
-          key: ${{ needs.backend-build.outputs.runtime-key }}
-          fail-on-cache-miss: true
-      - name: Verify and unpack compiled test runtime
+      - name: Verify exact runtime artifact ID
         env:
-          CACHE_HIT: ${{ steps.runtime.outputs.cache-hit }}
-        run: |
-          test "$CACHE_HIT" = true
-          bash scripts/hosted-release/run.sh unpack-runtime
+          RUNTIME_ARTIFACT_ID: ${{ needs.backend-build.outputs.runtime-artifact-id }}
+        run: node scripts/hosted-release/transfer.mjs verify-artifact-id "$RUNTIME_ARTIFACT_ID"
+      - name: Download exact compiled test runtime
+        uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ needs.backend-build.outputs.runtime-artifact-id }}
+          path: .
+      - name: Verify and unpack compiled test runtime
+        run: bash scripts/hosted-release/run.sh unpack-runtime
       - name: Select exact shard artifacts from this release run
         id: shard-artifacts
         env:
@@ -455,7 +455,6 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 20
     env:
-      RUNTIME_KEY: ${{ needs.backend-build.outputs.runtime-key }}
       EXPECTED_SHA256: ${{ needs.backend-build.outputs.runtime-sha }}
       EXPECTED_MANIFEST_SHA: ${{ needs.backend-build.outputs.manifest-sha }}
       EXPECTED_SDK_VERSION: ${{ needs.backend-build.outputs.sdk-version }}
@@ -490,21 +489,17 @@ jobs:
           npm install --global @playwright/cli@0.1.22
           printf 'PAYPLANNER_TEST_PLAYWRIGHT_CLI=%s/@playwright/cli/playwright-cli.js\n' "$(npm root --global)" >> "$GITHUB_ENV"
           printf 'PAYPLANNER_TEST_BROWSER=chrome\n' >> "$GITHUB_ENV"
-      - name: Verify exact runtime cache key
-        run: node scripts/hosted-release/transfer.mjs verify-key runtime "$RUNTIME_KEY"
-      - name: Restore exact compiled test runtime
-        id: runtime
-        uses: actions/cache/restore@v5
-        with:
-          path: test-runtime.tar.gz
-          key: ${{ needs.backend-build.outputs.runtime-key }}
-          fail-on-cache-miss: true
-      - name: Verify and unpack compiled test runtime
+      - name: Verify exact runtime artifact ID
         env:
-          CACHE_HIT: ${{ steps.runtime.outputs.cache-hit }}
-        run: |
-          test "$CACHE_HIT" = true
-          bash scripts/hosted-release/run.sh unpack-runtime
+          RUNTIME_ARTIFACT_ID: ${{ needs.backend-build.outputs.runtime-artifact-id }}
+        run: node scripts/hosted-release/transfer.mjs verify-artifact-id "$RUNTIME_ARTIFACT_ID"
+      - name: Download exact compiled test runtime
+        uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ needs.backend-build.outputs.runtime-artifact-id }}
+          path: .
+      - name: Verify and unpack compiled test runtime
+        run: bash scripts/hosted-release/run.sh unpack-runtime
       - name: Verify restored CRM through HTTP and browser
         run: bash scripts/hosted-release/run.sh restored
       - name: Preserve restored browser results
@@ -536,7 +531,6 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 20
     env:
-      BACKEND_KEY: ${{ needs.backend-build.outputs.backend-key }}
       BACKEND_SHA: ${{ needs.backend-build.outputs.backend-sha }}
       FRONTEND_SHA: ${{ needs.frontend.outputs.frontend-sha }}
     outputs:
@@ -560,25 +554,18 @@ jobs:
         with:
           artifact-ids: ${{ needs.frontend.outputs.frontend-artifact-id }}
           path: .
-      - name: Verify exact backend cache key
+      - name: Verify exact backend artifact ID
         env:
-          EXPECTED_SHA256: ${{ needs.backend-build.outputs.backend-sha }}
-        run: node scripts/hosted-release/transfer.mjs verify-key backend "$BACKEND_KEY"
-      - name: Restore exact backend release archive
-        id: backend
-        uses: actions/cache/restore@v5
-        env:
-          PATH: 'C:\Program Files\Git\usr\bin;C:\Windows\System32;C:\Windows'
+          BACKEND_ARTIFACT_ID: ${{ needs.backend-build.outputs.backend-hosted-artifact-id }}
+        run: node scripts/hosted-release/transfer.mjs verify-artifact-id "$BACKEND_ARTIFACT_ID"
+      - name: Download exact backend release archive
+        uses: actions/download-artifact@v7
         with:
-          path: backend.tar.gz
-          key: ${{ needs.backend-build.outputs.backend-key }}
-          fail-on-cache-miss: true
+          artifact-ids: ${{ needs.backend-build.outputs.backend-hosted-artifact-id }}
+          path: .
       - name: Verify the original release archives and assemble the package
         id: package
-        env:
-          CACHE_HIT: ${{ steps.backend.outputs.cache-hit }}
         run: |
-          test "$CACHE_HIT" = true
           node scripts/hosted-release/transfer.mjs verify frontend.tar.gz "$FRONTEND_SHA"
           node scripts/hosted-release/transfer.mjs verify backend.tar.gz "$BACKEND_SHA"
           mkdir out

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { parseWorkflow } from '../validate-deploy-workflow.mjs';
-import { transferKey, verifyFile, verifyTransferKey } from './transfer.mjs';
+import { verifyArtifactId, verifyFile } from './transfer.mjs';
 import { selectShardArtifacts, stageShardArtifacts } from './shard-artifacts.mjs';
 import { validateHostedRelease } from './validate.mjs';
 
@@ -41,7 +41,23 @@ const weakenings = [
     step.run += ' -ShardWalProfile';
   }],
   ['export secrets to a reusable workflow', data => { data.entry.jobs['backend-format'].secrets = 'inherit'; }],
-  ['allow a partial or unchecked test runtime', data => { delete data.shard.jobs.shard.steps.find(step => step.id === 'runtime').with['fail-on-cache-miss']; }],
+  ['allow an unbound runtime download', data => {
+    delete data.shard.jobs.shard.steps.find(step => step.name === 'Download exact compiled test runtime').with['artifact-ids'];
+  }],
+  ['download a backend archive from a different run', data => {
+    data.entry.jobs['backend-build'].steps.find(step => step.name === 'Import the backend archive from this release run').with['run-id'] = '1';
+  }],
+  ['omit the runtime artifact retention', data => {
+    delete data.checks.jobs['backend-build'].steps.find(step => step.id === 'runtime-upload').with['retention-days'];
+  }],
+  ['accept a runtime from another producer', data => {
+    const step = data.checks.jobs['backend-union'].steps.find(row => row.name === 'Download exact compiled test runtime');
+    step.with['artifact-ids'] = '1234';
+  }],
+  ['omit the SHA-256 check for the backend archive', data => {
+    const step = data.checks.jobs.package.steps.find(row => row.id === 'package');
+    step.run = step.run.replace(/.* verify backend\.tar\.gz .+\n/, '');
+  }],
   ['allow deployment before hosted checks finish', data => { data.entry.jobs.deploy.needs.splice(1, 1); }],
   ['cancel the delivery before its guarded abort has a time budget', data => { data.entry.jobs.deploy['timeout-minutes'] = '30'; }],
   ['skip a mandatory compile or formatting command', data => { data.checks.jobs['backend-format'].steps.pop(); }],
@@ -67,19 +83,11 @@ for (const [name, modify] of weakenings) test(`reject ${name}`, () => {
   assert.throws(() => validateHostedRelease(data));
 });
 
-test('the exact transfer key accepts earlier attempts in the same run and excludes alternate revisions and caches', () => {
-  const env = { GITHUB_RUN_ID: '918', GITHUB_RUN_ATTEMPT: '1', GITHUB_SHA: 'a'.repeat(40) };
-  const digest = 'b'.repeat(64);
-  const key = transferKey('backend', digest, env);
-  assert.doesNotThrow(() => verifyTransferKey('backend', digest, key, { ...env, GITHUB_RUN_ATTEMPT: '2' }));
-  for (const [kind, content, candidate, context] of [
-    ['runtime', digest, key, env],
-    ['backend', 'c'.repeat(64), key, env],
-    ['backend', digest, key + '-prefix-hit', env],
-    ['backend', digest, key, { ...env, GITHUB_RUN_ID: '919' }],
-    ['backend', digest, key, { ...env, GITHUB_SHA: 'e'.repeat(40) }],
-    ['backend', digest, transferKey('backend', digest, { ...env, GITHUB_RUN_ATTEMPT: '2' }), env],
-  ]) assert.throws(() => verifyTransferKey(kind, content, candidate, context));
+test('the archive download requires one exact numeric artifact ID', () => {
+  assert.doesNotThrow(() => verifyArtifactId('4658611739'));
+  for (const value of [undefined, '', '0', '01', ' 123', '123,456', '*', 'backend-1', '1e3']) {
+    assert.throws(() => verifyArtifactId(value), /one exact artifact ID/);
+  }
 });
 
 test('transport rejects changed bytes before unpacking or retaining them', t => {
