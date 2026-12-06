@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { apiService, getAuthToken, type CaseDocumentUploadState } from '../../services/api';
 import { useDialog } from '../../hooks/useDialog';
+import { isCaseDocumentAccessDenied } from '../../utils/caseDocumentAccess';
 import { useNestedCaseOperationOwner, type CaseOperationParent, type NestedCaseOperationOwner } from '../../hooks/useNestedCaseOperationOwner';
 
 interface Props {
@@ -65,6 +66,9 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
   const [states, setStates] = useState<CaseDocumentUploadState[]>([]);
   const currentStates = useRef(states); currentStates.current = states;
   const [error, setError] = useState<string | null>(null);
+  const [documentRefreshFailed, setDocumentRefreshFailed] = useState(false);
+  const [readInProgress, setReadInProgress] = useState(false);
+  const retryDocuments = useRef<(() => void) | null>(null);
   const [navigation, setNavigation] = useState({ caseId, revision, index: 0, cursors: [undefined] as (string | undefined)[] });
   const position = navigation.caseId === caseId && navigation.revision === revision
     ? navigation : { caseId, revision, index: 0, cursors: [undefined] as (string | undefined)[] };
@@ -87,9 +91,12 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
     let known: CaseDocumentUploadState[] = [];
     let knownNextCursor: string | null = null;
     let pollFailures = 0;
+    let documentFailures = 0;
     let firstRead = true;
+    let inFlight = false;
     setStates([]);
     setError(null);
+    setDocumentRefreshFailed(false);
     setNextCursor(null);
     setRetiring(null);
     if (publicationCaseId.current !== caseId) {
@@ -98,88 +105,125 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
       needsDocumentRefresh.current = false;
       publicationCaseId.current = caseId;
     }
-    const read = async () => {
-      if (!isCurrent()) return;
-      if (action.current) { timer = setTimeout(() => { void read(); }, activePollDelayMs); return; }
+    const scheduleUploadCheck = () => {
+      const pending = known.filter((item) => item.status === 'waiting' || item.status === 'retrying' || item.status === 'paused');
+      if (pending.length > 0 && pollFailures <= pollRetryDelaysMs.length) {
+        timer = setTimeout(() => { void read(); }, pending.every((item) => item.status === 'paused') ? pausedPollDelayMs : activePollDelayMs);
+      }
+    };
+    const read = async (documentsOnly = false) => {
+      if (!isCurrent() || inFlight) return;
+      if (action.current) { timer = setTimeout(() => { void read(documentsOnly); }, activePollDelayMs); return; }
+      inFlight = true;
+      setReadInProgress(true);
       const sequence = readSequence.current;
       let readingUploadStatuses = false;
+      let readingDocuments = false;
       try {
-        const active = known.filter((item) => item.status === 'waiting' || item.status === 'retrying' || item.status === 'paused');
-        readingUploadStatuses = firstRead || active.length > 0;
-        const discovery = firstRead
-          ? await readWithinDeadline(controller.signal, (signal) => apiService.getPendingCaseDocumentUploads(caseId, after, signal)) : null;
-        const received = discovery?.items ?? (active.length > 0
-          ? await readWithinDeadline(controller.signal, (signal) => apiService.getCaseDocumentUploadStates(
-            caseId, active.map((item) => item.uploadKey), signal, { acknowledgePublishedAttempts: true },
-          )) : []);
-        if (readingUploadStatuses) pollFailures = 0;
-        readingUploadStatuses = false;
-        if (!isCurrent() || sequence !== readSequence.current) return;
-        const current = received.map((item): CaseDocumentUploadState => item.status === 'uploaded'
-          && (item.documentId == null || item.documentId <= 0 || item.version == null || item.version <= 0)
-          ? { ...item, status: 'unknown', documentId: null, version: null,
-            message: 'Не удалось подтвердить добавление документа. Обновите список документов.' } : item);
-        // Subsequent reads use one indexed batch, never history or a request per file.
-        // Disappearance is not proof of publication.
-        const missing = active.filter((item) => !current.some((state) => state.uploadKey === item.uploadKey));
-        const newlyPublished = current.filter((item) => item.status === 'uploaded' && item.documentId != null && item.version != null && item.version > 0 && !published.current.has(item.uploadKey));
-        if (newlyPublished.length > 0 || discovery?.localPublicationConfirmed === true) needsDocumentRefresh.current = true;
-        const unavailable = missing.map((item): CaseDocumentUploadState => ({ ...item, status: 'failed', documentId: null, version: null,
-            message: 'Не удалось подтвердить состояние загрузки. Обновите список документов перед повторной отправкой.' }));
-        const updates = new Map([...current, ...unavailable].map((item) => [item.uploadKey, item]));
-        const previousKeys = new Set(known.map((item) => item.uploadKey));
-        known = [...known.map((item) => updates.get(item.uploadKey) ?? item),
-          ...current.filter((item) => !previousKeys.has(item.uploadKey))];
-        setStates(known);
-        setError(null);
-        if (discovery) knownNextCursor = discovery.nextCursor;
-        setNextCursor(knownNextCursor);
-        firstRead = false;
-        if (needsDocumentRefresh.current) {
+        if (!documentsOnly) {
+          const active = known.filter((item) => item.status === 'waiting' || item.status === 'retrying' || item.status === 'paused');
+          readingUploadStatuses = firstRead || active.length > 0;
+          const discovery = firstRead
+            ? await readWithinDeadline(controller.signal, (signal) => apiService.getPendingCaseDocumentUploads(caseId, after, signal)) : null;
+          const received = discovery?.items ?? (active.length > 0
+            ? await readWithinDeadline(controller.signal, (signal) => apiService.getCaseDocumentUploadStates(
+              caseId, active.map((item) => item.uploadKey), signal, { acknowledgePublishedAttempts: true },
+            )) : []);
+          if (readingUploadStatuses) pollFailures = 0;
+          readingUploadStatuses = false;
+          if (!isCurrent() || sequence !== readSequence.current) return;
+          const current = received.map((item): CaseDocumentUploadState => item.status === 'uploaded'
+            && (item.documentId == null || item.documentId <= 0 || item.version == null || item.version <= 0)
+            ? { ...item, status: 'unknown', documentId: null, version: null,
+              message: 'Не удалось подтвердить добавление документа. Обновите список документов.' } : item);
+          // Subsequent reads use one indexed batch, never history or a request per file.
+          // Disappearance is not proof of publication.
+          const missing = active.filter((item) => !current.some((state) => state.uploadKey === item.uploadKey));
+          const newlyPublished = current.filter((item) => item.status === 'uploaded' && item.documentId != null && item.version != null && item.version > 0 && !published.current.has(item.uploadKey));
+          if (newlyPublished.length > 0 || discovery?.localPublicationConfirmed === true) needsDocumentRefresh.current = true;
+          const unavailable = missing.map((item): CaseDocumentUploadState => ({ ...item, status: 'failed', documentId: null, version: null,
+              message: 'Не удалось подтвердить состояние загрузки. Обновите список документов перед повторной отправкой.' }));
+          const updates = new Map([...current, ...unavailable].map((item) => [item.uploadKey, item]));
+          const previousKeys = new Set(known.map((item) => item.uploadKey));
+          known = [...known.map((item) => updates.get(item.uploadKey) ?? item),
+            ...current.filter((item) => !previousKeys.has(item.uploadKey))];
+          setStates(known);
+          setError(null);
+          if (discovery) knownNextCursor = discovery.nextCursor;
+          setNextCursor(knownNextCursor);
+          firstRead = false;
+        }
+        if (needsDocumentRefresh.current && documentFailures <= pollRetryDelaysMs.length) {
+          readingDocuments = true;
           await readWithinDeadline(controller.signal, callback.current);
           if (!isCurrent() || sequence !== readSequence.current) return;
           needsDocumentRefresh.current = false;
+          documentFailures = 0;
+          setDocumentRefreshFailed(false);
           setActionError((previous) => previous?.caseId === caseId && previous.revision === revision && previous.kind === 'documents' ? null : previous);
           known.filter((item) => item.status === 'uploaded' && item.documentId != null && item.version != null && item.version > 0)
             .forEach((item) => published.current.add(item.uploadKey));
         }
-        const pending = known.filter((item) => item.status === 'waiting' || item.status === 'retrying' || item.status === 'paused');
-        if (pending.length > 0) {
-          timer = setTimeout(() => { void read(); }, pending.every((item) => item.status === 'paused') ? pausedPollDelayMs : activePollDelayMs);
-        }
+        scheduleUploadCheck();
       } catch (cause) {
         if (!isCurrent() || sequence !== readSequence.current) return;
-        // Do not retain sensitive names when access can no longer be confirmed.
-        setStates([]);
-        setNextCursor(null);
-        setError(cause instanceof Error && /HTTP (401|403|404)\b/.test(cause.message)
+        const accessDenied = isCaseDocumentAccessDenied(cause);
+        if (readingDocuments && !accessDenied) {
+          setDocumentRefreshFailed(true);
+          const delay = pollRetryDelaysMs[documentFailures++];
+          if (delay === undefined) scheduleUploadCheck();
+          else timer = setTimeout(() => { void read(); }, delay);
+          return;
+        }
+        const temporaryStatusFailure = readingUploadStatuses && isTemporaryPollFailure(cause);
+        const showLastConfirmed = temporaryStatusFailure && known.length > 0;
+        if (showLastConfirmed) {
+          setStates(known);
+          setNextCursor(knownNextCursor);
+        } else {
+          setStates([]);
+          setNextCursor(null);
+        }
+        setError(accessDenied
           ? 'Нет доступа к состоянию загрузок этого дела.'
+          : showLastConfirmed
+          ? 'Не удалось проверить состояние загрузок. Показано последнее подтверждённое состояние.'
           : 'Не удалось обновить состояние загрузок. Прикреплённые документы можно посмотреть в списке документов.');
-        if (cause instanceof Error && /HTTP (401|403|404)\b/.test(cause.message)) {
+        if (accessDenied) {
           needsDocumentRefresh.current = false;
+          setDocumentRefreshFailed(false);
           setNotice(null);
           setActionError((previous) => previous?.kind === 'documents' ? null : previous);
         } else if (readingUploadStatuses) {
           const delay = pollRetryDelaysMs[pollFailures];
-          if (delay !== undefined && isTemporaryPollFailure(cause)) {
-            pollFailures += 1;
+          pollFailures += 1;
+          if (delay !== undefined && temporaryStatusFailure) {
             timer = setTimeout(() => { void read(); }, delay);
+          } else {
+            pollFailures = pollRetryDelaysMs.length + 1;
           }
-        } else if (needsDocumentRefresh.current) {
-          // Retry the document list, using the saved receipt; never upload again.
-          timer = setTimeout(() => { void read(); }, activePollDelayMs);
         }
+      } finally {
+        inFlight = false;
+        if (isCurrent()) setReadInProgress(false);
       }
+    };
+    retryDocuments.current = () => {
+      if (!isCurrent() || inFlight || action.current || !needsDocumentRefresh.current) return;
+      if (timer) clearTimeout(timer);
+      documentFailures = 0;
+      void read(true);
     };
     void read();
     return () => {
       controller.abort(); if (timer) clearTimeout(timer);
+      retryDocuments.current = null;
       action.current?.abort(); action.current = null;
     };
   }, [caseId, revision, after, refresh, captureOwner]);
 
   const retire = async (item: CaseDocumentUploadState) => {
-    if (action.current || item.status === 'uploaded' || released.current.has(item.uploadKey) || !currentStates.current.includes(item)) return;
+    if (error || action.current || item.status === 'uploaded' || released.current.has(item.uploadKey) || !currentStates.current.includes(item)) return;
     const operation = owner.begin('document:retire-upload'); if (!operation) return;
     const generated = item.generation != null;
     const controller = new AbortController();
@@ -219,7 +263,7 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
       }
     } catch (cause) {
       if (!isCurrent()) return;
-      if (cause instanceof Error && /HTTP (401|403|404)\b/.test(cause.message)) {
+      if (isCaseDocumentAccessDenied(cause)) {
         setStates([]); setNextCursor(null); setNotice(null);
         setActionError({ caseId, revision, kind: 'proof', text: 'Нет доступа к этой попытке. Обновите состояние загрузок.' });
       } else setActionError({ caseId, revision, kind: released.current.has(item.uploadKey) ? 'documents' : 'proof', text: released.current.has(item.uploadKey)
@@ -237,9 +281,10 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
   };
 
   const controlsDisabled = retiring !== null || owner.busy;
+  const pageActionsDisabled = controlsDisabled || error !== null;
   const visibleNotice = notice?.caseId === caseId && notice.revision === revision ? notice.text : null;
   const visibleActionError = actionError?.caseId === caseId && actionError.revision === revision ? actionError.text : null;
-  if (states.length === 0 && !error && !visibleNotice && !visibleActionError && page === 1 && !hasMore) return null;
+  if (states.length === 0 && !error && !visibleNotice && !visibleActionError && !documentRefreshFailed && page === 1 && !hasMore) return null;
   return (
     <section aria-label="Состояние ваших загрузок" className="rounded-lg border border-blue-200 bg-blue-50/40 p-3 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -253,6 +298,13 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
       </div>
       {error ? <p role="alert" className="mt-2 text-rose-700">{error}</p> : null}
       {visibleActionError ? <p role="alert" className="mt-2 text-rose-700">{visibleActionError}</p> : null}
+      {documentRefreshFailed ? (
+        <div role="alert" className="mt-2 text-rose-700">
+          Документ добавлен. Не удалось обновить список файлов.
+          <button type="button" disabled={controlsDisabled || readInProgress} onClick={() => retryDocuments.current?.()}
+            className="ml-2 font-semibold underline disabled:opacity-50">Обновить список документов</button>
+        </div>
+      ) : null}
       {visibleNotice ? <p role="status" className="mt-2 text-blue-800">{visibleNotice}</p> : null}
       <ul className="mt-2 space-y-2" aria-live="polite">
         {states.map((item) => (
@@ -260,7 +312,7 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
             <div className="flex flex-wrap justify-between gap-2"><span className="break-all font-medium">{item.fileName ?? (item.generation ? 'Формирование документа' : 'Загрузка документа')}</span><span>{labels[item.status]}</span></div>
             <p className="mt-1 text-xs text-slate-600">{item.message}</p>
             {item.status !== 'uploaded' && !released.current.has(item.uploadKey) ? <button type="button"
-              disabled={controlsDisabled} onClick={() => { void retire(item); }}
+              disabled={pageActionsDisabled} onClick={() => { void retire(item); }}
               className="mt-1 text-xs font-semibold text-blue-700 disabled:opacity-50">
               {retiring === item.uploadKey ? 'Проверяем результат…' : item.generation ? 'Прекратить формирование' : 'Подготовить новую загрузку'}
             </button> : null}
@@ -268,9 +320,9 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
         ))}
       </ul>
       {page > 1 || hasMore ? <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
-        <button type="button" disabled={page === 1 || controlsDisabled} onClick={() => { if (captureOwner()) setNavigation({ ...position, index: position.index - 1 }); }}>Предыдущая страница</button>
+        <button type="button" disabled={page === 1 || pageActionsDisabled} onClick={() => { if (captureOwner()) setNavigation({ ...position, index: position.index - 1 }); }}>Предыдущая страница</button>
         <span className="whitespace-nowrap">Страница {page}</span>
-        <button type="button" disabled={!hasMore || page >= 10000 || controlsDisabled} onClick={() => { if (captureOwner()) setNavigation({ ...position,
+        <button type="button" disabled={!hasMore || page >= 10000 || pageActionsDisabled} onClick={() => { if (captureOwner()) setNavigation({ ...position,
           index: position.index + 1, cursors: [...position.cursors.slice(0, position.index + 1), nextCursor!] }); }}>Следующая страница</button>
       </div> : null}
     </section>

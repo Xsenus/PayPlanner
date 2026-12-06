@@ -400,8 +400,9 @@ describe('CaseDocumentUploadStatusPanel', () => {
     render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
     await flush();
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-    expect(screen.queryByText('document.pdf')).toBeNull();
-    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.getByText('document.pdf')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('Показано последнее подтверждённое состояние');
+    expect(screen.getAllByRole<HTMLButtonElement>('button', { name: 'Подготовить новую загрузку' }).every(button => button.disabled)).toBe(true);
     expect(onPublished).not.toHaveBeenCalled();
 
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
@@ -432,7 +433,8 @@ describe('CaseDocumentUploadStatusPanel', () => {
     expect(oldSignal.aborted).toBe(false);
     await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
     expect(oldSignal.aborted).toBe(true);
-    expect(screen.queryByText('document.pdf')).toBeNull();
+    expect(screen.getByText('document.pdf')).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Подготовить новую загрузку' }).disabled).toBe(true);
     expect(onPublished).not.toHaveBeenCalled();
 
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
@@ -528,6 +530,28 @@ describe('CaseDocumentUploadStatusPanel', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(onPublished).toHaveBeenCalledTimes(1);
     expect(screen.getAllByText('Добавлен')).toHaveLength(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('bounds automatic document refreshes and offers one read-only retry from the receipt', async () => {
+    api.getPendingCaseDocumentUploads.mockResolvedValue({ items: [{ ...waiting, status: 'uploaded', documentId: 601, version: 2 }], nextCursor: null });
+    const onPublished = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
+    await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(95_000); });
+    expect(onPublished).toHaveBeenCalledTimes(3);
+    expect(screen.getByText('Добавлен')).toBeTruthy();
+    expect(vi.getTimerCount()).toBe(0);
+
+    onPublished.mockResolvedValueOnce(undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить список документов' }));
+    await flush();
+    expect(onPublished).toHaveBeenCalledTimes(4);
+    expect(api.getPendingCaseDocumentUploads).toHaveBeenCalledOnce();
+    expect(api.getCaseDocumentUploadStates).not.toHaveBeenCalled();
+    expect(api.retireCaseDocumentUpload).not.toHaveBeenCalled();
+    expect(api.uploadCaseDocument).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
   });
 

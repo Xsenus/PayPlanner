@@ -739,6 +739,18 @@ describe('CaseDetailPage', () => {
     expect(apiService.uploadCaseDocument).not.toHaveBeenCalled();
   });
 
+  it('shows the published documents after the initial list request failed', async () => {
+    const request = vi.mocked(apiService.getCaseDocuments);
+    request.mockRejectedValue(new Error('HTTP 503'));
+    const { publish } = await capturePublicationBridge('documents');
+    expect(await screen.findByText('Не удалось загрузить документы дела.')).toBeTruthy();
+    request.mockResolvedValue([createCaseDocument({ originalFileName: 'Recovered document.pdf' })]);
+    await act(async () => { await publish(new AbortController().signal); });
+    expect(await screen.findByText('Recovered document.pdf')).toBeTruthy();
+    expect(screen.queryByText('Не удалось загрузить документы дела.')).toBeNull();
+    expect(apiService.uploadCaseDocument).not.toHaveBeenCalled();
+  });
+
   it('publication bridge current: a missing saved order preserves unsaved order fields', async () => {
     const { publish } = await capturePublicationBridge('edit');
     fireEvent.change(screen.getByLabelText('Стратегия и план действий'), { target: { value: 'Preserved strategy' } });
