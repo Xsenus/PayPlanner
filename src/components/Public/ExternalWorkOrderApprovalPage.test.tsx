@@ -72,12 +72,67 @@ describe('ExternalWorkOrderApprovalPage', () => {
     apiServiceMock.downloadPublicWorkOrderAttachment.mockResolvedValue(new Blob(['pdf']));
   });
 
+  it('retries a stalled link opening without applying its late response or sending a decision', async () => {
+    const opening = apiServiceMock.openPublicWorkOrderApproval;
+    const snapshot = await opening();
+    opening.mockClear();
+    let finishLate!: (value: typeof snapshot) => void;
+    opening.mockImplementationOnce(() => new Promise(resolve => { finishLate = resolve; }));
+    vi.useFakeTimers();
+    try {
+      render(<ExternalWorkOrderApprovalPage />);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(screen.getByText('Проверка ссылки заняла слишком много времени.')).toBeTruthy();
+      expect((opening.mock.calls[0][2] as AbortSignal).aborted).toBe(true);
+      expect(sessionStorage.getItem(TOKEN_KEY)).toBe('safe-token');
+
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Повторить' })); });
+      expect(opening).toHaveBeenCalledTimes(2);
+      expect(opening).toHaveBeenLastCalledWith(PUBLIC_ID, 'safe-token', expect.any(AbortSignal));
+      expect(window.location.hash).toBe('');
+      expect(screen.getByText('Заказ-наряд')).toBeTruthy();
+
+      await act(async () => { finishLate({ ...snapshot, status: 'rejected', decision: 'rejected' }); });
+      expect(screen.queryByText('Заказ-наряд отклонён')).toBeNull();
+      expect(apiServiceMock.decidePublicWorkOrderApproval).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts an initial link check when the page closes', async () => {
+    apiServiceMock.openPublicWorkOrderApproval.mockImplementationOnce(() => new Promise(() => {}));
+    const { unmount } = render(<ExternalWorkOrderApprovalPage />);
+    const signal = apiServiceMock.openPublicWorkOrderApproval.mock.calls[0][2] as AbortSignal;
+    unmount();
+
+    expect(signal.aborted).toBe(true);
+    expect(apiServiceMock.openPublicWorkOrderApproval).toHaveBeenCalledTimes(1);
+    expect(apiServiceMock.decidePublicWorkOrderApproval).not.toHaveBeenCalled();
+  });
+
+  it('stops offering a retry when the server rejects the link', async () => {
+    const unavailable = new ApiHttpFailure(404, 'HTTP 404 - Ссылка больше недоступна.');
+    apiServiceMock.openPublicWorkOrderApproval
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockRejectedValueOnce(unavailable);
+
+    render(<ExternalWorkOrderApprovalPage />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить' }));
+    expect(await screen.findByText('Ссылка больше недоступна.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();
+    expect(sessionStorage.getItem(TOKEN_KEY)).toBeNull();
+    expect(apiServiceMock.decidePublicWorkOrderApproval).not.toHaveBeenCalled();
+  });
+
   it('removes token from URL and records explicit OTP confirmation', async () => {
     render(<ExternalWorkOrderApprovalPage />);
 
     expect(await screen.findByText('Заказ-наряд')).toBeTruthy();
     expect(window.location.hash).toBe('');
-    expect(apiServiceMock.openPublicWorkOrderApproval).toHaveBeenCalledWith(PUBLIC_ID, 'safe-token');
+    expect(apiServiceMock.openPublicWorkOrderApproval).toHaveBeenCalledWith(PUBLIC_ID, 'safe-token', expect.any(AbortSignal));
 
     fireEvent.change(screen.getByLabelText('Код из письма'), { target: { value: '123456' } });
     fireEvent.click(screen.getByLabelText(/Я проверил/));

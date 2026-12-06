@@ -4,6 +4,7 @@ import { CheckCircle2, Clock3, Download, FileCheck2, Loader2, Paperclip, RotateC
 import { useAsyncOperationOwner } from '../../hooks/useAsyncOperationOwner';
 import { ApiHttpFailure, apiService } from '../../services/api';
 import type { PublicWorkOrderApproval, WorkOrderApprovalDecision } from '../../types';
+import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { getExternalWorkOrderApprovalPublicId } from '../../utils/externalWorkOrderApprovalRoute';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
@@ -75,6 +76,8 @@ export function ExternalWorkOrderApprovalPage() {
   const decisionInFlight = useRef<AbortController | null>(null);
   const [approval, setApproval] = useState<PublicWorkOrderApproval | null>(null);
   const [loading, setLoading] = useState(true);
+  const [openAttempt, setOpenAttempt] = useState(0);
+  const [canRetryOpening, setCanRetryOpening] = useState(false);
   const [submitting, setSubmitting] = useState<WorkOrderApprovalDecision | 'check' | null>(null);
   const [decisionCheckRequired, setDecisionCheckRequired] = useState(false);
   const [otp, setOtp] = useState('');
@@ -93,17 +96,39 @@ export function ExternalWorkOrderApprovalPage() {
       return;
     }
 
-    apiService.openPublicWorkOrderApproval(publicId, token)
-      .then((result) => {
-        if (!isCurrent(epoch)) return;
-        setApproval(result);
-        if (isFinalDecision(result.status)) sessionStorage.removeItem(tokenStorageKey);
-      })
-      .catch((err) => {
-        if (isCurrent(epoch)) setError(extractDisplayErrorMessage(err, 'Не удалось открыть заказ-наряд.'));
-      })
-      .finally(() => { if (isCurrent(epoch)) setLoading(false); });
-  }, [capture, isCurrent, publicId, token, tokenStorageKey]);
+    const controller = new AbortController();
+    let active = true;
+    const isCurrentOpening = () => active && isCurrent(epoch);
+    setLoading(true);
+    setError(null);
+    setCanRetryOpening(false);
+
+    void awaitAbortableRequest(
+      controller,
+      (signal) => apiService.openPublicWorkOrderApproval(publicId, token, signal),
+      statusTimeoutMs,
+      'Проверка ссылки заняла слишком много времени.',
+    ).then((result) => {
+      if (!isCurrentOpening()) return;
+      if (result?.publicId?.toLowerCase() !== publicId.toLowerCase()) {
+        throw new Error('Получен ответ по другой версии заказ-наряда.');
+      }
+      setApproval(result);
+      if (isFinalDecision(result.status)) sessionStorage.removeItem(tokenStorageKey);
+    }).catch((err) => {
+      if (!isCurrentOpening()) return;
+      if (err instanceof ApiHttpFailure && err.status === 404) sessionStorage.removeItem(tokenStorageKey);
+      setCanRetryOpening(!(err instanceof ApiHttpFailure) || err.status === 408 || err.status === 429 || err.status >= 500);
+      setError(extractDisplayErrorMessage(err, 'Не удалось открыть заказ-наряд.'));
+    }).finally(() => {
+      if (isCurrentOpening()) setLoading(false);
+    });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [capture, isCurrent, openAttempt, publicId, token, tokenStorageKey]);
 
   useEffect(() => () => { decisionInFlight.current?.abort(); }, []);
 
@@ -248,7 +273,13 @@ export function ExternalWorkOrderApprovalPage() {
         <section className="w-full max-w-lg rounded-2xl border border-rose-200 bg-white p-6 text-center shadow-sm">
           <FileCheck2 className="mx-auto h-10 w-10 text-rose-500" />
           <h1 className="mt-3 text-xl font-semibold text-slate-900">Заказ-наряд недоступен</h1>
-          <p className="mt-2 text-sm text-slate-600">{error}</p>
+          <p className="mt-2 text-sm text-slate-600" role="alert">{error}</p>
+          {canRetryOpening ? (
+            <button type="button" onClick={() => setOpenAttempt((current) => current + 1)}
+              className="mt-4 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100">
+              Повторить
+            </button>
+          ) : null}
         </section>
 
       </main>
