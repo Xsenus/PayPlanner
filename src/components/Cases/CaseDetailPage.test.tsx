@@ -656,6 +656,51 @@ describe('CaseDetailPage', () => {
     return { id: 31, clientCaseId: 15, title: 'Publication order', status: 'approved', statusLabel: 'Согласован', currency: 'RUB', notes: null, totalAmount: 35, items: [] };
   }
 
+  it('times out loading the existing work order and retries without offering to create another one', async () => {
+    const read = vi.mocked(apiService.getCaseWorkOrder);
+    let resolveLate!: (order: ClientCaseWorkOrder) => void;
+    read.mockImplementationOnce(() => new Promise(resolve => { resolveLate = resolve; }))
+      .mockResolvedValueOnce(publicationWorkOrder());
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Заказ-наряд' }));
+    expect(screen.getByText('Загрузка заказ-наряда...')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Создать' })).toBeNull();
+    const signal = read.mock.calls[0][1];
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(signal?.aborted).toBe(true);
+    expect(screen.getByText('Сервер не успел загрузить заказ-наряд.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Создать' })).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку заказ-наряда' }));
+    });
+    expect(read.mock.calls.map(([id]) => id)).toEqual([15, 15]);
+    expect(screen.getByDisplayValue('Publication order')).toBeTruthy();
+    await act(async () => { resolveLate({ ...publicationWorkOrder(), title: 'Запоздавший наряд' }); });
+    expect(screen.queryByDisplayValue('Запоздавший наряд')).toBeNull();
+    expect(apiService.createCaseWorkOrder).not.toHaveBeenCalled();
+  });
+
+  it('offers to create a work order only after receiving an empty order for the current case', async () => {
+    const read = vi.mocked(apiService.getCaseWorkOrder);
+    read.mockResolvedValueOnce({ ...publicationWorkOrder(), clientCaseId: 16, title: 'Чужой наряд' })
+      .mockResolvedValueOnce({ ...publicationWorkOrder(), id: 0, title: '', status: 'draft', totalAmount: 0 });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Заказ-наряд' }));
+
+    const retry = await screen.findByRole('button', { name: 'Повторить загрузку заказ-наряда' });
+    expect(screen.queryByDisplayValue('Чужой наряд')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Создать' })).toBeNull();
+    fireEvent.click(retry);
+    expect(await screen.findByRole('button', { name: 'Создать' })).toBeTruthy();
+    expect(apiService.createCaseWorkOrder).not.toHaveBeenCalled();
+  });
+
   it('releases work order generation after a timeout without applying a late document', async () => {
     vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue(publicationWorkOrder());
     window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'workOrder' }));
@@ -4008,8 +4053,13 @@ describe('CaseDetailPage', () => {
     const view = render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit={canEdit} />);
     await screen.findByText('ЗЕМЦОВ - банкротство');
     fireEvent.click(screen.getByRole('button', { name: 'Заказ-наряд' }));
-    await screen.findByDisplayValue('Наряд');
-    if (workOrderCaseId === 15) await screen.findByText('Внешнее согласование с клиентом');
+    if (workOrderCaseId === 15) {
+      await screen.findByDisplayValue('Наряд');
+      await screen.findByText('Внешнее согласование с клиентом');
+    } else {
+      await screen.findByRole('button', { name: 'Повторить загрузку заказ-наряда' });
+      expect(screen.queryByDisplayValue('Наряд')).toBeNull();
+    }
     return view;
   }
 
