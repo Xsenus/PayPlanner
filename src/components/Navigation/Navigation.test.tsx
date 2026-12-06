@@ -1,12 +1,13 @@
 import { StrictMode } from 'react';
 import userEvent from '@testing-library/user-event';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Navigation from './Navigation';
 import { MESSENGER_POSITION_KEY } from './useMessengerPosition';
 import { getTabHref } from '../../appRouting';
 import { ALL_TABS, type Tab } from '../../types/tabs';
 import { apiService } from '../../services/api';
+import { refreshRolePermissions } from '../../services/permissionsService';
 import { defaultRestrictedRolePermissions, defaultRolePermissions, type RolePermissions } from '../../types/permissions';
 import {
   PAYMENT_ADVANCE_REVIEW_CHANGED_EVENT,
@@ -378,6 +379,33 @@ describe('Navigation links', () => {
         reads.mockRestore();
       }
     });
+  });
+
+  it('removes both calendar links after revocation even in a saved accounting group', async () => {
+    setFreshNonAdminRole('accountant');
+    const permissions = {
+      ...createLawyerTemplatePermissions(),
+      notes: { ...defaultRestrictedRolePermissions.notes, canView: true },
+    };
+    apiMock.getRolePermissions.mockResolvedValue(permissions);
+    apiMock.getNavigationSettings.mockResolvedValue({
+      order: ['group-accounting'], labels: { notes: 'Календарь' },
+      groups: [{ id: 'group-accounting', name: 'Бухгалтерия', itemIds: ['calendar', 'notes', 'tasks'] }],
+      updatedAt: null,
+    });
+    renderNavigation();
+    const group = await screen.findByTestId('navigation-group-group-accounting');
+    await waitForNavigationPermissions();
+    expect(findLinkByHref(getTabHref('tasksCalendar'))).toBeTruthy();
+
+    apiMock.getRolePermissions.mockResolvedValue({
+      ...permissions, calendar: { ...permissions.calendar, canView: false },
+    });
+    await act(async () => { await refreshRolePermissions(authState.roleId); });
+    expect(findLinkByHref(getTabHref('calendar'))).toBeUndefined();
+    expect(findLinkByHref(getTabHref('tasksCalendar'))).toBeUndefined();
+    expect(within(group).getByRole('link', { name: 'Календарь' }).getAttribute('href')).toBe(getTabHref('notes'));
+    expect(apiMock.getNavigationSettings).toHaveBeenCalledTimes(1);
   });
 
   it('keeps page padding aligned with the desktop sidebar breakpoint', async () => {

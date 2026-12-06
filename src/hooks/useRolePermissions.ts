@@ -4,6 +4,7 @@ import {
   hasLoadedRolePermissions,
   refreshRolePermissions,
   refreshRolePermissionsAfterSignal,
+  ROLE_PERMISSIONS_REFRESH_EVENT,
   subscribeOnPermissionsChange,
 } from '../services/permissionsService';
 import type { RolePermissions } from '../types/permissions';
@@ -40,9 +41,11 @@ export function useRolePermissions(roleId?: number | null) {
       }
     };
     window.addEventListener('focus', refresh);
+    window.addEventListener(ROLE_PERMISSIONS_REFRESH_EVENT, refresh);
     window.addEventListener(USER_NOTIFICATIONS_EVENT, onRealtimeNotification);
     return () => {
       window.removeEventListener('focus', refresh);
+      window.removeEventListener(ROLE_PERMISSIONS_REFRESH_EVENT, refresh);
       window.removeEventListener(USER_NOTIFICATIONS_EVENT, onRealtimeNotification);
     };
   }, [roleId]);

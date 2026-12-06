@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen } from '@testing-library/react';
 import { ForcedTaskRevisionModal } from './ForcedTaskRevisionModal';
 import { RealtimeNotificationToasts } from './RealtimeNotificationToasts';
+import { useRolePermissions } from '../../hooks/useRolePermissions';
+import { defaultRestrictedRolePermissions } from '../../types/permissions';
 import {
   REALTIME_TASK_JOURNAL_CHANGED_EVENT,
   REALTIME_USER_NOTIFICATION_CREATED_EVENT,
@@ -22,6 +24,7 @@ const toastMock = vi.hoisted(() => ({
 }));
 
 const apiMock = vi.hoisted(() => ({
+  getRolePermissions: vi.fn(),
   getUserNotifications: vi.fn(),
   getUserSetting: vi.fn(),
   markUserNotificationRead: vi.fn(),
@@ -82,11 +85,17 @@ async function flushRealtimeStart() {
   });
 }
 
+function CalendarAccessProbe({ roleId }: { roleId: number }) {
+  const permissions = useRolePermissions(roleId);
+  return permissions.calendar.canView ? <span data-testid="calendar-permission">Доступ открыт</span> : null;
+}
+
 describe('RealtimeNotificationToasts', () => {
   beforeEach(() => {
     toastMock.showToast.mockReset();
     toastMock.success.mockReset();
     toastMock.error.mockReset();
+    apiMock.getRolePermissions.mockReset();
     apiMock.getUserSetting.mockReset();
     apiMock.getUserSetting.mockResolvedValue(null);
     apiMock.getUserNotifications.mockReset();
@@ -1942,6 +1951,41 @@ describe('RealtimeNotificationToasts', () => {
     );
 
     unmount();
+  });
+
+  it.each(['fallback polling', 'manual reconnection'] as const)('applies a calendar revocation with no new inbox messages after %s', async (recovery) => {
+    vi.useFakeTimers();
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined);
+    const failedConnection = new TypeError('Failed to fetch');
+    const roleId = recovery === 'fallback polling' ? 78101 : 78102;
+    apiMock.getRolePermissions.mockResolvedValue({
+      ...defaultRestrictedRolePermissions,
+      calendar: { ...defaultRestrictedRolePermissions.calendar, canView: true },
+    });
+    if (recovery === 'fallback polling') connectionState.start.mockRejectedValue(failedConnection);
+    else connectionState.start.mockRejectedValueOnce(failedConnection);
+    const view = render(<><CalendarAccessProbe roleId={roleId} /><RealtimeNotificationToasts userId={5} onOpenTask={vi.fn()} /></>);
+    try {
+      await flushRealtimeStart();
+      expect(screen.getByTestId('calendar-permission')).toBeTruthy();
+      expect(getRealtimeNotificationDiagnostics().fallbackPollingActive).toBe(true);
+      apiMock.getRolePermissions.mockResolvedValue(defaultRestrictedRolePermissions);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(recovery === 'fallback polling' ? 30_000 : 5_000); });
+      expect(screen.queryByTestId('calendar-permission')).toBeNull();
+      expect(apiMock.getRolePermissions).toHaveBeenLastCalledWith(roleId);
+
+      if (recovery === 'manual reconnection') {
+        expect(getRealtimeNotificationDiagnostics().fallbackPollingActive).toBe(false);
+        const reads = apiMock.getRolePermissions.mock.calls.length;
+        await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+        expect(apiMock.getRolePermissions).toHaveBeenCalledTimes(reads);
+      }
+    } finally {
+      view.unmount();
+      debug.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it('starts fallback polling after realtime connection closes and stops it after reconnect', async () => {

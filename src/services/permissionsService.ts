@@ -7,6 +7,7 @@ import {
 } from '../types/permissions';
 
 const CHANGE_EVENT = 'pp.permissions.changed';
+export const ROLE_PERMISSIONS_REFRESH_EVENT = 'pp.permissions.refresh';
 
 type ChangeListener = (roleId?: number) => void;
 type PermissionsCache = Map<number, RolePermissions>;
