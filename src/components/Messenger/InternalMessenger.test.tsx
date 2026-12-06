@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { InternalMessenger, TaskChatPanel } from './InternalMessenger';
 import { localChatDayKey } from '../../utils/chatDateTime';
 
@@ -125,6 +125,59 @@ describe('InternalMessenger', () => {
     await waitFor(() => expect(chatApiMock.sendMessage).toHaveBeenCalledTimes(1));
     if (outcome === 'confirmed') expect(chatApiMock.sendMessage.mock.calls[0][5]).toBe(key);
     else expect(chatApiMock.sendMessage.mock.calls[0][5]).not.toBe(key);
+  });
+
+  it('retries a timed-out image preview without using late content', async () => {
+    const attachment = { id: 81, fileName: 'Снимок.png', contentType: 'image/png', size: 16 };
+    chatApiMock.getMessages.mockResolvedValue({ items: [{ ...message, attachments: [attachment] }], hasMore: false });
+    let finishOld!: (blob: Blob) => void;
+    chatApiMock.getAttachmentBlob
+      .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
+      .mockResolvedValueOnce(new Blob(['новый']));
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:chat-fixture');
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    onTestFinished(() => { createUrl.mockRestore(); revokeUrl.mockRestore(); vi.useRealTimers(); });
+    vi.useFakeTimers();
+    const view = render(<InternalMessenger />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(chatApiMock.getAttachmentBlob).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(screen.getByRole('alert').textContent).toContain('Предпросмотр изображения занял слишком много времени');
+    expect((chatApiMock.getAttachmentBlob.mock.calls[0][1] as AbortSignal).aborted).toBe(true);
+    await act(async () => { finishOld(new Blob(['старый'])); });
+    expect(createUrl).not.toHaveBeenCalled();
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Повторить предпросмотр' })); });
+    expect(chatApiMock.getAttachmentBlob).toHaveBeenLastCalledWith(attachment.id, expect.any(AbortSignal));
+    expect(chatApiMock.getAttachmentBlob).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('img', { name: attachment.fileName }).getAttribute('src')).toBe('blob:chat-fixture');
+    expect(chatApiMock.downloadAttachment).not.toHaveBeenCalled();
+    view.unmount();
+    expect(revokeUrl).toHaveBeenCalledWith('blob:chat-fixture');
+  });
+
+  it('allows downloading the same attachment after timeout and aborts on leaving the chat', async () => {
+    const attachment = { id: 82, fileName: 'Вложение.txt', contentType: 'text/plain', size: 16 };
+    chatApiMock.getMessages.mockResolvedValue({ items: [{ ...message, attachments: [attachment] }], hasMore: false });
+    chatApiMock.downloadAttachment.mockImplementation(() => new Promise(() => {}));
+    const view = render(<InternalMessenger />);
+    const button = await screen.findByRole<HTMLButtonElement>('button', { name: /Вложение\.txt/ });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    fireEvent.click(button);
+    expect(button.disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(screen.getByRole('alert').textContent).toContain('Скачивание файла заняло слишком много времени');
+    expect(button.disabled).toBe(false);
+    const first = chatApiMock.downloadAttachment.mock.calls[0][1] as AbortSignal;
+    expect(first.aborted).toBe(true);
+    fireEvent.click(button);
+    expect(chatApiMock.downloadAttachment).toHaveBeenCalledTimes(2);
+    expect(chatApiMock.downloadAttachment).toHaveBeenLastCalledWith(attachment, expect.any(AbortSignal));
+    const second = chatApiMock.downloadAttachment.mock.calls[1][1] as AbortSignal;
+    expect(second.aborted).toBe(false);
+    view.unmount();
+    expect(second.aborted).toBe(true);
   });
 
   it('does not promote another pending key when an old status response arrives', async () => {

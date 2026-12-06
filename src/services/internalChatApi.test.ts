@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { internalChatApi } from './internalChatApi';
+import { documentCopyTestSession } from '../test/documentCopySession';
 
 const fetchMock = vi.hoisted(() => vi.fn());
 
@@ -93,5 +94,58 @@ describe('internalChatApi managed send continuation', () => {
     await expect(internalChatApi.resumeSend(12, key)).rejects.toMatchObject({
       status: 503, message: 'Продолжение отправки временно недоступно.',
     });
+  });
+});
+
+describe('internalChatApi attachment access', () => {
+  beforeEach(() => fetchMock.mockReset());
+
+  it('suppresses the native download if file content finishes after cancellation', async () => {
+    const controller = new AbortController();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    onTestFinished(() => click.mockRestore());
+    let resolve!: (content: Blob) => void;
+    const blob = vi.fn(() => new Promise<Blob>(done => { resolve = done; }));
+    fetchMock.mockResolvedValue({ ok: true, blob });
+    const result = internalChatApi.downloadAttachment(
+      { id: 7, fileName: 'Вложение.txt', contentType: 'text/plain', size: 7 }, controller.signal,
+    );
+    await vi.waitFor(() => expect(blob).toHaveBeenCalledOnce());
+    controller.abort();
+    resolve(new Blob(['fixture']));
+    await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchMock).toHaveBeenCalledWith('/api/internal-chat/attachments/7', expect.objectContaining({ signal: controller.signal }));
+    expect(click).not.toHaveBeenCalled();
+  });
+
+  it('does not open a file whose content arrives after a different user signs in', async () => {
+    const session = documentCopyTestSession();
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:previous-session');
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    onTestFinished(() => { session.restore(); createUrl.mockRestore(); click.mockRestore(); });
+    let resolve!: (value: Blob) => void;
+    const blob = vi.fn(() => new Promise<Blob>(done => { resolve = done; }));
+    fetchMock.mockResolvedValue({ ok: true, blob });
+    const result = internalChatApi.downloadAttachment({ id: 7, fileName: 'Вложение.txt', contentType: 'text/plain', size: 7 });
+    await vi.waitFor(() => expect(blob).toHaveBeenCalledOnce());
+    session.replace('actor');
+    resolve(new Blob(['fixture']));
+
+    await expect(result).rejects.toThrow('Сессия изменилась');
+    expect(createUrl).not.toHaveBeenCalled();
+    expect(click).not.toHaveBeenCalled();
+  });
+
+  it('returns the current attachment after a token refresh for the same session', async () => {
+    const session = documentCopyTestSession();
+    onTestFinished(() => session.restore());
+    const payload = new Blob(['fixture']);
+    fetchMock.mockImplementationOnce(async () => {
+      session.refresh();
+      return { ok: true, blob: async () => payload };
+    });
+
+    expect(await internalChatApi.getAttachmentBlob(7)).toBe(payload);
+    expect(fetchMock).toHaveBeenCalledWith('/api/internal-chat/attachments/7', expect.objectContaining({ cache: 'no-store' }));
   });
 });

@@ -1,5 +1,7 @@
 import { ApiHttpFailure, getApiBaseUrl, getAuthToken } from './api';
 import { apiFetch as fetch } from './apiTransport';
+import { assertAuthSessionIdentity, captureAuthSessionIdentity } from './authService';
+import { downloadBlob } from '../utils/downloadBlob';
 
 export type InternalChatThreadKind = 'task' | 'channel' | 'direct';
 export type InternalChatNotificationMode = 'all' | 'mentions' | 'muted';
@@ -204,21 +206,28 @@ export const internalChatApi = {
     method: 'POST', body: JSON.stringify(request),
   }),
   attachmentUrl: (attachmentId: number) => `${getApiBaseUrl()}/internal-chat/attachments/${attachmentId}`,
-  getAttachmentBlob: async (attachmentId: number) => {
+  getAttachmentBlob: async (attachmentId: number, signal?: AbortSignal) => {
+    signal?.throwIfAborted();
+    const session = captureAuthSessionIdentity();
     const token = getAuthToken();
     const response = await fetch(`${getApiBaseUrl()}/internal-chat/attachments/${attachmentId}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      cache: 'no-store',
+      signal,
     });
+    signal?.throwIfAborted();
+    assertAuthSessionIdentity(session);
     if (!response.ok) throw new Error('Не удалось загрузить файл.');
-    return response.blob();
+    const blob = await response.blob();
+    signal?.throwIfAborted();
+    assertAuthSessionIdentity(session);
+    return blob;
   },
-  downloadAttachment: async (attachment: InternalChatAttachment) => {
-    const blob = await internalChatApi.getAttachmentBlob(attachment.id);
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = attachment.fileName;
-    link.click();
-    URL.revokeObjectURL(url);
+  downloadAttachment: async (attachment: InternalChatAttachment, signal?: AbortSignal) => {
+    const session = captureAuthSessionIdentity();
+    const blob = await internalChatApi.getAttachmentBlob(attachment.id, signal);
+    signal?.throwIfAborted();
+    assertAuthSessionIdentity(session);
+    downloadBlob(blob, attachment.fileName);
   },
 };

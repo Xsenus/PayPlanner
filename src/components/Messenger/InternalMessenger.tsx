@@ -1,3 +1,4 @@
+import { AuthSessionChangedError } from '../../services/authService';
 import { createClientRequestId } from '../../utils/clientRequestId';
 import { restoredPhotoUrl } from '../../services/restoredRealtime';
 import {
@@ -56,6 +57,7 @@ import {
   stopNotificationsHubConnection,
 } from '../../services/realtimeNotifications';
 import { localChatDayKey } from '../../utils/chatDateTime';
+import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
 import { PendingChatSends } from './PendingChatSends';
 
 const REACTIONS = ['👍', '❤️', '👏', '✅', '👀'];
@@ -213,22 +215,102 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'Не удалось выполнить действие.';
 }
 
-function SecureImageAttachment({ attachment, onError }: { attachment: InternalChatMessage['attachments'][number]; onError: (error: unknown) => void }) {
+const chatAttachmentPreviewTimeoutMs = 30_000;
+const chatAttachmentDownloadTimeoutMs = 120_000;
+
+function ChatAttachment({ attachment, mine }: { attachment: InternalChatMessage['attachments'][number]; mine: boolean }) {
+  const isImage = attachment.contentType.startsWith('image/');
   const [url, setUrl] = useState<string | null>(null);
+  const [previewAttempt, setPreviewAttempt] = useState(0);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
+  const downloadInFlight = useRef<AbortController | null>(null);
+
   useEffect(() => {
+    if (!isImage) return;
+    const controller = new AbortController();
     let active = true;
     let objectUrl: string | null = null;
-    void internalChatApi.getAttachmentBlob(attachment.id)
-      .then((blob) => {
-        if (!active) return;
-        objectUrl = URL.createObjectURL(blob);
-        setUrl(objectUrl);
-      })
-      .catch(onError);
-    return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [attachment.id, onError]);
-  if (!url) return <div className="flex h-28 items-center justify-center rounded-lg bg-slate-100 text-xs text-slate-500"><Loader2 className="mr-2 h-4 w-4 animate-spin" />Загрузка изображения</div>;
-  return <button type="button" onClick={() => void internalChatApi.downloadAttachment(attachment).catch(onError)} className="block w-full overflow-hidden rounded-lg"><img src={url} alt={attachment.fileName} className="max-h-72 w-full object-contain" /></button>;
+    setUrl(null);
+    setPreviewError(null);
+    void awaitAbortableRequest(
+      controller,
+      signal => internalChatApi.getAttachmentBlob(attachment.id, signal),
+      chatAttachmentPreviewTimeoutMs,
+      'Предпросмотр изображения занял слишком много времени.',
+    ).then(blob => {
+      if (!active) return;
+      objectUrl = URL.createObjectURL(blob);
+      setUrl(objectUrl);
+    }).catch(error => {
+      if (active && !(error instanceof AuthSessionChangedError)) setPreviewError(errorMessage(error));
+    });
+    return () => {
+      active = false;
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [attachment.id, isImage, previewAttempt]);
+
+  useEffect(() => () => {
+    downloadInFlight.current?.abort();
+    downloadInFlight.current = null;
+  }, []);
+
+  const download = async () => {
+    if (downloadInFlight.current) return;
+    const controller = new AbortController();
+    downloadInFlight.current = controller;
+    setDownloadError(null);
+    setDownloading(true);
+    try {
+      await awaitAbortableRequest(
+        controller,
+        signal => internalChatApi.downloadAttachment(attachment, signal),
+        chatAttachmentDownloadTimeoutMs,
+        'Скачивание файла заняло слишком много времени. Нажмите на файл ещё раз.',
+      );
+    } catch (error) {
+      if (downloadInFlight.current === controller && !(error instanceof AuthSessionChangedError)) {
+        setDownloadError(errorMessage(error));
+      }
+    } finally {
+      if (downloadInFlight.current === controller) {
+        downloadInFlight.current = null;
+        setDownloading(false);
+      }
+    }
+  };
+
+  return (
+    <div>
+      {isImage && !url && (previewError
+        ? <div className="mb-1 text-xs">
+            <p role="alert">{previewError}</p>
+            <button type="button" className="mt-1 underline" onClick={() => setPreviewAttempt(attempt => attempt + 1)}>
+              Повторить предпросмотр
+            </button>
+          </div>
+        : <div role="status" className="mb-1 flex h-28 items-center justify-center rounded-lg bg-slate-100 text-xs text-slate-500">
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />Загрузка изображения
+          </div>)}
+      <button
+        type="button"
+        onClick={() => void download()}
+        disabled={downloading}
+        aria-busy={downloading}
+        className={url ? 'block w-full overflow-hidden rounded-lg disabled:opacity-60'
+          : `flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs disabled:opacity-60 ${mine ? 'bg-blue-500/60 text-white' : 'bg-slate-100 text-slate-700'}`}>
+        {url ? <img src={url} alt={attachment.fileName} className="max-h-72 w-full object-contain" /> : <>
+          <Paperclip className="h-4 w-4" /><span className="min-w-0 flex-1 truncate">{attachment.fileName}</span>
+          <span>{formatFileSize(attachment.size)}</span>
+          {downloading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+        </>}
+      </button>
+      {downloadError ? <p role="alert" className="mt-1 text-xs">{downloadError}</p> : null}
+    </div>
+  );
 }
 
 interface ConversationProps {
@@ -941,7 +1023,11 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
                       {!mine && !deleted ? <div className="mb-1 text-xs font-semibold text-slate-900">{message.authorName}</div> : null}
                       {message.replyToMessageId ? <div className={`mb-2 rounded-lg border-l-2 px-2 py-1 text-xs ${mine ? 'border-blue-200 bg-blue-500/40 text-blue-50' : 'border-slate-300 bg-slate-50 text-slate-500'}`} title="Ответ виден всем участникам этого чата"><strong>{message.replyAuthorName}</strong><div className="truncate">{message.replyPreview}</div></div> : null}
                       {deleted ? <span>Сообщение удалено</span> : <div className="whitespace-pre-wrap break-words">{renderFormattedText(message.text, peopleById, onOpenTask, setProfilePerson)}</div>}
-                      {!deleted && message.attachments.length ? <div className="mt-2 space-y-1.5">{message.attachments.map((attachment) => attachment.contentType.startsWith('image/') ? <SecureImageAttachment key={attachment.id} attachment={attachment} onError={showError} /> : <button key={attachment.id} type="button" onClick={() => void internalChatApi.downloadAttachment(attachment).catch(showError)} className={`flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs ${mine ? 'bg-blue-500/60 text-white' : 'bg-slate-100 text-slate-700'}`}><Paperclip className="h-4 w-4" /><span className="min-w-0 flex-1 truncate">{attachment.fileName}</span><span>{formatFileSize(attachment.size)}</span><Download className="h-3.5 w-3.5" /></button>)}</div> : null}
+                      {!deleted && message.attachments.length ? (
+                        <div className="mt-2 space-y-1.5">
+                          {message.attachments.map(attachment => <ChatAttachment key={attachment.id} attachment={attachment} mine={mine} />)}
+                        </div>
+                      ) : null}
                       {message.createdTaskJournalItemId ? <button type="button" onClick={() => onOpenTask?.(message.createdTaskJournalItemId!)} className="mt-2 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white">Открыть задачу #{message.createdTaskJournalItemId}</button> : null}
                       {!deleted && message.reactions.length ? <div className="mt-2 flex flex-wrap gap-1">{message.reactions.map((reaction) => <button key={reaction.emoji} type="button" onClick={() => void internalChatApi.toggleReaction(message.id, reaction.emoji).then(refreshMessage).catch((error) => toast.error(errorMessage(error)))} className={`rounded-full px-2 py-0.5 text-xs ring-1 ${reaction.userIds.includes(currentUserId) ? 'bg-amber-100 text-amber-900 ring-amber-300' : 'bg-white text-slate-700 ring-slate-200'}`}>{reaction.emoji} {reaction.count}</button>)}</div> : null}
                       <div className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${mine && !deleted ? 'text-blue-100' : 'text-slate-400'}`} title={mine && message.readByUserIds?.length ? `Прочитали: ${message.readByUserIds.map((id) => peopleById.get(id)?.name || `Участник #${id}`).join(', ')}` : undefined}>{message.editedAt ? 'изменено · ' : ''}{formatMessageTime(message.createdAt)}{mine && (message.readByUserIds?.length ?? 0) > 0 ? ` · прочитано: ${message.readByUserIds.length}` : ''}</div>
