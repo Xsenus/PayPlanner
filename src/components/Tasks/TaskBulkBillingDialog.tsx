@@ -161,7 +161,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
             const openClientReview = needsContractReview ? onReviewContract : onReconcile;
             const contractDisabled = policyReady && contractMode !== 'allowFutureClassification';
             const contractNextStep = contractDisabled ? 'Смена договорного учёта выключена в настройках журнала задач.'
-              : 'Выберите «Неоплачиваемая по договору» выше и повторите проверку.';
+              : 'Установите флажок «Включить договорные задачи без счетов и выплат» и повторите проверку.';
             const isExcludedContract = (inspected ? inspected.contractBlock : item?.contractBlock) === 'notIncluded';
             const decision = taskBillingDecisionLabel(task, target);
             const details = classifyWithoutInvoice && isExcludedContract ? contractNextStep

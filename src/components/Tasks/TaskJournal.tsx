@@ -7439,7 +7439,7 @@ export function TaskJournal({
             fixedSelection={activeReconciliation.fixedSelection}
             requireBillingPreview={Boolean(initialBillingFilter)}
             identityKey={reconciliationScope}
-            canLink={!activeReconciliation.review && (isAdminUser || permissions.accounts.canEdit)}
+            canLink={isAdminUser || permissions.accounts.canEdit}
             canCreate={!activeReconciliation.review && Boolean(onCreateInvoiceDraft)}
             canEdit={!activeReconciliation.review && (isAdminUser || permissions.tasks.canEdit || permissions.tasks.canEditOthers)}
             canEditTask={task => !isTaskReadOnlyForCurrentUser(task, currentUserId, isAdminUser, taskSettings, permissions.tasks)}
