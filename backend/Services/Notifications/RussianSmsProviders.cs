@@ -354,27 +354,28 @@ public sealed class SmsRuProvider(
             }),
             cancellationToken);
         using var json = await ReadJsonAsync(response, cancellationToken);
-        if (!response.IsSuccessStatusCode || json is null)
-        {
-            return new SmsProviderMessageStatusResult(
-                normalizedId,
-                SmsProviderMessageStatuses.Unknown,
-                DateTime.UtcNow,
-                ErrorCode: "sms-ru-status-unavailable");
-        }
-
-        var rawStatus = json.RootElement.TryGetProperty("sms", out var sms)
+        string? rawStatus = null;
+        if (response.IsSuccessStatusCode && json is not null
+            && json.RootElement.ValueKind == JsonValueKind.Object
+            && json.RootElement.TryGetProperty("status", out var status)
+            && status.ValueKind == JsonValueKind.String
+            && string.Equals(status.GetString(), "OK", StringComparison.OrdinalIgnoreCase)
+            && json.RootElement.TryGetProperty("sms", out var sms)
             && sms.ValueKind == JsonValueKind.Object
             && sms.TryGetProperty(normalizedId, out var item)
             && item.ValueKind == JsonValueKind.Object
             && item.TryGetProperty("status_code", out var statusCode)
-                ? statusCode.ToString()
-                : null;
+            && TryReadInt32(statusCode, out var numericStatusCode))
+        {
+            rawStatus = numericStatusCode.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
         return new SmsProviderMessageStatusResult(
             normalizedId,
             NormalizeSmsRuStatus(rawStatus),
             DateTime.UtcNow,
-            rawStatus);
+            rawStatus,
+            ErrorCode: rawStatus is null ? "sms-ru-status-unavailable" : null);
     }
 
     public override async Task<SmsProviderBalanceResult> GetBalanceAsync(
