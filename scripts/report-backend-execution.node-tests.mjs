@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { executionReport } from './report-backend-execution.mjs';
+import { executionReport, failureAnnotations } from './report-backend-execution.mjs';
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'payplanner-execution-report-'));
@@ -271,4 +271,54 @@ test('missing or oversized case bodies never borrow diagnostics from the next fa
   ]);
   assert.equal(batch.qualified, false);
   assert.equal(JSON.stringify(batch).includes('private'), false);
+});
+
+test('GitHub annotations are bounded and exclude raw messages and successful batches', t => {
+  const f = fixture(t);
+  const id = '12345678-1234-1234-1234-123456789abc';
+  const result = `<UnitTestResult testId="${id}" outcome="Failed" duration="00:00:01" testName="private-test">\n`
+    + '<Output>System.IO.IOException: A bundle child has not released its lease. %0A::error::private-detail'
+    + '\nCASE_RETIREMENT_UPLOAD_WAIT {&quot;phase&quot;:&quot;separate-version-response&quot;}</Output>'
+    + '</UnitTestResult>';
+  for (let index = 0; index < 9; index++) {
+    const batch = `batches/exclusive-${index}`;
+    mkdirSync(join(f.shard, batch), { recursive: true });
+    f.write(batch + '/run.json', { ExitCode: 1, ErrorKind: 'IOException', Message: 'private-run' });
+    writeFileSync(join(f.shard, batch, 'results.trx'), '<TestRun>' + result.repeat(8) + '</TestRun>');
+  }
+  mkdirSync(join(f.shard, 'batches/fast-0'), { recursive: true });
+  f.write('batches/fast-0/qualification.json', { Qualified: true });
+
+  const lines = failureAnnotations(executionReport(f.root, 0));
+  const prefix = '::warning title=Backend shard 0 diagnostics::';
+  assert.equal(lines.length, 9);
+  assert.equal(lines[0], prefix + 'Unqualified batches=9; omitted batches=1.');
+  assert.ok(lines.every(line => line.startsWith(prefix) && !/private|%0A|\r|\n/.test(line)));
+  assert.deepEqual(JSON.parse(lines[1].slice(prefix.length)), {
+    batch: 'exclusive-0', metadata: true, exit: 1, error: 'IOException',
+    outcomes: { Failed: 8 },
+    browserStages: ['separate-version-response'],
+    tests: Array.from({ length: 6 }, () => ({
+      id, outcome: 'Failed', ms: 1000, kinds: ['System.IO.IOException'], codes: ['bundle-lease-not-released'],
+    })),
+    omittedTests: 2,
+  });
+});
+
+test('the CLI annotates a failed shard without making missing evidence look successful', t => {
+  const f = fixture(t);
+  const root = join(f.root, 'test-results');
+  const script = fileURLToPath(new URL('./report-backend-execution.mjs', import.meta.url));
+  const run = outcome => execFileSync(process.execPath, [script, '15'], {
+    cwd: f.root, encoding: 'utf8', env: { ...process.env, PAYPLANNER_SHARD_OUTCOME: outcome },
+  }).trim().split('\n');
+  const diagnostic = '::warning title=Backend shard 15 diagnostics::';
+  assert.deepEqual(run('success'), ['{"shard":15,"available":false}']);
+  assert.deepEqual(run('failure'), ['{"shard":15,"available":false}', diagnostic + 'No shard results were recorded.']);
+  const shard = join(root, 'shard-15');
+  mkdirSync(shard, { recursive: true });
+  writeFileSync(join(shard, 'execution.json'), 'private-invalid-data');
+  assert.throws(() => run('failure'), error => error.status === 1
+    && error.stdout.trim() === diagnostic + 'Execution metadata unavailable.'
+    && !error.stderr.includes('private-invalid-data'));
 });

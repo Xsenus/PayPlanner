@@ -104,9 +104,12 @@ jobs:
       - name: Verify and unpack compiled test runtime
         run: bash scripts/hosted-release/run.sh unpack-runtime
       - name: Run exact backend test shard
+        id: exact-shard
         run: bash scripts/hosted-release/run.sh shard "$SHARD"
       - name: Report bounded execution diagnostics
         if: always()
+        env:
+          PAYPLANNER_SHARD_OUTCOME: ${{ steps.exact-shard.outcome }}
         run: node scripts/report-backend-execution.mjs "$SHARD"
       - name: Preserve exact shard results
         id: results
