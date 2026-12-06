@@ -7821,20 +7821,20 @@ export class ApiService {
     });
   }
 
-  exportCasesRegistryCsv(params?: CasesRegistryQueryParams, selectedIds?: readonly number[]) {
-    return this.exportRegistryFile('csv', params, selectedIds);
+  exportCasesRegistryCsv(params?: CasesRegistryQueryParams, selectedIds?: readonly number[], signal?: AbortSignal) {
+    return this.exportRegistryFile('csv', params, selectedIds, signal);
   }
 
-  exportCasesRegistryExcel(params?: CasesRegistryQueryParams, selectedIds?: readonly number[]) {
-    return this.exportRegistryFile('xls', params, selectedIds);
+  exportCasesRegistryExcel(params?: CasesRegistryQueryParams, selectedIds?: readonly number[], signal?: AbortSignal) {
+    return this.exportRegistryFile('xls', params, selectedIds, signal);
   }
 
-  exportCasesRegistryPdf(params?: CasesRegistryQueryParams, selectedIds?: readonly number[]) {
-    return this.exportRegistryFile('pdf', params, selectedIds);
+  exportCasesRegistryPdf(params?: CasesRegistryQueryParams, selectedIds?: readonly number[], signal?: AbortSignal) {
+    return this.exportRegistryFile('pdf', params, selectedIds, signal);
   }
 
   private async exportRegistryFile(
-    extension: 'csv' | 'xls' | 'pdf', params?: CasesRegistryQueryParams, selectedIds?: readonly number[],
+    extension: 'csv' | 'xls' | 'pdf', params?: CasesRegistryQueryParams, selectedIds?: readonly number[], signal?: AbortSignal,
   ) {
     const token = getAuthToken();
     const route = `/v2/cases/${selectedIds ? 'export-selected' : 'export'}.${extension}`;
@@ -7845,6 +7845,7 @@ export class ApiService {
     const response = await fetch(`${API_BASE_URL}${route}${query}`, {
       method: selectedIds ? 'POST' : 'GET',
       headers,
+      signal,
       body: selectedIds ? JSON.stringify({ ids: selectedIds, sortBy: params?.sortBy, sortDir: params?.sortDir }) : undefined,
     });
 

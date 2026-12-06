@@ -11,6 +11,7 @@ import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { useDialog } from '../../hooks/useDialog';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
+import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
 import { awaitOwnedUiResult, StaleUiOperationError } from '../../utils/StaleUiOperationError';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
@@ -200,6 +201,7 @@ const CASE_ACTIVITY_FILTER_OPTIONS: Array<{ value: CaseActivityFilter; label: st
 const CASE_REGISTRY_VIEW_STORAGE_KEY = 'pp.cases_registry_views.v1';
 const MAX_REGISTRY_RESPONSIBLES = 500;
 const MAX_REGISTRY_SELECTED_CASES = 500;
+const REGISTRY_EXPORT_TIMEOUT_MS = 120_000;
 const CASE_REGISTRY_EXPORT_FORMATS = [
   { extension: 'csv', label: 'CSV', method: 'exportCasesRegistryCsv' },
   { extension: 'xls', label: 'Excel', method: 'exportCasesRegistryExcel' },
@@ -1006,6 +1008,10 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     sortDir,
   });
 
+  const requestRegistryExport = (format: CaseRegistryExportFormat, selected?: readonly number[]) =>
+    awaitAbortableRequest(new AbortController(), (signal) => apiService[format.method](buildRegistryQueryParams(), selected, signal),
+      REGISTRY_EXPORT_TIMEOUT_MS, `Не удалось дождаться выгрузки в ${format.label}. Повторите попытку.`);
+
   const exportRegistry = async (format: CaseRegistryExportFormat) => {
     const operation = canExportRegistry && !loading && !registryFiltersPending
       ? registryExportOwners[format.extension].begin() : null;
@@ -1013,7 +1019,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     setError(null);
     try {
       const { blob, fileName } = await awaitOwnedUiResult(
-        () => apiService[format.method](buildRegistryQueryParams()), operation.isCurrent,
+        () => requestRegistryExport(format), operation.isCurrent,
       );
       if (!operation.isCurrent()) return;
       downloadBlob(fileName || `cases-registry.${format.extension}`, blob);
@@ -1228,7 +1234,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     setError(null);
     try {
       const { blob, fileName } = await awaitOwnedUiResult(
-        () => apiService[format.method](buildRegistryQueryParams(), selectedIds), operation.isCurrent,
+        () => requestRegistryExport(format, selectedIds), operation.isCurrent,
       );
       downloadBlob(fileName || `cases-registry-selected.${format.extension}`, blob);
     } catch (err) {

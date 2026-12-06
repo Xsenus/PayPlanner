@@ -763,19 +763,19 @@ describe('CasesRegistry', () => {
     fireEvent.click(screen.getByRole('button', { name: /^CSV$/u }));
 
     await waitFor(() => {
-      expect(apiService.exportCasesRegistryCsv).toHaveBeenCalledWith(expect.objectContaining(filters));
+      expect(apiService.exportCasesRegistryCsv).toHaveBeenCalledWith(expect.objectContaining(filters), undefined, expect.any(AbortSignal));
     });
     expect(createObjectUrl).toHaveBeenCalled();
     expect(anchorClick).toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: /^Excel$/u }));
     await waitFor(() => {
-      expect(apiService.exportCasesRegistryExcel).toHaveBeenCalledWith(expect.objectContaining(filters));
+      expect(apiService.exportCasesRegistryExcel).toHaveBeenCalledWith(expect.objectContaining(filters), undefined, expect.any(AbortSignal));
     });
 
     fireEvent.click(screen.getByRole('button', { name: /^PDF$/u }));
     await waitFor(() => {
-      expect(apiService.exportCasesRegistryPdf).toHaveBeenCalledWith(expect.objectContaining(filters));
+      expect(apiService.exportCasesRegistryPdf).toHaveBeenCalledWith(expect.objectContaining(filters), undefined, expect.any(AbortSignal));
     });
   });
 
@@ -880,7 +880,7 @@ describe('CasesRegistry', () => {
     fireEvent.click(screen.getByRole('button', { name: /^CSV$/u }));
     await waitFor(() => expect(apiService.exportCasesRegistryCsv).toHaveBeenCalledWith(expect.objectContaining({
       sortBy: 'updatedAt', sortDir: 'desc',
-    })));
+    }), undefined, expect.any(AbortSignal)));
     expect(anchorClick).toHaveBeenCalledOnce();
   });
 
@@ -935,7 +935,7 @@ describe('CasesRegistry', () => {
     fireEvent.click(screen.getByRole('button', { name: /^CSV$/u }));
     await waitFor(() => expect(apiService.exportCasesRegistryCsv).toHaveBeenCalledWith(expect.objectContaining({
       sortBy: 'courtCaseNumber', sortDir: 'desc',
-    })));
+    }), undefined, expect.any(AbortSignal)));
     expect(anchorClick).toHaveBeenCalledOnce();
   });
 
@@ -1122,7 +1122,7 @@ describe('CasesRegistry', () => {
       expect(selectAll).toHaveProperty('disabled', false);
     });
     fireEvent.click(csvButton);
-    await waitFor(() => expect(apiService.exportCasesRegistryCsv).toHaveBeenCalledWith(expect.objectContaining(expected)));
+    await waitFor(() => expect(apiService.exportCasesRegistryCsv).toHaveBeenCalledWith(expect.objectContaining(expected), undefined, expect.any(AbortSignal)));
   });
 
   it('hides case finance data and actions when the role cannot view payments', async () => {
@@ -1396,18 +1396,18 @@ describe('CasesRegistry', () => {
 
     await waitFor(() => expect(anchorClick).toHaveBeenCalledOnce());
     expect(apiService.exportCasesRegistryCsv).toHaveBeenCalledWith(
-      expect.objectContaining({ sortBy: 'createdAt', sortDir: 'desc' }), [1, 3],
+      expect.objectContaining({ sortBy: 'createdAt', sortDir: 'desc' }), [1, 3], expect.any(AbortSignal),
     );
     expect(createObjectUrl).toHaveBeenCalledWith(file);
     fireEvent.click(screen.getByRole('button', { name: /Excel выбранных/u }));
     await waitFor(() => expect(anchorClick).toHaveBeenCalledTimes(2));
     expect(apiService.exportCasesRegistryExcel).toHaveBeenCalledWith(
-      expect.objectContaining({ sortBy: 'createdAt', sortDir: 'desc' }), [1, 3],
+      expect.objectContaining({ sortBy: 'createdAt', sortDir: 'desc' }), [1, 3], expect.any(AbortSignal),
     );
     fireEvent.click(screen.getByRole('button', { name: /PDF выбранных/u }));
     await waitFor(() => expect(anchorClick).toHaveBeenCalledTimes(3));
     expect(apiService.exportCasesRegistryPdf).toHaveBeenCalledWith(
-      expect.objectContaining({ sortBy: 'createdAt', sortDir: 'desc' }), [1, 3],
+      expect.objectContaining({ sortBy: 'createdAt', sortDir: 'desc' }), [1, 3], expect.any(AbortSignal),
     );
 
     fireEvent.change(screen.getByDisplayValue('Все статусы'), { target: { value: 'Closed' } });
@@ -1470,7 +1470,7 @@ describe('CasesRegistry', () => {
     expect(apiService.getCasesV2).toHaveBeenLastCalledWith(expect.objectContaining({ includeSelectionIds: true }));
     fireEvent.click(screen.getByRole('button', { name: /CSV выбранных/u }));
     await waitFor(() => expect(anchorClick).toHaveBeenCalledOnce());
-    expect(apiService.exportCasesRegistryCsv).toHaveBeenCalledWith(expect.anything(), selectedIds);
+    expect(apiService.exportCasesRegistryCsv).toHaveBeenCalledWith(expect.anything(), selectedIds, expect.any(AbortSignal));
     expect(apiService.bulkUpdateCases).not.toHaveBeenCalled();
 
     permissionsState.casesCanExport = false;
@@ -1499,6 +1499,43 @@ describe('CasesRegistry', () => {
     await act(async () => resolve({ blob: new Blob(['2026-001']), fileName: 'old-selection.csv' }));
 
     expect(createObjectUrl).not.toHaveBeenCalled();
+  });
+
+  it.each(['all', 'selected'] as const)('lets the user retry a stalled %s CSV export without downloading its late result', async (scope) => {
+    const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:registry-retry');
+    const clickLink = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    onTestFinished(() => {
+      vi.useRealTimers();
+      createObjectUrl.mockRestore();
+      clickLink.mockRestore();
+    });
+    const request = vi.mocked(apiService.exportCasesRegistryCsv);
+    const fresh = new Blob(['fresh CSV']);
+    let finishLate!: (file: { blob: Blob; fileName: string }) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { finishLate = resolve; }))
+      .mockResolvedValueOnce({ blob: fresh, fileName: 'fresh.csv' });
+
+    render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    if (scope === 'selected') fireEvent.click(screen.getAllByLabelText('Выбрать дело 2026-001')[0]);
+    const button = screen.getByRole('button', { name: scope === 'selected' ? /CSV выбранных/u : /^CSV$/u });
+
+    vi.useFakeTimers();
+    fireEvent.click(button);
+    expect(button).toHaveProperty('disabled', true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(screen.getByText(/Не удалось дождаться выгрузки в CSV/u)).toBeTruthy();
+    const first = request.mock.calls[0];
+    expect(first[2]).toHaveProperty('aborted', true);
+    expect(button).toHaveProperty('disabled', false);
+
+    await act(async () => { fireEvent.click(button); });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1].slice(0, 2)).toEqual(first.slice(0, 2));
+    expect(request.mock.calls[1][2]).toHaveProperty('aborted', false);
+    await act(async () => { finishLate({ blob: new Blob(['old CSV']), fileName: 'old.csv' }); });
+    expect(createObjectUrl).toHaveBeenCalledExactlyOnceWith(fresh);
+    expect(clickLink).toHaveBeenCalledTimes(1);
   });
 
   it.each([
