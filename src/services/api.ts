@@ -8925,6 +8925,7 @@ export class ApiService {
       powerOfAttorneyReference?: string;
       confirmSnapshotAndSigners: boolean;
     },
+    signal?: AbortSignal,
   ) {
     const form = new FormData();
     form.append('file', pdf, `${documentType}-${documentId}.pdf`);
@@ -8939,7 +8940,7 @@ export class ApiService {
     if (payload.powerOfAttorneyReference) form.append('powerOfAttorneyReference', payload.powerOfAttorneyReference);
     return this.request<ElectronicSignatureEnvelopeDto>(
       `/electronic-signatures/financial-documents/${documentType}/${documentId}/prepare`,
-      { method: 'POST', body: form },
+      { method: 'POST', body: form, signal, expectedStatus: 200 },
     );
   }
 

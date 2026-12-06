@@ -380,7 +380,7 @@ describe('ActDetailPage', () => {
         fireEvent.click(await screen.findByText('Подписант PDF'));
         fireEvent.click(screen.getByLabelText(/Подтверждаю выбранную неизменяемую PDF-версию/));
         fireEvent.click(screen.getByRole('button', { name: 'Подготовить неизменяемую версию' }));
-        await waitFor(() => expect(apiService.prepareElectronicSignatureEnvelope).toHaveBeenCalledExactlyOnceWith('act', 32, pdf, expect.objectContaining({ clientId: 11, signerAccountIds: [7], confirmSnapshotAndSigners: true })));
+        await waitFor(() => expect(apiService.prepareElectronicSignatureEnvelope).toHaveBeenCalledExactlyOnceWith('act', 32, pdf, expect.objectContaining({ clientId: 11, signerAccountIds: [7], confirmSnapshotAndSigners: true }), expect.any(AbortSignal)));
         expect(apiService.queueMessengerDocumentDelivery).not.toHaveBeenCalled();
       }
       expect(downloadActDocumentMock.mock.calls.filter(([, format]) => format === 'pdf')).toEqual([pdfRequest]);

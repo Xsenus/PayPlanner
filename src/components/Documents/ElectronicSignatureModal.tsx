@@ -28,7 +28,13 @@ type Props = {
 const signatureLoadTimeoutMs = 10_000;
 const signatureArchiveTimeoutMs = 120_000;
 const signaturePdfTimeoutMs = 120_000;
+const signaturePreparationTimeoutMs = 120_000;
 const signatureCancelTimeoutMs = 15_000;
+
+type SignaturePreparation = {
+  pdf: Blob;
+  payload: Parameters<typeof apiService.prepareElectronicSignatureEnvelope>[3];
+};
 
 const statusLabels: Record<string, string> = {
   draft: 'Черновик', prepared: 'Подготовлено', sending: 'Отправляется', pending: 'Ожидает подписания', completed: 'Подписано',
@@ -57,12 +63,13 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
   const [loadError, setLoadError] = useState('');
   const pendingLoad = useRef<AbortController | null>(null);
   const pendingArchive = useRef<AbortController | null>(null);
-  const pendingPdf = useRef<AbortController | null>(null);
+  const pendingPreparation = useRef<AbortController | null>(null);
   const pendingCancellation = useRef<AbortController | null>(null);
   const submitting = delivery.busy;
   const [downloadingId, setDownloadingId] = useState<number | null>(null);
   const [cancelCandidate, setCancelCandidate] = useState<ElectronicSignatureEnvelopeDto | null>(null);
   const [unconfirmedCancellation, setUnconfirmedCancellation] = useState<ElectronicSignatureEnvelopeDto | null>(null);
+  const [unconfirmedPreparation, setUnconfirmedPreparation] = useState<SignaturePreparation | null>(null);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
@@ -114,7 +121,7 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
 
   useEffect(() => () => {
     pendingArchive.current?.abort();
-    pendingPdf.current?.abort();
+    pendingPreparation.current?.abort();
     pendingCancellation.current?.abort();
   }, []);
 
@@ -131,49 +138,71 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
   };
 
   const changePreparationSetting = <T,>(current: T, next: T, update: (value: T) => void) => {
-    if (submitting || next === current) return;
+    if (submitting || unconfirmedPreparation || next === current) return;
     update(next);
     setConfirmed(false);
   };
 
   const prepare = async () => {
-    if (!configuration?.preparationEnabled) return setError('Подготовка электронной подписи выключена администратором.');
-    if (signerIds.length === 0 || !confirmed) return setError('Выберите подписантов и подтвердите версию PDF и параметры подписания.');
-    if (requiresMchd && !mchdReference.trim()) return setError('Укажите ссылку или номер МЧД.');
     if (loading) return;
+    if (!configuration?.preparationEnabled) return setError('Подготовка электронной подписи выключена администратором.');
+    if (!unconfirmedPreparation) {
+      if (signerIds.length === 0 || !confirmed) return setError('Выберите подписантов и подтвердите версию PDF и параметры подписания.');
+      if (requiresMchd && !mchdReference.trim()) return setError('Укажите ссылку или номер МЧД.');
+    }
     const operation = delivery.begin('prepare');
     if (!operation) return;
     const controller = new AbortController();
-    pendingPdf.current = controller;
+    pendingPreparation.current = controller;
     setError('');
     setSuccess('');
+    let attempt = unconfirmedPreparation;
+    let outcomeUnknown = false;
     try {
-      const pdf = await awaitAbortableRequest(
-        controller, preparePdf, signaturePdfTimeoutMs,
-        'Получение исходного PDF заняло слишком много времени. Повторите подготовку.',
-      );
-      pendingPdf.current = null;
+      if (!attempt) {
+        const pdf = await awaitAbortableRequest(
+          controller, preparePdf, signaturePdfTimeoutMs,
+          'Получение исходного PDF заняло слишком много времени. Повторите подготовку.',
+        );
+        if (!operation.isCurrent()) return;
+        if (pdf.size <= 0 || (pdf.type && pdf.type !== 'application/pdf')) throw new Error('CRM не сформировала корректный PDF.');
+        attempt = {
+          pdf,
+          payload: {
+            clientId,
+            signerAccountIds: signerIds,
+            signatureType,
+            signingOrder,
+            provider,
+            archiveRetentionYears: archiveYears,
+            requiresMachineReadablePowerOfAttorney: requiresMchd,
+            powerOfAttorneyReference: requiresMchd ? mchdReference.trim() : undefined,
+            confirmSnapshotAndSigners: true,
+          },
+        };
+      }
+      const { pdf, payload } = attempt;
+      let snapshot: ElectronicSignatureEnvelopeDto;
+      try {
+        snapshot = await awaitAbortableRequest(controller,
+          signal => apiService.prepareElectronicSignatureEnvelope(documentType, documentId, pdf, payload, signal),
+          signaturePreparationTimeoutMs, 'Сервер долго не подтверждает сохранение снимка PDF.');
+      } catch (cause) {
+        outcomeUnknown = controller.signal.aborted || cause instanceof TypeError || cause instanceof SyntaxError
+          || cause instanceof ApiHttpFailure && (cause.status >= 500 || cause.status === 408
+            || (cause.status >= 200 && cause.status < 300));
+        throw cause;
+      }
       if (!operation.isCurrent()) return;
-      if (pdf.size <= 0 || (pdf.type && pdf.type !== 'application/pdf')) throw new Error('CRM не сформировала корректный PDF.');
-      const snapshot = await apiService.prepareElectronicSignatureEnvelope(documentType, documentId, pdf, {
-        clientId,
-        signerAccountIds: signerIds,
-        signatureType,
-        signingOrder,
-        provider,
-        archiveRetentionYears: archiveYears,
-        requiresMachineReadablePowerOfAttorney: requiresMchd,
-        powerOfAttorneyReference: requiresMchd ? mchdReference.trim() : undefined,
-        confirmSnapshotAndSigners: true,
-      });
-      if (!operation.isCurrent()) return;
-      setConfirmed(false);
       if (!snapshot || !Number.isSafeInteger(snapshot.id) || snapshot.id <= 0
         || snapshot.documentType !== documentType || snapshot.documentId !== documentId
         || typeof snapshot.publicId !== 'string' || !snapshot.publicId.trim()
         || !Object.hasOwn(statusLabels, snapshot.status) || !Array.isArray(snapshot.signers)) {
-        throw new Error('Не удалось подтвердить снимок PDF. Откройте историю электронной подписи и проверьте результат.');
+        outcomeUnknown = true;
+        throw new Error('Ответ не подтверждает снимок PDF.');
       }
+      setConfirmed(false);
+      setUnconfirmedPreparation(null);
       setHistory((current) => current.some((item) => item.id === snapshot.id)
         ? current.map((item) => item.id === snapshot.id ? snapshot : item)
         : [snapshot, ...current]);
@@ -184,9 +213,12 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
           : 'Неизменяемая версия подготовлена. Отправка останется выключенной до подключения официального провайдера.');
     } catch (cause) {
       if (!operation.isCurrent()) return;
-      setError(cause instanceof Error ? cause.message : 'Не удалось подготовить документ к подписанию.');
+      if (attempt) setConfirmed(false);
+      setUnconfirmedPreparation(outcomeUnknown ? attempt : null);
+      setError(outcomeUnknown ? 'Не удалось подтвердить снимок PDF. Можно повторить сохранение этой версии.'
+        : cause instanceof Error ? cause.message : 'Не удалось подготовить документ к подписанию.');
     } finally {
-      if (pendingPdf.current === controller) pendingPdf.current = null;
+      if (pendingPreparation.current === controller) pendingPreparation.current = null;
       operation.finish();
     }
   };
@@ -284,7 +316,7 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
       <div className="max-h-[94vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
         <header className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3">
           <div><h2 className="flex items-center gap-2 font-semibold text-slate-900"><FileSignature className="h-5 w-5 text-blue-600" /> Электронная подпись</h2><p className="mt-1 text-xs text-slate-500">{documentName}</p></div>
-          <button type="button" onClick={() => { delivery.invalidate(); pendingLoad.current?.abort(); pendingArchive.current?.abort(); pendingPdf.current?.abort(); pendingCancellation.current?.abort(); onClose(); }} aria-label="Закрыть" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X className="h-4 w-4" /></button>
+          <button type="button" onClick={() => { delivery.invalidate(); pendingLoad.current?.abort(); pendingArchive.current?.abort(); pendingPreparation.current?.abort(); pendingCancellation.current?.abort(); onClose(); }} aria-label="Закрыть" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X className="h-4 w-4" /></button>
         </header>
         <div className="space-y-3 p-4">
           {loading ? <div className="flex items-center gap-2 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />Загрузка…</div> : null}
@@ -299,7 +331,7 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
             </button>
           ) : null}
           {!loading && !loadError && recipients.length === 0 ? <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Сначала выдайте клиенту или представителю явный доступ к делу в клиентском кабинете.</div> : null}
-          <fieldset className="min-w-0 space-y-3" disabled={submitting || loading}>
+          <fieldset className="min-w-0 space-y-3" disabled={submitting || loading || !!unconfirmedPreparation}>
             {recipients.length > 0 ? <section className="rounded-xl border border-slate-200 p-3"><h3 className="text-sm font-semibold text-slate-800">Подписанты</h3><div className="mt-2 grid gap-2 sm:grid-cols-2">{recipients.map((item) => <label key={item.id} className="flex items-start gap-2 rounded-lg bg-slate-50 p-2 text-sm"><SystemCheckbox checked={signerIds.includes(item.id)} onChange={() => toggleSigner(item.id)} /><span><strong className="block text-slate-800">{item.displayName}</strong><span className="text-xs text-slate-500">{item.email} · {item.isRepresentative ? 'представитель' : 'клиент'}</span></span></label>)}</div></section> : null}
             <section className="grid gap-3 rounded-xl border border-slate-200 p-3 sm:grid-cols-2">
               <label className="text-xs font-semibold text-slate-600">
@@ -350,7 +382,7 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
           </fieldset>
           {configuration && !configuration.enabled ? <div className="flex gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600"><ShieldCheck className="h-4 w-4 shrink-0" />Внешняя отправка безопасно выключена. Можно подготовить снимок, но он не покинет CRM до подключения официального провайдера.</div> : null}
           {error ? <div className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{error}</div> : null}{success ? <div className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-700">{success}</div> : null}
-          <button type="button" disabled={submitting || loading || recipients.length === 0} onClick={() => void prepare()} className="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">{submitting ? 'Подготовка…' : 'Подготовить неизменяемую версию'}</button>
+          <button type="button" disabled={submitting || loading || recipients.length === 0} onClick={() => void prepare()} className="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">{delivery.kind === 'prepare' ? 'Подготовка…' : unconfirmedPreparation ? 'Повторить сохранение снимка' : 'Подготовить неизменяемую версию'}</button>
           {history.length > 0 ? (
             <section className="rounded-xl border border-slate-200 p-3">
               <h3 className="text-sm font-semibold text-slate-800">История версий</h3>
