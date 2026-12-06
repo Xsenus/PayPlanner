@@ -128,10 +128,8 @@ public sealed partial class YandexDiskService
         await ReadCaseFolderPageAsync(settings, location.FolderPath, string.Empty, 1, 0, ct);
         await UploadFullPathAsync(settings, fullPath, content, contentType, false, ct, async token =>
         {
-            await EnsureCaseFolderConnectionUnchangedAsync(settings, token);
-            if (!await beforePut(token)) return false;
-            await EnsureCaseFolderConnectionUnchangedAsync(settings, token);
-            return true;
+            await EnsureCurrentWritableConnectionAsync(settings, token);
+            return await beforePut(token);
         });
     }
 

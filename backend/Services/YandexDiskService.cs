@@ -579,6 +579,7 @@ public sealed partial class YandexDiskService : IYandexDiskService
             };
         }
 
+        await EnsureCurrentWritableConnectionAsync(settings, cancellationToken);
         var testFolderPath = NormalizeConnectionTestFolderPath(request.TestFolderPath);
         var marker = $"payplanner-connection-test-{checkedAt:yyyyMMddHHmmss}.txt";
         var testFilePath = $"{testFolderPath}/{marker}";
@@ -606,6 +607,7 @@ public sealed partial class YandexDiskService : IYandexDiskService
             null,
             cancellationToken);
 
+        await EnsureCurrentWritableConnectionAsync(settings, cancellationToken);
         using (var content = new StringContent(markerText, Encoding.UTF8, "text/plain"))
         using (var uploadResponse = await _httpClient.PutAsync(uploadLink.Href, content, cancellationToken))
         {
@@ -712,6 +714,7 @@ public sealed partial class YandexDiskService : IYandexDiskService
             && ex.StatusCode == StatusCodes.Status404NotFound
             && string.IsNullOrWhiteSpace(NormalizeRelativePath(path)))
         {
+            await EnsureCurrentWritableConnectionAsync(settings, cancellationToken);
             await EnsureRootPathAsync(settings, cancellationToken);
             resource = await SendJsonAsync<YandexDiskResourcePayload>(
                 HttpMethod.Get,
@@ -874,6 +877,7 @@ public sealed partial class YandexDiskService : IYandexDiskService
         if (beforePut is not null && !await beforePut(cancellationToken))
             throw new YandexDiskOperationException(409, "Привязка папки или право на загрузку изменились.");
 
+        await EnsureCurrentWritableConnectionAsync(settings, cancellationToken);
         try
         {
             using var uploadResponse = await _httpClient.PutAsync(link.Href, streamContent, cancellationToken);
@@ -2093,6 +2097,14 @@ public sealed partial class YandexDiskService : IYandexDiskService
                 ArchiveReadOnly = true,
             };
         }
+    }
+
+    private async Task EnsureCurrentWritableConnectionAsync(YandexDiskSettingsState settings, CancellationToken cancellationToken)
+    {
+        var current = await LoadConfiguredConnectionAsync(settings.Id, cancellationToken, persistLegacySettings: false);
+        RequireWritableConnection(current);
+        if (current != settings)
+            throw new YandexDiskOperationException(409, "Подключение Яндекс.Диска изменилось. Повторите операцию.");
     }
 
     private async Task EnsureRootPathAsync(YandexDiskSettingsState settings, CancellationToken cancellationToken)

@@ -447,6 +447,51 @@ public sealed class YandexDiskServiceTests
         Assert.Equal(new[] { "/v1/disk/resources", "/v1/disk", "/v1/disk/resources/download", "/readonly-fixture", "/v1/disk/resources" }, requests);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UploadLinkCannotBeUsedAfterTheConnectionBecomesAnArchive(bool testConnection)
+    {
+        await using var scope = await CreateDbScopeAsync();
+        YandexDiskService service = null!;
+        string connectionId = string.Empty;
+        var uploadLinks = 0;
+        using var http = new HttpClient(new AsyncFakeYandexDiskHandler(async request =>
+        {
+            Assert.Equal("cloud-api.yandex.net", request.RequestUri!.Host);
+            if (request.RequestUri.AbsolutePath == "/v1/disk/resources/upload")
+            {
+                uploadLinks++;
+                await service.UpsertConnectionAsync(new() { Id = connectionId, IsReadOnly = true });
+                return JsonResponse("""{"href":"https://upload.local/archive"}""");
+            }
+
+            Assert.Equal("/v1/disk/resources", request.RequestUri.AbsolutePath);
+            return JsonResponse("""{"path":"disk:/Working","type":"dir"}""");
+        }));
+        service = new YandexDiskService(scope.Db, http);
+        connectionId = (await service.UpsertConnectionAsync(new()
+        {
+            Name = "Working",
+            RootPath = "/Working",
+            OAuthToken = "working-token",
+        })).Id;
+
+        using var content = new MemoryStream([1, 2, 3]);
+        var error = await Assert.ThrowsAsync<YandexDiskOperationException>(async () =>
+        {
+            if (testConnection)
+                await service.TestConnectionAsync(connectionId, new());
+            else
+                await service.UploadAsync(connectionId, "existing.dat", content, "application/octet-stream", true);
+        });
+
+        Assert.Equal(403, error.StatusCode);
+        Assert.True(error.ArchiveReadOnly);
+        Assert.False(error.OutcomeUnknown);
+        Assert.Equal(1, uploadLinks);
+    }
+
     [Fact]
     public async Task MissingArchiveRootIsReportedWithoutCreatingIt()
     {
