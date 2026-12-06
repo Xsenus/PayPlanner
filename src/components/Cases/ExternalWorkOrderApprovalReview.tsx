@@ -5,6 +5,9 @@ import { apiService } from '../../services/api';
 import type { ExternalWorkOrderApprovalHistory, ExternalWorkOrderApprovalInput, ExternalWorkOrderApprovalPreview as ApprovalPreview } from '../../types';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
+import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
+
+const approvalReadTimeoutMs = 10_000;
 
 const approvalStatusLabels: Record<string, string> = {
   pending: 'Отправлено',
@@ -51,19 +54,24 @@ export function ExternalWorkOrderApprovalPreview({
     if (!owner || pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
-    const isCurrent = () => !controller.signal.aborted && owner.isCurrent();
+    const isCurrent = () => pending.current === controller && owner.isCurrent();
     setLoading(true);
     setError(null);
     setPreview(null);
     try {
-      const result = await apiService.previewExternalWorkOrderApproval(caseId, request, controller.signal);
+      const result = await awaitAbortableRequest(
+        controller,
+        (signal) => apiService.previewExternalWorkOrderApproval(caseId, request, signal),
+        approvalReadTimeoutMs,
+        'Предпросмотр заказ-наряда занял слишком много времени.',
+      );
       if (!result.previewKey) throw new Error('Сервер не подтвердил версию предпросмотра. Обновите данные и повторите.');
       if (isCurrent()) setPreview(result);
     } catch (cause) {
       if (isCurrent()) setError(extractDisplayErrorMessage(cause, 'Не удалось открыть предпросмотр заказ-наряда.'));
     } finally {
-      if (pending.current === controller) pending.current = null;
       if (isCurrent()) setLoading(false);
+      if (pending.current === controller) pending.current = null;
     }
   };
 
@@ -131,18 +139,26 @@ export function ExternalWorkOrderApprovalHistoryPanel({ caseId, captureOwner, fo
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const pending = useRef<AbortController | null>(null);
-  useEffect(() => () => { pending.current?.abort(); }, []);
+  useEffect(() => () => {
+    pending.current?.abort();
+    pending.current = null;
+  }, []);
 
   const loadHistory = async (beforeVersion?: number) => {
     const owner = captureOwner();
     if (!owner || pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
-    const isCurrent = () => !controller.signal.aborted && owner.isCurrent();
+    const isCurrent = () => pending.current === controller && owner.isCurrent();
     setLoading(true);
     setError(null);
     try {
-      const result = await apiService.getExternalWorkOrderApprovalHistory(caseId, beforeVersion, controller.signal);
+      const result = await awaitAbortableRequest(
+        controller,
+        (signal) => apiService.getExternalWorkOrderApprovalHistory(caseId, beforeVersion, signal),
+        approvalReadTimeoutMs,
+        'Загрузка истории согласования заняла слишком много времени.',
+      );
       if (isCurrent()) setHistory((current) => ({
         items: beforeVersion === undefined ? result.items : [...(current?.items ?? []), ...result.items],
         nextBeforeVersion: result.nextBeforeVersion,
@@ -150,8 +166,8 @@ export function ExternalWorkOrderApprovalHistoryPanel({ caseId, captureOwner, fo
     } catch (cause) {
       if (isCurrent()) setError(extractDisplayErrorMessage(cause, 'Не удалось загрузить историю согласования.'));
     } finally {
-      if (pending.current === controller) pending.current = null;
       if (isCurrent()) setLoading(false);
+      if (pending.current === controller) pending.current = null;
     }
   };
 
