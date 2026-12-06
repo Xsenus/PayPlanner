@@ -5382,8 +5382,7 @@ describe('CaseDetailPage', () => {
     await act(async () => {
       resolveLate({ blob: lateBlob, fileName: 'old.pdf' });
     });
-    expect(createUrl).not.toHaveBeenCalledWith(lateBlob);
-    expect(createUrl).not.toHaveBeenCalledWith(currentBlob);
+    expect(createUrl.mock.calls.some(([blob]) => blob === lateBlob || blob === currentBlob)).toBe(false);
     const fileDownloads = () => click.mock.contexts.filter(anchor =>
       anchor instanceof HTMLAnchorElement && ['old.pdf', 'Исковое заявление.pdf'].includes(anchor.download),
     );
