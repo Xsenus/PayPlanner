@@ -5,12 +5,15 @@ import { useAsyncOperationOwner } from '../../hooks/useAsyncOperationOwner';
 import { ApiHttpFailure, apiService } from '../../services/api';
 import type { PublicWorkOrderApproval, WorkOrderApprovalDecision } from '../../types';
 import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
+import { downloadBlob } from '../../utils/downloadBlob';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { getExternalWorkOrderApprovalPublicId } from '../../utils/externalWorkOrderApprovalRoute';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 
 const decisionTimeoutMs = 15_000;
 const statusTimeoutMs = 10_000;
+const attachmentGrantTimeoutMs = 10_000;
+const attachmentDownloadTimeoutMs = 120_000;
 
 async function requestWithDeadline<T>(
   owner: AbortSignal, timeoutMs: number, request: (signal: AbortSignal) => Promise<T>,
@@ -69,11 +72,17 @@ function readToken(publicId: string) {
   return sessionStorage.getItem(key) ?? '';
 }
 
+function cancelAttachmentDownloads(downloads: Map<string, AbortController>) {
+  for (const controller of downloads.values()) controller.abort();
+  downloads.clear();
+}
+
 export function ExternalWorkOrderApprovalPage() {
   const publicId = useMemo(() => getExternalWorkOrderApprovalPublicId(), []);
   const [token] = useState(() => readToken(publicId));
   const { capture, isCurrent } = useAsyncOperationOwner(publicId);
   const decisionInFlight = useRef<AbortController | null>(null);
+  const downloadsInFlight = useRef(new Map<string, AbortController>());
   const [approval, setApproval] = useState<PublicWorkOrderApproval | null>(null);
   const [loading, setLoading] = useState(true);
   const [openAttempt, setOpenAttempt] = useState(0);
@@ -84,7 +93,7 @@ export function ExternalWorkOrderApprovalPage() {
   const [comment, setComment] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<string | null>(null);
+  const [attachmentDownloads, setAttachmentDownloads] = useState(() => new Map<string, string | null>());
   const tokenStorageKey = `pp:external-work-order:${publicId}`;
 
   useEffect(() => {
@@ -130,11 +139,19 @@ export function ExternalWorkOrderApprovalPage() {
     };
   }, [capture, isCurrent, openAttempt, publicId, token, tokenStorageKey]);
 
-  useEffect(() => () => { decisionInFlight.current?.abort(); }, []);
+  useEffect(() => {
+    const downloads = downloadsInFlight.current;
+    return () => {
+      decisionInFlight.current?.abort();
+      cancelAttachmentDownloads(downloads);
+    };
+  }, []);
 
   const forgetToken = () => sessionStorage.removeItem(tokenStorageKey);
 
   const closeUnavailable = (message: string) => {
+    cancelAttachmentDownloads(downloadsInFlight.current);
+    setAttachmentDownloads(new Map());
     forgetToken();
     setApproval(null);
     setError(message);
@@ -240,22 +257,43 @@ export function ExternalWorkOrderApprovalPage() {
   };
 
   const downloadAttachment = async (attachment: NonNullable<PublicWorkOrderApproval['snapshot']['attachments']>[number]) => {
-    setError(null);
-    setDownloadingAttachmentId(attachment.publicId);
+    const attachmentId = attachment.publicId;
+    const downloads = downloadsInFlight.current;
+    if (downloads.has(attachmentId)) return;
+    const controller = new AbortController();
+    const epoch = capture();
+    const isCurrentDownload = () => isCurrent(epoch) && downloads.get(attachmentId) === controller;
+    downloads.set(attachmentId, controller);
+    setAttachmentDownloads(current => new Map(current).set(attachmentId, null));
+
+    let errorMessage: string | null = null;
     try {
-      const grant = await apiService.createPublicWorkOrderAttachmentGrant(publicId, attachment.publicId, token);
-      const blob = await apiService.downloadPublicWorkOrderAttachment(publicId, attachment.publicId, grant.grantToken);
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = attachment.fileName;
-      link.rel = 'noreferrer';
-      link.click();
-      URL.revokeObjectURL(url);
+      const grant = await awaitAbortableRequest(
+        controller,
+        signal => apiService.createPublicWorkOrderAttachmentGrant(publicId, attachmentId, token, signal),
+        attachmentGrantTimeoutMs,
+        'Не удалось вовремя получить доступ к вложению. Нажмите на файл ещё раз.',
+      );
+      if (!isCurrentDownload()) return;
+      const blob = await awaitAbortableRequest(
+        controller,
+        signal => apiService.downloadPublicWorkOrderAttachment(publicId, attachmentId, grant.grantToken, signal),
+        attachmentDownloadTimeoutMs,
+        'Скачивание вложения заняло слишком много времени. Нажмите на файл ещё раз.',
+      );
+      if (isCurrentDownload()) downloadBlob(blob, attachment.fileName);
     } catch (err) {
-      setError(extractDisplayErrorMessage(err, 'Не удалось скачать вложение.'));
+      errorMessage = extractDisplayErrorMessage(err, 'Не удалось скачать вложение.');
     } finally {
-      setDownloadingAttachmentId(null);
+      if (isCurrentDownload()) {
+        downloads.delete(attachmentId);
+        setAttachmentDownloads(current => {
+          const next = new Map(current);
+          if (errorMessage) next.set(attachmentId, errorMessage);
+          else next.delete(attachmentId);
+          return next;
+        });
+      }
     }
   };
 
@@ -339,22 +377,28 @@ export function ExternalWorkOrderApprovalPage() {
               <Paperclip className="h-4 w-4 text-blue-600" /> Документы к согласованию
             </div>
             <div className="mt-3 grid gap-2 sm:grid-cols-2">
-              {snapshot.attachments.map((attachment) => (
-                <button
-                  key={attachment.publicId}
-                  type="button"
-                  onClick={() => void downloadAttachment(attachment)}
-                  disabled={downloadingAttachmentId === attachment.publicId}
-                  className="flex min-w-0 items-center gap-3 rounded-xl border border-slate-200 px-3 py-3 text-left hover:border-blue-300 hover:bg-blue-50/40 disabled:opacity-60">
-                  {downloadingAttachmentId === attachment.publicId
-                    ? <Loader2 className="h-5 w-5 shrink-0 animate-spin text-blue-600" />
-                    : <Download className="h-5 w-5 shrink-0 text-blue-600" />}
-                  <span className="min-w-0">
-                    <span className="block truncate text-sm font-semibold text-slate-800">{attachment.fileName}</span>
-                    <span className="block text-xs text-slate-500">{Math.max(1, Math.ceil(attachment.sizeBytes / 1024))} КБ · доступ на 5 минут</span>
-                  </span>
-                </button>
-              ))}
+              {snapshot.attachments.map((attachment) => {
+                const downloadError = attachmentDownloads.get(attachment.publicId);
+                const downloading = downloadError === null;
+                return (
+                  <div key={attachment.publicId} className="min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => void downloadAttachment(attachment)}
+                      disabled={downloading}
+                      className="flex w-full min-w-0 items-center gap-3 rounded-xl border border-slate-200 px-3 py-3 text-left hover:border-blue-300 hover:bg-blue-50/40 disabled:opacity-60">
+                      {downloading
+                        ? <Loader2 className="h-5 w-5 shrink-0 animate-spin text-blue-600" />
+                        : <Download className="h-5 w-5 shrink-0 text-blue-600" />}
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm font-semibold text-slate-800">{attachment.fileName}</span>
+                        <span className="block text-xs text-slate-500">{Math.max(1, Math.ceil(attachment.sizeBytes / 1024))} КБ · доступ на 5 минут</span>
+                      </span>
+                    </button>
+                    {downloadError ? <p role="alert" className="mt-2 text-sm text-rose-800">{downloadError}</p> : null}
+                  </div>
+                );
+              })}
             </div>
           </section>
         ) : null}

@@ -8227,18 +8227,19 @@ export class ApiService {
     );
   }
 
-  async createPublicWorkOrderAttachmentGrant(publicId: string, attachmentPublicId: string, token: string) {
+  async createPublicWorkOrderAttachmentGrant(publicId: string, attachmentPublicId: string, token: string, signal?: AbortSignal) {
     return this.request<{ grantToken: string; expiresAt: string }>(
       `/public/work-order-approvals/${encodeURIComponent(publicId)}/attachments/${encodeURIComponent(attachmentPublicId)}/grant`,
       {
         method: 'POST',
         body: JSON.stringify({ token }),
         suppressAuthSessionExpired: true,
+        signal,
       },
     );
   }
 
-  async downloadPublicWorkOrderAttachment(publicId: string, attachmentPublicId: string, grantToken: string) {
+  async downloadPublicWorkOrderAttachment(publicId: string, attachmentPublicId: string, grantToken: string, signal?: AbortSignal) {
     const response = await fetch(
       `${API_BASE_URL}/public/work-order-approvals/${encodeURIComponent(publicId)}/attachments/${encodeURIComponent(attachmentPublicId)}/download`,
       {
@@ -8247,6 +8248,7 @@ export class ApiService {
         body: JSON.stringify({ grantToken }),
         cache: 'no-store',
         referrerPolicy: 'no-referrer',
+        signal,
       },
     );
     if (!response.ok) {
