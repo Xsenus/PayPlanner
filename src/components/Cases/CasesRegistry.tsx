@@ -201,6 +201,7 @@ const CASE_ACTIVITY_FILTER_OPTIONS: Array<{ value: CaseActivityFilter; label: st
 const CASE_REGISTRY_VIEW_STORAGE_KEY = 'pp.cases_registry_views.v1';
 const MAX_REGISTRY_RESPONSIBLES = 500;
 const MAX_REGISTRY_SELECTED_CASES = 500;
+const REGISTRY_READ_TIMEOUT_MS = 30_000;
 const REGISTRY_EXPORT_TIMEOUT_MS = 120_000;
 const CASE_REGISTRY_EXPORT_FORMATS = [
   { extension: 'csv', label: 'CSV', method: 'exportCasesRegistryCsv' },
@@ -719,32 +720,38 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     const owner = captureRegistry();
     if (!owner) return undefined;
     const controller = new AbortController();
-    const isCurrent = () => !controller.signal.aborted && owner.isCurrent();
+    let active = true;
+    const isCurrent = () => active && owner.isCurrent();
     let redirectingToLastPage = false;
     setLoading(true);
     setError(null);
 
     setResult(current => current?.version === registryVersion ? { ...current, statusCounts: undefined } : current);
 
-    void apiService.getCasesV2({
-      ...registryRefinements,
-      includeStatusSummary: true,
-      includeContractNumbers: canViewContracts,
-      search: debouncedSearch || undefined,
-      status: status || undefined,
-      caseType: caseType.trim() || undefined,
-      priority: priority || undefined,
-      from: from || undefined,
-      to: to || undefined,
-      minFee: canViewFinance && minFee ? Number(minFee) : undefined,
-      maxFee: canViewFinance && maxFee ? Number(maxFee) : undefined,
-      scope: caseScope === 'all' ? undefined : caseScope,
-      activity: activityFilter === 'all' ? undefined : activityFilter,
-      sortBy,
-      sortDir,
-      page,
-      pageSize,
-    }, { signal: controller.signal })
+    void awaitAbortableRequest(
+      controller,
+      (signal) => apiService.getCasesV2({
+        ...registryRefinements,
+        includeStatusSummary: true,
+        includeContractNumbers: canViewContracts,
+        search: debouncedSearch || undefined,
+        status: status || undefined,
+        caseType: caseType.trim() || undefined,
+        priority: priority || undefined,
+        from: from || undefined,
+        to: to || undefined,
+        minFee: canViewFinance && minFee ? Number(minFee) : undefined,
+        maxFee: canViewFinance && maxFee ? Number(maxFee) : undefined,
+        scope: caseScope === 'all' ? undefined : caseScope,
+        activity: activityFilter === 'all' ? undefined : activityFilter,
+        sortBy,
+        sortDir,
+        page,
+        pageSize,
+      }, { signal }),
+      REGISTRY_READ_TIMEOUT_MS,
+      'Не удалось дождаться загрузки реестра дел. Нажмите «Обновить».',
+    )
       .then((casesResult) => {
         if (!isCurrent()) return;
         const resultTotal = casesResult.total ?? 0;
@@ -781,6 +788,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
       });
 
     return () => {
+      active = false;
       controller.abort();
     };
   }, [activityFilter, canViewCases, canViewContracts, canViewFinance, captureRegistry, caseScope, caseType, debouncedSearch, from, maxFee, minFee,
@@ -1088,9 +1096,12 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     if (!operation) return;
     setError(null);
     try {
-      const result = await awaitOwnedUiResult(() => apiService.getCasesV2({
-        ...buildRegistryQueryParams(), page: 1, pageSize: 1, includeSelectionIds: true,
-      }), operation.isCurrent);
+      const params = { ...buildRegistryQueryParams(), page: 1, pageSize: 1, includeSelectionIds: true };
+      const result = await awaitOwnedUiResult(
+        () => awaitAbortableRequest(new AbortController(), (signal) => apiService.getCasesV2(params, { signal }),
+          REGISTRY_READ_TIMEOUT_MS, 'Не удалось дождаться выбора всех дел. Повторите попытку.'),
+        operation.isCurrent,
+      );
       const ids = result.selectionIds;
       if (!ids || ids.length !== result.total || ids.length > MAX_REGISTRY_SELECTED_CASES
         || new Set(ids).size !== ids.length || ids.some(id => !Number.isSafeInteger(id) || id <= 0)) {

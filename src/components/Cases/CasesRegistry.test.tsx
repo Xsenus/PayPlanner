@@ -1414,6 +1414,68 @@ describe('CasesRegistry', () => {
     expect(screen.queryByText('Выбрано дел: 2')).toBeNull();
   });
 
+  it('retries a stalled registry refresh with the same search and ignores its late rows', async () => {
+    const request = vi.mocked(apiService.getCasesV2);
+    const firstResult = { items: [createCase()], total: 1, page: 1, pageSize: 25 };
+    render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.change(screen.getByPlaceholderText('Поиск по делу, клиенту, суду'), { target: { value: 'Земцов' } });
+    await waitFor(() => expect(request).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'Земцов' }), expect.anything()));
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    request.mockClear();
+    let finishLate!: (result: Awaited<ReturnType<typeof apiService.getCasesV2>>) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { finishLate = resolve; }))
+      .mockResolvedValueOnce({ ...firstResult, items: [createCase({ title: 'Дело после повтора' })] });
+
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const refresh = screen.getByRole('button', { name: /^Обновить$/u });
+    fireEvent.click(refresh);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(screen.getByText('Не удалось дождаться загрузки реестра дел. Нажмите «Обновить».')).toBeTruthy();
+    expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
+
+    await act(async () => { fireEvent.click(refresh); });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1][0]).toEqual(request.mock.calls[0][0]);
+    expect(request.mock.calls[1][1]?.signal?.aborted).toBe(false);
+    await act(async () => { finishLate({ ...firstResult, items: [createCase({ title: 'Запоздавшее дело' })] }); });
+    expect(screen.getByText('Дело после повтора')).toBeTruthy();
+    expect(screen.queryByText('Запоздавшее дело')).toBeNull();
+  });
+
+  it('retries a stalled all-matching selection while keeping the selected row', async () => {
+    const request = vi.mocked(apiService.getCasesV2);
+    const ids = Array.from({ length: 26 }, (_, index) => index + 1);
+    const result = { items: [createCase()], total: ids.length, page: 1, pageSize: 25 };
+    request.mockResolvedValue(result);
+    render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getAllByLabelText('Выбрать дело 2026-001')[0]);
+    request.mockClear();
+    let finishLate!: (selection: Awaited<ReturnType<typeof apiService.getCasesV2>>) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { finishLate = resolve; }))
+      .mockResolvedValueOnce({ ...result, selectionIds: ids });
+
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const selectAll = screen.getByRole('button', { name: 'Выбрать все дела (26)' });
+    fireEvent.click(selectAll);
+    expect(selectAll).toHaveProperty('disabled', true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(screen.getByText('Не удалось дождаться выбора всех дел. Повторите попытку.')).toBeTruthy();
+    expect(screen.getByText('Выбрано дел: 1')).toBeTruthy();
+    expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(selectAll).toHaveProperty('disabled', false);
+
+    await act(async () => { fireEvent.click(selectAll); });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1][0]).toEqual(request.mock.calls[0][0]);
+    await act(async () => { finishLate({ ...result, total: 2, selectionIds: [1, 90] }); });
+    expect(screen.getByText('Выбрано дел: 26')).toBeTruthy();
+    expect(screen.queryByText('Выбрано дел: 2')).toBeNull();
+  });
+
   it('selects every matching case across pages without requesting the other case rows', async () => {
     const selectedIds = Array.from({ length: 26 }, (_, index) => index + 1);
     vi.mocked(apiService.getCasesV2).mockImplementation(async (params) => ({
@@ -1430,7 +1492,7 @@ describe('CasesRegistry', () => {
     expect(await screen.findByText('Выбрано дел: 26')).toBeTruthy();
     expect(apiService.getCasesV2).toHaveBeenLastCalledWith(expect.objectContaining({
       page: 1, pageSize: 1, includeSelectionIds: true,
-    }));
+    }), { signal: expect.any(AbortSignal) });
     expect(screen.queryByRole('button', { name: 'Выбрать все дела (26)' })).toBeNull();
   });
 
@@ -1467,7 +1529,7 @@ describe('CasesRegistry', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Выбрать все дела (26)' }));
     expect(await screen.findByText('Выбрано дел: 26')).toBeTruthy();
-    expect(apiService.getCasesV2).toHaveBeenLastCalledWith(expect.objectContaining({ includeSelectionIds: true }));
+    expect(apiService.getCasesV2).toHaveBeenLastCalledWith(expect.objectContaining({ includeSelectionIds: true }), { signal: expect.any(AbortSignal) });
     fireEvent.click(screen.getByRole('button', { name: /CSV выбранных/u }));
     await waitFor(() => expect(anchorClick).toHaveBeenCalledOnce());
     expect(apiService.exportCasesRegistryCsv).toHaveBeenCalledWith(expect.anything(), selectedIds, expect.any(AbortSignal));
