@@ -747,6 +747,7 @@ export interface CaseYandexDiskListingDto {
   page: {
     path: string;
     items: CaseYandexDiskResourceDto[];
+    isReadOnly?: boolean;
     limit: number;
     offset: number;
     total: number;

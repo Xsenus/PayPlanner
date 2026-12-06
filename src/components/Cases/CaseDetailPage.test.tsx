@@ -2494,6 +2494,20 @@ describe('CaseDetailPage', () => {
       return within(await screen.findByRole('region', { name: folderName }));
     }
 
+    it('allows reading an existing archive folder without offering to upload', async () => {
+      const archive = listing('', [{ name: 'архив.txt', path: 'архив.txt', type: 'file' }]);
+      vi.mocked(apiService.listCaseYandexDiskFolder).mockResolvedValueOnce({
+        ...archive, page: { ...archive.page, isReadOnly: true },
+      });
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+      const panel = await openDocuments();
+      fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+      expect(await panel.findByText('Архивная папка доступна только для чтения.')).toBeTruthy();
+      expect(panel.getByRole('button', { name: 'Скачать файл архив.txt' })).toBeTruthy();
+      expect(panel.queryByLabelText('Файл для папки дела')).toBeNull();
+      expect(apiService.uploadCaseDocument).not.toHaveBeenCalled();
+    });
+
     it('keeps the selected file and exact folder version through a retried upload', async () => {
       vi.mocked(apiService.listCaseYandexDiskFolder)
         .mockResolvedValueOnce(listing('', []))

@@ -124,7 +124,7 @@ public sealed partial class YandexDiskService
         string contentType, Func<CancellationToken, Task<bool>> beforePut, CancellationToken ct)
     {
         var fullPath = CaseFolderFilePath(location, child);
-        var settings = await LoadCaseFolderConnectionAsync(location, ct);
+        var settings = await LoadCaseFolderConnectionAsync(location, ct, requiresWriteAccess: true);
         await ReadCaseFolderPageAsync(settings, location.FolderPath, string.Empty, 1, 0, ct);
         await UploadFullPathAsync(settings, fullPath, content, contentType, false, ct, async token =>
         {
@@ -194,9 +194,10 @@ public sealed partial class YandexDiskService
     }
 
     private async Task<YandexDiskSettingsState> LoadCaseFolderConnectionAsync(
-        YandexDiskCaseFolderLocation location, CancellationToken ct)
+        YandexDiskCaseFolderLocation location, CancellationToken ct, bool requiresWriteAccess = false)
     {
         var settings = await LoadConfiguredConnectionAsync(location.ConnectionId, ct, persistLegacySettings: false);
+        if (requiresWriteAccess) RequireWritableConnection(settings);
         var root = GetCaseFolderConnectionRoot(settings.RootPath);
         var folder = location.FolderPath;
         if (!folder.StartsWith(DiskPathPrefix, StringComparison.Ordinal)
@@ -256,7 +257,7 @@ public sealed partial class YandexDiskService
             result.Add(new(name, casePath, item.Type, item.Size, item.Modified));
         }
 
-        return new(relative, result, limit, offset, embedded.Total);
+        return new(relative, result, limit, offset, embedded.Total) { IsReadOnly = settings.IsReadOnly };
     }
 
     private async Task<string> GetCaseFolderAccountUidAsync(YandexDiskSettingsState settings, CancellationToken ct)

@@ -86,7 +86,10 @@ public sealed record CaseYandexDiskFolderPageDto(
     IReadOnlyList<CaseYandexDiskResourceDto> Items,
     int Limit,
     int Offset,
-    int Total);
+    int Total)
+{
+    public bool IsReadOnly { get; init; }
+}
 
 public sealed record CaseYandexDiskListingDto(Guid BindingVersion, CaseYandexDiskFolderPageDto Page, DateTimeOffset CheckedAt);
 
