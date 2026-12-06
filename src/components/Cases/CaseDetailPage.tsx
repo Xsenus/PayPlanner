@@ -1743,7 +1743,9 @@ function CaseDetailScreen({
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [conversationLoading, setConversationLoading] = useState(false);
   const [financeLoading, setFinanceLoading] = useState(false);
-  const [workOrderLoading, setWorkOrderLoading] = useState(false);
+  const [workOrderLoading, setWorkOrderLoading] = useState(true);
+  const [workOrderReadError, setWorkOrderReadError] = useState<string | null>(null);
+  const [workOrderReadAttempt, setWorkOrderReadAttempt] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
@@ -2678,31 +2680,36 @@ function CaseDetailScreen({
     const owner = captureScreen();
     if (!owner) return;
     const readController = new AbortController();
-    const isReadCurrent = () => !readController.signal.aborted && owner.isCurrent();
     const sequence = ++workOrderReadSequence.current;
+    let active = true;
+    const isReadCurrent = () => active && owner.isCurrent() && sequence === workOrderReadSequence.current;
     workOrderPublicationRead.current?.abort();
     setWorkOrderLoading(true);
-    apiService.getCaseWorkOrder(caseId, readController.signal)
+    setWorkOrderReadError(null);
+    void awaitAbortableRequest(readController, signal => apiService.getCaseWorkOrder(caseId, signal),
+      10_000, 'Сервер не успел загрузить заказ-наряд.')
       .then((loadedWorkOrder) => {
-        if (!isReadCurrent() || sequence !== workOrderReadSequence.current) return;
+        if (!isReadCurrent()) return;
+        if (loadedWorkOrder && loadedWorkOrder.clientCaseId !== caseId)
+          throw new Error('Не удалось подтвердить заказ-наряд текущего дела.');
         setWorkOrder(loadedWorkOrder);
         setWorkOrderDraft(buildWorkOrderHeaderDraft(loadedWorkOrder?.id ? loadedWorkOrder : null));
         setWorkOrderItemDrafts(Object.fromEntries(
           (loadedWorkOrder?.items ?? []).map((item) => [item.id, buildWorkOrderItemDraft(item)]),
         ));
       })
-      .catch(() => {
-        if (!isReadCurrent() || sequence !== workOrderReadSequence.current) return;
-        setWorkOrder(null);
-        setWorkOrderDraft(buildWorkOrderHeaderDraft(null));
-        setWorkOrderItemDrafts({});
+      .catch((error) => {
+        if (isReadCurrent()) setWorkOrderReadError(extractDisplayErrorMessage(error, 'Не удалось загрузить заказ-наряд.'));
       })
       .finally(() => {
-        if (isReadCurrent() && sequence === workOrderReadSequence.current) setWorkOrderLoading(false);
+        if (isReadCurrent()) setWorkOrderLoading(false);
       });
 
-    return () => readController.abort();
-  }, [captureScreen, activeTab, caseId, reloadToken, headerReloadToken]);
+    return () => {
+      active = false;
+      readController.abort();
+    };
+  }, [captureScreen, activeTab, caseId, reloadToken, headerReloadToken, workOrderReadAttempt]);
 
   useEffect(() => {
     if (activeTab !== 'workOrder' && activeTab !== 'documents') return;
@@ -4274,8 +4281,8 @@ function CaseDetailScreen({
       if (!owner.isCurrent()) return true;
       setExternalApprovalStatus(status);
       setNotice(`Версия ${status.version} отправлена на ${status.recipientEmail}.`);
-      const loadedWorkOrder = await apiService.getCaseWorkOrder(caseItem.id);
-      if (owner.isCurrent()) applyLoadedWorkOrder(loadedWorkOrder);
+      setWorkOrderLoading(true);
+      setWorkOrderReadAttempt(value => value + 1);
     } catch (err) {
       if (owner.isCurrent()) setError(extractDisplayErrorMessage(err, 'Не удалось отправить заказ-наряд клиенту.'));
     } finally {
@@ -5184,7 +5191,16 @@ function CaseDetailScreen({
             </div>
           ) : null}
 
-          {activeTab === 'workOrder' ? (
+          {activeTab === 'workOrder' && workOrderLoading ? <LoadingBlock label="Загрузка заказ-наряда..." /> : null}
+          {activeTab === 'workOrder' && !workOrderLoading && workOrderReadError ? (
+            <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+              {workOrderReadError}
+              <button type="button" onClick={() => setWorkOrderReadAttempt(value => value + 1)} className="font-semibold underline">
+                Повторить загрузку заказ-наряда
+              </button>
+            </div>
+          ) : null}
+          {activeTab === 'workOrder' && !workOrderLoading && !workOrderReadError ? (
             <WorkOrderPanel
               caseId={caseId}
               workOrder={workOrder}
@@ -5192,7 +5208,6 @@ function CaseDetailScreen({
               itemDrafts={workOrderItemDrafts}
               newItemDraft={newWorkOrderItemDraft}
               responsibles={responsibles}
-              loading={workOrderLoading}
               savingHeader={savingWorkOrder}
               deletingHeader={deletingWorkOrder}
               savingItem={savingWorkOrderItem}
@@ -6282,7 +6297,6 @@ function WorkOrderPanel({
   itemDrafts,
   newItemDraft,
   responsibles,
-  loading,
   savingHeader,
   deletingHeader,
   savingItem,
@@ -6338,7 +6352,6 @@ function WorkOrderPanel({
   itemDrafts: Record<number, WorkOrderItemDraft>;
   newItemDraft: WorkOrderItemDraft;
   responsibles: ActResponsible[];
-  loading: boolean;
   savingHeader: boolean;
   deletingHeader: boolean;
   savingItem: boolean;
@@ -6656,7 +6669,7 @@ function WorkOrderPanel({
               key={JSON.stringify([approvalHistoryKey, workOrder.updatedAt, approvalRequest])}
               caseId={caseId} captureOwner={captureApprovalOwner} formatDate={formatRuDateTime}
               request={approvalRequest} saving={externalApprovalSaving} hasPreviousVersion={Boolean(externalApprovalStatus)}
-              disabled={!externalApprovalReady || checkingExternalApprovalRevocation || loading || !items.length || workOrder.totalAmount <= 0 || !approvalRequest.recipientName || !approvalRequest.recipientEmail}
+              disabled={!externalApprovalReady || checkingExternalApprovalRevocation || !items.length || workOrder.totalAmount <= 0 || !approvalRequest.recipientName || !approvalRequest.recipientEmail}
               onSend={onSendExternalApproval}
             />
           ) : null}
@@ -6684,8 +6697,6 @@ function WorkOrderPanel({
             captureOwner={captureApprovalOwner} formatDate={formatRuDateTime} />
         </section>
       ) : null}
-
-      {loading ? <LoadingBlock label="Загрузка заказ-наряда..." /> : null}
 
       {lockMessage ? (
         <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-800">

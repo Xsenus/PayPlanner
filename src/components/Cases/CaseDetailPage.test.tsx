@@ -3834,8 +3834,13 @@ describe('CaseDetailPage', () => {
     const view = render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit={canEdit} />);
     await screen.findByText('ЗЕМЦОВ - банкротство');
     fireEvent.click(screen.getByRole('button', { name: 'Заказ-наряд' }));
-    await screen.findByDisplayValue('Наряд');
-    if (workOrderCaseId === 15) await screen.findByText('Внешнее согласование с клиентом');
+    if (workOrderCaseId === 15) {
+      await screen.findByDisplayValue('Наряд');
+      await screen.findByText('Внешнее согласование с клиентом');
+    } else {
+      await screen.findByRole('button', { name: 'Повторить загрузку заказ-наряда' });
+      expect(screen.queryByDisplayValue('Наряд')).toBeNull();
+    }
     return view;
   }
 
@@ -3870,6 +3875,40 @@ describe('CaseDetailPage', () => {
       deliveryChannel: 'email', documentIds: [], expectedPreviewKey: 'updated-synthetic-key',
     }));
     expect(dialogMock.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'Отправить версию 2?' }));
+  });
+
+  it('external approval preserves confirmed sending while retrying the work order read', async () => {
+    const read = vi.mocked(apiService.getCaseWorkOrder);
+    const send = vi.mocked(apiService.createExternalWorkOrderApproval);
+    vi.mocked(apiService.previewExternalWorkOrderApproval).mockResolvedValue(externalPreview);
+    send.mockResolvedValue(externalStatus);
+    await openExternalApprovalPanel();
+    const initialOrder = await read.mock.results[0].value;
+    let finishLate!: (order: ClientCaseWorkOrder) => void;
+    read.mockImplementationOnce(() => new Promise(resolve => { finishLate = resolve; }))
+      .mockResolvedValueOnce({ ...initialOrder, title: 'Наряд после отправки', status: 'pending_approval' });
+    selectExternalApprovalRecipient();
+    fireEvent.click(screen.getByRole('button', { name: 'Предпросмотр' }));
+    await screen.findByRole('region', { name: 'Предпросмотр отправляемой версии' });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Отправить$/ })); });
+    const sentText = `Версия 2 отправлена на ${externalStatus.recipientEmail}.`;
+    expect(screen.getByText(sentText)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Отправляем…' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Создать' })).toBeNull();
+    const signal = read.mock.calls[1][1];
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(signal?.aborted).toBe(true);
+    expect(screen.getByText(sentText)).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку заказ-наряда' })); });
+    expect(screen.getByDisplayValue('Наряд после отправки')).toBeTruthy();
+    expect(screen.getByPlaceholderText('Email получателя')).toHaveProperty('value', externalPreview.recipientEmail);
+    await act(async () => { finishLate({ ...initialOrder, title: 'Запоздавший наряд' }); });
+    expect(screen.queryByDisplayValue('Запоздавший наряд')).toBeNull();
+    expect(read.mock.calls.map(([id]) => id)).toEqual([15, 15, 15]);
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it('external approval discards a late preview after the recipient changes', async () => {
