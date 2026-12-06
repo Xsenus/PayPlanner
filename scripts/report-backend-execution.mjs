@@ -209,11 +209,28 @@ export function executionReport(resultsRoot, shard) {
   return { shard, available: true, events, batches };
 }
 
+function githubAnnotation(report) {
+  const incomplete = report.batches.filter(batch => !batch.qualified);
+  if (incomplete.length === 0) return null;
+  const details = incomplete.slice(0, 8).map(batch => {
+    const ids = batch.results.unsuccessfulIds?.slice(0, 8).join(', ');
+    return `${batch.batch} (exit ${batch.exitCode ?? 'unknown'}, ${batch.errorKind ?? 'no error kind'}`
+      + `${ids ? `, test IDs ${ids}` : ', no unsuccessful test IDs captured'})`;
+  });
+  if (incomplete.length > details.length) details.push(`${incomplete.length - details.length} additional batches`);
+  return `::warning title=Backend shard ${report.shard} diagnostics::${details.join(' | ')}`;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
     assert.match(process.argv[2] ?? '', /^(0|[1-9][0-9]*)$/);
     assert.equal(process.argv.length, 3);
-    console.log(JSON.stringify(executionReport(resolve('test-results'), Number(process.argv[2]))));
+    const report = executionReport(resolve('test-results'), Number(process.argv[2]));
+    console.log(JSON.stringify(report));
+    if (process.env.GITHUB_ACTIONS === 'true' && report.available) {
+      const annotation = githubAnnotation(report);
+      if (annotation) console.log(annotation);
+    }
   } catch {
     console.error('Backend execution report unavailable; retained artifacts remain authoritative');
     process.exitCode = 1;

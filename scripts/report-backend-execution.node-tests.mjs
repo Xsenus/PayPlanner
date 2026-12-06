@@ -27,6 +27,28 @@ test('CLI reports a two-digit shard and rejects indices outside the supported ra
   assert.throws(() => run('16'), error => error.status === 1);
 });
 
+test('GitHub Actions annotates an unqualified batch using only bounded execution data', t => {
+  const f = fixture(t);
+  const shard = join(f.root, 'test-results', 'shard-0');
+  const batch = join(shard, 'batches', 'exclusive-0');
+  mkdirSync(batch, { recursive: true });
+  const id = '12345678-1234-1234-1234-123456789abc';
+  writeFileSync(join(batch, 'run.json'), JSON.stringify({ ExitCode: 1, ErrorKind: 'IOException', Message: 'private text' }));
+  writeFileSync(join(batch, 'results.trx'),
+    `<TestRun><Results><UnitTestResult testId="${id}" outcome="Failed" testName="private test" /></Results></TestRun>`);
+  const script = fileURLToPath(new URL('./report-backend-execution.mjs', import.meta.url));
+  const run = github => execFileSync(process.execPath, [script, '0'], {
+    cwd: f.root, encoding: 'utf8', stdio: 'pipe', env: { ...process.env, GITHUB_ACTIONS: github },
+  }).trim().split('\n');
+
+  const [json, annotation] = run('true');
+  assert.equal(JSON.parse(json).batches[0].qualified, false);
+  assert.equal(annotation, `::warning title=Backend shard 0 diagnostics::exclusive-0 (exit 1, IOException, test IDs ${id})`);
+  assert.equal(run('false').length, 1);
+  writeFileSync(join(batch, 'qualification.json'), JSON.stringify({ Qualified: true }));
+  assert.equal(run('true').length, 1);
+});
+
 test('reports memory floor and native batch failure without leaking free text', t => {
   const f = fixture(t);
   f.write('execution.json', { secret: 'secret-config', Events: [
