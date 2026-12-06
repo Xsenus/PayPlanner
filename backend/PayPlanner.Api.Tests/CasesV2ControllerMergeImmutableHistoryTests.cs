@@ -75,21 +75,36 @@ public partial class CasesV2ControllerTests
         if (state != "prepared")
         {
             var now = DateTime.UtcNow;
-            envelope.Status = state == "completed" ? ElectronicSignatureEnvelopeStatuses.Completed : ElectronicSignatureEnvelopeStatuses.Cancelled;
+            var completed = state == "completed";
+            envelope.Status = completed ? ElectronicSignatureEnvelopeStatuses.Completed : ElectronicSignatureEnvelopeStatuses.Cancelled;
             envelope.ProviderEnvelopeId = "synthetic-provider-envelope";
             envelope.SentAt = now.AddMinutes(-1);
-            envelope.CompletedAt = state == "completed" ? now : null;
-            envelope.CancelledAt = state == "cancelled" ? now : null;
-            foreach (var signer in envelope.Signers) { signer.Status = state == "completed" ? "signed" : "pending"; signer.SignedAt = state == "completed" ? now : null; }
+            envelope.CompletedAt = completed ? now : null;
+            envelope.CancelledAt = completed ? null : now;
+            var signer = Assert.Single(envelope.Signers);
+            signer.Status = completed ? "signed" : "pending";
+            signer.SignedAt = completed ? now : null;
             var artifactPath = Path.Combine(Path.GetDirectoryName(envelope.SnapshotPath)!, "synthetic-signature.p7s");
             byte[] artifact = "Synthetic signature evidence, not a real certificate"u8.ToArray();
             await File.WriteAllBytesAsync(artifactPath, artifact);
-            db.ElectronicSignatureArtifacts.Add(new ElectronicSignatureArtifact { EnvelopeId = envelope.Id, ArtifactType = "signature", StoragePath = artifactPath, FileName = "synthetic-signature.p7s", ContentType = "application/pkcs7-signature", SizeBytes = artifact.Length, ChecksumSha256 = Convert.ToHexString(SHA256.HashData(artifact)).ToLowerInvariant(), VerificationStatus = "synthetic" });
-            prepared.Delivery.Status = state == "completed" ? MessengerDocumentDeliveryStatuses.Sent : MessengerDocumentDeliveryStatuses.Cancelled;
+            db.ElectronicSignatureArtifacts.Add(new ElectronicSignatureArtifact
+            {
+                EnvelopeId = envelope.Id,
+                SignerId = signer.Id,
+                ArtifactType = "signature",
+                StoragePath = artifactPath,
+                FileName = "synthetic-signature.p7s",
+                ContentType = "application/pkcs7-signature",
+                SizeBytes = artifact.Length,
+                ChecksumSha256 = Convert.ToHexString(SHA256.HashData(artifact)).ToLowerInvariant(),
+                // Completed snapshots model a provider verification that has already succeeded.
+                VerificationStatus = completed ? "verified" : "synthetic"
+            });
+            prepared.Delivery.Status = completed ? MessengerDocumentDeliveryStatuses.Sent : MessengerDocumentDeliveryStatuses.Cancelled;
             prepared.Delivery.ProviderMessageId = "synthetic-sent-message";
             prepared.Delivery.AttemptCount = 2;
             prepared.Delivery.SentAt = now;
-            prepared.Delivery.CancelledAt = state == "cancelled" ? now : null;
+            prepared.Delivery.CancelledAt = completed ? null : now;
         }
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
