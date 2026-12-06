@@ -1752,7 +1752,7 @@ export function CaseModal({
               onChange={(e) => setExecutiveWritReceivedAt(e.target.value)}
               disabled={saving}
             />
-            <div className="mt-2"><ExecutiveWritDocumentUpload actionOwner={caseActionOwner} caseId={caseData.id} canUpload={allowEdit} documents={caseDocuments} onUploaded={refreshDocuments} onAttemptSettled={() => { if (captureCaseOwner()) setUploadRevision((value) => value + 1); }} /></div>
+            <div className="mt-2"><ExecutiveWritDocumentUpload actionOwner={caseActionOwner} caseId={caseData.id} canUpload={allowEdit} documents={caseDocuments} onUploaded={publishDocumentRead} onAttemptSettled={() => { if (captureCaseOwner()) setUploadRevision((value) => value + 1); }} /></div>
           </div>
 
           <div className="rounded-lg border border-blue-100 bg-blue-50/40 p-3">

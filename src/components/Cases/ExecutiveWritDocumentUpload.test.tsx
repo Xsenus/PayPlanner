@@ -138,6 +138,49 @@ describe('ExecutiveWritDocumentUpload', () => {
   it('nested writ serialization: duplicate upload dispatches once and current refresh failure is explicit',async()=>{
     const pending=deferred<ClientCaseDocument>();vi.mocked(apiService.uploadCaseDocument).mockReturnValueOnce(pending.promise);const props={caseId:15,canUpload:true,documents:[scan],onUploaded:vi.fn().mockRejectedValue(new Error('Refresh failed')),onAttemptSettled:vi.fn()};render(<ExecutiveWritDocumentUpload {...props}/>);const input=screen.getByLabelText('Загрузить скан исполнительного листа');act(()=>{fireEvent.change(input,{target:{files:[new File(['x'],'writ.pdf')]}});fireEvent.change(input,{target:{files:[new File(['x'],'writ.pdf')]}});});expect(apiService.uploadCaseDocument).toHaveBeenCalledOnce();await act(async()=>pending.resolve(scan));await screen.findByText('Скан загружен, но список документов не обновился. Проверьте его перед повторной загрузкой.');expect(props.onUploaded).toHaveBeenCalledOnce();expect(props.onAttemptSettled).toHaveBeenCalledOnce();expect(apiService.uploadCaseDocument).toHaveBeenCalledOnce();
   });
+  it('retries the list refresh after a confirmed upload without sending the scan again', async () => {
+    const firstRead = deferred<void>();
+    const onUploaded = vi.fn<(signal: AbortSignal) => Promise<void>>()
+      .mockReturnValueOnce(firstRead.promise).mockResolvedValueOnce(undefined);
+    vi.mocked(apiService.uploadCaseDocument).mockResolvedValueOnce(scan);
+    render(<ExecutiveWritDocumentUpload caseId={15} canUpload documents={[scan]} onUploaded={onUploaded} />);
+    const input = screen.getByLabelText<HTMLInputElement>('Загрузить скан исполнительного листа');
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    await act(async () => { fireEvent.change(input, { target: { files: [new File(['scan'], 'writ.pdf')] } }); });
+    expect(onUploaded).toHaveBeenCalledOnce();
+    const signal = onUploaded.mock.calls[0][0];
+    expect(input.disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(signal.aborted).toBe(true);
+    expect(screen.getByRole('alert').textContent).toContain('Скан загружен, но список документов не обновился');
+    expect(input.disabled).toBe(false);
+    expect(screen.getByRole('button', { name: 'Скачать скан Исполнительный лист.pdf' })).toBeTruthy();
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Повторить обновление списка' })); });
+    expect(onUploaded).toHaveBeenCalledTimes(2);
+    expect(onUploaded.mock.calls[1][0].aborted).toBe(false);
+    expect(apiService.uploadCaseDocument).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('alert')).toBeNull();
+    await act(async () => { firstRead.reject(new Error('Запоздавший ответ')); });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('cancels the list read after a confirmed upload when the case changes', async () => {
+    const onUploaded = vi.fn<(signal: AbortSignal) => Promise<void>>().mockImplementation(() => new Promise(() => {}));
+    vi.mocked(apiService.uploadCaseDocument).mockResolvedValueOnce(scan);
+    const view = render(<ExecutiveWritDocumentUpload caseId={15} canUpload documents={[scan]} onUploaded={onUploaded} />);
+    fireEvent.change(screen.getByLabelText('Загрузить скан исполнительного листа'), {
+      target: { files: [new File(['scan'], 'writ.pdf')] },
+    });
+    await waitFor(() => expect(onUploaded).toHaveBeenCalledOnce());
+    const signal = onUploaded.mock.calls[0][0];
+    view.rerender(<ExecutiveWritDocumentUpload caseId={16} canUpload documents={[]} onUploaded={onUploaded} />);
+    expect(signal.aborted).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Повторить обновление списка' })).toBeNull();
+    expect(apiService.uploadCaseDocument).toHaveBeenCalledOnce();
+  });
+
   it('nested writ validation: a scan from another case is not offered',()=>{render(<ExecutiveWritDocumentUpload caseId={16} canUpload={false} documents={[scan]} onUploaded={vi.fn()}/>);expect(screen.queryByRole('button',{name:'Скачать скан Исполнительный лист.pdf'})).toBeNull();expect(apiService.downloadCaseDocument).not.toHaveBeenCalled();});
 
 });

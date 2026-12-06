@@ -1823,8 +1823,6 @@ function CaseDetailScreen({
     documentContentRead.current?.abort();
     documentDeletePrompt.current?.abort();
   }, [documentReadOwner.scope]);
-  const childDocumentRead = useRef<AbortController | null>(null);
-  useEffect(() => () => childDocumentRead.current?.abort(), [childCaseOwner.scope]);
   const [stageTransitionPrompt, setStageTransitionPrompt] = useState<StageTransitionPromptState | null>(null);
   const [statusDraft, setStatusDraft] = useState('Open');
   const [priorityDraft, setPriorityDraft] = useState('normal');
@@ -4452,15 +4450,7 @@ function CaseDetailScreen({
         onBack={closeCaseEditPage}
         onChange={setCaseEditDraft}
         onSave={() => void saveCaseFromPage()}
-        onWritUploaded={async () => {
-          const owner = childCaseOwner.capture(); if (!owner) throw new StaleUiOperationError();
-          const controller = new AbortController(); childDocumentRead.current?.abort(); childDocumentRead.current = controller;
-          try {
-            const rows = await awaitOwnedUiResult(() => apiService.getCaseDocuments(caseItem.id, controller.signal), () => owner.isCurrent() && !controller.signal.aborted);
-            if (!Array.isArray(rows) || !rows.every(row => row.clientCaseId === caseItem.id)) throw new Error('Не удалось подтвердить файлы текущего дела.');
-            setDocuments(rows);
-          } finally { if (childDocumentRead.current === controller) childDocumentRead.current = null; }
-        }}
+        onWritUploaded={(signal) => refreshPublishedDocuments(signal, childCaseOwner.capture())}
         uploadRevision={uploadRevision}
         onUploadAttemptSettled={() => { if (childCaseOwner.capture()) setUploadRevision(value => value + 1); }}
         onUploadPublished={async (signal) => {
@@ -5649,7 +5639,7 @@ function CaseEditPage({
   onBack: () => void;
   onChange: (draft: CaseEditDraft) => void;
   onSave: () => void;
-  onWritUploaded: () => Promise<void>;
+  onWritUploaded: (signal: AbortSignal) => Promise<void>;
   uploadRevision: number;
   onUploadAttemptSettled: () => void;
   onUploadPublished: (signal: AbortSignal) => Promise<void>;
