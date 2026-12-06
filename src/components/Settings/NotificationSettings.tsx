@@ -1,6 +1,6 @@
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { SystemSelect } from '../ui/SystemSelect';
-import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { ArrowLeft, Bell, Bot, CheckCircle2, Link2, Mail, MessageSquare, Monitor, Pencil, Plus, RefreshCw, Save, Send, Smartphone, Trash2, Unlink } from 'lucide-react';
 import {
   apiService,
@@ -22,6 +22,7 @@ import {
 } from '../../services/api';
 import { useDialog } from '../../hooks/useDialog';
 import { useToast } from '../../hooks/useToast';
+import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import {
   isUserNotificationChannelEnabled,
@@ -408,6 +409,7 @@ function toApiNotificationPreference(preferences: UserNotificationTypePreference
   };
 }
 
+const settingsReadTimeoutMs = 10_000;
 const deliveryReadTimeoutMs = 10_000;
 
 type DeliveryLogRead = {
@@ -423,6 +425,9 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
   const [settings, setSettings] = useState<NotificationSettingsDto | null>(null);
   const [channelCatalog, setChannelCatalog] = useState<NotificationChannelDto[]>([]);
   const [webPushDiagnostics, setWebPushDiagnostics] = useState<WebPushDiagnosticsDto | null>(null);
+  const [webPushLoading, setWebPushLoading] = useState(true);
+  const [settingsReadError, setSettingsReadError] = useState<string | null>(null);
+  const settingsRead = useRef<AbortController | null>(null);
   const [smsForm, setSmsForm] = useState<SmsSettingsForm>(() => smsFormFromSettings(null));
   const [maxForm, setMaxForm] = useState<MaxSettingsForm>(() => maxFormFromSettings(null));
   const [form, setForm] = useState<SenderForm>(() => createBlankForm());
@@ -455,30 +460,48 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
   const [rolePreferencesSaving, setRolePreferencesSaving] = useState(false);
 
   const loadSettings = useCallback(async () => {
+    settingsRead.current?.abort();
+    const owner = new AbortController();
+    settingsRead.current = owner;
+    const isCurrent = () => !owner.signal.aborted && settingsRead.current === owner;
     setLoading(true);
+    setWebPushLoading(true);
+    setSettingsReadError(null);
     setMessage(null);
+
+    void awaitAbortableRequest(new AbortController(), (signal) => apiService.getWebPushDiagnostics({ signal }),
+      settingsReadTimeoutMs, 'Диагностика Web Push недоступна.', owner.signal,
+    ).then((diagnostics) => {
+      if (isCurrent()) setWebPushDiagnostics(diagnostics);
+    }).catch(() => {
+      if (isCurrent()) setWebPushDiagnostics(null);
+    }).finally(() => {
+      if (isCurrent()) setWebPushLoading(false);
+    });
+
     try {
-      const [next, channels, pushDiagnostics] = await Promise.all([
-        apiService.getNotificationSettings(),
-        apiService.getNotificationChannels(),
-        apiService.getWebPushDiagnostics().catch(() => null),
-      ]);
+      const [next, channels] = await awaitAbortableRequest(new AbortController(), (signal) => Promise.all([
+        apiService.getNotificationSettings({ signal }),
+        apiService.getNotificationChannels({ signal }),
+      ]), settingsReadTimeoutMs, 'Настройки уведомлений не ответили вовремя.', owner.signal);
+      if (!isCurrent()) return;
       setSettings(next);
       setSmsForm(smsFormFromSettings(next));
       setMaxForm(maxFormFromSettings(next));
       setChannelCatalog(channels);
-      setWebPushDiagnostics(pushDiagnostics);
     } catch (error) {
-      const text = extractDisplayErrorMessage(error, 'Не удалось загрузить настройки уведомлений');
-      setMessage(text);
+      if (!isCurrent()) return;
+      const text = extractDisplayErrorMessage(error, 'Не удалось загрузить настройки уведомлений.');
+      setSettingsReadError(text);
       toast.error(text, 'Уведомления');
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, [toast]);
 
   useEffect(() => {
     void loadSettings();
+    return () => settingsRead.current?.abort();
   }, [loadSettings]);
 
   const loadRolePreferences = useCallback(async () => {
@@ -1131,6 +1154,15 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
 
   return (
     <div className="space-y-6">
+      {settingsReadError && (
+        <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          <span>{settingsReadError}</span>
+          <button type="button" onClick={() => void loadSettings()}
+            className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 font-semibold hover:bg-amber-100">
+            Повторить
+          </button>
+        </div>
+      )}
       <div className="grid gap-4 md:grid-cols-3">
         <SummaryTile label="Email отправителей" value={emailSenders.length} ready={emailSenders.filter((item) => item.ready && item.isEnabled).length} />
         <SummaryTile label="Telegram-ботов" value={telegramSenders.length} ready={telegramSenders.filter((item) => item.ready && item.isEnabled).length} />
@@ -1257,11 +1289,13 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
                   ) : null}
                 </div>
               </div>
-            ) : (
+            ) : webPushLoading ? (
               <div className="mt-4 flex items-center gap-2 text-sm text-gray-500">
                 <RefreshCw className="h-4 w-4 animate-spin" />
                 Загружаем диагностику Web Push...
               </div>
+            ) : (
+              <p className="mt-4 text-sm text-gray-500">Диагностика Web Push недоступна.</p>
             )}
             <AdminWebPushGuide />
           </div>

@@ -4684,8 +4684,8 @@ export class ApiService {
   }
 
   // ===== Notifications =====
-  async getNotificationSettings() {
-    return this.request<NotificationSettingsDto>('/notifications/settings');
+  async getNotificationSettings(options?: { signal?: AbortSignal }) {
+    return this.request<NotificationSettingsDto>('/notifications/settings', options);
   }
 
   async getContractExpirationRecipientSettings() {
@@ -4717,8 +4717,8 @@ export class ApiService {
     });
   }
 
-  async getNotificationChannels() {
-    return this.request<NotificationChannelDto[]>('/notifications/channels');
+  async getNotificationChannels(options?: { signal?: AbortSignal }) {
+    return this.request<NotificationChannelDto[]>('/notifications/channels', options);
   }
 
   async updateEmailNotificationSettings(payload: UpdateEmailNotificationSettingsRequest) {
@@ -6232,9 +6232,10 @@ export class ApiService {
     return this.request<UserPushSubscriptionDto[]>('/notifications/inbox/push/subscriptions');
   }
 
-  async getWebPushDiagnostics(options?: { suppressAuthSessionExpired?: boolean }) {
+  async getWebPushDiagnostics(options?: { suppressAuthSessionExpired?: boolean; signal?: AbortSignal }) {
     return this.request<WebPushDiagnosticsDto>('/notifications/inbox/push/diagnostics', {
       suppressAuthSessionExpired: options?.suppressAuthSessionExpired,
+      signal: options?.signal,
     });
   }
 

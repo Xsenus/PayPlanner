@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { NotificationSettings } from './NotificationSettings';
 
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+const getNotificationSettings = vi.hoisted(() => vi.fn().mockResolvedValue(null));
+const getWebPushDiagnostics = vi.hoisted(() => vi.fn().mockResolvedValue(null));
 const getNotificationDeliveries = vi.hoisted(() => vi.fn().mockResolvedValue({ items: [], total: 0 }));
 vi.mock('../../hooks/useToast', () => ({ useToast: () => toast }));
 vi.mock('../../hooks/useDialog', () => ({ useDialog: () => ({ confirm: vi.fn() }) }));
@@ -10,9 +12,9 @@ vi.mock('./ContractExpirationRecipientSettings', () => ({
   ContractExpirationRecipientSettings: ({ canEdit }: { canEdit: boolean }) => <div data-testid="contract-expiration-recipients-entry" data-can-edit={String(canEdit)}>Напоминания об окончании договоров</div>,
 }));
 vi.mock('../../services/api', () => ({ apiService: {
-  getNotificationSettings: vi.fn().mockResolvedValue(null),
+  getNotificationSettings,
   getNotificationChannels: vi.fn().mockResolvedValue([]),
-  getWebPushDiagnostics: vi.fn().mockResolvedValue(null),
+  getWebPushDiagnostics,
   getUserNotificationTypes: vi.fn().mockResolvedValue([]),
   getNotificationRolePreferences: vi.fn().mockResolvedValue({ roles: [] }),
   getNotificationDeliveries,
@@ -40,6 +42,47 @@ describe('notification settings contract recipient entry', () => {
     render(<NotificationSettings canEdit={canEdit} />);
     expect((await screen.findByTestId('contract-expiration-recipients-entry')).getAttribute('data-can-edit')).toBe(String(canEdit));
     expectVisible(screen.getByText('Каналы уведомлений'));
+  });
+});
+
+describe('notification settings loading', () => {
+  it('retries after settings time out and ignores the abandoned response', async () => {
+    let finishLate!: (value: unknown) => void;
+    getNotificationSettings.mockClear().mockImplementationOnce(() => new Promise(resolve => { finishLate = resolve; }));
+    window.history.replaceState(null, '', '/?ppTab=settings&settingsSection=notifications');
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    render(<NotificationSettings />);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('Настройки уведомлений не ответили вовремя');
+    expect(getNotificationSettings.mock.calls[0][0].signal.aborted).toBe(true);
+    await act(async () => { fireEvent.click(within(alert).getByRole('button', { name: 'Повторить' })); });
+    expect(getNotificationSettings).toHaveBeenCalledTimes(2);
+    expect(getNotificationSettings.mock.calls[1][0].signal.aborted).toBe(false);
+    await act(async () => { finishLate({ sms: null }); });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('shows SMS settings even when Web Push diagnostics time out', async () => {
+    getNotificationSettings.mockResolvedValueOnce({
+      senders: [], purposes: [], templates: [], email: {}, telegram: {}, max: {},
+      sms: { providerKey: 'smsc-ru', eventTypes: [], providers: [] },
+    });
+    getWebPushDiagnostics.mockClear().mockImplementationOnce(() => new Promise(() => {}));
+    window.history.replaceState(null, '', '/?ppTab=settings&settingsSection=notifications');
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    render(<NotificationSettings />);
+
+    await act(async () => {});
+    expect(screen.getByText('smsc-ru')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(getWebPushDiagnostics.mock.calls[0][0].signal.aborted).toBe(true);
+    expect(screen.queryByText(/Загружаем диагностику Web Push/u)).toBeNull();
+    expect(screen.getByText('Диагностика Web Push недоступна.')).toBeTruthy();
+    expect(screen.getByText('smsc-ru')).toBeTruthy();
   });
 });
 
