@@ -76,6 +76,10 @@ const weakenings = [
   }],
   ['skip package qualification for the exact delivered files', data => { data.entry.jobs.deploy.steps = data.entry.jobs.deploy.steps.filter(step => !step.name.startsWith('Match the package manifest')); }],
   ['allow an error to turn into a passing job', data => { data.shard.jobs.shard.steps[0]['continue-on-error'] = true; }],
+  ['disconnect diagnostics from the exact test step', data => {
+    const step = data.shard.jobs.shard.steps.find(row => row.name === 'Report bounded execution diagnostics');
+    step.env.PAYPLANNER_SHARD_OUTCOME = 'success';
+  }],
 ];
 for (const [name, modify] of weakenings) test(`reject ${name}`, () => {
   const data = workflows();
