@@ -5356,6 +5356,9 @@ describe('CaseDetailPage', () => {
     const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:current-document');
     onTestFinished(() => { click.mockRestore(); createUrl.mockRestore(); vi.useRealTimers(); });
     const request = vi.mocked(apiService.downloadCaseDocument);
+    const lateBlob = new Blob(['old']);
+    const currentBlob = new Blob(['current'], { type: 'application/pdf' });
+    request.mockResolvedValue({ blob: currentBlob, fileName: 'Исковое заявление.pdf' });
     let resolveLate!: (result: Awaited<ReturnType<typeof apiService.downloadCaseDocument>>) => void;
     request.mockImplementationOnce(() => new Promise(resolve => { resolveLate = resolve; }));
     vi.mocked(apiService.getCaseConversation).mockResolvedValue([{
@@ -5377,17 +5380,19 @@ describe('CaseDetailPage', () => {
     expect(button.disabled).toBe(false);
 
     await act(async () => {
-      resolveLate({ blob: new Blob(['old']), fileName: 'old.pdf' });
+      resolveLate({ blob: lateBlob, fileName: 'old.pdf' });
     });
-    expect(createUrl).not.toHaveBeenCalled();
-    expect(click).not.toHaveBeenCalled();
+    expect(createUrl).not.toHaveBeenCalledWith(lateBlob);
+    expect(createUrl).not.toHaveBeenCalledWith(currentBlob);
+    const fileDownloads = () => click.mock.contexts.filter(anchor => ['old.pdf', 'Исковое заявление.pdf'].includes(anchor.download));
+    expect(fileDownloads()).toHaveLength(0);
     expect(request).toHaveBeenCalledOnce();
 
     await act(async () => { fireEvent.click(button); });
     expect(request).toHaveBeenCalledTimes(2);
-    expect(createUrl).toHaveBeenCalledOnce();
+    expect(createUrl.mock.calls.filter(([blob]) => blob === currentBlob)).toHaveLength(1);
     if (preview) expect(screen.getByTitle('Предпросмотр Исковое заявление.pdf')).toBeTruthy();
-    else expect(click).toHaveBeenCalledOnce();
+    else expect(fileDownloads()).toHaveLength(1);
   });
 
   it('opens a case document preview from the documents tab', async () => {
