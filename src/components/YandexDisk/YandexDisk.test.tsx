@@ -346,7 +346,7 @@ describe('YandexDisk', () => {
       rootPath: 'disk:/PayPlanner',
       isEnabled: true,
       returnUrl: '/?ppTab=settings&settingsSection=yandex-disk',
-    }));
+    }, expect.any(AbortSignal)));
     expect(openSpy).toHaveBeenCalledWith(
       'https://oauth.yandex.ru/authorize?state=oauth-state',
       'pp-yandex-disk-link',
@@ -496,6 +496,62 @@ describe('YandexDisk', () => {
     } finally {
       open.mockRestore();
     }
+  });
+
+  it('checks the same Yandex authorization after a stalled read without overlapping requests', async () => {
+    const close = vi.fn();
+    const popup = { closed: false, close } as unknown as Window;
+    const open = vi.spyOn(window, 'open').mockReturnValue(popup);
+    const view = render(<YandexDisk />);
+    await screen.findByRole('button', { name: 'Новое' });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); open.mockRestore(); });
+    let replyLate!: (value: unknown) => void;
+    mocks.getYandexDiskAuthStatusMock
+      .mockImplementationOnce(() => new Promise(resolve => { replyLate = resolve; }))
+      .mockResolvedValueOnce({ state: 'oauth-state', status: 'completed', completed: true, connectionId: 'ya-main' });
+    fireEvent.click(screen.getByRole('button', { name: 'Новое' }));
+    fireEvent.change(screen.getByLabelText('Название'), { target: { value: 'Рабочий диск' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Подключить Яндекс.Диск' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(11_999); });
+    expect(mocks.getYandexDiskAuthStatusMock).toHaveBeenCalledExactlyOnceWith('oauth-state', expect.any(AbortSignal));
+    const stalled = mocks.getYandexDiskAuthStatusMock.mock.calls[0][1] as AbortSignal;
+    expect(stalled.aborted).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(stalled.aborted).toBe(true);
+    expect(screen.getByText('Яндекс долго не отвечает. Повторяем проверку подключения.')).toBeTruthy();
+    expect(close).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(mocks.getYandexDiskAuthStatusMock).toHaveBeenCalledTimes(2);
+    expect(mocks.getYandexDiskAuthStatusMock).toHaveBeenLastCalledWith('oauth-state', expect.any(AbortSignal));
+    expect(mocks.startYandexDiskAuthMock).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    expect(screen.getByText('Я.Диск основной')).toBeTruthy();
+    await act(async () => { replyLate({ state: 'oauth-state', status: 'failed', completed: true, detail: 'Запоздавший ответ' }); });
+    expect(screen.queryByText('Запоздавший ответ')).toBeNull();
+    view.unmount();
+  });
+
+  it('cancels the active authorization check when returning to the connections list', async () => {
+    const close = vi.fn();
+    const popup = { closed: false, close } as unknown as Window;
+    const open = vi.spyOn(window, 'open').mockReturnValue(popup);
+    render(<YandexDisk />);
+    await screen.findByRole('button', { name: 'Новое' });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); open.mockRestore(); });
+    mocks.getYandexDiskAuthStatusMock.mockImplementationOnce(() => new Promise(() => {}));
+    fireEvent.click(screen.getByRole('button', { name: 'Новое' }));
+    fireEvent.change(screen.getByLabelText('Название'), { target: { value: 'Рабочий диск' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Подключить Яндекс.Диск' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    const stalled = mocks.getYandexDiskAuthStatusMock.mock.calls[0][1] as AbortSignal;
+    fireEvent.click(screen.getByRole('button', { name: 'К подключениям' }));
+    expect(stalled.aborted).toBe(true);
+    expect(close).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(mocks.getYandexDiskAuthStatusMock).toHaveBeenCalledOnce();
+    expect(screen.getByText('Я.Диск основной')).toBeTruthy();
   });
 
   it('checks space on demand, reports zero available space, and replaces an error on retry', async () => {

@@ -23,9 +23,10 @@ import {
   UploadCloud,
   X,
 } from 'lucide-react';
-import { ChangeEvent, ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   apiService,
+  ApiHttpFailure,
   type UpsertYandexDiskConnectionRequest,
   type UpdateYandexDiskCrmSyncSettingsRequest,
   type YandexDiskCapacityDto,
@@ -57,6 +58,9 @@ import { TextPromptModal } from '../ui/TextPromptModal';
 type YandexDiskProps = {
   embedded?: boolean;
 };
+
+const oauthRequestTimeoutMs = 10_000;
+const oauthPollingLifetimeMs = 15 * 60 * 1000;
 
 type YandexDiskSessionProps = YandexDiskProps & {
   session: AuthSessionIdentity;
@@ -311,6 +315,7 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
   const capacityRequest = useRef<AbortController | null>(null);
   const oauthPopupRef = useRef<Window | null>(null);
   const oauthPollRef = useRef<number | null>(null);
+  const oauthOperationRef = useRef<AbortController | null>(null);
   const overviewRequest = useRef<AbortController | null>(null);
   const syncRequest = useRef<AbortController | null>(null);
   const [overview, setOverview] = useState<YandexDiskConnectionsOverviewDto | null>(null);
@@ -475,18 +480,26 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const stopOAuth = useCallback(() => {
+    oauthOperationRef.current?.abort();
+    oauthOperationRef.current = null;
+    if (oauthPollRef.current !== null) {
+      window.clearTimeout(oauthPollRef.current);
+      oauthPollRef.current = null;
+    }
+    if (oauthPopupRef.current && !oauthPopupRef.current.closed) {
+      oauthPopupRef.current.close();
+    }
+    oauthPopupRef.current = null;
+  }, []);
+
   useEffect(() => () => {
     overviewRequest.current?.abort();
     overviewRequest.current = null;
     syncRequest.current?.abort();
     syncRequest.current = null;
-    if (oauthPollRef.current !== null) {
-      window.clearInterval(oauthPollRef.current);
-    }
-    if (oauthPopupRef.current && !oauthPopupRef.current.closed) {
-      oauthPopupRef.current.close();
-    }
-  }, []);
+    stopOAuth();
+  }, [stopOAuth]);
 
   useEffect(() => {
     if (!fileRequest) return;
@@ -581,48 +594,59 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
 
   const connectWithYandex = async () => {
     const isCurrent = captureView();
-    if (!canEdit || (!draft.id && !canCreate) || !isCurrent()) return;
+    if (oauthOperationRef.current || !canEdit || (!draft.id && !canCreate) || !isCurrent()) return;
     if (!draft.name.trim()) {
       showError('Укажите название подключения Я.Диска.');
       return;
     }
 
+    const owner = new AbortController();
+    oauthOperationRef.current = owner;
+    const isActive = () => isCurrent() && oauthOperationRef.current === owner;
+    const finish = () => {
+      stopOAuth();
+      setConnectingOAuth(false);
+    };
     setConnectingOAuth(true);
     setError(null);
     try {
-      const started = await apiService.startYandexDiskAuth({
+      const started = await awaitAbortableRequest(new AbortController(), signal => apiService.startYandexDiskAuth({
         connectionId: draft.id,
         name: draft.name.trim(),
         rootPath: draft.rootPath.trim() || 'disk:/PayPlanner',
         isEnabled: draft.isEnabled,
         returnUrl: '/?ppTab=settings&settingsSection=yandex-disk',
-      });
-      if (!isCurrent()) return;
+      }, signal), oauthRequestTimeoutMs, 'Яндекс долго не отвечает. Повторите подключение.', owner.signal);
+      if (!isActive()) return;
       oauthPopupRef.current = window.open(started.authUrl, 'pp-yandex-disk-link', 'popup=yes,width=560,height=720');
       if (!oauthPopupRef.current) {
         window.location.assign(started.authUrl);
         return;
       }
 
-      oauthPollRef.current = window.setInterval(async () => {
-        if (!isCurrent()) return;
+      const interval = Math.max(started.pollIntervalMs || 2000, 1000);
+      const expiresAt = Date.now() + oauthPollingLifetimeMs;
+      const poll = async () => {
+        oauthPollRef.current = null;
+        if (!isActive()) return;
+        if (Date.now() >= expiresAt) {
+          finish();
+          showError('Время подключения Яндекс.Диска истекло. Начните подключение снова.');
+          return;
+        }
+        const request = new AbortController();
         try {
-          const authStatus = await apiService.getYandexDiskAuthStatus(started.state);
-          if (!isCurrent() || !authStatus.completed) return;
-
-          if (oauthPollRef.current !== null) {
-            window.clearInterval(oauthPollRef.current);
-            oauthPollRef.current = null;
-          }
-          if (oauthPopupRef.current && !oauthPopupRef.current.closed) {
-            oauthPopupRef.current.close();
-          }
-          oauthPopupRef.current = null;
-          setConnectingOAuth(false);
+          const authStatus = await awaitAbortableRequest(request,
+            signal => apiService.getYandexDiskAuthStatus(started.state, signal),
+            oauthRequestTimeoutMs, 'Яндекс долго не отвечает. Повторяем проверку подключения.', owner.signal);
+          if (!isActive()) return;
+          setError(null);
+          if (!authStatus.completed) return;
 
           if (authStatus.status === 'completed' && authStatus.connectionId) {
             await loadOverview();
-            if (!isCurrent()) return;
+            if (!isActive()) return;
+            finish();
             setSelectedConnectionId(authStatus.connectionId);
             setMode('overview');
             setActiveTab('connections');
@@ -630,20 +654,25 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
             return;
           }
 
+          finish();
           showError(authStatus.detail || 'Не удалось завершить подключение Яндекс.Диска.');
         } catch (statusError) {
-          if (!isCurrent()) return;
-          if (oauthPollRef.current !== null) {
-            window.clearInterval(oauthPollRef.current);
-            oauthPollRef.current = null;
+          if (!isActive()) return;
+          if (request.signal.aborted || statusError instanceof TypeError
+              || (statusError instanceof ApiHttpFailure && statusError.status >= 500)) {
+            setError('Яндекс долго не отвечает. Повторяем проверку подключения.');
+            return;
           }
-          setConnectingOAuth(false);
+          finish();
           showError(extractYandexDiskErrorMessage(statusError, 'Не удалось проверить подключение Яндекс.Диска.'));
+        } finally {
+          if (isActive()) oauthPollRef.current = window.setTimeout(poll, interval);
         }
-      }, started.pollIntervalMs || 2000);
+      };
+      oauthPollRef.current = window.setTimeout(poll, interval);
     } catch (connectError) {
-      if (!isCurrent()) return;
-      setConnectingOAuth(false);
+      if (!isActive()) return;
+      finish();
       showError(extractYandexDiskErrorMessage(connectError, 'Не удалось начать подключение Яндекс.Диска.'));
     }
   };
@@ -944,7 +973,7 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
         <div className="flex w-full flex-col gap-5">
           <header className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div>
-              <button type="button" onClick={() => setMode('overview')} className={iconButtonClass()} title="Вернуться к подключениям">
+              <button type="button" onClick={() => { stopOAuth(); setConnectingOAuth(false); setError(null); setMode('overview'); }} className={iconButtonClass()} title="Вернуться к подключениям">
                 <ArrowLeft className="h-4 w-4" />
                 К подключениям
               </button>

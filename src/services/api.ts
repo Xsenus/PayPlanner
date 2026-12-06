@@ -3553,15 +3553,16 @@ export class ApiService {
     });
   }
 
-  async startYandexDiskAuth(payload: StartYandexDiskAuthRequest) {
+  async startYandexDiskAuth(payload: StartYandexDiskAuthRequest, signal?: AbortSignal) {
     return this.request<YandexDiskStartAuthResponseDto>('/yandex-disk/auth/start', {
       method: 'POST',
       body: JSON.stringify(payload),
+      signal,
     });
   }
 
-  async getYandexDiskAuthStatus(state: string) {
-    return this.request<YandexDiskAuthStatusDto>(`/yandex-disk/auth/status/${encodeURIComponent(state)}`);
+  async getYandexDiskAuthStatus(state: string, signal?: AbortSignal) {
+    return this.request<YandexDiskAuthStatusDto>(`/yandex-disk/auth/status/${encodeURIComponent(state)}`, { signal, cache: 'no-store' });
   }
 
   async deleteYandexDiskConnection(id: string) {
