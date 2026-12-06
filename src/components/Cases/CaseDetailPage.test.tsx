@@ -2370,7 +2370,7 @@ describe('CaseDetailPage', () => {
         { name: 'Чужой.pdf', path: '../Чужой.pdf', type: 'file' },
       ]);
       vi.mocked(apiService.listCaseYandexDiskFolder).mockResolvedValueOnce(root);
-      const createUrl = vi.fn(() => 'blob:case-folder-test');
+      const createUrl = vi.fn<(file: Blob) => string>(() => 'blob:case-folder-test');
       const old = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
       Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createUrl });
       const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
