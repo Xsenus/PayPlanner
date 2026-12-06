@@ -2312,7 +2312,57 @@ describe('CaseDetailPage', () => {
       ]);
     });
 
-    it.each(['success', 'close', 'binding'])('keeps a download tied to the current case page and file on %s', async outcome => {
+    it.each(['binding', 'listing'] as const)('allows another folder read after a stalled %s request', async phase => {
+      const readBinding = vi.mocked(apiService.getCaseYandexDiskFolder);
+      const readListing = vi.mocked(apiService.listCaseYandexDiskFolder);
+      let reply!: () => void;
+      if (phase === 'binding') {
+        readBinding.mockImplementationOnce(() => new Promise(resolve => { reply = () => resolve({ version }); }));
+      } else {
+        readListing.mockImplementationOnce(() => new Promise(resolve => {
+          reply = () => resolve(listing('', [{ name: 'Запоздалый.pdf', path: 'Запоздалый.pdf', type: 'file' }]));
+        }));
+      }
+      readListing.mockResolvedValue(listing('', [{ name: 'Проверенный.pdf', path: 'Проверенный.pdf', type: 'file' }]));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      const panel = await openDocuments();
+      vi.useFakeTimers();
+      onTestFinished(() => { vi.useRealTimers(); });
+      fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect((phase === 'binding' ? readBinding.mock.calls[0][1] : readListing.mock.calls[0][4])?.aborted).toBe(true);
+      expect(panel.getByRole('alert').textContent).toContain('Яндекс.Диск не ответил');
+      await act(async () => { reply(); });
+      expect(panel.queryByText('Запоздалый.pdf')).toBeNull();
+      expect(readListing).toHaveBeenCalledTimes(phase === 'binding' ? 0 : 1);
+      await act(async () => { fireEvent.click(panel.getByRole('button', { name: 'Открыть заново' })); });
+      expect(panel.getByText('Проверенный.pdf')).toBeTruthy();
+      expect(readBinding).toHaveBeenCalledTimes(2);
+    });
+
+    it('retries the same page after a timeout inside the folder', async () => {
+      const path = 'Вложения';
+      const readListing = vi.mocked(apiService.listCaseYandexDiskFolder);
+      readListing.mockResolvedValueOnce(listing('', [{ name: path, path, type: 'dir' }]))
+        .mockResolvedValueOnce(listing(path, [{ name: 'Первая.pdf', path: `${path}/Первая.pdf`, type: 'file' }], 0, 101))
+        .mockImplementationOnce(() => new Promise(() => {}))
+        .mockResolvedValueOnce(listing(path, [{ name: 'Вторая.pdf', path: `${path}/Вторая.pdf`, type: 'file' }], 100, 101));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      const panel = await openDocuments();
+      fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+      fireEvent.click(await panel.findByRole('button', { name: path }));
+      const nextPage = await panel.findByRole('button', { name: 'Следующая страница' });
+      vi.useFakeTimers();
+      onTestFinished(() => { vi.useRealTimers(); });
+      fireEvent.click(nextPage);
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(readListing.mock.calls[2][4]?.aborted).toBe(true);
+      await act(async () => { fireEvent.click(panel.getByRole('button', { name: 'Открыть заново' })); });
+      expect(readListing).toHaveBeenLastCalledWith(15, path, 100, 100, expect.any(AbortSignal));
+      expect(panel.getByText('Вторая.pdf')).toBeTruthy();
+    });
+
+    it.each(['success', 'close', 'binding', 'timeout'])('keeps a download tied to the current case page and file on %s', async outcome => {
       const name = 'Акт #1.pdf';
       const blob = new Blob(['synthetic file bytes'], { type: 'application/octet-stream' });
       const root = listing('', [
@@ -2333,10 +2383,15 @@ describe('CaseDetailPage', () => {
       let finish!: (file: { blob: Blob; fileName: string }) => void;
       fetchFile.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
       if (outcome === 'binding') fetchFile.mockRejectedValueOnce(new Error('HTTP 409 Conflict'));
+      if (outcome === 'timeout') fetchFile.mockResolvedValueOnce({ blob, fileName: name });
       render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit={false} canSendToYandexDisk={false} />);
       const panel = await openDocuments();
       fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
       const button = await panel.findByRole('button', { name: `Скачать файл ${name}` });
+      if (outcome === 'timeout') {
+        vi.useFakeTimers();
+        onTestFinished(() => { vi.useRealTimers(); });
+      }
       expect(panel.queryByRole('button', { name: 'Скачать файл Чужой.pdf' })).toBeNull();
       fireEvent.click(button);
       expect(fetchFile).toHaveBeenCalledExactlyOnceWith(15, version, name, expect.any(AbortSignal));
@@ -2345,11 +2400,24 @@ describe('CaseDetailPage', () => {
         fireEvent.click(panel.getByRole('button', { name: 'Закрыть папку' }));
         expect(fetchFile.mock.calls[0][3].aborted).toBe(true);
       }
+      if (outcome === 'timeout') {
+        await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+        expect(fetchFile.mock.calls[0][3].aborted).toBe(true);
+        expect(button).toHaveProperty('disabled', false);
+        expect(panel.getByRole('alert').textContent).toContain('Повторите скачивание');
+      }
       await act(async () => { finish({ blob, fileName: name }); });
       if (outcome === 'close') {
         expect(createUrl).not.toHaveBeenCalled();
         expect(click).not.toHaveBeenCalled();
         return;
+      }
+      if (outcome === 'timeout') {
+        expect(createUrl.mock.calls.some(([value]) => value === blob)).toBe(false);
+        expect(click).not.toHaveBeenCalled();
+        expect(fetchFile).toHaveBeenCalledOnce();
+        await act(async () => { fireEvent.click(button); });
+        expect(fetchFile).toHaveBeenCalledTimes(2);
       }
       expect(createUrl).toHaveBeenCalledExactlyOnceWith(blob);
       expect(click).toHaveBeenCalledOnce();

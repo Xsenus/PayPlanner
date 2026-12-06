@@ -4,6 +4,7 @@ import { File as FileIcon, Folder } from 'lucide-react';
 import { useNestedCaseOperationOwner, type CaseOperationParent } from '../../hooks/useNestedCaseOperationOwner';
 import { apiService, type CaseYandexDiskListingDto, type CaseYandexDiskResourceDto } from '../../services/api';
 import { isCaseFolderBindingVersion } from '../../services/caseDocumentUploadAttempts';
+import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { awaitOwnedUiResult, StaleUiOperationError } from '../../utils/StaleUiOperationError';
@@ -13,12 +14,14 @@ import { CaseYandexFolderBindingForm } from './CaseYandexFolderBindingForm';
 const pageSize = 100;
 const buttonClass = 'rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50';
 const bindingChanged = 'Привязка папки дела изменилась. Откройте папку заново.';
+const folderReadTimeout = 'Яндекс.Диск не ответил. Повторите открытие папки.';
+const fileDownloadTimeout = 'Яндекс.Диск не ответил. Повторите скачивание файла.';
 
 type View =
   | { state: 'closed' }
   | { state: 'loading' }
   | { state: 'ready'; listing: CaseYandexDiskListingDto }
-  | { state: 'error'; message: string };
+  | { state: 'error'; message: string; retry?: { path: string; offset: number; bindingVersion?: string } };
 
 function childResourcePath(parent: string, item: CaseYandexDiskResourceDto) {
   const { name } = item;
@@ -124,25 +127,30 @@ export function CaseYandexFolderPanel({ caseId, owner, canBind, canUpload, onUpl
     pending.current?.abort();
     const controller = new AbortController();
     pending.current = controller;
-    const current = () => pending.current === controller && !controller.signal.aborted && read.isCurrent();
+    const current = () => pending.current === controller && read.isCurrent();
     setBindingSaved(false);
     if (!keepListing) {
       clearDownload();
       setView({ state: 'loading' });
     }
-    const fail = (message: string) => {
+    const fail = (message: string, retry?: { path: string; offset: number; bindingVersion?: string }) => {
       clearDownload();
-      setView({ state: 'error', message });
+      setView({ state: 'error', message, retry });
     };
     try {
-      const version = bindingVersion ?? (await apiService.getCaseYandexDiskFolder(caseId, controller.signal)).version;
-      if (!current()) return;
-      if (!version) {
+      const result = await awaitAbortableRequest(controller, async (signal) => {
+        const version = bindingVersion ?? (await apiService.getCaseYandexDiskFolder(caseId, signal)).version;
+        signal.throwIfAborted();
+        if (!current() || !version) return null;
+        const listing = await apiService.listCaseYandexDiskFolder(caseId, path, pageSize, offset, signal);
+        return { version, listing };
+      }, 30_000, folderReadTimeout);
+      if (!current() || controller.signal.aborted) return;
+      if (!result) {
         fail('Не удалось подтвердить привязку папки дела.');
         return;
       }
-      const listing = await apiService.listCaseYandexDiskFolder(caseId, path, pageSize, offset, controller.signal);
-      if (!current()) return;
+      const { version, listing } = result;
       if (listing.bindingVersion !== version) {
         fail(bindingChanged);
         return;
@@ -154,7 +162,12 @@ export function CaseYandexFolderPanel({ caseId, owner, canBind, canUpload, onUpl
       }
       setView({ state: 'ready', listing });
     } catch (error) {
-      if (current()) fail(folderError(error));
+      if (!current()) return;
+      if (controller.signal.aborted) {
+        if (error instanceof Error && error.message === folderReadTimeout) fail(folderReadTimeout, { path, offset, bindingVersion });
+      } else {
+        fail(folderError(error));
+      }
     } finally {
       if (pending.current === controller) pending.current = null;
     }
@@ -165,14 +178,19 @@ export function CaseYandexFolderPanel({ caseId, owner, canBind, canUpload, onUpl
     if (!read || pendingDownload.current) return;
     const controller = new AbortController();
     pendingDownload.current = controller;
-    const current = () => pendingDownload.current === controller && !controller.signal.aborted && read.isCurrent();
+    const current = () => pendingDownload.current === controller && read.isCurrent();
     setDownloading(true);
     setFileError('');
     try {
-      const file = await apiService.downloadCaseYandexDiskFile(caseId, version, path, controller.signal);
-      if (current()) downloadBlob(file.blob, file.fileName);
+      const file = await awaitAbortableRequest(controller,
+        (signal) => apiService.downloadCaseYandexDiskFile(caseId, version, path, signal), 120_000, fileDownloadTimeout);
+      if (current() && !controller.signal.aborted) downloadBlob(file.blob, file.fileName);
     } catch (error) {
       if (!current()) return;
+      if (controller.signal.aborted) {
+        if (error instanceof Error && error.message === fileDownloadTimeout) setFileError(fileDownloadTimeout);
+        return;
+      }
       if ([401, 403, 409].some(status => isHttpErrorStatus(error, status))) {
         setView({ state: 'error', message: folderError(error) });
       } else {
@@ -223,7 +241,8 @@ export function CaseYandexFolderPanel({ caseId, owner, canBind, canUpload, onUpl
       {view.state === 'error' ? (
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <p role="alert" className="text-sm text-amber-900">{view.message}</p>
-          <button type="button" className={buttonClass} onClick={() => void load()}>Открыть заново</button>
+          <button type="button" className={buttonClass}
+            onClick={() => void load(view.retry?.path, view.retry?.offset, view.retry?.bindingVersion)}>Открыть заново</button>
         </div>
       ) : null}
       {listing && page ? (
