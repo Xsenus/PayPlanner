@@ -82,6 +82,12 @@ type InvoiceReturnContext =
   | { tab: 'clientDetail'; clientId: number; section?: 'accounts' | 'acts' }
   | { tab: 'actDetail'; actId: number }
   | { tab: 'contractDetail'; contractId: number };
+type UnreadCardReturn = {
+  section: Exclude<MenuUnreadSection, 'messages'>;
+  id: number;
+  returnTo: Tab;
+  reopen: () => boolean;
+};
 type CaseInvoiceCreateDraft = { key: number; draft: InvoiceEditorDraftState };
 type CasePaymentCreateDraft = {
   key: number;
@@ -339,6 +345,7 @@ function AppContent() {
   const [paymentReturnContext, setPaymentReturnContext] = useState<PaymentReturnContext | null>(null);
   const [userDetailInitialSection, setUserDetailInitialSection] = useState<UserDetailInitialSection>('main');
   const [selectedTaskId, setSelectedTaskId] = useState<number | null>(getInitialTaskId);
+  const unreadCardReturn = useRef<UnreadCardReturn | null>(null);
   const [unreadMessengerRequest, setUnreadMessengerRequest] = useState<{ userId: number; threadId: number; sequence: number } | null>(null);
   const paymentTypeByIdRef = useRef<Map<number, PaymentKind>>(new Map());
   const [overdueTaskFilterSignal, setOverdueTaskFilterSignal] = useState(0);
@@ -587,12 +594,32 @@ function AppContent() {
           : 'contacts');
   }, []);
 
+  const unreadCardRouteMatches = useCallback(({ section, id }: UnreadCardReturn) => section === 'tasks'
+    ? activeTab === 'tasks' && selectedTaskId === id
+    : activeTab === 'accounts' && selectedInvoiceId === id,
+  [activeTab, selectedInvoiceId, selectedTaskId]);
+
+  useEffect(() => {
+    const route = unreadCardReturn.current;
+    if (route && !unreadCardRouteMatches(route)) unreadCardReturn.current = null;
+  }, [unreadCardRouteMatches]);
+
+  const restoreUnreadRegister = useCallback((section: UnreadCardReturn['section']) => {
+    const route = unreadCardReturn.current;
+    if (!route || route.section !== section || !unreadCardRouteMatches(route)) return false;
+    unreadCardReturn.current = null;
+    if (!route.reopen()) return false;
+    if (canViewTab(route.returnTo)) setActiveTab(route.returnTo);
+    return true;
+  }, [canViewTab, unreadCardRouteMatches]);
+
   const handleRouteInvoiceChange = useCallback((invoiceId: number | null) => {
     setSelectedInvoiceId(invoiceId);
     if (invoiceId === null) {
       setInvoiceReturnContext(null);
+      restoreUnreadRegister('invoices');
     }
-  }, []);
+  }, [restoreUnreadRegister]);
 
   const handleBackToClientFromInvoicePage = useCallback(() => {
     if (!invoiceReturnContext) {
@@ -631,6 +658,7 @@ function AppContent() {
         return;
       }
 
+      unreadCardReturn.current = null;
       setInvoiceReturnContext(
         options?.returnTo
           ?? (options?.returnClientId ? { tab: 'clientDetail', clientId: options.returnClientId, section: 'accounts' } : null),
@@ -751,6 +779,7 @@ function AppContent() {
         return;
       }
 
+      unreadCardReturn.current = null;
       setTaskReturnTab(options?.returnTo ?? null);
       setSelectedTaskId(taskId);
       setActiveTab('tasks');
@@ -758,25 +787,34 @@ function AppContent() {
     [permissions.tasks.canView],
   );
 
-  const handleOpenUnreadRecord = useCallback((section: MenuUnreadSection, id: number) => {
-    if (section === 'tasks') {
-      openTaskDetail(id);
-    } else if (section === 'invoices') {
-      openInvoicePage(id);
-    } else if (user?.id) {
+  const handleOpenUnreadRecord = useCallback((section: MenuUnreadSection, id: number, reopen?: () => boolean) => {
+    if (section === 'messages') {
+      if (!user?.id) return;
       const userId = user.id;
+      unreadCardReturn.current = null;
       setUnreadMessengerRequest((previous) => ({ userId, threadId: id, sequence: (previous?.sequence ?? 0) + 1 }));
       setActiveTab('messenger');
+      return;
     }
-  }, [openTaskDetail, openInvoicePage, user?.id]);
+
+    if (!(id > 0)) return;
+    if (section === 'tasks') {
+      if (!permissions.tasks.canView) return;
+      openTaskDetail(id);
+    } else {
+      if (!permissions.accounts.canView) return;
+      openInvoicePage(id);
+    }
+    unreadCardReturn.current = reopen ? { section, id, returnTo: activeTab, reopen } : null;
+  }, [activeTab, openTaskDetail, openInvoicePage, permissions.accounts.canView, permissions.tasks.canView, user?.id]);
 
   const handleRouteTaskChange = useCallback((taskId: number | null) => {
     setSelectedTaskId(taskId);
-    if (taskId === null && taskReturnTab) {
-      setActiveTab(taskReturnTab);
+    if (taskId === null) {
+      if (!restoreUnreadRegister('tasks') && taskReturnTab) setActiveTab(taskReturnTab);
       setTaskReturnTab(null);
     }
-  }, [taskReturnTab]);
+  }, [restoreUnreadRegister, taskReturnTab]);
 
   const openTaskBillingInvoiceDraft = useCallback((draft: InvoiceEditorDraftState) => {
     if (!permissions.accounts.canCreate) {
@@ -903,6 +941,7 @@ function AppContent() {
         return;
       }
 
+      unreadCardReturn.current = null;
       setUnreadMessengerRequest(null);
       if (tab !== 'userDetail') {
         setSelectedUserId(null);
@@ -959,6 +998,7 @@ function AppContent() {
     if (!permissionsLoaded || routeOwnerId === user.id) return;
     const switchingOwner = hasEstablishedRouteOwner.current;
     if (switchingOwner) {
+      unreadCardReturn.current = null;
       if (typeof window !== 'undefined') {
         window.history.replaceState({}, document.title, '/');
       }

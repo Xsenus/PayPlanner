@@ -6016,7 +6016,7 @@ export class ApiService {
     params: { cutoff?: number; before?: number; invoiceMode?: MenuUnreadRegisterDto['invoiceMode']; invoiceCreatedThrough?: string | null },
     signal?: AbortSignal,
   ) {
-    return this.request<MenuUnreadRegisterDto>(`/notifications/inbox/unread-register/${section}${buildQuery(params)}`, { signal });
+    return this.request<MenuUnreadRegisterDto>(`/notifications/inbox/unread-register/${section}${buildQuery(params)}`, { signal, cache: 'no-store' });
   }
 
   async readMenuUnreadRegister(
