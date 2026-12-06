@@ -982,6 +982,24 @@ class InstalledAndreyTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'Protected rows'):
             self.compare('startup')
 
+    def test_release_970_preserves_the_installed_969_scope_and_allows_only_its_seed(self):
+        self.plan = proof.read_json(Path(__file__).with_name('deployment-baseline-1.14.969-installed.json'))
+        self.assertEqual(proof.validate_candidate_plan(self.plan), [])
+        seed, = self.plan['expectedReleaseSeeds']
+        self.assertEqual((seed['releaseId'], seed['version'], len(seed['items'])),
+                         ('2026-12-06-task-billing-wizard', '1.14.970', 3))
+        unchanged = self.compare('unchanged')
+        self.assertEqual(unchanged['protectedTables'], 16)
+        self.assertEqual(unchanged['migrationBaselineCount'], 267)
+        self.assertTrue(unchanged['releaseCatalogUnchanged'])
+        with self.assertRaisesRegex(AssertionError, 'Unexpected release insertion/removal'):
+            self.compare('startup')
+        self.add_seed(seed)
+        self.assertEqual(self.compare('startup')['reviewedReleaseSeeds'], 1)
+        self.after['fingerprints'][0]['hash'] = 'f' * 32
+        with self.assertRaisesRegex(AssertionError, 'Protected rows'):
+            self.compare('startup')
+
 
 
 if __name__ == '__main__':

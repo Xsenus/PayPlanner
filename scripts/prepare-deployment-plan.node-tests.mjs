@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { preparePackage, sha256 } from './prepare-deployment-package.mjs';
-import { andreyInstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext, reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
+import { andreyInstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext, reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
 import { parseWorkflow } from './validate-deploy-workflow.mjs';
 import { canonicalBytes } from './xsenus-artifact-store.mjs';
 
@@ -495,6 +495,7 @@ test('selects the verified CRM follow-up revision and its exact next release', t
 for (const [installedVersion, installedRevision, version, releaseId, itemCount] of [
   ['1.14.967', release967InstalledRevision, '1.14.968', '2026-12-05-task-billing-review-resume', 1],
   ['1.14.968', release968InstalledRevision, '1.14.969', '2026-12-05-task-review-counters-login', 3],
+  ['1.14.969', release969InstalledRevision, '1.14.970', '2026-12-06-task-billing-wizard', 3],
 ]) test(`selects the reviewed ${installedVersion} source and binds the exact ${version} release`, t => {
   const current = readFileSync(resolve('backend/AppReleases/releases.json'));
   const releaseStart = current.indexOf(Buffer.from(`\n  {\n    "releaseId": "${releaseId}",`));
