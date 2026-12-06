@@ -3675,11 +3675,11 @@ export class ApiService {
     });
   }
 
-  async downloadYandexDiskFile(path: string, connectionId?: string | null) {
+  async downloadYandexDiskFile(path: string, connectionId?: string | null, signal?: AbortSignal) {
     const base = connectionId
       ? `/yandex-disk/connections/${encodeURIComponent(connectionId)}/download`
       : '/yandex-disk/download';
-    return this.downloadYandexDiskResource(`${base}?path=${encodeURIComponent(path)}`, path);
+    return this.downloadYandexDiskResource(`${base}?path=${encodeURIComponent(path)}`, path, signal);
   }
 
   private async downloadYandexDiskResource(endpoint: string, path: string, signal?: AbortSignal) {
@@ -3708,9 +3708,9 @@ export class ApiService {
     };
   }
 
-  async getYandexDiskTextFile(path: string, connectionId?: string | null) {
+  async getYandexDiskTextFile(path: string, connectionId?: string | null, signal?: AbortSignal) {
     const base = connectionId ? `/yandex-disk/connections/${encodeURIComponent(connectionId)}/text` : '/yandex-disk/text';
-    return this.request<YandexDiskTextFileDto>(`${base}?path=${encodeURIComponent(path)}`);
+    return this.request<YandexDiskTextFileDto>(`${base}?path=${encodeURIComponent(path)}`, { signal, cache: 'no-store' });
   }
 
   async saveYandexDiskTextFile(path: string, content: string, overwrite = true, connectionId?: string | null) {

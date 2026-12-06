@@ -519,11 +519,12 @@ describe('YandexDisk', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Файлы' }));
     const main = (await screen.findByText('main.txt')).closest('tr')!;
     fireEvent.click(within(main).getByRole('button', { name: 'Редактировать' }));
-    expect(mocks.getYandexDiskTextFileMock).toHaveBeenCalledWith('/main.txt', 'ya-main');
+    expect(mocks.getYandexDiskTextFileMock).toHaveBeenCalledWith('/main.txt', 'ya-main', expect.any(AbortSignal));
 
     fireEvent.click(screen.getByRole('combobox', { name: /Подключение Я.Диска/ }));
     fireEvent.click(screen.getByRole('option', { name: 'Я.Диск архив' }));
     await screen.findByText('archive.txt');
+    expect(mocks.getYandexDiskTextFileMock.mock.calls[0][2]).toHaveProperty('aborted', true);
     await act(async () => resolve({ path: '/main.txt', content: 'Старое подключение' }));
     expect(screen.queryByText('Редактирование файла')).toBeNull();
     expect(screen.queryByDisplayValue('Старое подключение')).toBeNull();
@@ -541,6 +542,60 @@ describe('YandexDisk', () => {
     ));
   });
 
+  it('allows retrying the same download after timeout and discards late bytes', async () => {
+    const download = mocks.downloadYandexDiskFileMock;
+    let completeLate!: (file: { blob: Blob; fileName: string }) => void;
+    const freshBlob = new Blob(['fresh']);
+    download.mockImplementationOnce(() => new Promise(resolve => { completeLate = resolve; }))
+      .mockResolvedValueOnce({ blob: freshBlob, fileName: 'readme.txt' });
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:download');
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    onTestFinished(() => { vi.useRealTimers(); createUrl.mockRestore(); click.mockRestore(); });
+
+    render(<YandexDisk />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Файлы' }));
+    const row = (await screen.findByText('readme.txt')).closest('tr')!;
+    const button = within(row).getByRole('button', { name: 'Скачать' });
+    vi.useFakeTimers();
+    fireEvent.click(button);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+
+    expect(screen.getByText(/Скачивание файла Я.Диска заняло слишком много времени/)).toBeTruthy();
+    expect(download.mock.calls[0][2]).toHaveProperty('aborted', true);
+    await act(async () => { completeLate({ blob: new Blob(['old']), fileName: 'readme.txt' }); });
+    expect(click).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(button); });
+    expect(download.mock.calls.map(args => args.slice(0, 2))).toEqual([
+      ['/readme.txt', 'ya-main'], ['/readme.txt', 'ya-main'],
+    ]);
+    expect(createUrl).toHaveBeenCalledExactlyOnceWith(freshBlob);
+    expect(click).toHaveBeenCalledOnce();
+    expect(screen.queryByText(/Скачивание файла Я.Диска заняло слишком много времени/)).toBeNull();
+  });
+
+  it('unlocks opening the text editor after timeout and preserves the selected file', async () => {
+    const readText = mocks.getYandexDiskTextFileMock;
+    readText.mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce({ path: '/readme.txt', content: 'Текст после повтора' });
+    render(<YandexDisk />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Файлы' }));
+    const row = (await screen.findByText('readme.txt')).closest('tr')!;
+    const button = within(row).getByRole('button', { name: 'Редактировать' });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    fireEvent.click(button);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+
+    expect(screen.getByText(/Открытие файла Я.Диска заняло слишком много времени/)).toBeTruthy();
+    expect(readText.mock.calls[0][2]).toHaveProperty('aborted', true);
+    await act(async () => { fireEvent.click(button); });
+    expect(screen.getByDisplayValue('Текст после повтора')).toBeTruthy();
+    expect(readText.mock.calls.map(args => args.slice(0, 2))).toEqual([
+      ['/readme.txt', 'ya-main'], ['/readme.txt', 'ya-main'],
+    ]);
+    expect(mocks.saveYandexDiskTextFileMock).not.toHaveBeenCalled();
+  });
+
   it('does not download a delayed result after switching disks', async () => {
     const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:previous-disk');
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
@@ -551,10 +606,11 @@ describe('YandexDisk', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Файлы' }));
       const row = (await screen.findByText('readme.txt')).closest('tr')!;
       fireEvent.click(within(row).getByRole('button', { name: 'Скачать' }));
-      expect(mocks.downloadYandexDiskFileMock).toHaveBeenCalledWith('/readme.txt', 'ya-main');
+      expect(mocks.downloadYandexDiskFileMock).toHaveBeenCalledWith('/readme.txt', 'ya-main', expect.any(AbortSignal));
       fireEvent.click(screen.getByRole('combobox', { name: /Подключение Я.Диска/ }));
       fireEvent.click(screen.getByRole('option', { name: 'Я.Диск архив' }));
       await waitFor(() => expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/', 'ya-archive', 100, 0, expect.any(AbortSignal)));
+      expect(mocks.downloadYandexDiskFileMock.mock.calls[0][2]).toHaveProperty('aborted', true);
       await act(async () => resolve({ blob: new Blob(['старый файл']), fileName: 'readme.txt' }));
       expect(createUrl).not.toHaveBeenCalled();
       expect(click).not.toHaveBeenCalled();

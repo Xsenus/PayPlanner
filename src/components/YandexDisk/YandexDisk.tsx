@@ -306,6 +306,7 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const filePickerRef = useRef<DiskFilePicker | null>(null);
   const activeFileRequestRef = useRef<FilePosition | null>(null);
+  const fileContentRequests = useRef(new Set<AbortController>());
   const oauthPopupRef = useRef<Window | null>(null);
   const oauthPollRef = useRef<number | null>(null);
   const overviewRequest = useRef<AbortController | null>(null);
@@ -491,6 +492,14 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
     // File loading follows the selected request. Toast changes do not reload the files.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fileRequest]);
+
+  useEffect(() => {
+    const requests = fileContentRequests.current;
+    return () => {
+      for (const controller of requests) controller.abort();
+      requests.clear();
+    };
+  }, [fileOwner.scope]);
 
   const openCreateForm = () => {
     setDraft(emptyDraft());
@@ -785,13 +794,19 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
   const downloadFile = async (item: YandexDiskResourceDto) => {
     const read = fileOwner.capture();
     if (!fileRequest || !canExport || !read) return;
+    const controller = new AbortController();
+    fileContentRequests.current.add(controller);
+    setError(null);
     try {
-      const result = await awaitOwnedUiResult(
-        () => apiService.downloadYandexDiskFile(item.path, fileRequest.connectionId), read.isCurrent,
+      const result = await awaitAbortableRequest(
+        controller, signal => apiService.downloadYandexDiskFile(item.path, fileRequest.connectionId, signal),
+        120_000, 'Скачивание файла Я.Диска заняло слишком много времени. Нажмите «Скачать» ещё раз.',
       );
       if (read.isCurrent()) downloadBlob(result.blob, result.fileName);
     } catch (downloadError) {
       if (read.isCurrent()) showError(extractYandexDiskErrorMessage(downloadError, 'Не удалось скачать файл.'));
+    } finally {
+      fileContentRequests.current.delete(controller);
     }
   };
 
@@ -826,14 +841,19 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
     if (!fileRequest || !canEdit || item.type !== 'file' || !read) return;
     const operation = fileOwner.begin('open-editor');
     if (!operation) return;
+    const controller = new AbortController();
+    fileContentRequests.current.add(controller);
+    setError(null);
     try {
-      const { path, content } = await awaitOwnedUiResult(
-        () => apiService.getYandexDiskTextFile(item.path, fileRequest.connectionId), operation.isCurrent,
+      const { path, content } = await awaitAbortableRequest(
+        controller, signal => apiService.getYandexDiskTextFile(item.path, fileRequest.connectionId, signal),
+        30_000, 'Открытие файла Я.Диска заняло слишком много времени. Нажмите «Редактировать» ещё раз.',
       );
       if (operation.isCurrent()) setEditor({ read, connectionId: fileRequest.connectionId, path, content });
     } catch (editorError) {
       if (operation.isCurrent()) showError(extractYandexDiskErrorMessage(editorError, 'Не удалось открыть файл для редактирования.'));
     } finally {
+      fileContentRequests.current.delete(controller);
       operation.finish();
     }
   };
