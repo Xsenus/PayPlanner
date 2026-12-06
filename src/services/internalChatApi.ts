@@ -174,14 +174,15 @@ export const internalChatApi = {
     if (params.mentionedMe) query.set('mentionedMe', 'true');
     return chatRequest<InternalChatMessagePage>(`/threads/${threadId}/messages${query.size ? `?${query}` : ''}`);
   },
-  sendMessage: (threadId: number, text: string, files: File[], replyToMessageId?: number | null, mentionUserIds: number[] = [], clientRequestId?: string) => {
+  sendMessage: (threadId: number, text: string, files: File[], replyToMessageId?: number | null,
+    mentionUserIds: number[] = [], clientRequestId?: string, signal?: AbortSignal) => {
     const body = new FormData();
     body.append('text', text);
     if (clientRequestId) body.append('clientRequestId', clientRequestId);
     if (replyToMessageId) body.append('replyToMessageId', String(replyToMessageId));
     mentionUserIds.forEach((id) => body.append('mentionUserIds', String(id)));
     files.forEach((file) => body.append('files', file));
-    return chatRequest<InternalChatMessage | InternalChatSendState>(`/threads/${threadId}/messages`, { method: 'POST', body });
+    return chatRequest<InternalChatMessage | InternalChatSendState>(`/threads/${threadId}/messages`, { method: 'POST', body, signal });
   },
   editMessage: (messageId: number, text: string, mentionUserIds: number[] = []) => chatRequest<InternalChatMessage>(`/messages/${messageId}`, {
     method: 'PUT', body: JSON.stringify({ text, mentionUserIds }),

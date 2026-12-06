@@ -217,6 +217,9 @@ function errorMessage(error: unknown) {
 
 const chatAttachmentPreviewTimeoutMs = 30_000;
 const chatAttachmentDownloadTimeoutMs = 120_000;
+const chatTextSendTimeoutMs = 30_000;
+const chatAttachmentSendBaseTimeoutMs = 120_000;
+const chatAttachmentSendBytesPerSecond = 128 * 1024;
 
 function ChatAttachment({ attachment, mine }: { attachment: InternalChatMessage['attachments'][number]; mine: boolean }) {
   const isImage = attachment.contentType.startsWith('image/');
@@ -816,8 +819,10 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       }
       return;
     }
-    if (!text.trim() && files.length === 0) return;
+    const scope = editScopeRef.current;
+    if (sending || !scope || (!text.trim() && files.length === 0)) return;
     setSending(true);
+    const request = new AbortController();
     let clientRequestId: string | null = null;
     try {
       const replyToId = replyTo?.id ?? restoredReplyId;
@@ -831,17 +836,31 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
         files: files.map((file) => ({ name: file.name, size: file.size, lastModified: file.lastModified })) };
       pendingSendRef.current = { threadId: thread.id, ...nextPending };
       savePendingChatSend(currentUserId, thread.id, nextPending);
-      const response = await internalChatApi.sendMessage(thread.id, text, files, replyToId, [], clientRequestId);
+      const attachmentBytes = files.reduce((total, file) => total + file.size, 0);
+      const timeoutMs = files.length
+        ? chatAttachmentSendBaseTimeoutMs + Math.ceil(attachmentBytes * 1000 / chatAttachmentSendBytesPerSecond)
+        : chatTextSendTimeoutMs;
+      const response = await awaitAbortableRequest(
+        request,
+        signal => internalChatApi.sendMessage(thread.id, text, files, replyToId, [], nextPending.id, signal),
+        timeoutMs,
+        'Сервер долго не отвечает. Чат проверяет состояние отправки.',
+      );
       let created: InternalChatMessage;
       if ('status' in response) {
         if (response.clientRequestId.toLowerCase() !== clientRequestId.toLowerCase()) throw new Error('Не удалось подтвердить идентификатор отправки. Обновите её состояние.');
         if (response.status === 'published' && response.message) created = response.message;
         else {
-          const draftChanged = pendingSendRef.current?.id === clientRequestId && pendingSendRef.current.draftChanged;
+          const stored = readPendingChatSend(currentUserId, thread.id);
+          const draftChanged = pendingSendRef.current?.id === clientRequestId && pendingSendRef.current.draftChanged
+            || stored?.id === clientRequestId && stored.draftChanged;
           const durablePending = { ...nextPending, managed: true, ...(draftChanged ? { draftChanged: true } : {}) };
-          pendingSendRef.current = { threadId: thread.id, ...durablePending };
-          savePendingChatSend(currentUserId, thread.id, durablePending);
-          setManagedSendState(response);
+          const stillOpen = editScopeRef.current === scope;
+          if (stored?.id === clientRequestId || (stillOpen && !stored)) savePendingChatSend(currentUserId, thread.id, durablePending);
+          if (stillOpen) {
+            pendingSendRef.current = { threadId: thread.id, ...durablePending };
+            setManagedSendState(response);
+          }
           return;
         }
       } else created = response;
@@ -850,6 +869,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
         || storedPending?.id === clientRequestId && storedPending.draftChanged === true;
       if (pendingSendRef.current?.id === clientRequestId && pendingSendRef.current.threadId === thread.id) pendingSendRef.current = null;
       if (readPendingChatSend(currentUserId, thread.id)?.id === clientRequestId) savePendingChatSend(currentUserId, thread.id, null);
+      if (editScopeRef.current !== scope) return;
       setManagedSendState((current) => current?.clientRequestId === clientRequestId ? null : current);
       if (hasNewer) {
         toast.success('Сообщение отправлено. Оно появится при переходе к новым сообщениям.');
@@ -863,13 +883,16 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       setRestoredReplyId((current) => current === replyToId ? null : current);
       onThreadChanged?.();
     } catch (error) {
+      if (editScopeRef.current !== scope) return;
       toast.error(errorMessage(error));
+      // Text sends may be visible in history without a managed receipt.
+      if (request.signal.aborted && !files.length) void loadMessages();
       if (clientRequestId && readPendingChatSend(currentUserId, thread.id)?.id === clientRequestId) {
         setInitialSendKey(clientRequestId);
         setSendStatusRevision((current) => current + 1);
       }
     }
-    finally { setSending(false); }
+    finally { if (editScopeRef.current === scope) setSending(false); }
   };
 
   const refreshMessage = async () => {

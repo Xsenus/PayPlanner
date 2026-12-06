@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { InternalMessenger, TaskChatPanel } from './InternalMessenger';
 import { localChatDayKey } from '../../utils/chatDateTime';
+import { ApiHttpFailure } from '../../services/api';
 
 const chatApiMock = vi.hoisted(() => ({
   getThreads: vi.fn(),
@@ -280,7 +281,7 @@ describe('InternalMessenger', () => {
     fireEvent.change(screen.getByPlaceholderText('Напишите сообщение…'), { target: { value: 'Готово' } });
     fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
 
-    await waitFor(() => expect(chatApiMock.sendMessage).toHaveBeenCalledWith(12, 'Готово', [], null, [], expect.any(String)));
+    await waitFor(() => expect(chatApiMock.sendMessage).toHaveBeenCalledWith(12, 'Готово', [], null, [], expect.any(String), expect.any(AbortSignal)));
     expect(await screen.findByText('Готово')).toBeTruthy();
   });
 
@@ -437,7 +438,7 @@ describe('InternalMessenger', () => {
     await screen.findByText('История скрыта только у вас. Её можно восстановить.');
     fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
     await waitFor(() => expect(chatApiMock.sendMessage).toHaveBeenCalledWith(12,
-      'Ответ, ожидающий подтверждения', [], 22, [], key));
+      'Ответ, ожидающий подтверждения', [], 22, [], key, expect.any(AbortSignal)));
   });
 
   it.each([
@@ -592,7 +593,7 @@ describe('InternalMessenger', () => {
     expect(sessionStorage.getItem(`payplanner.chatDraft.v1.7.${threadId}`)).toBe(draft);
 
     fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter' });
-    await waitFor(() => expect(chatApiMock.sendMessage).toHaveBeenCalledWith(threadId, draft, [], null, [], expect.any(String)));
+    await waitFor(() => expect(chatApiMock.sendMessage).toHaveBeenCalledWith(threadId, draft, [], null, [], expect.any(String), expect.any(AbortSignal)));
     expect(chatApiMock.sendMessage).toHaveBeenCalledTimes(1);
     await waitFor(() => expect((editor as HTMLTextAreaElement).value).toBe(''));
     expect(sessionStorage.getItem(`payplanner.chatDraft.v1.7.${threadId}`)).toBeNull();
@@ -883,6 +884,53 @@ describe('InternalMessenger', () => {
     expect(sessionStorage.getItem('payplanner.chatSend.v1.7.12')).toBeNull();
   });
 
+  it.each([false, true])('checks the original send after a stalled request with attachments=%s', async (withAttachment) => {
+    const created = { ...message, id: 23, authorUserId: 7, text: 'Отправленное сообщение' };
+    let finishLate!: (value: unknown) => void;
+    chatApiMock.sendMessage.mockImplementationOnce(() => new Promise(resolve => { finishLate = resolve; }));
+    const { container } = render(<InternalMessenger />);
+    await screen.findByText('документ');
+    const editor = screen.getByPlaceholderText<HTMLTextAreaElement>('Напишите сообщение…');
+    const send = screen.getByRole<HTMLButtonElement>('button', { name: 'Отправить' });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    fireEvent.change(editor, { target: { value: created.text } });
+    if (withAttachment) {
+      const file = new File([new Uint8Array(128 * 1024)], 'proof.txt', { type: 'text/plain' });
+      fireEvent.change(container.querySelector('input[type=file]')!, { target: { files: [file] } });
+    }
+    fireEvent.click(send);
+    const [, , , , , key, signal] = chatApiMock.sendMessage.mock.calls[0] as [number, string, File[], null, number[], string, AbortSignal];
+    if (withAttachment) {
+      chatApiMock.getSendStatus.mockResolvedValue({ clientRequestId: key, status: 'published', automaticRecovery: false,
+        description: 'Сообщение отправлено.', message: created });
+    } else {
+      chatApiMock.getSendStatus.mockRejectedValue(new ApiHttpFailure(404, 'Отправка не найдена.'));
+    }
+    chatApiMock.getMessages.mockResolvedValue({ items: [message, created], hasMore: false });
+    fireEvent.change(editor, { target: { value: 'Следующий черновик' } });
+
+    await act(async () => { await vi.advanceTimersByTimeAsync((withAttachment ? 121_000 : 30_000) - 1); });
+    expect(send.disabled).toBe(true);
+    expect(chatApiMock.getSendStatus).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+
+    expect(signal.aborted).toBe(true);
+    expect(chatApiMock.getSendStatus).toHaveBeenCalledExactlyOnceWith(12, key, expect.any(AbortSignal));
+    expect(chatApiMock.sendMessage).toHaveBeenCalledOnce();
+    expect(send.disabled).toBe(false);
+    expect(editor.value).toBe('Следующий черновик');
+    expect(sessionStorage.getItem('payplanner.chatDraft.v1.7.12')).toBe('Следующий черновик');
+    const marker = sessionStorage.getItem('payplanner.chatSend.v1.7.12');
+    if (withAttachment) expect(marker).toBeNull();
+    else expect(JSON.parse(marker!).id).toBe(key);
+    expect(within(screen.getByLabelText('Сообщения чата')).getByText(created.text)).toBeTruthy();
+
+    await act(async () => { finishLate({ ...created, text: 'Запоздавший ответ' }); });
+    expect(screen.queryByText('Запоздавший ответ')).toBeNull();
+    expect(editor.value).toBe('Следующий черновик');
+  });
+
   it('keeps an edited-back draft after reopening a pending send', async () => {
     const key = '9914bb8f-e85a-4cc8-a4a1-b6d8eef2cc1c';
     sessionStorage.setItem('payplanner.chatDraft.v1.7.12', 'Текст сообщения');
@@ -993,7 +1041,7 @@ describe('InternalMessenger', () => {
     await screen.findByText('Нужны исходные файлы.');
     fireEvent.change(container.querySelector('input[type=file]')!, { target: { files: [new File(['original'], 'proof.txt', { lastModified: 2 })] } });
     fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
-    await waitFor(() => expect(chatApiMock.sendMessage).toHaveBeenCalledWith(12, 'Сохранённый ответ', expect.any(Array), 15, [], key));
+    await waitFor(() => expect(chatApiMock.sendMessage).toHaveBeenCalledWith(12, 'Сохранённый ответ', expect.any(Array), 15, [], key, expect.any(AbortSignal)));
   });
 
   it('reuses the same send key after a failed response and starts a new key for another draft', async () => {
@@ -1447,7 +1495,7 @@ describe('InternalMessenger', () => {
     expect(chatApiMock.markRead).not.toHaveBeenCalled();
     fireEvent.change(screen.getByPlaceholderText('Напишите сообщение…'), { target: { value: 'Ответ из середины истории' } });
     fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
-    await waitFor(() => expect(chatApiMock.sendMessage).toHaveBeenCalledWith(12, 'Ответ из середины истории', [], null, [], expect.any(String)));
+    await waitFor(() => expect(chatApiMock.sendMessage).toHaveBeenCalledWith(12, 'Ответ из середины истории', [], null, [], expect.any(String), expect.any(AbortSignal)));
     expect(screen.queryByText('Готово')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Показать более новые' }));
     await waitFor(() => expect(chatApiMock.getMessages).toHaveBeenCalledWith(12, expect.objectContaining({ afterId: 5 })));

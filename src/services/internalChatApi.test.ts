@@ -21,12 +21,14 @@ describe('internalChatApi.sendMessage', () => {
     const file = new File(['document'], 'proof.txt', { type: 'text/plain' });
     const requestId = '9914bb8f-e85a-4cc8-a4a1-b6d8eef2cc1c';
 
-    await internalChatApi.sendMessage(12, 'Ответ', [file], 4, [8], requestId);
+    const controller = new AbortController();
+    await internalChatApi.sendMessage(12, 'Ответ', [file], 4, [8], requestId, controller.signal);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, options] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('/api/internal-chat/threads/12/messages');
     expect(options.method).toBe('POST');
+    expect(options.signal).toBe(controller.signal);
     const body = options.body as FormData;
     expect(body.get('text')).toBe('Ответ');
     expect(body.get('clientRequestId')).toBe(requestId);
