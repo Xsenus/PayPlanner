@@ -6,18 +6,22 @@ const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 const getNotificationSettings = vi.hoisted(() => vi.fn().mockResolvedValue(null));
 const getWebPushDiagnostics = vi.hoisted(() => vi.fn().mockResolvedValue(null));
 const getNotificationDeliveries = vi.hoisted(() => vi.fn().mockResolvedValue({ items: [], total: 0 }));
+const sendNotificationTest = vi.hoisted(() => vi.fn());
 vi.mock('../../hooks/useToast', () => ({ useToast: () => toast }));
 vi.mock('../../hooks/useDialog', () => ({ useDialog: () => ({ confirm: vi.fn() }) }));
 vi.mock('./ContractExpirationRecipientSettings', () => ({
   ContractExpirationRecipientSettings: ({ canEdit }: { canEdit: boolean }) => <div data-testid="contract-expiration-recipients-entry" data-can-edit={String(canEdit)}>Напоминания об окончании договоров</div>,
 }));
-vi.mock('../../services/api', () => ({ apiService: {
+vi.mock('../../services/api', async (importOriginal) => ({
+  ApiHttpFailure: (await importOriginal<typeof import('../../services/api')>()).ApiHttpFailure,
+  apiService: {
   getNotificationSettings,
   getNotificationChannels: vi.fn().mockResolvedValue([]),
   getWebPushDiagnostics,
   getUserNotificationTypes: vi.fn().mockResolvedValue([]),
   getNotificationRolePreferences: vi.fn().mockResolvedValue({ roles: [] }),
   getNotificationDeliveries,
+  sendNotificationTest,
   getMaxOutboxMessages: vi.fn().mockResolvedValue([]),
 } }));
 function expectVisible(element: HTMLElement) {
@@ -83,6 +87,53 @@ describe('notification settings loading', () => {
     expect(screen.queryByText(/Загружаем диагностику Web Push/u)).toBeNull();
     expect(screen.getByText('Диагностика Web Push недоступна.')).toBeTruthy();
     expect(screen.getByText('smsc-ru')).toBeTruthy();
+  });
+});
+
+describe('test SMS results', () => {
+  const journalButton = 'Проверить в журнале доставки';
+
+  async function startSmsTest() {
+    sendNotificationTest.mockReset();
+    getNotificationDeliveries.mockClear();
+    window.history.replaceState(null, '', '/?ppTab=settings&settingsSection=notifications');
+    const view = render(<NotificationSettings />);
+    fireEvent.change(await screen.findByLabelText('Мобильный номер'), { target: { value: '+12025550123' } });
+    return { ...view, send: screen.getByRole<HTMLButtonElement>('button', { name: 'Отправить тест' }) };
+  }
+
+  it.each([
+    ['sms', true, 'sent', null, 'Шлюз принял тестовое SMS. Статус доставки доступен в журнале.'],
+    ['sms', false, 'pending', null, 'Тестовое SMS ожидает подтверждения. Проверьте статус в журнале доставки.'],
+    ['sms', false, 'failed', 'Провайдер не подтвердил отправку.', 'Провайдер не подтвердил отправку.'],
+    ['email', true, 'sent', null, 'Результат тестовой отправки SMS пока неизвестен. Проверьте журнал доставки перед новой отправкой.'],
+  ])('shows the test result for %s / %s / %s', async (channel, success, status, error, message) => {
+    const { send } = await startSmsTest();
+    sendNotificationTest.mockResolvedValueOnce({ channel, success, status, error, recipient: '+12025550123' });
+    fireEvent.click(send);
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.queryByText(/отправлено на \+12025550123/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: journalButton }));
+    expect(getNotificationDeliveries).toHaveBeenLastCalledWith({ status: null, page: 1, pageSize: 20 }, expect.any(AbortSignal));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Журнал доставки' }));
+    expect(sendNotificationTest).toHaveBeenCalledOnce();
+  });
+
+  it('checks the journal after a timeout without resending and ignores a late response', async () => {
+    const { send } = await startSmsTest();
+    let finish!: (result: unknown) => void;
+    sendNotificationTest.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    fireEvent.click(send);
+    expect(send.disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(sendNotificationTest.mock.calls[0][1].aborted).toBe(true);
+    expect(screen.getByText(/Результат тестовой отправки SMS пока неизвестен/u)).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: journalButton })); });
+    await act(async () => { finish({ channel: 'sms', success: true, status: 'sent' }); });
+    expect(screen.queryByText(/Шлюз принял тестовое SMS/u)).toBeNull();
+    expect(sendNotificationTest).toHaveBeenCalledOnce();
   });
 });
 

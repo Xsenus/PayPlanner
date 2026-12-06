@@ -1,8 +1,9 @@
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { SystemSelect } from '../ui/SystemSelect';
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type Ref, type SetStateAction } from 'react';
 import { ArrowLeft, Bell, Bot, CheckCircle2, Link2, Mail, MessageSquare, Monitor, Pencil, Plus, RefreshCw, Save, Send, Smartphone, Trash2, Unlink } from 'lucide-react';
 import {
+  ApiHttpFailure,
   apiService,
   type NotificationRolePreferenceDto,
   type NotificationChannel,
@@ -21,6 +22,7 @@ import {
   type WebPushDiagnosticsDto,
 } from '../../services/api';
 import { useDialog } from '../../hooks/useDialog';
+import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import { useToast } from '../../hooks/useToast';
 import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -450,6 +452,7 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
   const [deliveryPage, setDeliveryPage] = useState(1);
   const [deliveryPageSize, setDeliveryPageSize] = useState(20);
   const [deliveryRefresh, setDeliveryRefresh] = useState(0);
+  const deliveryLogHeading = useRef<HTMLHeadingElement>(null);
   const deliveryReadKey = JSON.stringify([deliveryStatus, deliveryPage, deliveryPageSize, deliveryRefresh]);
   const currentDeliveryRead = deliveryRead?.key === deliveryReadKey ? deliveryRead : null;
   const [retryingDeliveryId, setRetryingDeliveryId] = useState<number | null>(null);
@@ -568,6 +571,12 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
   }, [deliveryPage, deliveryPageSize, deliveryReadKey, deliveryStatus, route.mode]);
 
   const refreshDeliveries = () => setDeliveryRefresh((value) => value + 1);
+  const showSmsTestDelivery = () => {
+    setDeliveryStatus('all');
+    setDeliveryPage(1);
+    refreshDeliveries();
+    deliveryLogHeading.current?.focus();
+  };
 
   useEffect(() => {
     const handlePopState = () => setRoute(readNotificationRoute());
@@ -1309,6 +1318,7 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
             canEdit={canEdit}
             setForm={setSmsForm}
             onSave={saveSmsSettings}
+            onShowDelivery={showSmsTestDelivery}
           />
 
           <MaxDiagnosticsPanel
@@ -1678,6 +1688,7 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
           </div>
 
           <DeliveryLogPanel
+            headingRef={deliveryLogHeading}
             items={currentDeliveryRead?.items ?? []}
             total={currentDeliveryRead?.total ?? 0}
             status={deliveryStatus}
@@ -1875,6 +1886,8 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
   );
 }
 
+const SMS_TEST_UNCONFIRMED_MESSAGE = 'Результат тестовой отправки SMS пока неизвестен. Проверьте журнал доставки перед новой отправкой.';
+
 function SmsSettingsPanel({
   settings,
   form,
@@ -1882,6 +1895,7 @@ function SmsSettingsPanel({
   canEdit,
   setForm,
   onSave,
+  onShowDelivery,
 }: {
   settings: NotificationSettingsDto | null;
   form: SmsSettingsForm;
@@ -1889,49 +1903,56 @@ function SmsSettingsPanel({
   canEdit: boolean;
   setForm: Dispatch<SetStateAction<SmsSettingsForm>>;
   onSave: () => void | Promise<void>;
+  onShowDelivery: () => void;
 }) {
-  const toast = useToast();
   const sms = settings?.sms;
   const diagnostics = sms?.diagnostics;
   const diagnosticsProblem = diagnostics?.issueCode ? diagnostics.summary : null;
   const [testPhoneNumber, setTestPhoneNumber] = useState('');
   const [testMessage, setTestMessage] = useState('Тестовое SMS из PayPlanner. Канал работает.');
-  const [testSending, setTestSending] = useState(false);
-  const [testResult, setTestResult] = useState<{ success: boolean; text: string } | null>(null);
+  const testOwner = useDocumentDeliveryOwner(String(canEdit));
+  const testRequest = useRef<AbortController | null>(null);
+  const [testResult, setTestResult] = useState<{ scope: string; accepted: boolean; text: string } | null>(null);
+  const currentResult = testResult?.scope === testOwner.scope ? testResult : null;
+  const testSending = testOwner.busy;
+  useEffect(() => () => testRequest.current?.abort(), [testOwner.scope]);
 
   const sendSmsTest = async () => {
     const phoneNumber = testPhoneNumber.trim();
-    if (!canEdit || !phoneNumber) {
-      const text = 'Укажите мобильный номер для тестового SMS.';
-      setTestResult({ success: false, text });
-      toast.error(text, 'SMS');
-      return;
-    }
-
-    setTestSending(true);
+    const message = testMessage.trim();
+    if (!canEdit || form.emergencyStop || !phoneNumber || !message) return;
+    const operation = testOwner.begin('test-sms');
+    if (!operation) return;
+    const controller = new AbortController();
+    testRequest.current = controller;
+    const report = (text: string, accepted = false) => setTestResult({ scope: testOwner.scope, accepted, text });
     setTestResult(null);
     try {
-      const result = await apiService.sendNotificationTest({
+      const result = await awaitAbortableRequest(controller, signal => apiService.sendNotificationTest({
         channel: 'sms',
         phoneNumber,
         subject: 'Тестовое SMS PayPlanner',
-        message: testMessage.trim(),
-      });
-      const text = result.success
-        ? `Тестовое SMS отправлено на ${result.recipient}.`
-        : result.error || 'Тестовое SMS не отправлено.';
-      setTestResult({ success: result.success, text });
-      if (result.success) {
-        toast.success(text, 'SMS');
+        message,
+      }, signal), 30_000, SMS_TEST_UNCONFIRMED_MESSAGE);
+      if (!operation.isCurrent()) return;
+      if (result?.channel !== 'sms') {
+        report(SMS_TEST_UNCONFIRMED_MESSAGE);
+      } else if (result.success && result.status === 'sent') {
+        report('Шлюз принял тестовое SMS. Статус доставки доступен в журнале.', true);
+      } else if (result.status === 'pending' || result.status === 'queued') {
+        report('Тестовое SMS ожидает подтверждения. Проверьте статус в журнале доставки.');
+      } else if (result.status === 'failed' || result.status === 'skipped') {
+        report(result.error || SMS_TEST_UNCONFIRMED_MESSAGE);
       } else {
-        toast.error(text, 'SMS');
+        report(SMS_TEST_UNCONFIRMED_MESSAGE);
       }
     } catch (error) {
-      const text = extractDisplayErrorMessage(error, 'Не удалось выполнить тестовую отправку SMS.');
-      setTestResult({ success: false, text });
-      toast.error(text, 'SMS');
+      if (!operation.isCurrent()) return;
+      const rejected = error instanceof ApiHttpFailure && [400, 401, 403, 422, 429].includes(error.status);
+      report(rejected ? extractDisplayErrorMessage(error, 'CRM отклонила тестовую отправку SMS.') : SMS_TEST_UNCONFIRMED_MESSAGE);
     } finally {
-      setTestSending(false);
+      if (testRequest.current === controller) testRequest.current = null;
+      operation.finish();
     }
   };
 
@@ -2381,13 +2402,16 @@ function SmsSettingsPanel({
           </button>
         </div>
 
-        {testResult ? (
+        {currentResult ? (
           <div className={`mt-3 rounded-lg border px-3 py-2 text-sm ${
-            testResult.success
+            currentResult.accepted
               ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
               : 'border-amber-200 bg-amber-50 text-amber-800'
           }`}>
-            {testResult.text}
+            <p role="status">{currentResult.text}</p>
+            <button type="button" onClick={onShowDelivery} className="mt-2 font-semibold underline">
+              Проверить в журнале доставки
+            </button>
           </div>
         ) : null}
       </div>
@@ -2787,6 +2811,7 @@ export function SmsDeliveryQueueSummary({ diagnostics }: {
 }
 
 export function DeliveryLogPanel({
+  headingRef,
   items,
   total,
   status,
@@ -2802,6 +2827,7 @@ export function DeliveryLogPanel({
   onRefresh,
   onRetry,
 }: {
+  headingRef?: Ref<HTMLHeadingElement>;
   items: NotificationDeliveryDto[];
   total: number;
   status: string;
@@ -2821,7 +2847,7 @@ export function DeliveryLogPanel({
     <section className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h4 className="text-base font-semibold text-gray-900">Журнал доставки</h4>
+          <h4 ref={headingRef} tabIndex={-1} className="text-base font-semibold text-gray-900">Журнал доставки</h4>
           <p className="text-sm text-gray-500">Последние попытки отправки по внешним каналам. Для Email и Telegram доступен ручной повтор ошибок и пропусков.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

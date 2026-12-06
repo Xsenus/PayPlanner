@@ -4867,10 +4867,11 @@ export class ApiService {
     phoneNumber?: string | null;
     subject?: string | null;
     message?: string | null;
-  }) {
+  }, signal?: AbortSignal) {
     return this.request<SendNotificationTestResponseDto>('/notifications/test', {
       method: 'POST',
       body: JSON.stringify(payload),
+      signal,
     });
   }
 
