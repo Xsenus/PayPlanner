@@ -1330,7 +1330,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             new ClientCase
             {
                 Client = visibleClient,
-                Title = "Видимое дело",
+                Title = "Видимое ДЕЛО",
                 CaseNumber = "CASE-001",
                 ResponsibleUserId = owner.Id,
                 Status = ClientCaseStatus.Open,
@@ -1385,7 +1385,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         var csv = await ReadRegistryExportAsync(file);
         Assert.Contains("№ дела", csv);
         Assert.Contains("CASE-001", csv);
-        Assert.Contains("Видимое дело", csv);
+        Assert.Contains("Видимое ДЕЛО", csv);
         Assert.DoesNotContain("Оплачено (доступные платежи)", csv);
         Assert.Contains("В работе", csv);
         Assert.Contains("05.06.2026 16:00", csv);
@@ -3266,7 +3266,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
                 ResponsibleUserId = owner.Id,
                 FeeAmount = 120000m,
                 Priority = "high",
-                CourtName = "арбитражный суд",
+                CourtName = "АрБиТрАжНыЙ суд",
                 CreatedAt = new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc),
             },
             new ClientCase

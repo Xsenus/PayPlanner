@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Http;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -266,6 +267,12 @@ public class PaymentContext : DbContext
                 relational.WithMigrationsAssembly(MigrationsAssembly.Value));
         }
 
+        if (relational?.Connection is SqliteConnection sqliteConnection)
+        {
+            CaseSearchText.RegisterSqliteFunction(sqliteConnection);
+        }
+        optionsBuilder.AddInterceptors(CaseSearchText.ConnectionInterceptor);
+
         base.OnConfiguring(optionsBuilder);
     }
 
@@ -302,6 +309,10 @@ public class PaymentContext : DbContext
     /// </summary>
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.HasDbFunction(() => CaseSearchText.Lower(default))
+            .HasName(Database.IsSqlite() ? CaseSearchText.SqliteFunctionName : "lower")
+            .IsBuiltIn();
+
         var postgresDateTimeConverter = new ValueConverter<DateTime, DateTime>(
             value => NormalizePostgreSqlTimestamp(value),
             value => NormalizePostgreSqlTimestamp(value));
