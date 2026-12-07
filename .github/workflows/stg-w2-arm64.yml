@@ -2,7 +2,9 @@ name: STG-W2 Linux ARM64
 
 on:
   push:
-    branches: [feature/ci-case-upload-document-refresh]
+    branches:
+      - feature/ci-case-upload-document-refresh
+      - feature/ci-roadmap-bottom-up
     paths:
       - '.github/workflows/stg-w2-arm64.yml'
       - 'backend/**'
