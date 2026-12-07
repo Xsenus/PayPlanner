@@ -1499,6 +1499,7 @@ describe('PaymentModal integration', () => {
     expect(screen.queryByDisplayValue('2026-01-01')).toBeNull();
     expect(screen.getAllByDisplayValue('5 000,00')).toHaveLength(2);
     expect(screen.getByDisplayValue('Existing payment description')).toBeTruthy();
+    expect((screen.getByLabelText('Договор') as HTMLSelectElement).disabled).toBe(true);
   });
 
   it('shows delete action for legacy invoice-marked payment without invoice link', async () => {
@@ -2863,7 +2864,8 @@ describe('PaymentModal integration', () => {
     expect(screen.getByRole('button', { name: 'save' })).toBeTruthy();
   });
 
-  it('moves the due date of an older invoice installment without splitting its paid amount', async () => {
+  it('can choose a contract and move the due date of an older invoice installment without splitting it', async () => {
+    getContractsMock.mockResolvedValue({ items: [{ id: 318, number: 'T-318' }, { id: 319, number: 'T-319' }] });
     const payment = doc04Payment({
       id: 7712,
       invoiceId: 680,
@@ -2893,7 +2895,10 @@ describe('PaymentModal integration', () => {
 
     expect(await screen.findByText('Чтобы изменить дату остатка в этой записи, нажмите «Перенести» внизу карточки.')).toBeTruthy();
     expect(screen.queryByLabelText('Перенести остаток')).toBeNull();
-    expect((screen.getByLabelText('Договор') as HTMLSelectElement).value).toBe('318');
+    const contract = screen.getByLabelText('Договор') as HTMLSelectElement;
+    await waitFor(() => expect(contract.disabled).toBe(false));
+    expect(contract.value).toBe('318');
+    fireEvent.change(contract, { target: { value: '319' } });
     fireEvent.click(screen.getByRole('button', { name: 'Перенести', exact: true }));
     fireEvent.change(screen.getByLabelText('Новая дата платежа'), { target: { value: '2026-05-09' } });
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить перенос' }));
@@ -2902,7 +2907,7 @@ describe('PaymentModal integration', () => {
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
       id: 7712,
       invoiceId: 680,
-      contractId: 318,
+      contractId: 319,
       date: '2026-05-09',
       plannedDate: '2026-05-09',
       amount: 8400,

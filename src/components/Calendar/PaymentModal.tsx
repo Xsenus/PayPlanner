@@ -679,7 +679,10 @@ export function PaymentModal({
   const hasLockedBinding = hasLockedInvoice || transferredPayment !== null;
   const canChangePaymentType = !hasLockedBinding || !payment;
   const canEditExpenseAttribution = !hasLockedBinding || (!payment && formData.type === 'Expense');
-  const canEditContract = !hasLockedBinding || !payment;
+  const isLegacyInvoiceInstallment = payment?.documentKind === 'Invoice'
+    && payment.invoiceId === linkedInvoice?.invoiceEntityId
+    && Boolean(linkedInvoice?.invoiceRecordId && linkedInvoice.invoiceRecordId !== payment.id);
+  const canEditContract = !hasLockedBinding || !payment || (isLegacyInvoiceInstallment && !transferredPayment);
   const counterpartyPickerAllowed = isOpen && paymentPermissions.canView && canSavePayment
     && !loading && !sourceRefreshBlocked && !remainderPending && !pendingBalance.blocked;
   const counterpartyPickerOwner = useDocumentDeliveryOwner(JSON.stringify([
@@ -4059,7 +4062,7 @@ export function PaymentModal({
                           </option>
                         ))}
                       </SystemSelect>
-                      {hasLockedInvoice && payment && !transferredPayment && (
+                      {hasLockedInvoice && !canEditContract && !transferredPayment && (
                         <p className="mt-1 text-xs text-gray-600">Договор для связанного платежа меняется в карточке счёта.</p>
                       )}
                       {contractsError && (
