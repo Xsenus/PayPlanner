@@ -2899,7 +2899,7 @@ describe('PaymentModal integration', () => {
     await waitFor(() => expect(contract.disabled).toBe(false));
     expect(contract.value).toBe('318');
     fireEvent.change(contract, { target: { value: '319' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Перенести', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: /^Перенести$/ }));
     fireEvent.change(screen.getByLabelText('Новая дата платежа'), { target: { value: '2026-05-09' } });
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить перенос' }));
 

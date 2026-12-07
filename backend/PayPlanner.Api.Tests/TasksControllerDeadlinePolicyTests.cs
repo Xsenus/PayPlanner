@@ -5,7 +5,6 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services.Notifications;
-using PayPlanner.Api.Services.Tasks;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
@@ -210,7 +209,7 @@ public partial class TasksControllerTests
         var own = await CreateTaskAsync(db, admin.Id, client.Id, admin.Id);
         var foreign = await CreateTaskAsync(db, other.Id, client.Id, admin.Id);
         await EnableDirectDeadlinePolicyAsync(db, other.Id);
-        db.SystemSettings.Add(new SystemSetting { Key = TaskDeadlinePolicy.AdminExceptionRolesKey, Value = $"[{admin.RoleId}]" });
+        db.SystemSettings.Add(new SystemSetting { Key = "tasks.deadlineChangeAdminExceptionRoleIds", Value = $"[{admin.RoleId}]" });
         await db.SaveChangesAsync();
         var controller = CreateController(db, new RecordingNotificationService(), admin);
         var ownOriginal = own.DueAt;
