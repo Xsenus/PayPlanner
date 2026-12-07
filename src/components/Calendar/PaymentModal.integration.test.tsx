@@ -2863,6 +2863,55 @@ describe('PaymentModal integration', () => {
     expect(screen.getByRole('button', { name: 'save' })).toBeTruthy();
   });
 
+  it('moves the due date of an older invoice installment without splitting its paid amount', async () => {
+    const payment = doc04Payment({
+      id: 7712,
+      invoiceId: 680,
+      documentKind: 'Invoice',
+      amount: 8400,
+      paidAmount: 3600,
+      outstandingAmount: 4800,
+      hasPartialPayment: true,
+      status: 'Processing',
+      contractId: 318,
+      paidDate: '2026-04-07',
+      lastPaymentDate: '2026-04-07',
+    });
+    const onSubmit = vi.fn().mockResolvedValue(payment);
+    const onTransferRemainder = vi.fn();
+
+    render(
+      <PaymentModal
+        isOpen
+        onClose={vi.fn()}
+        onSubmit={onSubmit}
+        onTransferRemainder={onTransferRemainder}
+        payment={payment}
+        linkedInvoice={{ invoiceEntityId: 680, invoiceRecordId: 7710, number: 'T-28', date: '2026-04-03', clientId: 69 }}
+      />,
+    );
+
+    expect(await screen.findByText('Чтобы изменить дату остатка в этой записи, нажмите «Перенести» внизу карточки.')).toBeTruthy();
+    expect(screen.queryByLabelText('Перенести остаток')).toBeNull();
+    expect((screen.getByLabelText('Договор') as HTMLSelectElement).value).toBe('318');
+    fireEvent.click(screen.getByRole('button', { name: 'Перенести', exact: true }));
+    fireEvent.change(screen.getByLabelText('Новая дата платежа'), { target: { value: '2026-05-09' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить перенос' }));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      id: 7712,
+      invoiceId: 680,
+      contractId: 318,
+      date: '2026-05-09',
+      plannedDate: '2026-05-09',
+      amount: 8400,
+      paidAmount: 3600,
+      lastPaymentDate: '2026-04-07',
+    }));
+    expect(onTransferRemainder).not.toHaveBeenCalled();
+  });
+
   it('applies available client balance to an existing payment', async () => {
     const onBalanceApplied = vi.fn().mockResolvedValue(undefined);
     getClientBalanceMock.mockResolvedValue({ clientId: 69, balance: 750 });
