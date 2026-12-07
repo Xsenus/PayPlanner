@@ -4,6 +4,7 @@ export function downloadBlob(blob: Blob, fileName: string): void {
   try {
     link.href = url;
     link.download = fileName;
+    link.rel = 'noreferrer';
     document.body.appendChild(link);
     link.click();
   } finally {

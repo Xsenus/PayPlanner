@@ -12,6 +12,7 @@ vi.mock('../../services/api', async (importOriginal) => ({
 
 const PUBLIC_ID = '11111111-1111-4111-8111-111111111111';
 const TOKEN_KEY = `pp:external-work-order:${PUBLIC_ID}`;
+const ATTACHMENT_ID = '22222222-2222-4222-8222-222222222222';
 
 async function approve() {
   fireEvent.change(await screen.findByLabelText('Код из письма'), { target: { value: '123456' } });
@@ -52,7 +53,7 @@ describe('ExternalWorkOrderApprovalPage', () => {
           totalAmount: 15000,
         }],
         attachments: [{
-          publicId: '22222222-2222-4222-8222-222222222222',
+          publicId: ATTACHMENT_ID,
           fileName: 'Расчёт.pdf',
           contentType: 'application/pdf',
           sizeBytes: 1024,
@@ -72,12 +73,67 @@ describe('ExternalWorkOrderApprovalPage', () => {
     apiServiceMock.downloadPublicWorkOrderAttachment.mockResolvedValue(new Blob(['pdf']));
   });
 
+  it('retries a stalled link opening without applying its late response or sending a decision', async () => {
+    const opening = apiServiceMock.openPublicWorkOrderApproval;
+    const snapshot = await opening();
+    opening.mockClear();
+    let finishLate!: (value: typeof snapshot) => void;
+    opening.mockImplementationOnce(() => new Promise(resolve => { finishLate = resolve; }));
+    vi.useFakeTimers();
+    try {
+      render(<ExternalWorkOrderApprovalPage />);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(screen.getByText('Проверка ссылки заняла слишком много времени.')).toBeTruthy();
+      expect((opening.mock.calls[0][2] as AbortSignal).aborted).toBe(true);
+      expect(sessionStorage.getItem(TOKEN_KEY)).toBe('safe-token');
+
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Повторить' })); });
+      expect(opening).toHaveBeenCalledTimes(2);
+      expect(opening).toHaveBeenLastCalledWith(PUBLIC_ID, 'safe-token', expect.any(AbortSignal));
+      expect(window.location.hash).toBe('');
+      expect(screen.getByText('Заказ-наряд')).toBeTruthy();
+
+      await act(async () => { finishLate({ ...snapshot, status: 'rejected', decision: 'rejected' }); });
+      expect(screen.queryByText('Заказ-наряд отклонён')).toBeNull();
+      expect(apiServiceMock.decidePublicWorkOrderApproval).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts an initial link check when the page closes', async () => {
+    apiServiceMock.openPublicWorkOrderApproval.mockImplementationOnce(() => new Promise(() => {}));
+    const { unmount } = render(<ExternalWorkOrderApprovalPage />);
+    const signal = apiServiceMock.openPublicWorkOrderApproval.mock.calls[0][2] as AbortSignal;
+    unmount();
+
+    expect(signal.aborted).toBe(true);
+    expect(apiServiceMock.openPublicWorkOrderApproval).toHaveBeenCalledTimes(1);
+    expect(apiServiceMock.decidePublicWorkOrderApproval).not.toHaveBeenCalled();
+  });
+
+  it('stops offering a retry when the server rejects the link', async () => {
+    const unavailable = new ApiHttpFailure(404, 'HTTP 404 - Ссылка больше недоступна.');
+    apiServiceMock.openPublicWorkOrderApproval
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockRejectedValueOnce(unavailable);
+
+    render(<ExternalWorkOrderApprovalPage />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить' }));
+    expect(await screen.findByText('Ссылка больше недоступна.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();
+    expect(sessionStorage.getItem(TOKEN_KEY)).toBeNull();
+    expect(apiServiceMock.decidePublicWorkOrderApproval).not.toHaveBeenCalled();
+  });
+
   it('removes token from URL and records explicit OTP confirmation', async () => {
     render(<ExternalWorkOrderApprovalPage />);
 
     expect(await screen.findByText('Заказ-наряд')).toBeTruthy();
     expect(window.location.hash).toBe('');
-    expect(apiServiceMock.openPublicWorkOrderApproval).toHaveBeenCalledWith(PUBLIC_ID, 'safe-token');
+    expect(apiServiceMock.openPublicWorkOrderApproval).toHaveBeenCalledWith(PUBLIC_ID, 'safe-token', expect.any(AbortSignal));
 
     fireEvent.change(screen.getByLabelText('Код из письма'), { target: { value: '123456' } });
     fireEvent.click(screen.getByLabelText(/Я проверил/));
@@ -263,19 +319,97 @@ describe('ExternalWorkOrderApprovalPage', () => {
     await waitFor(() => {
       expect(apiServiceMock.createPublicWorkOrderAttachmentGrant).toHaveBeenCalledWith(
         PUBLIC_ID,
-        '22222222-2222-4222-8222-222222222222',
+        ATTACHMENT_ID,
         'safe-token',
+        expect.any(AbortSignal),
       );
       expect(apiServiceMock.downloadPublicWorkOrderAttachment).toHaveBeenCalledWith(
         PUBLIC_ID,
-        '22222222-2222-4222-8222-222222222222',
+        ATTACHMENT_ID,
         'short-lived-grant',
+        expect.any(AbortSignal),
       );
     });
     expect(createObjectUrl).toHaveBeenCalledTimes(1);
     expect(click).toHaveBeenCalledTimes(1);
-    expect(revokeObjectUrl).toHaveBeenCalledWith('blob:work-order-attachment');
+    expect(revokeObjectUrl).not.toHaveBeenCalled();
+    await waitFor(() => expect(revokeObjectUrl).toHaveBeenCalledWith('blob:work-order-attachment'), { timeout: 2000 });
     click.mockRestore();
     vi.unstubAllGlobals();
+  });
+
+  it('retries an attachment whose grant timed out and discards the late grant', async () => {
+    const grant = apiServiceMock.createPublicWorkOrderAttachmentGrant;
+    const download = apiServiceMock.downloadPublicWorkOrderAttachment;
+    let resolveLate!: (value: { grantToken: string }) => void;
+    grant.mockImplementationOnce(() => new Promise(resolve => { resolveLate = resolve; }));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    onTestFinished(() => { click.mockRestore(); vi.useRealTimers(); });
+    render(<ExternalWorkOrderApprovalPage />);
+    const button = await screen.findByRole('button', { name: /Расчёт\.pdf/ });
+    vi.useFakeTimers();
+
+    fireEvent.click(button);
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(screen.getByRole('alert').textContent).toContain('Не удалось вовремя получить доступ к вложению');
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+    expect((grant.mock.calls[0][3] as AbortSignal).aborted).toBe(true);
+    await act(async () => { resolveLate({ grantToken: 'expired-grant' }); });
+    expect(download).not.toHaveBeenCalled();
+    expect(grant).toHaveBeenCalledTimes(1);
+    await act(async () => { fireEvent.click(button); });
+
+    expect(grant).toHaveBeenCalledTimes(2);
+    expect(download).toHaveBeenCalledExactlyOnceWith(PUBLIC_ID, ATTACHMENT_ID, 'short-lived-grant', expect.any(AbortSignal));
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('retries a stalled attachment download after a recorded decision with a fresh grant', async () => {
+    const opening = apiServiceMock.openPublicWorkOrderApproval;
+    const approval = await opening();
+    opening.mockResolvedValue({ ...approval, status: 'approved' });
+    const grant = apiServiceMock.createPublicWorkOrderAttachmentGrant;
+    grant.mockResolvedValueOnce({ grantToken: 'original-grant' });
+    const download = apiServiceMock.downloadPublicWorkOrderAttachment;
+    let resolveLate!: (value: Blob) => void;
+    download.mockImplementationOnce(() => new Promise(resolve => { resolveLate = resolve; }));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    onTestFinished(() => { click.mockRestore(); vi.useRealTimers(); });
+    render(<ExternalWorkOrderApprovalPage />);
+    const button = await screen.findByRole('button', { name: /Расчёт\.pdf/ });
+    vi.useFakeTimers();
+
+    await act(async () => { fireEvent.click(button); });
+    expect(download.mock.calls[0][2]).toBe('original-grant');
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(screen.getByRole('alert').textContent).toContain('Скачивание вложения заняло слишком много времени');
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+    expect((download.mock.calls[0][3] as AbortSignal).aborted).toBe(true);
+    await act(async () => { resolveLate(new Blob(['stale'])); });
+    expect(click).not.toHaveBeenCalled();
+    expect(grant).toHaveBeenCalledTimes(1);
+    await act(async () => { fireEvent.click(button); });
+
+    expect(download.mock.calls[1][2]).toBe('short-lived-grant');
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Заказ-наряд согласован')).toBeTruthy();
+  });
+
+  it('cancels an attachment when the page is closed and ignores late file content', async () => {
+    const download = apiServiceMock.downloadPublicWorkOrderAttachment;
+    let resolveLate!: (value: Blob) => void;
+    download.mockImplementationOnce(() => new Promise(resolve => { resolveLate = resolve; }));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    onTestFinished(() => click.mockRestore());
+    const page = render(<ExternalWorkOrderApprovalPage />);
+    const button = await screen.findByRole('button', { name: /Расчёт\.pdf/ });
+    await act(async () => { fireEvent.click(button); });
+    page.unmount();
+
+    expect((download.mock.calls[0][3] as AbortSignal).aborted).toBe(true);
+    await act(async () => { resolveLate(new Blob(['stale'])); });
+    expect(click).not.toHaveBeenCalled();
   });
 });

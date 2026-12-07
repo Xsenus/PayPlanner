@@ -63,7 +63,7 @@ import {
   X,
 } from 'lucide-react';
 
-import { apiService, type ContactDirectoryItemDto, type LegalEntityDirectoryItem } from '../../services/api';
+import { ApiHttpFailure, apiService, type ContactDirectoryItemDto, type LegalEntityDirectoryItem } from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useDocumentDeliveryOwner, type DocumentDeliveryOperation, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import { captureAuthSessionIdentity } from '../../services/authService';
@@ -1795,11 +1795,15 @@ function CaseDetailScreen({
   const [workOrderApprovalComment, setWorkOrderApprovalComment] = useState('');
   const [externalApprovalAvailable, setExternalApprovalAvailable] = useState(false);
   const [externalApprovalStatus, setExternalApprovalStatus] = useState<ExternalWorkOrderApprovalStatus | null>(null);
+  const [externalApprovalReady, setExternalApprovalReady] = useState(false);
+  const [externalApprovalReadError, setExternalApprovalReadError] = useState<string | null>(null);
+  const [externalApprovalReadAttempt, setExternalApprovalReadAttempt] = useState(0);
   const [externalApprovalRecipientName, setExternalApprovalRecipientName] = useState('');
   const [externalApprovalRecipientEmail, setExternalApprovalRecipientEmail] = useState('');
   const [externalApprovalRecipientType, setExternalApprovalRecipientType] = useState<'client' | 'representative'>('client');
   const [externalApprovalDeliveryChannel, setExternalApprovalDeliveryChannel] = useState<'email' | 'email_and_max'>('email');
   const [externalApprovalSaving, setExternalApprovalSaving] = useState(false);
+  const [unconfirmedApprovalRevocation, setUnconfirmedApprovalRevocation] = useState<ExternalWorkOrderApprovalStatus | null>(null);
   const revokeApprovalConfirmation = useRef<AbortController | null>(null);
   useEffect(() => () => revokeApprovalConfirmation.current?.abort(), [screenOwner.scope]);
   const [externalApprovalDocumentIds, setExternalApprovalDocumentIds] = useState<number[]>([]);
@@ -2733,13 +2737,12 @@ function CaseDetailScreen({
         ));
       })
       .catch((error) => {
-        if (isReadCurrent()) {
-          setWorkOrderReadError(extractDisplayErrorMessage(error, 'Не удалось загрузить заказ-наряд.'));
-        }
+        if (isReadCurrent()) setWorkOrderReadError(extractDisplayErrorMessage(error, 'Не удалось загрузить заказ-наряд.'));
       })
       .finally(() => {
         if (isReadCurrent()) setWorkOrderLoading(false);
       });
+
     return () => {
       active = false;
       readController.abort();
@@ -2750,32 +2753,34 @@ function CaseDetailScreen({
     if (activeTab !== 'workOrder' && activeTab !== 'documents') return;
     const owner = captureScreen();
     if (!owner) return;
-    const readController = new AbortController();
-    const isReadCurrent = () => !readController.signal.aborted && owner.isCurrent();
+    const controller = new AbortController();
+    let active = true;
+    const current = () => active && owner.isCurrent();
+    setExternalApprovalReady(false);
+    setExternalApprovalReadError(null);
 
-    apiService.getFeatureFlags({ signal: readController.signal })
-      .then(async (flags) => {
-        if (!isReadCurrent()) return;
-        const available = Boolean(flags.legal.externalWorkOrderApproval);
-        setExternalApprovalAvailable(available);
-        if (!available) {
-          setExternalApprovalStatus(null);
-          return;
-        }
-        const status = await apiService.getExternalWorkOrderApproval(caseId, { signal: readController.signal });
-        if (isReadCurrent()) setExternalApprovalStatus(status ?? null);
+    void awaitAbortableRequest(controller, async (signal) => {
+      const flags = await apiService.getFeatureFlags({ signal });
+      if (!current()) return null;
+      signal.throwIfAborted();
+      const available = Boolean(flags.legal.externalWorkOrderApproval);
+      setExternalApprovalAvailable(available);
+      return available ? (await apiService.getExternalWorkOrderApproval(caseId, { signal })) ?? null : null;
+    }, 10_000, 'Сведения о внешнем согласовании не успели загрузиться.')
+      .then(status => {
+        if (!current()) return;
+        setExternalApprovalStatus(status);
+        setExternalApprovalReady(true);
       })
-      .catch(() => {
-        if (isReadCurrent()) {
-          setExternalApprovalAvailable(false);
-          setExternalApprovalStatus(null);
-        }
+      .catch(error => {
+        if (current()) setExternalApprovalReadError(extractDisplayErrorMessage(error, 'Не удалось загрузить сведения о внешнем согласовании.'));
       });
 
     return () => {
-      readController.abort();
+      active = false;
+      controller.abort();
     };
-  }, [captureScreen, activeTab, caseId, reloadToken, headerReloadToken]);
+  }, [captureScreen, activeTab, caseId, reloadToken, headerReloadToken, externalApprovalReadAttempt]);
 
   useEffect(() => {
     if (!caseItem) return;
@@ -4391,7 +4396,7 @@ function CaseDetailScreen({
   const sendExternalWorkOrderApproval = async (request: ExternalWorkOrderApprovalInput,
     preview: WorkOrderApprovalPreview, signal: AbortSignal) => {
     const owner = captureScreen();
-    if (!caseItem || !canEdit || !owner || signal.aborted) return false;
+    if (!caseItem || !canEdit || !owner || signal.aborted || !externalApprovalAvailable || !externalApprovalReady || unconfirmedApprovalRevocation) return false;
 
     const confirmed = await confirm({
       signal,
@@ -4411,8 +4416,8 @@ function CaseDetailScreen({
       if (!owner.isCurrent()) return true;
       setExternalApprovalStatus(status);
       setNotice(`Версия ${status.version} отправлена на ${status.recipientEmail}.`);
-      const loadedWorkOrder = await apiService.getCaseWorkOrder(caseItem.id);
-      if (owner.isCurrent()) applyLoadedWorkOrder(loadedWorkOrder);
+      setWorkOrderLoading(true);
+      setWorkOrderReadAttempt(value => value + 1);
     } catch (err) {
       if (owner.isCurrent()) setError(extractDisplayErrorMessage(err, 'Не удалось отправить заказ-наряд клиенту.'));
     } finally {
@@ -4423,29 +4428,66 @@ function CaseDetailScreen({
 
   const revokeExternalWorkOrderApproval = async () => {
     const owner = captureScreen();
-    if (!caseItem || !canEdit || !owner || !externalApprovalStatus || externalApprovalSaving || revokeApprovalConfirmation.current) return;
-    const { publicId, version } = externalApprovalStatus;
+    const target = unconfirmedApprovalRevocation ?? externalApprovalStatus;
+    if (!caseItem || !canEdit || !owner || !target || !externalApprovalAvailable || !externalApprovalReady
+      || externalApprovalSaving || revokeApprovalConfirmation.current) return;
+    const { publicId, version } = target;
     const controller = new AbortController();
     revokeApprovalConfirmation.current = controller;
     const isCurrent = () => !controller.signal.aborted && owner.isCurrent();
+    let checking = Boolean(unconfirmedApprovalRevocation);
     try {
-      const confirmed = await confirm({
-        signal: controller.signal,
-        title: `Отозвать ссылку на версию ${version}?`,
-        description: 'Клиент больше не сможет открыть ссылку или принять решение по этой версии.',
-        confirmLabel: 'Отозвать',
-        variant: 'danger',
-      });
-      if (!confirmed || !isCurrent()) return;
+      if (!checking) {
+        const confirmed = await confirm({
+          signal: controller.signal,
+          title: `Отозвать ссылку на версию ${version}?`,
+          description: 'Клиент больше не сможет открыть ссылку или принять решение по этой версии.',
+          confirmLabel: 'Отозвать',
+          variant: 'danger',
+        });
+        if (!confirmed || !isCurrent()) return;
+      }
 
       setExternalApprovalSaving(true);
       setError(null);
-      await apiService.revokeExternalWorkOrderApproval(caseItem.id, publicId);
+      setNotice(null);
+      if (!checking) {
+        const command = new AbortController();
+        try {
+          await awaitAbortableRequest(command,
+            signal => apiService.revokeExternalWorkOrderApproval(caseItem.id, publicId, signal),
+            15_000, 'Сервер долго не отвечает.', controller.signal);
+        } catch (err) {
+          if (!isCurrent()) return;
+          if (!(command.signal.aborted || err instanceof TypeError
+            || err instanceof ApiHttpFailure && (err.status >= 500 || [404, 408, 409].includes(err.status)))) throw err;
+          checking = true;
+        }
+      }
       if (!isCurrent()) return;
+      if (checking) {
+        setUnconfirmedApprovalRevocation(target);
+        const [history, latest] = await awaitAbortableRequest(new AbortController(), signal => Promise.all([
+          apiService.getExternalWorkOrderApprovalHistory(caseItem.id, version + 1, signal),
+          apiService.getExternalWorkOrderApproval(caseItem.id, { signal }),
+        ]), 10_000, 'История согласования долго не отвечает.', controller.signal);
+        if (!isCurrent()) return;
+        const selected = history.items.find(item => item.version === version && item.publicId.toLowerCase() === publicId.toLowerCase());
+        if (!selected) throw new Error('Не удалось найти выбранную версию в истории согласования.');
+        setExternalApprovalStatus(current => {
+          if (current && (!latest || current.version > latest.version) && current.version > version) return current;
+          return latest && latest.version > version ? latest : selected;
+        });
+        setUnconfirmedApprovalRevocation(null);
+        if (selected.status === 'revoked') setNotice('Внешняя ссылка отозвана.');
+        else setError('История обновлена. Отзыв этой ссылки не подтверждён.');
+        return;
+      }
       setExternalApprovalStatus(current => current?.publicId === publicId ? { ...current, status: 'revoked' } : current);
       setNotice('Внешняя ссылка отозвана.');
     } catch (err) {
-      if (isCurrent()) setError(extractDisplayErrorMessage(err, 'Не удалось отозвать внешнюю ссылку.'));
+      if (isCurrent()) setError(checking ? 'Не удалось проверить отзыв ссылки. Повторите проверку состояния.'
+        : extractDisplayErrorMessage(err, 'Не удалось отозвать внешнюю ссылку.'));
     } finally {
       revokeApprovalConfirmation.current = null;
       if (isCurrent()) setExternalApprovalSaving(false);
@@ -5266,6 +5308,16 @@ function CaseDetailScreen({
             />
           ) : null}
 
+          {activeTab === 'workOrder' && externalApprovalReadError ? (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+              <p role="alert">{externalApprovalReadError}</p>
+              <button type="button" className="mt-1 font-semibold underline"
+                onClick={() => setExternalApprovalReadAttempt(value => value + 1)}>
+                Обновить сведения о согласовании
+              </button>
+            </div>
+          ) : null}
+
           {activeTab === 'workOrder' && workOrderLoading ? <LoadingBlock label="Загрузка заказ-наряда..." /> : null}
           {activeTab === 'workOrder' && !workOrderLoading && workOrderReadError ? (
             <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
@@ -5295,6 +5347,7 @@ function CaseDetailScreen({
               approvalAction={workOrderApprovalAction}
               approvalComment={workOrderApprovalComment}
               externalApprovalAvailable={externalApprovalAvailable}
+              externalApprovalReady={externalApprovalReady}
               canEditExternalApproval={canEdit}
               captureApprovalOwner={captureScreen}
               externalApprovalStatus={externalApprovalStatus}
@@ -5303,6 +5356,7 @@ function CaseDetailScreen({
               externalApprovalRecipientType={externalApprovalRecipientType}
               externalApprovalDeliveryChannel={externalApprovalDeliveryChannel}
               externalApprovalSaving={externalApprovalSaving}
+              checkingExternalApprovalRevocation={!!unconfirmedApprovalRevocation}
               documents={documents}
               externalApprovalDocumentIds={externalApprovalDocumentIds}
               onDraftChange={setWorkOrderDraft}
@@ -6382,6 +6436,7 @@ function WorkOrderPanel({
   approvalAction,
   approvalComment,
   externalApprovalAvailable,
+  externalApprovalReady,
   canEditExternalApproval,
   captureApprovalOwner,
   externalApprovalStatus,
@@ -6390,6 +6445,7 @@ function WorkOrderPanel({
   externalApprovalRecipientType,
   externalApprovalDeliveryChannel,
   externalApprovalSaving,
+  checkingExternalApprovalRevocation,
   documents,
   externalApprovalDocumentIds,
   onDraftChange,
@@ -6435,6 +6491,7 @@ function WorkOrderPanel({
   approvalAction: 'submit' | 'approve' | 'revision' | null;
   approvalComment: string;
   externalApprovalAvailable: boolean;
+  externalApprovalReady: boolean;
   canEditExternalApproval: boolean;
   captureApprovalOwner: () => DocumentDeliveryRead | null;
   externalApprovalStatus: ExternalWorkOrderApprovalStatus | null;
@@ -6443,6 +6500,7 @@ function WorkOrderPanel({
   externalApprovalRecipientType: 'client' | 'representative';
   externalApprovalDeliveryChannel: 'email' | 'email_and_max';
   externalApprovalSaving: boolean;
+  checkingExternalApprovalRevocation: boolean;
   documents: ClientCaseDocument[];
   externalApprovalDocumentIds: number[];
   onDraftChange: (draft: WorkOrderHeaderDraft) => void;
@@ -6654,7 +6712,7 @@ function WorkOrderPanel({
                 Клиент получит защищённую ссылку на неизменяемую версию и шестизначный код по email.
               </p>
             </div>
-            {externalApprovalStatus ? (
+            {externalApprovalReady && externalApprovalStatus ? (
               <div className="rounded-lg bg-white px-3 py-2 text-xs text-slate-600 shadow-sm">
                 <strong className="text-slate-900">Версия {externalApprovalStatus.version}</strong>
                 <span className="mx-1">·</span>
@@ -6738,12 +6796,15 @@ function WorkOrderPanel({
               key={JSON.stringify([approvalHistoryKey, workOrder.updatedAt, approvalRequest])}
               caseId={caseId} captureOwner={captureApprovalOwner} formatDate={formatRuDateTime}
               request={approvalRequest} saving={externalApprovalSaving} hasPreviousVersion={Boolean(externalApprovalStatus)}
-              disabled={!items.length || workOrder.totalAmount <= 0 || !approvalRequest.recipientName || !approvalRequest.recipientEmail}
+              disabled={!externalApprovalReady || checkingExternalApprovalRevocation || !items.length || workOrder.totalAmount <= 0 || !approvalRequest.recipientName || !approvalRequest.recipientEmail}
               onSend={onSendExternalApproval}
             />
           ) : null}
 
-          {externalApprovalStatus ? (
+          {checkingExternalApprovalRevocation ? (
+            <button type="button" onClick={onRevokeExternalApproval} disabled={!externalApprovalReady || externalApprovalSaving || !canEditExternalApproval}
+              className="mt-3 text-xs font-semibold text-blue-700 underline disabled:opacity-50">Проверить отзыв ссылки</button>
+          ) : externalApprovalReady && externalApprovalStatus ? (
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-blue-100 pt-3 text-xs text-slate-500">
               <span>
                 {externalApprovalStatus.recipientName} · {externalApprovalStatus.recipientEmail} · до {formatRuDateTime(externalApprovalStatus.expiresAt)}

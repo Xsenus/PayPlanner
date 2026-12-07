@@ -8236,18 +8236,19 @@ export class ApiService {
     );
   }
 
-  async createPublicWorkOrderAttachmentGrant(publicId: string, attachmentPublicId: string, token: string) {
+  async createPublicWorkOrderAttachmentGrant(publicId: string, attachmentPublicId: string, token: string, signal?: AbortSignal) {
     return this.request<{ grantToken: string; expiresAt: string }>(
       `/public/work-order-approvals/${encodeURIComponent(publicId)}/attachments/${encodeURIComponent(attachmentPublicId)}/grant`,
       {
         method: 'POST',
         body: JSON.stringify({ token }),
         suppressAuthSessionExpired: true,
+        signal,
       },
     );
   }
 
-  async downloadPublicWorkOrderAttachment(publicId: string, attachmentPublicId: string, grantToken: string) {
+  async downloadPublicWorkOrderAttachment(publicId: string, attachmentPublicId: string, grantToken: string, signal?: AbortSignal) {
     const response = await fetch(
       `${API_BASE_URL}/public/work-order-approvals/${encodeURIComponent(publicId)}/attachments/${encodeURIComponent(attachmentPublicId)}/download`,
       {
@@ -8256,6 +8257,7 @@ export class ApiService {
         body: JSON.stringify({ grantToken }),
         cache: 'no-store',
         referrerPolicy: 'no-referrer',
+        signal,
       },
     );
     if (!response.ok) {
@@ -8265,10 +8267,10 @@ export class ApiService {
     return response.blob();
   }
 
-  async revokeExternalWorkOrderApproval(caseId: number, expectedPublicId: string) {
+  async revokeExternalWorkOrderApproval(caseId: number, expectedPublicId: string, signal?: AbortSignal) {
     return this.request<void>(
       `/v2/cases/${caseId}/work-order/external-approval?expectedPublicId=${encodeURIComponent(expectedPublicId)}`,
-      { method: 'DELETE' },
+      { method: 'DELETE', signal },
     );
   }
 
