@@ -80,9 +80,11 @@ public partial class YandexCalendarSyncServiceTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task DirectDeadlinePolicy_YandexConfirmationQueuesASeparateTaskDecisionAndHoldsExport(bool delegatedCalendar)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task DirectDeadlinePolicy_YandexConfirmationHonorsSelectedAdminOnlyForKnownActor(bool delegatedCalendar, bool selectedAdmin)
     {
         await using var db = await CreateContextAsync();
         var user = await CreateUserAsync(db, "yandex-deadline-actor@example.test", "admin");
@@ -96,6 +98,8 @@ public partial class YandexCalendarSyncServiceTests
         db.SystemSettings.AddRange(
             new SystemSetting { Key = "tasks.restrictExecutorDeadlineChanges", Value = "true" },
             new SystemSetting { Key = "tasks.deadlineChangeReviewerUserId", Value = reviewer.Id.ToString() });
+        if (selectedAdmin)
+            db.SystemSettings.Add(new SystemSetting { Key = "tasks.deadlineChangeAdminExceptionRoleIds", Value = $"[{user.RoleId}]" });
         await db.SaveChangesAsync();
 
         handler.ReportResponse = NativeYandexReport(calendar, "Встреча", "Обсуждение", "103000");
@@ -118,6 +122,12 @@ public partial class YandexCalendarSyncServiceTests
         Assert.True(await service.ResolvePendingChangeAsync(user.Id, proposal.Id, true, proposal.CrmVersion, default));
         Assert.True(await service.ResolvePendingChangeAsync(user.Id, proposal.Id, true, proposal.CrmVersion, default));
 
+        if (selectedAdmin)
+        {
+            Assert.Empty(await db.TaskJournalDeadlineChangeRequests.AsNoTracking().ToListAsync());
+            Assert.Equal(task.DueAt.AddMinutes(90), (await db.TaskJournalItems.AsNoTracking().SingleAsync()).DueAt);
+            return;
+        }
         var request = await db.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync();
         Assert.Equal(reviewer.Id, request.ReviewerUserId);
         Assert.Equal(user.Id, request.RequestedByUserId);

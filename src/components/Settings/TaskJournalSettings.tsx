@@ -225,17 +225,29 @@ export function TaskJournalSettings({
   const [escalationDepartmentsUnavailable, setEscalationDepartmentsUnavailable] = useState(false);
   const escalation = settings.overdueEscalation ?? DEFAULT_ESCALATION;
   const needsEscalationDepartments = escalation.enabled && escalation.recipientMode === 'department';
-  const [observerRoles, setObserverRoles] = useState<Array<{ id: number; name: string }> | null>(null);
-  const [observerRolesError, setObserverRolesError] = useState(false);
+  const [taskRoles, setTaskRoles] = useState<Array<{ id: number; name: string }> | null>(null);
+  const [taskRolesError, setTaskRolesError] = useState(false);
+  const deadlineAdminRoleIds = settings.deadlineChangeAdminExceptionRoleIds ?? [];
+  const deadlineAdminRoles = taskRoles?.filter((role) => role.name.toLowerCase() === 'admin') ?? [];
+  const unavailableDeadlineAdminRoles = taskRoles === null ? [] : deadlineAdminRoleIds.filter((id) =>
+    !deadlineAdminRoles.some((role) => role.id === id));
 
-  const openObserverRoles = async () => {
-    if (observerRoles !== null) return;
-    setObserverRolesError(false);
+  const loadTaskRoles = async () => {
+    if (taskRoles !== null) return;
+    setTaskRolesError(false);
     try {
-      setObserverRoles(await apiService.getTaskObserverManagerRoles());
+      setTaskRoles(await apiService.getTaskObserverManagerRoles());
     } catch {
-      setObserverRolesError(true);
+      setTaskRolesError(true);
     }
+  };
+  const selectDeadlineAdminRole = (id: number, selected: boolean) => {
+    setSettings((current) => {
+      const roles = new Set(current.deadlineChangeAdminExceptionRoleIds ?? []);
+      if (selected) roles.add(id);
+      else roles.delete(id);
+      return { ...current, deadlineChangeAdminExceptionRoleIds: [...roles] };
+    });
   };
   const [diagnostics, setDiagnostics] = useState<TaskJournalAutomationDiagnosticsDto | null>(null);
   const [preview, setPreview] = useState<TaskJournalAutomationPreviewDto | null>(null);
@@ -669,12 +681,12 @@ export function TaskJournalSettings({
         </label>
 
         <details className="rounded-xl border border-gray-200 bg-white p-3 text-sm text-gray-700"
-          onToggle={(event) => { if (event.currentTarget.open) void openObserverRoles(); }}>
+          onToggle={(event) => { if (event.currentTarget.open) void loadTaskRoles(); }}>
           <summary className="cursor-pointer font-semibold text-gray-900">Руководящие роли для подбора наблюдателей</summary>
           <p className="mt-1 text-xs text-gray-500">Сотрудники с этими ролями отображаются в фильтре «Руководители».</p>
-          {observerRolesError ? <p role="alert" className="text-xs text-red-700">Не удалось загрузить роли.</p> : null}
+          {taskRolesError ? <p role="alert" className="text-xs text-red-700">Не удалось загрузить роли.</p> : null}
           <div className="mt-2 flex flex-wrap gap-x-4 gap-y-2">
-            {observerRoles?.map((role) => (
+            {taskRoles?.map((role) => (
               <label key={role.id} className="flex items-center gap-2">
                 <SystemCheckbox
                   checked={settings.observerManagerRoleIds?.includes(role.id) ?? false}
@@ -1022,6 +1034,28 @@ export function TaskJournalSettings({
             </SystemSelect>
             <span className="mt-1 block text-gray-500">Решает запрос, если постановщик выполняет задачу или потерял к ней доступ.</span>
           </label>
+          <details className="rounded-xl border border-gray-200 p-3"
+            onToggle={(event) => { if (event.currentTarget.open) void loadTaskRoles(); }}>
+            <summary className="cursor-pointer font-semibold text-gray-900">Исключения для ролей администратора</summary>
+            <p className="my-2 text-xs text-gray-600">Сотрудник выбранной роли может изменить срок напрямую, если сам поставил задачу и входит в число её исполнителей. Пустой список означает, что исключений нет.</p>
+            {taskRolesError ? <p role="alert" className="text-xs text-red-700">Не удалось загрузить роли.</p> : null}
+            <div className="space-y-2">
+              {deadlineAdminRoles.map((role) => (
+                <label key={role.id} className="flex items-center gap-2">
+                  <SystemCheckbox type="checkbox" checked={deadlineAdminRoleIds.includes(role.id)} disabled={loading || saving}
+                    onChange={(event) => selectDeadlineAdminRole(role.id, event.target.checked)} />
+                  {deadlineAdminRoles.length === 1 ? 'Администратор' : `Администратор (${role.name}, №${role.id})`}
+                </label>
+              ))}
+              {unavailableDeadlineAdminRoles.map((id) => (
+                <label key={id} className="flex items-center gap-2 text-gray-600">
+                  <SystemCheckbox type="checkbox" checked disabled={loading || saving}
+                    onChange={() => selectDeadlineAdminRole(id, false)} />
+                  Недоступная роль №{id}
+                </label>
+              ))}
+            </div>
+          </details>
         </section>
 
         <label className="flex items-start gap-3 rounded-2xl border border-gray-200 bg-white p-4 text-sm text-gray-700">

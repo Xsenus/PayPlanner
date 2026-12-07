@@ -1909,6 +1909,21 @@ function isTaskReadOnlyForCurrentUser(
     && task.authorUserId !== currentUserId;
 }
 
+function isDirectDeadlineMoveBlocked(
+  task: TaskJournalItem,
+  userId: number | null,
+  isAdmin: boolean,
+  settings: TaskJournalSettingsDto,
+  nextAuthorId = task.authorUserId,
+  nextIsExecutor?: boolean,
+) {
+  if (!userId || !settings.restrictExecutorDeadlineChanges) return false;
+  const wasExecutor = isTaskExecutorForUser(task, userId);
+  const willExecute = nextIsExecutor ?? wasExecutor;
+  return (wasExecutor || willExecute) && !(isAdmin && settings.canDirectlyMoveSelfAssignedDeadline
+    && task.authorUserId === userId && nextAuthorId === userId && wasExecutor && willExecute);
+}
+
 function taskDeadlineMoveRestriction(
   task: TaskJournalItem,
   userId: number | null,
@@ -1919,7 +1934,7 @@ function taskDeadlineMoveRestriction(
   if (!isTaskJournalActive(task.status)) return 'Перенос из календаря доступен для активных задач.';
   const executor = isTaskExecutorForUser(task, userId);
   const readOnly = isTaskReadOnlyForCurrentUser(task, userId, isAdmin, settings, permissions);
-  if (!readOnly && !(executor && settings.restrictExecutorDeadlineChanges)) return null;
+  if (!readOnly && !isDirectDeadlineMoveBlocked(task, userId, isAdmin, settings)) return null;
   if (!executor || (!settings.restrictExecutorDeadlineChanges && task.authorUserId === userId)) {
     return 'У вас нет права менять срок этой задачи.';
   }
@@ -6175,7 +6190,7 @@ export function TaskJournal({
         ? fromLocalInputValue(getDefaultRevisionDueAtInput(task))
         : undefined;
       if (revisionDueAt) {
-        if (taskSettings.restrictExecutorDeadlineChanges && currentUserId !== null && isTaskExecutorForUser(task, currentUserId)) {
+        if (isDirectDeadlineMoveBlocked(task, currentUserId, isAdminUser, taskSettings)) {
           toast.error(taskSettings.allowExecutorDeadlineChangeRequests
             ? 'Для возврата на доработку запросите новый срок в карточке задачи.'
             : 'Для возврата на доработку нужен новый срок. Запросы переноса отключены.', 'Журнал задач');
@@ -12361,9 +12376,11 @@ function TaskModal({
     requestCardCancellationReason(`Задача «${title}» останется в журнале. Причина сохранится в истории задачи.`);
   const isLockedViewWithEditAccess = Boolean(isReadOnly && canSwitchToEdit);
   const isPersistedDeadlineExecutor = Boolean(state?.task && currentUserId && isTaskExecutorForUser(state.task, currentUserId));
-  const directDeadlineBlocked = Boolean(taskId && currentUserId && taskSettings.restrictExecutorDeadlineChanges &&
-    (isPersistedDeadlineExecutor || form.assigneeUserId === currentUserId ||
-      form.participants?.some((participant) => participant.role === 'assignee' && participant.userId === currentUserId)));
+  const directDeadlineBlocked = Boolean(state?.task && currentUserId && isDirectDeadlineMoveBlocked(
+    state.task, currentUserId, isAdminUser, taskSettings, form.authorUserId,
+    form.assigneeUserId === currentUserId || form.participants?.some((participant) =>
+      participant.role === 'assignee' && participant.userId === currentUserId) === true,
+  ));
   const deadlineTaskIsActive = Boolean(state?.task && isTaskJournalActive(state.task.status));
   const canRequestDeadlineChange = Boolean(deadlineTaskIsActive && state?.task
     && isPersistedDeadlineExecutor && taskSettings.allowExecutorDeadlineChangeRequests

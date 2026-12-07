@@ -2253,6 +2253,8 @@ export interface TaskJournalSettingsDto {
   allowExecutorDeadlineChangeRequests: boolean;
   restrictExecutorDeadlineChanges?: boolean;
   deadlineChangeReviewerUserId?: number | null;
+  deadlineChangeAdminExceptionRoleIds?: number[] | null;
+  canDirectlyMoveSelfAssignedDeadline?: boolean;
   executorCompletionAllowedUserIds: number[];
   requireCompletionApproval?: boolean;
   completionApprovalMode?: 'all' | 'selected' | 'off';
@@ -2425,6 +2427,7 @@ export interface UpdateTaskJournalSettingsRequest {
   allowExecutorDeadlineChangeRequests: boolean;
   restrictExecutorDeadlineChanges?: boolean;
   deadlineChangeReviewerUserId?: number | null;
+  deadlineChangeAdminExceptionRoleIds?: number[] | null;
   executorCompletionAllowedUserIds: number[];
   requireCompletionApproval?: boolean;
   completionApprovalMode?: 'all' | 'selected' | 'off';

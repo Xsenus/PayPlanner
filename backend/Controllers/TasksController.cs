@@ -586,7 +586,7 @@ public class TasksController : ControllerBase
         }
 
         var settings = await GetTaskJournalSettingsAsync(ct);
-        return Ok(CompletionSettingsForViewer(settings, access));
+        return Ok(await SettingsForViewerAsync(settings, access, ct));
     }
 
     [HttpPut("settings")]
@@ -742,6 +742,16 @@ public class TasksController : ControllerBase
         var freshAccess = await GetTaskAccessAsync(ct);
         if (freshAccess is null) return Unauthorized();
         if (!freshAccess.IsAdmin) return Forbid();
+        if (request.DeadlineChangeAdminExceptionRoleIds is { } requestedDeadlineRoles)
+        {
+            if ((await TaskDeadlinePolicy.ResolveTaskAccessAsync(_db, freshAccess.UserId, ct))?.Visibility.IsAdmin != true)
+                return Forbid();
+            var roleIds = requestedDeadlineRoles.Distinct().Order().ToArray();
+            if (roleIds.Any(id => id <= 0) || await TaskDeadlinePolicy.AdministratorRoles(_db)
+                    .CountAsync(role => roleIds.Contains(role.Id), ct) != roleIds.Length)
+                return BadRequest(new { message = "Для исключения переноса срока выберите действующие роли администратора." });
+            await UpsertSystemSettingAsync(TaskDeadlinePolicy.AdminExceptionRolesKey, JsonSerializer.Serialize(roleIds, JsonOptions), now, ct);
+        }
         if (request.OverdueEscalation is { } requestedEscalation)
         {
             if (requestedEscalation.RecipientMode is not ("employee" or "department"))
@@ -822,7 +832,7 @@ public class TasksController : ControllerBase
         await settingsTransaction.CommitAsync(ct);
         await _realtimePublisher.PublishTaskJournalChangedAsync(ct);
 
-        return Ok(CompletionSettingsForViewer(await GetTaskJournalSettingsAsync(ct), freshAccess));
+        return Ok(await SettingsForViewerAsync(await GetTaskJournalSettingsAsync(ct), freshAccess, ct));
     }
 
     [HttpGet("automation/case-control/diagnostics")]
@@ -4551,8 +4561,11 @@ public class TasksController : ControllerBase
         var becameCancelled = !string.Equals(entity.Status, "cancelled", StringComparison.OrdinalIgnoreCase)
             && string.Equals(nextStatus, "cancelled", StringComparison.OrdinalIgnoreCase);
         var requestDueAt = NormalizeUtcInstant(request.DueAt);
-        var deadlineRejection = CheckDirectDeadlineChange(settings, entity.DueAt, requestDueAt,
-            request.ExpectedDueAt, originalExecutorIds.Contains(access.UserId) || requestedExecutorIds.Contains(access.UserId));
+        var deadlinePolicy = CreateDeadlinePolicy(settings);
+        var hasDeadlineException = requestDueAt != entity.DueAt && access.IsAdmin
+            && await deadlinePolicy.HasAdminExceptionAsync(_db, access.UserId, ct);
+        var deadlineRejection = CheckDirectDeadlineChange(deadlinePolicy, entity.DueAt, requestDueAt, request.ExpectedDueAt,
+            deadlinePolicy.RestrictsDirectMove(entity, access.UserId, hasDeadlineException, nextAuthorUserId, requestedExecutorIds.Contains(access.UserId)));
         if (deadlineRejection is not null) return deadlineRejection;
         var revisionDueAtValidation = ValidateRevisionDueAt(nextStatus, requestDueAt, DateTime.UtcNow);
         if (revisionDueAtValidation is not null)
@@ -4863,8 +4876,11 @@ public class TasksController : ControllerBase
         }
 
         var requestedDueAt = request.DueAt.HasValue ? NormalizeUtcInstant(request.DueAt.Value) : entity.DueAt;
-        var deadlineRejection = CheckDirectDeadlineChange(settings, entity.DueAt, requestedDueAt,
-            request.ExpectedDueAt, IsTaskExecutor(entity, access.UserId));
+        var deadlinePolicy = CreateDeadlinePolicy(settings);
+        var hasDeadlineException = requestedDueAt != entity.DueAt && access.IsAdmin
+            && await deadlinePolicy.HasAdminExceptionAsync(_db, access.UserId, ct);
+        var deadlineRejection = CheckDirectDeadlineChange(deadlinePolicy, entity.DueAt, requestedDueAt, request.ExpectedDueAt,
+            deadlinePolicy.RestrictsDirectMove(entity, access.UserId, hasDeadlineException));
         if (deadlineRejection is not null) return deadlineRejection;
         if (requestedDueAt != entity.DueAt
             && !CanFullyModifyTask(
@@ -5228,6 +5244,7 @@ public class TasksController : ControllerBase
             }
             access = await GetTaskAccessAsync(ct);
             if (access is null || (!access.IsAdmin && access.Permission?.CanEdit != true)) return Forbid();
+            if (hasDueAtChange) settings = await GetTaskJournalSettingsAsync(ct);
         }
         var entities = await BuildVisibleTasksQuery(access)
             .Where(task => ids.Contains(task.Id))
@@ -5235,6 +5252,9 @@ public class TasksController : ControllerBase
 
         var updated = 0;
         var deadlineSkipped = 0;
+        var deadlinePolicy = CreateDeadlinePolicy(settings);
+        var hasDeadlineException = hasDueAtChange && access.IsAdmin
+            && await deadlinePolicy.HasAdminExceptionAsync(_db, access.UserId, ct);
         var approvalReviewers = new Dictionary<int, TaskParticipantDraft?>();
         var notifications = new List<(TaskJournalItem Task, IReadOnlyList<string> ChangeLabels, bool BecameCancelled, bool AssigneeChanged, int? PreviousAssigneeUserId, string? PreviousAssigneeName, TaskStatusNotificationOutbox? StatusNotification)>();
         var now = DateTime.UtcNow;
@@ -5266,8 +5286,9 @@ public class TasksController : ControllerBase
             }
 
             var expectedDueAt = request.ExpectedDueAtById?.GetValueOrDefault(entity.Id);
-            if (requestDueAt.HasValue && CheckDirectDeadlineChange(settings, entity.DueAt, requestDueAt.Value,
-                    expectedDueAt, executorIds.Contains(access.UserId)) is not null)
+            if (requestDueAt.HasValue && CheckDirectDeadlineChange(deadlinePolicy, entity.DueAt, requestDueAt.Value, expectedDueAt,
+                    deadlinePolicy.RestrictsDirectMove(entity, access.UserId, hasDeadlineException, entity.AuthorUserId,
+                        assignee is null ? IsTaskExecutor(entity, access.UserId) : assignee.Id == access.UserId)) is not null)
             {
                 deadlineSkipped++;
                 continue;
@@ -7391,7 +7412,7 @@ public class TasksController : ControllerBase
             .Where(item =>
                 item.Key == RestrictExecutorEditingSettingKey ||
                 item.Key == AllowExecutorDeadlineChangeRequestsSettingKey ||
-                item.Key == TaskDeadlinePolicy.RestrictKey || item.Key == TaskDeadlinePolicy.ReviewerKey ||
+                item.Key == TaskDeadlinePolicy.RestrictKey || item.Key == TaskDeadlinePolicy.ReviewerKey || item.Key == TaskDeadlinePolicy.AdminExceptionRolesKey ||
                 item.Key == ExecutorCompletionAllowedUserIdsSettingKey ||
                 item.Key == RequireCompletionApprovalSettingKey ||
                 item.Key == CompletionApprovalModeSettingKey ||
@@ -7468,6 +7489,7 @@ public class TasksController : ControllerBase
             AllowExecutorDeadlineChangeRequests = ParseBoolSetting(settings.GetValueOrDefault(AllowExecutorDeadlineChangeRequestsSettingKey), true),
             RestrictExecutorDeadlineChanges = ParseBoolSetting(settings.GetValueOrDefault(TaskDeadlinePolicy.RestrictKey), false),
             DeadlineChangeReviewerUserId = ParseIntSetting(settings.GetValueOrDefault(TaskDeadlinePolicy.ReviewerKey), 0) is > 0 and var deadlineReviewerId ? deadlineReviewerId : null,
+            DeadlineChangeAdminExceptionRoleIds = ParseUserIdListSetting(settings.GetValueOrDefault(TaskDeadlinePolicy.AdminExceptionRolesKey)),
             ExecutorCompletionAllowedUserIds = ParseUserIdListSetting(settings.GetValueOrDefault(ExecutorCompletionAllowedUserIdsSettingKey)),
             RequireCompletionApproval = completionApprovalMode == "all",
             CompletionApprovalMode = completionApprovalMode,
@@ -10036,15 +10058,19 @@ public class TasksController : ControllerBase
         request.ReviewerDispatchPending = false;
     }
 
-    private static ConflictObjectResult? CheckDirectDeadlineChange(TaskJournalSettingsDto settings, DateTime current,
-        DateTime proposed, DateTime? expected, bool actorIsExecutor)
+    private static TaskDeadlinePolicy CreateDeadlinePolicy(TaskJournalSettingsDto settings) => new(
+        settings.RestrictExecutorDeadlineChanges, settings.AllowExecutorDeadlineChangeRequests,
+        settings.DeadlineChangeReviewerUserId, settings.DeadlineChangeAdminExceptionRoleIds);
+
+    private static ConflictObjectResult? CheckDirectDeadlineChange(TaskDeadlinePolicy policy, DateTime current,
+        DateTime proposed, DateTime? expected, bool requiresRequest)
     {
         if (proposed == current) return null;
         if (expected.HasValue && NormalizeUtcInstant(expected.Value) != current)
             return new ConflictObjectResult(new { message = TaskDeadlinePolicy.StaleMessage, code = "staleDeadline" });
-        if (settings.RestrictExecutorDeadlineChanges && actorIsExecutor)
+        if (requiresRequest)
             return new ConflictObjectResult(new { message = TaskDeadlinePolicy.DirectChangeMessage, code = "deadlineRequestRequired" });
-        if (!expected.HasValue && settings.RestrictExecutorDeadlineChanges)
+        if (!expected.HasValue && policy.Restrict)
             return new ConflictObjectResult(new { message = TaskDeadlinePolicy.StaleMessage, code = "staleDeadline" });
         return null;
     }
@@ -10158,14 +10184,16 @@ public class TasksController : ControllerBase
         => settings.CompletionApprovalMode == "all"
             || (settings.CompletionApprovalMode == "selected" && assigneeIds.Any(settings.CompletionApprovalRequiredUserIds.Contains));
 
-    private static TaskJournalSettingsDto CompletionSettingsForViewer(TaskJournalSettingsDto settings, TaskAccess access)
+    private async Task<TaskJournalSettingsDto> SettingsForViewerAsync(TaskJournalSettingsDto settings, TaskAccess access, CancellationToken ct)
     {
         settings.CompletionApprovalRequiredForCurrentUser = IsCompletionApprovalRequired(settings, [access.UserId]);
         settings.CanCompleteWithoutApproval = CanUseCompletionException(access, settings);
+        settings.CanDirectlyMoveSelfAssignedDeadline = access.IsAdmin && await CreateDeadlinePolicy(settings).HasAdminExceptionAsync(_db, access.UserId, ct);
         if (!access.IsAdmin)
         {
             settings.CompletionApprovalRequiredUserIds = [];
             settings.DeadlineChangeReviewerUserId = null;
+            settings.DeadlineChangeAdminExceptionRoleIds = null;
             settings.OverdueEscalation = null;
             settings.ObserverManagerRoleIds = null;
         }
