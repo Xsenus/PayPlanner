@@ -1440,7 +1440,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         var excel = await ReadRegistryExportAsync(excelFile);
         Assert.Contains("Excel.Sheet", excel);
         Assert.Contains("CASE-001", excel);
-        Assert.Contains("Видимое дело", excel);
+        Assert.Contains("Видимое ДЕЛО", excel);
         Assert.DoesNotContain("Финансовые суммы рассчитаны только по доступным платежам", excel);
         Assert.Contains("05.06.2026 16:00", excel);
         Assert.DoesNotContain("05.06.2026 12:00", excel);
