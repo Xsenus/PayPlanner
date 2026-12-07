@@ -248,8 +248,9 @@ internal sealed class VerifiedSignatureSnapshot : IAsyncDisposable
     private const string OriginalName = "original.pdf";
     private const string CandidateName = "candidate";
     private const uint RenameNoReplace = 1;
-    private const int ObservationFlags = 0x20000 | 0x80000 | 0x800;
-    private const int DirectoryFlags = 0x10000 | ObservationFlags;
+    private static readonly int ObservationFlags =
+        LinuxStorageOpenFlags.NoFollow | LinuxStorageOpenFlags.CloseOnExec | LinuxStorageOpenFlags.NonBlocking;
+    private static readonly int DirectoryFlags = LinuxStorageOpenFlags.DirectoryOnly | ObservationFlags;
 
     private static async Task<bool> RenameLinuxCandidateAsync(SafeFileHandle root, SafeFileHandle directory,
         FileStream content, string sourceName, string identity, long size, string sha256, CancellationToken ct)

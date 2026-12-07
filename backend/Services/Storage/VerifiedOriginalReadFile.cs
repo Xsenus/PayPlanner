@@ -126,9 +126,9 @@ internal sealed class VerifiedOriginalReadFile : FileStream
         if (!OperatingSystem.IsWindows())
         {
             if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64)) return null;
-            // Linux asm-generic fcntl: CLOEXEC, NOFOLLOW, NONBLOCK. Reject final
-            // symlinks and avoid blocking on a substituted FIFO before statx.
-            var unixHandle = new SafeFileHandle(new IntPtr(OpenLinux(path, 0x80000 | 0x20000 | 0x800)), ownsHandle: true);
+            // Reject final symlinks and avoid blocking on a substituted FIFO before statx.
+            var flags = LinuxStorageOpenFlags.CloseOnExec | LinuxStorageOpenFlags.NoFollow | LinuxStorageOpenFlags.NonBlocking;
+            var unixHandle = new SafeFileHandle(new IntPtr(OpenLinux(path, flags)), ownsHandle: true);
             if (!unixHandle.IsInvalid && (allowSharedRead || Flock(unixHandle.DangerousGetHandle().ToInt32(), 6) == 0))
                 return unixHandle; // LOCK_EX|LOCK_NB for exclusive operations
             unixHandle.Dispose();
