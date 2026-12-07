@@ -7891,20 +7891,20 @@ export class ApiService {
     });
   }
 
-  exportCasesRegistryCsv(params?: CasesRegistryQueryParams, selectedIds?: readonly number[]) {
-    return this.exportRegistryFile('csv', params, selectedIds);
+  exportCasesRegistryCsv(params?: CasesRegistryQueryParams, selectedIds?: readonly number[], signal?: AbortSignal) {
+    return this.exportRegistryFile('csv', params, selectedIds, signal);
   }
 
-  exportCasesRegistryExcel(params?: CasesRegistryQueryParams, selectedIds?: readonly number[]) {
-    return this.exportRegistryFile('xls', params, selectedIds);
+  exportCasesRegistryExcel(params?: CasesRegistryQueryParams, selectedIds?: readonly number[], signal?: AbortSignal) {
+    return this.exportRegistryFile('xls', params, selectedIds, signal);
   }
 
-  exportCasesRegistryPdf(params?: CasesRegistryQueryParams, selectedIds?: readonly number[]) {
-    return this.exportRegistryFile('pdf', params, selectedIds);
+  exportCasesRegistryPdf(params?: CasesRegistryQueryParams, selectedIds?: readonly number[], signal?: AbortSignal) {
+    return this.exportRegistryFile('pdf', params, selectedIds, signal);
   }
 
   private async exportRegistryFile(
-    extension: 'csv' | 'xls' | 'pdf', params?: CasesRegistryQueryParams, selectedIds?: readonly number[],
+    extension: 'csv' | 'xls' | 'pdf', params?: CasesRegistryQueryParams, selectedIds?: readonly number[], signal?: AbortSignal,
   ) {
     const token = getAuthToken();
     const route = `/v2/cases/${selectedIds ? 'export-selected' : 'export'}.${extension}`;
@@ -7915,6 +7915,7 @@ export class ApiService {
     const response = await fetch(`${API_BASE_URL}${route}${query}`, {
       method: selectedIds ? 'POST' : 'GET',
       headers,
+      signal,
       body: selectedIds ? JSON.stringify({ ids: selectedIds, sortBy: params?.sortBy, sortDir: params?.sortDir }) : undefined,
     });
 
@@ -7947,10 +7948,11 @@ export class ApiService {
     inactivityRemindersEnabled?: boolean;
     inactivityRemindersDisabledReason?: string;
     isUnderControl?: boolean;
-  }) {
+  }, signal?: AbortSignal) {
     return this.request<{ updated: number; requested: number }>('/v2/cases/bulk-update', {
       method: 'POST',
       body: JSON.stringify(payload),
+      signal,
     });
   }
 
@@ -7970,7 +7972,7 @@ export class ApiService {
 
   async getCaseAccessRequests(options?: { signal?: AbortSignal }) {
     return this.request<ClientCaseAccessRequest[]>('/v2/cases/access-requests', {
-      signal: options?.signal,
+      signal: options?.signal, cache: 'no-store',
     });
   }
 

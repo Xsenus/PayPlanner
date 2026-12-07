@@ -6,11 +6,12 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Archive, ArrowUpDown, Bookmark, Briefcase, ClipboardPlus, Download, Loader2, LockKeyhole, Pencil, Plus, Printer, RefreshCw, Search, Settings2, ShieldAlert, Trash2, UserRound, WalletCards } from 'lucide-react';
 
 import { useAuth } from '../../contexts/AuthContext';
-import { apiService } from '../../services/api';
+import { ApiHttpFailure, apiService } from '../../services/api';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { useDialog } from '../../hooks/useDialog';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
+import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
 import { awaitOwnedUiResult, StaleUiOperationError } from '../../utils/StaleUiOperationError';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
@@ -200,6 +201,10 @@ const CASE_ACTIVITY_FILTER_OPTIONS: Array<{ value: CaseActivityFilter; label: st
 const CASE_REGISTRY_VIEW_STORAGE_KEY = 'pp.cases_registry_views.v1';
 const MAX_REGISTRY_RESPONSIBLES = 500;
 const MAX_REGISTRY_SELECTED_CASES = 500;
+const REGISTRY_READ_TIMEOUT_MS = 30_000;
+const REGISTRY_BULK_UPDATE_TIMEOUT_MS = 30_000;
+const REGISTRY_BULK_REFRESH_MESSAGE = 'Не удалось подтвердить результат массового изменения. Обновите список дел перед повторной попыткой.';
+const REGISTRY_EXPORT_TIMEOUT_MS = 120_000;
 const CASE_REGISTRY_EXPORT_FORMATS = [
   { extension: 'csv', label: 'CSV', method: 'exportCasesRegistryCsv' },
   { extension: 'xls', label: 'Excel', method: 'exportCasesRegistryExcel' },
@@ -487,9 +492,18 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
       ? { ...current, items: update(current.items) }
       : current);
   };
-  const [accessRequests, setAccessRequests] = useState<ClientCaseAccessRequest[]>([]);
-  const [accessRequestsLoading, setAccessRequestsLoading] = useState(false);
-  const [resolvingAccessCaseId, setResolvingAccessCaseId] = useState<number | null>(null);
+  const { scope: accessRequestScope, capture: captureAccessRequests } =
+    useDocumentDeliveryOwner(JSON.stringify([registryScope, canManageCaseAccess]));
+  const [accessRequestsResult, setAccessRequestsResult] = useState<{
+    scope: string; items: ClientCaseAccessRequest[]; loading?: boolean; error?: string;
+  } | null>(null);
+  const [accessRequestsAttempt, setAccessRequestsAttempt] = useState(0);
+  const pendingAccessDecisions = useRef(new Map<number, { scope: string }>());
+  const [resolvingAccess, setResolvingAccess] = useState<{ scope: string; ids: number[] } | null>(null);
+  const currentAccessRequests = accessRequestsResult?.scope === accessRequestScope ? accessRequestsResult : null;
+  const accessRequests = currentAccessRequests?.items ?? [];
+  const accessRequestsLoading = currentAccessRequests?.loading;
+  const accessRequestsError = currentAccessRequests?.error;
   const [responsibles, setResponsibles] = useState<ActResponsible[]>([]);
   const [loadingPage, setLoading] = useState(true);
   const loading = canViewCases && (loadingPage || !currentResult);
@@ -562,6 +576,9 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
   const [savedViews, setSavedViews] = useState<CaseRegistrySavedView[]>(() => loadSavedRegistryViews());
   const [selectedSavedViewId, setSelectedSavedViewId] = useState('');
   const [reloadToken, setReloadToken] = useState(0);
+  const registryReadSequence = useRef(0);
+  const [bulkRefresh, setBulkRefresh] = useState<{ version: number; afterRead: number } | null>(null);
+  const bulkRefreshRequired = bulkRefresh?.version === registryVersion;
   const [selectedCaseIds, setSelectedIds] = useState<number[]>([]);
   const selectedIds = currentResult ? selectedCaseIds : EMPTY_SELECTION;
   const [bulkStatus, setBulkStatus] = useState('');
@@ -627,6 +644,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
   const changePage = (nextPage: number) => setPagination({ filterKey: pageFilterKey, page: nextPage });
 
   const canBulkEditCases = canViewCases && canEditCases;
+  const canRunBulkUpdate = canBulkEditCases && !bulkRefreshRequired && !loading && !registryFiltersPending;
   const canSelectCases = canViewCases && (canEditCases || canExportCases);
   const canExportRegistry = canViewCases && canExportCases;
   const reportScope = JSON.stringify([registryScope, canExportRegistry]);
@@ -642,7 +660,8 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     page, pageSize, search, status, caseScope, activityFilter, caseType, stageFilter, responsibleUserIds, priority,
     from, to, dueFrom, dueTo, createdFrom, createdTo, updatedFrom, updatedTo, textFilters, hearingFrom, hearingTo,
     minFee, maxFee, paymentRanges, sortBy, sortDir, items.map(item => item.id)]));
-  const bulkSaving = bulkActionOwner.busy;
+  const bulkWriteOwner = useDocumentDeliveryOwner(JSON.stringify([registryScope, canBulkEditCases]));
+  const bulkSaving = bulkActionOwner.busy || bulkWriteOwner.busy;
 
   useEffect(() => {
     const closePendingPrint = () => {
@@ -696,68 +715,72 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
 
   useEffect(() => {
     if (!canManageCaseAccess) {
-      setAccessRequests([]);
-      setAccessRequestsLoading(false);
-      return undefined;
+      setAccessRequestsResult(null);
+      return;
     }
-
-    let cancelled = false;
+    const owner = captureAccessRequests();
+    if (!owner) return;
     const controller = new AbortController();
-    setAccessRequestsLoading(true);
-    void apiService.getCaseAccessRequests({ signal: controller.signal })
+    let active = true;
+    const current = () => active && owner.isCurrent();
+    setAccessRequestsResult({ scope: accessRequestScope, items: [], loading: true });
+    void awaitAbortableRequest(controller, signal => apiService.getCaseAccessRequests({ signal }),
+      10_000, 'Запросы доступа не успели загрузиться.')
       .then((result) => {
-        if (!cancelled) {
-          setAccessRequests(result ?? []);
-        }
+        if (current()) setAccessRequestsResult({ scope: accessRequestScope, items: result ?? [] });
       })
-      .catch(() => {
-        if (!cancelled) {
-          setAccessRequests([]);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setAccessRequestsLoading(false);
-        }
+      .catch(error => {
+        if (current()) setAccessRequestsResult({
+          scope: accessRequestScope,
+          items: [],
+          error: extractDisplayErrorMessage(error, 'Не удалось загрузить запросы доступа.'),
+        });
       });
 
     return () => {
-      cancelled = true;
+      active = false;
       controller.abort();
     };
-  }, [canManageCaseAccess, reloadToken]);
+  }, [accessRequestScope, accessRequestsAttempt, canManageCaseAccess, captureAccessRequests, reloadToken]);
 
   useEffect(() => {
     if (!canViewCases || registryFiltersPending) return undefined;
     const owner = captureRegistry();
     if (!owner) return undefined;
     const controller = new AbortController();
-    const isCurrent = () => !controller.signal.aborted && owner.isCurrent();
+    const readSequence = ++registryReadSequence.current;
+    let active = true;
+    const isCurrent = () => active && owner.isCurrent();
     let redirectingToLastPage = false;
     setLoading(true);
     setError(null);
 
     setResult(current => current?.version === registryVersion ? { ...current, statusCounts: undefined } : current);
 
-    void apiService.getCasesV2({
-      ...registryRefinements,
-      includeStatusSummary: true,
-      includeContractNumbers: canViewContracts,
-      search: debouncedSearch || undefined,
-      status: status || undefined,
-      caseType: caseType.trim() || undefined,
-      priority: priority || undefined,
-      from: from || undefined,
-      to: to || undefined,
-      minFee: canViewFinance && minFee ? Number(minFee) : undefined,
-      maxFee: canViewFinance && maxFee ? Number(maxFee) : undefined,
-      scope: caseScope === 'all' ? undefined : caseScope,
-      activity: activityFilter === 'all' ? undefined : activityFilter,
-      sortBy,
-      sortDir,
-      page,
-      pageSize,
-    }, { signal: controller.signal })
+    void awaitAbortableRequest(
+      controller,
+      (signal) => apiService.getCasesV2({
+        ...registryRefinements,
+        includeStatusSummary: true,
+        includeContractNumbers: canViewContracts,
+        search: debouncedSearch || undefined,
+        status: status || undefined,
+        caseType: caseType.trim() || undefined,
+        priority: priority || undefined,
+        from: from || undefined,
+        to: to || undefined,
+        minFee: canViewFinance && minFee ? Number(minFee) : undefined,
+        maxFee: canViewFinance && maxFee ? Number(maxFee) : undefined,
+        scope: caseScope === 'all' ? undefined : caseScope,
+        activity: activityFilter === 'all' ? undefined : activityFilter,
+        sortBy,
+        sortDir,
+        page,
+        pageSize,
+      }, { signal }),
+      REGISTRY_READ_TIMEOUT_MS,
+      'Не удалось дождаться загрузки реестра дел. Нажмите «Обновить».',
+    )
       .then((casesResult) => {
         if (!isCurrent()) return;
         const resultTotal = casesResult.total ?? 0;
@@ -773,6 +796,9 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
           total: resultTotal,
           statusCounts: casesResult.statusCounts ?? undefined,
         });
+        if (Array.isArray(casesResult.items) && Number.isSafeInteger(casesResult.total) && casesResult.total >= 0) {
+          setBulkRefresh(current => current?.version === registryVersion && readSequence > current.afterRead ? null : current);
+        }
         setCanFilterActivity(casesResult.canFilterActivity ?? null);
         if (casesResult.canFilterActivity === false) setActivityFilter('all');
       })
@@ -794,6 +820,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
       });
 
     return () => {
+      active = false;
       controller.abort();
     };
   }, [activityFilter, canViewCases, canViewContracts, canViewFinance, captureRegistry, caseScope, caseType, debouncedSearch, from, maxFee, minFee,
@@ -1021,6 +1048,10 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     sortDir,
   });
 
+  const requestRegistryExport = (format: CaseRegistryExportFormat, selected?: readonly number[]) =>
+    awaitAbortableRequest(new AbortController(), (signal) => apiService[format.method](buildRegistryQueryParams(), selected, signal),
+      REGISTRY_EXPORT_TIMEOUT_MS, `Не удалось дождаться выгрузки в ${format.label}. Повторите попытку.`);
+
   const exportRegistry = async (format: CaseRegistryExportFormat) => {
     const operation = canExportRegistry && !loading && !registryFiltersPending
       ? registryExportOwners[format.extension].begin() : null;
@@ -1028,7 +1059,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     setError(null);
     try {
       const { blob, fileName } = await awaitOwnedUiResult(
-        () => apiService[format.method](buildRegistryQueryParams()), operation.isCurrent,
+        () => requestRegistryExport(format), operation.isCurrent,
       );
       if (!operation.isCurrent()) return;
       downloadBlob(fileName || `cases-registry.${format.extension}`, blob);
@@ -1094,20 +1125,35 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
   };
 
   const resolveAccessRequest = async (request: ClientCaseAccessRequest, grant: boolean) => {
-    setResolvingAccessCaseId(request.clientCaseId);
+    const operation = canManageCaseAccess && accessRequests.includes(request) ? captureAccessRequests() : null;
+    if (!operation) return;
+    const caseId = request.clientCaseId;
+    if (pendingAccessDecisions.current.get(caseId)?.scope === accessRequestScope) return;
+    const decision = { scope: accessRequestScope };
+    pendingAccessDecisions.current.set(caseId, decision);
+    setResolvingAccess(current => ({
+      scope: accessRequestScope,
+      ids: [...(current?.scope === accessRequestScope ? current.ids : []), caseId],
+    }));
     setError(null);
     setNotice(null);
     try {
       await apiService.resolveCaseAccessRequest(request.clientCaseId, { grant });
-      setAccessRequests((current) => current.filter((item) => item.clientCaseId !== request.clientCaseId));
+      if (!operation.isCurrent()) return;
+      setAccessRequestsResult(current => current?.scope === accessRequestScope
+        ? { ...current, items: current.items.filter(item => item.clientCaseId !== request.clientCaseId) }
+        : current);
       setNotice(grant
         ? `Доступ к делу «${request.title || request.caseNumber || request.clientCaseId}» открыт.`
         : `Запрос доступа к делу «${request.title || request.caseNumber || request.clientCaseId}» отклонен.`);
       setReloadToken((value) => value + 1);
     } catch (err) {
-      setError(extractDisplayErrorMessage(err, 'Не удалось обработать запрос доступа к делу.'));
+      if (operation.isCurrent()) setError(extractDisplayErrorMessage(err, 'Не удалось обработать запрос доступа к делу.'));
     } finally {
-      setResolvingAccessCaseId(null);
+      if (pendingAccessDecisions.current.get(caseId) === decision) pendingAccessDecisions.current.delete(caseId);
+      if (operation.isCurrent()) setResolvingAccess(current => current?.scope === accessRequestScope
+        ? { ...current, ids: current.ids.filter(id => id !== caseId) }
+        : current);
     }
   };
 
@@ -1125,9 +1171,12 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     if (!operation) return;
     setError(null);
     try {
-      const result = await awaitOwnedUiResult(() => apiService.getCasesV2({
-        ...buildRegistryQueryParams(), page: 1, pageSize: 1, includeSelectionIds: true,
-      }), operation.isCurrent);
+      const params = { ...buildRegistryQueryParams(), page: 1, pageSize: 1, includeSelectionIds: true };
+      const result = await awaitOwnedUiResult(
+        () => awaitAbortableRequest(new AbortController(), (signal) => apiService.getCasesV2(params, { signal }),
+          REGISTRY_READ_TIMEOUT_MS, 'Не удалось дождаться выбора всех дел. Повторите попытку.'),
+        operation.isCurrent,
+      );
       const ids = result.selectionIds;
       if (!ids || ids.length !== result.total || ids.length > MAX_REGISTRY_SELECTED_CASES
         || new Set(ids).size !== ids.length || ids.some(id => !Number.isSafeInteger(id) || id <= 0)) {
@@ -1155,17 +1204,25 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
   };
 
   const runBulkCaseUpdate = async (payload: Parameters<typeof apiService.bulkUpdateCases>[0], kind: 'apply' | 'archive' | 'one') => {
-    const operation = canBulkEditCases ? bulkActionOwner.begin(kind) : null;
-    if (!operation) return;
+    if (!canRunBulkUpdate || bulkSaving) return;
+    const operation = bulkActionOwner.capture();
+    const write = operation ? bulkWriteOwner.begin(kind) : null;
+    if (!operation || !write) return;
     setError(null);
     setNotice(null);
+    const controller = new AbortController();
+    const requireRegistryRefresh = () => setBulkRefresh({ version: registryVersion, afterRead: registryReadSequence.current });
     try {
-      const result = await awaitOwnedUiResult(() => apiService.bulkUpdateCases(payload), operation.isCurrent);
+      const result = await awaitAbortableRequest(controller, signal => apiService.bulkUpdateCases(payload, signal),
+        REGISTRY_BULK_UPDATE_TIMEOUT_MS, REGISTRY_BULK_REFRESH_MESSAGE);
+      if (!write.isCurrent()) return;
       const expected = new Set(payload.ids).size;
       if (!result || !Number.isSafeInteger(result.updated) || result.updated < 1 || result.updated > expected
         || !Number.isSafeInteger(result.requested) || result.requested !== expected) {
-        throw new Error('Не удалось подтвердить результат массового изменения. Обновите список дел перед повторной попыткой.');
+        requireRegistryRefresh();
+        return;
       }
+      if (!operation.isCurrent()) return;
       if (kind === 'one') {
         setSelectedIds(current => current.filter(id => id !== payload.ids[0]));
         setNotice('Дело отправлено в архив.');
@@ -1185,8 +1242,14 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
       }
       setReloadToken(value => value + 1);
     } catch (err) {
-      if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) setError(extractDisplayErrorMessage(err, 'Не удалось выполнить групповое изменение дел.'));
-    } finally { operation.finish(); }
+      if (!write.isCurrent()) return;
+      if (controller.signal.aborted || err instanceof TypeError || err instanceof SyntaxError
+        || (err instanceof ApiHttpFailure && (err.status === 408 || err.status >= 500))) {
+        requireRegistryRefresh();
+      } else if (operation.isCurrent()) {
+        setError(extractDisplayErrorMessage(err, 'Не удалось выполнить групповое изменение дел.'));
+      }
+    } finally { write.finish(); }
   };
 
   const normalizedBulkReminderReason = bulkReminderReason.trim();
@@ -1273,7 +1336,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     setError(null);
     try {
       const { blob, fileName } = await awaitOwnedUiResult(
-        () => apiService[format.method](buildRegistryQueryParams(), selectedIds), operation.isCurrent,
+        () => requestRegistryExport(format, selectedIds), operation.isCurrent,
       );
       downloadBlob(fileName || `cases-registry-selected.${format.extension}`, blob);
     } catch (err) {
@@ -1535,7 +1598,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
               <button
                 type="button"
                 onClick={() => void archiveCase(item.id)}
-                disabled={bulkSaving || item.status === 'Closed'}
+                disabled={!canRunBulkUpdate || bulkSaving || item.status === 'Closed'}
                 aria-label="В архив"
                 title="В архив"
                 className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-amber-200 text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50">
@@ -2015,7 +2078,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
           </div>
         </div>
 
-        {canManageCaseAccess && (accessRequestsLoading || accessRequests.length > 0) ? (
+        {canManageCaseAccess && (accessRequestsLoading || accessRequestsError || accessRequests.length > 0) ? (
           <section className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 shadow-sm">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <div>
@@ -2023,15 +2086,24 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
                   <LockKeyhole className="h-4 w-4" />
                   Запросы доступа к скрытым делам
                 </div>
-                <div className="mt-1 text-xs text-amber-800">
-                  {accessRequestsLoading ? 'Проверяем ожидающие запросы...' : `Ожидает решения: ${accessRequests.length}`}
-                </div>
+                {accessRequestsError ? (
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-amber-900">
+                    <p role="alert">{accessRequestsError}</p>
+                    <button type="button" onClick={() => setAccessRequestsAttempt(value => value + 1)}
+                      className="font-semibold underline">Обновить запросы доступа</button>
+                  </div>
+                ) : (
+                  <div className="mt-1 text-xs text-amber-800">
+                    {accessRequestsLoading ? 'Проверяем ожидающие запросы...' : `Ожидает решения: ${accessRequests.length}`}
+                  </div>
+                )}
               </div>
             </div>
             {accessRequests.length > 0 ? (
               <div className="mt-3 grid gap-3 xl:grid-cols-2">
                 {accessRequests.map((request) => {
                   const caseLabel = request.caseNumber ? `№ ${request.caseNumber}` : `#${request.clientCaseId}`;
+                  const resolving = resolvingAccess?.scope === accessRequestScope && resolvingAccess.ids.includes(request.clientCaseId);
                   return (
                     <article key={request.clientCaseId} className="rounded-lg border border-amber-200 bg-white p-3">
                       <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
@@ -2060,14 +2132,14 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
                           <button
                             type="button"
                             onClick={() => void resolveAccessRequest(request, true)}
-                            disabled={resolvingAccessCaseId === request.clientCaseId}
+                            disabled={resolving}
                             className="h-9 rounded-lg bg-emerald-600 px-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
                             Разрешить
                           </button>
                           <button
                             type="button"
                             onClick={() => void resolveAccessRequest(request, false)}
-                            disabled={resolvingAccessCaseId === request.clientCaseId}
+                            disabled={resolving}
                             className="h-9 rounded-lg border border-rose-200 bg-rose-50 px-3 text-sm font-medium text-rose-700 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50">
                             Отклонить
                           </button>
@@ -2203,7 +2275,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
                   <button
                     type="button"
                     onClick={() => void applyBulkUpdate()}
-                    disabled={bulkSaving || !canApplyBulkUpdate}
+                    disabled={!canRunBulkUpdate || bulkSaving || !canApplyBulkUpdate}
                     className="h-10 rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">
                     {bulkSaving ? 'Сохраняем...' : 'Применить'}
                   </button>
@@ -2223,7 +2295,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
                 <button
                   type="button"
                   onClick={() => void archiveSelectedCases()}
-                  disabled={bulkSaving || selectedIds.length === 0}
+                  disabled={!canRunBulkUpdate || bulkSaving || selectedIds.length === 0}
                   className="h-10 rounded-lg border border-amber-200 bg-amber-50 px-4 text-sm font-medium text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50">
                   В архив
                 </button>
@@ -2239,6 +2311,9 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
           </div>
         ) : null}
 
+        {bulkRefreshRequired ? (
+          <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">{REGISTRY_BULK_REFRESH_MESSAGE}</div>
+        ) : null}
         {error ? (
           <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div>
         ) : null}
@@ -2503,7 +2578,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
                 type="button"
                 role="menuitem"
                 onClick={() => runContextMenuAction(() => void archiveCase(caseContextMenu.item.id))}
-                disabled={bulkSaving || caseContextMenu.item.status === 'Closed'}
+                disabled={!canRunBulkUpdate || bulkSaving || caseContextMenu.item.status === 'Closed'}
                 className="flex w-full items-center gap-2 px-3 py-2 text-left text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50">
                 <Archive className="h-4 w-4" /> В архив
               </button>

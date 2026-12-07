@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using PayPlanner.Api.Data;
 using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
@@ -21,10 +22,10 @@ public partial class CasesV2Controller
         IQueryable<ClientCaseContract>? contractLinks, string? contractNumber, string? sortBy, string? sortDir)
     {
         if (contractLinks is null) return cases;
-        if (contractNumber?.Trim() is { Length: > 0 } number)
+        if (contractNumber?.Trim().ToLowerInvariant() is { Length: > 0 } number)
         {
             cases = cases.Where(item => contractLinks.Any(link =>
-                link.ClientCaseId == item.Id && link.Contract.Number.Contains(number)));
+                link.ClientCaseId == item.Id && CaseSearchText.Lower(link.Contract.Number)!.Contains(number)));
         }
         if (!string.Equals(sortBy, "contractNumber", StringComparison.OrdinalIgnoreCase)) return cases;
 
