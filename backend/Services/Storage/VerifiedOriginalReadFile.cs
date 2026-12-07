@@ -121,14 +121,16 @@ internal sealed class VerifiedOriginalReadFile : FileStream
         }
     }
 
+    private static readonly int LinuxObservationFlags =
+        LinuxStorageOpenFlags.CloseOnExec | LinuxStorageOpenFlags.NoFollow | LinuxStorageOpenFlags.NonBlocking;
+
     private static SafeFileHandle? Open(string path, bool allowSharedRead = false)
     {
         if (!OperatingSystem.IsWindows())
         {
             if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64)) return null;
             // Reject final symlinks and avoid blocking on a substituted FIFO before statx.
-            var flags = LinuxStorageOpenFlags.CloseOnExec | LinuxStorageOpenFlags.NoFollow | LinuxStorageOpenFlags.NonBlocking;
-            var unixHandle = new SafeFileHandle(new IntPtr(OpenLinux(path, flags)), ownsHandle: true);
+            var unixHandle = new SafeFileHandle(new IntPtr(OpenLinux(path, LinuxObservationFlags)), ownsHandle: true);
             if (!unixHandle.IsInvalid && (allowSharedRead || Flock(unixHandle.DangerousGetHandle().ToInt32(), 6) == 0))
                 return unixHandle; // LOCK_EX|LOCK_NB for exclusive operations
             unixHandle.Dispose();
