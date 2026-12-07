@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
+using static PayPlanner.Api.Services.Storage.LinuxStorageOpenFlags;
 
 namespace PayPlanner.Api.Services.Storage;
 
@@ -10,10 +11,7 @@ namespace PayPlanner.Api.Services.Storage;
 internal sealed class LinuxLocalCopy(SafeFileHandle directory, string directoryPath, string directoryIdentity,
     FileStream output) : IAsyncDisposable
 {
-    private const int OpenDirectory = 0x10000;
-    private const int NoFollow = 0x20000;
-    private const int CloseOnExec = 0x80000;
-    private const int AnonymousFile = 0x410000;
+    private const int AnonymousFile = 0x400000;
     private const int ReadWrite = 2;
     private const int KeepSize = 1;
     private const int AtCurrentDirectory = -100;
@@ -27,14 +25,14 @@ internal sealed class LinuxLocalCopy(SafeFileHandle directory, string directoryP
         if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64)
             || !Directory.Exists("/proc/self/fd")) return null;
 
-        var directory = new SafeFileHandle((IntPtr)Open(directoryPath, OpenDirectory | NoFollow | CloseOnExec), ownsHandle: true);
+        var directory = new SafeFileHandle((IntPtr)Open(directoryPath, DirectoryOnly | NoFollow | CloseOnExec), ownsHandle: true);
         SafeFileHandle? file = null;
         var handedOff = false;
         try
         {
             var identity = StorageStageRootIdentity.ObserveDescriptor(directory);
             if (identity is null || StorageStageRootIdentity.Observe(directoryPath) != identity) return null;
-            var descriptor = OpenAt(directory, ".", AnonymousFile | ReadWrite | CloseOnExec, 0x1b6); // 0666, subject to umask
+            var descriptor = OpenAt(directory, ".", AnonymousFile | DirectoryOnly | ReadWrite | CloseOnExec, 0x1b6); // 0666, subject to umask
             if (descriptor < 0)
             {
                 var error = Marshal.GetLastPInvokeError();

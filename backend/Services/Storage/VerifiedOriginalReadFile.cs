@@ -159,16 +159,17 @@ internal sealed class VerifiedOriginalReadFile : FileStream
     {
         if (!OperatingSystem.IsLinux()) return false;
         var directoryPath = Path.GetDirectoryName(candidate)!;
-        using var directory = new SafeFileHandle(new IntPtr(OpenLinux(directoryPath, 0x10000 | 0x20000 | 0x80000)), ownsHandle: true);
+        var directoryFlags = LinuxStorageOpenFlags.DirectoryOnly | LinuxStorageOpenFlags.NoFollow | LinuxStorageOpenFlags.CloseOnExec;
+        using var directory = new SafeFileHandle(new IntPtr(OpenLinux(directoryPath, directoryFlags)), ownsHandle: true);
         var directoryIdentity = StorageStageRootIdentity.ObserveDescriptor(directory);
         if (directoryIdentity is null || !MatchesDirectory()) return false;
         var fd = directory.DangerousGetHandle().ToInt32();
-        using var handle = new SafeFileHandle(new IntPtr(OpenAt(fd, DeletionCandidateName, 0x80000 | 0x20000 | 0x800)), ownsHandle: true);
+        using var handle = new SafeFileHandle(new IntPtr(OpenAt(fd, DeletionCandidateName, LinuxObservationFlags)), ownsHandle: true);
         if (handle.IsInvalid || Flock(handle.DangerousGetHandle().ToInt32(), 6) != 0
             || StorageStageFileIdentity.Observe(handle) != identity) return false;
         await using var file = new FileStream(handle, FileAccess.Read, 81920, isAsync: false);
         if (!await MatchesAsync(file, identity, size, sha256, ct).ConfigureAwait(false)) return false;
-        using var current = new SafeFileHandle(new IntPtr(OpenAt(fd, DeletionCandidateName, 0x80000 | 0x20000 | 0x800)), ownsHandle: true);
+        using var current = new SafeFileHandle(new IntPtr(OpenAt(fd, DeletionCandidateName, LinuxObservationFlags)), ownsHandle: true);
         if (StorageStageFileIdentity.Observe(current) != identity || !MatchesDirectory()) return false;
         return UnlinkAt(fd, DeletionCandidateName, 0) == 0;
 
@@ -184,14 +185,16 @@ internal sealed class VerifiedOriginalReadFile : FileStream
         }
     }
 
+    private static readonly int LinuxObservationFlags =
+        LinuxStorageOpenFlags.CloseOnExec | LinuxStorageOpenFlags.NoFollow | LinuxStorageOpenFlags.NonBlocking;
+
     private static SafeFileHandle? Open(string path, bool allowSharedRead = false)
     {
         if (!OperatingSystem.IsWindows())
         {
             if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64)) return null;
-            // Linux asm-generic fcntl: CLOEXEC, NOFOLLOW, NONBLOCK. Reject final
-            // symlinks and avoid blocking on a substituted FIFO before statx.
-            var unixHandle = new SafeFileHandle(new IntPtr(OpenLinux(path, 0x80000 | 0x20000 | 0x800)), ownsHandle: true);
+            // Reject final symlinks and avoid blocking on a substituted FIFO before statx.
+            var unixHandle = new SafeFileHandle(new IntPtr(OpenLinux(path, LinuxObservationFlags)), ownsHandle: true);
             if (!unixHandle.IsInvalid && (allowSharedRead || Flock(unixHandle.DangerousGetHandle().ToInt32(), 6) == 0))
                 return unixHandle; // LOCK_EX|LOCK_NB for exclusive operations
             unixHandle.Dispose();
