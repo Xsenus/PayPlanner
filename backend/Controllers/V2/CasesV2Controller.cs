@@ -1473,29 +1473,29 @@ public partial class CasesV2Controller : ControllerBase
 
     private static IQueryable<ClientCase> ApplyRegistryTextFilters(IQueryable<ClientCase> query, CaseRegistryRefinements filters)
     {
-        if (filters.CaseNumber?.Trim() is { Length: > 0 } number)
+        if (filters.CaseNumber?.Trim().ToLowerInvariant() is { Length: > 0 } number)
         {
-            query = query.Where(item => item.CaseNumber.Contains(number));
+            query = query.Where(item => CaseSearchText.Lower(item.CaseNumber)!.Contains(number));
         }
-        if (filters.CaseTitle?.Trim() is { Length: > 0 } title)
+        if (filters.CaseTitle?.Trim().ToLowerInvariant() is { Length: > 0 } title)
         {
-            query = query.Where(item => item.Title.Contains(title));
+            query = query.Where(item => CaseSearchText.Lower(item.Title)!.Contains(title));
         }
-        if (filters.ClientName?.Trim() is { Length: > 0 } client)
+        if (filters.ClientName?.Trim().ToLowerInvariant() is { Length: > 0 } client)
         {
             query = query.Where(item =>
-                (item.Client != null && item.Client.Name.Contains(client)) ||
+                (item.Client != null && CaseSearchText.Lower(item.Client.Name)!.Contains(client)) ||
                 (item.LegalEntity != null &&
-                    (item.LegalEntity.ShortName.Contains(client) ||
-                        (item.LegalEntity.FullName != null && item.LegalEntity.FullName.Contains(client)))));
+                    (CaseSearchText.Lower(item.LegalEntity.ShortName)!.Contains(client) ||
+                        (item.LegalEntity.FullName != null && CaseSearchText.Lower(item.LegalEntity.FullName)!.Contains(client)))));
         }
-        if (filters.CourtName?.Trim() is { Length: > 0 } court)
+        if (filters.CourtName?.Trim().ToLowerInvariant() is { Length: > 0 } court)
         {
-            query = query.Where(item => item.CourtName.Contains(court));
+            query = query.Where(item => CaseSearchText.Lower(item.CourtName)!.Contains(court));
         }
-        if (filters.CourtCaseNumber?.Trim() is { Length: > 0 } courtNumber)
+        if (filters.CourtCaseNumber?.Trim().ToLowerInvariant() is { Length: > 0 } courtNumber)
         {
-            query = query.Where(item => item.CourtCaseNumber.Contains(courtNumber));
+            query = query.Where(item => CaseSearchText.Lower(item.CourtCaseNumber)!.Contains(courtNumber));
         }
         return query;
     }

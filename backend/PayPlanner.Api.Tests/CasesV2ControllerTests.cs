@@ -1216,19 +1216,21 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
                 .UseNpgsql(database.ConnectionString).Options);
         var owner = await CreateUserAsync(db, "owner@example.test", "Сотрудник");
         var stranger = await CreateUserAsync(db, "stranger@example.test", "Другой сотрудник");
-        var ownClient = new Client { Name = "Свой клиент", IsActive = true, ResponsibleUserId = owner.Id };
+        var ownClient = new Client { Name = "СВОЙ КЛИЕНТ ЁЛКА", IsActive = true, ResponsibleUserId = owner.Id };
         var otherClient = new Client { Name = "Другой клиент", IsActive = true, ResponsibleUserId = stranger.Id };
         var day = new DateOnly(2026, 11, 17);
         var startOfDay = day.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
         const string stage = "Подготовка";
         ClientCase Case(string number, DateTime? due, string currentStage = stage, Client? client = null,
-            ClientCaseStatus status = ClientCaseStatus.Open, string title = "Проверка фильтра") => new()
+            ClientCaseStatus status = ClientCaseStatus.Open, string title = "ПРОВЕРКА ФИЛЬТРА ЁЛКА") => new()
             {
                 CaseNumber = number,
                 Title = title,
                 Client = client ?? ownClient,
                 ResponsibleUserId = (client ?? ownClient).ResponsibleUserId,
                 Status = status,
+                CourtName = "СУД ЁЛКА",
+                CourtCaseNumber = "ЁЛКА-222",
                 Stage = currentStage,
                 DueDate = due,
             };
@@ -1267,6 +1269,27 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal(["AFTER-DAY", "FILTER-FIRST", "FILTER-LAST"], await ReadAsync($"{common}&dueFrom=2026-11-17", 3));
         Assert.Equal(["BEFORE-DAY", "FILTER-FIRST", "FILTER-LAST"], await ReadAsync($"{common}&dueTo=2026-11-17", 3));
         Assert.Equal(["AFTER-DAY", "BEFORE-DAY", "FILTER-FIRST", "FILTER-LAST"], await ReadAsync($"{common}&dueTo=9999-12-31", 4));
+
+        var textFilters = new[]
+        {
+            (Name: "caseNumber", Value: "filter-"),
+            (Name: "caseTitle", Value: "проверка фильтра ёлка"),
+            (Name: "clientName", Value: "свой клиент ёлка"),
+            (Name: "courtName", Value: "суд ёлка"),
+            (Name: "courtCaseNumber", Value: "ёлка-222"),
+        };
+        foreach (var (name, value) in textFilters)
+        {
+            var query = $"{filtered}&{name}={Uri.EscapeDataString(value)}";
+            Assert.Equal(["FILTER-FIRST", "FILTER-LAST"], await ReadAsync(query, 2));
+            using var selected = await client.GetAsync($"/api/v2/cases?{query}&includeSelectionIds=true");
+            Assert.Equal(HttpStatusCode.OK, selected.StatusCode);
+            using var selection = JsonDocument.Parse(await selected.Content.ReadAsStringAsync());
+            Assert.Equal(2, selection.RootElement.GetProperty("selectionIds").GetArrayLength());
+            using var csv = await client.GetAsync($"/api/v2/cases/export.csv?{query}");
+            Assert.Equal(HttpStatusCode.OK, csv.StatusCode);
+            AssertMatchingReport(await csv.Content.ReadAsStringAsync());
+        }
 
         foreach (var route in new[] { "export.csv", "export.xls", "print" })
         {
