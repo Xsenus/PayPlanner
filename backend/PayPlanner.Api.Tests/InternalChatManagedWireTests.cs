@@ -1,10 +1,12 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Controllers;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Responses;
+using PayPlanner.Api.Services.Storage;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
@@ -62,7 +64,14 @@ public sealed class InternalChatManagedWireTests
     [InlineData("lost-ack")]
     [InlineData("low-quota")]
     [InlineData("unknown-quota")]
-    public async Task RealHttpChatYandexCopiesResumeFrozenAggregateAcrossRestart(string failure)
+    public Task RealHttpChatYandexCopiesResumeFrozenAggregateAcrossRestart(string failure)
+        => VerifyFrozenAggregateAcrossRestartAsync(failure, crashAfterRemoteCommit: false);
+
+    [Fact]
+    public Task RealHttpChatWorkerCrashAfterReplicaCommitRecoversWithoutRepeatingUpload()
+        => VerifyFrozenAggregateAcrossRestartAsync("normal", crashAfterRemoteCommit: true);
+
+    private static async Task VerifyFrozenAggregateAcrossRestartAsync(string failure, bool crashAfterRemoteCommit)
     {
         await using var endpoint = await LoopbackYandexDiskEndpoint.StartAsync();
         await using var runtime = await SyntheticWritableBackendProcess.StartAsync(workerEnabled: true,
@@ -98,7 +107,10 @@ public sealed class InternalChatManagedWireTests
             if (failure is "low-quota" or "unknown-quota") Assert.Empty(await db.StorageObjects.ToArrayAsync());
         }
         Assert.Equal(0, endpoint.PutAttempts);
-        await runtime.RestartAsync(TimeSpan.Zero);
+        if (crashAfterRemoteCommit)
+            await VerifyReplicaCrashRecoveryAsync();
+        else
+            await runtime.RestartAsync(TimeSpan.Zero);
         endpoint.TotalCapacityBytes = 10 * 1024 * 1024;
         endpoint.FailCapacity = false;
         if (failure is "low-quota" or "unknown-quota")
@@ -113,18 +125,21 @@ public sealed class InternalChatManagedWireTests
             var page = (await discovery.Content.ReadFromJsonAsync<PayPlanner.Api.Services.Storage.InternalChatSendDiscoveryResult>())!;
             Assert.Equal(key, Assert.Single(page.Items).ClientRequestId);
         }
-        endpoint.FailNextPutAfterCommit = failure == "lost-ack";
-        for (var retry = 0; retry < 5; retry++)
+        if (!crashAfterRemoteCommit)
         {
-            await using (var due = runtime.OpenDatabase())
+            endpoint.FailNextPutAfterCommit = failure == "lost-ack";
+            for (var retry = 0; retry < 5; retry++)
             {
-                var now = DateTime.UtcNow.AddSeconds(-1);
-                await due.StorageOperations.Where(item => item.Status != StorageOperationStatuses.Succeeded && item.Status != StorageOperationStatuses.DeadLetter)
-                    .ExecuteUpdateAsync(set => set.SetProperty(item => item.NextAttemptAt, now));
+                await using (var due = runtime.OpenDatabase())
+                {
+                    var now = DateTime.UtcNow.AddSeconds(-1);
+                    await due.StorageOperations.Where(item => item.Status != StorageOperationStatuses.Succeeded && item.Status != StorageOperationStatuses.DeadLetter)
+                        .ExecuteUpdateAsync(set => set.SetProperty(item => item.NextAttemptAt, now));
+                }
+                Assert.Equal(0, (await runtime.RunOwnedYandexWorkerAsync()).DeadLettered);
+                await using var proof = runtime.OpenDatabase();
+                if (await proof.StorageReplicas.CountAsync(item => item.Status == StorageReplicaStatuses.Available) == 4) break;
             }
-            Assert.Equal(0, (await runtime.RunOwnedYandexWorkerAsync()).DeadLettered);
-            await using var proof = runtime.OpenDatabase();
-            if (await proof.StorageReplicas.CountAsync(item => item.Status == StorageReplicaStatuses.Available) == 4) break;
         }
         InternalChatMessageDto message;
         using (var resumed = await runtime.Client.PostAsync(prefix + $"/sends/{key}/resume", null))
@@ -135,6 +150,7 @@ public sealed class InternalChatManagedWireTests
             message = Assert.IsType<InternalChatMessageDto>(state.Message);
             Assert.Equal(2, message.Attachments.Count);
         }
+        Assert.Equal(new[] { "first.txt", "second.txt" }, message.Attachments.Select(item => item.FileName).Order());
         foreach (var attachment in message.Attachments)
         {
             var index = attachment.FileName == "first.txt" ? 0 : 1;
@@ -160,6 +176,104 @@ public sealed class InternalChatManagedWireTests
             Assert.Equal(4, await db.StorageReplicas.CountAsync(item => item.Status == StorageReplicaStatuses.Available));
         }
         runtime.AssertNoServerErrors();
+
+        async Task VerifyReplicaCrashRecoveryAsync()
+        {
+            StorageOperation interrupted;
+            string committedPath;
+            byte[] committedBytes;
+            endpoint.BlockPutAcknowledgement = true;
+            var worker = runtime.RunOwnedYandexWorkerAsync();
+            try
+            {
+                await endpoint.PutCommitted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(1, endpoint.PutCount);
+                Assert.Equal(1, endpoint.PutAttempts);
+                await using (var before = runtime.OpenDatabase())
+                {
+                    var operations = await before.StorageOperations.AsNoTracking()
+                        .Where(item => item.OperationType == StorageOperationTypes.Replicate && item.ProviderKey == "yandex-disk").ToArrayAsync();
+                    Assert.Equal(2, operations.Length);
+                    interrupted = Assert.Single(operations, item => item.Status == StorageOperationStatuses.Running);
+                    Assert.Single(operations, item => item.Status == StorageOperationStatuses.Pending);
+                    Assert.False(string.IsNullOrWhiteSpace(interrupted.LeaseOwner));
+                    Assert.True(interrupted.LeaseExpiresAt > DateTime.UtcNow);
+                    Assert.Null(interrupted.CompletedAt);
+                    var replica = await before.StorageReplicas.AsNoTracking().SingleAsync(item =>
+                        item.StorageObjectGenerationId == interrupted.StorageObjectGenerationId && item.ProviderKey == "yandex-disk");
+                    Assert.Equal(StorageReplicaStatuses.Pending, replica.Status);
+                    committedPath = RelativeYandexPath(replica);
+                    committedBytes = endpoint.GetBytes(committedPath);
+                    Assert.Equal(replica.Sha256, Convert.ToHexString(SHA256.HashData(committedBytes)).ToLowerInvariant());
+                    Assert.Empty(await before.InternalChatMessages.ToArrayAsync());
+                }
+
+                Assert.False(worker.IsCompleted);
+                await runtime.RestartAsync(TimeSpan.Zero);
+                await Assert.ThrowsAsync<HttpRequestException>(() => worker);
+            }
+            finally
+            {
+                endpoint.BlockPutAcknowledgement = false;
+                endpoint.ReleasePutAcknowledgement.TrySetResult(true);
+            }
+
+            // The other attachment can finish while the interrupted lease remains active.
+            Assert.Equal(new StorageOperationBatchResult(1, 1, 0, 0, 0), await runtime.RunOwnedYandexWorkerAsync());
+            Assert.Equal(2, endpoint.PutCount);
+            Assert.Equal(2, endpoint.PutAttempts);
+            await using (var due = runtime.OpenDatabase())
+            {
+                var row = due.StorageOperations.Where(item => item.Id == interrupted.Id);
+                var retained = await row.AsNoTracking().SingleAsync();
+                Assert.Equal(StorageOperationStatuses.Running, retained.Status);
+                Assert.Equal(interrupted.LeaseOwner, retained.LeaseOwner);
+                Assert.Equal(interrupted.LeaseExpiresAt, retained.LeaseExpiresAt);
+                Assert.Equal(interrupted.PayloadJson, retained.PayloadJson);
+                Assert.True(retained.LeaseExpiresAt > DateTime.UtcNow);
+                Assert.Null(retained.CompletedAt);
+                Assert.Empty(await due.InternalChatMessages.ToArrayAsync());
+                Assert.Empty(await due.InternalChatAttachments.ToArrayAsync());
+                Assert.Empty(await due.StorageProductBindings.ToArrayAsync());
+                var expired = DateTime.UtcNow.AddSeconds(-1);
+                Assert.Equal(1, await row.Where(item => item.Status == StorageOperationStatuses.Running && item.LeaseOwner == retained.LeaseOwner)
+                    .ExecuteUpdateAsync(set => set.SetProperty(item => item.LeaseExpiresAt, expired)));
+            }
+
+            // Recovery has to verify the committed copy even when a new upload link is unavailable.
+            endpoint.FailUploadLink = true;
+            try
+            {
+                Assert.Equal(new StorageOperationBatchResult(1, 1, 0, 0, 0), await runtime.RunOwnedYandexWorkerAsync());
+            }
+            finally
+            {
+                endpoint.FailUploadLink = false;
+            }
+            Assert.Equal(2, endpoint.PutCount);
+            Assert.Equal(2, endpoint.PutAttempts);
+            Assert.Equal(committedBytes, endpoint.GetBytes(committedPath));
+            await using var recovered = runtime.OpenDatabase();
+            var completed = await recovered.StorageOperations.AsNoTracking().SingleAsync(item => item.Id == interrupted.Id);
+            Assert.Equal(StorageOperationStatuses.Succeeded, completed.Status);
+            Assert.Equal(interrupted.PayloadJson, completed.PayloadJson);
+            Assert.Null(completed.LeaseOwner);
+            Assert.Null(completed.LeaseExpiresAt);
+            Assert.NotNull(completed.CompletedAt);
+            var remoteCopies = await recovered.StorageReplicas.AsNoTracking().Where(item => item.ProviderKey == "yandex-disk").ToArrayAsync();
+            Assert.Equal(2, remoteCopies.Length);
+            Assert.All(remoteCopies, item => Assert.Equal(StorageReplicaStatuses.Available, item.Status));
+            var stored = remoteCopies.Select(item => endpoint.GetBytes(RelativeYandexPath(item))).ToArray();
+            Assert.All(originals, original => Assert.Single(stored, bytes => bytes.SequenceEqual(original)));
+            Assert.Empty(await recovered.InternalChatMessages.ToArrayAsync());
+
+            static string RelativeYandexPath(StorageReplica replica)
+            {
+                const string connection = "default/";
+                Assert.StartsWith(connection, replica.Locator, StringComparison.Ordinal);
+                return replica.Locator[connection.Length..];
+            }
+        }
 
         async Task<HttpResponseMessage> SendAsync(bool changed = false)
         {
