@@ -51,9 +51,10 @@
 
 Условные обновления фиксируют аренду, список отправителей и продвижение очереди. Запись допуска SMS и продвижение позиции сохраняются в одной транзакции. Сверка статуса применяет только актуальный ответ для той же доставки. Очистка удаляет завершённые записи после истечения срока хранения. Остальные позиции изменились при объединении веток.
 
-- `backend/Controllers/TasksController.cs:6313`
-- `backend/Data/PaymentContext.cs:5322`
-- `backend/Data/PaymentContext.cs:5330`
+- `backend/Controllers/TasksController.cs:6334` удерживает строку задачи перед повторной проверкой полномочий и удалением.
+- `backend/Data/PaymentContext.cs:5330` удерживает строки удаляемых сотрудников до остановки их таймеров.
+- `backend/Data/PaymentContext.cs:5333` завершает активные таймеры удаляемых сотрудников.
+- `backend/Data/PaymentContext.cs:5341` завершает активные таймеры закрытых задач и сотрудников, чей доступ отозван.
 - `backend/Services/Notifications/NotificationDeliveryRetentionService.cs:154`
 - `backend/Services/Notifications/NotificationDeliveryRetentionService.cs:165`
 - `backend/Services/Notifications/NotificationService.TaskDeletionSms.cs:146`
@@ -87,7 +88,7 @@
 - `backend/Controllers/TasksController.cs:5627`
 - `backend/Controllers/TasksController.cs:5858`
 - `backend/Controllers/TasksController.cs:6024`
-- `backend/Controllers/TasksController.cs:6323`
+- `backend/Controllers/TasksController.cs:6334`
 
 ## Инвентаризация выпуска от 3 декабря 2026
 
