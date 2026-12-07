@@ -4065,7 +4065,8 @@ function ClientDetailScreen({
   const getPaymentInvoice = useCallback(
     (payment: Payment) => {
       if (payment.documentKind === "Invoice") {
-        return relatedInvoiceById.get(payment.id) ?? null;
+        const representative = relatedInvoiceById.get(payment.id);
+        if (representative) return representative;
       }
       if (!payment.invoiceId) return null;
       return (
