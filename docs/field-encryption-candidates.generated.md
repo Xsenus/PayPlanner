@@ -3,7 +3,7 @@
 Файл сформирован командой `npm run audit:encryption-inventory:update`.
 Он дополняет ручную карту и не является утверждённой бизнес-классификацией.
 
-Всего кандидатов вне ручной карты: 370.
+Всего кандидатов вне ручной карты: 393.
 
 - `Act`: `Act.Comment`, `Act.CounterpartyInn`
 - `ActLineItem`: `ActLineItem.Name`
@@ -12,6 +12,7 @@
 - `Bank`: `Bank.CorrespondentAccount`, `Bank.Name`
 - `BankConnection`: `BankConnection.AccessTokenExpiresAt`, `BankConnection.AccessTokenProtected`, `BankConnection.Accounts`, `BankConnection.LastAccountsSyncAt`, `BankConnection.RefreshTokenExpiresAt`, `BankConnection.RefreshTokenProtected`
 - `BankConnectionAccount`: `BankConnectionAccount.AccountNumber`, `BankConnectionAccount.ExternalAccountId`
+- `BankLateInvoiceReceipt`: `BankLateInvoiceReceipt.CounterpartyAccountKey`
 - `BankStatementImportBatch`: `BankStatementImportBatch.BankConnectionAccount`, `BankStatementImportBatch.BankConnectionAccountId`, `BankStatementImportBatch.FileName`, `BankStatementImportBatch.MoneyAccount`, `BankStatementImportBatch.MoneyAccountId`
 - `BankStatementOperation`: `BankStatementOperation.BankConnectionAccount`, `BankStatementOperation.BankConnectionAccountId`, `BankStatementOperation.CounterpartyAccount`, `BankStatementOperation.CounterpartyInn`, `BankStatementOperation.CounterpartyName`, `BankStatementOperation.Purpose`
 - `BankSyncLog`: `BankSyncLog.BankConnectionAccountId`
@@ -43,11 +44,19 @@
 - `ClientPortalCaseGrant`: `ClientPortalCaseGrant.Account`, `ClientPortalCaseGrant.ClientPortalAccountId`
 - `ClientPortalLoginChallenge`: `ClientPortalLoginChallenge.Account`, `ClientPortalLoginChallenge.ClientPortalAccountId`
 - `ClientPortalSession`: `ClientPortalSession.Account`, `ClientPortalSession.ClientPortalAccountId`
+- `ClientReconciliationVersion`: `ClientReconciliationVersion.EmailDelivery`, `ClientReconciliationVersion.Signature`
 - `ClientStats`: `ClientStats.ClientName`
 - `ClientStatusEntity`: `ClientStatusEntity.Description`, `ClientStatusEntity.Name`
 - `CompanyBankAccountBinding`: `CompanyBankAccountBinding.AccountNumber`, `CompanyBankAccountBinding.BankConnectionAccountId`, `CompanyBankAccountBinding.CreatedByUserName`, `CompanyBankAccountBinding.ExternalAccountId`, `CompanyBankAccountBinding.ProfileAccountId`, `CompanyBankAccountBinding.ProfileAccountKey`, `CompanyBankAccountBinding.RevokedByUserName`
 - `CompanyBranch`: `CompanyBranch.Address`, `CompanyBranch.BankAccountId`, `CompanyBranch.Kpp`, `CompanyBranch.Name`, `CompanyBranch.Notes`
 - `Contract`: `Contract.Description`
+- `ContractTerminationBalanceCredit`: `ContractTerminationBalanceCredit.SignatureExceptionId`
+- `ContractTerminationFinalActDelivery`: `ContractTerminationFinalActDelivery.SignatureDueAtUtc`
+- `ContractTerminationReconciliationAcceptance`: `ContractTerminationReconciliationAcceptance.DecisionComment`
+- `ContractTerminationReconciliationEmail`: `ContractTerminationReconciliationEmail.SignatureDueAtUtc`, `ContractTerminationReconciliationEmail.SignatureTask`, `ContractTerminationReconciliationEmail.SignatureTaskId`
+- `ContractTerminationReconciliationObjection`: `ContractTerminationReconciliationObjection.ResolutionSignature`
+- `ContractTerminationReconciliationVersion`: `ContractTerminationReconciliationVersion.EmailDelivery`, `ContractTerminationReconciliationVersion.Signature`
+- `ContractTerminationRefund`: `ContractTerminationRefund.MoneyAccountId`, `ContractTerminationRefund.Purpose`, `ContractTerminationRefund.RecipientAccountKey`, `ContractTerminationRefund.RecipientAccountTail`, `ContractTerminationRefund.RecipientName`, `ContractTerminationRefund.SignatureExceptionId`
 - `CountryDictionaryItem`: `CountryDictionaryItem.Description`, `CountryDictionaryItem.Name`
 - `CourtDocumentSourceAttempt`: `CourtDocumentSourceAttempt.ActorName`
 - `CourtDocumentSourceScope`: `CourtDocumentSourceScope.LastActorName`
@@ -69,13 +78,14 @@
 - `InternalChatSendAttempt`: `InternalChatSendAttempt.RecoveryLeaseToken`, `InternalChatSendAttempt.Text`
 - `InternalChatSendAttemptFile`: `InternalChatSendAttemptFile.FileName`
 - `InternalChatThread`: `InternalChatThread.Name`
+- `InvoiceInstallmentSuspension`: `InvoiceInstallmentSuspension.RepresentativePaymentId`
 - `InvoiceItemNameDictionaryItem`: `InvoiceItemNameDictionaryItem.Description`, `InvoiceItemNameDictionaryItem.Name`
 - `InvoiceLineItem`: `InvoiceLineItem.Name`
 - `InvoiceUnitDictionaryItem`: `InvoiceUnitDictionaryItem.Description`, `InvoiceUnitDictionaryItem.Name`
 - `LegalEntity`: `LegalEntity.Addresses`, `LegalEntity.ContactEmailsJson`, `LegalEntity.ContactPhonesJson`, `LegalEntity.FullName`, `LegalEntity.IfnsName`, `LegalEntity.Notes`, `LegalEntity.ShortName`, `LegalEntity.TaxOfficePhone`, `LegalEntity.TreasuryBankName`, `LegalEntity.TreasuryInn`, `LegalEntity.TreasuryKpp`, `LegalEntity.TreasuryRecipientName`
 - `LegalEntityContract`: `LegalEntityContract.Comment`
 - `MaxInboundCorrespondenceMessage`: `MaxInboundCorrespondenceMessage.ClientPortalAccount`, `MaxInboundCorrespondenceMessage.ClientPortalAccountId`
-- `MaxOutboxMessage`: `MaxOutboxMessage.ActionText`
+- `MaxOutboxMessage`: `MaxOutboxMessage.ActionText`, `MaxOutboxMessage.OverdueTransitionToken`
 - `MaxRecipientLink`: `MaxRecipientLink.ClientPortalAccount`, `MaxRecipientLink.ClientPortalAccountId`, `MaxRecipientLink.LinkTokenExpiresAt`
 - `MessengerDocumentDelivery`: `MessengerDocumentDelivery.OriginalFileName`
 - `MessengerRecipientBinding`: `MessengerRecipientBinding.ClientPortalAccount`, `MessengerRecipientBinding.ClientPortalAccountId`
@@ -113,17 +123,18 @@
 - `TaskJournalComment`: `TaskJournalComment.AuthorName`, `TaskJournalComment.ExternalCommentId`
 - `TaskJournalDeadlineChangeRequest`: `TaskJournalDeadlineChangeRequest.CreatedComment`, `TaskJournalDeadlineChangeRequest.CreatedCommentId`, `TaskJournalDeadlineChangeRequest.DecidedByName`, `TaskJournalDeadlineChangeRequest.DecisionComment`, `TaskJournalDeadlineChangeRequest.DecisionCommentEntry`, `TaskJournalDeadlineChangeRequest.DecisionCommentId`, `TaskJournalDeadlineChangeRequest.RequestedByName`, `TaskJournalDeadlineChangeRequest.ReviewerDispatchLeaseToken`, `TaskJournalDeadlineChangeRequest.ReviewerName`
 - `TaskJournalFile`: `TaskJournalFile.StoredFileName`, `TaskJournalFile.UploadedByName`
-- `TaskJournalItem`: `TaskJournalItem.AssigneeName`, `TaskJournalItem.AuthorName`, `TaskJournalItem.Comments`, `TaskJournalItem.ControlMarkedByUserName`, `TaskJournalItem.Description`, `TaskJournalItem.ObjectName`, `TaskJournalItem.StatusTransitionToken`
+- `TaskJournalItem`: `TaskJournalItem.AssigneeName`, `TaskJournalItem.AuthorName`, `TaskJournalItem.Comments`, `TaskJournalItem.ControlMarkedByUserName`, `TaskJournalItem.Description`, `TaskJournalItem.ObjectName`, `TaskJournalItem.OverdueEscalationCycleToken`, `TaskJournalItem.StatusTransitionToken`
 - `TaskJournalParticipant`: `TaskJournalParticipant.DisplayName`, `TaskJournalParticipant.Email`
 - `TaskJournalTemplate`: `TaskJournalTemplate.AssigneeName`, `TaskJournalTemplate.CreatedByName`, `TaskJournalTemplate.Description`, `TaskJournalTemplate.Name`, `TaskJournalTemplate.TaskDescription`
 - `TaskJournalTemplateParticipant`: `TaskJournalTemplateParticipant.DisplayName`, `TaskJournalTemplateParticipant.Email`
-- `TaskStatusNotificationOutbox`: `TaskStatusNotificationOutbox.ActorName`, `TaskStatusNotificationOutbox.LeaseToken`, `TaskStatusNotificationOutbox.StatusTransitionToken`
+- `TaskStatusNotificationOutbox`: `TaskStatusNotificationOutbox.ActorName`, `TaskStatusNotificationOutbox.LeaseToken`, `TaskStatusNotificationOutbox.OverdueEscalationRouteToken`, `TaskStatusNotificationOutbox.StatusTransitionToken`
 - `TaskStickerStyle`: `TaskStickerStyle.TextColor`
 - `TaskTimeEntry`: `TaskTimeEntry.UserNameSnapshot`
 - `TaxRegisterEntry`: `TaxRegisterEntry.BankConnectionAccountId`, `TaxRegisterEntry.Description`
 - `TaxRegisterEvent`: `TaxRegisterEvent.Comment`
 - `TaxSystemDictionaryItem`: `TaxSystemDictionaryItem.Description`, `TaxSystemDictionaryItem.Name`
 - `TaxSystemModeDictionaryItem`: `TaxSystemModeDictionaryItem.Description`, `TaxSystemModeDictionaryItem.Name`
+- `TerminationScheduleReplacement`: `TerminationScheduleReplacement.RepresentativePaymentId`
 - `TimezoneDictionaryItem`: `TimezoneDictionaryItem.Description`, `TimezoneDictionaryItem.Name`
 - `User`: `User.AuthTokenVersion`, `User.FirstName`, `User.LastName`, `User.MiddleName`
 - `UserActivityLog`: `UserActivityLog.Description`, `UserActivityLog.UserFullName`
