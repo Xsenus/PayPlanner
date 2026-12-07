@@ -1,10 +1,12 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { ApiHttpFailure } from '../../services/api';
 import { apiServiceMock, resetApiServiceMock } from '../../test/apiMock';
 import { ElectronicSignatureModal } from './ElectronicSignatureModal';
 
-vi.mock('../../services/api', async () => ({
+vi.mock('../../services/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../services/api')>()),
   apiService: (await import('../../test/apiMock')).apiServiceMock,
 }));
 
@@ -57,6 +59,27 @@ describe('ElectronicSignatureModal', () => {
     };
     const props = () => ({ documentType: 'invoice' as const, documentId: 15, documentName: 'Счёт 15', clientId: 3, ownerScope: 'actor7:export', preparePdf: vi.fn().mockResolvedValue(pdf), onClose: vi.fn() });
 
+    it('retries a timed-out read and ignores a late history response', async () => {
+      vi.useFakeTimers();
+      const pending = deferred<unknown[]>();
+      apiServiceMock.getElectronicSignatureHistory.mockReturnValueOnce(pending.promise).mockResolvedValueOnce([preparedSnapshot]);
+      try {
+        await act(async () => { render(<ElectronicSignatureModal {...props()} />); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+        expect(screen.getByRole('alert').textContent).toContain('Загрузка данных подписи заняла слишком много времени');
+        const oldSignal = apiServiceMock.getElectronicSignatureHistory.mock.calls[0][2] as AbortSignal;
+        expect(oldSignal.aborted).toBe(true);
+
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку' })); });
+        expect(screen.getByRole('heading', { name: 'Снимок PDF #21 · Подготовлено' })).toBeTruthy();
+        await act(async () => { pending.resolve([{ ...preparedSnapshot, id: 99 }]); });
+        expect(screen.queryByRole('article', { name: 'Снимок PDF #99' })).toBeNull();
+        expect(apiServiceMock.prepareElectronicSignatureEnvelope).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('shows the saved snapshot immediately and updates a replay in the same history row', async () => {
       apiServiceMock.getElectronicSignatureHistory.mockResolvedValueOnce([{
         ...preparedSnapshot, id: 12, publicId: '12121212-1212-4121-8121-121212121212', status: 'failed',
@@ -89,6 +112,64 @@ describe('ElectronicSignatureModal', () => {
       expect(screen.queryByRole('article', { name: 'Снимок PDF #21' })).toBeNull();
       expect(screen.queryByText(/Отправка останется выключенной/)).toBeNull();
       expect(screen.getByLabelText(/Подтверждаю выбранную неизменяемую PDF-версию/)).toHaveProperty('checked', false);
+      expect(screen.getByRole('button', { name: 'Повторить сохранение снимка' })).toHaveProperty('disabled', false);
+    });
+
+    it('replays only the confirmed PDF and parameters by request after a lost preparation reply', async () => {
+      const pending = deferred<typeof preparedSnapshot>();
+      apiServiceMock.prepareElectronicSignatureEnvelope
+        .mockReturnValueOnce(pending.promise)
+        .mockRejectedValueOnce(new TypeError('Network error'))
+        .mockResolvedValueOnce(preparedSnapshot);
+      const current = props();
+      render(<ElectronicSignatureModal {...current} />);
+      fireEvent.click(await screen.findByText('Иван Иванов'));
+      fireEvent.click(screen.getByLabelText(/Подтверждаю выбранную неизменяемую PDF-версию/));
+      const save = screen.getByRole('button', { name: 'Подготовить неизменяемую версию' });
+      vi.useFakeTimers();
+      try {
+        await act(async () => { fireEvent.click(save); });
+        const [kind, id, originalPdf, parameters, signal] = apiServiceMock.prepareElectronicSignatureEnvelope.mock.calls[0];
+        await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+        expect(signal.aborted).toBe(true);
+        expect(screen.getByText(/Не удалось подтвердить снимок PDF/)).toBeTruthy();
+        expect(screen.getByLabelText('Требуется МЧД').matches(':disabled')).toBe(true);
+        expect(apiServiceMock.prepareElectronicSignatureEnvelope).toHaveBeenCalledOnce();
+
+        const retry = () => fireEvent.click(screen.getByRole('button', { name: 'Повторить сохранение снимка' }));
+        await act(async () => { retry(); });
+        await act(async () => { retry(); });
+        expect(current.preparePdf).toHaveBeenCalledOnce();
+        expect(apiServiceMock.prepareElectronicSignatureEnvelope).toHaveBeenCalledTimes(3);
+        for (const replay of apiServiceMock.prepareElectronicSignatureEnvelope.mock.calls.slice(1)) {
+          expect(replay.slice(0, 2)).toEqual([kind, id]);
+          expect(replay[2]).toBe(originalPdf);
+          expect(replay[3]).toBe(parameters);
+          expect(replay[4]).not.toBe(signal);
+          expect(replay[4].aborted).toBe(false);
+        }
+        await act(async () => { pending.resolve({ ...preparedSnapshot, id: 99 }); });
+        expect(screen.getByRole('heading', { name: 'Снимок PDF #21 · Подготовлено' })).toBeTruthy();
+        expect(screen.queryByRole('article', { name: 'Снимок PDF #99' })).toBeNull();
+        expect(screen.getByLabelText('Требуется МЧД').matches(':disabled')).toBe(false);
+        expect(apiServiceMock.getElectronicSignatureHistory).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('releases the retained PDF and requires confirmation after the server rejects a replay', async () => {
+      apiServiceMock.prepareElectronicSignatureEnvelope
+        .mockRejectedValueOnce(new ApiHttpFailure(503, 'Временный сбой'))
+        .mockRejectedValueOnce(new ApiHttpFailure(400, 'Доступ подписанта отозван'));
+      render(<ElectronicSignatureModal {...props()} />);
+      await start();
+      fireEvent.click(await screen.findByRole('button', { name: 'Повторить сохранение снимка' }));
+      expect(await screen.findByText('Доступ подписанта отозван')).toBeTruthy();
+      expect(screen.getByLabelText('Требуется МЧД').matches(':disabled')).toBe(false);
+      expect(screen.getByLabelText(/Подтверждаю выбранную неизменяемую PDF-версию/)).toHaveProperty('checked', false);
+      fireEvent.click(screen.getByRole('button', { name: 'Подготовить неизменяемую версию' }));
+      expect(apiServiceMock.prepareElectronicSignatureEnvelope).toHaveBeenCalledTimes(2);
     });
 
     it('locks signing parameters while the confirmed PDF is being generated', async () => {
@@ -105,8 +186,38 @@ describe('ElectronicSignatureModal', () => {
       expect(screen.getByLabelText('Требуется МЧД').matches(':disabled')).toBe(false);
     });
 
+    it('retries timed-out PDF reading without preparing a snapshot from the late response', async () => {
+      const pending = deferred<Blob>();
+      const preparePdf = vi.fn<(signal: AbortSignal) => Promise<Blob>>()
+        .mockReturnValueOnce(pending.promise).mockResolvedValueOnce(pdf);
+      render(<ElectronicSignatureModal {...props()} preparePdf={preparePdf} />);
+      fireEvent.click(await screen.findByText('Иван Иванов'));
+      fireEvent.click(screen.getByText(/Подтверждаю выбранную неизменяемую PDF-версию/));
+      const prepare = screen.getByRole('button', { name: 'Подготовить неизменяемую версию' });
+      vi.useFakeTimers();
+      try {
+        fireEvent.click(prepare);
+        await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+        expect(screen.getByText(/Получение исходного PDF заняло слишком много времени/)).toBeTruthy();
+        expect(preparePdf.mock.calls[0][0].aborted).toBe(true);
+        expect(apiServiceMock.prepareElectronicSignatureEnvelope).not.toHaveBeenCalled();
+        await act(async () => pending.resolve(new Blob(['obsolete'], { type: 'application/pdf' })));
+        expect(apiServiceMock.prepareElectronicSignatureEnvelope).not.toHaveBeenCalled();
+
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'Подготовить неизменяемую версию' }));
+        });
+        expect(preparePdf).toHaveBeenCalledTimes(2);
+        expect(apiServiceMock.prepareElectronicSignatureEnvelope).toHaveBeenCalledExactlyOnceWith(
+          'invoice', 15, pdf, expect.objectContaining({ signerAccountIds: [7], confirmSnapshotAndSigners: true }), expect.any(AbortSignal),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it.each(['close', 'document', 'client', 'rights', 'session', 'unmount'] as const)('stops before envelope creation on %s', async change => {
-      const pending = deferred<Blob>(); const current = { ...props(), preparePdf: vi.fn(() => pending.promise) };
+      const pending = deferred<Blob>(); const current = { ...props(), preparePdf: vi.fn<(signal: AbortSignal) => Promise<Blob>>(() => pending.promise) };
       if (change === 'session') localStorage.setItem('pp_token', `synthetic.${btoa(JSON.stringify({ sub: '7' }))}.signature`);
       const view = render(<ElectronicSignatureModal {...current} />); await start();
       expect(current.preparePdf).toHaveBeenCalledOnce();
@@ -117,6 +228,7 @@ describe('ElectronicSignatureModal', () => {
       if (change === 'rights') view.rerender(<ElectronicSignatureModal {...current} ownerScope="actor7:no-export" />);
       if (change === 'session') localStorage.setItem('pp.auth-session-epoch.v1', 'replaced');
       try {
+        if (change !== 'session') expect(current.preparePdf.mock.calls[0][0].aborted).toBe(true);
         await act(async () => pending.resolve(pdf));
         expect(apiServiceMock.prepareElectronicSignatureEnvelope).not.toHaveBeenCalled();
       } finally { localStorage.removeItem('pp.auth-session-epoch.v1'); localStorage.removeItem('pp_token'); }
@@ -127,6 +239,7 @@ describe('ElectronicSignatureModal', () => {
       const current = props(); const view = render(<ElectronicSignatureModal {...current} />); await start();
       await waitFor(() => expect(apiServiceMock.prepareElectronicSignatureEnvelope).toHaveBeenCalledOnce());
       view.rerender(<ElectronicSignatureModal {...current} documentId={16} />);
+      expect(apiServiceMock.prepareElectronicSignatureEnvelope.mock.calls[0][4].aborted).toBe(true);
       await screen.findByText('Иван Иванов');
       const reads = apiServiceMock.getElectronicSignatureHistory.mock.calls.length;
       await act(async () => { if (result === 'error') pending.reject(new Error('stale signature failure')); else pending.resolve({ id: 1 } as never); });
@@ -187,6 +300,7 @@ describe('ElectronicSignatureModal', () => {
         provider: 'KonturDiadoc',
         confirmSnapshotAndSigners: true,
       }),
+      expect.any(AbortSignal),
     ));
     expect(await screen.findByText(/Отправка останется выключенной/)).toBeTruthy();
   });
@@ -259,6 +373,7 @@ describe('ElectronicSignatureModal', () => {
         ...expectedSettings,
         confirmSnapshotAndSigners: true,
       }),
+      expect.any(AbortSignal),
     ));
     expect(preparePdf).toHaveBeenCalledOnce();
   });
@@ -269,6 +384,39 @@ describe('ElectronicSignatureModal', () => {
 
     expect(await screen.findByText(/Сначала выдайте клиенту или представителю явный доступ/)).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Подготовить неизменяемую версию' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('rechecks the exact snapshot after a lost cancellation reply without sending the command again', async () => {
+    const sibling = { ...preparedSnapshot, id: 22, publicId: '22222222-2222-4222-8222-222222222222' };
+    const cancelled = { ...preparedSnapshot, status: 'cancelled' };
+    let finishLate!: (value: typeof cancelled) => void;
+    apiServiceMock.cancelElectronicSignatureEnvelope.mockImplementationOnce(() => new Promise(resolve => { finishLate = resolve; }));
+    apiServiceMock.getElectronicSignatureHistory
+      .mockResolvedValueOnce([sibling, preparedSnapshot])
+      .mockRejectedValueOnce(new Error('История временно недоступна'))
+      .mockResolvedValueOnce([sibling, cancelled]);
+    render(<ElectronicSignatureModal documentType="invoice" documentId={15} documentName="Счёт 15"
+      clientId={3} preparePdf={vi.fn()} onClose={() => undefined} />);
+    const target = within(await screen.findByRole('article', { name: 'Снимок PDF #21' }));
+    const other = within(screen.getByRole('article', { name: 'Снимок PDF #22' }));
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    fireEvent.click(target.getByRole('button', { name: 'Отменить' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Отменить версию' }));
+    const commandSignal = apiServiceMock.cancelElectronicSignatureEnvelope.mock.calls[0][2] as AbortSignal;
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(commandSignal.aborted).toBe(true);
+    expect(apiServiceMock.getElectronicSignatureHistory).toHaveBeenCalledTimes(2);
+    expect(target.getByRole('heading', { name: 'Снимок PDF #21 · Подготовлено' })).toBeTruthy();
+    expect(other.getByRole('button', { name: 'Отменить' })).toHaveProperty('disabled', true);
+    await act(async () => { fireEvent.click(target.getByRole('button', { name: 'Проверить состояние' })); });
+    expect(apiServiceMock.getElectronicSignatureHistory).toHaveBeenLastCalledWith('invoice', 15, expect.any(AbortSignal));
+    expect(apiServiceMock.cancelElectronicSignatureEnvelope).toHaveBeenCalledOnce();
+    expect(target.getByRole('heading', { name: 'Снимок PDF #21 · Отменено' })).toBeTruthy();
+    expect(other.getByRole('heading', { name: 'Снимок PDF #22 · Подготовлено' })).toBeTruthy();
+    expect(target.getByRole('button', { name: 'Архив' })).toBeTruthy();
+    await act(async () => { finishLate({ ...cancelled, id: sibling.id, publicId: sibling.publicId }); });
+    expect(other.getByRole('heading', { name: 'Снимок PDF #22 · Подготовлено' })).toBeTruthy();
   });
 
   it('cancels only an unsent prepared version and keeps its history', async () => {
@@ -288,7 +436,8 @@ describe('ElectronicSignatureModal', () => {
     expect(screen.getByRole('dialog', { name: 'Отменить подготовленную версию?' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Отменить версию' }));
 
-    await waitFor(() => expect(apiServiceMock.cancelElectronicSignatureEnvelope).toHaveBeenCalledWith(prepared.publicId));
+    await waitFor(() => expect(apiServiceMock.cancelElectronicSignatureEnvelope)
+      .toHaveBeenCalledWith(prepared.publicId, undefined, expect.any(AbortSignal)));
     expect(await screen.findByText(/PDF и история сохранены/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Отменить' })).toBeNull();
     expect(await screen.findByRole('heading', { name: 'Снимок PDF #3 · Отменено' })).toBeTruthy();
@@ -330,7 +479,7 @@ describe('ElectronicSignatureModal', () => {
     try {
       fireEvent.click(secondRow.getByRole('button', { name: 'Архив' }));
       await waitFor(() => expect(click).toHaveBeenCalledOnce());
-      expect(apiServiceMock.downloadElectronicSignatureEvidencePackage).toHaveBeenCalledExactlyOnceWith(second.publicId);
+      expect(apiServiceMock.downloadElectronicSignatureEvidencePackage).toHaveBeenCalledExactlyOnceWith(second.publicId, expect.any(AbortSignal));
     } finally {
       click.mockRestore();
     }
@@ -341,9 +490,44 @@ describe('ElectronicSignatureModal', () => {
     fireEvent.click(confirmation.getByRole('button', { name: 'Отменить версию' }));
 
     expect(await firstRow.findByRole('heading', { name: 'Снимок PDF #41 · Отменено' })).toBeTruthy();
-    expect(apiServiceMock.cancelElectronicSignatureEnvelope).toHaveBeenCalledExactlyOnceWith(first.publicId);
+    expect(apiServiceMock.cancelElectronicSignatureEnvelope)
+      .toHaveBeenCalledExactlyOnceWith(first.publicId, undefined, expect.any(AbortSignal));
     expect(firstRow.queryByRole('button', { name: 'Отменить' })).toBeNull();
     expect(secondRow.getByRole('button', { name: 'Отменить' })).toBeTruthy();
+  });
+
+  it('retries a delayed archive for the same snapshot and ignores its late result', async () => {
+    apiServiceMock.getElectronicSignatureHistory.mockResolvedValue([preparedSnapshot]);
+    const download = apiServiceMock.downloadElectronicSignatureEvidencePackage;
+    let finishOld!: (value: { blob: Blob; fileName: string }) => void;
+    const fresh = { blob: new Blob(['fresh archive']), fileName: 'fresh.zip' };
+    download.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; })).mockResolvedValueOnce(fresh);
+    const blobUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:evidence-retry');
+    blobUrl.mockClear();
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      render(<ElectronicSignatureModal documentType="invoice" documentId={15} documentName="Счёт 15" clientId={3} preparePdf={vi.fn()} onClose={vi.fn()} />);
+      const button = await screen.findByRole('button', { name: 'Архив' });
+      vi.useFakeTimers();
+      fireEvent.click(button);
+      await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+      expect(screen.getByText('Архив подписи не успел загрузиться. Повторите попытку.')).toBeTruthy();
+      expect(download.mock.calls[0][1]).toHaveProperty('aborted', true);
+      expect(button).toHaveProperty('disabled', false);
+      await act(async () => { fireEvent.click(button); });
+      expect(download).toHaveBeenLastCalledWith(preparedSnapshot.publicId, expect.any(AbortSignal));
+      expect(download).toHaveBeenCalledTimes(2);
+      await act(async () => { finishOld({ blob: new Blob(['late archive']), fileName: 'late.zip' }); });
+      expect(blobUrl).toHaveBeenCalledTimes(1);
+      expect(blobUrl.mock.calls[0][0]).toBe(fresh.blob);
+      expect(click).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      blobUrl.mockRestore();
+      revoke.mockRestore();
+      click.mockRestore();
+    }
   });
 
   it('downloads an internal evidence package for a prepared version', async () => {
@@ -365,7 +549,7 @@ describe('ElectronicSignatureModal', () => {
     render(<ElectronicSignatureModal documentType="invoice" documentId={15} documentName="Счёт 15" clientId={3} preparePdf={vi.fn()} onClose={() => undefined} />);
     fireEvent.click(await screen.findByRole('button', { name: /Архив/ }));
 
-    await waitFor(() => expect(apiServiceMock.downloadElectronicSignatureEvidencePackage).toHaveBeenCalledWith(prepared.publicId));
+    await waitFor(() => expect(apiServiceMock.downloadElectronicSignatureEvidencePackage).toHaveBeenCalledWith(prepared.publicId, expect.any(AbortSignal)));
     expect(createObjectUrl).toHaveBeenCalledTimes(1);
     expect(revokeObjectUrl).toHaveBeenCalledWith('blob:evidence');
     click.mockRestore();

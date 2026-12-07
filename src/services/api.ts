@@ -8983,17 +8983,17 @@ export class ApiService {
     };
   }
 
-  async getElectronicSignatureConfiguration() {
-    return this.request<ElectronicSignatureConfigurationDto>('/electronic-signatures/configuration');
+  async getElectronicSignatureConfiguration(signal?: AbortSignal) {
+    return this.request<ElectronicSignatureConfigurationDto>('/electronic-signatures/configuration', { signal });
   }
 
-  async getElectronicSignatureRecipients(clientId: number) {
+  async getElectronicSignatureRecipients(clientId: number, signal?: AbortSignal) {
     const query = buildQuery({ clientId });
-    return this.request<ElectronicSignatureRecipientDto[]>(`/electronic-signatures/recipients${query}`);
+    return this.request<ElectronicSignatureRecipientDto[]>(`/electronic-signatures/recipients${query}`, { signal });
   }
 
-  async getElectronicSignatureHistory(documentType: 'invoice' | 'act' | 'contract', documentId: number) {
-    return this.request<ElectronicSignatureEnvelopeDto[]>(`/electronic-signatures/financial-documents/${documentType}/${documentId}`);
+  async getElectronicSignatureHistory(documentType: 'invoice' | 'act' | 'contract', documentId: number, signal?: AbortSignal) {
+    return this.request<ElectronicSignatureEnvelopeDto[]>(`/electronic-signatures/financial-documents/${documentType}/${documentId}`, { signal, cache: 'no-store' });
   }
 
   async prepareElectronicSignatureEnvelope(
@@ -9011,6 +9011,7 @@ export class ApiService {
       powerOfAttorneyReference?: string;
       confirmSnapshotAndSigners: boolean;
     },
+    signal?: AbortSignal,
   ) {
     const form = new FormData();
     form.append('file', pdf, `${documentType}-${documentId}.pdf`);
@@ -9025,21 +9026,23 @@ export class ApiService {
     if (payload.powerOfAttorneyReference) form.append('powerOfAttorneyReference', payload.powerOfAttorneyReference);
     return this.request<ElectronicSignatureEnvelopeDto>(
       `/electronic-signatures/financial-documents/${documentType}/${documentId}/prepare`,
-      { method: 'POST', body: form },
+      { method: 'POST', body: form, signal, expectedStatus: 200 },
     );
   }
 
-  async cancelElectronicSignatureEnvelope(publicId: string, reason?: string) {
+  async cancelElectronicSignatureEnvelope(publicId: string, reason?: string, signal?: AbortSignal) {
     return this.request<ElectronicSignatureEnvelopeDto>(`/electronic-signatures/${publicId}/cancel`, {
       method: 'POST',
       body: JSON.stringify({ reason: reason?.trim() || null }),
+      signal,
     });
   }
 
-  async downloadElectronicSignatureEvidencePackage(publicId: string) {
+  async downloadElectronicSignatureEvidencePackage(publicId: string, signal?: AbortSignal) {
     const token = getAuthToken();
     const response = await fetch(`${API_BASE_URL}/electronic-signatures/${encodeURIComponent(publicId)}/evidence-package`, {
       method: 'GET',
+      signal,
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     });
     if (!response.ok) {
