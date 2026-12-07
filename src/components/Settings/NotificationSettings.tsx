@@ -1,8 +1,9 @@
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { SystemSelect } from '../ui/SystemSelect';
-import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type Ref, type SetStateAction } from 'react';
 import { ArrowLeft, Bell, Bot, CheckCircle2, Link2, Mail, MessageSquare, Monitor, Pencil, Plus, RefreshCw, Save, Send, Smartphone, Trash2, Unlink } from 'lucide-react';
 import {
+  ApiHttpFailure,
   apiService,
   type NotificationRolePreferenceDto,
   type NotificationChannel,
@@ -21,7 +22,9 @@ import {
   type WebPushDiagnosticsDto,
 } from '../../services/api';
 import { useDialog } from '../../hooks/useDialog';
+import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import { useToast } from '../../hooks/useToast';
+import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import {
   isUserNotificationChannelEnabled,
@@ -408,6 +411,7 @@ function toApiNotificationPreference(preferences: UserNotificationTypePreference
   };
 }
 
+const settingsReadTimeoutMs = 10_000;
 const deliveryReadTimeoutMs = 10_000;
 
 type DeliveryLogRead = {
@@ -423,6 +427,9 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
   const [settings, setSettings] = useState<NotificationSettingsDto | null>(null);
   const [channelCatalog, setChannelCatalog] = useState<NotificationChannelDto[]>([]);
   const [webPushDiagnostics, setWebPushDiagnostics] = useState<WebPushDiagnosticsDto | null>(null);
+  const [webPushLoading, setWebPushLoading] = useState(true);
+  const [settingsReadError, setSettingsReadError] = useState<string | null>(null);
+  const settingsRead = useRef<AbortController | null>(null);
   const [smsForm, setSmsForm] = useState<SmsSettingsForm>(() => smsFormFromSettings(null));
   const [maxForm, setMaxForm] = useState<MaxSettingsForm>(() => maxFormFromSettings(null));
   const [form, setForm] = useState<SenderForm>(() => createBlankForm());
@@ -445,6 +452,7 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
   const [deliveryPage, setDeliveryPage] = useState(1);
   const [deliveryPageSize, setDeliveryPageSize] = useState(20);
   const [deliveryRefresh, setDeliveryRefresh] = useState(0);
+  const deliveryLogHeading = useRef<HTMLHeadingElement>(null);
   const deliveryReadKey = JSON.stringify([deliveryStatus, deliveryPage, deliveryPageSize, deliveryRefresh]);
   const currentDeliveryRead = deliveryRead?.key === deliveryReadKey ? deliveryRead : null;
   const [retryingDeliveryId, setRetryingDeliveryId] = useState<number | null>(null);
@@ -455,30 +463,48 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
   const [rolePreferencesSaving, setRolePreferencesSaving] = useState(false);
 
   const loadSettings = useCallback(async () => {
+    settingsRead.current?.abort();
+    const owner = new AbortController();
+    settingsRead.current = owner;
+    const isCurrent = () => !owner.signal.aborted && settingsRead.current === owner;
     setLoading(true);
+    setWebPushLoading(true);
+    setSettingsReadError(null);
     setMessage(null);
+
+    void awaitAbortableRequest(new AbortController(), (signal) => apiService.getWebPushDiagnostics({ signal }),
+      settingsReadTimeoutMs, 'Диагностика Web Push недоступна.', owner.signal,
+    ).then((diagnostics) => {
+      if (isCurrent()) setWebPushDiagnostics(diagnostics);
+    }).catch(() => {
+      if (isCurrent()) setWebPushDiagnostics(null);
+    }).finally(() => {
+      if (isCurrent()) setWebPushLoading(false);
+    });
+
     try {
-      const [next, channels, pushDiagnostics] = await Promise.all([
-        apiService.getNotificationSettings(),
-        apiService.getNotificationChannels(),
-        apiService.getWebPushDiagnostics().catch(() => null),
-      ]);
+      const [next, channels] = await awaitAbortableRequest(new AbortController(), (signal) => Promise.all([
+        apiService.getNotificationSettings({ signal }),
+        apiService.getNotificationChannels({ signal }),
+      ]), settingsReadTimeoutMs, 'Настройки уведомлений не ответили вовремя.', owner.signal);
+      if (!isCurrent()) return;
       setSettings(next);
       setSmsForm(smsFormFromSettings(next));
       setMaxForm(maxFormFromSettings(next));
       setChannelCatalog(channels);
-      setWebPushDiagnostics(pushDiagnostics);
     } catch (error) {
-      const text = extractDisplayErrorMessage(error, 'Не удалось загрузить настройки уведомлений');
-      setMessage(text);
+      if (!isCurrent()) return;
+      const text = extractDisplayErrorMessage(error, 'Не удалось загрузить настройки уведомлений.');
+      setSettingsReadError(text);
       toast.error(text, 'Уведомления');
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, [toast]);
 
   useEffect(() => {
     void loadSettings();
+    return () => settingsRead.current?.abort();
   }, [loadSettings]);
 
   const loadRolePreferences = useCallback(async () => {
@@ -545,6 +571,12 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
   }, [deliveryPage, deliveryPageSize, deliveryReadKey, deliveryStatus, route.mode]);
 
   const refreshDeliveries = () => setDeliveryRefresh((value) => value + 1);
+  const showSmsTestDelivery = () => {
+    setDeliveryStatus('all');
+    setDeliveryPage(1);
+    refreshDeliveries();
+    deliveryLogHeading.current?.focus();
+  };
 
   useEffect(() => {
     const handlePopState = () => setRoute(readNotificationRoute());
@@ -1131,6 +1163,15 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
 
   return (
     <div className="space-y-6">
+      {settingsReadError && (
+        <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          <span>{settingsReadError}</span>
+          <button type="button" onClick={() => void loadSettings()}
+            className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 font-semibold hover:bg-amber-100">
+            Повторить
+          </button>
+        </div>
+      )}
       <div className="grid gap-4 md:grid-cols-3">
         <SummaryTile label="Email отправителей" value={emailSenders.length} ready={emailSenders.filter((item) => item.ready && item.isEnabled).length} />
         <SummaryTile label="Telegram-ботов" value={telegramSenders.length} ready={telegramSenders.filter((item) => item.ready && item.isEnabled).length} />
@@ -1257,11 +1298,13 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
                   ) : null}
                 </div>
               </div>
-            ) : (
+            ) : webPushLoading ? (
               <div className="mt-4 flex items-center gap-2 text-sm text-gray-500">
                 <RefreshCw className="h-4 w-4 animate-spin" />
                 Загружаем диагностику Web Push...
               </div>
+            ) : (
+              <p className="mt-4 text-sm text-gray-500">Диагностика Web Push недоступна.</p>
             )}
             <AdminWebPushGuide />
           </div>
@@ -1275,6 +1318,7 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
             canEdit={canEdit}
             setForm={setSmsForm}
             onSave={saveSmsSettings}
+            onShowDelivery={showSmsTestDelivery}
           />
 
           <MaxDiagnosticsPanel
@@ -1644,6 +1688,7 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
           </div>
 
           <DeliveryLogPanel
+            headingRef={deliveryLogHeading}
             items={currentDeliveryRead?.items ?? []}
             total={currentDeliveryRead?.total ?? 0}
             status={deliveryStatus}
@@ -1841,6 +1886,8 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
   );
 }
 
+const SMS_TEST_UNCONFIRMED_MESSAGE = 'Результат тестовой отправки SMS пока неизвестен. Проверьте журнал доставки перед новой отправкой.';
+
 function SmsSettingsPanel({
   settings,
   form,
@@ -1848,6 +1895,7 @@ function SmsSettingsPanel({
   canEdit,
   setForm,
   onSave,
+  onShowDelivery,
 }: {
   settings: NotificationSettingsDto | null;
   form: SmsSettingsForm;
@@ -1855,49 +1903,56 @@ function SmsSettingsPanel({
   canEdit: boolean;
   setForm: Dispatch<SetStateAction<SmsSettingsForm>>;
   onSave: () => void | Promise<void>;
+  onShowDelivery: () => void;
 }) {
-  const toast = useToast();
   const sms = settings?.sms;
   const diagnostics = sms?.diagnostics;
   const diagnosticsProblem = diagnostics?.issueCode ? diagnostics.summary : null;
   const [testPhoneNumber, setTestPhoneNumber] = useState('');
   const [testMessage, setTestMessage] = useState('Тестовое SMS из PayPlanner. Канал работает.');
-  const [testSending, setTestSending] = useState(false);
-  const [testResult, setTestResult] = useState<{ success: boolean; text: string } | null>(null);
+  const testOwner = useDocumentDeliveryOwner(String(canEdit));
+  const testRequest = useRef<AbortController | null>(null);
+  const [testResult, setTestResult] = useState<{ scope: string; accepted: boolean; text: string } | null>(null);
+  const currentResult = testResult?.scope === testOwner.scope ? testResult : null;
+  const testSending = testOwner.busy;
+  useEffect(() => () => testRequest.current?.abort(), [testOwner.scope]);
 
   const sendSmsTest = async () => {
     const phoneNumber = testPhoneNumber.trim();
-    if (!canEdit || !phoneNumber) {
-      const text = 'Укажите мобильный номер для тестового SMS.';
-      setTestResult({ success: false, text });
-      toast.error(text, 'SMS');
-      return;
-    }
-
-    setTestSending(true);
+    const message = testMessage.trim();
+    if (!canEdit || form.emergencyStop || !phoneNumber || !message) return;
+    const operation = testOwner.begin('test-sms');
+    if (!operation) return;
+    const controller = new AbortController();
+    testRequest.current = controller;
+    const report = (text: string, accepted = false) => setTestResult({ scope: testOwner.scope, accepted, text });
     setTestResult(null);
     try {
-      const result = await apiService.sendNotificationTest({
+      const result = await awaitAbortableRequest(controller, signal => apiService.sendNotificationTest({
         channel: 'sms',
         phoneNumber,
         subject: 'Тестовое SMS PayPlanner',
-        message: testMessage.trim(),
-      });
-      const text = result.success
-        ? `Тестовое SMS отправлено на ${result.recipient}.`
-        : result.error || 'Тестовое SMS не отправлено.';
-      setTestResult({ success: result.success, text });
-      if (result.success) {
-        toast.success(text, 'SMS');
+        message,
+      }, signal), 30_000, SMS_TEST_UNCONFIRMED_MESSAGE);
+      if (!operation.isCurrent()) return;
+      if (result?.channel !== 'sms') {
+        report(SMS_TEST_UNCONFIRMED_MESSAGE);
+      } else if (result.success && result.status === 'sent') {
+        report('Шлюз принял тестовое SMS. Статус доставки доступен в журнале.', true);
+      } else if (result.status === 'pending' || result.status === 'queued') {
+        report('Тестовое SMS ожидает подтверждения. Проверьте статус в журнале доставки.');
+      } else if (result.status === 'failed' || result.status === 'skipped') {
+        report(result.error || SMS_TEST_UNCONFIRMED_MESSAGE);
       } else {
-        toast.error(text, 'SMS');
+        report(SMS_TEST_UNCONFIRMED_MESSAGE);
       }
     } catch (error) {
-      const text = extractDisplayErrorMessage(error, 'Не удалось выполнить тестовую отправку SMS.');
-      setTestResult({ success: false, text });
-      toast.error(text, 'SMS');
+      if (!operation.isCurrent()) return;
+      const rejected = error instanceof ApiHttpFailure && [400, 401, 403, 422, 429].includes(error.status);
+      report(rejected ? extractDisplayErrorMessage(error, 'CRM отклонила тестовую отправку SMS.') : SMS_TEST_UNCONFIRMED_MESSAGE);
     } finally {
-      setTestSending(false);
+      if (testRequest.current === controller) testRequest.current = null;
+      operation.finish();
     }
   };
 
@@ -2347,13 +2402,16 @@ function SmsSettingsPanel({
           </button>
         </div>
 
-        {testResult ? (
+        {currentResult ? (
           <div className={`mt-3 rounded-lg border px-3 py-2 text-sm ${
-            testResult.success
+            currentResult.accepted
               ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
               : 'border-amber-200 bg-amber-50 text-amber-800'
           }`}>
-            {testResult.text}
+            <p role="status">{currentResult.text}</p>
+            <button type="button" onClick={onShowDelivery} className="mt-2 font-semibold underline">
+              Проверить в журнале доставки
+            </button>
           </div>
         ) : null}
       </div>
@@ -2695,22 +2753,22 @@ function deliveryStatusClass(status: string) {
   }
 }
 
-function smsProviderStatusLabel(status?: string | null) {
+function smsProviderDeliveryBadge(status?: string | null) {
   switch (status) {
     case 'accepted':
-      return 'Принято шлюзом';
+      return { label: 'Принято шлюзом', status: 'pending' };
     case 'delivered':
-      return 'Доставлено';
+      return { label: 'Доставлено', status: 'sent' };
     case 'failed':
-      return 'Не доставлено';
+      return { label: 'Не доставлено', status: 'failed' };
     case 'expired':
-      return 'Срок доставки истёк';
+      return { label: 'Срок доставки истёк', status: 'failed' };
     case 'rejected':
-      return 'Отклонено шлюзом';
+      return { label: 'Отклонено шлюзом', status: 'failed' };
     case 'unknown':
-      return 'Статус уточняется';
+      return { label: 'Статус уточняется', status: 'pending' };
     default:
-      return status || '';
+      return null;
   }
 }
 
@@ -2753,6 +2811,7 @@ export function SmsDeliveryQueueSummary({ diagnostics }: {
 }
 
 export function DeliveryLogPanel({
+  headingRef,
   items,
   total,
   status,
@@ -2768,6 +2827,7 @@ export function DeliveryLogPanel({
   onRefresh,
   onRetry,
 }: {
+  headingRef?: Ref<HTMLHeadingElement>;
   items: NotificationDeliveryDto[];
   total: number;
   status: string;
@@ -2787,7 +2847,7 @@ export function DeliveryLogPanel({
     <section className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h4 className="text-base font-semibold text-gray-900">Журнал доставки</h4>
+          <h4 ref={headingRef} tabIndex={-1} className="text-base font-semibold text-gray-900">Журнал доставки</h4>
           <p className="text-sm text-gray-500">Последние попытки отправки по внешним каналам. Для Email и Telegram доступен ручной повтор ошибок и пропусков.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -2844,7 +2904,7 @@ export function DeliveryLogPanel({
               items.map((item) => {
                 const canRetry = (item.status === 'failed' || item.status === 'skipped')
                   && (item.channel === 'email' || item.channel === 'telegram');
-                const smsStatusUnconfirmed = item.channel === 'sms' && item.providerStatus === 'unknown';
+                const providerBadge = item.channel === 'sms' ? smsProviderDeliveryBadge(item.providerStatus) : null;
                 return (
                   <tr key={item.id} className="align-top hover:bg-gray-50">
                     <td className="whitespace-nowrap px-4 py-3 text-gray-700">{formatDeliveryDate(item.createdAt)}</td>
@@ -2859,17 +2919,17 @@ export function DeliveryLogPanel({
                     </td>
                     <td className="px-4 py-3">
                       <span
-                        className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-semibold ${deliveryStatusClass(smsStatusUnconfirmed ? 'pending' : item.status)}`}
-                        title={smsStatusUnconfirmed && item.providerStatusCheckedAt ? `Проверено: ${formatDeliveryDate(item.providerStatusCheckedAt)}` : undefined}
+                        className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-semibold ${deliveryStatusClass(providerBadge?.status ?? item.status)}`}
+                        title={providerBadge && item.providerStatusCheckedAt ? `Проверено: ${formatDeliveryDate(item.providerStatusCheckedAt)}` : undefined}
                       >
-                        {smsStatusUnconfirmed ? smsProviderStatusLabel(item.providerStatus) : deliveryStatusLabel(item.status)}
+                        {providerBadge?.label ?? deliveryStatusLabel(item.status)}
                       </span>
-                      {item.channel === 'sms' && item.providerStatus && !smsStatusUnconfirmed ? (
+                      {item.channel === 'sms' && item.providerStatus && !providerBadge ? (
                         <div
                           className="mt-1 text-xs text-gray-500"
                           title={item.providerStatusCheckedAt ? `Проверено: ${formatDeliveryDate(item.providerStatusCheckedAt)}` : undefined}
                         >
-                          {smsProviderStatusLabel(item.providerStatus)}
+                          {item.providerStatus}
                         </div>
                       ) : null}
                     </td>

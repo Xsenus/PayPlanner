@@ -428,6 +428,7 @@ public sealed class SystemSmsNotificationService : ISmsNotificationService
             "provider-timeout" => "SMS-провайдер не ответил за отведенное время.",
             "provider-http-error" => "Не удалось связаться с SMS-провайдером.",
             "credentials-missing" => "Не заполнены учетные данные SMS-провайдера.",
+            SmsProviderFailureCodes.InsufficientBalance => "Недостаточно средств на балансе SMS-провайдера.",
             _ => "SMS-провайдер отклонил сообщение или вернул некорректный ответ.",
         };
 

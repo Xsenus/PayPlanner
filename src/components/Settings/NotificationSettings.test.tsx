@@ -123,6 +123,57 @@ describe('сценарии отправителей', () => {
 });
 
 describe('журнал доставки', () => {
+  it.each([
+    ['sms', 'sent', 'accepted', 'Принято шлюзом', 'text-slate-700'],
+    ['sms', 'sent', 'delivered', 'Доставлено', 'text-emerald-700'],
+    ['sms', 'sent', 'failed', 'Не доставлено', 'text-rose-700'],
+    ['sms', 'sent', 'expired', 'Срок доставки истёк', 'text-rose-700'],
+    ['sms', 'sent', 'rejected', 'Отклонено шлюзом', 'text-rose-700'],
+    ['sms', 'queued', null, 'В очереди', 'text-slate-700'],
+    ['sms', 'sent', 'unrecognized', 'Отправлено', 'text-emerald-700'],
+    ['email', 'sent', 'accepted', 'Отправлено', 'text-emerald-700'],
+  ])('показывает в строке %s со статусами %s и %s метку «%s»', (channel, status, providerStatus, label, color) => {
+    render(
+      <DeliveryLogPanel
+        items={[{
+          id: 10,
+          eventKey: 'notice:test',
+          channel,
+          senderName: 'Тестовый шлюз',
+          recipientAddress: 'Тестовый получатель',
+          subject: 'Проверка',
+          status,
+          providerStatus,
+          providerStatusCheckedAt: '2026-12-05T00:01:00Z',
+          createdAt: '2026-12-05T00:00:00Z',
+        }]}
+        total={1}
+        status="all"
+        page={1}
+        pageSize={20}
+        loading={false}
+        retryingId={null}
+        canEdit
+        onStatusChange={vi.fn()}
+        onPageChange={vi.fn()}
+        onPageSizeChange={vi.fn()}
+        onRefresh={vi.fn()}
+        onRetry={vi.fn()}
+      />,
+    );
+
+    const badge = screen.getByText(label, { exact: true });
+    expect(badge.classList.contains(color)).toBe(true);
+    if (label !== 'Отправлено') {
+      expect(screen.queryByText('Отправлено', { exact: true })).toBeNull();
+    }
+    if (channel === 'sms' && providerStatus) {
+      const checkedStatus = providerStatus === 'unrecognized' ? screen.getByText(providerStatus) : badge;
+      expect(checkedStatus.getAttribute('title')).toMatch(/^Проверено: /);
+    }
+    expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();
+  });
+
   it('показывает неопределённый статус SMS без кнопки повтора', () => {
     const onStatusChange = vi.fn();
 

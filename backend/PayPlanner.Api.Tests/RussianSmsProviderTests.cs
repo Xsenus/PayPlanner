@@ -266,6 +266,36 @@ public sealed class RussianSmsProviderTests
         Assert.Equal(1, handler.CallCount);
     }
 
+    [Fact]
+    public async Task SmsRu_InsufficientBalanceExplainsFailureWithoutRetrying()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<PaymentContext>().UseSqlite(connection).Options;
+        await using var context = new PaymentContext(options, useObjectAuditModel: false);
+        await context.Database.EnsureCreatedAsync();
+        var handler = new RecordingHandler(_ => new HttpResponseMessage(HttpStatusCode.PaymentRequired));
+        using var client = CreateClient(handler, "https://sms.example.test/");
+        var provider = new SmsRuProvider(client, new FixedCredentialStore());
+        var service = new SystemSmsNotificationService(context, providers: [provider]);
+        await service.UpdateSettingsAsync(new()
+        {
+            Enabled = true,
+            ProviderKey = SmsRuProvider.ProviderKey,
+            SenderName = "PayPlanner",
+            ApiToken = "test-token",
+        });
+
+        var result = await service.SendMessageAsync("+79991112233", "Тестовое сообщение", "sms-balance");
+
+        Assert.False(result.Success);
+        Assert.Equal(NotificationDeliveryStatus.Failed, result.Status);
+        Assert.Equal(SmsProviderMessageStatuses.Rejected, result.ProviderStatus);
+        Assert.Equal("Недостаточно средств на балансе SMS-провайдера.", result.Error);
+        Assert.Null(result.ProviderMessageId);
+        Assert.Equal(1, handler.CallCount);
+    }
+
     private static SmsProviderSendRequest CreateRequest(
         string phone = "+7 (999) 111-22-33",
         string account = "")
