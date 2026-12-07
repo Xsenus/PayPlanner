@@ -977,7 +977,9 @@ describe('Navigation links', () => {
     expect(screen.queryByTestId('new-invoices-nav-badge')).toBeNull();
   });
 
-  it('opens the counted tasks from the badge and leaves normal navigation on the label', async () => {
+  it('opens the counted tasks from the badge and leaves normal navigation on the label for an ordinary role', async () => {
+    setFreshNonAdminRole('lawyer');
+    apiMock.getRolePermissions.mockResolvedValue({ ...defaultRestrictedRolePermissions, tasks: { ...lawyerTaskSection, canCreate: false, canEdit: false } });
     const keyboard = userEvent.setup();
     const onTabChange = vi.fn();
     const onOpenUnreadRecord = vi.fn();
@@ -985,10 +987,12 @@ describe('Navigation links', () => {
       items: [{ id: 25, title: 'Новая задача', unreadCount: 1 }], cutoff: 81, nextBefore: null, invoiceMode: null,
     });
     render(<Navigation activeTab="calendar" onTabChange={onTabChange} onOpenUnreadRecord={onOpenUnreadRecord}
-      unreadSummary={{ newTasks: 1, unreadMessages: 0 }} />);
+      unreadSummary={{ newTasks: 1, unreadMessages: 0, newInvoices: 2 }} />);
     await keyboard.click(await screen.findByRole('button', { name: /Новые задачи: 1/u }));
     expect(onTabChange).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog', { name: 'Новые задачи' })).toBeTruthy();
+    expect(await screen.findByText(/Отметить всё прочитанным.*все страницы этого списка/)).toBeTruthy();
+    expect(screen.queryByTestId('new-invoices-nav-badge')).toBeNull();
     const row = await screen.findByRole('button', { name: 'Новая задача', description: 'Не прочитано' });
     expect(row.className).toContain('bg-slate-100');
     await keyboard.click(row);
@@ -999,11 +1003,26 @@ describe('Navigation links', () => {
     expect(tasksLink).toBeTruthy();
     await keyboard.click(tasksLink!);
     expect(onTabChange).toHaveBeenCalledWith('tasks');
+
+    await keyboard.click(screen.getByRole('button', { name: /Новые задачи: 1/u }));
+    await screen.findByRole('button', { name: 'Новая задача', description: 'Не прочитано' });
+    expect(apiMock.readMenuUnreadRegister).not.toHaveBeenCalled();
+    apiMock.readMenuUnreadRegister.mockResolvedValue({ updatedCount: 1 });
+    apiMock.getMenuUnreadRegister.mockResolvedValueOnce({ items: [], cutoff: 0, nextBefore: null, invoiceMode: null });
+    await keyboard.click(screen.getByRole('button', { name: 'Отметить всё прочитанным' }));
+    expect(apiMock.readMenuUnreadRegister).toHaveBeenCalledExactlyOnceWith('tasks',
+      expect.objectContaining({ cutoff: 81, invoiceMode: null }), expect.any(AbortSignal));
+    expect(await screen.findByText('В этом списке больше ничего нет.')).toBeTruthy();
   });
 
-  it('preserves the invoice snapshot across pages and resets only that snapshot on explicit read', async () => {
+  it.each(['unreadCreation', 'unopened'] as const)('explains %s and marks the same invoice snapshot across pages', async (invoiceMode) => {
+    setFreshNonAdminRole('lawyer');
+    apiMock.getRolePermissions.mockResolvedValue({ ...defaultRestrictedRolePermissions, accounts: { ...lawyerWorkSection, canCreate: false, canEdit: false } });
     const keyboard = userEvent.setup();
-    const snapshot = { cutoff: 80, invoiceMode: 'unopened' as const, invoiceCreatedThrough: '2026-12-04T02:00:00.1234567+00:00' };
+    const viewed = invoiceMode === 'unopened';
+    const rowStatus = viewed ? 'Не просмотрен' : 'Не прочитано';
+    const action = viewed ? 'Отметить всё просмотренным' : 'Отметить всё прочитанным';
+    const snapshot = { cutoff: 80, invoiceMode, invoiceCreatedThrough: viewed ? '2026-12-04T02:00:00.1234567+00:00' : undefined };
     apiMock.getMenuUnreadRegister
       .mockResolvedValueOnce({ ...snapshot, nextBefore: 8, items: [{ id: 8, title: '103', unreadCount: 1 }] })
       .mockResolvedValueOnce({ ...snapshot, nextBefore: null, items: [{ id: 7, title: '102', unreadCount: 1 }] })
@@ -1012,14 +1031,16 @@ describe('Navigation links', () => {
     render(<Navigation activeTab="accounts" onTabChange={vi.fn()}
       unreadSummary={{ newTasks: 0, unreadMessages: 0, newInvoices: 2 }} />);
     await keyboard.click(await screen.findByRole('button', { name: /Новые счета: 2/u }));
-    expect(await screen.findByRole('button', { name: 'Счёт №103', description: 'Не просмотрен' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Счёт №103', description: rowStatus })).toBeTruthy();
+    expect(screen.getByText(viewed ? /Откройте карточку/ : /прочтения последнего уведомления о его создании/)).toBeTruthy();
+    expect(screen.getByText(`Кнопка «${action}» действует на все страницы этого списка.`)).toBeTruthy();
     expect(apiMock.readMenuUnreadRegister).not.toHaveBeenCalled();
     await keyboard.click(screen.getByRole('button', { name: 'Дальше' }));
-    expect(await screen.findByRole('button', { name: 'Счёт №102', description: 'Не просмотрен' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Счёт №102', description: rowStatus })).toBeTruthy();
     expect(apiMock.getMenuUnreadRegister).toHaveBeenLastCalledWith('invoices', { ...snapshot, before: 8 }, expect.any(AbortSignal));
-    await keyboard.click(screen.getByRole('button', { name: 'Отметить всё просмотренным' }));
+    await keyboard.click(screen.getByRole('button', { name: action }));
     expect(apiMock.readMenuUnreadRegister).toHaveBeenCalledWith('invoices', expect.objectContaining(snapshot), expect.any(AbortSignal));
-    expect(await screen.findByText('Счета отмечены просмотренными.')).toBeTruthy();
+    expect(await screen.findByText(viewed ? 'Счета отмечены просмотренными.' : 'Список отмечен прочитанным.')).toBeTruthy();
     expect(await screen.findByText('В этом списке больше ничего нет.')).toBeTruthy();
   });
 

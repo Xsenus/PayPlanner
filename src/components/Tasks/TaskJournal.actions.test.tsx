@@ -467,16 +467,19 @@ describe('TaskJournal', () => {
   it('opens shared billing for editable selected page rows with exact tokens and no unrelated bulk fields', async () => {
     const task = createTask({ id: 101, title: 'Изменить только учёт', updatedAt: '2026-10-24T01:02:03.1234567Z' });
     await renderJournal([task], { waitForTitle: task.title });
+    apiMock.previewTaskBilling.mockResolvedValueOnce({ requested: 1, items: [{ id: task.id, outcome: 'eligible', reason: null }] });
     apiMock.bulkUpdateTaskJournalItems.mockResolvedValueOnce({ requested: 1, updated: 1, unchanged: 0, skipped: 0, conflicted: 0,
       items: [{ id: 101, outcome: 'updated', reason: null, updatedAt: '2026-10-24T02:03:04.7654321Z' }] });
     fireEvent.click(screen.getByRole('checkbox', { name: `Выбрать задачу ${task.title}` }));
     fireEvent.change(screen.getByLabelText('Массово изменить приоритет'), { target: { value: 'urgent' } });
     fireEvent.click(screen.getByRole('button', { name: 'Изменить учёт выбранных' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Проверить без изменения' }));
     await waitFor(() => expect((screen.getByRole('button', { name: 'Изменить учёт' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: 'Изменить учёт' }));
     await screen.findByText(/Изменено: 1.*Уже установлен нужный учёт/);
-    expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledExactlyOnceWith({ ids: [101], billingClassification: 'internal', includeCompleted: false,
-      expectedUpdatedAtById: { '101': task.updatedAt } });
+    const payload = { ids: [101], billingClassification: 'internal', includeCompleted: false, expectedUpdatedAtById: { '101': task.updatedAt } };
+    expect(apiMock.previewTaskBilling).toHaveBeenCalledExactlyOnceWith(payload, expect.any(AbortSignal));
+    expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledExactlyOnceWith(payload);
     expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
     expect(apiMock.updateTaskBillingClassification).not.toHaveBeenCalled();
   });
@@ -485,10 +488,12 @@ describe('TaskJournal', () => {
     authState.isAdmin = false; permissionsState.taskCanEdit = false; permissionsState.taskCanEditOthers = true;
     const task = createTask({ assigneeUserId: 9, authorUserId: 8, title: 'Чужая разрешённая задача' });
     await renderJournal([task], { waitForTitle: task.title });
+    apiMock.previewTaskBilling.mockResolvedValueOnce({ requested: 1, items: [{ id: task.id, outcome: 'eligible', reason: null }] });
     apiMock.bulkUpdateTaskJournalItems.mockResolvedValueOnce({ requested: 1, updated: 1, unchanged: 0, skipped: 0, conflicted: 0,
       items: [{ id: task.id, outcome: 'updated', reason: null, updatedAt: '2026-10-24T02:03:04.7654321Z' }] });
     fireEvent.click(screen.getByRole('checkbox', { name: `Выбрать задачу ${task.title}` }));
     fireEvent.click(screen.getByRole('button', { name: 'Изменить учёт выбранных' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Проверить без изменения' }));
     await waitFor(() => expect((screen.getByRole('button', { name: 'Изменить учёт' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: 'Изменить учёт' }));
     await waitFor(() => expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledOnce());

@@ -65,7 +65,8 @@ if current_baseline:
         '0132ebfd3a296dce168756cf5735f2a25a500d3c':'8e20d2882de30f0bda2da30499d02b86b06ba1f06927e4d99bef78725cb87863',
         '0ebcb3ca06ef55dcc81df6cf7d9b1d8701c15c60':'86f9fa9d19c39a372a45a608fe1ed8493189b95e5adccf0d1d4742c5536d3c0d',
         'cb0acfda16708b0077b5d7bb0b0ab3dbe3f4dc66':'a5175e1b0ead3e9b829fc66a1055a3516d4a2840acae583cc244af40e13a9c2e',
-        '05708a5eb775dbfef27f6a3654b47e822bae0792':'74d5610cbf19ca733f571b0be4ec5c9bfc673931c434dcadd2bd83665f334f64'}
+        '05708a5eb775dbfef27f6a3654b47e822bae0792':'74d5610cbf19ca733f571b0be4ec5c9bfc673931c434dcadd2bd83665f334f64',
+        '6ed290fc0bb5e6ab98a8b09caaa41bee0f56f58c':'f51a7b98b820c6fb3c8b327d70ca7e7bcabeae9fe9b70cd356d74427131e2e97'}
     if isinstance(c['expectedMigration'],str) and c['expectedMigration'].startswith('20261130180407_AddContractTerminationProcessesPostgreSql+'):
         baseline_hash='df5a49296dcd7c017a2993d1b55f9d6e502ba68e7c7bc3781291328005858b85' if c['expectedMigration'].endswith('+20261203153001_AddTaskObserverSubscriptionsPostgres') else '61f67ba93a32e57debe9dd873c0ca78ccb744f09c2e3687642981f060db14951'
         accepted_baselines={'0132ebfd3a296dce168756cf5735f2a25a500d3c':baseline_hash}

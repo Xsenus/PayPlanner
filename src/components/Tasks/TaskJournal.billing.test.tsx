@@ -408,6 +408,63 @@ describe('TaskJournal', () => {
     );
   });
 
+  it('previews a mixed selection in the general journal and returns from read-only invoice review', async () => {
+    const ordinary = createTask({ id: 450, title: 'Разовая работа без дела', clientCaseId: undefined,
+      billingStatus: 'unbilled', clientBillingClassification: 'billable', updatedAt: '2026-12-04T08:00:00.1234567Z' });
+    const protectedTask = createTask({ ...ordinary, id: 451, title: 'Работа по договору с оплатой',
+      clientCaseId: 100, billingContractId: 90, billingMode: 'Actual' });
+    const invoice = { id: 989, number: 'ТЕСТ-989', date: '2026-12-04', amount: 1000, type: 'Income',
+      status: 'PartiallyPaid', clientId: protectedTask.clientId };
+    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.previewTaskBilling.mockResolvedValue({ requested: 2, items: [
+      { id: ordinary.id, outcome: 'eligible', reason: null },
+      { id: protectedTask.id, outcome: 'skipped', reason: 'contractual', contractBlock: 'financialHistory' },
+    ] });
+    apiMock.bulkUpdateTaskJournalItems.mockResolvedValue({ requested: 1, updated: 1, unchanged: 0, skipped: 0, conflicted: 0,
+      items: [{ id: ordinary.id, outcome: 'updated', reason: null, updatedAt: '2026-12-04T09:00:00Z' }] });
+    await renderJournal([ordinary, protectedTask], { settings: { contractTaskBillingMode: 'allowFutureClassification' } });
+
+    for (const task of [ordinary, protectedTask]) {
+      fireEvent.click(await screen.findByRole('checkbox', { name: `Выбрать задачу ${task.title}` }));
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Изменить учёт выбранных' }));
+    let billing = within(await screen.findByRole('dialog', { name: 'Массовая смена учёта задач' }));
+    const includeContracts = billing.getByRole('checkbox', { name: /включить договорные задачи без счетов/i });
+    await waitFor(() => expect(includeContracts).toHaveProperty('disabled', false));
+    expect(billing.getByRole('checkbox', { name: /включить выбранные завершённые/ })).toHaveProperty('checked', false);
+    expect(billing.getByText(/Для смены учёта дело не требуется/)).toBeTruthy();
+    expect(billing.getByRole('button', { name: 'Изменить учёт' })).toHaveProperty('disabled', true);
+    expect(includeContracts).toHaveProperty('checked', false);
+    fireEvent.click(includeContracts);
+    fireEvent.click(billing.getByRole('button', { name: 'Проверить без изменения' }));
+    expect(await billing.findByText(/без однозначной привязки/)).toBeTruthy();
+    expect(billing.getByText('Можно перевести → «Внутренняя».')).toBeTruthy();
+    expect(apiMock.bulkUpdateTaskJournalItems).not.toHaveBeenCalled();
+
+    fireEvent.click(billing.getByRole('button', { name: 'Изменить учёт' }));
+    await waitFor(() => expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledExactlyOnceWith({
+      ids: [ordinary.id], billingClassification: 'internal', includeCompleted: false,
+      allowContractClassification: true, expectedUpdatedAtById: { [ordinary.id]: ordinary.updatedAt },
+    }));
+    expect(dialogMock.confirm).toHaveBeenCalledTimes(1);
+    fireEvent.click(await billing.findByRole('button', { name: 'Сверить с существующим счётом' }));
+    const reconciliation = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    expect(reconciliation.getByText(protectedTask.title)).toBeTruthy();
+    expect(reconciliation.queryByText(ordinary.title)).toBeNull();
+    expect(reconciliation.queryByRole('button', { name: 'Подготовить новый счёт' })).toBeNull();
+    expect(reconciliation.queryByRole('button', { name: 'Привязать к счёту' })).toBeNull();
+    await waitFor(() => expect(apiMock.getInvoices).toHaveBeenCalled());
+    fireEvent.click(reconciliation.getByRole('button', { name: 'Вернуться к проверке учёта' }));
+
+    billing = within(await screen.findByRole('dialog', { name: 'Массовая смена учёта задач' }));
+    expect(billing.getByText(/Зафиксировано: 2/)).toBeTruthy();
+    expect(billing.getByText('Учёт изменён → «Внутренняя».')).toBeTruthy();
+    expect(billing.getByText(/без однозначной привязки/)).toBeTruthy();
+    expect(billing.getByRole('button', { name: 'Подтвердить повтор оставшихся' })).toHaveProperty('disabled', true);
+    expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledTimes(1);
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+  });
+
   it('opens unbilled billing first and resumes the same partial result after reviewing an invoice', async () => {
     const approved = createTask({ id: 410, title: 'Подготовка заявления', status: 'done', billingStatus: 'unbilled', clientCaseId: undefined });
     const protectedTask = createTask({ ...approved, id: 411, title: 'Подготовка отчёта', billingContractId: 88, billingMode: 'Actual' });
@@ -542,7 +599,12 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledTimes(2);
   });
 
-  it.each(['escape', 'invoice access', 'filter'])('guards a paused invoice review after %s', async (change) => {
+  it.each([
+    { change: 'escape', unbilledEntry: true },
+    { change: 'invoice access', unbilledEntry: true },
+    { change: 'invoice access', unbilledEntry: false },
+    { change: 'filter', unbilledEntry: true },
+  ])('guards a paused invoice review after $change (unbilled entry: $unbilledEntry)', async ({ change, unbilledEntry }) => {
     authState.isAdmin = false;
     const ordinary = createTask({ id: 440, title: 'Работа для счета', billingStatus: 'unbilled', authorUserId: authState.user.id });
     const protectedTask = createTask({ ...ordinary, id: 441, title: 'Работа по договору', billingContractId: 89, billingMode: 'Actual' });
@@ -550,7 +612,7 @@ describe('TaskJournal', () => {
       { id: ordinary.id, outcome: 'eligible', reason: null },
       { id: protectedTask.id, outcome: 'skipped', reason: 'contractual', contractBlock: 'financialHistory' },
     ] });
-    await renderJournal([ordinary, protectedTask], { billingAnalysisMode: true, initialBillingFilter: 'unbilled',
+    await renderJournal([ordinary, protectedTask], { billingAnalysisMode: unbilledEntry, initialBillingFilter: unbilledEntry ? 'unbilled' : undefined,
       withRoleRerender: true, withRoute: true, settings: { contractTaskBillingMode: 'allowFutureClassification' } });
     for (const task of [ordinary, protectedTask]) {
       fireEvent.click(await screen.findByRole('checkbox', { name: `Выбрать задачу ${task.title}` }));

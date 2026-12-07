@@ -5,6 +5,14 @@ import { internalChatApi, type InternalChatMessage, type InternalChatPendingSend
 const readTimeoutMs = 10000;
 const resumeTimeoutMs = 15000;
 
+function isSendAccessDenied(cause: unknown): boolean {
+  return cause instanceof ApiHttpFailure && (cause.status === 401 || cause.status === 403);
+}
+
+function isSendNotFound(cause: unknown): boolean {
+  return cause instanceof ApiHttpFailure && cause.status === 404;
+}
+
 class ChatReadTimeout extends Error {
   constructor() {
     super('Проверка отправки заняла слишком много времени.');
@@ -59,12 +67,27 @@ export function PendingChatSends({ threadId, actorId, initialKey, statusRevision
   const [listError, setListError] = useState<{ after?: string; message: string } | null>(null);
   const request = useRef<AbortController | null>(null);
   const listRequest = useRef<AbortController | null>(null);
+  const accessDeniedRef = useRef(false);
+  const [accessDenied, setAccessDenied] = useState(false);
   const incomingKey = useRef<string | null>(null);
   const settledKeys = useRef(new Set<string>());
   const published = useRef(onPublished);
   useEffect(() => { published.current = onPublished; }, [onPublished]);
   const observed = useRef(onObserved);
   useEffect(() => { observed.current = onObserved; }, [onObserved]);
+
+  const denyAccess = useCallback(() => {
+    accessDeniedRef.current = true;
+    request.current?.abort();
+    listRequest.current?.abort();
+    incomingKey.current = null;
+    setItems([]);
+    setCursor(null);
+    setState(null);
+    setStatusError(null);
+    setListError(null);
+    setAccessDenied(true);
+  }, []);
 
   const accept = useCallback((key: string, result: InternalChatSendState) => {
     if (result.clientRequestId.toLowerCase() !== key.toLowerCase()) throw new Error('Не удалось подтвердить идентификатор отправки.');
@@ -83,17 +106,18 @@ export function PendingChatSends({ threadId, actorId, initialKey, statusRevision
   }, [actorId, threadId]);
 
   const read = useCallback(async (key: string, resume = false, silent = false) => {
+    if (accessDeniedRef.current) return;
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
     setBusy(true);
+    const exactKey = key.toLowerCase();
     try {
-      const exactKey = key.toLowerCase();
       const check = async () => {
         try {
           return await requestWithDeadline(controller.signal, (signal) => internalChatApi.getSendStatus(threadId, key, signal));
         } catch (cause) {
-          if (unconfirmedResumes.current.has(exactKey)) {
+          if (!isSendAccessDenied(cause) && !isSendNotFound(cause) && unconfirmedResumes.current.has(exactKey)) {
             throw new Error('Не удалось подтвердить продолжение отправки. Обновите её состояние.', { cause });
           }
           throw cause;
@@ -124,13 +148,22 @@ export function PendingChatSends({ threadId, actorId, initialKey, statusRevision
         unconfirmedResumes.current.delete(exactKey);
       }
     } catch (cause) {
-      if (!controller.signal.aborted && (!silent || cause instanceof ChatReadTimeout)) setStatusError({
-        key, message: cause instanceof Error ? cause.message : 'Не удалось получить состояние отправки.',
-      });
+      if (!controller.signal.aborted) {
+        if (isSendAccessDenied(cause)) denyAccess();
+        else if (isSendNotFound(cause)) {
+          setItems((current) => current.filter((item) => item.clientRequestId.toLowerCase() !== exactKey));
+          setState((current) => current?.clientRequestId.toLowerCase() === exactKey ? null : current);
+          if (!silent || unconfirmedResumes.current.has(exactKey))
+            setStatusError({ key, message: 'Отправка не найдена.' });
+        }
+        else if (!silent || cause instanceof ChatReadTimeout) setStatusError({
+          key, message: cause instanceof Error ? cause.message : 'Не удалось получить состояние отправки.',
+        });
+      }
     } finally {
       if (request.current === controller) { request.current = null; setBusy(false); }
     }
-  }, [accept, threadId]);
+  }, [accept, denyAccess, threadId]);
 
   const discover = useCallback(async (after?: string) => {
     listRequest.current?.abort();
@@ -146,15 +179,20 @@ export function PendingChatSends({ threadId, actorId, initialKey, statusRevision
           .map((item) => [item.clientRequestId.toLowerCase(), item])).values()));
         setCursor(page.nextAfterAttemptId ?? null);
         setListError(null);
+        accessDeniedRef.current = false;
+        setAccessDenied(false);
       }
     } catch (cause) {
-      if (!controller.signal.aborted) setListError({
-        after, message: cause instanceof Error ? cause.message : 'Не удалось получить незавершённые отправки.',
-      });
+      if (!controller.signal.aborted) {
+        if (isSendAccessDenied(cause)) denyAccess();
+        else setListError({
+          after, message: cause instanceof Error ? cause.message : 'Не удалось получить незавершённые отправки.',
+        });
+      }
     } finally {
       if (listRequest.current === controller) { listRequest.current = null; setListing(false); }
     }
-  }, [threadId]);
+  }, [denyAccess, threadId]);
 
   useEffect(() => {
     void discover();
@@ -164,11 +202,12 @@ export function PendingChatSends({ threadId, actorId, initialKey, statusRevision
   useEffect(() => {
     // This also resolves a lost success response after re-opening the chat.
     // Legacy sends have no managed header, so an absent header is quiet here.
-    if (initialKey) void read(initialKey, false, true);
+    if (!accessDenied && initialKey) void read(initialKey, false, true);
     return () => { request.current?.abort(); };
-  }, [initialKey, read, statusRevision]);
+  }, [accessDenied, initialKey, read, statusRevision]);
 
   useEffect(() => {
+    if (accessDeniedRef.current) return;
     if (!incoming) {
       const previous = incomingKey.current;
       incomingKey.current = null;
@@ -194,6 +233,11 @@ export function PendingChatSends({ threadId, actorId, initialKey, statusRevision
     return () => { window.clearTimeout(timer); document.removeEventListener('visibilitychange', visible); };
   }, [busy, read, state, statusError]);
 
+  if (accessDenied) return <div className="mb-2 space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
+    <p role="alert">{listError?.message ?? 'Доступ к отправкам закрыт.'}</p>
+    <button type="button" disabled={listing} onClick={() => void discover()}
+      className="rounded px-2 py-1 underline">Обновить список отправок</button>
+  </div>;
   if (!items.length && !state && !statusError && !listError) return null;
   const canResume = state && !unconfirmedResumes.current.has(state.clientRequestId.toLowerCase())
     && ['waiting', 'retrying', 'paused'].includes(state.status);

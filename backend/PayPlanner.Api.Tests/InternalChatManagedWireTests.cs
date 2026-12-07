@@ -285,8 +285,7 @@ public sealed class InternalChatManagedWireTests(PostgreSqlMigratedTemplate post
             message = Assert.IsType<InternalChatMessageDto>(state.Message);
             Assert.Equal(2, message.Attachments.Count);
         }
-        if (crashAfterRemoteCommit)
-            Assert.Equal(new[] { "first.txt", "second.txt" }, message.Attachments.Select(item => item.FileName).Order());
+        Assert.Equal(new[] { "first.txt", "second.txt" }, message.Attachments.Select(item => item.FileName).Order());
         await AssertAttachmentsDownloadAsync(runtime.Client, message);
         await runtime.RestartAsync(TimeSpan.Zero);
         var puts = endpoint.PutAttempts;
