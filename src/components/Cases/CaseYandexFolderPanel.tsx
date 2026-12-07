@@ -271,7 +271,10 @@ export function CaseYandexFolderPanel({ caseId, owner, canBind, canUpload, onUpl
                 onClick={() => void load(page.path, page.offset + page.limit, listing.bindingVersion)}>Следующая страница</button>
             </nav>
           ) : null}
-          {canUpload && !page.path && isCaseFolderBindingVersion(listing.bindingVersion) ? (
+          {page.isReadOnly
+            ? <p className="border-t border-slate-100 pt-3 text-sm text-slate-600">Архивная папка доступна только для чтения.</p>
+            : null}
+          {canUpload && !page.isReadOnly && !page.path && isCaseFolderBindingVersion(listing.bindingVersion) ? (
             <CaseYandexFolderUpload key={listing.bindingVersion} caseId={caseId} owner={owner}
               version={listing.bindingVersion} onUploadChanged={(published) => {
                 onUploadChanged(published);

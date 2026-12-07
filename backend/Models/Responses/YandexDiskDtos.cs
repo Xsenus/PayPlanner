@@ -16,6 +16,7 @@ public sealed class YandexDiskConnectionDto
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public bool IsEnabled { get; set; }
+    public bool IsReadOnly { get; set; }
     public bool IsConfigured { get; set; }
     public bool RequiresReconnect { get; set; }
     public string RootPath { get; set; } = string.Empty;
@@ -85,7 +86,10 @@ public sealed record CaseYandexDiskFolderPageDto(
     IReadOnlyList<CaseYandexDiskResourceDto> Items,
     int Limit,
     int Offset,
-    int Total);
+    int Total)
+{
+    public bool IsReadOnly { get; init; }
+}
 
 public sealed record CaseYandexDiskListingDto(Guid BindingVersion, CaseYandexDiskFolderPageDto Page, DateTimeOffset CheckedAt);
 

@@ -28,6 +28,7 @@ public sealed class UpsertYandexDiskConnectionRequest
     public bool ClearToken { get; set; }
     public string? RootPath { get; set; }
     public bool IsEnabled { get; set; } = true;
+    public bool? IsReadOnly { get; set; }
 }
 
 public sealed class StartYandexDiskAuthRequest
@@ -36,6 +37,7 @@ public sealed class StartYandexDiskAuthRequest
     public string? Name { get; set; }
     public string? RootPath { get; set; }
     public bool IsEnabled { get; set; } = true;
+    public bool? IsReadOnly { get; set; }
     public string? ReturnUrl { get; set; }
 }
 

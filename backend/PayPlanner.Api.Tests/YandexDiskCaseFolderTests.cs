@@ -20,6 +20,45 @@ namespace PayPlanner.Api.Tests;
 public sealed partial class YandexDiskControllerTests
 {
     [Fact]
+    public async Task CaseFolder_ExistingBindingStaysReadableWhenConnectionBecomesAnArchive()
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var user = await SeedCaseFolderUserAsync(scope.Db, canEditCases: true, canEditDisk: true);
+        var item = await SeedFolderCaseAsync(scope.Db, user);
+        var wire = new CaseFolderWire();
+        using var client = new HttpClient(wire);
+        var disk = new YandexDiskService(scope.Db, client);
+        var connection = await SeedCaseFolderConnectionAsync(disk);
+        var controller = CreateCaseFolderController(scope.Db, disk, CreateUserPrincipal(user.Id));
+        var request = new BindCaseYandexDiskFolderRequest
+        {
+            ConnectionId = connection.Id,
+            FolderPath = "Cases/First",
+        };
+        var binding = Assert.IsType<CaseYandexDiskBindingDto>(Assert.IsType<OkObjectResult>(
+            (await controller.BindCaseFolder(item.Id, request, CancellationToken.None)).Result).Value);
+
+        await disk.UpsertConnectionAsync(new UpsertYandexDiskConnectionRequest
+        {
+            Id = connection.Id,
+            IsReadOnly = true,
+        });
+
+        var listing = Assert.IsType<CaseYandexDiskListingDto>(Assert.IsType<OkObjectResult>(
+            (await controller.ListCaseFolder(item.Id, null)).Result).Value);
+        Assert.Equal(binding.Version, listing.BindingVersion);
+        Assert.True(listing.Page.IsReadOnly);
+        Assert.Empty(await disk.ListCaseFolderConnectionsAsync(CancellationToken.None));
+
+        request.ExpectedVersion = binding.Version;
+        wire.Requests.Clear();
+        var rejected = await controller.BindCaseFolder(item.Id, request, CancellationToken.None);
+        Assert.Equal(StatusCodes.Status403Forbidden, Assert.IsType<ObjectResult>(rejected.Result).StatusCode);
+        Assert.Empty(wire.Requests);
+        Assert.Equal(binding.Version, (await scope.Db.CaseYandexFolderBindings.AsNoTracking().SingleAsync()).Version);
+    }
+
+    [Fact]
     public async Task CaseFolder_BindingOptionsRequireBothPermissionsAndReadLegacyMetadataWithoutWrites()
     {
         await using var scope = await CreateDbScopeAsync();

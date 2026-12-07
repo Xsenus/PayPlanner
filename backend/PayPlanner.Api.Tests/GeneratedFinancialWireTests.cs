@@ -263,12 +263,18 @@ public sealed partial class ManagedCaseDocumentWireTests
     [InlineData("contract", "before-commit", true)]
     [InlineData("contract", "after-commit", false)]
     [InlineData("contract", "after-commit", true)]
+    [InlineData("invoice", BeforeCommitReadOnlyLongPath, false)]
+    [InlineData("invoice", BeforeCommitReadOnlyLongPath, true)]
+    [InlineData("act", BeforeCommitReadOnlyLongPath, false)]
+    [InlineData("act", BeforeCommitReadOnlyLongPath, true)]
+    [InlineData("contract", BeforeCommitReadOnlyLongPath, false)]
+    [InlineData("contract", BeforeCommitReadOnlyLongPath, true)]
     public async Task RealHttpFinancialYandexCopiesPublishOneFrozenFinancialResultAcrossRestart(string kind, string failure, bool postgres = false)
     {
         await using var endpoint = await LoopbackYandexDiskEndpoint.StartAsync();
         await using var runtime = await SyntheticWritableBackendProcess.StartAsync(template: postgres ? null : sqliteTemplate,
             postgresTemplate: postgres ? postgresTemplate : null, workerEnabled: true,
-            uploadCapacityChecks: true, yandexCopy: endpoint);
+            uploadCapacityChecks: true, yandexCopy: endpoint, longCaseFilePath: failure == BeforeCommitReadOnlyLongPath);
         var caseId = await LoginAndCreateCaseAsync(runtime);
         await using (var seed = runtime.OpenDatabase())
         {
@@ -329,8 +335,8 @@ public sealed partial class ManagedCaseDocumentWireTests
             endpoint.FailUploadLink = false;
         }
         if (failure == "process-kill") await RestartAfterGeneratedSecondCopyCommitAsync(runtime, endpoint);
-        else if (failure is "before-commit" or "after-commit")
-            await RestartDuringGeneratedPublicationAsync(runtime, endpoint, failure);
+        else if (StopsDuringGeneratedPublication(failure))
+            await RestartDuringGeneratedPublicationAsync(runtime, endpoint, failure, caseId);
         else await runtime.RestartAsync(TimeSpan.Zero);
         for (var retry = 0; retry < 5; retry++)
         {

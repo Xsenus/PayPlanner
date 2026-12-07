@@ -4105,7 +4105,7 @@ function CaseDetailScreen({
     } catch (error) {
       if (current() && isCaseDocumentAccessDenied(error)) {
         documentListReadSequence.current++;
-        documentContentRead.current?.abort();
+        documentContentRead.current?.abort(new StaleUiOperationError());
         setDocumentPreview(null);
         setDocuments([]);
         setDocumentsLoadError(true);

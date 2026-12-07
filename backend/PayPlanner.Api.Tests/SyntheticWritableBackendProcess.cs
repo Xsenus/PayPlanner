@@ -44,7 +44,8 @@ internal sealed class SyntheticWritableBackendProcess : IAsyncDisposable
 
     private SyntheticWritableBackendProcess(bool workerEnabled, LoopbackS3Endpoint? secondCopy, bool capacityChecks, bool uploadCapacityChecks,
         LoopbackYandexDiskEndpoint? yandexCopy, bool courtEnabled, bool localAckFault, bool chatAttachments,
-        CaseRetirementBrowserBundle.Lease? retirementBundle, PostgreSqlMigratedTemplate.DatabaseLease? postgresDatabase)
+        CaseRetirementBrowserBundle.Lease? retirementBundle, PostgreSqlMigratedTemplate.DatabaseLease? postgresDatabase,
+        bool longCaseFilePath)
     {
         _retirementBundle = retirementBundle;
         _postgresDatabase = postgresDatabase;
@@ -126,7 +127,9 @@ internal sealed class SyntheticWritableBackendProcess : IAsyncDisposable
             ["StorageOrchestration__AutoTaskFilePublicationEnabled"] = "true",
             ["StorageOrchestration__WorkerEnabled"] = workerEnabled ? "true" : "false",
             ["StorageOrchestration__LocalRoot"] = Path.Combine(Root, "objects"),
-            ["FileStorage__RootPath"] = Path.Combine(Root, "files"),
+            ["FileStorage__RootPath"] = longCaseFilePath
+                ? Path.Combine(Root, "files", new string('a', 132), new string('б', 64) + new string('b', 68))
+                : Path.Combine(Root, "files"),
             ["StorageOrchestration__ProductReadEnabledClasses__0"] = "task-file",
             ["StorageOrchestration__ProductReadEnabledClasses__1"] = "case-document",
             ["StorageOrchestration__ProductWriteEnabledClasses__0"] = "task-file",
@@ -260,7 +263,7 @@ internal sealed class SyntheticWritableBackendProcess : IAsyncDisposable
         LoopbackS3Endpoint? secondCopy = null, bool capacityChecks = false, bool uploadCapacityChecks = false,
         LoopbackYandexDiskEndpoint? yandexCopy = null, SudrfCourtCaseData? courtSource = null, bool localAckFault = false,
         bool chatAttachments = false, SqliteMigratedTemplate? template = null, CaseRetirementBrowserBundle? retirementBundle = null,
-        PostgreSqlMigratedTemplate? postgresTemplate = null)
+        PostgreSqlMigratedTemplate? postgresTemplate = null, bool longCaseFilePath = false)
     {
         Assert.Contains(cardMode, new[] { "legacy", "modern" });
         if (template is not null && postgresTemplate is not null)
@@ -272,7 +275,7 @@ internal sealed class SyntheticWritableBackendProcess : IAsyncDisposable
         {
             if (postgresTemplate is not null) postgresDatabase = await postgresTemplate.CreateDatabaseAsync(PostgreSqlPrefix);
             result = new SyntheticWritableBackendProcess(workerEnabled, secondCopy, capacityChecks, uploadCapacityChecks,
-                yandexCopy, courtSource is not null, localAckFault, chatAttachments, bundleLease, postgresDatabase);
+                yandexCopy, courtSource is not null, localAckFault, chatAttachments, bundleLease, postgresDatabase, longCaseFilePath);
             if (courtSource is not null) await result.SetCourtSourceAsync(courtSource);
             if (template is not null)
             {

@@ -647,6 +647,10 @@ public sealed partial class StorageObjectService(
 
     private static FileStream CreateVerifiedReadSpool(Guid objectId)
     {
+        var directory = Path.GetTempPath();
+        // A verified read may be interrupted before disposal. The kernel reclaims an unnamed
+        // file when the child exits, even if the read was handed to another handler in the API.
+        if (LinuxLocalCopy.TryOpenPrivateSpool(directory) is { } anonymous) return anonymous;
         var settings = new FileStreamOptions
         {
             Mode = FileMode.CreateNew,
@@ -656,7 +660,7 @@ public sealed partial class StorageObjectService(
             Options = FileOptions.Asynchronous | FileOptions.SequentialScan | FileOptions.DeleteOnClose
         };
         if (!OperatingSystem.IsWindows()) settings.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        return new FileStream(Path.Combine(Path.GetTempPath(), $"pp_verified_read_{objectId:N}_{Guid.NewGuid():N}.tmp"), settings);
+        return new FileStream(Path.Combine(directory, $"pp_verified_read_{objectId:N}_{Guid.NewGuid():N}.tmp"), settings);
     }
 
     public async Task<bool> DeleteAsync(Guid objectId, int? deletedByUserId, string? reason, CancellationToken cancellationToken)

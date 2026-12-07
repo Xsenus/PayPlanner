@@ -445,10 +445,17 @@ public sealed class StorageObjectServiceTests
         Assert.False(mirror.LastRead!.CanRead);
         var staged = Assert.IsType<FileStream>(read.Content);
         Assert.True(staged.CanSeek);
-        Assert.StartsWith("pp_verified_read_", Path.GetFileName(staged.Name));
-        Assert.True(File.Exists(staged.Name));
+        using var anonymousProbe = LinuxLocalCopy.TryOpenPrivateSpool(Path.GetTempPath());
+        if (anonymousProbe is null)
+        {
+            Assert.StartsWith("pp_verified_read_", Path.GetFileName(staged.Name));
+            Assert.True(File.Exists(staged.Name));
+        }
+        else
+        {
+            Assert.Empty(Directory.EnumerateFiles(Path.GetTempPath(), $"pp_verified_read_{created.ObjectId:N}_*.tmp"));
+        }
         await read.DisposeAsync();
-        Assert.False(File.Exists(staged.Name));
         Assert.Empty(Directory.EnumerateFiles(Path.GetTempPath(), $"pp_verified_read_{created.ObjectId:N}_*.tmp"));
     }
 

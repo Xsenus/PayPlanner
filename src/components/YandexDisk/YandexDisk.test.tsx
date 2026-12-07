@@ -269,6 +269,7 @@ describe('YandexDisk', () => {
     fireEvent.change(screen.getByLabelText('Название'), { target: { value: 'Я.Диск новый' } });
     fireEvent.change(screen.getByLabelText('Рабочая папка'), { target: { value: '' } });
     fireEvent.change(screen.getByLabelText('OAuth-токен'), { target: { value: 'ya-new-token' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Архивный диск (только чтение)' }));
     fireEvent.click(screen.getByRole('button', { name: /^Сохранить$/i }));
 
     await waitFor(() => expect(mocks.upsertYandexDiskConnectionMock).toHaveBeenCalled());
@@ -278,6 +279,7 @@ describe('YandexDisk', () => {
       rootPath: 'disk:/PayPlanner',
       oAuthToken: 'ya-new-token',
       isEnabled: true,
+      isReadOnly: true,
     }));
   });
 
@@ -295,6 +297,7 @@ describe('YandexDisk', () => {
       name: 'Рабочий диск',
       rootPath: 'disk:/PayPlanner',
       isEnabled: true,
+      isReadOnly: false,
       returnUrl: '/?ppTab=settings&settingsSection=yandex-disk',
     }));
     expect(openSpy).toHaveBeenCalledWith(
@@ -504,6 +507,35 @@ describe('YandexDisk', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Проверить место' }));
     await screen.findByText(/Свободно 0 Б из 1 КБ/);
     expect(mocks.getYandexDiskCapacityMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves archive downloads enabled and disables all file mutations for an administrator', async () => {
+    mocks.getYandexDiskConnectionsMock.mockResolvedValue({
+      connections: [
+        buildConnection(),
+        buildConnection({ id: 'ya-archive', name: 'Я.Диск архив', isReadOnly: true }),
+      ],
+    });
+    render(<YandexDisk />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /^Файлы$/ }));
+    fireEvent.click(screen.getByRole('combobox', { name: /Подключение Я.Диска/ }));
+    fireEvent.click(screen.getByRole('option', { name: 'Я.Диск архив' }));
+    await screen.findByText('Архивный диск доступен только для чтения.');
+    await waitFor(() => expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/', 'ya-archive', 100, 0));
+    const row = (await screen.findByText('readme.txt')).closest('tr')!;
+    expect(within(row).getByRole('button', { name: 'Скачать' })).toHaveProperty('disabled', false);
+    for (const name of ['Редактировать', 'Копировать', 'Переместить', 'Удалить']) {
+      expect(within(row).getByRole('button', { name })).toHaveProperty('disabled', true);
+    }
+    expect(screen.getByTitle('Создать папку')).toHaveProperty('disabled', true);
+    expect(screen.getByTitle('Загрузить файл')).toHaveProperty('disabled', true);
+
+    fireEvent.click(screen.getByRole('combobox', { name: /Подключение Я.Диска/ }));
+    fireEvent.click(screen.getByRole('option', { name: 'Я.Диск основной' }));
+    await waitFor(() => expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/', 'ya-main', 100, 0));
+    expect(screen.getByTitle('Создать папку')).toHaveProperty('disabled', false);
+    expect(screen.getByTitle('Загрузить файл')).toHaveProperty('disabled', false);
   });
 
   it('discards a late editor response from the previous disk and saves a fresh editor on the working disk', async () => {
