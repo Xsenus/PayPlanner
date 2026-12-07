@@ -197,6 +197,11 @@ export function validateHostedRelease({ entry, checks, shard, legacy }) {
   assert.equal(shard.jobs.shard.defaults.run.shell, 'bash');
   assert.equal(shard.jobs.shard['timeout-minutes'], '300');
   requireCommand(shard.jobs.shard, 'Run exact backend test shard', 'bash scripts/hosted-release/run.sh shard "$SHARD"');
+  assert.equal(step(shard.jobs.shard, 'Run exact backend test shard').id, 'exact-shard');
+  const reportStep = step(shard.jobs.shard, 'Report bounded execution diagnostics');
+  assert.equal(reportStep.if, 'always()');
+  assert.deepEqual({ ...reportStep.env }, { PAYPLANNER_SHARD_OUTCOME: expression('steps.exact-shard.outcome') });
+  requireCommand(shard.jobs.shard, 'Report bounded execution diagnostics', 'node scripts/report-backend-execution.mjs "$SHARD"');
   const producer = hosted['backend-build'];
   checkArtifactProducer(producer, 'Retain compiled test runtime for the current run', 'runtime-upload', 'test-runtime', 'test-runtime.tar.gz');
   checkArtifactProducer(producer, 'Retain backend release archive for the current run', 'backend-upload', 'backend', 'backend.tar.gz');
