@@ -8,11 +8,13 @@ using PayPlanner.Api.Models;
 
 namespace PayPlanner.Api.Services.Tasks;
 
-internal sealed record TaskDeadlinePolicy(bool Restrict, bool AllowRequests, int? FallbackReviewerId)
+internal sealed record TaskDeadlinePolicy(bool Restrict, bool AllowRequests, int? FallbackReviewerId,
+    IReadOnlyCollection<int>? AdminExceptionRoleIds = null)
 {
     public const string RestrictKey = "tasks.restrictExecutorDeadlineChanges";
     public const string AllowRequestsKey = "tasks.allowExecutorDeadlineChangeRequests";
     public const string ReviewerKey = "tasks.deadlineChangeReviewerUserId";
+    public const string AdminExceptionRolesKey = "tasks.deadlineChangeAdminExceptionRoleIds";
     public const string DirectChangeMessage = "Исполнитель может изменить срок только через запрос переноса.";
     public const string StaleMessage = "Срок задачи уже изменился. Обновите карточку и повторите действие.";
     public const string ReviewerUnavailableMessage = "Нет доступного согласующего, который не выполняет эту задачу. Попросите администратора проверить руководителя по переносам.";
@@ -21,12 +23,13 @@ internal sealed record TaskDeadlinePolicy(bool Restrict, bool AllowRequests, int
     internal static async Task<TaskDeadlinePolicy> ReadAsync(PaymentContext db, CancellationToken ct)
     {
         var values = await db.SystemSettings.AsNoTracking()
-            .Where(item => item.Key == RestrictKey || item.Key == AllowRequestsKey || item.Key == ReviewerKey)
+            .Where(item => item.Key == RestrictKey || item.Key == AllowRequestsKey || item.Key == ReviewerKey || item.Key == AdminExceptionRolesKey)
             .ToDictionaryAsync(item => item.Key, item => item.Value, ct);
         return new(
             bool.TryParse(values.GetValueOrDefault(RestrictKey), out var restrict) && restrict,
             !bool.TryParse(values.GetValueOrDefault(AllowRequestsKey), out var enabled) || enabled,
-            int.TryParse(values.GetValueOrDefault(ReviewerKey), out var reviewer) && reviewer > 0 ? reviewer : null);
+            int.TryParse(values.GetValueOrDefault(ReviewerKey), out var reviewer) && reviewer > 0 ? reviewer : null,
+            TaskCompletionApprovalPolicy.ParseUserIds(values.GetValueOrDefault(AdminExceptionRolesKey)));
     }
 
     internal const string CalendarPendingStatus = "deadline-review";
@@ -44,6 +47,28 @@ internal sealed record TaskDeadlinePolicy(bool Restrict, bool AllowRequests, int
     internal static bool IsExecutor(TaskJournalItem task, int userId) =>
         task.AssigneeUserId == userId || task.Participants.Any(participant =>
             participant.UserId == userId && string.Equals(participant.Role, "assignee", StringComparison.OrdinalIgnoreCase));
+
+    internal static IQueryable<Role> AdministratorRoles(PaymentContext db) =>
+        db.Roles.AsNoTracking().Where(role => role.Name.ToLower() == "admin");
+
+    internal Task<bool> HasAdminExceptionAsync(PaymentContext db, int userId, CancellationToken ct)
+    {
+        if (!Restrict || AdminExceptionRoleIds is not { Count: > 0 } roles) return Task.FromResult(false);
+        var allowedRoles = AdministratorRoles(db).Where(role => roles.Contains(role.Id)).Select(role => role.Id);
+        return db.Users.AsNoTracking().AnyAsync(user => user.Id == userId && user.IsActive && user.IsApproved
+            && allowedRoles.Contains(user.RoleId), ct);
+    }
+
+    internal bool RestrictsDirectMove(TaskJournalItem task, int userId, bool hasAdminException) =>
+        RestrictsDirectMove(task, userId, hasAdminException, task.AuthorUserId, IsExecutor(task, userId));
+
+    internal bool RestrictsDirectMove(TaskJournalItem task, int userId, bool hasAdminException, int? nextAuthorId, bool willExecute)
+    {
+        if (!Restrict) return false;
+        var wasExecutor = IsExecutor(task, userId);
+        return (wasExecutor || willExecute) && !(hasAdminException && task.AuthorUserId == userId && nextAuthorId == userId
+            && wasExecutor && willExecute);
+    }
 
     internal static async Task<SectionAccessContext?> ResolveTaskAccessAsync(PaymentContext db, int userId, CancellationToken ct)
     {

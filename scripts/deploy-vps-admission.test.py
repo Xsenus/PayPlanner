@@ -254,6 +254,30 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
         self.q['backendPackageFiles']['AppReleases/releases.json'] = 'b'*64
         self.assertIn('Qualified candidate catalog binding differs', self.admission(1).stderr)
 
+    def test_installed_969_admits_only_the_reviewed_970_catalog_and_seed(self):
+        self.check_installed_admits_reviewed_catalog('1.14.969', '1.14.970', 3)
+
+    def test_installed_970_admits_only_the_reviewed_971_catalog_and_seed(self):
+        self.check_installed_admits_reviewed_catalog('1.14.970', '1.14.971', 2)
+
+    def test_installed_971_admits_only_the_reviewed_972_catalog_and_seed(self):
+        self.check_installed_admits_reviewed_catalog('1.14.971', '1.14.972', 4)
+
+    def check_installed_admits_reviewed_catalog(self, installed_version, version, item_count):
+        self.use_payment_reconciliation_baseline(f'deployment-baseline-{installed_version}-installed.json')
+        original = copy.deepcopy(self.plan)
+        seed, = original['expectedReleaseSeeds']
+        self.assertIsNone(original['expectedMigration'])
+        self.assertEqual(len(original['expectedBaselineMigrationRows']), 267)
+        self.assertEqual(len(original['expectedProtectedTables']), 16)
+        self.assertEqual((seed['version'], len(seed['items'])), (version, item_count))
+        self.assertTrue(self.admission().stdout.startswith(self.revision+'|'+original['previousRevision']+'|'))
+        self.plan['expectedReleaseSeeds'][0]['items'].pop()
+        self.assertIn('Reassess changed production baseline', self.admission(1).stderr)
+        self.plan = original
+        self.q['backendPackageFiles']['AppReleases/releases.json'] = 'b'*64
+        self.assertIn('Qualified candidate catalog binding differs', self.admission(1).stderr)
+
     def test_installed_andrey_delivery_requires_exact_source_and_one_reviewed_release_seed(self):
         self.use_payment_reconciliation_baseline('deployment-baseline-andrey-installed.json')
         original = copy.deepcopy(self.plan)

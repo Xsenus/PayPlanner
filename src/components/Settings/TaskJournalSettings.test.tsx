@@ -8,6 +8,7 @@ import { TaskJournalSettings } from './TaskJournalSettings';
 const apiMock = vi.hoisted(() => ({
   getTaskJournalSettings: vi.fn(),
   getTaskJournalAssignees: vi.fn(),
+  getTaskObserverManagerRoles: vi.fn(),
   getDict: vi.fn(),
   getTaskJournalAutomationDiagnostics: vi.fn(),
   previewTaskJournalCaseAutomation: vi.fn(),
@@ -246,6 +247,24 @@ describe('TaskJournalSettings', () => {
     ));
   });
 
+  it.each([{ previous: [] }, { previous: [14] }])('saves only selected administrator roles for direct deadline moves, previous $previous', async ({ previous }) => {
+    apiMock.getTaskJournalSettings.mockResolvedValueOnce({ ...settings, deadlineChangeAdminExceptionRoleIds: previous });
+    apiMock.getTaskObserverManagerRoles.mockResolvedValue([{ id: 14, name: 'admin' }, { id: 92, name: 'Руководитель' }]);
+    render(<TaskJournalSettings />);
+    const title = await screen.findByText('Исключения для ролей администратора');
+    fireEvent.click(title);
+    const section = within(title.parentElement!);
+    const admin = await section.findByRole('checkbox', { name: 'Администратор' });
+    await waitFor(() => expect(admin).toHaveProperty('disabled', false));
+    expect(admin).toHaveProperty('checked', previous.length === 1);
+    expect(section.queryByRole('checkbox', { name: 'Руководитель' })).toBeNull();
+    fireEvent.click(admin);
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledWith(expect.objectContaining({
+      deadlineChangeAdminExceptionRoleIds: previous.length ? [] : [14],
+    })));
+  });
+
   it('preserves the employee selection when changing modes and saves the separate exception switch', async () => {
     apiMock.getTaskJournalSettings.mockResolvedValueOnce({
       ...settings, completionApprovalMode: 'selected', completionApprovalRequiredUserIds: [8],
@@ -280,6 +299,23 @@ describe('TaskJournalSettings', () => {
 
     await waitFor(() => expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledWith(
       expect.objectContaining({ contractTaskBillingMode: 'retainContractTasks', financialDocumentsResponsibleUserId: null }),
+    ));
+  });
+
+  it.each([
+    ['legacy', 'Новая', 'modern'], ['modern', 'Старая', 'legacy'],
+  ] as const)('saves the global task card switch from %s to %s', async (previous, label, next) => {
+    apiMock.getTaskJournalSettings.mockResolvedValueOnce({ ...settings, taskCardWindowMode: previous });
+    render(<TaskJournalSettings />);
+    const switcher = within(await screen.findByRole('group', { name: 'Окно карточки задачи' }));
+    const option = switcher.getByRole('button', { name: label });
+    await waitFor(() => expect(option).toHaveProperty('disabled', false));
+    expect(option.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(option);
+    expect(option.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ taskCardWindowMode: next }),
     ));
   });
 

@@ -1203,8 +1203,10 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
                             .SingleOrDefaultAsync(cancellationToken), "false", StringComparison.OrdinalIgnoreCase);
                     canApplyOtherFields = !isDelegated && (actor.Visibility.IsAdmin || (!restrictEditing &&
                         (isAuthor || isExecutor ? actor.Permission?.CanEdit == true : actor.Permission?.CanEditOthers == true)));
-                    canApplyDeadline = canApplyOtherFields && !isExecutor;
-                    if (isExecutor || isDelegated)
+                    // The event feed identifies the connection, but contains no verified editor for this change.
+                    var requiresRequest = policy.RestrictsDirectMove(freshTask, connection.UserId, hasAdminException: false);
+                    canApplyDeadline = canApplyOtherFields && !requiresRequest;
+                    if (requiresRequest || isDelegated)
                     {
                         holdDeadline = !isDelegated && await policy.QueueCalendarRequestAsync(_db, freshTask, connection.UserId,
                             importedStartAt.Value, "Google Calendar", cancellationToken);

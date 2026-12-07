@@ -28,6 +28,7 @@ import { useDialog } from '../../hooks/useDialog';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { useTranslation } from '../../hooks/useTranslation';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
+import { useAsyncOperationOwner } from '../../hooks/useAsyncOperationOwner';
 import { useToast } from '../../hooks/useToast';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
 import { useAccountsRegistry } from '../../hooks/useAccountsRegistry';
@@ -642,6 +643,10 @@ export function Accounts({
   const [modalOpen, setModalOpen] = useState(false);
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
   const [pageEditingInvoiceId, setPageEditingInvoiceId] = useState<number | null>(null);
+  const paymentReadScope = JSON.stringify([user?.id, user?.role?.id, canEditPayment, defaultType, routeInvoiceId, pageEditingInvoiceId]);
+  const paymentReadOwner = useAsyncOperationOwner(paymentReadScope);
+  const paymentReadRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => paymentReadRequest.current?.abort(), [paymentReadScope]);
   const [pageEditingInvoice, setPageEditingInvoice] = useState<Invoice | null>(null);
   const [pageInvoiceLoading, setPageInvoiceLoading] = useState(false);
   const [resumeInvoiceDraft, setResumeInvoiceDraft] = useState<InvoiceEditorDraftState | null>(null);
@@ -2177,21 +2182,46 @@ export function Accounts({
       return;
     }
 
+    paymentReadRequest.current?.abort();
     setEditingPayment(null);
     setPaymentModalInvoiceContext(context);
     setPaymentModalType(context.type ?? 'Income');
     setPaymentModalOpen(true);
   };
 
-  const openLinkedPaymentEditModal = (payment: Payment, invoice?: Invoice | null) => {
+  const openLinkedPaymentEditModal = async (payment: Payment, invoice?: Invoice | null) => {
     if (!canEditPayment) return;
-    setEditingPayment(payment);
-    setPaymentModalInvoiceContext(buildPaymentModalInvoiceContext(invoice));
-    setPaymentModalType(payment.type ?? 'Income');
-    setPaymentModalOpen(true);
+    paymentReadRequest.current?.abort();
+    const request = new AbortController();
+    const owner = paymentReadOwner.capture();
+    const context = buildPaymentModalInvoiceContext(invoice);
+    paymentReadRequest.current = request;
+    const isCurrent = () => !request.signal.aborted && paymentReadOwner.isCurrent(owner);
+
+    try {
+      const currentPayment = await apiService.getPayment(payment.id, request.signal);
+      if (!isCurrent()) return;
+      const invoiceChanged = context && (currentPayment.invoiceId
+        ? currentPayment.invoiceId !== context.invoiceEntityId
+        : Boolean(payment.invoiceId));
+      if (currentPayment.id !== payment.id || invoiceChanged) {
+        throw new Error('Связь платежа со счётом изменилась. Обновите список счетов.');
+      }
+      setEditingPayment(currentPayment);
+      setPaymentModalInvoiceContext(context);
+      setPaymentModalType(currentPayment.type ?? 'Income');
+      setPaymentModalOpen(true);
+    } catch (error) {
+      if (isCurrent()) {
+        toast.error(extractDisplayErrorMessage(error, 'Не удалось загрузить платёж для редактирования.'), 'Платежи счета');
+      }
+    } finally {
+      if (paymentReadRequest.current === request) paymentReadRequest.current = null;
+    }
   };
 
   const handleClosePaymentModal = () => {
+    paymentReadRequest.current?.abort();
     setPaymentModalOpen(false);
     setEditingPayment(null);
     setPaymentModalInvoiceContext(null);
@@ -2629,7 +2659,7 @@ export function Accounts({
           paymentsLoading={canViewPayments && (isLoading || isRefreshing)}
           onRefreshRequested={refreshAccounts}
           onAddRelatedPayment={canCreatePayment ? () => openPaymentCreateModal(currentPageInvoice) : undefined}
-          onEditRelatedPayment={canEditPayment ? (payment) => openLinkedPaymentEditModal(payment, currentPageInvoice) : undefined}
+          onEditRelatedPayment={canEditPayment ? (payment) => void openLinkedPaymentEditModal(payment, currentPageInvoice) : undefined}
           onDeleteRelatedPayment={canDeletePayment ? handleDeletePayment : undefined}
           onCreateActPage={
             canCreateAct && onCreateActPage
@@ -3643,7 +3673,7 @@ export function Accounts({
                                         <tr
                                           key={payment.id}
                                           className={canEditPayment ? 'cursor-pointer hover:bg-gray-50/80' : undefined}
-                                          onClick={canEditPayment ? () => openLinkedPaymentEditModal(payment, invoice) : undefined}
+                                          onClick={canEditPayment ? () => void openLinkedPaymentEditModal(payment, invoice) : undefined}
                                         >
                                           <td className="px-4 py-2">{formatDate(resolvePaymentOperationDate(payment))}</td>
                                           <td className="px-4 py-2 font-semibold text-gray-900">
@@ -3675,7 +3705,7 @@ export function Accounts({
                                                     type="button"
                                                     onClick={(event) => {
                                                       event.stopPropagation();
-                                                      openLinkedPaymentEditModal(payment, invoice);
+                                                      void openLinkedPaymentEditModal(payment, invoice);
                                                     }}
                                                     className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-gray-200 text-gray-600 transition hover:bg-gray-50"
                                                     title={t('edit') ?? 'Редактировать'}

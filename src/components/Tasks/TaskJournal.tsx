@@ -419,6 +419,7 @@ const TASK_JOURNAL_SAVED_VIEWS_STORAGE_PREFIX = 'pp.task_journal.views.v1';
 const TASK_CARD_LAYOUT_STORAGE_PREFIX = 'pp.task_journal.card_layout.v1';
 const TASK_AUTOMATION_PANEL_STORAGE_PREFIX = 'pp.task_journal.automation_panel.v1';
 const TASK_FILTERS_PANEL_STORAGE_PREFIX = 'pp.task_journal.filters_panel.v1';
+const TASK_TABLE_HEADER_STORAGE_PREFIX = 'pp.task_journal.table_header.v1';
 
 const QUICK_FILTER_OPTIONS: Array<{ value: QuickFilter; label: string; description: string; icon: typeof ClipboardList }> = [
   { value: 'all', label: 'Все', description: 'Все доступные вам задачи.', icon: ListFilter },
@@ -483,6 +484,18 @@ function writeTaskFiltersPanelCollapsed(userId: number | null, collapsed: boolea
     window.localStorage.setItem(getTaskFiltersPanelStorageKey(userId), collapsed ? 'collapsed' : 'expanded');
   } catch {
     // Панель всё равно сворачивается в текущем сеансе, если браузер запретил localStorage.
+  }
+}
+
+function getTaskTableHeaderStorageKey(userId: number | null) {
+  return `${TASK_TABLE_HEADER_STORAGE_PREFIX}.${userId ? `user:${userId}` : 'guest'}`;
+}
+
+function readTaskTableHeaderPinned(userId: number | null) {
+  try {
+    return window.localStorage.getItem(getTaskTableHeaderStorageKey(userId)) === 'pinned';
+  } catch {
+    return false;
   }
 }
 
@@ -1896,6 +1909,21 @@ function isTaskReadOnlyForCurrentUser(
     && task.authorUserId !== currentUserId;
 }
 
+function isDirectDeadlineMoveBlocked(
+  task: TaskJournalItem,
+  userId: number | null,
+  isAdmin: boolean,
+  settings: TaskJournalSettingsDto,
+  nextAuthorId = task.authorUserId,
+  nextIsExecutor?: boolean,
+) {
+  if (!userId || !settings.restrictExecutorDeadlineChanges) return false;
+  const wasExecutor = isTaskExecutorForUser(task, userId);
+  const willExecute = nextIsExecutor ?? wasExecutor;
+  return (wasExecutor || willExecute) && !(isAdmin && settings.canDirectlyMoveSelfAssignedDeadline
+    && task.authorUserId === userId && nextAuthorId === userId && wasExecutor && willExecute);
+}
+
 function taskDeadlineMoveRestriction(
   task: TaskJournalItem,
   userId: number | null,
@@ -1906,7 +1934,7 @@ function taskDeadlineMoveRestriction(
   if (!isTaskJournalActive(task.status)) return 'Перенос из календаря доступен для активных задач.';
   const executor = isTaskExecutorForUser(task, userId);
   const readOnly = isTaskReadOnlyForCurrentUser(task, userId, isAdmin, settings, permissions);
-  if (!readOnly && !(executor && settings.restrictExecutorDeadlineChanges)) return null;
+  if (!readOnly && !isDirectDeadlineMoveBlocked(task, userId, isAdmin, settings)) return null;
   if (!executor || (!settings.restrictExecutorDeadlineChanges && task.authorUserId === userId)) {
     return 'У вас нет права менять срок этой задачи.';
   }
@@ -2843,7 +2871,7 @@ export function TaskJournal({
     anchor: TaskJournalItem;
     initialIds: number[];
     scope: string;
-    fixedSelection?: TaskJournalItem[];
+    fixedSelection?: boolean;
     review?: { billingScope: string; resume: () => void };
   } | null>(null);
   const [bulkAssigneeUserId, setBulkAssigneeUserId] = useState('');
@@ -2854,10 +2882,21 @@ export function TaskJournal({
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [templatesPanelOpen, setTemplatesPanelOpen] = useState(false);
   const [filtersPanelCollapsed, setFiltersPanelCollapsed] = useState(() => readTaskFiltersPanelCollapsed(currentUserId));
+  const [tableHeaderPinned, setTableHeaderPinned] = useState(() => readTaskTableHeaderPinned(currentUserId));
+  const pinTableHeader = !embedded && tableHeaderPinned;
   const filtersPanelId = useId();
   useEffect(() => {
     setFiltersPanelCollapsed(readTaskFiltersPanelCollapsed(currentUserId));
+    setTableHeaderPinned(readTaskTableHeaderPinned(currentUserId));
   }, [currentUserId]);
+  const changeTableHeaderPin = (pinned: boolean) => {
+    setTableHeaderPinned(pinned);
+    try {
+      window.localStorage.setItem(getTaskTableHeaderStorageKey(currentUserId), pinned ? 'pinned' : 'unpinned');
+    } catch {
+      // The preference still works for the current session when browser storage is unavailable.
+    }
+  };
   const routeTaskRequestRef = useRef(0);
   const pendingRouteTaskReadRef = useRef<{ taskId: number; userId: number | null; requestId: number } | null>(null);
   const taskListRequestRef = useRef<AbortController | null>(null);
@@ -5132,7 +5171,7 @@ export function TaskJournal({
     includeCompletedByDefault: unbilledEntry,
     onReviewInvoice: (task, resume) => {
       if (!canReadReconciliation || !hasCounterparty(task)) return false;
-      setBillingReconciliation({ anchor: task, initialIds: [task.id], scope: reconciliationScope, fixedSelection: [task],
+      setBillingReconciliation({ anchor: task, initialIds: [task.id], scope: reconciliationScope, fixedSelection: true,
         review: { billingScope: bulkBillingScope, resume } });
       return true;
     },
@@ -5764,7 +5803,7 @@ export function TaskJournal({
     return true;
   };
 
-  const handleBillingUpdated = async (updated: TaskJournalItem) => {
+  const handleTaskUpdated = async (updated: TaskJournalItem) => {
     setModal((current) => current?.task?.id === updated.id ? { ...current, task: updated } : current);
     await refreshTasks();
     emitTaskChange();
@@ -6151,7 +6190,7 @@ export function TaskJournal({
         ? fromLocalInputValue(getDefaultRevisionDueAtInput(task))
         : undefined;
       if (revisionDueAt) {
-        if (taskSettings.restrictExecutorDeadlineChanges && currentUserId !== null && isTaskExecutorForUser(task, currentUserId)) {
+        if (isDirectDeadlineMoveBlocked(task, currentUserId, isAdminUser, taskSettings)) {
           toast.error(taskSettings.allowExecutorDeadlineChangeRequests
             ? 'Для возврата на доработку запросите новый срок в карточке задачи.'
             : 'Для возврата на доработку нужен новый срок. Запросы переноса отключены.', 'Журнал задач');
@@ -6713,7 +6752,7 @@ export function TaskJournal({
             onClose={closeTaskModal}
             onEnableEdit={() => setModal((current) => current?.task ? { ...current, mode: 'edit' } : current)}
             onSave={handleSave}
-            onBillingUpdated={handleBillingUpdated}
+            onTaskUpdated={handleTaskUpdated}
             onResultSave={handleResultSave}
             onCompleteWithoutApproval={(task) => openCompletionPrompt(task, true)}
             onApprovalDecision={handleApprovalDecision}
@@ -7439,7 +7478,7 @@ export function TaskJournal({
             fixedSelection={activeReconciliation.fixedSelection}
             requireBillingPreview={Boolean(initialBillingFilter)}
             identityKey={reconciliationScope}
-            canLink={!activeReconciliation.review && (isAdminUser || permissions.accounts.canEdit)}
+            canLink={isAdminUser || permissions.accounts.canEdit}
             canCreate={!activeReconciliation.review && Boolean(onCreateInvoiceDraft)}
             canEdit={!activeReconciliation.review && (isAdminUser || permissions.tasks.canEdit || permissions.tasks.canEditOthers)}
             canEditTask={task => !isTaskReadOnlyForCurrentUser(task, currentUserId, isAdminUser, taskSettings, permissions.tasks)}
@@ -7512,21 +7551,32 @@ export function TaskJournal({
         ) : null}
 
         {viewMode === 'list' ? (
-          <>
-          <label className="mb-2 flex min-w-0 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-slate-500 focus-within:border-blue-400 focus-within:ring-2 focus-within:ring-blue-100">
-            <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <input
-              value={search}
-              onChange={(event) => {
-                if (event.target.value !== search) clearBulkSelection();
-                setSearch(event.target.value);
-                setCounterpartySearchOpen(false);
-              }}
-              aria-label="Поиск задач над таблицей"
-              placeholder="Поиск по контрагенту, делу или задаче"
-              className="min-w-0 flex-1 bg-transparent text-sm text-slate-700 outline-none placeholder:text-slate-400"
-            />
-          </label>
+          <div>
+          <div className={`mb-2 flex flex-wrap items-center gap-2 ${pinTableHeader ? 'sticky top-[calc(4rem+1px)] z-10 bg-slate-50 py-1' : ''}`}>
+            <label className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-slate-500 focus-within:border-blue-400 focus-within:ring-2 focus-within:ring-blue-100">
+              <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <input
+                value={search}
+                onChange={(event) => {
+                  if (event.target.value !== search) clearBulkSelection();
+                  setSearch(event.target.value);
+                  setCounterpartySearchOpen(false);
+                }}
+                aria-label="Поиск задач над таблицей"
+                placeholder="Поиск по контрагенту, делу или задаче"
+                className="min-w-0 flex-1 bg-transparent text-sm text-slate-700 outline-none placeholder:text-slate-400"
+              />
+            </label>
+            {!embedded ? (
+              <label className="flex min-h-10 shrink-0 cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700">
+                <SystemCheckbox
+                  checked={pinTableHeader}
+                  onChange={(event) => changeTableHeaderPin(event.target.checked)}
+                />
+                Закрепить шапку
+              </label>
+            ) : null}
+          </div>
           {loading ? (
             <div className="rounded-2xl border border-slate-200 bg-white px-6 py-12 text-center text-sm text-slate-500 shadow-sm">
               Загружаем журнал задач...
@@ -7561,6 +7611,7 @@ export function TaskJournal({
               onSortChange={handleSortChange}
               layoutSettings={taskTableLayoutSettings}
               timeZoneId={effectiveTaskJournalTimeZoneId}
+              headerPinned={pinTableHeader}
             />
             <TablePagination
               page={taskPage}
@@ -7581,7 +7632,7 @@ export function TaskJournal({
             />
           </>
           )}
-          </>
+          </div>
         ) : viewMode === 'board' ? (
           <div>
             <div className="mb-3 flex flex-wrap items-center gap-2" aria-label="Группировка доски задач">
@@ -7763,7 +7814,7 @@ export function TaskJournal({
           onClose={closeTaskModal}
           onEnableEdit={() => setModal((current) => current?.task ? { ...current, mode: 'edit' } : current)}
           onSave={handleSave}
-          onBillingUpdated={handleBillingUpdated}
+          onTaskUpdated={handleTaskUpdated}
           onResultSave={handleResultSave}
           onCompleteWithoutApproval={(task) => openCompletionPrompt(task, true)}
           onApprovalDecision={handleApprovalDecision}
@@ -9073,6 +9124,7 @@ function TaskTable({
   onSortChange,
   layoutSettings,
   timeZoneId,
+  headerPinned,
 }: {
   tasks: TaskJournalItem[];
   highlightedTaskId: number | null;
@@ -9101,6 +9153,7 @@ function TaskTable({
   onSortChange: (sortBy: TaskJournalSortKey) => void;
   layoutSettings: TaskTableLayoutSettings;
   timeZoneId: string;
+  headerPinned: boolean;
 }) {
   const {
     handleResizeStart,
@@ -9165,9 +9218,15 @@ function TaskTable({
 
   return (
     <div data-testid="task-table-card" className="min-w-0 max-w-full overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-      <div data-testid="task-table-scroll" className="max-w-full overflow-x-auto overscroll-x-contain">
+      <div
+        data-testid="task-table-scroll"
+        className={`max-w-full overflow-x-auto overscroll-x-contain ${headerPinned ? 'isolate max-h-[max(12rem,calc(100dvh-12rem))] scroll-pt-16 focus-visible:outline-blue-500 focus-visible:outline-offset-[-2px]' : ''}`}
+        tabIndex={headerPinned ? 0 : undefined}
+        role={headerPinned ? 'region' : undefined}
+        aria-label={headerPinned ? 'Прокручиваемая таблица задач' : undefined}
+      >
         <table data-testid="task-table" className="pp-task-journal-table w-max min-w-full table-fixed" style={{ width: getTableWidth(48) }}>
-          <thead className="border-b border-slate-200 bg-slate-50">
+          <thead className={`border-b border-slate-200 bg-slate-50 ${headerPinned ? 'sticky top-0 z-20 shadow-sm' : ''}`}>
             <tr className="text-left text-xs font-semibold uppercase tracking-[0.16em] text-slate-500">
               <th className="w-10 px-2 py-4 sm:px-3 xl:w-12 xl:px-4">
                 <SystemCheckbox
@@ -11934,7 +11993,7 @@ type TaskModalProps = {
   onClose: () => void;
   onEnableEdit: () => void;
   onSave: (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials) => Promise<boolean>;
-  onBillingUpdated: (task: TaskJournalItem) => void | Promise<void>;
+  onTaskUpdated: (task: TaskJournalItem) => void | Promise<void>;
   onOpenClient?: (clientId: number, caseId?: number | null) => void | Promise<void>;
   onOpenCase?: (caseId: number, clientId?: number | null) => void | Promise<void>;
   onOpenLegalEntity?: (legalEntityId: number) => void | Promise<void>;
@@ -12028,7 +12087,7 @@ function TaskModal({
   onClose,
   onEnableEdit,
   onSave,
-  onBillingUpdated,
+  onTaskUpdated,
   onOpenClient,
   onOpenCase,
   onOpenLegalEntity,
@@ -12313,11 +12372,15 @@ function TaskModal({
   const requestCardCancellationReason = useTaskCancellationPrompt(JSON.stringify([
     currentUserId, taskId, state?.mode, state?.task?.status, canSwitchToEdit,
   ]));
+  const confirmTaskCancellation = (title: string) =>
+    requestCardCancellationReason(`Задача «${title}» останется в журнале. Причина сохранится в истории задачи.`);
   const isLockedViewWithEditAccess = Boolean(isReadOnly && canSwitchToEdit);
   const isPersistedDeadlineExecutor = Boolean(state?.task && currentUserId && isTaskExecutorForUser(state.task, currentUserId));
-  const directDeadlineBlocked = Boolean(taskId && currentUserId && taskSettings.restrictExecutorDeadlineChanges &&
-    (isPersistedDeadlineExecutor || form.assigneeUserId === currentUserId ||
-      form.participants?.some((participant) => participant.role === 'assignee' && participant.userId === currentUserId)));
+  const directDeadlineBlocked = Boolean(state?.task && currentUserId && isDirectDeadlineMoveBlocked(
+    state.task, currentUserId, isAdminUser, taskSettings, form.authorUserId,
+    form.assigneeUserId === currentUserId || form.participants?.some((participant) =>
+      participant.role === 'assignee' && participant.userId === currentUserId) === true,
+  ));
   const deadlineTaskIsActive = Boolean(state?.task && isTaskJournalActive(state.task.status));
   const canRequestDeadlineChange = Boolean(deadlineTaskIsActive && state?.task
     && isPersistedDeadlineExecutor && taskSettings.allowExecutorDeadlineChangeRequests
@@ -12553,7 +12616,7 @@ function TaskModal({
     setTaskSaving(true);
     try {
       if (nextForm.status === 'cancelled' && state?.task?.status !== 'cancelled') {
-        const reason = await requestCardCancellationReason(`Задача «${nextForm.title}» останется в журнале. Причина сохранится в истории задачи.`);
+        const reason = await confirmTaskCancellation(nextForm.title);
         if (!reason) return;
         nextForm = { ...nextForm, cancellationReason: reason };
       }
@@ -12759,7 +12822,7 @@ function TaskModal({
       canEdit={canSwitchToEdit}
       scopeKey={`${currentUserId}:${state.task.id}:${chrome}`}
       onClose={() => setBillingEditOpen(false)}
-      onUpdated={onBillingUpdated}
+      onUpdated={onTaskUpdated}
     />
   ) : null;
 
@@ -12857,15 +12920,33 @@ function TaskModal({
     await onDuplicate(task);
   };
 
+  const canCancelTask = Boolean(state?.task && canSwitchToEdit && isTaskJournalActive(state.task.status));
+
   const handleCancelTask = async () => {
     const task = state?.task;
-    if (!task || isReadOnly || !isTaskJournalActive(task.status)) return;
+    if (!task || !canCancelTask || taskSavingRef.current) return;
 
     setActionMenuOpen(false);
-    await saveWithStatus('cancelled');
-  };
+    if (!isReadOnly) {
+      await saveWithStatus('cancelled');
+      return;
+    }
 
-  const canCancelTask = Boolean(state?.task && !isReadOnly && isTaskJournalActive(state.task.status));
+    taskSavingRef.current = true;
+    setTaskSaving(true);
+    try {
+      const reason = await confirmTaskCancellation(task.title);
+      if (!reason) return;
+      const updated = await apiService.updateTaskJournalStatus(task.id, 'cancelled', undefined, undefined, undefined, reason);
+      await onTaskUpdated(updated);
+      toast.success('Задача отменена.', 'Журнал задач');
+    } catch (error) {
+      toast.error(extractDisplayErrorMessage(error, 'Не удалось отменить задачу.'), 'Журнал задач');
+    } finally {
+      taskSavingRef.current = false;
+      setTaskSaving(false);
+    }
+  };
 
   const openQuickPanel = (panel: 'assignee' | 'observer') => {
     if (isReadOnly) return;
@@ -13942,9 +14023,9 @@ function TaskModal({
     }
   };
 
-  const quickTaskActions = state?.task && !isReadOnly ? (
+  const quickTaskActions = state?.task ? (
     <>
-      {canDuplicateTask ? (
+      {!isReadOnly && canDuplicateTask ? (
         <button type="button" onClick={() => void handleDuplicateTask()}
           className="inline-flex h-9 items-center gap-1 rounded-lg px-2 text-sm font-medium text-blue-700 hover:bg-blue-50"
           title="Создать отдельную копию задачи" aria-label="Быстро дублировать задачу">
@@ -13953,8 +14034,8 @@ function TaskModal({
         </button>
       ) : null}
       {canCancelTask ? (
-        <button type="button" onClick={() => void handleCancelTask()}
-          className="inline-flex h-9 items-center gap-1 rounded-lg px-2 text-sm font-medium text-rose-700 hover:bg-rose-50"
+        <button type="button" onClick={() => void handleCancelTask()} disabled={taskSaving}
+          className="inline-flex h-9 items-center gap-1 rounded-lg px-2 text-sm font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-60"
           title="Оставить задачу в журнале со статусом «Отменена»" aria-label="Быстро отменить задачу">
           <XCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span>Отменить</span>

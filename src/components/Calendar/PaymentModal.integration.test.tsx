@@ -1499,6 +1499,7 @@ describe('PaymentModal integration', () => {
     expect(screen.queryByDisplayValue('2026-01-01')).toBeNull();
     expect(screen.getAllByDisplayValue('5 000,00')).toHaveLength(2);
     expect(screen.getByDisplayValue('Existing payment description')).toBeTruthy();
+    expect((screen.getByLabelText('Договор') as HTMLSelectElement).disabled).toBe(true);
   });
 
   it('shows delete action for legacy invoice-marked payment without invoice link', async () => {
@@ -2861,6 +2862,59 @@ describe('PaymentModal integration', () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(await screen.findByRole('status')).toHaveProperty('textContent', 'Платёж сохранён.');
     expect(screen.getByRole('button', { name: 'save' })).toBeTruthy();
+  });
+
+  it('can choose a contract and move the due date of an older invoice installment without splitting it', async () => {
+    getContractsMock.mockResolvedValue({ items: [{ id: 318, number: 'T-318' }, { id: 319, number: 'T-319' }] });
+    const payment = doc04Payment({
+      id: 7712,
+      invoiceId: 680,
+      documentKind: 'Invoice',
+      amount: 8400,
+      paidAmount: 3600,
+      outstandingAmount: 4800,
+      hasPartialPayment: true,
+      status: 'Processing',
+      contractId: 318,
+      paidDate: '2026-04-07',
+      lastPaymentDate: '2026-04-07',
+    });
+    const onSubmit = vi.fn().mockResolvedValue(payment);
+    const onTransferRemainder = vi.fn();
+
+    render(
+      <PaymentModal
+        isOpen
+        onClose={vi.fn()}
+        onSubmit={onSubmit}
+        onTransferRemainder={onTransferRemainder}
+        payment={payment}
+        linkedInvoice={{ invoiceEntityId: 680, invoiceRecordId: 7710, number: 'T-28', date: '2026-04-03', clientId: 69 }}
+      />,
+    );
+
+    expect(await screen.findByText('Чтобы изменить дату остатка в этой записи, нажмите «Перенести» внизу карточки.')).toBeTruthy();
+    expect(screen.queryByLabelText('Перенести остаток')).toBeNull();
+    const contract = screen.getByLabelText('Договор') as HTMLSelectElement;
+    await waitFor(() => expect(contract.disabled).toBe(false));
+    expect(contract.value).toBe('318');
+    fireEvent.change(contract, { target: { value: '319' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Перенести$/ }));
+    fireEvent.change(screen.getByLabelText('Новая дата платежа'), { target: { value: '2026-05-09' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить перенос' }));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      id: 7712,
+      invoiceId: 680,
+      contractId: 319,
+      date: '2026-05-09',
+      plannedDate: '2026-05-09',
+      amount: 8400,
+      paidAmount: 3600,
+      lastPaymentDate: '2026-04-07',
+    }));
+    expect(onTransferRemainder).not.toHaveBeenCalled();
   });
 
   it('applies available client balance to an existing payment', async () => {

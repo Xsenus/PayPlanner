@@ -74,10 +74,13 @@ internal static class PaymentOverdueMaxDelivery
         var protectedPayments = PaymentCreditInvariantScope.CancellationProtectedPayments(db);
         var origins = db.PaymentOverdueNotificationOutboxes.Where(item => item.PaymentId == source.PaymentId
             && item.TransitionToken == source.TransitionToken);
+        // The outbox stores the enum as an integer and Payments stores its name.
+        // Compare their names so both sides have the same SQL type.
         return (false, await db.Payments.AsNoTracking().ApplyUnambiguousInvoiceLinks().AnyAsync(payment => payment.Id == source.PaymentId
             && payment.Status == PaymentStatus.Overdue && !payment.IsPaid && payment.Amount > 0m
             && EF.Property<string?>(payment, PaymentOverdueNotificationQueue.TokenProperty) == source.TransitionToken
-            && (!origins.Any() || origins.Any(item => item.DueDate == payment.Date.Date && item.DocumentKind == payment.DocumentKind))
+            && (!origins.Any() || origins.Any(item => item.DueDate == payment.Date.Date
+                && item.DocumentKind.ToString() == payment.DocumentKind.ToString()))
             && !protectedPayments.Any(closed => closed.Id == payment.Id), ct));
     }
 }

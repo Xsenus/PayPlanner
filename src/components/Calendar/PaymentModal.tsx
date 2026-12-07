@@ -674,11 +674,15 @@ export function PaymentModal({
   const [showProcessHelp, setShowProcessHelp] = useState(false);
   const [detailsTab, setDetailsTab] = useState<'details' | 'system'>('details');
   const hasLockedInvoice = Boolean(linkedInvoice?.invoiceEntityId);
+  const canSplitRemainder = payment?.documentKind !== 'Invoice';
   const transferredPayment = payment && (isTransferredRemainderPayment(payment) || isPartialRemainderSourcePayment(payment)) ? payment : null;
   const hasLockedBinding = hasLockedInvoice || transferredPayment !== null;
   const canChangePaymentType = !hasLockedBinding || !payment;
   const canEditExpenseAttribution = !hasLockedBinding || (!payment && formData.type === 'Expense');
-  const canEditContract = !hasLockedBinding || !payment;
+  const isLegacyInvoiceInstallment = payment?.documentKind === 'Invoice'
+    && payment.invoiceId === linkedInvoice?.invoiceEntityId
+    && Boolean(linkedInvoice?.invoiceRecordId && linkedInvoice.invoiceRecordId !== payment.id);
+  const canEditContract = !hasLockedBinding || !payment || (isLegacyInvoiceInstallment && !transferredPayment);
   const counterpartyPickerAllowed = isOpen && paymentPermissions.canView && canSavePayment
     && !loading && !sourceRefreshBlocked && !remainderPending && !pendingBalance.blocked;
   const counterpartyPickerOwner = useDocumentDeliveryOwner(JSON.stringify([
@@ -1995,13 +1999,14 @@ export function PaymentModal({
       : undefined;
     const normalizedRescheduleDate = rescheduleDate ? fromInputToApiDate(rescheduleDate) : undefined;
 
-    if (rescheduleRemainder && remainder > 0 && !normalizedRescheduleDate) {
+    if (canSplitRemainder && rescheduleRemainder && remainder > 0 && !normalizedRescheduleDate) {
       toast.error(t('rescheduleDateRequired') ?? 'Укажите новую дату для остатка платежа.');
       setLoading(false);
       return;
     }
 
     const shouldCreateRemainder =
+      canSplitRemainder &&
       rescheduleRemainder &&
       remainder > 0 &&
       safePaidAmount > 0 &&
@@ -3604,7 +3609,11 @@ export function PaymentModal({
                               </div>
                             </div>
                             <p className="text-xs leading-5 text-amber-700">
-                              Обновите ожидаемую дату поступления оставшейся суммы.
+                              {canSplitRemainder
+                                ? 'Обновите ожидаемую дату поступления оставшейся суммы.'
+                                : canMovePayment
+                                  ? 'Чтобы изменить дату остатка в этой записи, нажмите «Перенести» внизу карточки.'
+                                  : 'Остаток учтён в этой записи.'}
                             </p>
                             <div className="flex justify-center">
                               <span className="inline-flex items-center rounded-full bg-white px-3 py-1 text-[11px] font-semibold uppercase tracking-wide text-amber-700 ring-1 ring-amber-200">
@@ -3612,35 +3621,37 @@ export function PaymentModal({
                               </span>
                             </div>
                           </div>
-                          <div className="space-y-3 rounded-md border border-amber-200 bg-white/80 p-3 text-amber-900">
-                            <label className="flex items-center gap-2 text-sm font-medium text-amber-900">
-                              <SystemCheckbox
-                                type="checkbox"
-                                checked={rescheduleRemainder}
-                                onChange={(e) => setRescheduleRemainder(e.target.checked)}
-                                className="h-4 w-4 rounded border-amber-300 text-amber-600 focus:ring-amber-500"
-                              />
-                              <span>Перенести остаток</span>
-                            </label>
-                            <div className="space-y-2">
-                              <label className="block text-center text-sm font-medium text-gray-700" htmlFor="reschedule-date">
-                                Новая дата остатка
+                          {canSplitRemainder && (
+                            <div className="space-y-3 rounded-md border border-amber-200 bg-white/80 p-3 text-amber-900">
+                              <label className="flex items-center gap-2 text-sm font-medium text-amber-900">
+                                <SystemCheckbox
+                                  type="checkbox"
+                                  checked={rescheduleRemainder}
+                                  onChange={(e) => setRescheduleRemainder(e.target.checked)}
+                                  className="h-4 w-4 rounded border-amber-300 text-amber-600 focus:ring-amber-500"
+                                />
+                                <span>Перенести остаток</span>
                               </label>
-                              <SystemDateInput
-                                id="reschedule-date"
-                                type="date"
-                                value={rescheduleDate}
-                                onChange={(e) => setRescheduleDate(e.target.value)}
-                                disabled={!rescheduleRemainder}
-                                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-center focus:border-amber-500 focus:ring-2 focus:ring-amber-500 disabled:bg-gray-100"
-                              />
-                              {formData.rescheduleCount > 0 && (
-                                <div className="text-center text-xs text-gray-600">
-                                  {`Количество переносов: ${formData.rescheduleCount}`}
-                                </div>
-                              )}
+                              <div className="space-y-2">
+                                <label className="block text-center text-sm font-medium text-gray-700" htmlFor="reschedule-date">
+                                  Новая дата остатка
+                                </label>
+                                <SystemDateInput
+                                  id="reschedule-date"
+                                  type="date"
+                                  value={rescheduleDate}
+                                  onChange={(e) => setRescheduleDate(e.target.value)}
+                                  disabled={!rescheduleRemainder}
+                                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-center focus:border-amber-500 focus:ring-2 focus:ring-amber-500 disabled:bg-gray-100"
+                                />
+                                {formData.rescheduleCount > 0 && (
+                                  <div className="text-center text-xs text-gray-600">
+                                    {`Количество переносов: ${formData.rescheduleCount}`}
+                                  </div>
+                                )}
+                              </div>
                             </div>
-                          </div>
+                          )}
                         </div>
                       </div>
                     )}
@@ -4051,6 +4062,9 @@ export function PaymentModal({
                           </option>
                         ))}
                       </SystemSelect>
+                      {hasLockedInvoice && !canEditContract && !transferredPayment && (
+                        <p className="mt-1 text-xs text-gray-600">Договор для связанного платежа меняется в карточке счёта.</p>
+                      )}
                       {contractsError && (
                         <div className="mt-1 text-xs text-rose-600">
                           {contractsError}

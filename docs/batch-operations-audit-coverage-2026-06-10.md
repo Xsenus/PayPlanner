@@ -83,11 +83,11 @@
 - `backend/Controllers/CashOrdersController.cs:1239`
 - `backend/Controllers/CashOrdersController.cs:1244`
 - `backend/Controllers/NotificationInboxController.cs:89`
-- `backend/Controllers/TasksController.cs:3677`
-- `backend/Controllers/TasksController.cs:5606`
-- `backend/Controllers/TasksController.cs:5837`
-- `backend/Controllers/TasksController.cs:6003`
-- `backend/Controllers/TasksController.cs:6302`
+- `backend/Controllers/TasksController.cs:3687`
+- `backend/Controllers/TasksController.cs:5627`
+- `backend/Controllers/TasksController.cs:5858`
+- `backend/Controllers/TasksController.cs:6024`
+- `backend/Controllers/TasksController.cs:6323`
 
 ## Инвентаризация выпуска от 3 декабря 2026
 

@@ -285,6 +285,22 @@ describe('TaskJournal', () => {
   });
 
   it.each([
+    ['legacy', 7, true], ['legacy', 8, false], ['modern', 7, true], ['modern', 8, false],
+  ] as const)('applies the configured administrator deadline exception in the %s card for author %s', async (taskCardWindowMode, authorUserId, canMove) => {
+    authState.isAdmin = true;
+    await renderJournal([createTask({ assigneeUserId: 7, authorUserId })], {
+      settings: { taskCardWindowMode, restrictExecutorDeadlineChanges: true, canDirectlyMoveSelfAssignedDeadline: true },
+    });
+
+    fireEvent.click(screen.getByTitle('Просмотр'));
+    const card = within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
+    fireEvent.click(card.getAllByRole('button', { name: 'Редактировать задачу' })[0]);
+
+    expect(card.getByTestId('task-due-at-input')).toHaveProperty('disabled', !canMove);
+    expect(Boolean(card.queryByText('Исполнитель меняет срок через запрос переноса.'))).toBe(!canMove);
+  });
+
+  it.each([
     ['legacy', 'inProgress', false, 7],
     ['modern', 'inProgress', true, 9],
     ['legacy', 'done', true, 7],

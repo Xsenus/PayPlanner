@@ -391,7 +391,8 @@ public sealed partial class YandexCalendarSyncService
                 item => item.Id == link.CalendarSyncCalendarId && item.OwnerUserId.HasValue && item.OwnerUserId != userId, ct);
             if (delegated)
                 throw new CalendarDeadlineRequestException(TaskDeadlinePolicy.DelegatedCalendarMessage);
-            if (TaskDeadlinePolicy.IsExecutor(task, userId))
+            var hasAdminException = await deadlinePolicy.HasAdminExceptionAsync(_db, userId, ct);
+            if (deadlinePolicy.RestrictsDirectMove(task, userId, hasAdminException))
             {
                 queuedDeadline = await deadlinePolicy.QueueCalendarRequestAsync(_db, task, userId, review.StartAt!.Value, "Яндекс Календаре", ct);
                 if (!queuedDeadline) throw new CalendarDeadlineRequestException(TaskDeadlinePolicy.CalendarRequestUnavailable);

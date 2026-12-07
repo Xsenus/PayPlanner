@@ -15,6 +15,7 @@ const {
   getLegalEntitiesMock,
   getContractsMock,
   getInvoiceMock,
+  getPaymentMock,
   invoiceModalPropsSpy,
   paymentModalPropsSpy,
   refreshAccountsMock,
@@ -38,6 +39,7 @@ const {
   getLegalEntitiesMock: vi.fn(),
   getContractsMock: vi.fn(),
   getInvoiceMock: vi.fn(),
+  getPaymentMock: vi.fn(),
   invoiceModalPropsSpy: vi.fn(),
   paymentModalPropsSpy: vi.fn(),
   refreshAccountsMock: vi.fn(),
@@ -316,6 +318,7 @@ vi.mock('../../services/api', () => ({
     createInvoice: createInvoiceMock,
     createPayment: createPaymentMock,
     getInvoice: getInvoiceMock,
+    getPayment: getPaymentMock,
     getClients: getClientsMock,
     getLegalEntities: getLegalEntitiesMock,
     getContracts: getContractsMock,
@@ -597,6 +600,7 @@ describe('Accounts integration', () => {
     getLegalEntitiesMock.mockReset();
     getContractsMock.mockReset();
     getInvoiceMock.mockReset();
+    getPaymentMock.mockReset();
     invoiceModalPropsSpy.mockReset();
     paymentModalPropsSpy.mockReset();
     refreshAccountsMock.mockReset();
@@ -652,6 +656,10 @@ describe('Accounts integration', () => {
       refresh: refreshPayablesDashboardMock,
     });
     getInvoiceMock.mockResolvedValue(createInvoice());
+    getPaymentMock.mockImplementation(async (id: number) => {
+      const rows = getAccountsRegistryResultMock().items as AccountRegistryRow[];
+      return rows.flatMap((row) => row.payments).find((payment) => payment.id === id);
+    });
     getClientsMock.mockResolvedValue([createClient()]);
     getLegalEntitiesMock.mockResolvedValue([]);
     getContractsMock.mockResolvedValue({
@@ -1680,6 +1688,48 @@ describe('Accounts integration', () => {
     expect(await screen.findByTestId('payment-modal')).toBeTruthy();
     expect(screen.getByText('payment-id:528')).toBeTruthy();
     expect(screen.getByText('linked-invoice-id:24')).toBeTruthy();
+  });
+
+  it('loads fresh contract, amount and dates before opening an installment from the invoice page', async () => {
+    const payment = createSiblingPayment({
+      documentKind: 'Invoice',
+      date: '2026-10-10',
+      plannedDate: '2026-10-10',
+      paidAmount: 0,
+      contractId: null,
+      amount: 8400,
+      description: 'Старый взнос',
+    });
+    const freshPayment = { ...payment, date: '2026-10-23', plannedDate: '2026-10-23', paidAmount: 3600, contractId: 318 };
+    getAccountsRegistryResultMock.mockReturnValue({
+      ...getAccountsRegistryResultMock(),
+      items: [createAccountRow({ payments: [createRepresentativePayment(), payment] })],
+    });
+    getPaymentMock.mockResolvedValueOnce(freshPayment);
+
+    render(<Accounts routeInvoiceId={528} />);
+    await waitFor(() => expect(getInvoiceMock).toHaveBeenCalledWith(528));
+    fireEvent.click(await screen.findByTestId('invoice-related-payment-link-529'));
+    expect(getPaymentMock).toHaveBeenCalledWith(payment.id, expect.any(AbortSignal));
+    expect(await screen.findByTestId('payment-modal')).toBeTruthy();
+    expect(paymentModalPropsSpy.mock.lastCall?.[0].payment).toMatchObject(freshPayment);
+  });
+
+  it('ignores a late payment read when the operator opens another row', async () => {
+    let finishFirstRead!: (record: Payment) => void;
+    getPaymentMock.mockImplementationOnce(() => new Promise<Payment>((resolve) => {
+      finishFirstRead = resolve;
+    }));
+
+    render(<Accounts />);
+    fireEvent.click(await screen.findByRole('button', { name: '24' }));
+    fireEvent.click(await screen.findByText('Sibling payment for invoice 24'));
+    fireEvent.click(await screen.findByText('Representative payment for invoice 24'));
+
+    expect(await screen.findByText('payment-id:528')).toBeTruthy();
+    expect(getPaymentMock.mock.calls[0][1].aborted).toBe(true);
+    await act(async () => finishFirstRead(createSiblingPayment()));
+    expect(screen.getByText('payment-id:528')).toBeTruthy();
   });
 
   it('saves invoice-managed payments through the dedicated invoice-managed endpoint', async () => {

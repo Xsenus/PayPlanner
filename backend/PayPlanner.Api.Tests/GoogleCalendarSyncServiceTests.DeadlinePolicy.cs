@@ -7,9 +7,10 @@ namespace PayPlanner.Api.Tests;
 public partial class GoogleCalendarSyncServiceTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task DirectDeadlinePolicy_GoogleHoldsEventUntilDecisionAndRetriesWithoutDuplicates(bool failFirstSave)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task DirectDeadlinePolicy_GoogleHoldsEventWithoutVerifiedEditorAndRetriesWithoutDuplicates(bool failFirstSave, bool selectedAdmin)
     {
         await using var db = await CreateContextAsync();
         var user = await CreateUserAsync(db, "google-deadline-actor@example.test", "admin");
@@ -26,6 +27,8 @@ public partial class GoogleCalendarSyncServiceTests
             new SystemSetting { Key = "tasks.deadlineChangeReviewerUserId", Value = reviewer.Id.ToString() },
             new SystemSetting { Key = "tasks.completionApprovalMode", Value = "selected" },
             new SystemSetting { Key = "tasks.completionApprovalRequiredUserIds", Value = $"[{user.Id}]" });
+        if (selectedAdmin)
+            db.SystemSettings.Add(new SystemSetting { Key = "tasks.deadlineChangeAdminExceptionRoleIds", Value = $"[{user.RoleId}]" });
         db.GoogleCalendarTaskLinks.Add(new GoogleCalendarTaskLink
         {
             ConnectionId = connection.Id,

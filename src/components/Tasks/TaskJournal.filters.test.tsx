@@ -804,6 +804,38 @@ describe('TaskJournal', () => {
     expect(screen.getByTestId('task-column-header-author').className).not.toContain('hidden');
   });
 
+  it('shares the optional table header pin between journals for the same employee', async () => {
+    const view = await renderJournal([createTask({ billingStatus: 'unbilled' })]);
+    const pin = () => screen.getByRole<HTMLInputElement>('checkbox', { name: 'Закрепить шапку' });
+    const scrollRegion = () => screen.queryByRole('region', { name: 'Прокручиваемая таблица задач' });
+
+    expect(pin().checked).toBe(false);
+    expect(scrollRegion()).toBeNull();
+    fireEvent.click(pin());
+    expect(pin().checked).toBe(true);
+    expect(scrollRegion()).toBe(screen.getByTestId('task-table-scroll'));
+    expect(screen.getByTestId('task-table').querySelector('thead')?.classList.contains('sticky')).toBe(true);
+
+    view.unmount();
+    const billing = await renderJournal([createTask({ billingStatus: 'unbilled' })], {
+      billingAnalysisMode: true, initialBillingFilter: 'unbilled',
+    });
+    expect(pin().checked).toBe(true);
+
+    authState.user = { ...authState.user, id: 8 };
+    billing.rerender(<TaskJournal billingAnalysisMode initialBillingFilter="unbilled" />);
+    expect(pin().checked).toBe(false);
+    expect(scrollRegion()).toBeNull();
+
+    authState.user = { ...authState.user, id: 7 };
+    billing.rerender(<TaskJournal billingAnalysisMode initialBillingFilter="unbilled" />);
+    expect(pin().checked).toBe(true);
+    fireEvent.click(pin());
+    await waitFor(() => expect(screen.getByTestId('task-table-scroll')).toBeTruthy());
+    expect(scrollRegion()).toBeNull();
+    expect(screen.getByTestId('task-table').querySelector('thead')?.classList.contains('sticky')).toBe(false);
+  });
+
   it('restores the saved journal presentation mode for the current user', async () => {
     window.localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({
       quickFilter: 'all',
