@@ -988,6 +988,9 @@ class InstalledAndreyTests(unittest.TestCase):
     def test_release_971_preserves_the_installed_970_scope_and_allows_only_its_seed(self):
         self.check_reviewed_release_seed('1.14.970', '2026-12-07-task-header-max-overdue', '1.14.971', 2)
 
+    def test_release_972_preserves_the_installed_971_scope_and_allows_only_its_seed(self):
+        self.check_reviewed_release_seed('1.14.971', '2026-12-07-invoice-installment-task-actions', '1.14.972', 4)
+
     def check_reviewed_release_seed(self, installed_version, release_id, version, item_count):
         self.plan = proof.read_json(Path(__file__).with_name(f'deployment-baseline-{installed_version}-installed.json'))
         self.assertEqual(proof.validate_candidate_plan(self.plan), [])
