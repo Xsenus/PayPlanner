@@ -11,6 +11,54 @@ namespace PayPlanner.Api.Tests;
 
 public partial class YandexCalendarSyncServiceTests
 {
+    [Theory]
+    [InlineData("20261208", "235900", false)]
+    [InlineData("20261209", "000000", true)]
+    public async Task Inbound_ConfiguredFirstDayStartsAtLocalMidnight(string eventDay, string startTime, bool shouldImport)
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateUserAsync(db, "calendar-first-day@example.test", "admin");
+        await SetUserTimeZoneAsync(db, user.Id, "Asia/Novosibirsk");
+        var connection = await CreateConnectionAsync(db, user.Id, new DateTime(2026, 12, 9, 0, 0, 0, DateTimeKind.Utc));
+        var calendar = await CreateCalendarAsync(db, connection.Id, "first-day", "Тестовый календарь");
+        var report = BuildYandexReportResponse(calendar.CalendarUrl, "native-uid", $"""
+BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:native-uid
+DTSTART;TZID=Asia/Novosibirsk:{eventDay}T{startTime}
+DURATION:PT30M
+SUMMARY:Первый день синхронизации
+END:VEVENT
+END:VCALENDAR
+""");
+        var handler = new RecordingYandexHandler(reportResponse: report);
+        var service = CreateService(db, new FakeHttpClientFactory(handler));
+
+        var first = await service.SyncDueConnectionsAsync(1);
+        Assert.Equal(0, first.ErrorCount);
+        Assert.Equal(shouldImport ? 1 : 0, first.ImportedEvents);
+        await MakeYandexConnectionDueAsync(db, connection.Id);
+        var repeat = await service.SyncDueConnectionsAsync(1);
+        Assert.Equal(0, repeat.ErrorCount);
+        Assert.Equal(0, repeat.ImportedEvents);
+
+        if (shouldImport)
+        {
+            var task = await db.TaskJournalItems.AsNoTracking().SingleAsync();
+            Assert.Equal(new DateTime(2026, 12, 8, 17, 0, 0, DateTimeKind.Utc), task.DueAt);
+            Assert.Equal(task.Id, (await db.YandexCalendarTaskLinks.AsNoTracking().SingleAsync()).TaskJournalItemId);
+            await service.SyncTaskForConnectedUsersAsync(task.Id, CancellationToken.None);
+            Assert.Equal("active", (await db.YandexCalendarTaskLinks.AsNoTracking().SingleAsync()).SyncStatus);
+        }
+        else
+        {
+            Assert.False(await db.TaskJournalItems.AnyAsync());
+            Assert.False(await db.YandexCalendarTaskLinks.AnyAsync());
+        }
+        Assert.DoesNotContain(handler.Requests, request => request.Method == HttpMethod.Put || request.Method == HttpMethod.Delete);
+    }
+
     [Fact]
     public async Task Inbound_NewEventCreatesOneInternalTaskAndAConfirmedEditUpdatesIt()
     {
