@@ -14,6 +14,83 @@ public sealed partial class MaxOutboxQuotaPostgreSqlTests(PostgreSqlMigratedTemp
     : IClassFixture<PostgreSqlMigratedTemplate>
 {
     [Theory]
+    [InlineData(DocumentKind.Invoice, "current", true)]
+    [InlineData(DocumentKind.Accrual, "current", true)]
+    [InlineData(DocumentKind.Payment, "current", true)]
+    [InlineData(DocumentKind.Payment, "kind", false)]
+    [InlineData(DocumentKind.Payment, "date", false)]
+    [InlineData(DocumentKind.Payment, "legacy", true)]
+    public async Task OverdueReminderRechecksDocumentKindAndDateOnPostgreSql(DocumentKind kind, string originState, bool shouldSend)
+    {
+        await using var lease = await databases.CreateDatabaseAsync("pp_max_overdue_");
+        var options = new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(lease.ConnectionString).Options;
+        await using var db = new PostgreSqlPaymentContext(options, useObjectAuditModel: false);
+        var fixture = await PaymentOverdueBoundaryTests.SeedAsync(db, false);
+        var payment = await db.Payments.SingleAsync();
+        payment.DocumentKind = kind;
+        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 12, 7, 5, 0, 0, TimeSpan.Zero));
+        db.MaxRecipientLinks.Add(new MaxRecipientLink
+        {
+            UserId = fixture.ActorId,
+            MaxUserId = 7001,
+            Status = MaxRecipientLinkStatuses.Verified,
+            VerifiedAt = clock.Now.UtcDateTime,
+            LinkTokenHash = Guid.NewGuid().ToString("N"),
+        });
+        db.UserSettings.Add(new UserSetting
+        {
+            UserId = fixture.ActorId,
+            Key = UserNotificationPreferenceSettings.SettingKey,
+            Value = UserNotificationPreferenceSettings.Serialize(new UserNotificationPreferenceSnapshot(
+                [], new Dictionary<string, IReadOnlyList<string>>())),
+        });
+        await db.SaveChangesAsync();
+
+        PaymentOverdueNotificationOutbox origin;
+        await using (var transaction = await db.Database.BeginTransactionAsync())
+        {
+            payment.Status = PaymentStatus.Overdue;
+            origin = Assert.Single(PaymentOverdueNotificationQueue.Stage(db, [payment], clock.Now.UtcDateTime));
+            await db.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+
+        var protection = new EphemeralDataProtectionProvider();
+        var settings = new FixedMaxSettings();
+        var eventKey = $"{origin.EventKey}:recipient:{fixture.ActorId}";
+        var notificationType = kind == DocumentKind.Invoice ? UserNotificationTypes.InvoiceChanged : UserNotificationTypes.PaymentChanged;
+        var queued = await new MaxOutboxService(db, settings, protection, clock).QueueAsync(new MaxQueueRequest(
+            fixture.ActorId, MaxMessengerScenarios.Notifications, eventKey, string.Empty,
+            "Открыть CRM", "https://crm.example.test/", notificationType), CancellationToken.None);
+        Assert.Equal(payment.Id, queued.OverduePaymentId);
+
+        switch (originState)
+        {
+            case "kind":
+                origin.DocumentKind = DocumentKind.Accrual;
+                break;
+            case "date":
+                origin.DueDate = origin.DueDate.AddDays(1);
+                break;
+            case "legacy":
+                db.Remove(origin);
+                break;
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var api = new BlockingMaxApi();
+        api.Release.TrySetResult();
+        var processor = new MaxOutboxProcessor(db, settings, api, protection, clock, NullLogger<MaxOutboxProcessor>.Instance);
+        Assert.Equal(1, await processor.ProcessBatchAsync(CancellationToken.None));
+        Assert.Equal(0, await processor.ProcessBatchAsync(CancellationToken.None));
+        var stored = await db.MaxOutboxMessages.AsNoTracking().SingleAsync(item => item.Id == queued.Id);
+        Assert.Equal(shouldSend ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, stored.Status);
+        Assert.Equal(shouldSend ? null : "overdue-payment-no-longer-current", stored.LastErrorCode);
+        Assert.Equal(shouldSend ? 1 : 0, api.Calls);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task LongKeyPersonalOptOutSurvivesContextReloadOnPostgreSql(bool legacy)

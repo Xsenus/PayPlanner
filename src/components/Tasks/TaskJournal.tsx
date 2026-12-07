@@ -419,6 +419,7 @@ const TASK_JOURNAL_SAVED_VIEWS_STORAGE_PREFIX = 'pp.task_journal.views.v1';
 const TASK_CARD_LAYOUT_STORAGE_PREFIX = 'pp.task_journal.card_layout.v1';
 const TASK_AUTOMATION_PANEL_STORAGE_PREFIX = 'pp.task_journal.automation_panel.v1';
 const TASK_FILTERS_PANEL_STORAGE_PREFIX = 'pp.task_journal.filters_panel.v1';
+const TASK_TABLE_HEADER_STORAGE_PREFIX = 'pp.task_journal.table_header.v1';
 
 const QUICK_FILTER_OPTIONS: Array<{ value: QuickFilter; label: string; description: string; icon: typeof ClipboardList }> = [
   { value: 'all', label: 'Все', description: 'Все доступные вам задачи.', icon: ListFilter },
@@ -483,6 +484,18 @@ function writeTaskFiltersPanelCollapsed(userId: number | null, collapsed: boolea
     window.localStorage.setItem(getTaskFiltersPanelStorageKey(userId), collapsed ? 'collapsed' : 'expanded');
   } catch {
     // Панель всё равно сворачивается в текущем сеансе, если браузер запретил localStorage.
+  }
+}
+
+function getTaskTableHeaderStorageKey(userId: number | null) {
+  return `${TASK_TABLE_HEADER_STORAGE_PREFIX}.${userId ? `user:${userId}` : 'guest'}`;
+}
+
+function readTaskTableHeaderPinned(userId: number | null) {
+  try {
+    return window.localStorage.getItem(getTaskTableHeaderStorageKey(userId)) === 'pinned';
+  } catch {
+    return false;
   }
 }
 
@@ -2854,10 +2867,21 @@ export function TaskJournal({
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [templatesPanelOpen, setTemplatesPanelOpen] = useState(false);
   const [filtersPanelCollapsed, setFiltersPanelCollapsed] = useState(() => readTaskFiltersPanelCollapsed(currentUserId));
+  const [tableHeaderPinned, setTableHeaderPinned] = useState(() => readTaskTableHeaderPinned(currentUserId));
+  const pinTableHeader = !embedded && tableHeaderPinned;
   const filtersPanelId = useId();
   useEffect(() => {
     setFiltersPanelCollapsed(readTaskFiltersPanelCollapsed(currentUserId));
+    setTableHeaderPinned(readTaskTableHeaderPinned(currentUserId));
   }, [currentUserId]);
+  const changeTableHeaderPin = (pinned: boolean) => {
+    setTableHeaderPinned(pinned);
+    try {
+      window.localStorage.setItem(getTaskTableHeaderStorageKey(currentUserId), pinned ? 'pinned' : 'unpinned');
+    } catch {
+      // The preference still works for the current session when browser storage is unavailable.
+    }
+  };
   const routeTaskRequestRef = useRef(0);
   const pendingRouteTaskReadRef = useRef<{ taskId: number; userId: number | null; requestId: number } | null>(null);
   const taskListRequestRef = useRef<AbortController | null>(null);
@@ -7512,21 +7536,32 @@ export function TaskJournal({
         ) : null}
 
         {viewMode === 'list' ? (
-          <>
-          <label className="mb-2 flex min-w-0 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-slate-500 focus-within:border-blue-400 focus-within:ring-2 focus-within:ring-blue-100">
-            <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <input
-              value={search}
-              onChange={(event) => {
-                if (event.target.value !== search) clearBulkSelection();
-                setSearch(event.target.value);
-                setCounterpartySearchOpen(false);
-              }}
-              aria-label="Поиск задач над таблицей"
-              placeholder="Поиск по контрагенту, делу или задаче"
-              className="min-w-0 flex-1 bg-transparent text-sm text-slate-700 outline-none placeholder:text-slate-400"
-            />
-          </label>
+          <div>
+          <div className={`mb-2 flex flex-wrap items-center gap-2 ${pinTableHeader ? 'sticky top-[calc(4rem+1px)] z-10 bg-slate-50 py-1' : ''}`}>
+            <label className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-slate-500 focus-within:border-blue-400 focus-within:ring-2 focus-within:ring-blue-100">
+              <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <input
+                value={search}
+                onChange={(event) => {
+                  if (event.target.value !== search) clearBulkSelection();
+                  setSearch(event.target.value);
+                  setCounterpartySearchOpen(false);
+                }}
+                aria-label="Поиск задач над таблицей"
+                placeholder="Поиск по контрагенту, делу или задаче"
+                className="min-w-0 flex-1 bg-transparent text-sm text-slate-700 outline-none placeholder:text-slate-400"
+              />
+            </label>
+            {!embedded ? (
+              <label className="flex min-h-10 shrink-0 cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700">
+                <SystemCheckbox
+                  checked={pinTableHeader}
+                  onChange={(event) => changeTableHeaderPin(event.target.checked)}
+                />
+                Закрепить шапку
+              </label>
+            ) : null}
+          </div>
           {loading ? (
             <div className="rounded-2xl border border-slate-200 bg-white px-6 py-12 text-center text-sm text-slate-500 shadow-sm">
               Загружаем журнал задач...
@@ -7561,6 +7596,7 @@ export function TaskJournal({
               onSortChange={handleSortChange}
               layoutSettings={taskTableLayoutSettings}
               timeZoneId={effectiveTaskJournalTimeZoneId}
+              headerPinned={pinTableHeader}
             />
             <TablePagination
               page={taskPage}
@@ -7581,7 +7617,7 @@ export function TaskJournal({
             />
           </>
           )}
-          </>
+          </div>
         ) : viewMode === 'board' ? (
           <div>
             <div className="mb-3 flex flex-wrap items-center gap-2" aria-label="Группировка доски задач">
@@ -9073,6 +9109,7 @@ function TaskTable({
   onSortChange,
   layoutSettings,
   timeZoneId,
+  headerPinned,
 }: {
   tasks: TaskJournalItem[];
   highlightedTaskId: number | null;
@@ -9101,6 +9138,7 @@ function TaskTable({
   onSortChange: (sortBy: TaskJournalSortKey) => void;
   layoutSettings: TaskTableLayoutSettings;
   timeZoneId: string;
+  headerPinned: boolean;
 }) {
   const {
     handleResizeStart,
@@ -9165,9 +9203,15 @@ function TaskTable({
 
   return (
     <div data-testid="task-table-card" className="min-w-0 max-w-full overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-      <div data-testid="task-table-scroll" className="max-w-full overflow-x-auto overscroll-x-contain">
+      <div
+        data-testid="task-table-scroll"
+        className={`max-w-full overflow-x-auto overscroll-x-contain ${headerPinned ? 'isolate max-h-[max(12rem,calc(100dvh-12rem))] scroll-pt-16 focus-visible:outline-blue-500 focus-visible:outline-offset-[-2px]' : ''}`}
+        tabIndex={headerPinned ? 0 : undefined}
+        role={headerPinned ? 'region' : undefined}
+        aria-label={headerPinned ? 'Прокручиваемая таблица задач' : undefined}
+      >
         <table data-testid="task-table" className="pp-task-journal-table w-max min-w-full table-fixed" style={{ width: getTableWidth(48) }}>
-          <thead className="border-b border-slate-200 bg-slate-50">
+          <thead className={`border-b border-slate-200 bg-slate-50 ${headerPinned ? 'sticky top-0 z-20 shadow-sm' : ''}`}>
             <tr className="text-left text-xs font-semibold uppercase tracking-[0.16em] text-slate-500">
               <th className="w-10 px-2 py-4 sm:px-3 xl:w-12 xl:px-4">
                 <SystemCheckbox
