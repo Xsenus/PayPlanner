@@ -67,7 +67,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
     if (task.billingInvoiceId != null) return 'Работа уже привязана к счёту.';
     if (task.status === 'cancelled') return 'Отменённую задачу нельзя привязать к счёту.';
     if (task.billingMode === 'Fixed') return 'Работа по фиксированной сумме входит в договор.';
-    if (!task.clientCaseId) return 'У задачи нет дела. Проверьте её привязку в карточке.';
+    if (!task.clientCaseId) return 'Для привязки к счёту нужно дело.';
     return null;
   };
   const hasCases = selected.length > 0 && selected.every(task => Boolean(task.clientCaseId));
@@ -331,6 +331,9 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
             </div> : null}
             {selected.length > 0 && !hasCases && (canLink || canCreate) ? (
               <p className="text-sm text-slate-600">Для подготовки или привязки счёта выберите задачи с делом.</p>
+            ) : null}
+            {selected.length > 0 && !hasCases && canEdit ? (
+              <p className="text-sm text-slate-600">Смену учёта можно проверить без дела через «Изменить учёт выбранных задач».</p>
             ) : null}
             {selected.length > 0 && invoice && hasCases && !matchesInvoice ? (
               <p className="text-sm text-amber-800">Выбранный счёт относится к другому делу. Проверьте состав и выберите счёт по делу задачи.</p>

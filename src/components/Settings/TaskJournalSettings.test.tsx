@@ -283,6 +283,23 @@ describe('TaskJournalSettings', () => {
     ));
   });
 
+  it.each([
+    ['legacy', 'Новая', 'modern'], ['modern', 'Старая', 'legacy'],
+  ] as const)('saves the global task card switch from %s to %s', async (previous, label, next) => {
+    apiMock.getTaskJournalSettings.mockResolvedValueOnce({ ...settings, taskCardWindowMode: previous });
+    render(<TaskJournalSettings />);
+    const switcher = within(await screen.findByRole('group', { name: 'Окно карточки задачи' }));
+    const option = switcher.getByRole('button', { name: label });
+    await waitFor(() => expect(option).toHaveProperty('disabled', false));
+    expect(option.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(option);
+    expect(option.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ taskCardWindowMode: next }),
+    ));
+  });
+
   it('saves an explicit contract-preserving opt-in with the other task settings', async () => {
     render(<TaskJournalSettings />);
     const control = await screen.findByRole('combobox', { name: /^Изменение учёта договорных задач\. Выбрано:/u });

@@ -1161,6 +1161,50 @@ describe('TaskJournal', () => {
     expect(apiMock.deleteTaskJournalItem).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['legacy', false], ['legacy', true], ['modern', false], ['modern', true],
+  ] as const)('cancels from the %s card in view mode (routed: %s) without saving task fields', async (taskCardWindowMode, withRoute) => {
+    const task = createTask({ status: 'inProgress', authorUserId: 7 });
+    const tasks = [task];
+    authState.isAdmin = false;
+    dialogMock.prompt.mockResolvedValueOnce(null).mockResolvedValueOnce('  Задача больше не нужна  ');
+    apiMock.updateTaskJournalStatus.mockImplementationOnce(async () => {
+      tasks[0] = { ...task, status: 'cancelled' };
+      return tasks[0];
+    });
+    await renderJournal(tasks, { settings: { taskCardWindowMode }, withRoute });
+    fireEvent.click(screen.getAllByTitle('Просмотр')[0]);
+    const card = within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
+    expect(card.getByRole('heading', { name: 'Просмотр задачи' })).toBeTruthy();
+    if (withRoute) expect(card.getByRole('button', { name: 'К журналу задач' })).toBeTruthy();
+    const button = card.getByRole('button', { name: 'Быстро отменить задачу' });
+    fireEvent.click(button);
+    await waitFor(() => expect(button).toHaveProperty('disabled', false));
+    expect(dialogMock.prompt).toHaveBeenCalledTimes(1);
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+
+    fireEvent.click(button);
+    await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledExactlyOnceWith(
+      task.id, 'cancelled', undefined, undefined, undefined, 'Задача больше не нужна',
+    ));
+    await waitFor(() => expect(card.queryByRole('button', { name: 'Быстро отменить задачу' })).toBeNull());
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+    expect(apiMock.deleteTaskJournalItem).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['legacy', 'done'], ['legacy', 'cancelled'], ['modern', 'done'], ['modern', 'cancelled'],
+  ] as const)('hides cancellation in the %s card for archived status %s', async (taskCardWindowMode, status) => {
+    const task = createTask({ status });
+    apiMock.getTaskJournalItem.mockResolvedValue(task);
+    await renderJournal([task], { settings: { taskCardWindowMode }, withRoute: true, waitForTitle: null, nextRouteTaskId: task.id });
+    fireEvent.click(screen.getByRole('button', { name: 'Перейти в другую задачу' }));
+    const card = within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
+    expect(card.getByRole('heading', { name: 'Просмотр задачи' })).toBeTruthy();
+    expect(card.queryByRole('button', { name: 'Быстро отменить задачу' })).toBeNull();
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+  });
+
   it.each(['legacy', 'modern'] as const)('hides unavailable quick actions in the %s card', async (taskCardWindowMode) => {
     authState.isAdmin = false;
     permissionsState.taskCanCreate = false;

@@ -5788,7 +5788,7 @@ export function TaskJournal({
     return true;
   };
 
-  const handleBillingUpdated = async (updated: TaskJournalItem) => {
+  const handleTaskUpdated = async (updated: TaskJournalItem) => {
     setModal((current) => current?.task?.id === updated.id ? { ...current, task: updated } : current);
     await refreshTasks();
     emitTaskChange();
@@ -6737,7 +6737,7 @@ export function TaskJournal({
             onClose={closeTaskModal}
             onEnableEdit={() => setModal((current) => current?.task ? { ...current, mode: 'edit' } : current)}
             onSave={handleSave}
-            onBillingUpdated={handleBillingUpdated}
+            onTaskUpdated={handleTaskUpdated}
             onResultSave={handleResultSave}
             onCompleteWithoutApproval={(task) => openCompletionPrompt(task, true)}
             onApprovalDecision={handleApprovalDecision}
@@ -7799,7 +7799,7 @@ export function TaskJournal({
           onClose={closeTaskModal}
           onEnableEdit={() => setModal((current) => current?.task ? { ...current, mode: 'edit' } : current)}
           onSave={handleSave}
-          onBillingUpdated={handleBillingUpdated}
+          onTaskUpdated={handleTaskUpdated}
           onResultSave={handleResultSave}
           onCompleteWithoutApproval={(task) => openCompletionPrompt(task, true)}
           onApprovalDecision={handleApprovalDecision}
@@ -11978,7 +11978,7 @@ type TaskModalProps = {
   onClose: () => void;
   onEnableEdit: () => void;
   onSave: (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials) => Promise<boolean>;
-  onBillingUpdated: (task: TaskJournalItem) => void | Promise<void>;
+  onTaskUpdated: (task: TaskJournalItem) => void | Promise<void>;
   onOpenClient?: (clientId: number, caseId?: number | null) => void | Promise<void>;
   onOpenCase?: (caseId: number, clientId?: number | null) => void | Promise<void>;
   onOpenLegalEntity?: (legalEntityId: number) => void | Promise<void>;
@@ -12072,7 +12072,7 @@ function TaskModal({
   onClose,
   onEnableEdit,
   onSave,
-  onBillingUpdated,
+  onTaskUpdated,
   onOpenClient,
   onOpenCase,
   onOpenLegalEntity,
@@ -12357,6 +12357,8 @@ function TaskModal({
   const requestCardCancellationReason = useTaskCancellationPrompt(JSON.stringify([
     currentUserId, taskId, state?.mode, state?.task?.status, canSwitchToEdit,
   ]));
+  const confirmTaskCancellation = (title: string) =>
+    requestCardCancellationReason(`Задача «${title}» останется в журнале. Причина сохранится в истории задачи.`);
   const isLockedViewWithEditAccess = Boolean(isReadOnly && canSwitchToEdit);
   const isPersistedDeadlineExecutor = Boolean(state?.task && currentUserId && isTaskExecutorForUser(state.task, currentUserId));
   const directDeadlineBlocked = Boolean(taskId && currentUserId && taskSettings.restrictExecutorDeadlineChanges &&
@@ -12597,7 +12599,7 @@ function TaskModal({
     setTaskSaving(true);
     try {
       if (nextForm.status === 'cancelled' && state?.task?.status !== 'cancelled') {
-        const reason = await requestCardCancellationReason(`Задача «${nextForm.title}» останется в журнале. Причина сохранится в истории задачи.`);
+        const reason = await confirmTaskCancellation(nextForm.title);
         if (!reason) return;
         nextForm = { ...nextForm, cancellationReason: reason };
       }
@@ -12803,7 +12805,7 @@ function TaskModal({
       canEdit={canSwitchToEdit}
       scopeKey={`${currentUserId}:${state.task.id}:${chrome}`}
       onClose={() => setBillingEditOpen(false)}
-      onUpdated={onBillingUpdated}
+      onUpdated={onTaskUpdated}
     />
   ) : null;
 
@@ -12901,15 +12903,33 @@ function TaskModal({
     await onDuplicate(task);
   };
 
+  const canCancelTask = Boolean(state?.task && canSwitchToEdit && isTaskJournalActive(state.task.status));
+
   const handleCancelTask = async () => {
     const task = state?.task;
-    if (!task || isReadOnly || !isTaskJournalActive(task.status)) return;
+    if (!task || !canCancelTask || taskSavingRef.current) return;
 
     setActionMenuOpen(false);
-    await saveWithStatus('cancelled');
-  };
+    if (!isReadOnly) {
+      await saveWithStatus('cancelled');
+      return;
+    }
 
-  const canCancelTask = Boolean(state?.task && !isReadOnly && isTaskJournalActive(state.task.status));
+    taskSavingRef.current = true;
+    setTaskSaving(true);
+    try {
+      const reason = await confirmTaskCancellation(task.title);
+      if (!reason) return;
+      const updated = await apiService.updateTaskJournalStatus(task.id, 'cancelled', undefined, undefined, undefined, reason);
+      await onTaskUpdated(updated);
+      toast.success('Задача отменена.', 'Журнал задач');
+    } catch (error) {
+      toast.error(extractDisplayErrorMessage(error, 'Не удалось отменить задачу.'), 'Журнал задач');
+    } finally {
+      taskSavingRef.current = false;
+      setTaskSaving(false);
+    }
+  };
 
   const openQuickPanel = (panel: 'assignee' | 'observer') => {
     if (isReadOnly) return;
@@ -13986,9 +14006,9 @@ function TaskModal({
     }
   };
 
-  const quickTaskActions = state?.task && !isReadOnly ? (
+  const quickTaskActions = state?.task ? (
     <>
-      {canDuplicateTask ? (
+      {!isReadOnly && canDuplicateTask ? (
         <button type="button" onClick={() => void handleDuplicateTask()}
           className="inline-flex h-9 items-center gap-1 rounded-lg px-2 text-sm font-medium text-blue-700 hover:bg-blue-50"
           title="Создать отдельную копию задачи" aria-label="Быстро дублировать задачу">
@@ -13997,8 +14017,8 @@ function TaskModal({
         </button>
       ) : null}
       {canCancelTask ? (
-        <button type="button" onClick={() => void handleCancelTask()}
-          className="inline-flex h-9 items-center gap-1 rounded-lg px-2 text-sm font-medium text-rose-700 hover:bg-rose-50"
+        <button type="button" onClick={() => void handleCancelTask()} disabled={taskSaving}
+          className="inline-flex h-9 items-center gap-1 rounded-lg px-2 text-sm font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-60"
           title="Оставить задачу в журнале со статусом «Отменена»" aria-label="Быстро отменить задачу">
           <XCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span>Отменить</span>

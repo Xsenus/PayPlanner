@@ -661,7 +661,7 @@ describe('TaskJournal', () => {
     expect(await reconciliation.findByText('Состав счёта №1980')).toBeTruthy();
     expect(link()).toHaveProperty('disabled', !linkTask);
     if (!linkTask) {
-      expect(reconciliation.getByText(/У задачи нет дела/)).toBeTruthy();
+      expect(reconciliation.getByText('Для привязки к счёту нужно дело.')).toBeTruthy();
       expect(reconciliation.getByRole('link', { name: 'Открыть задачу' }).getAttribute('href')).toBe('/tasks/411');
     }
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
@@ -836,6 +836,61 @@ describe('TaskJournal', () => {
       341: first.updatedAt, 342: null,
     });
     await waitFor(() => expect(dialog.queryByText(first.title)).toBeNull());
+  });
+
+  it.each([false, true])('changes only the selected task without a case from client reconciliation (contract: %s)', async (contractual) => {
+    const task = createTask({ id: 611, title: 'Выбранная работа без дела', clientCaseId: undefined, clientCaseTitle: undefined,
+      billingStatus: 'unbilled', clientBillingClassification: 'billable', ...(contractual ? { billingContractId: 51, billingMode: 'Actual' } : {}),
+    });
+    const other = { ...task, id: 612, title: 'Другая работа того же клиента' };
+    const tasks = [task, other];
+    const invoice = { id: 619, number: 'TEST-619', date: '2026-11-01', amount: 1000, type: 'Income', status: 'Pending',
+      clientId: task.clientId, billingReconciliationUpdatedAt: task.updatedAt,
+    };
+    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoice.mockResolvedValue(invoice);
+    apiMock.previewTaskBilling.mockResolvedValue({ requested: 1, items: [{ id: task.id, outcome: 'eligible' }] });
+    apiMock.bulkUpdateTaskJournalItems.mockImplementationOnce(async () => {
+      const updatedAt = '2026-12-07T06:15:00Z';
+      tasks[0] = { ...task, updatedAt, billingStatus: 'internal', clientBillingClassification: 'internal' };
+      return { requested: 1, updated: 1, unchanged: 0, skipped: 0, conflicted: 0,
+        items: [{ id: task.id, outcome: 'updated', updatedAt }],
+      };
+    });
+    const onCreateInvoiceDraft = vi.fn();
+    await renderJournal(tasks, { billingAnalysisMode: true, initialBillingFilter: 'unbilled', onCreateInvoiceDraft,
+      settings: { contractTaskBillingMode: 'allowFutureClassification' },
+    });
+    fireEvent.click(await screen.findByRole('checkbox', { name: `Выбрать задачу ${task.title}` }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    const reconciliation = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    expect(await reconciliation.findByRole('checkbox', { name: new RegExp(task.title) })).toHaveProperty('checked', true);
+    expect(reconciliation.getByRole('checkbox', { name: new RegExp(other.title) })).toHaveProperty('checked', false);
+    expect(reconciliation.getAllByText('Для привязки к счёту нужно дело.')).toHaveLength(2);
+    expect(reconciliation.getByText(/Смену учёта можно проверить без дела/)).toBeTruthy();
+    fireEvent.click(reconciliation.getByRole('combobox', { name: /^Счёт для сверки/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /TEST-619/ }));
+    await reconciliation.findByText('Состав счёта №TEST-619');
+    expect(reconciliation.getByRole('button', { name: 'Привязать к счёту' })).toHaveProperty('disabled', true);
+    expect(reconciliation.getByRole('button', { name: 'Подготовить новый счёт' })).toHaveProperty('disabled', true);
+
+    fireEvent.click(reconciliation.getByRole('button', { name: 'Изменить учёт выбранных задач' }));
+    const wizard = within(await screen.findByRole('dialog', { name: 'Массовая смена учёта задач' }));
+    if (contractual) await chooseUnpaidContract(wizard);
+    fireEvent.click(wizard.getByRole('button', { name: 'Проверить без изменения' }));
+    const label = contractual ? 'Неоплачиваемая по договору' : 'Внутренняя';
+    await wizard.findByText(`Можно перевести → «${label}».`);
+    const expected = { ids: [task.id], billingClassification: 'internal', includeCompleted: true,
+      ...(contractual ? { allowContractClassification: true } : {}), expectedUpdatedAtById: { [task.id]: task.updatedAt },
+    };
+    expect(apiMock.previewTaskBilling).toHaveBeenCalledExactlyOnceWith(expected, expect.anything());
+    expect(apiMock.bulkUpdateTaskJournalItems).not.toHaveBeenCalled();
+    fireEvent.click(wizard.getByRole('button', { name: 'Изменить учёт' }));
+    await wizard.findByText(`Учёт изменён → «${label}».`);
+    expect(dialogMock.confirm).toHaveBeenCalledTimes(1);
+    expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledExactlyOnceWith(expected);
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+    expect(onCreateInvoiceDraft).not.toHaveBeenCalled();
   });
 
   it('retains the selected unbilled task outside the first client reconciliation page', async () => {
