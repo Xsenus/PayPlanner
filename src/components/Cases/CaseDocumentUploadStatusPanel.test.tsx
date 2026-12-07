@@ -537,6 +537,28 @@ describe('CaseDocumentUploadStatusPanel', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('bounds automatic document refreshes and offers one read-only retry from the receipt', async () => {
+    api.getPendingCaseDocumentUploads.mockResolvedValue({ items: [{ ...waiting, status: 'uploaded', documentId: 601, version: 2 }], nextCursor: null });
+    const onPublished = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
+    await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(95_000); });
+    expect(onPublished).toHaveBeenCalledTimes(3);
+    expect(screen.getByText('Добавлен')).toBeTruthy();
+    expect(vi.getTimerCount()).toBe(0);
+
+    onPublished.mockResolvedValueOnce(undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить список документов' }));
+    await flush();
+    expect(onPublished).toHaveBeenCalledTimes(4);
+    expect(api.getPendingCaseDocumentUploads).toHaveBeenCalledOnce();
+    expect(api.getCaseDocumentUploadStates).not.toHaveBeenCalled();
+    expect(api.retireCaseDocumentUpload).not.toHaveBeenCalled();
+    expect(api.uploadCaseDocument).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('stops refreshing a confirmed receipt and hides its name when document access is revoked', async () => {
     api.getPendingCaseDocumentUploads.mockResolvedValue({ items: [{ ...waiting, status: 'uploaded', documentId: 601, version: 2 }], nextCursor: null });
     const onPublished = vi.fn().mockRejectedValue(new Error('HTTP 403 Forbidden'));
@@ -608,6 +630,29 @@ describe('CaseDocumentUploadStatusPanel', () => {
     const calls = api.getCaseDocumentUploadStates.mock.calls.length;
     await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
     expect(api.getCaseDocumentUploadStates).toHaveBeenCalledTimes(calls);
+  });
+
+  it.each([403, 404])('clears the previous retirement outcome after discovery returns HTTP %s', async status => {
+    const retired = { ...waiting, status: 'retired' as const };
+    api.getPendingCaseDocumentUploads.mockResolvedValueOnce({ items: [waiting], nextCursor: null })
+      .mockRejectedValueOnce(new Error(`HTTP ${status}`))
+      .mockResolvedValue({ items: [], nextCursor: null });
+    dialog.confirm.mockResolvedValue(true);
+    api.retireCaseDocumentUpload.mockResolvedValue(retired);
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={vi.fn()} />);
+    await flush();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Подготовить новую загрузку' }));
+    await flush();
+    expect(screen.getByRole('alert').textContent).toContain('Нет доступа');
+    expect(screen.queryByText('document.pdf')).toBeNull();
+    expect(screen.queryByText(/Прежняя попытка прекращена\. Новый файл/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить загрузки' }));
+    await flush();
+    expect(screen.queryByRole('region', { name: 'Состояние ваших загрузок' })).toBeNull();
+    expect(api.retireCaseDocumentUpload).toHaveBeenCalledTimes(1);
+    expect(api.uploadCaseDocument).not.toHaveBeenCalled();
   });
 
   it('aborts the request and ignores a late response after closing the card', async () => {

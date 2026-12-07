@@ -3,6 +3,7 @@ import { Download, Loader2, UploadCloud } from 'lucide-react';
 
 import { apiService } from '../../services/api';
 import { useNestedCaseOperationOwner, type CaseOperationParent, type NestedCaseOperationOwner } from '../../hooks/useNestedCaseOperationOwner';
+import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
 import { awaitOwnedUiResult, StaleUiOperationError } from '../../utils/StaleUiOperationError';
 import { downloadBlob } from '../../utils/downloadBlob';
 import type { ClientCaseDocument } from '../../types';
@@ -15,7 +16,7 @@ interface ExecutiveWritDocumentUploadProps {
   actionOwner?: CaseOperationParent;
   canUpload: boolean;
   documents: ClientCaseDocument[];
-  onUploaded: () => Promise<void> | void;
+  onUploaded: (signal: AbortSignal) => Promise<void> | void;
   onAttemptSettled?: () => void;
 }
 
@@ -27,8 +28,13 @@ function OwnedWritUpload({ caseId, canUpload, documents, onUploaded, onAttemptSe
   const uploading = owner.kind === 'writ:upload';
   const downloadingId = owner.kind?.startsWith('writ:download:') ? Number(owner.kind.split(':')[2]) : null;
   const [error, setError] = useState<string | null>(null);
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const downloadController = useRef<AbortController | null>(null);
-  useEffect(() => () => downloadController.current?.abort(), []);
+  const refreshController = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    downloadController.current?.abort();
+    refreshController.current?.abort();
+  }, []);
   const scans = documents.filter(document => document.clientCaseId === caseId && Number.isSafeInteger(document.id) && document.id > 0
     && document.documentType?.trim() === EXECUTIVE_WRIT_DOCUMENT_TYPE && document.status?.trim() === 'Получен' && document.isLatestVersion !== false);
   const currentScans = useRef(scans); currentScans.current = scans;
@@ -38,7 +44,12 @@ function OwnedWritUpload({ caseId, canUpload, documents, onUploaded, onAttemptSe
     const controller = new AbortController(); downloadController.current = controller;
     setError(null);
     try {
-      const result = await awaitOwnedUiResult(() => apiService.downloadCaseDocument(caseId, document.id, { signal: controller.signal }), operation.isCurrent);
+      const result = await awaitOwnedUiResult(() => awaitAbortableRequest(
+        controller,
+        signal => apiService.downloadCaseDocument(caseId, document.id, { signal }),
+        120_000,
+        'Скачивание скана заняло слишком много времени. Нажмите на файл ещё раз.',
+      ), operation.isCurrent);
       if (!currentScans.current.some(row => row.id === document.id && row.documentKey === document.documentKey && row.version === document.version)) throw new StaleUiOperationError();
       downloadBlob(result.blob, result.fileName || document.originalFileName);
     } catch (cause) {
@@ -48,17 +59,38 @@ function OwnedWritUpload({ caseId, canUpload, documents, onUploaded, onAttemptSe
       operation.finish();
     }
   };
+  const refreshScans = async (isCurrent: () => boolean) => {
+    const controller = new AbortController();
+    refreshController.current = controller;
+    try {
+      await awaitOwnedUiResult(() => awaitAbortableRequest(
+        controller,
+        signal => Promise.resolve(onUploaded(signal)),
+        10_000,
+        'Список документов не ответил вовремя.',
+      ), isCurrent);
+      setRefreshFailed(false);
+    } catch (cause) {
+      if (isCurrent() && !(cause instanceof StaleUiOperationError)) setRefreshFailed(true);
+    } finally {
+      if (refreshController.current === controller) refreshController.current = null;
+    }
+  };
+  const retryRefresh = async () => {
+    const operation = owner.begin('writ:refresh');
+    if (!operation) return;
+    try { await refreshScans(operation.isCurrent); }
+    finally { operation.finish(); }
+  };
   const upload = async (file: File | null) => {
     if (!file || !canUpload || caseId <= 0) return;
     const operation = owner.begin('writ:upload'); if (!operation) return;
-    let uploaded = false;
     setError(null);
     try {
       await awaitOwnedUiResult(() => apiService.uploadCaseDocument(caseId, file, { documentType: EXECUTIVE_WRIT_DOCUMENT_TYPE, status: 'Получен' }), operation.isCurrent);
-      uploaded = true;
-      await awaitOwnedUiResult(() => Promise.resolve(onUploaded()), operation.isCurrent);
+      await refreshScans(operation.isCurrent);
     } catch (cause) {
-      if (operation.isCurrent() && !(cause instanceof StaleUiOperationError)) setError(uploaded ? 'Скан загружен, но список документов не обновился. Проверьте его перед повторной загрузкой.' : extractDisplayErrorMessage(cause, 'Не удалось загрузить скан исполнительного листа.'));
+      if (operation.isCurrent() && !(cause instanceof StaleUiOperationError)) setError(extractDisplayErrorMessage(cause, 'Не удалось загрузить скан исполнительного листа.'));
     } finally {
       try { if (operation.isCurrent()) onAttemptSettled?.(); }
       catch { if (operation.isCurrent()) setError('Не удалось обновить состояние загрузки. Проверьте список документов.'); }
@@ -81,6 +113,12 @@ function OwnedWritUpload({ caseId, canUpload, documents, onUploaded, onAttemptSe
       <input aria-label="Загрузить скан исполнительного листа" type="file" accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff" disabled={owner.busy} onChange={(event) => { const file = event.currentTarget.files?.[0] ?? null; event.currentTarget.value = ''; void upload(file); }} className="sr-only" />
     </label> : caseId <= 0 ? <p className="mt-1 text-slate-500">Сначала сохраните дело.</p> : null}
     <p className="mt-1 text-slate-500">Файл сохранится в документах дела с типом «Исполнительный лист».</p>
+    {refreshFailed ? <div className="mt-1 text-amber-800">
+      <p role="alert">Скан загружен, но список документов не обновился. Проверьте его перед повторной загрузкой.</p>
+      <button type="button" disabled={owner.busy} onClick={() => void retryRefresh()} className="mt-1 font-semibold underline disabled:opacity-60">
+        {owner.kind === 'writ:refresh' ? 'Обновляем список…' : 'Повторить обновление списка'}
+      </button>
+    </div> : null}
     {error ? <p role="alert" className="mt-1 text-rose-700">{error}</p> : null}
   </div>;
 }

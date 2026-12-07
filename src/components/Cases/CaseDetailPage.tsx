@@ -104,6 +104,7 @@ import type {
 } from '../../types';
 import { toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
+import { isCaseDocumentAccessDenied } from '../../utils/caseDocumentAccess';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { courtAmountToInput, hasInvalidCourtAmounts, parseCourtAmountInput } from '../../utils/courtAmounts';
@@ -1672,6 +1673,7 @@ function CaseDetailScreen({
   const [participantsLoadError, setParticipantsLoadError] = useState(false);
   const [participantReadAttempt, setParticipantReadAttempt] = useState(0);
   const [loadedDocuments, setDocuments] = useState<ClientCaseDocument[]>([]);
+  const documentListReadSequence = useRef(0);
   const documents = useMemo(() => loadedDocuments.filter(document => document.clientCaseId === caseId), [loadedDocuments, caseId]);
   const [courtEvents, setCourtEvents] = useState<ClientCaseCourtEvent[]>([]);
   const [eventSearch, setEventSearch] = useState('');
@@ -1842,8 +1844,6 @@ function CaseDetailScreen({
     documentContentRead.current?.abort();
     documentDeletePrompt.current?.abort();
   }, [documentReadOwner.scope]);
-  const childDocumentRead = useRef<AbortController | null>(null);
-  useEffect(() => () => childDocumentRead.current?.abort(), [childCaseOwner.scope]);
   const [stageTransitionPrompt, setStageTransitionPrompt] = useState<StageTransitionPromptState | null>(null);
   const [statusDraft, setStatusDraft] = useState('Open');
   const [priorityDraft, setPriorityDraft] = useState('normal');
@@ -2433,8 +2433,9 @@ function CaseDetailScreen({
     const owner = captureScreen();
     if (!owner) return;
     const readController = new AbortController();
+    const sequence = ++documentListReadSequence.current;
     let reading = true;
-    const isReadCurrent = () => reading && owner.isCurrent();
+    const isReadCurrent = () => reading && owner.isCurrent() && sequence === documentListReadSequence.current;
     setDocumentsLoading(true);
     setDocumentsLoadError(false);
     awaitAbortableRequest(readController, (signal) => apiService.getCaseDocuments(caseId, signal),
@@ -2464,8 +2465,9 @@ function CaseDetailScreen({
     const owner = captureScreen();
     if (!owner) return;
     const readController = new AbortController();
+    const sequence = ++documentListReadSequence.current;
     let reading = true;
-    const isReadCurrent = () => reading && owner.isCurrent();
+    const isReadCurrent = () => reading && owner.isCurrent() && sequence === documentListReadSequence.current;
     void awaitAbortableRequest(readController, (signal) => apiService.getCaseDocuments(caseId, signal),
       10_000, 'Не удалось загрузить документы дела.')
       .then((items) => { if (isReadCurrent()) setDocuments(items); })
@@ -4085,11 +4087,27 @@ function CaseDetailScreen({
 
   const refreshPublishedDocuments = async (signal: AbortSignal, owner: DocumentDeliveryRead | null) => {
     if (!owner) throw new StaleUiOperationError();
-    const current = () => !signal.aborted && owner.isCurrent();
-    const items = await awaitOwnedUiResult(() => apiService.getCaseDocuments(caseId, signal), current);
-    if (!Array.isArray(items) || !items.every(item => item && item.clientCaseId === caseId && Number.isSafeInteger(item.id) && item.id > 0))
-      throw new Error('Не удалось подтвердить документы текущего дела.');
-    setDocuments(items);
+    const sequence = documentListReadSequence.current;
+    const current = () => !signal.aborted && owner.isCurrent() && sequence === documentListReadSequence.current;
+    try {
+      const items = await awaitOwnedUiResult(() => apiService.getCaseDocuments(caseId, signal), current);
+      if (!Array.isArray(items) || !items.every(item => item && item.clientCaseId === caseId && Number.isSafeInteger(item.id) && item.id > 0))
+        throw new Error('Не удалось подтвердить документы текущего дела.');
+      documentListReadSequence.current++;
+      setDocuments(items);
+      setDocumentsLoadError(false);
+      setDocumentsLoading(false);
+    } catch (error) {
+      if (current() && isCaseDocumentAccessDenied(error)) {
+        documentListReadSequence.current++;
+        documentContentRead.current?.abort();
+        setDocumentPreview(null);
+        setDocuments([]);
+        setDocumentsLoadError(true);
+        setDocumentsLoading(false);
+      }
+      throw error;
+    }
   };
 
   const applyLoadedWorkOrder = (loadedWorkOrder: ClientCaseWorkOrder | null) => {
@@ -4588,15 +4606,7 @@ function CaseDetailScreen({
         onBack={closeCaseEditPage}
         onChange={setCaseEditDraft}
         onSave={() => void saveCaseFromPage()}
-        onWritUploaded={async () => {
-          const owner = childCaseOwner.capture(); if (!owner) throw new StaleUiOperationError();
-          const controller = new AbortController(); childDocumentRead.current?.abort(); childDocumentRead.current = controller;
-          try {
-            const rows = await awaitOwnedUiResult(() => apiService.getCaseDocuments(caseItem.id, controller.signal), () => owner.isCurrent() && !controller.signal.aborted);
-            if (!Array.isArray(rows) || !rows.every(row => row.clientCaseId === caseItem.id)) throw new Error('Не удалось подтвердить файлы текущего дела.');
-            setDocuments(rows);
-          } finally { if (childDocumentRead.current === controller) childDocumentRead.current = null; }
-        }}
+        onWritUploaded={(signal) => refreshPublishedDocuments(signal, childCaseOwner.capture())}
         uploadRevision={uploadRevision}
         onUploadAttemptSettled={() => { if (childCaseOwner.capture()) setUploadRevision(value => value + 1); }}
         onUploadPublished={async (signal) => {
@@ -5793,7 +5803,7 @@ function CaseEditPage({
   onBack: () => void;
   onChange: (draft: CaseEditDraft) => void;
   onSave: () => void;
-  onWritUploaded: () => Promise<void>;
+  onWritUploaded: (signal: AbortSignal) => Promise<void>;
   uploadRevision: number;
   onUploadAttemptSettled: () => void;
   onUploadPublished: (signal: AbortSignal) => Promise<void>;

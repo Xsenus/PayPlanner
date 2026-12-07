@@ -1,6 +1,7 @@
 import { acknowledgePaymentCreate, assertPaymentCreateOwner, fencePaymentCreateAdoption, createPaymentGuarded, inspectPaymentCreate, openCommittedPaymentCreate, paymentCreateTokenMatches,
   type PaymentCreateContext, type PaymentCreateOwner, type PaymentCreatePorts, type PendingPaymentCreate } from './paymentCreateAttempts';
 import { createClientRequestId } from '../utils/clientRequestId';
+import { awaitAbortableRequest } from '../utils/awaitAbortableRequest';
 import { createActGuarded, type ActCreateOptions } from './actCreateAttempts';
 import { balanceApplicationInspectionPath, parseBalanceApplicationInspection, parseManagedBalanceApplicationResult, prepareBalanceApplicationCommand, type BalanceApplicationOwnerKind } from './balanceApplicationInspection';
 import { API_BASE_URL } from './apiBaseUrl';
@@ -10,7 +11,7 @@ import { acknowledgeBalanceApplication, applyBalanceGuarded, balanceApplicationI
   type BalanceApplicationPorts, type PendingBalanceApplication, type ReadyBalanceApplication } from './balanceApplicationAttempts';
 import type { DocumentImagePrintOptions } from '../types/documentImagePrint';
 import { apiFetch as fetch } from './apiTransport';
-import { authService, assertAuthSessionIdentity, captureAuthSessionIdentity, AuthSessionChangedError } from './authService';
+import { authService, assertAuthSessionIdentity, captureAuthSessionIdentity, AuthSessionChangedError, type AuthSessionIdentity } from './authService';
 import { TaskFileUploadAcceptedError } from './taskFileUploadReceipt';
 import { beginCaseDocumentUpload, beginCaseDocumentGeneration, confirmCaseDocumentUpload, confirmPublishedCaseDocumentUploads,
   confirmRetiredCaseDocumentUpload, confirmCompletedCaseDocumentUpload, isCaseDocumentUploadActorCurrent,
@@ -18,6 +19,9 @@ import { beginCaseDocumentUpload, beginCaseDocumentGeneration, confirmCaseDocume
 import type { TaskStickerStyles } from '../utils/taskStickerStyles';
 
 export const AUTH_SESSION_EXPIRED_EVENT = 'payplanner:auth-session-expired';
+const CASE_DOCUMENT_UPLOAD_TIMEOUT_MS = 300_000;
+const CASE_DOCUMENT_UPLOAD_TIMEOUT_MESSAGE = 'Сервер не подтвердил загрузку за пять минут. Проверьте состояние загрузок.';
+type CaseDocumentUploadProof = { documentKey: string | null; documentType: string; status: string; caseFolderBindingVersion?: string };
 export type LegalEntityDirectoryItem = Pick<LegalEntitySummary, 'id' | 'shortName' | 'fullName' | 'inn' | 'phone' | 'email'>;
 
 export interface SalesRequestInvoiceCandidate {
@@ -9064,32 +9068,23 @@ export class ApiService {
     }
     const attempt = beginCaseDocumentUpload(JSON.stringify([bindingVersion ? 'case-folder' : 'case', API_BASE_URL, caseId, payload?.documentKey ?? '',
       payload?.documentType?.trim() || 'Документ', payload?.status?.trim() || 'Подготовлен', ...(bindingVersion ? [bindingVersion] : [])]), file, getAuthToken());
-    let saved: ClientCaseDocument;
-    try {
-      saved = await this.request<ClientCaseDocument>(`/v2/cases/${caseId}/documents`, {
-        method: 'POST', body: form, headers: { 'X-Upload-Key': attempt.key },
-      });
-    } catch (error) {
-      const recovered = await this.recoverCaseDocumentUpload(caseId, attempt.key, file, error, {
-        documentKey: payload?.documentKey?.trim() || null,
-        documentType: payload?.documentType?.trim() || 'Документ', status: payload?.status?.trim() || 'Подготовлен',
-        caseFolderBindingVersion: bindingVersion,
-      });
-      if (!recovered) throw error;
-      saved = recovered;
-    }
-    confirmCaseDocumentUpload(attempt);
-    return saved;
+    return this.submitCaseDocumentUpload(`/v2/cases/${caseId}/documents`, form, attempt, file, caseId, {
+      documentKey: payload?.documentKey?.trim() || null,
+      documentType: payload?.documentType?.trim() || 'Документ', status: payload?.status?.trim() || 'Подготовлен',
+      caseFolderBindingVersion: bindingVersion,
+    });
   }
 
   async retireCaseDocumentUpload(caseId: number, uploadKey: string, signal?: AbortSignal,
     requestToken: string | null = getAuthToken()): Promise<CaseDocumentUploadState> {
     if (!Number.isSafeInteger(caseId) || caseId <= 0 || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(uploadKey))
       throw new Error('Некорректный идентификатор попытки загрузки.');
+    const session = captureAuthSessionIdentity();
     const guard = () => {
       if (signal?.aborted) throw new DOMException('Запрос отменён.', 'AbortError');
       if (!isCaseDocumentUploadActorCurrent(requestToken, getAuthToken()))
         throw new ApiHttpFailure(403, 'HTTP 403: сессия изменилась. Обновите состояние загрузок.');
+      assertAuthSessionIdentity(session);
     };
     guard();
     const perform = async <T>(path: string, method: 'POST' | 'GET', timeoutMs: number): Promise<T> => {
@@ -9205,30 +9200,54 @@ export class ApiService {
     return states;
   }
 
-  private async recoverCaseDocumentUpload(caseId: number | undefined, uploadKey: string, file: File, error: unknown,
-    expected: { documentKey: string | null; documentType: string; status: string; caseFolderBindingVersion?: string } | null) {
-    // A definitive rejection must never turn into success for an earlier file
-    // with the same browser metadata. Unknown outcomes require an exact byte proof.
-    if (!caseId || !expected || file.size > 25 * 1024 * 1024 || (error instanceof ApiHttpFailure && error.status < 500)) return null;
-    const controller = new AbortController();
-    const timeout = globalThis.setTimeout(() => controller.abort(), 5000);
+  private async recoverCaseDocumentUpload(caseId: number, uploadKey: string, file: File,
+    expected: CaseDocumentUploadProof, session: AuthSessionIdentity, signal: AbortSignal) {
+    const states = await this.getCaseDocumentUploadStates(caseId, [uploadKey], signal);
+    signal.throwIfAborted();
+    assertAuthSessionIdentity(session);
+    if (!Array.isArray(states) || states.length !== 1) return null;
+    const [state] = states;
+    if (state?.uploadKey?.toLowerCase() !== uploadKey.toLowerCase() || state.status !== 'uploaded'
+      || state.generation != null || !state.documentId || !state.version || !state.sha256?.match(/^[a-f0-9]{64}$/i)) return null;
+    if (state.requestedDocumentKey !== expected.documentKey || state.documentType !== expected.documentType
+      || state.requestedStatus !== expected.status || state.fileName !== file.name
+      || state.caseFolderBindingVersion?.toLowerCase() !== expected.caseFolderBindingVersion
+      || state.contentType !== (file.type.trim() || 'application/octet-stream') || !state.documentKey) return null;
+    const bytes = await file.arrayBuffer();
+    signal.throwIfAborted();
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    const sha = Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, '0')).join('');
+    if (signal.aborted || sha !== state.sha256.toLowerCase()) return null;
+    assertAuthSessionIdentity(session);
+    const document = await this.getCaseDocument(state.documentId, signal);
+    return document.id === state.documentId && document.clientCaseId === caseId
+      && document.documentKey === state.documentKey && document.version === state.version && document.sizeBytes === file.size ? document : null;
+  }
+
+  private async submitCaseDocumentUpload(endpoint: string, form: FormData,
+    attempt: ReturnType<typeof beginCaseDocumentUpload>, file: File, caseId: number | undefined,
+    expected: CaseDocumentUploadProof | null) {
+    const session = captureAuthSessionIdentity();
+    let saved: ClientCaseDocument;
     try {
-      const states = await this.getCaseDocumentUploadStates(caseId, [uploadKey], controller.signal);
-      if (!Array.isArray(states)) return null;
-      const state = states.find((item) => item.uploadKey.toLowerCase() === uploadKey.toLowerCase());
-      if (state?.status !== 'uploaded' || state.generation != null || !state.documentId || !state.version || !state.sha256?.match(/^[a-f0-9]{64}$/i)) return null;
-      if (state.requestedDocumentKey !== expected.documentKey || state.documentType !== expected.documentType
-        || state.requestedStatus !== expected.status || state.fileName !== file.name
-        || state.caseFolderBindingVersion?.toLowerCase() !== expected.caseFolderBindingVersion
-        || state.contentType !== (file.type.trim() || 'application/octet-stream') || !state.documentKey) return null;
-      const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
-      const sha = Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, '0')).join('');
-      if (controller.signal.aborted || sha !== state.sha256.toLowerCase()) return null;
-      const document = await this.getCaseDocument(state.documentId, controller.signal);
-      return document.id === state.documentId && document.clientCaseId === caseId
-        && document.documentKey === state.documentKey && document.version === state.version && document.sizeBytes === file.size ? document : null;
-    } catch { return null; } // Retain the original error and unresolved identity if status/receipt cannot be proved.
-    finally { globalThis.clearTimeout(timeout); }
+      saved = await awaitAbortableRequest(new AbortController(), (signal) =>
+        this.request<ClientCaseDocument>(endpoint, { method: 'POST', body: form, headers: { 'X-Upload-Key': attempt.key }, signal }),
+        CASE_DOCUMENT_UPLOAD_TIMEOUT_MS, CASE_DOCUMENT_UPLOAD_TIMEOUT_MESSAGE);
+    } catch (error) {
+      assertAuthSessionIdentity(session);
+      // An uncertain outcome needs exact proof. A definitive rejection retains the attempt.
+      if (!caseId || !expected || file.size > 25 * 1024 * 1024 || (error instanceof ApiHttpFailure && error.status < 500)) throw error;
+      const recovered = await awaitAbortableRequest(new AbortController(),
+        (signal) => this.recoverCaseDocumentUpload(caseId, attempt.key, file, expected, session, signal),
+        5_000, 'Истекло время проверки результата загрузки.',
+      ).catch(() => null);
+      assertAuthSessionIdentity(session);
+      if (!recovered) throw error;
+      saved = recovered;
+    }
+    assertAuthSessionIdentity(session);
+    confirmCaseDocumentUpload(attempt);
+    return saved;
   }
 
   async uploadCaseDocumentVersion(documentId: number, file: File,
@@ -9244,21 +9263,10 @@ export class ApiService {
 
     const attempt = beginCaseDocumentUpload(JSON.stringify(['version', API_BASE_URL, documentId,
       payload?.documentType?.trim() ?? '', payload?.status?.trim() ?? '']), file, getAuthToken());
-    let saved: ClientCaseDocument;
-    try {
-      saved = await this.request<ClientCaseDocument>(`/case-documents/${documentId}/versions`, {
-        method: 'POST', body: form, headers: { 'X-Upload-Key': attempt.key },
-      });
-    } catch (error) {
-      const recovered = await this.recoverCaseDocumentUpload(payload?.clientCaseId, attempt.key, file, error,
-        payload?.documentKey && payload.documentType && payload.status ? {
-          documentKey: payload.documentKey.trim(), documentType: payload.documentType.trim(), status: payload.status.trim(),
-        } : null);
-      if (!recovered) throw error;
-      saved = recovered;
-    }
-    confirmCaseDocumentUpload(attempt);
-    return saved;
+    return this.submitCaseDocumentUpload(`/case-documents/${documentId}/versions`, form, attempt, file, payload?.clientCaseId,
+      payload?.documentKey && payload.documentType && payload.status ? {
+        documentKey: payload.documentKey.trim(), documentType: payload.documentType.trim(), status: payload.status.trim(),
+      } : null);
   }
 
   async generateCaseDocumentTemplate(caseId: number, payload: { templateKey?: string; documentType?: string; status?: string }, signal?: AbortSignal) {

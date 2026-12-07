@@ -17,6 +17,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { captureAuthSessionIdentity } from '../../services/authService';
 import { useDictionarySnapshot } from '../../hooks/useDictionarySnapshot';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
+import { isCaseDocumentAccessDenied } from '../../utils/caseDocumentAccess';
 import { useDialog } from '../../hooks/useDialog';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { useDocumentDeliveryOwner, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
@@ -553,11 +554,24 @@ export function CaseModal({
 
   const publishDocumentRead = useCallback(async (signal: AbortSignal) => {
     const owner = captureCaseOwner(); if (!owner) throw new StaleUiOperationError();
-    const sequence = ++documentReadSequence.current;
-    const rows = await awaitOwnedUiResult(() => apiService.getCaseDocuments(caseData.id, signal),
-      () => owner.isCurrent() && !signal.aborted && documentReadSequence.current === sequence);
-    setCaseDocuments(validateDocumentRows(rows));
-  }, [captureCaseOwner, caseData.id, setCaseDocuments, validateDocumentRows]);
+    const sequence = documentReadSequence.current;
+    const current = () => owner.isCurrent() && !signal.aborted && documentReadSequence.current === sequence;
+    const accessError = 'Нет доступа к файлам дела.';
+    try {
+      const rows = await awaitOwnedUiResult(() => apiService.getCaseDocuments(caseData.id, signal), current);
+      const documents = validateDocumentRows(rows);
+      documentReadSequence.current++;
+      setCaseDocuments(documents);
+      setDocumentActionError(previous => previous?.message === accessError ? null : previous);
+    } catch (error) {
+      if (current() && isCaseDocumentAccessDenied(error)) {
+        documentReadSequence.current++;
+        setCaseDocuments(EMPTY_CASE_DOCUMENTS);
+        setDocumentsError(accessError);
+      }
+      throw error;
+    }
+  }, [captureCaseOwner, caseData.id, setCaseDocuments, setDocumentsError, validateDocumentRows]);
 
   const loadTemplates = useCallback((signal: AbortSignal) => readOwned(signal, async () => {
     const rows = await apiService.getCaseDocumentTemplates({ signal });
@@ -1785,7 +1799,7 @@ export function CaseModal({
               onChange={(e) => setExecutiveWritReceivedAt(e.target.value)}
               disabled={saving}
             />
-            <div className="mt-2"><ExecutiveWritDocumentUpload actionOwner={caseActionOwner} caseId={caseData.id} canUpload={allowEdit} documents={caseDocuments} onUploaded={refreshDocuments} onAttemptSettled={() => { if (captureCaseOwner()) setUploadRevision((value) => value + 1); }} /></div>
+            <div className="mt-2"><ExecutiveWritDocumentUpload actionOwner={caseActionOwner} caseId={caseData.id} canUpload={allowEdit} documents={caseDocuments} onUploaded={publishDocumentRead} onAttemptSettled={() => { if (captureCaseOwner()) setUploadRevision((value) => value + 1); }} /></div>
           </div>
 
           <div className="rounded-lg border border-blue-100 bg-blue-50/40 p-3">
