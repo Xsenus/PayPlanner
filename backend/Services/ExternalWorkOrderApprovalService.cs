@@ -134,13 +134,13 @@ public sealed class ExternalWorkOrderApprovalService : IExternalWorkOrderApprova
                 RecipientName = item.RecipientName,
                 RecipientEmail = item.RecipientEmail,
                 RecipientType = item.RecipientType,
-                CreatedAt = item.CreatedAt,
-                ExpiresAt = item.ExpiresAt,
-                OpenedAt = item.OpenedAt,
-                LastSentAt = item.LastSentAt,
+                CreatedAt = DateTime.SpecifyKind(item.CreatedAt, DateTimeKind.Utc),
+                ExpiresAt = DateTime.SpecifyKind(item.ExpiresAt, DateTimeKind.Utc),
+                OpenedAt = AsUtc(item.OpenedAt),
+                LastSentAt = AsUtc(item.LastSentAt),
                 Decision = item.Decision,
                 DecisionComment = item.DecisionComment,
-                DecisionAt = item.DecisionAt,
+                DecisionAt = AsUtc(item.DecisionAt),
             });
     }
 
@@ -352,12 +352,12 @@ public sealed class ExternalWorkOrderApprovalService : IExternalWorkOrderApprova
         {
             PublicId = entity.PublicId,
             Status = entity.Status,
-            ExpiresAt = entity.ExpiresAt,
+            ExpiresAt = DateTime.SpecifyKind(entity.ExpiresAt, DateTimeKind.Utc),
             RecipientHint = MaskEmail(entity.RecipientEmail),
             Snapshot = DeserializeSnapshot(entity),
             Decision = entity.Decision,
             DecisionComment = entity.DecisionComment,
-            DecisionAt = entity.DecisionAt,
+            DecisionAt = AsUtc(entity.DecisionAt),
         };
     }
 
@@ -1036,13 +1036,16 @@ public sealed class ExternalWorkOrderApprovalService : IExternalWorkOrderApprova
         entity.RevocationReason = Truncate(reason, 500);
     }
 
+    private static DateTime? AsUtc(DateTime? timestamp)
+        => timestamp is { } value ? DateTime.SpecifyKind(value, DateTimeKind.Utc) : null;
+
     private static PublicWorkOrderApprovalDecisionDto MapDecision(ExternalWorkOrderApprovalRequest entity)
         => new()
         {
             Status = entity.Status,
             Decision = entity.Decision,
             Comment = entity.DecisionComment,
-            DecisionAt = entity.DecisionAt,
+            DecisionAt = AsUtc(entity.DecisionAt),
         };
 
     private static ExternalWorkOrderApprovalStatusDto MapStatus(ExternalWorkOrderApprovalRequest entity)
@@ -1054,13 +1057,13 @@ public sealed class ExternalWorkOrderApprovalService : IExternalWorkOrderApprova
             RecipientName = entity.RecipientName,
             RecipientEmail = entity.RecipientEmail,
             RecipientType = entity.RecipientType,
-            CreatedAt = entity.CreatedAt,
-            ExpiresAt = entity.ExpiresAt,
-            OpenedAt = entity.OpenedAt,
-            LastSentAt = entity.LastSentAt,
+            CreatedAt = DateTime.SpecifyKind(entity.CreatedAt, DateTimeKind.Utc),
+            ExpiresAt = DateTime.SpecifyKind(entity.ExpiresAt, DateTimeKind.Utc),
+            OpenedAt = AsUtc(entity.OpenedAt),
+            LastSentAt = AsUtc(entity.LastSentAt),
             Decision = entity.Decision,
             DecisionComment = entity.DecisionComment,
-            DecisionAt = entity.DecisionAt,
+            DecisionAt = AsUtc(entity.DecisionAt),
         };
 
     private static ExternalWorkOrderSnapshotDto DeserializeSnapshot(ExternalWorkOrderApprovalRequest entity)

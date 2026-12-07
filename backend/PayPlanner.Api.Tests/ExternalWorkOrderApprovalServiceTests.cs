@@ -183,6 +183,7 @@ public sealed class ExternalWorkOrderApprovalServiceTests(PostgreSqlModelTemplat
 
         var opened = await fixture.Service.OpenAsync(status.PublicId, fixture.Email.Token, CancellationToken.None);
         Assert.Equal("opened", opened.Status);
+        Assert.Equal(DateTimeKind.Utc, opened.ExpiresAt.Kind);
         Assert.Equal("Подготовка заявления", opened.Snapshot.Items.Single().ServiceName);
         Assert.Equal(15_000m, opened.Snapshot.TotalAmount);
         Assert.Empty(opened.Snapshot.Attachments);
@@ -206,6 +207,7 @@ public sealed class ExternalWorkOrderApprovalServiceTests(PostgreSqlModelTemplat
         Assert.Equal("Иван Иванов", workOrder.ApprovalDecisionByUserName);
         Assert.Equal(1, fixture.Notifier.DecisionCount);
 
+        fixture.Db.ChangeTracker.Clear();
         var repeated = await fixture.Service.DecideAsync(
             status.PublicId,
             new PublicWorkOrderApprovalDecisionRequest
@@ -217,6 +219,22 @@ public sealed class ExternalWorkOrderApprovalServiceTests(PostgreSqlModelTemplat
             "127.0.0.1",
             "test-browser",
             CancellationToken.None);
+        Assert.Equal(DateTimeKind.Utc, repeated.DecisionAt?.Kind);
+        var reopened = await fixture.Service.OpenAsync(status.PublicId, fixture.Email.Token, CancellationToken.None);
+        Assert.Equal(result.DecisionAt, reopened.DecisionAt);
+        Assert.Equal(DateTimeKind.Utc, reopened.DecisionAt?.Kind);
+        Assert.Equal(DateTimeKind.Utc, reopened.ExpiresAt.Kind);
+        var latest = await fixture.Service.GetLatestStatusAsync(fixture.CaseId, CancellationToken.None);
+        Assert.NotNull(latest);
+        var history = Assert.Single((await fixture.Service.GetHistoryAsync(fixture.CaseId, null, CancellationToken.None)).Items);
+        foreach (var saved in new[] { latest, history })
+        {
+            Assert.Equal(DateTimeKind.Utc, saved.CreatedAt.Kind);
+            Assert.Equal(DateTimeKind.Utc, saved.ExpiresAt.Kind);
+            Assert.Equal(DateTimeKind.Utc, saved.OpenedAt?.Kind);
+            Assert.Equal(DateTimeKind.Utc, saved.LastSentAt?.Kind);
+            Assert.Equal(DateTimeKind.Utc, saved.DecisionAt?.Kind);
+        }
         Assert.Equal(result.DecisionAt, repeated.DecisionAt);
         Assert.Equal(1, fixture.Notifier.DecisionCount);
     }
