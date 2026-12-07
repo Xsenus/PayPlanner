@@ -1,6 +1,6 @@
 import { documentCopyTestSession } from '../../test/documentCopySession';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi, afterEach } from 'vitest';
+import { beforeEach, describe, expect, it, vi, afterEach, onTestFinished } from 'vitest';
 let sharedTimezoneTestSession: ReturnType<typeof documentCopyTestSession>;
 beforeEach(() => { sharedTimezoneTestSession = documentCopyTestSession(); });
 afterEach(() => sharedTimezoneTestSession.restore());
@@ -227,6 +227,56 @@ describe('YandexDisk', () => {
     expect(filesButton.getAttribute('title')).toBe('Открыть файлы');
   });
 
+  it('retries timed-out sync reads and enables saving only after the settings load', async () => {
+    const preview = mocks.getYandexDiskCrmSyncPreviewMock;
+    preview.mockImplementationOnce(() => new Promise(() => {}));
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    render(<YandexDisk />);
+    fireEvent.click(screen.getByRole('button', { name: /^Синхронизация$/ }));
+    const save = screen.getByRole('button', { name: /^Сохранить$/ });
+    expect(save).toHaveProperty('disabled', true);
+    expect(screen.getByLabelText('Шаблон папки').matches(':disabled')).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(screen.getByRole('alert').textContent).toContain('Загрузка данных синхронизации Я.Диска заняла слишком много времени');
+    expect(preview.mock.calls[0][0]).toHaveProperty('aborted', true);
+    fireEvent.click(save);
+    expect(mocks.updateYandexDiskCrmSyncSettingsMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Обновить данные синхронизации' }));
+    });
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: /^Сохранить$/ })).toHaveProperty('disabled', false);
+    expect(screen.getByLabelText('Шаблон папки')).toHaveProperty('value', buildSyncSettings().folderTemplate);
+  });
+
+  it('preserves a confirmed save when refreshing the preview times out', async () => {
+    render(<YandexDisk />);
+    fireEvent.click(await screen.findByRole('button', { name: /^Синхронизация$/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Сохранить$/ })).toHaveProperty('disabled', false));
+    const folder = screen.getByLabelText('Шаблон папки');
+    const preview = mocks.getYandexDiskCrmSyncPreviewMock;
+    preview.mockImplementationOnce(() => new Promise(() => {}));
+    mocks.updateYandexDiskCrmSyncSettingsMock.mockResolvedValueOnce({ ...buildSyncSettings(), folderTemplate: 'Новый шаблон' });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    fireEvent.change(folder, { target: { value: 'Новый шаблон' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Сохранить$/ })); });
+    expect(mocks.toastSuccessMock).toHaveBeenCalledWith('Правила синхронизации сохранены.', 'Я.Диск');
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(preview.mock.calls[1][0]).toHaveProperty('aborted', true);
+    expect(screen.getByRole('alert').textContent).toContain('Загрузка данных синхронизации Я.Диска заняла слишком много времени');
+    fireEvent.change(folder, { target: { value: 'Несохранённый шаблон' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Обновить данные синхронизации' })); });
+    expect(preview).toHaveBeenCalledTimes(3);
+    expect(mocks.getYandexDiskCrmSyncSettingsMock).toHaveBeenCalledTimes(1);
+    expect(mocks.updateYandexDiskCrmSyncSettingsMock).toHaveBeenCalledTimes(1);
+    expect(folder).toHaveProperty('value', 'Несохранённый шаблон');
+  });
+
   it('shows a recoverable reconnect state when the protected token is unavailable', async () => {
     mocks.getYandexDiskConnectionsMock.mockResolvedValue({
       connections: [buildConnection({
@@ -299,7 +349,7 @@ describe('YandexDisk', () => {
       isEnabled: true,
       isReadOnly: false,
       returnUrl: '/?ppTab=settings&settingsSection=yandex-disk',
-    }));
+    }, expect.any(AbortSignal)));
     expect(openSpy).toHaveBeenCalledWith(
       'https://oauth.yandex.ru/authorize?state=oauth-state',
       'pp-yandex-disk-link',
@@ -318,7 +368,7 @@ describe('YandexDisk', () => {
     fireEvent.click(within(card).getByRole('button', { name: /Открыть файлы/i }));
 
     expect(await screen.findByText('readme.txt')).toBeTruthy();
-    await waitFor(() => expect(mocks.listYandexDiskResourcesMock).toHaveBeenCalledWith('/', 'ya-main', 100, 0));
+    await waitFor(() => expect(mocks.listYandexDiskResourcesMock).toHaveBeenCalledWith('/', 'ya-main', 100, 0, expect.any(AbortSignal)));
 
     const row = screen.getByText('readme.txt').closest('tr')!;
     fireEvent.click(within(row).getByRole('button', { name: /Копировать/i }));
@@ -329,6 +379,45 @@ describe('YandexDisk', () => {
     fireEvent.click(within(copyForm).getByRole('button', { name: /^Копировать$/i }));
 
     await waitFor(() => expect(mocks.copyYandexDiskResourceMock).toHaveBeenCalledWith('/readme.txt', '/copy-readme.txt', false, 'ya-main'));
+  });
+
+  it('retries the connection list after timeout and renders only the confirmed result', async () => {
+    const connections = mocks.getYandexDiskConnectionsMock;
+    let finishLate!: (value: { connections: ReturnType<typeof buildConnection>[] }) => void;
+    connections.mockImplementationOnce(() => new Promise(resolve => { finishLate = resolve; }));
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    render(<YandexDisk />);
+    expect(screen.getByText('Загружаем подключения...')).toBeTruthy();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(screen.getByRole('alert').textContent).toContain('Загрузка подключений Я.Диска заняла слишком много времени');
+    expect(screen.queryByText(/Подключений пока нет/)).toBeNull();
+    expect((connections.mock.calls[0][0] as AbortSignal).aborted).toBe(true);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Обновить$/ })); });
+    await act(async () => { finishLate({ connections: [buildConnection({ name: 'Устаревшее подключение' })] }); });
+
+    expect(connections).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Я.Диск основной')).toBeTruthy();
+    expect(screen.queryByText('Устаревшее подключение')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('cancels the previous overview when refresh is requested again', async () => {
+    const connections = mocks.getYandexDiskConnectionsMock;
+    let finishLate!: (value: { connections: ReturnType<typeof buildConnection>[] }) => void;
+    connections.mockImplementationOnce(() => new Promise(resolve => { finishLate = resolve; }));
+    const view = render(<YandexDisk />);
+    fireEvent.click(screen.getByRole('button', { name: /^Обновить$/ }));
+    expect((connections.mock.calls[0][0] as AbortSignal).aborted).toBe(true);
+    await screen.findByText('Я.Диск основной');
+    await act(async () => { finishLate({ connections: [] }); });
+    expect(screen.getByText('Я.Диск основной')).toBeTruthy();
+
+    connections.mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.click(screen.getByRole('button', { name: /^Обновить$/ }));
+    view.unmount();
+    expect((connections.mock.calls[2][0] as AbortSignal).aborted).toBe(true);
   });
 
   it('clears the previous connection and file list when a new session opens', async () => {
@@ -348,7 +437,7 @@ describe('YandexDisk', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Файлы' }));
     await screen.findByText('fresh.txt');
     expect(mocks.getYandexDiskConnectionsMock).toHaveBeenCalledTimes(2);
-    expect(mocks.listYandexDiskResourcesMock.mock.calls).toEqual([
+    expect(mocks.listYandexDiskResourcesMock.mock.calls.map(args => args.slice(0, 4))).toEqual([
       ['/', 'ya-main', 100, 0],
       ['/', 'ya-main', 100, 0],
     ]);
@@ -363,6 +452,7 @@ describe('YandexDisk', () => {
 
     sharedTimezoneTestSession.replace();
     view.rerender(<YandexDisk />);
+    expect(mocks.listYandexDiskResourcesMock.mock.calls[0][4]).toHaveProperty('aborted', true);
     await act(async () => resolve(filePage('/', [resource('previous-session.txt')])));
 
     expect(screen.queryByText('previous-session.txt')).toBeNull();
@@ -409,6 +499,62 @@ describe('YandexDisk', () => {
     } finally {
       open.mockRestore();
     }
+  });
+
+  it('checks the same Yandex authorization after a stalled read without overlapping requests', async () => {
+    const close = vi.fn();
+    const popup = { closed: false, close } as unknown as Window;
+    const open = vi.spyOn(window, 'open').mockReturnValue(popup);
+    const view = render(<YandexDisk />);
+    await screen.findByRole('button', { name: 'Новое' });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); open.mockRestore(); });
+    let replyLate!: (value: unknown) => void;
+    mocks.getYandexDiskAuthStatusMock
+      .mockImplementationOnce(() => new Promise(resolve => { replyLate = resolve; }))
+      .mockResolvedValueOnce({ state: 'oauth-state', status: 'completed', completed: true, connectionId: 'ya-main' });
+    fireEvent.click(screen.getByRole('button', { name: 'Новое' }));
+    fireEvent.change(screen.getByLabelText('Название'), { target: { value: 'Рабочий диск' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Подключить Яндекс.Диск' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(11_999); });
+    expect(mocks.getYandexDiskAuthStatusMock).toHaveBeenCalledExactlyOnceWith('oauth-state', expect.any(AbortSignal));
+    const stalled = mocks.getYandexDiskAuthStatusMock.mock.calls[0][1] as AbortSignal;
+    expect(stalled.aborted).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(stalled.aborted).toBe(true);
+    expect(screen.getByText('Яндекс долго не отвечает. Повторяем проверку подключения.')).toBeTruthy();
+    expect(close).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(mocks.getYandexDiskAuthStatusMock).toHaveBeenCalledTimes(2);
+    expect(mocks.getYandexDiskAuthStatusMock).toHaveBeenLastCalledWith('oauth-state', expect.any(AbortSignal));
+    expect(mocks.startYandexDiskAuthMock).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    expect(screen.getByText('Я.Диск основной')).toBeTruthy();
+    await act(async () => { replyLate({ state: 'oauth-state', status: 'failed', completed: true, detail: 'Запоздавший ответ' }); });
+    expect(screen.queryByText('Запоздавший ответ')).toBeNull();
+    view.unmount();
+  });
+
+  it('cancels the active authorization check when returning to the connections list', async () => {
+    const close = vi.fn();
+    const popup = { closed: false, close } as unknown as Window;
+    const open = vi.spyOn(window, 'open').mockReturnValue(popup);
+    render(<YandexDisk />);
+    await screen.findByRole('button', { name: 'Новое' });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); open.mockRestore(); });
+    mocks.getYandexDiskAuthStatusMock.mockImplementationOnce(() => new Promise(() => {}));
+    fireEvent.click(screen.getByRole('button', { name: 'Новое' }));
+    fireEvent.change(screen.getByLabelText('Название'), { target: { value: 'Рабочий диск' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Подключить Яндекс.Диск' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    const stalled = mocks.getYandexDiskAuthStatusMock.mock.calls[0][1] as AbortSignal;
+    fireEvent.click(screen.getByRole('button', { name: 'К подключениям' }));
+    expect(stalled.aborted).toBe(true);
+    expect(close).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(mocks.getYandexDiskAuthStatusMock).toHaveBeenCalledOnce();
+    expect(screen.getByText('Я.Диск основной')).toBeTruthy();
   });
 
   it('checks space on demand, reports zero available space, and replaces an error on retry', async () => {
@@ -522,7 +668,7 @@ describe('YandexDisk', () => {
     fireEvent.click(screen.getByRole('combobox', { name: /Подключение Я.Диска/ }));
     fireEvent.click(screen.getByRole('option', { name: 'Я.Диск архив' }));
     await screen.findByText('Архивный диск доступен только для чтения.');
-    await waitFor(() => expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/', 'ya-archive', 100, 0));
+    await waitFor(() => expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/', 'ya-archive', 100, 0, expect.any(AbortSignal)));
     const row = (await screen.findByText('readme.txt')).closest('tr')!;
     expect(within(row).getByRole('button', { name: 'Скачать' })).toHaveProperty('disabled', false);
     for (const name of ['Редактировать', 'Копировать', 'Переместить', 'Удалить']) {
@@ -533,7 +679,7 @@ describe('YandexDisk', () => {
 
     fireEvent.click(screen.getByRole('combobox', { name: /Подключение Я.Диска/ }));
     fireEvent.click(screen.getByRole('option', { name: 'Я.Диск основной' }));
-    await waitFor(() => expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/', 'ya-main', 100, 0));
+    await waitFor(() => expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/', 'ya-main', 100, 0, expect.any(AbortSignal)));
     expect(screen.getByTitle('Создать папку')).toHaveProperty('disabled', false);
     expect(screen.getByTitle('Загрузить файл')).toHaveProperty('disabled', false);
   });
@@ -547,11 +693,12 @@ describe('YandexDisk', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Файлы' }));
     const main = (await screen.findByText('main.txt')).closest('tr')!;
     fireEvent.click(within(main).getByRole('button', { name: 'Редактировать' }));
-    expect(mocks.getYandexDiskTextFileMock).toHaveBeenCalledWith('/main.txt', 'ya-main');
+    expect(mocks.getYandexDiskTextFileMock).toHaveBeenCalledWith('/main.txt', 'ya-main', expect.any(AbortSignal));
 
     fireEvent.click(screen.getByRole('combobox', { name: /Подключение Я.Диска/ }));
     fireEvent.click(screen.getByRole('option', { name: 'Я.Диск архив' }));
     await screen.findByText('archive.txt');
+    expect(mocks.getYandexDiskTextFileMock.mock.calls[0][2]).toHaveProperty('aborted', true);
     await act(async () => resolve({ path: '/main.txt', content: 'Старое подключение' }));
     expect(screen.queryByText('Редактирование файла')).toBeNull();
     expect(screen.queryByDisplayValue('Старое подключение')).toBeNull();
@@ -569,6 +716,60 @@ describe('YandexDisk', () => {
     ));
   });
 
+  it('allows retrying the same download after timeout and discards late bytes', async () => {
+    const download = mocks.downloadYandexDiskFileMock;
+    let completeLate!: (file: { blob: Blob; fileName: string }) => void;
+    const freshBlob = new Blob(['fresh']);
+    download.mockImplementationOnce(() => new Promise(resolve => { completeLate = resolve; }))
+      .mockResolvedValueOnce({ blob: freshBlob, fileName: 'readme.txt' });
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:download');
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    onTestFinished(() => { vi.useRealTimers(); createUrl.mockRestore(); click.mockRestore(); });
+
+    render(<YandexDisk />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Файлы' }));
+    const row = (await screen.findByText('readme.txt')).closest('tr')!;
+    const button = within(row).getByRole('button', { name: 'Скачать' });
+    vi.useFakeTimers();
+    fireEvent.click(button);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+
+    expect(screen.getByText(/Скачивание файла Я.Диска заняло слишком много времени/)).toBeTruthy();
+    expect(download.mock.calls[0][2]).toHaveProperty('aborted', true);
+    await act(async () => { completeLate({ blob: new Blob(['old']), fileName: 'readme.txt' }); });
+    expect(click).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(button); });
+    expect(download.mock.calls.map(args => args.slice(0, 2))).toEqual([
+      ['/readme.txt', 'ya-main'], ['/readme.txt', 'ya-main'],
+    ]);
+    expect(createUrl).toHaveBeenCalledExactlyOnceWith(freshBlob);
+    expect(click).toHaveBeenCalledOnce();
+    expect(screen.queryByText(/Скачивание файла Я.Диска заняло слишком много времени/)).toBeNull();
+  });
+
+  it('unlocks opening the text editor after timeout and preserves the selected file', async () => {
+    const readText = mocks.getYandexDiskTextFileMock;
+    readText.mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce({ path: '/readme.txt', content: 'Текст после повтора' });
+    render(<YandexDisk />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Файлы' }));
+    const row = (await screen.findByText('readme.txt')).closest('tr')!;
+    const button = within(row).getByRole('button', { name: 'Редактировать' });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    fireEvent.click(button);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+
+    expect(screen.getByText(/Открытие файла Я.Диска заняло слишком много времени/)).toBeTruthy();
+    expect(readText.mock.calls[0][2]).toHaveProperty('aborted', true);
+    await act(async () => { fireEvent.click(button); });
+    expect(screen.getByDisplayValue('Текст после повтора')).toBeTruthy();
+    expect(readText.mock.calls.map(args => args.slice(0, 2))).toEqual([
+      ['/readme.txt', 'ya-main'], ['/readme.txt', 'ya-main'],
+    ]);
+    expect(mocks.saveYandexDiskTextFileMock).not.toHaveBeenCalled();
+  });
+
   it('does not download a delayed result after switching disks', async () => {
     const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:previous-disk');
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
@@ -579,10 +780,11 @@ describe('YandexDisk', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Файлы' }));
       const row = (await screen.findByText('readme.txt')).closest('tr')!;
       fireEvent.click(within(row).getByRole('button', { name: 'Скачать' }));
-      expect(mocks.downloadYandexDiskFileMock).toHaveBeenCalledWith('/readme.txt', 'ya-main');
+      expect(mocks.downloadYandexDiskFileMock).toHaveBeenCalledWith('/readme.txt', 'ya-main', expect.any(AbortSignal));
       fireEvent.click(screen.getByRole('combobox', { name: /Подключение Я.Диска/ }));
       fireEvent.click(screen.getByRole('option', { name: 'Я.Диск архив' }));
-      await waitFor(() => expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/', 'ya-archive', 100, 0));
+      await waitFor(() => expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/', 'ya-archive', 100, 0, expect.any(AbortSignal)));
+      expect(mocks.downloadYandexDiskFileMock.mock.calls[0][2]).toHaveProperty('aborted', true);
       await act(async () => resolve({ blob: new Blob(['старый файл']), fileName: 'readme.txt' }));
       expect(createUrl).not.toHaveBeenCalled();
       expect(click).not.toHaveBeenCalled();
@@ -604,7 +806,7 @@ describe('YandexDisk', () => {
 
     fireEvent.click(screen.getByRole('combobox', { name: /Подключение Я.Диска/ }));
     fireEvent.click(screen.getByRole('option', { name: 'Я.Диск архив' }));
-    await waitFor(() => expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/', 'ya-archive', 100, 0));
+    await waitFor(() => expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/', 'ya-archive', 100, 0, expect.any(AbortSignal)));
     const obsolete = screen.queryByText(title)?.closest('form');
     if (obsolete) fireEvent.click(within(obsolete).getByRole('button', { name: new RegExp(`^${action}$`) }));
 
@@ -623,7 +825,7 @@ describe('YandexDisk', () => {
 
     fireEvent.click(screen.getByRole('combobox', { name: /Подключение Я.Диска/ }));
     fireEvent.click(screen.getByRole('option', { name: 'Я.Диск архив' }));
-    await waitFor(() => expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/', 'ya-archive', 100, 0));
+    await waitFor(() => expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/', 'ya-archive', 100, 0, expect.any(AbortSignal)));
     await act(async () => approve(true));
 
     expect(mocks.deleteYandexDiskResourceMock).not.toHaveBeenCalled();
@@ -636,7 +838,7 @@ describe('YandexDisk', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Файлы' }));
     fireEvent.click(await screen.findByRole('button', { name: 'docs' }));
     await waitFor(() => {
-      expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/docs', 'ya-main', 100, 0);
+      expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/docs', 'ya-main', 100, 0, expect.any(AbortSignal));
       expect((screen.getByRole('button', { name: 'Загрузить' }) as HTMLButtonElement).disabled).toBe(false);
     });
     mocks.listYandexDiskResourcesMock.mockClear();
@@ -648,7 +850,7 @@ describe('YandexDisk', () => {
     await waitFor(() => {
       expect(mocks.uploadYandexDiskFileMock).toHaveBeenCalledExactlyOnceWith('/docs/example.txt', file, true, 'ya-main');
       expect(mocks.toastSuccessMock).toHaveBeenCalledWith('Файл загружен.', 'Я.Диск');
-      expect(mocks.listYandexDiskResourcesMock).toHaveBeenCalledExactlyOnceWith('/docs', 'ya-main', 100, 0);
+      expect(mocks.listYandexDiskResourcesMock).toHaveBeenCalledExactlyOnceWith('/docs', 'ya-main', 100, 0, expect.any(AbortSignal));
     });
   });
 
@@ -712,16 +914,49 @@ describe('YandexDisk', () => {
     expect(screen.queryByText('file-100.txt')).toBeNull();
     expect(screen.getByText('2 / 2')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Следующая страница' })).toHaveProperty('disabled', true);
-    expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/', 'ya-main', 100, 100);
+    expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/', 'ya-main', 100, 100, expect.any(AbortSignal));
 
     fireEvent.click(screen.getByRole('button', { name: 'Предыдущая страница' }));
     expect(await screen.findByText('file-100.txt')).toBeTruthy();
-    expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/', 'ya-main', 100, 0);
+    expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/', 'ya-main', 100, 0, expect.any(AbortSignal));
 
     fireEvent.click(screen.getByRole('button', { name: 'Следующая страница' }));
     fireEvent.click(await screen.findByRole('button', { name: 'docs' }));
     expect(await screen.findByText('note.txt')).toBeTruthy();
-    expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/docs', 'ya-main', 100, 0);
+    expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/docs', 'ya-main', 100, 0, expect.any(AbortSignal));
+  });
+
+  it('retries a timed-out file page at the same offset without showing the late response', async () => {
+    const listing = mocks.listYandexDiskResourcesMock;
+    let finishLate!: (value: YandexDiskListResponseDto) => void;
+    listing
+      .mockResolvedValueOnce(filePage('/', [resource('first.txt')], 0, 101))
+      .mockImplementationOnce(() => new Promise(resolve => { finishLate = resolve; }))
+      .mockResolvedValueOnce(filePage('/', [resource('second.txt')], 100, 101));
+
+    render(<YandexDisk />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Файлы' }));
+    await screen.findByText('first.txt');
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    fireEvent.click(screen.getByRole('button', { name: 'Следующая страница' }));
+    expect(screen.getByText('Загружаем файлы…')).toBeTruthy();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(screen.getByText(/Загрузка файлов Я.Диска заняла слишком много времени/)).toBeTruthy();
+    expect(listing.mock.calls[1][4]).toHaveProperty('aborted', true);
+    const files = screen.getByText('Файлы Я.Диска').closest('section')!;
+    await act(async () => { fireEvent.click(within(files).getByRole('button', { name: 'Обновить' })); });
+    await act(async () => { finishLate(filePage('/', [resource('late.txt')], 100, 101)); });
+
+    expect(screen.getByText('second.txt')).toBeTruthy();
+    expect(screen.getByText('2 / 2')).toBeTruthy();
+    expect(screen.queryByText('late.txt')).toBeNull();
+    expect(listing.mock.calls.map(args => args.slice(0, 4))).toEqual([
+      ['/', 'ya-main', 100, 0],
+      ['/', 'ya-main', 100, 100],
+      ['/', 'ya-main', 100, 100],
+    ]);
   });
 
   it.each(['success', 'error'])('ignores a replaced connection’s late page %s', async (outcome) => {
@@ -741,12 +976,13 @@ describe('YandexDisk', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Файлы' }));
     await screen.findByText('main.txt');
     fireEvent.click(screen.getByRole('button', { name: 'Следующая страница' }));
-    await waitFor(() => expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/', 'ya-main', 100, 100));
+    await waitFor(() => expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/', 'ya-main', 100, 100, expect.any(AbortSignal)));
 
     fireEvent.click(screen.getByRole('combobox', { name: /Подключение Я.Диска/ }));
     fireEvent.click(screen.getByRole('option', { name: 'Я.Диск архив' }));
     expect(await screen.findByText('archive.txt')).toBeTruthy();
-    expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/', 'ya-archive', 100, 0);
+    expect(mocks.listYandexDiskResourcesMock).toHaveBeenLastCalledWith('/', 'ya-archive', 100, 0, expect.any(AbortSignal));
+    expect(mocks.listYandexDiskResourcesMock.mock.calls[1][4]).toHaveProperty('aborted', true);
     await act(async () => {
       if (outcome === 'success') finishOldPage(filePage('/', [resource('late.txt')], 100, 101));
       else failOldPage(new Error('Поздняя ошибка предыдущего подключения'));
@@ -771,7 +1007,7 @@ describe('YandexDisk', () => {
     fireEvent.click(within(lastRow).getByRole('button', { name: 'Удалить' }));
 
     expect(await screen.findByText('first.txt')).toBeTruthy();
-    expect(mocks.listYandexDiskResourcesMock.mock.calls).toEqual([
+    expect(mocks.listYandexDiskResourcesMock.mock.calls.map(args => args.slice(0, 4))).toEqual([
       ['/', 'ya-main', 100, 0],
       ['/', 'ya-main', 100, 100],
       ['/', 'ya-main', 100, 100],

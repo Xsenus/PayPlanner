@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import type { CaseOperationParent } from '../../hooks/useNestedCaseOperationOwner';
 import { apiService, type CaseYandexDiskBindingOptionsDto } from '../../services/api';
+import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
 import { isHttpErrorStatus } from '../../utils/errorUtils';
 import { SystemSelect } from '../ui/SystemSelect';
 
@@ -10,6 +11,9 @@ type BindingView =
   | { state: 'editing'; options: CaseYandexDiskBindingOptionsDto }
   | { state: 'saving' }
   | { state: 'error'; message: string };
+
+const optionsTimeout = 'Сведения о привязке папки не успели загрузиться.';
+const bindingTimeout = 'Сохранение привязки не подтвердилось. Обновите сведения о привязке.';
 
 function isRelativeSubfolder(path: string) {
   return path.length > 0 && path.length <= 2048 && !path.includes('\\') && !path.includes(':') && !/\p{Cc}/u.test(path)
@@ -39,14 +43,20 @@ export function CaseYandexFolderBindingForm({ caseId, owner, onClose, onSaved }:
   const [connectionId, setConnectionId] = useState('');
   const [folderPath, setFolderPath] = useState('');
   const pendingSave = useRef<AbortController | null>(null);
-  useEffect(() => () => pendingSave.current?.abort(), []);
+  useEffect(() => () => {
+    const controller = pendingSave.current;
+    pendingSave.current = null;
+    controller?.abort();
+  }, []);
 
   useEffect(() => {
     const read = capture();
     if (!read) return;
     const controller = new AbortController();
-    const current = () => !controller.signal.aborted && read.isCurrent();
-    void apiService.getCaseYandexDiskBindingOptions(caseId, controller.signal).then((options) => {
+    let active = true;
+    const current = () => active && read.isCurrent();
+    void awaitAbortableRequest(controller, signal => apiService.getCaseYandexDiskBindingOptions(caseId, signal),
+      10_000, optionsTimeout).then((options) => {
       if (!current()) return;
       if (!Array.isArray(options?.connections)
         || (options.version !== null && (typeof options.version !== 'string' || !options.version))) {
@@ -54,9 +64,12 @@ export function CaseYandexFolderBindingForm({ caseId, owner, onClose, onSaved }:
       }
       setView({ state: 'editing', options });
     }).catch(error => {
-      if (current()) setView({ state: 'error', message: bindingError(error, false) });
+      if (current()) setView({ state: 'error', message: controller.signal.aborted ? optionsTimeout : bindingError(error, false) });
     });
-    return () => controller.abort();
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, [attempt, capture, caseId]);
 
   const reload = () => {
@@ -76,16 +89,16 @@ export function CaseYandexFolderBindingForm({ caseId, owner, onClose, onSaved }:
     const controller = new AbortController();
     pendingSave.current = controller;
     setView({ state: 'saving' });
-    const current = () => !controller.signal.aborted && operation.isCurrent();
+    const current = () => pendingSave.current === controller && operation.isCurrent();
     try {
-      const binding = await apiService.bindCaseYandexDiskFolder(caseId, {
+      const binding = await awaitAbortableRequest(controller, signal => apiService.bindCaseYandexDiskFolder(caseId, {
         connectionId, folderPath, expectedVersion: options.version,
-      }, controller.signal);
+      }, signal), 30_000, bindingTimeout);
       if (!current()) return;
       if (!binding?.version || binding.version === options.version) throw new Error('Unconfirmed case folder binding');
       onSaved();
     } catch (error) {
-      if (current()) setView({ state: 'error', message: bindingError(error, true) });
+      if (current()) setView({ state: 'error', message: controller.signal.aborted ? bindingTimeout : bindingError(error, true) });
     } finally {
       if (pendingSave.current === controller) pendingSave.current = null;
       operation.finish();

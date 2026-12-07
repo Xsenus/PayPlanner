@@ -3544,8 +3544,8 @@ export class ApiService {
     return this.request<YandexDiskSettingsDto>('/yandex-disk/settings');
   }
 
-  async getYandexDiskConnections() {
-    return this.request<YandexDiskConnectionsOverviewDto>('/yandex-disk/connections');
+  async getYandexDiskConnections(signal?: AbortSignal) {
+    return this.request<YandexDiskConnectionsOverviewDto>('/yandex-disk/connections', { signal, cache: 'no-store' });
   }
 
   async getYandexDiskCapacity(id: string, signal?: AbortSignal) {
@@ -3561,15 +3561,16 @@ export class ApiService {
     });
   }
 
-  async startYandexDiskAuth(payload: StartYandexDiskAuthRequest) {
+  async startYandexDiskAuth(payload: StartYandexDiskAuthRequest, signal?: AbortSignal) {
     return this.request<YandexDiskStartAuthResponseDto>('/yandex-disk/auth/start', {
       method: 'POST',
       body: JSON.stringify(payload),
+      signal,
     });
   }
 
-  async getYandexDiskAuthStatus(state: string) {
-    return this.request<YandexDiskAuthStatusDto>(`/yandex-disk/auth/status/${encodeURIComponent(state)}`);
+  async getYandexDiskAuthStatus(state: string, signal?: AbortSignal) {
+    return this.request<YandexDiskAuthStatusDto>(`/yandex-disk/auth/status/${encodeURIComponent(state)}`, { signal, cache: 'no-store' });
   }
 
   async deleteYandexDiskConnection(id: string) {
@@ -3599,12 +3600,12 @@ export class ApiService {
     });
   }
 
-  async listYandexDiskResources(path = '/', connectionId?: string | null, limit = 100, offset = 0) {
+  async listYandexDiskResources(path = '/', connectionId?: string | null, limit = 100, offset = 0, signal?: AbortSignal) {
     const base = connectionId
       ? `/yandex-disk/connections/${encodeURIComponent(connectionId)}/resources`
       : '/yandex-disk/resources';
     const query = new URLSearchParams({ path, limit: String(limit), offset: String(offset) });
-    return this.request<YandexDiskListResponseDto>(`${base}?${query}`);
+    return this.request<YandexDiskListResponseDto>(`${base}?${query}`, { signal, cache: 'no-store' });
   }
 
   async getCaseYandexDiskFolder(caseId: number, signal: AbortSignal) {
@@ -3683,11 +3684,11 @@ export class ApiService {
     });
   }
 
-  async downloadYandexDiskFile(path: string, connectionId?: string | null) {
+  async downloadYandexDiskFile(path: string, connectionId?: string | null, signal?: AbortSignal) {
     const base = connectionId
       ? `/yandex-disk/connections/${encodeURIComponent(connectionId)}/download`
       : '/yandex-disk/download';
-    return this.downloadYandexDiskResource(`${base}?path=${encodeURIComponent(path)}`, path);
+    return this.downloadYandexDiskResource(`${base}?path=${encodeURIComponent(path)}`, path, signal);
   }
 
   private async downloadYandexDiskResource(endpoint: string, path: string, signal?: AbortSignal) {
@@ -3716,9 +3717,9 @@ export class ApiService {
     };
   }
 
-  async getYandexDiskTextFile(path: string, connectionId?: string | null) {
+  async getYandexDiskTextFile(path: string, connectionId?: string | null, signal?: AbortSignal) {
     const base = connectionId ? `/yandex-disk/connections/${encodeURIComponent(connectionId)}/text` : '/yandex-disk/text';
-    return this.request<YandexDiskTextFileDto>(`${base}?path=${encodeURIComponent(path)}`);
+    return this.request<YandexDiskTextFileDto>(`${base}?path=${encodeURIComponent(path)}`, { signal, cache: 'no-store' });
   }
 
   async saveYandexDiskTextFile(path: string, content: string, overwrite = true, connectionId?: string | null) {
@@ -3729,16 +3730,16 @@ export class ApiService {
     });
   }
 
-  async getYandexDiskCrmSyncSettings() {
-    return this.request<YandexDiskCrmSyncSettingsDto>('/yandex-disk/crm-sync/settings');
+  async getYandexDiskCrmSyncSettings(signal?: AbortSignal) {
+    return this.request<YandexDiskCrmSyncSettingsDto>('/yandex-disk/crm-sync/settings', { signal, cache: 'no-store' });
   }
 
-  async getYandexDiskCrmSyncPreview() {
-    return this.request<YandexDiskCrmSyncPreviewDto>('/yandex-disk/crm-sync/preview');
+  async getYandexDiskCrmSyncPreview(signal?: AbortSignal) {
+    return this.request<YandexDiskCrmSyncPreviewDto>('/yandex-disk/crm-sync/preview', { signal, cache: 'no-store' });
   }
 
-  async getYandexDiskCrmSyncStatus() {
-    return this.request<YandexDiskCrmSyncStatusReportDto>('/yandex-disk/crm-sync/status');
+  async getYandexDiskCrmSyncStatus(signal?: AbortSignal) {
+    return this.request<YandexDiskCrmSyncStatusReportDto>('/yandex-disk/crm-sync/status', { signal, cache: 'no-store' });
   }
 
   async updateYandexDiskCrmSyncSettings(payload: UpdateYandexDiskCrmSyncSettingsRequest) {

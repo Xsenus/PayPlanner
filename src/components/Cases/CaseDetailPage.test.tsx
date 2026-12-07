@@ -2609,6 +2609,50 @@ describe('CaseDetailPage', () => {
       await waitFor(() => expect(vi.mocked(apiService.getCaseDocuments).mock.calls.length).toBeGreaterThan(reads));
     });
 
+    it.each(['timeout', 'temporary failure', 'access denied', 'binding changed'] as const)(
+      'handles a folder refresh %s after a confirmed upload',
+      async (outcome) => {
+        const read = vi.mocked(apiService.listCaseYandexDiskFolder);
+        const file = new File(['test document'], 'Загруженный файл.txt', { type: 'text/plain' });
+        const updated = listing('', [{ name: file.name, path: file.name, type: 'file' }]);
+        read.mockResolvedValueOnce(listing('', []));
+        if (outcome === 'timeout') read.mockImplementationOnce(() => new Promise(() => {}));
+        else if (outcome === 'temporary failure') read.mockRejectedValueOnce(new Error('HTTP 503 Service Unavailable'));
+        else if (outcome === 'access denied') read.mockRejectedValueOnce(new Error('HTTP 403 Forbidden'));
+        else read.mockResolvedValueOnce({ ...updated, bindingVersion: 'another-version' });
+        read.mockResolvedValueOnce(updated);
+
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+        const panel = await openDocuments();
+        fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+        fireEvent.change(await panel.findByLabelText('Файл для папки дела'), { target: { files: [file] } });
+        const submit = panel.getByRole('button', { name: 'Загрузить в папку дела' });
+        vi.useFakeTimers();
+        onTestFinished(() => { vi.useRealTimers(); });
+        await act(async () => { fireEvent.click(submit); });
+        if (outcome === 'timeout') {
+          await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+          expect(read.mock.calls[1][4].aborted).toBe(true);
+        }
+        const keepsConfirmation = outcome === 'timeout' || outcome === 'temporary failure';
+        const notice = 'Документ добавлен в дело.';
+        expect(Boolean(panel.queryByText(notice))).toBe(keepsConfirmation);
+        expect(panel.getByRole('alert')).toBeTruthy();
+        expect(panel.queryByLabelText('Файл для папки дела')).toBeNull();
+        if (keepsConfirmation) {
+          await act(async () => { fireEvent.click(panel.getByRole('button', { name: 'Обновить список файлов папки' })); });
+          expect(panel.getByText(notice)).toBeTruthy();
+          expect(panel.getByRole('button', { name: `Скачать файл ${file.name}` })).toBeTruthy();
+          expect(read).toHaveBeenLastCalledWith(15, '', 100, 0, expect.any(AbortSignal));
+          expect(apiService.getCaseYandexDiskFolder).toHaveBeenCalledTimes(1);
+        } else {
+          expect(panel.queryByRole('button', { name: 'Обновить список файлов папки' })).toBeNull();
+          expect(panel.queryByRole('button', { name: `Скачать файл ${file.name}` })).toBeNull();
+        }
+        expect(apiService.uploadCaseDocument).toHaveBeenCalledExactlyOnceWith(15, file, { caseFolderBindingVersion: version });
+      },
+    );
+
     it('browses only direct relative folders and bounded pages for a read-only case viewer', async () => {
       const path = 'Документы';
       const subfolder = 'عقود ١';
@@ -2663,7 +2707,57 @@ describe('CaseDetailPage', () => {
       ]);
     });
 
-    it.each(['success', 'close', 'binding'])('keeps a download tied to the current case page and file on %s', async outcome => {
+    it.each(['binding', 'listing'] as const)('allows another folder read after a stalled %s request', async phase => {
+      const readBinding = vi.mocked(apiService.getCaseYandexDiskFolder);
+      const readListing = vi.mocked(apiService.listCaseYandexDiskFolder);
+      let reply!: () => void;
+      if (phase === 'binding') {
+        readBinding.mockImplementationOnce(() => new Promise(resolve => { reply = () => resolve({ version }); }));
+      } else {
+        readListing.mockImplementationOnce(() => new Promise(resolve => {
+          reply = () => resolve(listing('', [{ name: 'Запоздалый.pdf', path: 'Запоздалый.pdf', type: 'file' }]));
+        }));
+      }
+      readListing.mockResolvedValue(listing('', [{ name: 'Проверенный.pdf', path: 'Проверенный.pdf', type: 'file' }]));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      const panel = await openDocuments();
+      vi.useFakeTimers();
+      onTestFinished(() => { vi.useRealTimers(); });
+      fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect((phase === 'binding' ? readBinding.mock.calls[0][1] : readListing.mock.calls[0][4])?.aborted).toBe(true);
+      expect(panel.getByRole('alert').textContent).toContain('Яндекс.Диск не ответил');
+      await act(async () => { reply(); });
+      expect(panel.queryByText('Запоздалый.pdf')).toBeNull();
+      expect(readListing).toHaveBeenCalledTimes(phase === 'binding' ? 0 : 1);
+      await act(async () => { fireEvent.click(panel.getByRole('button', { name: 'Открыть заново' })); });
+      expect(panel.getByText('Проверенный.pdf')).toBeTruthy();
+      expect(readBinding).toHaveBeenCalledTimes(2);
+    });
+
+    it('retries the same page after a timeout inside the folder', async () => {
+      const path = 'Вложения';
+      const readListing = vi.mocked(apiService.listCaseYandexDiskFolder);
+      readListing.mockResolvedValueOnce(listing('', [{ name: path, path, type: 'dir' }]))
+        .mockResolvedValueOnce(listing(path, [{ name: 'Первая.pdf', path: `${path}/Первая.pdf`, type: 'file' }], 0, 101))
+        .mockImplementationOnce(() => new Promise(() => {}))
+        .mockResolvedValueOnce(listing(path, [{ name: 'Вторая.pdf', path: `${path}/Вторая.pdf`, type: 'file' }], 100, 101));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      const panel = await openDocuments();
+      fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+      fireEvent.click(await panel.findByRole('button', { name: path }));
+      const nextPage = await panel.findByRole('button', { name: 'Следующая страница' });
+      vi.useFakeTimers();
+      onTestFinished(() => { vi.useRealTimers(); });
+      fireEvent.click(nextPage);
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(readListing.mock.calls[2][4]?.aborted).toBe(true);
+      await act(async () => { fireEvent.click(panel.getByRole('button', { name: 'Открыть заново' })); });
+      expect(readListing).toHaveBeenLastCalledWith(15, path, 100, 100, expect.any(AbortSignal));
+      expect(panel.getByText('Вторая.pdf')).toBeTruthy();
+    });
+
+    it.each(['success', 'close', 'binding', 'timeout'])('keeps a download tied to the current case page and file on %s', async outcome => {
       const name = 'Акт #1.pdf';
       const blob = new Blob(['synthetic file bytes'], { type: 'application/octet-stream' });
       const root = listing('', [
@@ -2671,7 +2765,7 @@ describe('CaseDetailPage', () => {
         { name: 'Чужой.pdf', path: '../Чужой.pdf', type: 'file' },
       ]);
       vi.mocked(apiService.listCaseYandexDiskFolder).mockResolvedValueOnce(root);
-      const createUrl = vi.fn(() => 'blob:case-folder-test');
+      const createUrl = vi.fn<(file: Blob) => string>(() => 'blob:case-folder-test');
       const old = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
       Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createUrl });
       const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
@@ -2684,10 +2778,15 @@ describe('CaseDetailPage', () => {
       let finish!: (file: { blob: Blob; fileName: string }) => void;
       fetchFile.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
       if (outcome === 'binding') fetchFile.mockRejectedValueOnce(new Error('HTTP 409 Conflict'));
+      if (outcome === 'timeout') fetchFile.mockResolvedValueOnce({ blob, fileName: name });
       render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit={false} canSendToYandexDisk={false} />);
       const panel = await openDocuments();
       fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
       const button = await panel.findByRole('button', { name: `Скачать файл ${name}` });
+      if (outcome === 'timeout') {
+        vi.useFakeTimers();
+        onTestFinished(() => { vi.useRealTimers(); });
+      }
       expect(panel.queryByRole('button', { name: 'Скачать файл Чужой.pdf' })).toBeNull();
       fireEvent.click(button);
       expect(fetchFile).toHaveBeenCalledExactlyOnceWith(15, version, name, expect.any(AbortSignal));
@@ -2696,11 +2795,24 @@ describe('CaseDetailPage', () => {
         fireEvent.click(panel.getByRole('button', { name: 'Закрыть папку' }));
         expect(fetchFile.mock.calls[0][3].aborted).toBe(true);
       }
+      if (outcome === 'timeout') {
+        await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+        expect(fetchFile.mock.calls[0][3].aborted).toBe(true);
+        expect(button).toHaveProperty('disabled', false);
+        expect(panel.getByRole('alert').textContent).toContain('Повторите скачивание');
+      }
       await act(async () => { finish({ blob, fileName: name }); });
       if (outcome === 'close') {
         expect(createUrl).not.toHaveBeenCalled();
         expect(click).not.toHaveBeenCalled();
         return;
+      }
+      if (outcome === 'timeout') {
+        expect(createUrl.mock.calls.some(([value]) => value === blob)).toBe(false);
+        expect(click).not.toHaveBeenCalled();
+        expect(fetchFile).toHaveBeenCalledOnce();
+        await act(async () => { fireEvent.click(button); });
+        expect(fetchFile).toHaveBeenCalledTimes(2);
       }
       expect(createUrl).toHaveBeenCalledExactlyOnceWith(blob);
       expect(click).toHaveBeenCalledOnce();
@@ -2829,6 +2941,75 @@ describe('CaseDetailPage', () => {
         fireEvent.change(form.getByLabelText('Подключение Яндекс.Диска'), { target: { value: 'fixture-disk' } });
         fireEvent.change(form.getByLabelText('Путь к существующей папке'), { target: { value: selectedPath } });
       }
+
+      it('retries binding options after a timeout and discards the late response', async () => {
+        let finish!: (value: { version: string; connections: typeof connections }) => void;
+        const read = vi.mocked(apiService.getCaseYandexDiskBindingOptions);
+        read.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+          .mockResolvedValueOnce({ version: null, connections });
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit canBindYandexDiskFolder />);
+        const panel = await openDocuments();
+        vi.useFakeTimers();
+        try {
+          fireEvent.click(panel.getByRole('button', { name: 'Настроить привязку папки' }));
+          const form = within(panel.getByRole('form', { name: 'Привязка папки Яндекс.Диска' }));
+          const signal = read.mock.calls[0][1];
+          await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+          expect(signal.aborted).toBe(true);
+          expect(form.getByRole('alert').textContent).toContain('Сведения о привязке папки не успели загрузиться');
+          await act(async () => {
+            fireEvent.click(form.getByRole('button', { name: 'Обновить сведения о привязке' }));
+          });
+          expect(form.getByRole('button', { name: 'Привязать папку' })).toBeTruthy();
+          await act(async () => { finish({ version: freshVersion, connections: [] }); });
+          expect(form.getByRole('button', { name: 'Привязать папку' })).toBeTruthy();
+          expect(read).toHaveBeenCalledTimes(2);
+          expect(apiService.bindCaseYandexDiskFolder).not.toHaveBeenCalled();
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('checks the current binding after a save timeout before allowing another change', async () => {
+        let finish!: (value: { version: string }) => void;
+        const read = vi.mocked(apiService.getCaseYandexDiskBindingOptions);
+        read.mockResolvedValueOnce({ version: null, connections })
+          .mockResolvedValueOnce({ version: freshVersion, connections });
+        const save = vi.mocked(apiService.bindCaseYandexDiskFolder);
+        save.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+          .mockResolvedValueOnce({ version });
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit canBindYandexDiskFolder />);
+        const panel = await openDocuments();
+        const form = await openBinding(panel);
+        chooseFolder(form, path);
+        vi.useFakeTimers();
+        try {
+          fireEvent.click(form.getByRole('button', { name: 'Привязать папку' }));
+          await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+          expect(save.mock.calls[0][2].aborted).toBe(true);
+          expect(form.getByRole('alert').textContent).toContain('Сохранение привязки не подтвердилось');
+          expect(save).toHaveBeenCalledOnce();
+          expect(read).toHaveBeenCalledOnce();
+          await act(async () => {
+            fireEvent.click(form.getByRole('button', { name: 'Обновить сведения о привязке' }));
+          });
+          expect(form.getByRole('button', { name: 'Заменить привязку' })).toHaveProperty('disabled', true);
+          expect(form.getByLabelText('Путь к существующей папке')).toHaveProperty('value', '');
+          await act(async () => { finish({ version: freshVersion }); });
+          expect(panel.queryByText('Папка привязана.')).toBeNull();
+          expect(save).toHaveBeenCalledOnce();
+          chooseFolder(form, 'Клиент/Новая папка');
+          await act(async () => {
+            fireEvent.click(form.getByRole('button', { name: 'Заменить привязку' }));
+          });
+          expect(save).toHaveBeenNthCalledWith(2, 15, {
+            connectionId: 'fixture-disk', folderPath: 'Клиент/Новая папка', expectedVersion: freshVersion,
+          }, expect.any(AbortSignal));
+          expect(panel.getByText('Папка привязана.')).toBeTruthy();
+        } finally {
+          vi.useRealTimers();
+        }
+      });
 
       it.each([
         { failure: new Error('HTTP 409 Conflict'), message: 'подтвердите выбор заново' },

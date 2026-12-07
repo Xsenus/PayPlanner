@@ -23,9 +23,10 @@ import {
   UploadCloud,
   X,
 } from 'lucide-react';
-import { ChangeEvent, ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   apiService,
+  ApiHttpFailure,
   type UpsertYandexDiskConnectionRequest,
   type UpdateYandexDiskCrmSyncSettingsRequest,
   type YandexDiskCapacityDto,
@@ -33,6 +34,7 @@ import {
   type YandexDiskConnectionTestDto,
   type YandexDiskConnectionsOverviewDto,
   type YandexDiskCrmSyncPreviewDto,
+  type YandexDiskCrmSyncSettingsDto,
   type YandexDiskCrmSyncStatusReportDto,
   type YandexDiskListResponseDto,
   type YandexDiskResourceDto,
@@ -46,6 +48,7 @@ import { useToast } from '../../hooks/useToast';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { captureAuthSessionIdentity, isAuthSessionIdentityCurrent, type AuthSessionIdentity } from '../../services/authService';
 import { defaultRestrictedMenuPermissions } from '../../types/permissions';
+import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { awaitOwnedUiResult } from '../../utils/StaleUiOperationError';
@@ -55,6 +58,9 @@ import { TextPromptModal } from '../ui/TextPromptModal';
 type YandexDiskProps = {
   embedded?: boolean;
 };
+
+const oauthRequestTimeoutMs = 10_000;
+const oauthPollingLifetimeMs = 15 * 60 * 1000;
 
 type YandexDiskSessionProps = YandexDiskProps & {
   session: AuthSessionIdentity;
@@ -309,10 +315,15 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const filePickerRef = useRef<DiskFilePicker | null>(null);
   const activeFileRequestRef = useRef<FilePosition | null>(null);
+  const fileContentRequests = useRef(new Set<AbortController>());
   const capacityRequest = useRef<AbortController | null>(null);
   const oauthPopupRef = useRef<Window | null>(null);
   const oauthPollRef = useRef<number | null>(null);
+  const oauthOperationRef = useRef<AbortController | null>(null);
+  const overviewRequest = useRef<AbortController | null>(null);
+  const syncRequest = useRef<AbortController | null>(null);
   const [overview, setOverview] = useState<YandexDiskConnectionsOverviewDto | null>(null);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<YandexDiskTab>('connections');
   const [mode, setMode] = useState<YandexDiskMode>('overview');
   const [draft, setDraft] = useState<ConnectionDraft>(() => emptyDraft());
@@ -331,6 +342,9 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
   const [loadingAction, setLoadingAction] = useState(false);
   const [savingConnection, setSavingConnection] = useState(false);
   const [connectingOAuth, setConnectingOAuth] = useState(false);
+  const [syncReady, setSyncReady] = useState(false);
+  const [syncLoading, setSyncLoading] = useState(true);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [savingSync, setSavingSync] = useState(false);
 
   const connections = useMemo(() => overview?.connections ?? [], [overview]);
@@ -372,12 +386,19 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
   };
 
   const loadOverview = async () => {
-    const isCurrent = captureView();
-    if (!isCurrent()) return;
+    const isCurrentView = captureView();
+    if (!isCurrentView()) return;
+    overviewRequest.current?.abort();
+    const controller = new AbortController();
+    overviewRequest.current = controller;
+    const isCurrent = () => isCurrentView() && overviewRequest.current === controller;
     setLoading(true);
-    setError(null);
+    setOverviewError(null);
     try {
-      const loaded = await apiService.getYandexDiskConnections();
+      const loaded = await awaitAbortableRequest(
+        controller, signal => apiService.getYandexDiskConnections(signal), 10_000,
+        'Загрузка подключений Я.Диска заняла слишком много времени. Нажмите «Обновить».',
+      );
       if (!isCurrent()) return;
       setOverview(loaded);
       setSelectedConnectionId((current) => {
@@ -389,38 +410,63 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
           ?? null;
       });
     } catch (loadError) {
-      if (isCurrent()) showError(extractYandexDiskErrorMessage(loadError, 'Не удалось загрузить подключения Я.Диска.'));
+      if (isCurrent()) setOverviewError(extractYandexDiskErrorMessage(loadError, 'Не удалось загрузить подключения Я.Диска.'));
     } finally {
       if (isCurrent()) setLoading(false);
+      if (overviewRequest.current === controller) overviewRequest.current = null;
     }
   };
 
-  const loadSync = async () => {
-    const isCurrent = captureView();
-    if (!isCurrent()) return;
+  const applySyncSettings = (settings: YandexDiskCrmSyncSettingsDto) => {
+    setCrmSyncDraft({
+      enabled: settings.enabled,
+      syncInvoices: settings.syncInvoices,
+      syncActs: settings.syncActs,
+      syncContracts: settings.syncContracts,
+      syncCaseDocuments: settings.syncCaseDocuments,
+      syncTaskFiles: settings.syncTaskFiles,
+      overwriteExisting: settings.overwriteExisting,
+      conflictResolutionMode: settings.conflictResolutionMode ?? 'yandexDiskMaster',
+      folderTemplate: settings.folderTemplate,
+      fileNameTemplate: settings.fileNameTemplate,
+    });
+  };
+
+  const loadSync = async (includeSettings: boolean) => {
+    const isCurrentView = captureView();
+    if (!isCurrentView()) return;
+    syncRequest.current?.abort();
+    const controller = new AbortController();
+    syncRequest.current = controller;
+    const isCurrent = () => isCurrentView() && syncRequest.current === controller;
+    setSyncLoading(true);
+    setSyncError(null);
     try {
-      const [settings, preview, status] = await Promise.all([
-        apiService.getYandexDiskCrmSyncSettings(),
-        apiService.getYandexDiskCrmSyncPreview(),
-        apiService.getYandexDiskCrmSyncStatus(),
-      ]);
+      const [settings, preview, status] = await awaitAbortableRequest(
+        controller,
+        signal => Promise.all([
+          includeSettings ? apiService.getYandexDiskCrmSyncSettings(signal) : null,
+          apiService.getYandexDiskCrmSyncPreview(signal),
+          apiService.getYandexDiskCrmSyncStatus(signal),
+        ]),
+        10_000,
+        'Загрузка данных синхронизации Я.Диска заняла слишком много времени.',
+      );
       if (!isCurrent()) return;
+      if (settings) {
+        applySyncSettings(settings);
+        setSyncReady(true);
+      }
       setCrmSyncPreview(preview);
       setCrmSyncStatus(status);
-      setCrmSyncDraft({
-        enabled: settings.enabled,
-        syncInvoices: settings.syncInvoices,
-        syncActs: settings.syncActs,
-        syncContracts: settings.syncContracts,
-        syncCaseDocuments: settings.syncCaseDocuments,
-        syncTaskFiles: settings.syncTaskFiles,
-        overwriteExisting: settings.overwriteExisting,
-        conflictResolutionMode: settings.conflictResolutionMode ?? 'yandexDiskMaster',
-        folderTemplate: settings.folderTemplate,
-        fileNameTemplate: settings.fileNameTemplate,
-      });
     } catch (syncError) {
-      if (isCurrent()) showError(extractYandexDiskErrorMessage(syncError, 'Не удалось загрузить настройки синхронизации Я.Диска.'));
+      if (isCurrent()) {
+        setSyncError(extractYandexDiskErrorMessage(syncError, 'Не удалось загрузить данные синхронизации Я.Диска.'));
+      }
+      controller.abort();
+    } finally {
+      if (isCurrent()) setSyncLoading(false);
+      if (syncRequest.current === controller) syncRequest.current = null;
     }
   };
 
@@ -438,18 +484,22 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
 
   useEffect(() => {
     void loadOverview();
-    void loadSync();
+    void loadSync(true);
     // The session and effective permissions determine the lifetime of the screen.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => () => {
+  const stopOAuth = useCallback(() => {
+    oauthOperationRef.current?.abort();
+    oauthOperationRef.current = null;
     if (oauthPollRef.current !== null) {
-      window.clearInterval(oauthPollRef.current);
+      window.clearTimeout(oauthPollRef.current);
+      oauthPollRef.current = null;
     }
     if (oauthPopupRef.current && !oauthPopupRef.current.closed) {
       oauthPopupRef.current.close();
     }
+    oauthPopupRef.current = null;
   }, []);
 
   useEffect(() => () => {
@@ -457,17 +507,30 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
     capacityRequest.current = null;
   }, [capacityOwner.scope]);
 
+  useEffect(() => () => {
+    overviewRequest.current?.abort();
+    overviewRequest.current = null;
+    syncRequest.current?.abort();
+    syncRequest.current = null;
+    stopOAuth();
+  }, [stopOAuth]);
+
   useEffect(() => {
     if (!fileRequest) return;
     const isCurrent = captureView();
     if (!isCurrent()) return;
     activeFileRequestRef.current = fileRequest;
-    let cancelled = false;
+    const controller = new AbortController();
     const { connectionId, path, offset } = fileRequest;
     setError(null);
-    void apiService.listYandexDiskResources(path, connectionId, filesPageSize, offset)
+    void awaitAbortableRequest(
+      controller,
+      signal => apiService.listYandexDiskResources(path, connectionId, filesPageSize, offset, signal),
+      30_000,
+      'Загрузка файлов Я.Диска заняла слишком много времени. Нажмите «Обновить».',
+    )
       .then((data) => {
-        if (cancelled || !isCurrent()) return;
+        if (activeFileRequestRef.current !== fileRequest || !isCurrent()) return;
         const limit = data.limit || filesPageSize;
         const lastOffset = Math.max(0, Math.ceil(data.total / limit) - 1) * limit;
         if (offset > lastOffset && data.items.length === 0) {
@@ -477,17 +540,25 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
         setFilePage({ request: fileRequest, data });
       })
       .catch((loadError: unknown) => {
-        if (cancelled || !isCurrent()) return;
+        if (activeFileRequestRef.current !== fileRequest || !isCurrent()) return;
         setFilePage({ request: fileRequest, data: null });
         showError(extractYandexDiskErrorMessage(loadError, 'Не удалось загрузить файлы Я.Диска.'));
       });
     return () => {
-      cancelled = true;
       activeFileRequestRef.current = null;
+      controller.abort();
     };
     // File loading follows the selected request. Toast changes do not reload the files.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fileRequest]);
+
+  useEffect(() => {
+    const requests = fileContentRequests.current;
+    return () => {
+      for (const controller of requests) controller.abort();
+      requests.clear();
+    };
+  }, [fileOwner.scope]);
 
   const openCreateForm = () => {
     setDraft(emptyDraft());
@@ -538,49 +609,60 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
 
   const connectWithYandex = async () => {
     const isCurrent = captureView();
-    if (!canEdit || (!draft.id && !canCreate) || !isCurrent()) return;
+    if (oauthOperationRef.current || !canEdit || (!draft.id && !canCreate) || !isCurrent()) return;
     if (!draft.name.trim()) {
       showError('Укажите название подключения Я.Диска.');
       return;
     }
 
+    const owner = new AbortController();
+    oauthOperationRef.current = owner;
+    const isActive = () => isCurrent() && oauthOperationRef.current === owner;
+    const finish = () => {
+      stopOAuth();
+      setConnectingOAuth(false);
+    };
     setConnectingOAuth(true);
     setError(null);
     try {
-      const started = await apiService.startYandexDiskAuth({
+      const started = await awaitAbortableRequest(new AbortController(), signal => apiService.startYandexDiskAuth({
         connectionId: draft.id,
         name: draft.name.trim(),
         rootPath: draft.rootPath.trim() || 'disk:/PayPlanner',
         isEnabled: draft.isEnabled,
         isReadOnly: draft.isReadOnly,
         returnUrl: '/?ppTab=settings&settingsSection=yandex-disk',
-      });
-      if (!isCurrent()) return;
+      }, signal), oauthRequestTimeoutMs, 'Яндекс долго не отвечает. Повторите подключение.', owner.signal);
+      if (!isActive()) return;
       oauthPopupRef.current = window.open(started.authUrl, 'pp-yandex-disk-link', 'popup=yes,width=560,height=720');
       if (!oauthPopupRef.current) {
         window.location.assign(started.authUrl);
         return;
       }
 
-      oauthPollRef.current = window.setInterval(async () => {
-        if (!isCurrent()) return;
+      const interval = Math.max(started.pollIntervalMs || 2000, 1000);
+      const expiresAt = Date.now() + oauthPollingLifetimeMs;
+      const poll = async () => {
+        oauthPollRef.current = null;
+        if (!isActive()) return;
+        if (Date.now() >= expiresAt) {
+          finish();
+          showError('Время подключения Яндекс.Диска истекло. Начните подключение снова.');
+          return;
+        }
+        const request = new AbortController();
         try {
-          const authStatus = await apiService.getYandexDiskAuthStatus(started.state);
-          if (!isCurrent() || !authStatus.completed) return;
-
-          if (oauthPollRef.current !== null) {
-            window.clearInterval(oauthPollRef.current);
-            oauthPollRef.current = null;
-          }
-          if (oauthPopupRef.current && !oauthPopupRef.current.closed) {
-            oauthPopupRef.current.close();
-          }
-          oauthPopupRef.current = null;
-          setConnectingOAuth(false);
+          const authStatus = await awaitAbortableRequest(request,
+            signal => apiService.getYandexDiskAuthStatus(started.state, signal),
+            oauthRequestTimeoutMs, 'Яндекс долго не отвечает. Повторяем проверку подключения.', owner.signal);
+          if (!isActive()) return;
+          setError(null);
+          if (!authStatus.completed) return;
 
           if (authStatus.status === 'completed' && authStatus.connectionId) {
             await loadOverview();
-            if (!isCurrent()) return;
+            if (!isActive()) return;
+            finish();
             setSelectedConnectionId(authStatus.connectionId);
             setMode('overview');
             setActiveTab('connections');
@@ -588,20 +670,25 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
             return;
           }
 
+          finish();
           showError(authStatus.detail || 'Не удалось завершить подключение Яндекс.Диска.');
         } catch (statusError) {
-          if (!isCurrent()) return;
-          if (oauthPollRef.current !== null) {
-            window.clearInterval(oauthPollRef.current);
-            oauthPollRef.current = null;
+          if (!isActive()) return;
+          if (request.signal.aborted || statusError instanceof TypeError
+              || (statusError instanceof ApiHttpFailure && statusError.status >= 500)) {
+            setError('Яндекс долго не отвечает. Повторяем проверку подключения.');
+            return;
           }
-          setConnectingOAuth(false);
+          finish();
           showError(extractYandexDiskErrorMessage(statusError, 'Не удалось проверить подключение Яндекс.Диска.'));
+        } finally {
+          if (isActive()) oauthPollRef.current = window.setTimeout(poll, interval);
         }
-      }, started.pollIntervalMs || 2000);
+      };
+      oauthPollRef.current = window.setTimeout(poll, interval);
     } catch (connectError) {
-      if (!isCurrent()) return;
-      setConnectingOAuth(false);
+      if (!isActive()) return;
+      finish();
       showError(extractYandexDiskErrorMessage(connectError, 'Не удалось начать подключение Яндекс.Диска.'));
     }
   };
@@ -684,6 +771,11 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
       if (isCurrent()) setLoadingAction(false);
     }
   };
+
+  useEffect(() => () => {
+    capacityRequest.current?.abort();
+    capacityRequest.current = null;
+  }, [capacityOwner.scope]);
 
   const checkCapacity = async () => {
     if (!connectionId || !canCheckCapacity) return;
@@ -793,13 +885,19 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
   const downloadFile = async (item: YandexDiskResourceDto) => {
     const read = fileOwner.capture();
     if (!fileRequest || !canExport || !read) return;
+    const controller = new AbortController();
+    fileContentRequests.current.add(controller);
+    setError(null);
     try {
-      const result = await awaitOwnedUiResult(
-        () => apiService.downloadYandexDiskFile(item.path, fileRequest.connectionId), read.isCurrent,
+      const result = await awaitAbortableRequest(
+        controller, signal => apiService.downloadYandexDiskFile(item.path, fileRequest.connectionId, signal),
+        120_000, 'Скачивание файла Я.Диска заняло слишком много времени. Нажмите «Скачать» ещё раз.',
       );
       if (read.isCurrent()) downloadBlob(result.blob, result.fileName);
     } catch (downloadError) {
       if (read.isCurrent()) showError(extractYandexDiskErrorMessage(downloadError, 'Не удалось скачать файл.'));
+    } finally {
+      fileContentRequests.current.delete(controller);
     }
   };
 
@@ -834,14 +932,19 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
     if (!fileRequest || !canEditFile || item.type !== 'file' || !read) return;
     const operation = fileOwner.begin('open-editor');
     if (!operation) return;
+    const controller = new AbortController();
+    fileContentRequests.current.add(controller);
+    setError(null);
     try {
-      const { path, content } = await awaitOwnedUiResult(
-        () => apiService.getYandexDiskTextFile(item.path, fileRequest.connectionId), operation.isCurrent,
+      const { path, content } = await awaitAbortableRequest(
+        controller, signal => apiService.getYandexDiskTextFile(item.path, fileRequest.connectionId, signal),
+        30_000, 'Открытие файла Я.Диска заняло слишком много времени. Нажмите «Редактировать» ещё раз.',
       );
       if (operation.isCurrent()) setEditor({ read, connectionId: fileRequest.connectionId, path, content });
     } catch (editorError) {
       if (operation.isCurrent()) showError(extractYandexDiskErrorMessage(editorError, 'Не удалось открыть файл для редактирования.'));
     } finally {
+      fileContentRequests.current.delete(controller);
       operation.finish();
     }
   };
@@ -867,30 +970,15 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
 
   const saveSyncSettings = async () => {
     const isCurrent = captureView();
-    if (!canEdit || !isCurrent()) return;
+    if (!canEdit || !syncReady || syncLoading || savingSync || !isCurrent()) return;
     setSavingSync(true);
+    setError(null);
     try {
       const updated = await apiService.updateYandexDiskCrmSyncSettings(crmSyncDraft);
       if (!isCurrent()) return;
-      setCrmSyncDraft({
-        enabled: updated.enabled,
-        syncInvoices: updated.syncInvoices,
-        syncActs: updated.syncActs,
-        syncContracts: updated.syncContracts,
-        syncCaseDocuments: updated.syncCaseDocuments,
-        syncTaskFiles: updated.syncTaskFiles,
-        overwriteExisting: updated.overwriteExisting,
-        conflictResolutionMode: updated.conflictResolutionMode ?? 'yandexDiskMaster',
-        folderTemplate: updated.folderTemplate,
-        fileNameTemplate: updated.fileNameTemplate,
-      });
-      const preview = await apiService.getYandexDiskCrmSyncPreview();
-      if (!isCurrent()) return;
-      setCrmSyncPreview(preview);
-      const status = await apiService.getYandexDiskCrmSyncStatus();
-      if (!isCurrent()) return;
-      setCrmSyncStatus(status);
+      applySyncSettings(updated);
       toast.success('Правила синхронизации сохранены.', 'Я.Диск');
+      await loadSync(false);
     } catch (syncError) {
       if (isCurrent()) showError(extractYandexDiskErrorMessage(syncError, 'Не удалось сохранить правила синхронизации.'));
     } finally {
@@ -904,7 +992,7 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
         <div className="flex w-full flex-col gap-5">
           <header className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div>
-              <button type="button" onClick={() => setMode('overview')} className={iconButtonClass()} title="Вернуться к подключениям">
+              <button type="button" onClick={() => { stopOAuth(); setConnectingOAuth(false); setError(null); setMode('overview'); }} className={iconButtonClass()} title="Вернуться к подключениям">
                 <ArrowLeft className="h-4 w-4" />
                 К подключениям
               </button>
@@ -1038,9 +1126,11 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
   }
 
   function renderConnectionsTab() {
-    if (loading) {
+    if (loading && !overview) {
       return <div className="rounded-lg border border-slate-200 bg-white p-6 text-sm text-slate-500">Загружаем подключения...</div>;
     }
+
+    if (!overview && overviewError) return null;
 
     if (!connections.length) {
       return (
@@ -1211,13 +1301,13 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
             <h3 className="text-base font-semibold text-slate-900">Синхронизация CRM-документов</h3>
             <p className="mt-1 text-sm text-slate-500">Автоматическая отправка документов использует первое включенное и настроенное подключение Я.Диска.</p>
           </div>
-          <button type="button" onClick={saveSyncSettings} disabled={!canEdit || savingSync} className={iconButtonClass('primary')} title="Сохранить правила синхронизации">
+          <button type="button" onClick={saveSyncSettings} disabled={!canEdit || !syncReady || syncLoading || savingSync} className={iconButtonClass('primary')} title="Сохранить правила синхронизации">
             {savingSync ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
             Сохранить
           </button>
         </div>
 
-        <div className="mt-5 grid gap-4 lg:grid-cols-2">
+        <fieldset disabled={!canEdit || !syncReady} className="mt-5 grid gap-4 lg:grid-cols-2">
           <label className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700">
             <SystemCheckbox type="checkbox" checked={crmSyncDraft.enabled} onChange={(event) => setCrmSyncDraft((draft) => ({ ...draft, enabled: event.target.checked }))} className="h-4 w-4 rounded border-slate-300 text-sky-600" />
             Включить синхронизацию CRM-документов
@@ -1247,7 +1337,7 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
             <span className="text-sm font-semibold text-slate-700">Шаблон имени файла</span>
             <input value={crmSyncDraft.fileNameTemplate ?? ''} onChange={(event) => setCrmSyncDraft((draft) => ({ ...draft, fileNameTemplate: event.target.value }))} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
           </label>
-        </div>
+        </fieldset>
 
         {crmSyncPreview ? (
           <div className="mt-5 rounded-lg border border-slate-200">
@@ -1310,7 +1400,7 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
                 {item.lastError ? <div className="mt-1 text-xs text-rose-600">{item.lastError}</div> : null}
               </div>
             )) : (
-              <div className="px-4 py-8 text-center text-sm text-slate-500">Событий пока нет.</div>
+              <div className="px-4 py-8 text-center text-sm text-slate-500">{crmSyncStatus ? 'Событий пока нет.' : 'Журнал ещё не загружен.'}</div>
             )}
           </div>
         </section>
@@ -1388,11 +1478,24 @@ function YandexDiskSession({ embedded, session, canCreate, canEdit, canDelete, c
           </div>
         </header>
 
+        {overviewError ? <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{overviewError}</div> : null}
         {error ? <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div> : null}
 
         {renderTabs()}
         {activeTab === 'connections' ? renderConnectionsTab() : null}
         {activeTab === 'files' ? renderFilesTab() : null}
+        {(activeTab === 'sync' || activeTab === 'logs') && (syncLoading || syncError) ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {syncLoading ? <p role="status" className="text-sm text-slate-600">Загружаем данные синхронизации…</p> : null}
+            {syncError ? (
+              <>
+                <p role="alert" className="text-sm text-rose-700">{syncError}</p>
+                <button type="button" onClick={() => void loadSync(!syncReady)} disabled={savingSync}
+                  className={iconButtonClass()}>Обновить данные синхронизации</button>
+              </>
+            ) : null}
+          </div>
+        ) : null}
         {activeTab === 'sync' ? renderSyncTab() : null}
         {activeTab === 'logs' ? renderLogsTab() : null}
       </div>
