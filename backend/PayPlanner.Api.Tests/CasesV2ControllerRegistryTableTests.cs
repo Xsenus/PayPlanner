@@ -152,11 +152,12 @@ public partial class CasesV2ControllerTests
             ClientContracts = [new ClientContract { Client = owner }],
             ClientCaseContracts = [new ClientCaseContract { ClientCase = clientCase }],
         };
-        db.Contracts.AddRange(MakeContract("DOC-020", owner, first), MakeContract("DOC-010", owner, second),
-            MakeContract("DOC-011", owner, second), MakeContract("DOC-SECRET-A", otherOwner, first),
+        db.Contracts.AddRange(MakeContract("ДОГ-020", owner, first), MakeContract("ДОГ-010", owner, second),
+            MakeContract("ДОГ-011", owner, second), MakeContract("DOC-SECRET-A", otherOwner, first),
             MakeContract("DOC-SECRET-B", otherOwner, blank));
         await db.SaveChangesAsync();
 
+        var contractFilter = Uri.EscapeDataString("дог-020");
         var pdf = new FakeInvoiceDocumentPdfService("pdf");
         using var server = CourtSearchServer(db, viewer, new CourtSearchProvider(() => Task.CompletedTask), pdf);
         using var client = server.CreateClient();
@@ -168,38 +169,38 @@ public partial class CasesV2ControllerTests
             var rows = content.RootElement.GetProperty("items").EnumerateArray().ToArray();
             Assert.Equal(new[] { "CASE-BETA", "CASE-ALPHA", "CASE-HIDDEN-CONTRACT" },
                 rows.Select(row => row.GetProperty("caseNumber").GetString()));
-            Assert.Equal(new[] { "DOC-010", "DOC-011" }, rows[0].GetProperty("registryContractNumbers").EnumerateArray().Select(number => number.GetString()));
-            Assert.Equal("DOC-020", Assert.Single(rows[1].GetProperty("registryContractNumbers").EnumerateArray()).GetString());
+            Assert.Equal(new[] { "ДОГ-010", "ДОГ-011" }, rows[0].GetProperty("registryContractNumbers").EnumerateArray().Select(number => number.GetString()));
+            Assert.Equal("ДОГ-020", Assert.Single(rows[1].GetProperty("registryContractNumbers").EnumerateArray()).GetString());
             Assert.Empty(rows[2].GetProperty("registryContractNumbers").EnumerateArray());
         }
 
         foreach (var route in new[] { "export.csv", "export.xls", "print", "export.pdf" })
         {
-            using var response = await client.GetAsync($"/api/v2/cases/{route}?contractNumber=DOC-020");
+            using var response = await client.GetAsync($"/api/v2/cases/{route}?contractNumber={contractFilter}");
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var body = await response.Content.ReadAsStringAsync();
             var report = route == "export.pdf" ? pdf.LastHtml : body;
             Assert.Contains("CASE-ALPHA", report);
-            Assert.Contains("DOC-020", report);
+            Assert.Contains("ДОГ-020", report);
             Assert.DoesNotContain("CASE-BETA", report);
             Assert.DoesNotContain("CASE-HIDDEN-CONTRACT", report);
             Assert.DoesNotContain("DOC-SECRET-", report);
         }
 
         using (var configuredPrint = await client.GetAsync(
-            "/api/v2/cases/print?contractNumber=DOC-020&printColumns=contractNumber&printColumns=caseNumber&printColumns=actions"))
+            $"/api/v2/cases/print?contractNumber={contractFilter}&printColumns=contractNumber&printColumns=caseNumber&printColumns=actions"))
         {
             Assert.Equal(HttpStatusCode.OK, configuredPrint.StatusCode);
             var html = await configuredPrint.Content.ReadAsStringAsync();
             Assert.Contains("<thead><tr><th>Договоры</th><th>№ дела</th></tr></thead>", html);
-            Assert.Contains("<tr><td>DOC-020</td><td>CASE-ALPHA</td></tr>", html);
+            Assert.Contains("<tr><td>ДОГ-020</td><td>CASE-ALPHA</td></tr>", html);
             Assert.DoesNotContain("DOC-SECRET-", html);
             Assert.DoesNotContain("Гонорар", html);
             Assert.DoesNotContain("Действия", html);
         }
 
         using (var financialPrint = await client.GetAsync(
-            "/api/v2/cases/print?contractNumber=DOC-020&printColumns=caseNumber&printColumns=incomePaid"))
+            $"/api/v2/cases/print?contractNumber={contractFilter}&printColumns=caseNumber&printColumns=incomePaid"))
         {
             Assert.Equal(HttpStatusCode.OK, financialPrint.StatusCode);
             var html = await financialPrint.Content.ReadAsStringAsync();
@@ -209,10 +210,20 @@ public partial class CasesV2ControllerTests
             Assert.DoesNotContain("Счета (доступные)", html);
         }
 
+        using var matchingSelection = await client.GetAsync($"/api/v2/cases?contractNumber={contractFilter}&includeSelectionIds=true");
+        Assert.Equal(HttpStatusCode.OK, matchingSelection.StatusCode);
+        using var selected = JsonDocument.Parse(await matchingSelection.Content.ReadAsStringAsync());
+        Assert.Equal(first.Id, Assert.Single(selected.RootElement.GetProperty("selectionIds").EnumerateArray()).GetInt32());
+        using var hiddenContract = await client.GetAsync("/api/v2/cases?contractNumber=doc-secret");
+        Assert.Equal(HttpStatusCode.OK, hiddenContract.StatusCode);
+        using var hidden = JsonDocument.Parse(await hiddenContract.Content.ReadAsStringAsync());
+        Assert.Equal(0, hidden.RootElement.GetProperty("total").GetInt32());
+
         await GrantSectionPermissionAsync(db, viewer, RolePermissionCatalog.Contracts, canView: false);
-        using var denied = await client.GetAsync("/api/v2/cases?includeContractNumbers=true&contractNumber=DOC-020&sortBy=contractNumber");
+        using var denied = await client.GetAsync($"/api/v2/cases?includeContractNumbers=true&contractNumber={contractFilter}&sortBy=contractNumber");
         Assert.Equal(HttpStatusCode.OK, denied.StatusCode);
         var deniedText = await denied.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("ДОГ-020", deniedText);
         Assert.DoesNotContain("DOC-", deniedText);
         using var deniedData = JsonDocument.Parse(deniedText);
         Assert.Equal(3, deniedData.RootElement.GetProperty("total").GetInt32());
