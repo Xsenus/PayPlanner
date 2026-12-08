@@ -91,9 +91,22 @@ describe('related automatic read ownership', () => {
     const pending = deferred<unknown>(); apiFor('invoice').mockReturnValue(pending.promise); let refresh!: Promise<void>; act(() => { refresh = result.current.invoices.refresh(); }); const signal = apiFor('invoice').mock.lastCall![1].signal as AbortSignal; unmount(); expect(signal.aborted).toBe(true); await act(async () => { pending.resolve(response('invoice', 82)); await refresh; });
   });
   it('automatic owner: late invoice read never adopts another actor without rerender', async () => {
-    const pending = deferred<Awaited<ReturnType<typeof apiService.getInvoices>>>(); vi.mocked(apiService.getInvoices).mockReturnValue(pending.promise);
-    const { result } = renderHook(() => useRelated('all')); await waitFor(() => expect(apiService.getInvoices).toHaveBeenCalledOnce()); session.replace('actor');
-    await act(async () => pending.resolve({ items: [{ id: 81, number: 'Private old invoice' } as Invoice], total: 1, page: 1, pageSize: 5 })); expect(result.current.invoices.invoices).toEqual([]);
+    const pending = deferred<Awaited<ReturnType<typeof apiService.getInvoices>>>();
+    vi.mocked(apiService.getInvoices).mockReturnValueOnce(pending.promise);
+    const { result } = renderHook(() => useRelated('all'));
+    await act(async () => undefined);
+    expect(apiService.getInvoices).toHaveBeenCalledOnce();
+    const oldOwner = result.current.owner.capture();
+    expect(oldOwner?.isCurrent()).toBe(true);
+
+    session.replace('actor');
+    expect(oldOwner?.isCurrent()).toBe(false);
+    await act(async () => {
+      pending.resolve({ items: [{ id: 81, number: 'Private old invoice' } as Invoice], total: 1, page: 1, pageSize: 5 });
+    });
+
+    expect(apiService.getInvoices).toHaveBeenCalledOnce();
+    expect(result.current.invoices.invoices).toEqual([]);
   });
   it('automatic owner: an already loaded case cannot remain in a new visibility scope while its read waits', async () => {
     vi.mocked(apiService.getCasesV1).mockResolvedValue([{ id: 81, title: 'Private old case' } as ClientCase]);
