@@ -2864,6 +2864,118 @@ describe('PaymentModal integration', () => {
     expect(screen.getByRole('button', { name: 'save' })).toBeTruthy();
   });
 
+  describe('contract of the same income installment from the client and invoice entry points', () => {
+    // ClientDetail opens the saved payment without linkedInvoice; Accounts also
+    // passes the representative invoice record. Use the same row, user and accessible
+    // contracts in both cases, and distinguish record IDs from invoice entity IDs.
+    const invoice = { invoiceEntityId: 680, invoiceRecordId: 7710, number: 'TEST-28', date: '2026-04-03',
+      type: 'Income' as const, clientId: 69, clientCaseId: 502, contractId: null };
+    const installment = (contractId: number | null) => doc04Payment({
+      id: 7712, documentKind: 'Invoice', invoiceId: 680, clientId: 69, clientCaseId: 501, contractId,
+      date: '2026-04-10', plannedDate: '2026-04-12', amount: 8400, paidAmount: 3600,
+      outstandingAmount: 4800, hasPartialPayment: true, status: 'Processing', isPaid: false,
+      lastPaymentDate: '2026-04-07',
+    });
+    const setLookup = () => {
+      paymentScopeState.value = 'own';
+      getContractsMock.mockImplementation(async ({ clientId, legalEntityId }: { clientId?: number; legalEntityId?: number }) => ({
+        items: clientId === 69 && !legalEntityId ? [{ id: 318, number: 'TEST-318' }, { id: 319, number: 'TEST-319' }] : [],
+      }));
+    };
+    const open = (fromInvoice: boolean, payment: Payment, canEdit = true) => {
+      setLookup();
+      const submit = vi.fn<(payload: PaymentPayload) => Promise<Payment>>().mockResolvedValue(payment);
+      render(<PaymentModal isOpen onClose={vi.fn()} onSubmit={submit} payment={payment}
+        canEditPayment={canEdit} linkedInvoice={fromInvoice ? invoice : undefined}
+        casesPrefetch={[{ id: 501, title: 'Тестовое дело', clientId: 69, status: 'Open', createdAt: '2026-03-01T00:00:00Z' }]} />);
+      return submit;
+    };
+
+    it.each([
+      { entry: 'client', fromInvoice: false, initial: 318 }, { entry: 'accounts', fromInvoice: true, initial: 318 },
+      { entry: 'client', fromInvoice: false, initial: null }, { entry: 'accounts', fromInvoice: true, initial: null },
+    ])('keeps and changes the explicitly selected contract, not the first option: $entry, initial $initial', async ({ fromInvoice, initial }) => {
+      const submit = open(fromInvoice, installment(initial));
+      const contract = await screen.findByLabelText('Договор') as HTMLSelectElement;
+      await waitFor(() => expect(Array.from(contract.options, option => option.value)).toEqual(['', '318', '319']));
+      expect(contract.matches(':disabled')).toBe(false);
+      expect(contract.value).toBe(initial === null ? '' : String(initial));
+      expect(getContractsMock).toHaveBeenCalledWith(expect.objectContaining({ clientId: 69, legalEntityId: undefined }));
+      fireEvent.change(contract, { target: { value: '319' } });
+      expect(contract.value).toBe('319');
+      fireEvent.click(screen.getByRole('button', { name: 'save' }));
+      await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+      expect(submit.mock.calls[0][0]).toMatchObject({ id: 7712, invoiceId: 680, contractId: 319, clientCaseId: 501,
+        clientId: 69, amount: 8400, paidAmount: 3600, date: '2026-04-10', plannedDate: '2026-04-12' });
+    });
+
+    it.each([
+      { due: '2026-04-10', planned: '2026-04-12' },
+      { due: '2026-04-07', planned: '2026-04-12' },
+    ])('synchronizes only after confirmation even when just the plan differs: $due / $planned', async ({ due, planned }) => {
+      const submit = open(true, { ...installment(318), date: due, plannedDate: planned });
+      const dueInput = await screen.findByLabelText('Ожидаемая дата платежа') as HTMLInputElement;
+      const planInput = screen.getByLabelText('Плановая дата по графику') as HTMLInputElement;
+      const sync = screen.getByRole('checkbox', { name: 'syncExpectedWithFact' }) as HTMLInputElement;
+      expect(sync.checked).toBe(false);
+      expect([dueInput.value, planInput.value]).toEqual([due, planned]);
+
+      confirmMock.mockResolvedValueOnce(false);
+      fireEvent.click(sync);
+      await waitFor(() => expect(confirmMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        title: 'Включить синхронизацию дат?',
+      })));
+      expect([dueInput.value, planInput.value]).toEqual([due, planned]);
+      expect(sync.checked).toBe(false);
+      expect(submit).not.toHaveBeenCalled();
+
+      confirmMock.mockResolvedValueOnce(true);
+      fireEvent.click(sync);
+      await waitFor(() => expect([dueInput.value, planInput.value]).toEqual(['2026-04-07', '2026-04-07']));
+      expect(sync.checked).toBe(true);
+      expect(submit).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'save' }));
+      await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+      expect(submit.mock.calls[0][0]).toMatchObject({ id: 7712, contractId: 318, clientCaseId: 501,
+        date: '2026-04-07', plannedDate: '2026-04-07', lastPaymentDate: '2026-04-07', amount: 8400, paidAmount: 3600 });
+    });
+
+    it('leaves a regular payment outside the installment change', async () => {
+      open(false, { ...installment(318), documentKind: 'Payment', date: '2026-04-07', plannedDate: '2026-04-12' });
+      const sync = screen.getByRole('checkbox', { name: 'syncExpectedWithFact' }) as HTMLInputElement;
+      await waitFor(() => expect(sync.checked).toBe(true));
+      expect((screen.getByLabelText('Плановая дата по графику') as HTMLInputElement).value).toBe('2026-04-12');
+    });
+
+    it('continues the already aligned schedule for a partial invoice installment', async () => {
+      open(true, { ...installment(318), date: '2026-04-07', plannedDate: '2026-04-07' });
+      const sync = screen.getByRole('checkbox', { name: 'syncExpectedWithFact' }) as HTMLInputElement;
+      await waitFor(() => expect(sync.checked).toBe(true));
+    });
+
+    it.each([{ entry: 'client', fromInvoice: false }, { entry: 'accounts', fromInvoice: true }])(
+      'does not make a read-only payment editable: $entry', async ({ fromInvoice }) => {
+        const submit = open(fromInvoice, installment(318), false);
+        const contract = await screen.findByLabelText('Договор') as HTMLSelectElement;
+        await waitFor(() => expect(contract.value).toBe('318'));
+        expect(contract.matches(':disabled')).toBe(true); // Includes the disabled parent fieldset.
+        fireEvent.submit(contract.form!);
+        expect(submit).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      { kind: 'representative invoice', overrides: { id: 7710 } },
+      { kind: 'generated installment', overrides: { documentKind: 'Payment' as const, systemNotes: '[pp:installment-payment] 2' } },
+    ])('does not unlock an invoice-controlled binding from Accounts: $kind', async ({ overrides }) => {
+      open(true, { ...installment(318), ...overrides });
+      const contract = await screen.findByLabelText('Договор') as HTMLSelectElement;
+      await waitFor(() => expect(Array.from(contract.options, option => option.value)).toContain('319'));
+      expect(contract.matches(':disabled')).toBe(true);
+      expect(contract.value).toBe('318');
+    });
+  });
+
   it('can choose a contract and move the due date of an older invoice installment without splitting it', async () => {
     getContractsMock.mockResolvedValue({ items: [{ id: 318, number: 'T-318' }, { id: 319, number: 'T-319' }] });
     const payment = doc04Payment({
