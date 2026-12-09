@@ -645,6 +645,8 @@ export function Accounts({
   const [pageEditingInvoiceId, setPageEditingInvoiceId] = useState<number | null>(null);
   const paymentReadScope = JSON.stringify([user?.id, user?.role?.id, canEditPayment, defaultType, routeInvoiceId, pageEditingInvoiceId]);
   const paymentReadOwner = useAsyncOperationOwner(paymentReadScope);
+  const paymentModalOwner = useAsyncOperationOwner(JSON.stringify([paymentReadScope, paymentModalOpen, editingPayment?.id]));
+  const paymentRefreshSequence = useRef(0);
   const paymentReadRequest = useRef<AbortController | null>(null);
   useEffect(() => () => paymentReadRequest.current?.abort(), [paymentReadScope]);
   const [pageEditingInvoice, setPageEditingInvoice] = useState<Invoice | null>(null);
@@ -2227,13 +2229,36 @@ export function Accounts({
     setPaymentModalInvoiceContext(null);
   };
 
-  const refreshAfterPaymentSave = async () => {
-    try {
-      await refreshAccounts();
-      if (pageEditingInvoiceId) {
-        const refreshedInvoice = await apiService.getInvoice(pageEditingInvoiceId);
-        setPageEditingInvoice(refreshedInvoice);
+  // Capture before the financial write: an old write may finish after navigating
+  // away and back to the same invoice. The write receipt still goes to its caller.
+  const beginPaymentViewRefresh = () => {
+    const pageEpoch = paymentReadOwner.capture();
+    const modalEpoch = paymentModalOwner.capture();
+    const isCurrentModal = () => paymentModalOwner.isCurrent(modalEpoch);
+    const refresh = async (ignoreInvoiceReadFailure = false) => {
+      if (!paymentReadOwner.isCurrent(pageEpoch)) return;
+      const sequence = ++paymentRefreshSequence.current;
+      const isCurrent = () => paymentReadOwner.isCurrent(pageEpoch) && paymentRefreshSequence.current === sequence;
+      try {
+        await refreshAccounts();
+      } catch (err) {
+        if (isCurrent()) throw err;
+        return;
       }
+      if (!pageEditingInvoiceId || !isCurrent()) return;
+      try {
+        const invoice = await apiService.getInvoice(pageEditingInvoiceId);
+        if (isCurrent()) setPageEditingInvoice(invoice);
+      } catch (err) {
+        if (isCurrent() && !ignoreInvoiceReadFailure) throw err;
+      }
+    };
+    return { refresh, isCurrentModal };
+  };
+
+  const refreshAfterPaymentSave = async (refresh: () => Promise<void>) => {
+    try {
+      await refresh();
     } catch {
       toast.error('Платёж сохранён, но не удалось обновить список счетов.', 'Платежи счета');
     }
@@ -2250,6 +2275,7 @@ export function Accounts({
       && editingPayment.id === payload.id
       && isInvoiceManagedPayment(editingPayment);
 
+    const view = beginPaymentViewRefresh();
     let savedPayment: Payment;
     try {
       if (isUpdate) {
@@ -2263,10 +2289,10 @@ export function Accounts({
       }
     } catch (err) {
       if (err instanceof PaymentCreateAdoptedError) throw err;
-      toast.error(extractDisplayErrorMessage(err, 'Не удалось сохранить платёж.'), 'Платежи счета');
+      if (view.isCurrentModal()) toast.error(extractDisplayErrorMessage(err, 'Не удалось сохранить платёж.'), 'Платежи счета');
       throw err;
     }
-    void refreshAfterPaymentSave();
+    void refreshAfterPaymentSave(view.refresh);
     return savedPayment;
   };
 
@@ -2277,35 +2303,30 @@ export function Accounts({
     if (!canEditPayment) {
       throw new Error('Недостаточно прав для сохранения платежа.');
     }
+    const view = beginPaymentViewRefresh();
     let savedPayment: Payment;
     try {
       const result = await apiService.transferPaymentRemainder(payload.id, payload, remainderDate);
       savedPayment = result.payment;
     } catch (err) {
-      toast.error(extractDisplayErrorMessage(err, 'Не удалось перенести остаток платежа.'), 'Платежи счета');
+      if (view.isCurrentModal()) toast.error(extractDisplayErrorMessage(err, 'Не удалось перенести остаток платежа.'), 'Платежи счета');
       throw err;
     }
-    void refreshAfterPaymentSave();
-    toast.success('Остаток платежа перенесён.', 'Платежи счета');
+    void refreshAfterPaymentSave(view.refresh);
+    if (view.isCurrentModal()) toast.success('Остаток платежа перенесён.', 'Платежи счета');
     return savedPayment;
   };
 
   const handleRollbackPaymentRemainderTransfer = async (paymentId: number) => {
+    const view = beginPaymentViewRefresh();
     try {
       await apiService.rollbackPaymentRemainderTransfer(paymentId);
-      await refreshAccounts();
-      if (pageEditingInvoiceId) {
-        try {
-          const refreshedInvoice = await apiService.getInvoice(pageEditingInvoiceId);
-          setPageEditingInvoice(refreshedInvoice);
-        } catch {
-          // Keep the current page state if the invoice refresh fails after a successful payment change.
-        }
-      }
+      await view.refresh(true); // A failed invoice reread does not undo a successful correction.
+      if (!view.isCurrentModal()) return;
       handleClosePaymentModal();
       toast.success('Перенос остатка отменен.', 'Платежи счета');
     } catch (err) {
-      toast.error(extractDisplayErrorMessage(err, 'Не удалось откатить перенос остатка.'), 'Платежи счета');
+      if (view.isCurrentModal()) toast.error(extractDisplayErrorMessage(err, 'Не удалось откатить перенос остатка.'), 'Платежи счета');
       throw err;
     }
   };
@@ -2315,21 +2336,15 @@ export function Accounts({
     paidAmount: number,
     remainderDate: string,
   ) => {
+    const view = beginPaymentViewRefresh();
     try {
       await apiService.adjustPaymentRemainderTransfer(paymentId, paidAmount, remainderDate);
-      await refreshAccounts();
-      if (pageEditingInvoiceId) {
-        try {
-          const refreshedInvoice = await apiService.getInvoice(pageEditingInvoiceId);
-          setPageEditingInvoice(refreshedInvoice);
-        } catch {
-          // Keep the current page state if the invoice refresh fails after a successful payment change.
-        }
-      }
+      await view.refresh(true); // A failed invoice reread does not undo a successful correction.
+      if (!view.isCurrentModal()) return;
       handleClosePaymentModal();
       toast.success('Разделение платежа обновлено.', 'Платежи счета');
     } catch (err) {
-      toast.error(extractDisplayErrorMessage(err, 'Не удалось изменить разделение платежа.'), 'Платежи счета');
+      if (view.isCurrentModal()) toast.error(extractDisplayErrorMessage(err, 'Не удалось изменить разделение платежа.'), 'Платежи счета');
       throw err;
     }
   };
@@ -2601,8 +2616,9 @@ export function Accounts({
       onCreateRemainder={
         canCreatePayment && (!editingPayment || !isInvoiceManagedPayment(editingPayment))
           ? async (payload, context) => {
+              const view = beginPaymentViewRefresh();
               const created = await apiService.createPayment(payload, context);
-              void refreshAfterPaymentSave();
+              void refreshAfterPaymentSave(view.refresh);
               return created;
             }
           : undefined
