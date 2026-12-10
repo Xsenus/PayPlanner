@@ -1722,6 +1722,8 @@ function CaseDetailScreen({
   const [documentsLoadError, setDocumentsLoadError] = useState(false);
   const [courtEventsLoading, setCourtEventsLoading] = useState(true);
   const [courtEventsError, setCourtEventsError] = useState<string | null>(null);
+  const [courtEventsReadAttempt, setCourtEventsReadAttempt] = useState(0);
+  const eventJournalReadReady = !courtEventsLoading && !courtEventsError;
   const [courtInstancesLoading, setCourtInstancesLoading] = useState(true);
   const [courtInstancesError, setCourtInstancesError] = useState<string | null>(null);
   const [courtDirectoryLoading, setCourtDirectoryLoading] = useState(false);
@@ -2554,7 +2556,7 @@ function CaseDetailScreen({
     return () => {
       readController.abort();
     };
-  }, [captureScreen, activeTab, caseId, reloadToken, headerReloadToken]);
+  }, [captureScreen, activeTab, caseId, reloadToken, headerReloadToken, courtEventsReadAttempt]);
 
   useEffect(() => {
     const owner = captureScreen();
@@ -4917,7 +4919,9 @@ function CaseDetailScreen({
           {activeTab === 'events' ? (
             <section className="space-y-3 rounded-xl border border-slate-200 p-3" aria-label="Журнал событий дела">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Судебные события ({courtEvents.length})</h2>
+                <h2 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">
+                  Судебные события{eventJournalReadReady ? ` (${courtEvents.length})` : ''}
+                </h2>
                 {canEdit ? (
                   <button
                     type="button"
@@ -4946,7 +4950,7 @@ function CaseDetailScreen({
                 </label>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                <span role="status">Показано {visibleCourtEvents.length} из {courtEvents.length} · судебные события</span>
+                {eventJournalReadReady ? <span role="status">Показано {visibleCourtEvents.length} из {courtEvents.length} · судебные события</span> : null}
                 {eventFiltersActive ? <button type="button" className="rounded-lg px-2 py-1 font-semibold text-slate-700 hover:bg-slate-50"
                   onClick={() => { setEventSearch(''); setEventTypeFilter(''); setEventDateFrom(''); setEventDateTo(''); }}>Сбросить фильтры событий</button> : null}
               </div>
@@ -4954,7 +4958,14 @@ function CaseDetailScreen({
               {courtEventsLoading ? (
                 <LoadingBlock label="Загрузка событий дела..." />
               ) : courtEventsError ? (
-                <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">{courtEventsError}</div>
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                  <p role="alert">{courtEventsError}</p>
+                  <button type="button" disabled={pageBusy}
+                    onClick={() => { if (captureScreen() && !pageBusy) setCourtEventsReadAttempt(value => value + 1); }}
+                    className="font-semibold underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600">
+                    Повторить загрузку событий
+                  </button>
+                </div>
               ) : visibleCourtEvents.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-slate-200 p-4 text-sm text-slate-500">{courtEvents.length ? 'Нет судебных событий, соответствующих фильтрам.' : 'По делу пока нет событий.'}</div>
               ) : (
