@@ -2013,16 +2013,58 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
     {
         var link = knownLinks is null
             ? await _db.GoogleCalendarTaskLinks.FirstOrDefaultAsync(item =>
-                item.ConnectionId == connection.Id && item.TaskJournalItemId == taskId && item.SyncStatus == "active",
+                item.ConnectionId == connection.Id && item.TaskJournalItemId == taskId,
                 cancellationToken)
             : knownLinks.GetValueOrDefault(taskId);
-        if (link is null || link.SyncStatus != "active")
-        {
-            return;
-        }
+        if (link is null) return;
+        var reservation = CalendarCreateReservation.Parse(link.LastError);
+        if (reservation is null && link.SyncStatus != "active") return;
 
-        var accessToken = await ResolveAccessTokenAsync(connection, cancellationToken);
-        var deleted = await DeleteGoogleEventAsync(accessToken, link.GoogleCalendarId, link.GoogleEventId, cancellationToken);
+        var deleted = false;
+        if (reservation is { } intent)
+        {
+            try
+            {
+                var calendarId = await _db.GoogleCalendarSyncCalendars.AsNoTracking()
+                    .Where(item => item.Id == intent.CalendarId && item.ConnectionId == connection.Id)
+                    .Select(item => item.GoogleCalendarId).SingleOrDefaultAsync(cancellationToken);
+                if (string.IsNullOrWhiteSpace(calendarId)) throw new CalendarCreateOutcomeUnknownException();
+
+                if (!intent.MayCreate)
+                {
+                    // A missing/unrelated resource is not proof of absence after a lost response.
+                    var accessToken = await ResolveAccessTokenAsync(connection, cancellationToken);
+                    var etag = await ReconcileGoogleCreateAsync(accessToken, calendarId, intent.EventId,
+                        connection.Id, taskId, cancellationToken);
+                    if (!EntityTagHeaderValue.TryParse(etag, out var version) || version.IsWeak || version == EntityTagHeaderValue.Any)
+                        throw new CalendarCreateOutcomeUnknownException();
+                    using var request = BuildGoogleRequest(HttpMethod.Delete,
+                        $"{GoogleApiBaseUrl}/calendars/{Uri.EscapeDataString(calendarId)}/events/{Uri.EscapeDataString(intent.EventId)}", accessToken);
+                    request.Headers.IfMatch.Add(version);
+                    var response = await SendGoogleWithRetryAsync(request, cancellationToken, allowRetry: false);
+                    // Accepted or multi-status responses do not confirm this exact deletion.
+                    if (response.StatusCode != HttpStatusCode.NoContent)
+                        throw new CalendarCreateOutcomeUnknownException();
+                    deleted = true;
+                }
+
+                // A failed migration can have both an old active link and a reserved new copy.
+                // Keep the old mapping and retry evidence; do not silently orphan either.
+                if (link.SyncStatus == "active" && (!string.Equals(link.GoogleCalendarId, calendarId, StringComparison.Ordinal)
+                    || !string.Equals(link.GoogleEventId, intent.EventId, StringComparison.Ordinal)))
+                    throw new CalendarCreateOutcomeUnknownException();
+            }
+            catch (Exception ex) when (ex is not CalendarCreateOutcomeUnknownException
+                && (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested))
+            {
+                throw new CalendarCreateOutcomeUnknownException();
+            }
+        }
+        else
+        {
+            var accessToken = await ResolveAccessTokenAsync(connection, cancellationToken);
+            deleted = await DeleteGoogleEventAsync(accessToken, link.GoogleCalendarId, link.GoogleEventId, cancellationToken);
+        }
         MarkGoogleLinkDeleted(link);
         await AddLogAsync(
             connection.Id,
@@ -2317,7 +2359,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
         }
     }
 
-    private async Task ReconcileGoogleCreateAsync(string accessToken, string calendarId, string eventId,
+    private async Task<string?> ReconcileGoogleCreateAsync(string accessToken, string calendarId, string eventId,
         int connectionId, int taskId, CancellationToken cancellationToken)
     {
         using var request = BuildGoogleRequest(HttpMethod.Get,
@@ -2335,6 +2377,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
                 ReadString(tags, "payPlannerTaskId") != taskId.ToString(CultureInfo.InvariantCulture) ||
                 ReadString(tags, "payPlannerConnectionId") != connectionId.ToString(CultureInfo.InvariantCulture))
                 throw new CalendarCreateOutcomeUnknownException();
+            return ReadString(item, "etag") ?? response.ETag;
         }
         catch (JsonException)
         {
@@ -2620,7 +2663,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
             using var retryRequest = snapshot.CreateRequest();
             using var response = await client.SendAsync(retryRequest, cancellationToken);
             var payload = await response.Content.ReadAsStringAsync(cancellationToken);
-            var result = new GoogleHttpResponse(response.StatusCode, response.ReasonPhrase, payload);
+            var result = new GoogleHttpResponse(response.StatusCode, response.ReasonPhrase, payload, response.Headers.ETag?.ToString());
             if (!allowRetry || !IsGoogleRetryableResponse(result) || attempt == GoogleRateLimitRetryCount)
             {
                 return result;
@@ -3438,7 +3481,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
     private sealed record GoogleProfile(string Sub, string? Email, string? Name);
     private sealed record GoogleCalendarCreateResult(string Id);
     private sealed record GoogleEventWriteResult(string Id, string? Etag);
-    private sealed record GoogleHttpResponse(HttpStatusCode StatusCode, string? ReasonPhrase, string Payload)
+    private sealed record GoogleHttpResponse(HttpStatusCode StatusCode, string? ReasonPhrase, string Payload, string? ETag = null)
     {
         public bool IsSuccessStatusCode => (int)StatusCode >= 200 && (int)StatusCode <= 299;
     }
@@ -3447,6 +3490,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
         HttpMethod Method,
         Uri? RequestUri,
         AuthenticationHeaderValue? Authorization,
+        IReadOnlyList<EntityTagHeaderValue> IfMatch,
         string? Body,
         string? MediaType)
     {
@@ -3459,6 +3503,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
                 request.Method,
                 request.RequestUri,
                 request.Headers.Authorization,
+                request.Headers.IfMatch.ToArray(),
                 body,
                 request.Content?.Headers.ContentType?.MediaType);
         }
@@ -3467,6 +3512,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
         {
             var request = new HttpRequestMessage(Method, RequestUri);
             request.Headers.Authorization = Authorization;
+            foreach (var tag in IfMatch) request.Headers.IfMatch.Add(tag);
             if (Body is not null)
             {
                 request.Content = new StringContent(Body, Encoding.UTF8, MediaType ?? "application/json");

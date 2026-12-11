@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 
@@ -116,98 +117,235 @@ public sealed class ExternalCalendarTaskSyncOutboxProcessor(
 {
     internal const int DefaultBatchSize = 100;
     internal const int MaxAttempts = 5;
+    // Use existing queue columns for the claim fence and recovery deadline.
+    internal static readonly TimeSpan ClaimLifetime = TimeSpan.FromMinutes(5);
+    internal const string InterruptedDispatch = "dispatch interrupted; external outcome unconfirmed";
+    private const int AdvisoryLockNamespace = 0x5043504C; // Reserved for task calendar dispatch.
+    private static readonly SemaphoreSlim[] LocalStripes =
+        Enumerable.Range(0, 256).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
 
     /// <inheritdoc />
     public async Task<int> ProcessBatchAsync(CancellationToken cancellationToken = default)
     {
         var now = DateTime.UtcNow;
         var batchSize = Math.Clamp(
-            configuration.GetValue("ExternalCalendarTaskSyncOutbox:BatchSize", DefaultBatchSize),
-            1,
-            500);
-        var rows = await db.ExternalCalendarTaskSyncRequests
-            .Where(item =>
-                item.Status == ExternalCalendarTaskSyncRequestStatuses.Queued
-                && item.NextAttemptAt <= now)
-            .OrderBy(item => item.Id)
+            configuration.GetValue("ExternalCalendarTaskSyncOutbox:BatchSize", DefaultBatchSize), 1, 500);
+        var requests = db.ExternalCalendarTaskSyncRequests.AsNoTracking();
+        var taskIds = await requests.Where(item => item.NextAttemptAt <= now &&
+                (item.Status == ExternalCalendarTaskSyncRequestStatuses.Queued ||
+                 item.Status == ExternalCalendarTaskSyncRequestStatuses.Claimed ||
+                 item.Status == ExternalCalendarTaskSyncRequestStatuses.Dispatching) &&
+                !requests.Any(other => other.TaskJournalItemId == item.TaskJournalItemId &&
+                    ((other.Status == ExternalCalendarTaskSyncRequestStatuses.UnknownOutcome && other.LastError == InterruptedDispatch) ||
+                    ((other.Status == ExternalCalendarTaskSyncRequestStatuses.Claimed ||
+                      other.Status == ExternalCalendarTaskSyncRequestStatuses.Dispatching) && other.NextAttemptAt > now))))
+            .GroupBy(item => item.TaskJournalItemId)
+            .Select(group => new { TaskId = group.Key, FirstRequest = group.Min(item => item.Id) })
+            .OrderBy(item => item.FirstRequest)
+            .Select(item => item.TaskId)
             .Take(batchSize * 5)
             .ToListAsync(cancellationToken);
-        var groups = rows
-            .GroupBy(item => new { item.TaskJournalItemId, item.SourceProvider })
-            .Take(batchSize)
-            .ToArray();
 
-        foreach (var group in groups)
+        var processed = 0;
+        foreach (var taskId in taskIds)
         {
-            var newest = group.MaxBy(item => item.Id)!;
-            try
-            {
-                var failures = await coordinator.DispatchTaskForConnectedUsersAsync(
-                    newest.TaskJournalItemId, newest.SourceProvider, cancellationToken);
-                db.ExternalCalendarTaskSyncRequests.RemoveRange(group);
-                foreach (var failure in failures)
-                {
-                    var attempt = newest.AttemptCount + 1;
-                    var failedAt = DateTime.UtcNow;
-                    var status = failure.Kind == CalendarTaskDispatchFailureKind.Permanent || attempt >= MaxAttempts
-                        ? failure.Kind == CalendarTaskDispatchFailureKind.UnknownOutcome
-                            ? ExternalCalendarTaskSyncRequestStatuses.UnknownOutcome
-                            : ExternalCalendarTaskSyncRequestStatuses.Failed
-                        : ExternalCalendarTaskSyncRequestStatuses.Queued;
-                    db.ExternalCalendarTaskSyncRequests.Add(new ExternalCalendarTaskSyncRequest
-                    {
-                        TaskJournalItemId = newest.TaskJournalItemId,
-                        // The source is suppressed by the coordinator; the opposite label targets only the provider that failed.
-                        SourceProvider = failure.Provider == ExternalCalendarSyncCoordinator.GoogleProvider
-                            ? ExternalCalendarSyncCoordinator.YandexProvider : ExternalCalendarSyncCoordinator.GoogleProvider,
-                        AttemptCount = attempt,
-                        Status = status,
-                        LastError = $"{failure.Provider}: {failure.Kind}",
-                        NextAttemptAt = failedAt.Add(ResolveRetryDelay(attempt)),
-                        CreatedAt = newest.CreatedAt,
-                        UpdatedAt = failedAt,
-                    });
-                    logger.LogWarning("Calendar dispatch {Status} for task {TaskId}, provider {Provider}, attempt {Attempt}.",
-                        status, newest.TaskJournalItemId, failure.Provider, attempt);
-                }
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                db.ExternalCalendarTaskSyncRequests.RemoveRange(group.Where(item => item.Id != newest.Id));
-                newest.AttemptCount++;
-                newest.UpdatedAt = DateTime.UtcNow;
-                newest.LastError = LimitError(ex.Message);
-                if (newest.AttemptCount >= MaxAttempts)
-                {
-                    newest.Status = ExternalCalendarTaskSyncRequestStatuses.Failed;
-                    logger.LogError(
-                        ex,
-                        "External calendar task sync permanently failed for task {TaskId} after {AttemptCount} attempts.",
-                        newest.TaskJournalItemId,
-                        newest.AttemptCount);
-                }
-                else
-                {
-                    newest.NextAttemptAt = DateTime.UtcNow.Add(ResolveRetryDelay(newest.AttemptCount));
-                    logger.LogWarning(
-                        ex,
-                        "External calendar task sync failed for task {TaskId}; attempt {AttemptCount} will be retried.",
-                        newest.TaskJournalItemId,
-                        newest.AttemptCount);
-                }
-            }
+            if (processed >= batchSize) break;
+            await using var taskLock = await TryAcquireTaskLockAsync(taskId, cancellationToken);
+            if (taskLock is null) continue;
+            if (await ProcessTaskAsync(taskId, cancellationToken)) processed++;
+        }
+        return processed;
+    }
 
-            await db.SaveChangesAsync(cancellationToken);
+    private async Task<bool> ProcessTaskAsync(int taskId, CancellationToken cancellationToken)
+    {
+        var requests = db.ExternalCalendarTaskSyncRequests;
+        var rows = requests.Where(row => row.TaskJournalItemId == taskId);
+        var now = DateTime.UtcNow;
+        var inFlight = await rows.AsNoTracking()
+            .Where(row => row.Status == ExternalCalendarTaskSyncRequestStatuses.Claimed ||
+                          row.Status == ExternalCalendarTaskSyncRequestStatuses.Dispatching)
+            .OrderBy(row => row.Id).FirstOrDefaultAsync(cancellationToken);
+
+        if (inFlight is not null && inFlight.NextAttemptAt > now) return false;
+        if (inFlight?.Status == ExternalCalendarTaskSyncRequestStatuses.Dispatching)
+        {
+            // The owner disappeared after dispatch was authorized. The calendar call may
+            // still be in flight, so never re-dispatch this job, even if its lock is gone.
+            var quarantined = await Match(inFlight.Id, inFlight.Status, inFlight.AttemptCount)
+                .ExecuteUpdateAsync(set => set
+                    .SetProperty(row => row.Status, ExternalCalendarTaskSyncRequestStatuses.UnknownOutcome)
+                    .SetProperty(row => row.LastError, InterruptedDispatch)
+                    .SetProperty(row => row.UpdatedAt, now), cancellationToken);
+            if (quarantined == 1)
+                logger.LogWarning("Calendar dispatch interrupted for task {TaskId}, request {RequestId}; outcome requires reconciliation.",
+                    taskId, inFlight.Id);
+            return true;
         }
 
-        return groups.Length;
+        // A crash mid-dispatch is quarantined. Other queued changes are left untouched
+        // until that explicit uncertainty has been resolved, rather than overtaking it.
+        if (await rows.AnyAsync(row => row.Status == ExternalCalendarTaskSyncRequestStatuses.UnknownOutcome
+            && row.LastError == InterruptedDispatch, cancellationToken)) return false;
+
+        var due = inFlight is null
+            ? await rows.AsNoTracking()
+                .Where(row => row.NextAttemptAt <= now && row.Status == ExternalCalendarTaskSyncRequestStatuses.Queued)
+                .OrderBy(row => row.Id).Take(500).ToArrayAsync(cancellationToken)
+            : [inFlight];
+        if (due.Length == 0) return false;
+
+        var group = due.Where(row => row.SourceProvider == due[0].SourceProvider).ToArray();
+        var newest = group[^1];
+        var attempt = newest.AttemptCount + 1;
+        var previousStatus = newest.Status;
+        if (attempt > MaxAttempts)
+        {
+            await Match(newest.Id, previousStatus, newest.AttemptCount)
+                .ExecuteUpdateAsync(set => set
+                    .SetProperty(row => row.Status, ExternalCalendarTaskSyncRequestStatuses.Failed)
+                    .SetProperty(row => row.LastError, "calendar claim attempts exhausted before dispatch")
+                    .SetProperty(row => row.UpdatedAt, now), cancellationToken);
+            return true;
+        }
+
+        var claimDeadline = now.Add(ClaimLifetime);
+        var claimed = await Match(newest.Id, previousStatus, newest.AttemptCount)
+            .ExecuteUpdateAsync(set => set
+                .SetProperty(row => row.Status, ExternalCalendarTaskSyncRequestStatuses.Claimed)
+                .SetProperty(row => row.AttemptCount, attempt)
+                .SetProperty(row => row.NextAttemptAt, claimDeadline)
+                .SetProperty(row => row.UpdatedAt, now), cancellationToken);
+        if (claimed != 1) return false;
+
+        var fence = Match(newest.Id, ExternalCalendarTaskSyncRequestStatuses.Dispatching, attempt);
+        var started = await Match(newest.Id, ExternalCalendarTaskSyncRequestStatuses.Claimed, attempt)
+            .ExecuteUpdateAsync(set => set
+                .SetProperty(row => row.Status, ExternalCalendarTaskSyncRequestStatuses.Dispatching), cancellationToken);
+        if (started != 1) return false;
+
+        IReadOnlyList<CalendarTaskDispatchFailure> failures;
+        try
+        {
+            failures = await coordinator.DispatchTaskForConnectedUsersAsync(
+                newest.TaskJournalItemId, newest.SourceProvider, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The coordinator did not return per-provider outcomes. It might already have
+            // made a successful write, so fail closed rather than retrying both providers.
+            var observedAt = DateTime.UtcNow;
+            await fence.ExecuteUpdateAsync(set => set
+                .SetProperty(row => row.Status, ExternalCalendarTaskSyncRequestStatuses.UnknownOutcome)
+                .SetProperty(row => row.UpdatedAt, observedAt)
+                .SetProperty(row => row.LastError, InterruptedDispatch), cancellationToken);
+            logger.LogWarning(ex, "Unconfirmed calendar dispatch for task {TaskId}, attempt {Attempt}.", taskId, attempt);
+            return true;
+        }
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        if (await fence.ExecuteDeleteAsync(cancellationToken) != 1) return false;
+        await RemoveCoalescedAsync();
+        foreach (var failure in failures.GroupBy(failure => failure.Provider).Select(items => items.First()))
+        {
+            var failedAt = DateTime.UtcNow;
+            var status = failure.Kind == CalendarTaskDispatchFailureKind.Permanent || attempt >= MaxAttempts
+                ? failure.Kind == CalendarTaskDispatchFailureKind.UnknownOutcome
+                    ? ExternalCalendarTaskSyncRequestStatuses.UnknownOutcome
+                    : ExternalCalendarTaskSyncRequestStatuses.Failed
+                : ExternalCalendarTaskSyncRequestStatuses.Queued;
+            requests.Add(new ExternalCalendarTaskSyncRequest
+            {
+                TaskJournalItemId = taskId,
+                // Source is suppressed by the coordinator; the opposite label targets only the failed provider.
+                SourceProvider = failure.Provider == ExternalCalendarSyncCoordinator.GoogleProvider
+                    ? ExternalCalendarSyncCoordinator.YandexProvider : ExternalCalendarSyncCoordinator.GoogleProvider,
+                AttemptCount = attempt,
+                Status = status,
+                LastError = $"{failure.Provider}: {failure.Kind}",
+                NextAttemptAt = failedAt.Add(ResolveRetryDelay(attempt)),
+                CreatedAt = newest.CreatedAt,
+                UpdatedAt = failedAt,
+            });
+            logger.LogWarning("Calendar dispatch {Status} for task {TaskId}, provider {Provider}, attempt {Attempt}.",
+                status, taskId, failure.Provider, attempt);
+        }
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return true;
+
+        IQueryable<ExternalCalendarTaskSyncRequest> Match(long id, string status, int version) =>
+            requests.Where(row => row.Id == id && row.Status == status && row.AttemptCount == version);
+
+        async Task RemoveCoalescedAsync()
+        {
+            var ids = group.Where(row => row.Id != newest.Id).Select(row => row.Id).ToArray();
+            if (ids.Length > 0)
+                await rows.Where(row => ids.Contains(row.Id) && row.Status == ExternalCalendarTaskSyncRequestStatuses.Queued)
+                    .ExecuteDeleteAsync(cancellationToken);
+        }
+    }
+
+    private async ValueTask<IAsyncDisposable?> TryAcquireTaskLockAsync(int taskId, CancellationToken cancellationToken)
+    {
+        if (db.Database.IsNpgsql())
+        {
+            // A separate physical connection holds only a transaction-scoped advisory lock.
+            // Provider reservations must be committed independently on the work connection.
+            var connectionString = new NpgsqlConnectionStringBuilder(db.Database.GetConnectionString())
+            {
+                Multiplexing = false,
+                ApplicationName = "PayPlanner calendar outbox lock",
+            };
+            var connection = new NpgsqlConnection(connectionString.ConnectionString);
+            try
+            {
+                await connection.OpenAsync(cancellationToken);
+                var transaction = await connection.BeginTransactionAsync(cancellationToken);
+                await using var command = new NpgsqlCommand("SELECT pg_try_advisory_xact_lock(@scope, @task)", connection, transaction);
+                command.Parameters.AddWithValue("scope", AdvisoryLockNamespace);
+                command.Parameters.AddWithValue("task", taskId);
+                if (await command.ExecuteScalarAsync(cancellationToken) is true)
+                    return new PostgresTaskLock(connection, transaction);
+                await transaction.DisposeAsync();
+            }
+            catch
+            {
+                await connection.DisposeAsync();
+                throw;
+            }
+            await connection.DisposeAsync();
+            return null;
+        }
+
+        if (db.Database.ProviderName != "Microsoft.EntityFrameworkCore.Sqlite")
+            throw new NotSupportedException("Calendar task dispatch locking requires PostgreSQL or single-process SQLite.");
+        var stripe = LocalStripes[(int)((uint)taskId % (uint)LocalStripes.Length)];
+        return await stripe.WaitAsync(0, cancellationToken) ? new LocalTaskLock(stripe) : null;
+    }
+
+    private sealed class PostgresTaskLock(NpgsqlConnection connection, NpgsqlTransaction transaction) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            try { await transaction.DisposeAsync(); }
+            finally { await connection.DisposeAsync(); }
+        }
+    }
+
+    private sealed class LocalTaskLock(SemaphoreSlim semaphore) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync()
+        {
+            semaphore.Release();
+            return ValueTask.CompletedTask;
+        }
     }
 
     private static TimeSpan ResolveRetryDelay(int attemptCount)
         => TimeSpan.FromSeconds(Math.Min(300, 5 * Math.Pow(2, Math.Max(0, attemptCount - 1))));
 
-    private static string LimitError(string message)
-        => message.Length <= 2000 ? message : message[..2000];
+
 }
 
 /// <summary>

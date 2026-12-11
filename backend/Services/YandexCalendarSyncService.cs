@@ -1604,18 +1604,54 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
     {
         var link = knownLinks is null
             ? await _db.YandexCalendarTaskLinks.FirstOrDefaultAsync(item =>
-                item.ConnectionId == connection.Id && item.TaskJournalItemId == taskId && item.SyncStatus == "active",
+                item.ConnectionId == connection.Id && item.TaskJournalItemId == taskId,
                 cancellationToken)
             : knownLinks.GetValueOrDefault(taskId);
-        if (link is null || link.SyncStatus != "active")
-        {
-            return;
-        }
+        if (link is null) return;
+        var reservation = CalendarCreateReservation.Parse(link.LastError);
+        if (reservation is null && link.SyncStatus != "active") return;
 
-        var accessToken = await ResolveAccessTokenAsync(connection, cancellationToken);
-        var deleted = string.IsNullOrWhiteSpace(link.YandexEventUrl)
-            ? false
-            : await DeleteYandexEventAsync(accessToken, link.YandexEventUrl, cancellationToken);
+        var deleted = false;
+        if (reservation is { } intent)
+        {
+            try
+            {
+                var calendarId = await _db.YandexCalendarSyncCalendars.AsNoTracking()
+                    .Where(item => item.Id == intent.CalendarId && item.ConnectionId == connection.Id)
+                    .Select(item => item.CalendarUrl).SingleOrDefaultAsync(cancellationToken);
+                if (string.IsNullOrWhiteSpace(calendarId)) throw new CalendarCreateOutcomeUnknownException();
+                var eventUrl = BuildEventUrl(calendarId, intent.EventId);
+                if (!intent.MayCreate)
+                {
+                    // A missing/unrelated resource is not proof of absence after a lost response.
+                    var accessToken = await ResolveAccessTokenAsync(connection, cancellationToken);
+                    var etag = await ReconcileYandexCreateAsync(accessToken, eventUrl, intent.EventId,
+                        connection.Id, taskId, cancellationToken);
+                    using var request = BuildYandexRequest(HttpMethod.Delete, eventUrl, accessToken);
+                    request.Headers.IfMatch.Add(EntityTagHeaderValue.Parse(etag));
+                    using var response = await _httpClientFactory.CreateClient().SendAsync(request, cancellationToken);
+                    // Accepted or multi-status responses do not confirm this exact deletion.
+                    if (response.StatusCode != HttpStatusCode.NoContent)
+                        throw new CalendarCreateOutcomeUnknownException();
+                    deleted = true;
+                }
+
+                // A failed migration can have both an old active link and a reserved new copy.
+                // Keep the old mapping and retry evidence; do not silently orphan either.
+                if (link.SyncStatus == "active" && !string.Equals(link.YandexEventUrl, eventUrl, StringComparison.Ordinal))
+                    throw new CalendarCreateOutcomeUnknownException();
+            }
+            catch (Exception ex) when (ex is not CalendarCreateOutcomeUnknownException
+                && (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested))
+            {
+                throw new CalendarCreateOutcomeUnknownException();
+            }
+        }
+        else
+        {
+            var accessToken = await ResolveAccessTokenAsync(connection, cancellationToken);
+            deleted = string.IsNullOrWhiteSpace(link.YandexEventUrl) ? false : await DeleteYandexEventAsync(accessToken, link.YandexEventUrl, cancellationToken);
+        }
         MarkYandexLinkDeleted(link);
         await AddLogAsync(
             connection.Id,

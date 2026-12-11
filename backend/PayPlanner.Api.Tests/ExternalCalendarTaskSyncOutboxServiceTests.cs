@@ -51,7 +51,7 @@ public sealed class ExternalCalendarTaskSyncOutboxServiceTests
     }
 
     [Fact]
-    public async Task ProcessBatchAsync_OnUnexpectedFailureKeepsOnlyNewestRequestForRetry()
+    public async Task ProcessBatchAsync_QuarantinesUnexpectedOutcomeBeforeRetryingNewerWork()
     {
         await using var db = await CreateContextAsync();
         var task = await CreateTaskAsync(db);
@@ -64,11 +64,106 @@ public sealed class ExternalCalendarTaskSyncOutboxServiceTests
         var processed = await processor.ProcessBatchAsync();
 
         Assert.Equal(1, processed);
-        var request = await db.ExternalCalendarTaskSyncRequests.AsNoTracking().SingleAsync();
+        var request = await db.ExternalCalendarTaskSyncRequests.AsNoTracking()
+            .SingleAsync(row => row.Status == ExternalCalendarTaskSyncRequestStatuses.UnknownOutcome);
         Assert.Equal(1, request.AttemptCount);
-        Assert.Equal(ExternalCalendarTaskSyncRequestStatuses.Queued, request.Status);
         Assert.NotNull(request.LastError);
-        Assert.True(request.NextAttemptAt > DateTime.UtcNow);
+        Assert.Equal(0, await processor.ProcessBatchAsync());
+        Assert.Equal(2, await db.ExternalCalendarTaskSyncRequests.CountAsync());
+    }
+
+    [Theory]
+    [InlineData(false, 1, "queued")]
+    [InlineData(false, 5, "failed")]
+    [InlineData(true, 1, "unknown-outcome")]
+    public async Task ProcessBatchAsync_DistinguishesClaimRecoveryFromUncertainDispatch(
+        bool dispatching, int attempts, string expectedStatus)
+    {
+        await using var db = await CreateContextAsync();
+        var task = await CreateTaskAsync(db);
+        var expired = CreateRequest(task.Id, DateTime.UtcNow.AddMinutes(-10));
+        expired.Status = dispatching
+            ? ExternalCalendarTaskSyncRequestStatuses.Dispatching : ExternalCalendarTaskSyncRequestStatuses.Claimed;
+        expired.AttemptCount = attempts;
+        db.ExternalCalendarTaskSyncRequests.Add(expired);
+        await db.SaveChangesAsync();
+
+        var coordinator = new RecordingCoordinator();
+        var processor = CreateProcessor(db, coordinator);
+        Assert.Equal(1, await processor.ProcessBatchAsync());
+        var recovered = await db.ExternalCalendarTaskSyncRequests.AsNoTracking().SingleOrDefaultAsync();
+        if (expectedStatus == "queued")
+        {
+            Assert.Null(recovered);
+            Assert.Single(coordinator.SyncedTasks);
+        }
+        else
+        {
+            Assert.NotNull(recovered);
+            Assert.Equal(expectedStatus, recovered.Status);
+            Assert.Empty(coordinator.SyncedTasks);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProcessBatchAsync_TwoWorkersDoNotDispatchOneRowTwice(bool expireWhileLive)
+    {
+        await using var shared = new SqliteConnection("DataSource=:memory:");
+        await shared.OpenAsync();
+        var options = new DbContextOptionsBuilder<PaymentContext>().UseSqlite(shared).Options;
+        await using var firstDb = new PaymentContext(options);
+        await using var secondDb = new PaymentContext(options);
+        await firstDb.Database.EnsureCreatedAsync();
+        var task = await CreateTaskAsync(firstDb);
+        firstDb.ExternalCalendarTaskSyncRequests.Add(CreateRequest(task.Id, DateTime.UtcNow.AddSeconds(-1)));
+        await firstDb.SaveChangesAsync();
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = new RecordingCoordinator(onSync: async () => { entered.TrySetResult(); await release.Task; });
+        var second = new RecordingCoordinator();
+        var firstRun = CreateProcessor(firstDb, first).ProcessBatchAsync();
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            if (expireWhileLive)
+                await secondDb.ExternalCalendarTaskSyncRequests.ExecuteUpdateAsync(set => set
+                    .SetProperty(row => row.NextAttemptAt, DateTime.UtcNow.AddSeconds(-1)));
+            await CreateProcessor(secondDb, second).ProcessBatchAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+        var error = await Record.ExceptionAsync(async () => await firstRun);
+        Assert.True(second.SyncedTasks.Count == 0 && error is null,
+            $"Worker dispatches: {first.SyncedTasks.Count}+{second.SyncedTasks.Count}; first completion: {error?.GetType().Name ?? "OK"}");
+    }
+
+    [Fact]
+    public async Task ProcessBatchAsync_DoesNotAcknowledgeAChangedFenceOrNewerWork()
+    {
+        await using var db = await CreateContextAsync();
+        var task = await CreateTaskAsync(db);
+        var original = CreateRequest(task.Id, DateTime.UtcNow.AddSeconds(-1));
+        db.ExternalCalendarTaskSyncRequests.Add(original);
+        await db.SaveChangesAsync();
+
+        var coordinator = new RecordingCoordinator(onSync: async () =>
+        {
+            await db.ExternalCalendarTaskSyncRequests.Where(row => row.Id == original.Id)
+                .ExecuteUpdateAsync(set => set
+                    .SetProperty(row => row.Status, ExternalCalendarTaskSyncRequestStatuses.UnknownOutcome)
+                    .SetProperty(row => row.LastError, "synthetic lost ownership"));
+            await new ExternalCalendarTaskSyncOutbox(db, new ExternalCalendarTaskSyncWakeSignal()).EnqueueAsync(task.Id);
+        });
+        Assert.Equal(0, await CreateProcessor(db, coordinator).ProcessBatchAsync());
+        var requests = await db.ExternalCalendarTaskSyncRequests.AsNoTracking().OrderBy(row => row.Id).ToListAsync();
+        Assert.Equal(2, requests.Count);
+        Assert.Equal(ExternalCalendarTaskSyncRequestStatuses.UnknownOutcome, requests[0].Status);
+        Assert.Equal(ExternalCalendarTaskSyncRequestStatuses.Queued, requests[1].Status);
     }
 
     private static ExternalCalendarTaskSyncOutboxProcessor CreateProcessor(
@@ -118,7 +213,7 @@ public sealed class ExternalCalendarTaskSyncOutboxServiceTests
         return task;
     }
 
-    private sealed class RecordingCoordinator(bool throwOnSync = false) : IExternalCalendarSyncCoordinator
+    private sealed class RecordingCoordinator(bool throwOnSync = false, Func<Task>? onSync = null) : IExternalCalendarSyncCoordinator
     {
         public List<(int TaskId, string SourceProvider)> SyncedTasks { get; } = [];
 
@@ -130,7 +225,7 @@ public sealed class ExternalCalendarTaskSyncOutboxServiceTests
             SyncedTasks.Add((taskId, sourceProvider));
             return throwOnSync
                 ? Task.FromException(new InvalidOperationException("Внешний календарь временно недоступен."))
-                : Task.CompletedTask;
+                : onSync?.Invoke() ?? Task.CompletedTask;
         }
 
         public Task DeleteTaskForConnectedUsersAsync(int taskId, string sourceProvider = "crm", CancellationToken cancellationToken = default)
