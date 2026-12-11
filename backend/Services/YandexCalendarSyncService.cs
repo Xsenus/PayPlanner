@@ -401,6 +401,10 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
     }
 
     public async Task SyncTaskForConnectedUsersAsync(int taskId, CancellationToken cancellationToken = default)
+        => await DispatchTaskForConnectedUsersAsync(taskId, cancellationToken);
+
+    public async Task<CalendarTaskDispatchFailureKind?> DispatchTaskForConnectedUsersAsync(
+        int taskId, CancellationToken cancellationToken = default)
     {
         var task = await _db.TaskJournalItems
             .AsNoTracking()
@@ -408,7 +412,7 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
             .FirstOrDefaultAsync(item => item.Id == taskId, cancellationToken);
         if (task is null)
         {
-            return;
+            return null;
         }
 
         var userIds = await _db.YandexCalendarConnections
@@ -421,6 +425,7 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
             })
             .ToListAsync(cancellationToken);
 
+        CalendarTaskDispatchFailureKind? failure = null;
         foreach (var item in userIds)
         {
             if (!item.IsAdmin && !TaskBelongsToUser(task, item.UserId))
@@ -432,11 +437,14 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
             {
                 await SyncSingleTaskAsync(item.UserId, taskId, cancellationToken);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
+                var kind = ex is OperationCanceledException ? CalendarTaskDispatchFailureKind.Temporary : CalendarTaskDispatchFailure.Classify(ex);
+                if (!failure.HasValue || kind > failure.Value) failure = kind;
                 _logger.LogWarning(ex, "Yandex Calendar task sync failed for task {TaskId} and user {UserId}", taskId, item.UserId);
             }
         }
+        return failure;
     }
 
     public async Task DeleteTaskForConnectedUsersAsync(int taskId, CancellationToken cancellationToken = default)
@@ -888,12 +896,14 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
         YandexImportLinks links)
     {
         var link = links.ByEvent.GetValueOrDefault(yandexEvent.Id);
+        if (CalendarCreateReservation.Parse(link?.LastError) is not null) return false;
         if (link is null && yandexEvent.PayPlannerTaskId is int taskId &&
             links.ByTask.TryGetValue(taskId, out var markedLink))
         {
             link = markedLink;
 
-            if (link?.TaskJournalItem is not null && !CanSyncTaskForConnection(connection, link.TaskJournalItem, visibility))
+            if (CalendarCreateReservation.Parse(link.LastError) is not null) return false;
+            if (link.TaskJournalItem is not null && !CanSyncTaskForConnection(connection, link.TaskJournalItem, visibility))
             {
                 return false;
             }
@@ -1002,7 +1012,8 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
         var native = link?.SyncStatus == "active" && IsNativeYandexLink(link);
         if (native) crmHash = NativeYandexHashPrefix + crmHash;
 
-        if (link is not null
+        var reservation = CalendarCreateReservation.Parse(link?.LastError);
+        if (reservation is null && link is not null
             && string.Equals(link.LastCrmHash, crmHash, StringComparison.Ordinal)
             && string.Equals(link.SyncStatus, "active", StringComparison.Ordinal))
         {
@@ -1014,19 +1025,18 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
             return;
         }
 
-        var eventId = link?.YandexEventId;
-        if (string.IsNullOrWhiteSpace(eventId) || link?.SyncStatus == "detached")
-        {
-            eventId = $"payplanner-task-{task.Id}-{GenerateToken(10)}";
-        }
+        var created = reservation is not null || link is null || string.IsNullOrWhiteSpace(link.YandexEventId)
+            || string.IsNullOrWhiteSpace(link.YandexEventUrl) || link.SyncStatus is "detached" or "deleted";
+        if (reservation is { } reserved && reserved.CalendarId != calendar.Id)
+            throw new CalendarCreateOutcomeUnknownException();
 
-        var eventUrl = link?.SyncStatus == "active" && IsYandexEventInCalendar(calendar.CalendarUrl, link.YandexEventUrl)
+        var eventId = reservation?.EventId ?? link?.YandexEventId;
+        if (string.IsNullOrWhiteSpace(eventId) || (created && reservation is null && link?.SyncStatus is ("detached" or "deleted")))
+            eventId = $"payplanner-task-{task.Id}-{GenerateToken(10)}";
+
+        var eventUrl = !created && link?.SyncStatus == "active" && IsYandexEventInCalendar(calendar.CalendarUrl, link.YandexEventUrl)
             ? link.YandexEventUrl!
             : BuildEventUrl(calendar.CalendarUrl, eventId);
-        var nativeEvent = native ? await PrepareNativeYandexWriteAsync(calendar, link!, accessToken, task, timeZone, cancellationToken) : null;
-        var ics = nativeEvent?.RawIcs ?? BuildIcsEvent(connection, task, externalComments, eventId, crmHash, timeZone);
-        var result = await PutYandexEventAsync(accessToken, eventUrl, ics, link?.SyncStatus == "active" ? link.YandexEtag : null, cancellationToken);
-        var created = link is null || link.SyncStatus == "detached" || string.IsNullOrWhiteSpace(link.YandexEventUrl);
         if (link is null)
         {
             link = new YandexCalendarTaskLink
@@ -1036,10 +1046,63 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
                 TaskJournalItemId = task.Id,
                 YandexCalendarId = calendar.YandexCalendarId,
                 YandexEventId = eventId,
+                YandexEventUrl = eventUrl,
+                SyncStatus = "create-pending",
                 CreatedAt = DateTime.UtcNow,
             };
             _db.YandexCalendarTaskLinks.Add(link);
             logContext?.RememberOwnedEntity(link);
+        }
+
+        var intent = reservation ?? new CalendarCreateReservation(calendar.Id, eventId, true);
+        if (created && intent.MayCreate)
+        {
+            link.LastError = (intent with { MayCreate = false }).ToString();
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+
+        var nativeEvent = native ? await PrepareNativeYandexWriteAsync(calendar, link, accessToken, task, timeZone, cancellationToken) : null;
+        var ics = nativeEvent?.RawIcs ?? BuildIcsEvent(connection, task, externalComments, eventId, crmHash, timeZone);
+        YandexEventWriteResult result;
+        try
+        {
+            result = created && !intent.MayCreate
+                ? await CompleteReservedYandexWriteAsync()
+                : await PutYandexEventAsync(accessToken, eventUrl, ics, link.SyncStatus == "active" ? link.YandexEtag : null,
+                    cancellationToken, createOnly: created);
+        }
+        catch (CalendarProviderHttpException ex) when (created && intent.MayCreate && ex.StatusCode is
+            HttpStatusCode.TooManyRequests or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.BadRequest)
+        {
+            // The request was explicitly rejected. A later attempt may use the same conditional PUT.
+            link.LastError = intent.ToString();
+            await _db.SaveChangesAsync(cancellationToken);
+            throw;
+        }
+        catch (CalendarProviderHttpException ex) when (created && intent.MayCreate && ex.StatusCode is
+            HttpStatusCode.PreconditionFailed or HttpStatusCode.Conflict)
+        {
+            result = await CompleteReservedYandexWriteAsync();
+        }
+        catch (Exception ex) when (created && (ex is HttpRequestException or TimeoutException ||
+            (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested) ||
+            (ex is CalendarProviderHttpException http && CalendarTaskDispatchFailure.IsTemporary(http.StatusCode))))
+        {
+            throw new CalendarCreateOutcomeUnknownException();
+        }
+
+        async Task<YandexEventWriteResult> CompleteReservedYandexWriteAsync()
+        {
+            try
+            {
+                var etag = await ReconcileYandexCreateAsync(accessToken, eventUrl, eventId, connection.Id, task.Id, cancellationToken);
+                return await PutYandexEventAsync(accessToken, eventUrl, ics, etag, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not CalendarCreateOutcomeUnknownException &&
+                (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested))
+            {
+                throw new CalendarCreateOutcomeUnknownException();
+            }
         }
 
         await AddLogAsync(
@@ -1344,7 +1407,7 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
         var payload = await response.Content.ReadAsStringAsync(cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
-            throw new InvalidOperationException(ReadProviderError(payload, response.ReasonPhrase) ?? "Яндекс.Календарь не обновил часовой пояс календаря.");
+            throw new CalendarProviderHttpException(response.StatusCode, ReadProviderError(payload, response.ReasonPhrase) ?? "Яндекс.Календарь не обновил часовой пояс календаря.");
         }
     }
 
@@ -1763,7 +1826,7 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
         var payload = await response.Content.ReadAsStringAsync(cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
-            throw new InvalidOperationException(ReadProviderError(payload, response.ReasonPhrase) ?? "Яндекс не обновил токен календаря.");
+            throw new CalendarProviderHttpException(response.StatusCode, ReadProviderError(payload, response.ReasonPhrase) ?? "Яндекс не обновил токен календаря.");
         }
 
         using var document = JsonDocument.Parse(payload);
@@ -1865,7 +1928,7 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
             var payload = await response.Content.ReadAsStringAsync(cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
-                throw new InvalidOperationException(ReadProviderError(payload, response.ReasonPhrase) ?? "Яндекс.Календарь не создал календарь.");
+                throw new CalendarProviderHttpException(response.StatusCode, ReadProviderError(payload, response.ReasonPhrase) ?? "Яндекс.Календарь не создал календарь.");
             }
         }
 
@@ -1952,7 +2015,7 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
             cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
-            throw new InvalidOperationException(ReadProviderError(response.Payload, response.ReasonPhrase) ?? "Яндекс.Календарь не вернул список календарей.");
+            throw new CalendarProviderHttpException(response.StatusCode, ReadProviderError(response.Payload, response.ReasonPhrase) ?? "Яндекс.Календарь не вернул список календарей.");
         }
 
         return ParseYandexCalendarHome(response.Payload, calendarHomeUrl);
@@ -1964,22 +2027,41 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
         return await SendYandexDeleteAsync(request, cancellationToken);
     }
 
-    private async Task<YandexEventWriteResult> PutYandexEventAsync(string accessToken, string eventUrl, string ics, string? etag, CancellationToken cancellationToken)
+    private async Task<YandexEventWriteResult> PutYandexEventAsync(string accessToken, string eventUrl, string ics, string? etag,
+        CancellationToken cancellationToken, bool createOnly = false)
     {
         using var request = BuildYandexRequest(HttpMethod.Put, eventUrl, accessToken, ics, "text/calendar; charset=utf-8");
-        if (EntityTagHeaderValue.TryParse(etag, out var expectedVersion) && expectedVersion != EntityTagHeaderValue.Any)
+        if (createOnly)
+        {
+            request.Headers.IfNoneMatch.Add(EntityTagHeaderValue.Any);
+        }
+        else if (EntityTagHeaderValue.TryParse(etag, out var expectedVersion) && expectedVersion != EntityTagHeaderValue.Any)
         {
             request.Headers.IfMatch.Add(expectedVersion);
         }
         var client = _httpClientFactory.CreateClient();
         using var response = await client.SendAsync(request, cancellationToken);
-        var payload = await response.Content.ReadAsStringAsync(cancellationToken);
         if (!response.IsSuccessStatusCode)
-        {
-            throw new InvalidOperationException(ReadProviderError(payload, response.ReasonPhrase) ?? "Яндекс.Календарь вернул ошибку при сохранении события.");
-        }
+            throw new CalendarProviderHttpException(response.StatusCode, "Яндекс.Календарь отклонил сохранение события.");
 
         return new YandexEventWriteResult(response.Headers.ETag?.Tag);
+    }
+
+    private async Task<string> ReconcileYandexCreateAsync(string accessToken, string eventUrl, string eventId,
+        int connectionId, int taskId, CancellationToken cancellationToken)
+    {
+        using var request = BuildYandexRequest(HttpMethod.Get, eventUrl, accessToken);
+        using var response = await _httpClientFactory.CreateClient().SendAsync(request, cancellationToken);
+        if (!response.IsSuccessStatusCode || response.Headers.ETag is not { IsWeak: false } etag || etag == EntityTagHeaderValue.Any)
+            throw new CalendarCreateOutcomeUnknownException();
+        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        var properties = ParseYandexEventProperties(body);
+        if (properties.GetValueOrDefault("UID") != eventId ||
+            properties.GetValueOrDefault("X-PAYPLANNER-TASK-ID") != taskId.ToString(CultureInfo.InvariantCulture) ||
+            properties.GetValueOrDefault("X-PAYPLANNER-CONNECTION-ID") != connectionId.ToString(CultureInfo.InvariantCulture) ||
+            string.Equals(properties.GetValueOrDefault("STATUS"), "CANCELLED", StringComparison.OrdinalIgnoreCase))
+            throw new CalendarCreateOutcomeUnknownException();
+        return etag.ToString();
     }
 
     private async Task<bool> DeleteYandexEventAsync(string accessToken, string eventUrl, CancellationToken cancellationToken)
@@ -2142,7 +2224,7 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
             cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
-            throw new InvalidOperationException(ReadProviderError(response.Payload, response.ReasonPhrase) ?? "Яндекс.Календарь не вернул список событий.");
+            throw new CalendarProviderHttpException(response.StatusCode, ReadProviderError(response.Payload, response.ReasonPhrase) ?? "Яндекс.Календарь не вернул список событий.");
         }
 
         return ParseYandexEvents(response.Payload, calendar.CalendarUrl);

@@ -142,11 +142,34 @@ public sealed class ExternalCalendarTaskSyncOutboxProcessor(
             var newest = group.MaxBy(item => item.Id)!;
             try
             {
-                await coordinator.SyncTaskForConnectedUsersAsync(
-                    newest.TaskJournalItemId,
-                    newest.SourceProvider,
-                    cancellationToken);
+                var failures = await coordinator.DispatchTaskForConnectedUsersAsync(
+                    newest.TaskJournalItemId, newest.SourceProvider, cancellationToken);
                 db.ExternalCalendarTaskSyncRequests.RemoveRange(group);
+                foreach (var failure in failures)
+                {
+                    var attempt = newest.AttemptCount + 1;
+                    var failedAt = DateTime.UtcNow;
+                    var status = failure.Kind == CalendarTaskDispatchFailureKind.Permanent || attempt >= MaxAttempts
+                        ? failure.Kind == CalendarTaskDispatchFailureKind.UnknownOutcome
+                            ? ExternalCalendarTaskSyncRequestStatuses.UnknownOutcome
+                            : ExternalCalendarTaskSyncRequestStatuses.Failed
+                        : ExternalCalendarTaskSyncRequestStatuses.Queued;
+                    db.ExternalCalendarTaskSyncRequests.Add(new ExternalCalendarTaskSyncRequest
+                    {
+                        TaskJournalItemId = newest.TaskJournalItemId,
+                        // The source is suppressed by the coordinator; the opposite label targets only the provider that failed.
+                        SourceProvider = failure.Provider == ExternalCalendarSyncCoordinator.GoogleProvider
+                            ? ExternalCalendarSyncCoordinator.YandexProvider : ExternalCalendarSyncCoordinator.GoogleProvider,
+                        AttemptCount = attempt,
+                        Status = status,
+                        LastError = $"{failure.Provider}: {failure.Kind}",
+                        NextAttemptAt = failedAt.Add(ResolveRetryDelay(attempt)),
+                        CreatedAt = newest.CreatedAt,
+                        UpdatedAt = failedAt,
+                    });
+                    logger.LogWarning("Calendar dispatch {Status} for task {TaskId}, provider {Provider}, attempt {Attempt}.",
+                        status, newest.TaskJournalItemId, failure.Provider, attempt);
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

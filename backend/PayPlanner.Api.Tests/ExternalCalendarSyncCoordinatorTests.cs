@@ -246,6 +246,45 @@ public sealed class ExternalCalendarSyncCoordinatorTests
         Assert.False(yandexConnection.SyncEnabled);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task Outbox_PreservesSuccessfulProviderAndKeepsOnlyFailedTarget(bool googleFails, bool permanent)
+    {
+        await using var db = await CreateContextAsync();
+        var task = new TaskJournalItem
+        {
+            Title = "Проверка календарной очереди", AuthorName = "Автор", AssigneeName = "Исполнитель",
+            ObjectName = "Тест", Status = "new", DueAt = DateTime.UtcNow.AddHours(1),
+        };
+        db.TaskJournalItems.Add(task);
+        await db.SaveChangesAsync();
+        var code = permanent ? System.Net.HttpStatusCode.Forbidden : System.Net.HttpStatusCode.ServiceUnavailable;
+        var google = new FakeGoogleCalendarSyncService { FailNextSyncWithStatus = googleFails ? code : null };
+        var yandex = new FakeYandexCalendarSyncService { FailNextSyncWithStatus = googleFails ? null : code };
+        var processor = new ExternalCalendarTaskSyncOutboxProcessor(db, CreateCoordinator(google, yandex),
+            new ConfigurationBuilder().AddInMemoryCollection().Build(), NullLogger<ExternalCalendarTaskSyncOutboxProcessor>.Instance);
+
+        await new ExternalCalendarTaskSyncOutbox(db, new ExternalCalendarTaskSyncWakeSignal()).EnqueueAsync(task.Id);
+        Assert.Equal(1, await processor.ProcessBatchAsync());
+        Assert.Single(google.SyncedTaskIds);
+        Assert.Single(yandex.SyncedTaskIds);
+        var retry = await db.ExternalCalendarTaskSyncRequests.SingleAsync();
+        Assert.Equal(googleFails ? ExternalCalendarSyncCoordinator.YandexProvider : ExternalCalendarSyncCoordinator.GoogleProvider,
+            retry.SourceProvider);
+        Assert.Equal(1, retry.AttemptCount);
+        Assert.Equal(permanent ? "failed" : "queued", retry.Status);
+        retry.NextAttemptAt = DateTime.UtcNow.AddSeconds(-1);
+        await db.SaveChangesAsync();
+
+        Assert.Equal(permanent ? 0 : 1, await processor.ProcessBatchAsync());
+        Assert.Equal(!permanent && googleFails ? 2 : 1, google.SyncedTaskIds.Count);
+        Assert.Equal(!permanent && !googleFails ? 2 : 1, yandex.SyncedTaskIds.Count);
+        Assert.Equal(permanent ? 1 : 0, await db.ExternalCalendarTaskSyncRequests.CountAsync());
+    }
+
     private static ExternalCalendarSyncCoordinator CreateCoordinator(
         IGoogleCalendarSyncService google,
         IYandexCalendarSyncService yandex,
@@ -304,6 +343,7 @@ public sealed class ExternalCalendarSyncCoordinatorTests
         public List<int> DeletedTaskIds { get; } = [];
         public List<int> CleanedUserIds { get; } = [];
         public bool FailSync { get; set; }
+        public System.Net.HttpStatusCode? FailNextSyncWithStatus { get; set; }
         public bool FailDelete { get; set; }
         public bool FailCleanup { get; set; }
 
@@ -334,6 +374,11 @@ public sealed class ExternalCalendarSyncCoordinatorTests
         public Task SyncTaskForConnectedUsersAsync(int taskId, CancellationToken cancellationToken = default)
         {
             SyncedTaskIds.Add(taskId);
+            if (FailNextSyncWithStatus is { } code)
+            {
+                FailNextSyncWithStatus = null;
+                throw new HttpRequestException("Synthetic provider error", null, code);
+            }
             if (FailSync)
             {
                 throw new InvalidOperationException("GoogleCalendarSyncFailed");
@@ -377,6 +422,7 @@ public sealed class ExternalCalendarSyncCoordinatorTests
         public List<int> DeletedTaskIds { get; } = [];
         public List<int> CleanedUserIds { get; } = [];
         public bool FailSync { get; set; }
+        public System.Net.HttpStatusCode? FailNextSyncWithStatus { get; set; }
         public bool FailDelete { get; set; }
         public bool FailCleanup { get; set; }
 
@@ -407,6 +453,11 @@ public sealed class ExternalCalendarSyncCoordinatorTests
         public Task SyncTaskForConnectedUsersAsync(int taskId, CancellationToken cancellationToken = default)
         {
             SyncedTaskIds.Add(taskId);
+            if (FailNextSyncWithStatus is { } code)
+            {
+                FailNextSyncWithStatus = null;
+                throw new HttpRequestException("Synthetic provider error", null, code);
+            }
             if (FailSync)
             {
                 throw new InvalidOperationException("YandexCalendarSyncFailed");
