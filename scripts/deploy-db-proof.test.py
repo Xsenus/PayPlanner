@@ -1000,12 +1000,17 @@ class InstalledAndreyTests(unittest.TestCase):
         tables = proof.unified_existing_tables(delta)
         self.assertTrue(set(self.before['unifiedProjectionColumns']).issubset(tables))
         for table in set(tables) - set(self.before['unifiedProjectionColumns']):
-            self.before['unifiedProjectionColumns'][table] = ['Id']
+            existing = [column['name'] for column in self.before['schemaColumns'] if column['table'] == table]
+            if not existing:
+                self.before['schemaColumns'].append(dict(table=table, name='Id'))
+            self.before['unifiedProjectionColumns'][table] = existing or ['Id']
             self.before['unifiedFingerprints'].append(dict(table=table, count=1, hash='e'*32))
-            self.before['schemaColumns'].append(dict(table=table, name='Id'))
+        self.assertEqual(self.before['unifiedProjectionColumns']['InternalChatMessages'],
+                         self.before['chatProjectionColumns']['InternalChatMessages'])
         self.assertEqual(proof.unified_added_columns(delta),
-                         [('StorageCapacityReservations', 'SignatureSnapshotAttemptHash')])
-        self.before['unifiedNewColumnCounts'] = {'StorageCapacityReservations.SignatureSnapshotAttemptHash': None}
+                         [('StorageCapacityReservations', 'SignatureSnapshotAttemptHash'), ('InternalChatMessages', 'CaseIdAtPublication')])
+        self.before['unifiedNewColumnCounts'] = {'InternalChatMessages.CaseIdAtPublication': None,
+                                                  'StorageCapacityReservations.SignatureSnapshotAttemptHash': None}
         self.before['unifiedNewTableCounts'] = dict.fromkeys(proof.unified_new_tables(delta))
         self.assertEqual(set(self.before['unifiedNewTableCounts']),
                          {'CaseJournalEntries', 'CaseJournalRevisions', 'CaseYandexFolderBindings', 'TaskDeletionSmsIntents',
@@ -1047,6 +1052,7 @@ class InstalledAndreyTests(unittest.TestCase):
             for mutate, error in [
                 (lambda p: p['unifiedFingerprints'][-1].update(hash='0'*32), 'Existing client balances'),
                 (lambda p: p['unifiedNewTableCounts'].update(CaseJournalEntries=1), 'Unexpected data'),
+                (lambda p: p['unifiedNewColumnCounts'].update({'InternalChatMessages.CaseIdAtPublication': 1}), 'Unexpected data'),
                 (lambda p: p['unifiedNewColumnCounts'].update({'StorageCapacityReservations.SignatureSnapshotAttemptHash': 1}), 'Unexpected data'),
                 (lambda p: p['schemaObjects']['indexes'].pop(), 'Unexpected migration schema'),
                 (lambda p: p['migrationRows'][-1].update(ProductVersion='0.0.0'), 'Unexpected migration schema'),
