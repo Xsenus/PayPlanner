@@ -31,6 +31,7 @@ public sealed class StorageCapacityReservationMigrationTests
         Assert.Equal(objectId, preserved.ObjectId);
         Assert.Equal(7, preserved.Bytes);
         Assert.Equal(StorageCapacityReservationStatuses.Pending, preserved.Status);
+        Assert.Null(preserved.SignatureSnapshotAttemptHash);
         Assert.False(db.Database.HasPendingModelChanges());
     }
 
@@ -212,5 +213,32 @@ public sealed class StorageCapacityReservationMigrationTests
         await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
         db.Entry(invalid).State = EntityState.Detached;
         Assert.Single(await db.StorageCapacityReservations.AsNoTracking().ToArrayAsync());
+
+        var released = MakeReleased("snapshot-active");
+        db.StorageCapacityReservations.Add(released);
+        await db.SaveChangesAsync();
+        var duplicate = MakeReleased("snapshot-duplicate");
+        db.StorageCapacityReservations.Add(duplicate);
+        await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+        db.Entry(duplicate).State = EntityState.Detached;
+        released.SignatureSnapshotAttemptHash = null;
+        await db.SaveChangesAsync();
+        db.StorageCapacityReservations.Add(duplicate);
+        await db.SaveChangesAsync();
+        Assert.Equal(3, await db.StorageCapacityReservations.CountAsync());
+
+        static StorageCapacityReservation MakeReleased(string key) => new()
+        {
+            IdempotencyKey = key,
+            ResourceKey = "legacy-local:esign-current",
+            GroupId = "test-group",
+            BindingHash = new string('a', 64),
+            Status = StorageCapacityReservationStatuses.Released,
+            Bytes = 3,
+            ObjectId = Guid.NewGuid(),
+            LocalLocator = "owned/snapshot.pdf",
+            ReleasedAt = DateTime.UtcNow,
+            SignatureSnapshotAttemptHash = new string('c', 64)
+        };
     }
 }

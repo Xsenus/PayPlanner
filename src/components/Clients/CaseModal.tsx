@@ -17,9 +17,11 @@ import { useAuth } from '../../contexts/AuthContext';
 import { captureAuthSessionIdentity } from '../../services/authService';
 import { useDictionarySnapshot } from '../../hooks/useDictionarySnapshot';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { isCaseDocumentAccessDenied } from '../../utils/caseDocumentAccess';
 import { useDialog } from '../../hooks/useDialog';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { useDocumentDeliveryOwner, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
+import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
 import { awaitOwnedUiResult, StaleUiOperationError } from '../../utils/StaleUiOperationError';
 import { apiService, type ContactDirectoryItemDto } from '../../services/api';
 import { formatCurrencySmart } from '../../utils/formatters';
@@ -290,15 +292,21 @@ export function CaseModal({
   const deleteConfirmation = useRef<AbortController | null>(null);
   const activityPrompt = useRef<AbortController | null>(null);
   const fileDownload = useRef<AbortController | null>(null);
+  const templateGenerationRequest = useRef<AbortController | null>(null);
   const currentCourtState = useRef({ strategy: caseData.strategy, hearing: caseData.nextHearingAt, status: caseData.status });
   currentCourtState.current = { strategy: caseData.strategy, hearing: caseData.nextHearingAt, status: caseData.status };
   const handleClose = () => {
     if (!isOpen || !caseActionOwner.capture()) return;
-    caseActionOwner.invalidate(); setReadClosed(true); deleteConfirmation.current?.abort(); activityPrompt.current?.abort(); fileDownload.current?.abort(); onClose();
+    caseActionOwner.invalidate(); setReadClosed(true); deleteConfirmation.current?.abort(); activityPrompt.current?.abort(); fileDownload.current?.abort();
+    templateGenerationRequest.current?.abort();
+    onClose();
   };
   const trapFocus = useModalFocusTrap(modalRef, isOpen, handleClose, titleInputRef);
   useEffect(() => {
-    return () => { deleteConfirmation.current?.abort(); activityPrompt.current?.abort(); fileDownload.current?.abort(); };
+    return () => {
+      deleteConfirmation.current?.abort(); activityPrompt.current?.abort(); fileDownload.current?.abort();
+      templateGenerationRequest.current?.abort();
+    };
   }, [caseActionOwner.scope]);
   const fallbackTimeZone = useMemo(() => normalizeUserTimeZoneId(), []);
   const [timeZoneState, setTimeZoneState] = useState({ scope: caseActionOwner.scope, value: fallbackTimeZone });
@@ -369,9 +377,9 @@ export function CaseModal({
   const confirmingNextHearing = caseActionOwner.kind === 'confirm-hearing';
   const documentsSaving = caseActionOwner.kind?.startsWith('document:') ?? false;
   const [uploadRevision, setUploadRevision] = useState(0);
-  const [documentActionError, setDocumentActionError] = useState<{ owner: DocumentDeliveryRead; message: string } | null>(null);
-  const setDocumentsError = useCallback((message: string | null) => {
-    const owner = captureCaseOwner(); if (owner) setDocumentActionError(message ? { owner, message } : null);
+  const [documentActionError, setDocumentActionError] = useState<{ owner: DocumentDeliveryRead; message: string; canRefresh: boolean } | null>(null);
+  const setDocumentsError = useCallback((message: string | null, canRefresh = false) => {
+    const owner = captureCaseOwner(); if (owner) setDocumentActionError(message ? { owner, message, canRefresh } : null);
   }, [captureCaseOwner]);
   const [documentType, setDocumentType] = useState(DOCUMENT_TYPE_OPTIONS[0]);
   const [documentStatus, setDocumentStatus] = useState(DOCUMENT_STATUS_OPTIONS[0]);
@@ -524,29 +532,42 @@ export function CaseModal({
   const loadDocuments = useCallback((signal: AbortSignal) => {
     const sequence = ++documentReadSequence.current;
     return readOwned(signal, async () => {
-      const rows = await apiService.getCaseDocuments(caseData.id, signal);
+      const rows = await awaitAbortableRequest(new AbortController(),
+        (requestSignal) => apiService.getCaseDocuments(caseData.id, requestSignal), 10_000,
+        'Истекло время ожидания списка файлов дела.', signal,
+      );
       if (sequence !== documentReadSequence.current) throw new StaleUiOperationError();
       return validateDocumentRows(rows);
     });
   }, [caseData.id, readOwned, validateDocumentRows]);
-  const documentRead = useDictionarySnapshot(loadDocuments, EMPTY_CASE_DOCUMENTS, { enabled: readEnabled, ownerScope: caseActionOwner.scope }, false);
+  const documentRead = useDictionarySnapshot(loadDocuments, EMPTY_CASE_DOCUMENTS, {
+    enabled: readEnabled, ownerScope: caseActionOwner.scope, isAccessDenied: isCaseDocumentAccessDenied,
+  }, false);
   const caseDocuments = documentRead.value;
   const documentsLoading = documentRead.loading;
-  const documentFailure = documentActionError?.owner.isCurrent() ? documentActionError.message : documentRead.error;
+  const visibleDocumentActionError = documentActionError?.owner.isCurrent() ? documentActionError : null;
+  const documentFailure = visibleDocumentActionError?.message ?? documentRead.error;
   const documentsError = documentFailure ? extractDisplayErrorMessage(documentFailure, 'Не удалось загрузить файлы дела.') : null;
   const refreshDocuments = documentRead.refresh;
   const updateDocuments = documentRead.updateValue;
-  const setCaseDocuments = useCallback((rows: ClientCaseDocument[]) => {
-    if (captureCaseOwner()) updateDocuments(() => rows);
-  }, [captureCaseOwner, updateDocuments]);
-
   const publishDocumentRead = useCallback(async (signal: AbortSignal) => {
     const owner = captureCaseOwner(); if (!owner) throw new StaleUiOperationError();
-    const sequence = ++documentReadSequence.current;
-    const rows = await awaitOwnedUiResult(() => apiService.getCaseDocuments(caseData.id, signal),
-      () => owner.isCurrent() && !signal.aborted && documentReadSequence.current === sequence);
-    setCaseDocuments(validateDocumentRows(rows));
-  }, [captureCaseOwner, caseData.id, setCaseDocuments, validateDocumentRows]);
+    const sequence = documentReadSequence.current;
+    const current = () => owner.isCurrent() && !signal.aborted && documentReadSequence.current === sequence;
+    try {
+      const rows = await awaitOwnedUiResult(() => apiService.getCaseDocuments(caseData.id, signal), current);
+      const documents = validateDocumentRows(rows);
+      documentReadSequence.current++;
+      updateDocuments(() => documents);
+    } catch (error) {
+      if (current() && isCaseDocumentAccessDenied(error)) {
+        documentReadSequence.current++;
+        setDocumentsError(null);
+        updateDocuments(() => EMPTY_CASE_DOCUMENTS, 'Нет доступа к файлам дела.');
+      }
+      throw error;
+    }
+  }, [captureCaseOwner, caseData.id, setDocumentsError, updateDocuments, validateDocumentRows]);
 
   const loadTemplates = useCallback((signal: AbortSignal) => readOwned(signal, async () => {
     const rows = await apiService.getCaseDocumentTemplates({ signal });
@@ -859,13 +880,31 @@ export function CaseModal({
       await awaitOwnedUiResult(refreshDocuments, isCurrent);
     }, true);
   };
-  const handleGenerateDocumentTemplate = async () => {
+  const handleGenerateDocumentTemplate = async (refreshOnly = false) => {
     if (!canStartFileAction()) return;
-    await runDocumentAction('generate', async isCurrent => {
-      const template = availableDocumentTemplates.find(item => item.key === documentTemplateKey);
-      if (!template) throw new Error('Выберите доступный шаблон документа для типа этого дела.');
-      await awaitOwnedUiResult(() => apiService.generateCaseDocumentTemplate(caseData.id, { templateKey: template.key, documentType: template.documentType, status: documentStatus }), isCurrent);
-      await awaitOwnedUiResult(refreshDocuments, isCurrent);
+    await runDocumentAction(refreshOnly ? 'refresh' : 'generate', async isCurrent => {
+      const controller = new AbortController();
+      templateGenerationRequest.current = controller;
+      try {
+        if (!refreshOnly) {
+          const template = availableDocumentTemplates.find(item => item.key === documentTemplateKey);
+          if (!template) throw new Error('Выберите доступный шаблон документа для типа этого дела.');
+          await awaitOwnedUiResult(() => awaitAbortableRequest(controller,
+            (signal) => apiService.generateCaseDocumentTemplate(caseData.id, {
+              templateKey: template.key, documentType: template.documentType, status: documentStatus,
+            }, signal), 30_000, 'Формирование документа не подтвердилось. Проверьте состояние загрузок.',
+          ), isCurrent);
+        }
+        const refreshMessage = 'Документ сформирован. Список файлов пока не обновился.';
+        try {
+          await awaitAbortableRequest(controller, publishDocumentRead, 10_000, refreshMessage);
+        } catch (error) {
+          if (!isCurrent() || error instanceof StaleUiOperationError) return;
+          if (!isCaseDocumentAccessDenied(error)) setDocumentsError(refreshMessage, true);
+        }
+      } finally {
+        if (templateGenerationRequest.current === controller) templateGenerationRequest.current = null;
+      }
     }, true);
   };
   const handleDownloadDocument = async (document: ClientCaseDocument) => {
@@ -874,7 +913,10 @@ export function CaseModal({
       requireCurrentDocument(document);
       const controller = new AbortController(); fileDownload.current = controller;
       try {
-        const result = await awaitOwnedUiResult(() => apiService.downloadCaseDocument(caseData.id, document.id, { signal: controller.signal }), isCurrent);
+        const result = await awaitOwnedUiResult(() => awaitAbortableRequest(controller,
+          (signal) => apiService.downloadCaseDocument(caseData.id, document.id, { signal }),
+          120_000, 'Не удалось дождаться скачивания документа. Повторите попытку.',
+        ), isCurrent);
         requireCurrentDocument(document);
         downloadBlob(result.blob, result.fileName || document.originalFileName);
       } finally {
@@ -1752,7 +1794,7 @@ export function CaseModal({
               onChange={(e) => setExecutiveWritReceivedAt(e.target.value)}
               disabled={saving}
             />
-            <div className="mt-2"><ExecutiveWritDocumentUpload actionOwner={caseActionOwner} caseId={caseData.id} canUpload={allowEdit} documents={caseDocuments} onUploaded={refreshDocuments} onAttemptSettled={() => { if (captureCaseOwner()) setUploadRevision((value) => value + 1); }} /></div>
+            <div className="mt-2"><ExecutiveWritDocumentUpload actionOwner={caseActionOwner} caseId={caseData.id} canUpload={allowEdit} documents={caseDocuments} onUploaded={publishDocumentRead} onAttemptSettled={() => { if (captureCaseOwner()) setUploadRevision((value) => value + 1); }} /></div>
           </div>
 
           <div className="rounded-lg border border-blue-100 bg-blue-50/40 p-3">
@@ -1895,8 +1937,19 @@ export function CaseModal({
             </div>
 
             {documentsError && (
-              <div className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+              <div role="alert" className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
                 {documentsError}
+                {visibleDocumentActionError?.canRefresh && (
+                  <button type="button" onClick={() => void handleGenerateDocumentTemplate(true)} disabled={saving} className="ml-2 font-semibold underline">
+                    Обновить список файлов
+                  </button>
+                )}
+                {!visibleDocumentActionError && documentRead.error && (
+                  <button type="button" onClick={() => void refreshDocuments()} disabled={saving || documentsSaving}
+                    className="ml-2 font-semibold underline">
+                    Обновить список файлов
+                  </button>
+                )}
               </div>
             )}
 
@@ -1907,7 +1960,8 @@ export function CaseModal({
             ) : documentsLoading ? (
               <div className="text-sm text-gray-500 bg-white border border-dashed rounded-lg px-3 py-4">Загружаем файлы...</div>
             ) : caseDocuments.length === 0 ? (
-              <div className="text-sm text-gray-500 bg-white border border-dashed rounded-lg px-3 py-4">Файлы по делу еще не добавлены.</div>
+              documentRead.error ? null
+                : <div className="text-sm text-gray-500 bg-white border border-dashed rounded-lg px-3 py-4">Файлы по делу еще не добавлены.</div>
             ) : (
               <div className="space-y-2">
                 {caseDocuments.map((document) => (

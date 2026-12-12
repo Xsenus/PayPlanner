@@ -104,7 +104,7 @@ public sealed class NotificationDeliveryRetentionService : BackgroundService
         await _runLock.WaitAsync(cancellationToken);
         try
         {
-            var deleted = await DeleteExpiredDeliveriesAsync(settings, cancellationToken);
+            var deleted = await DeleteExpiredRecordsAsync(settings, cancellationToken);
             await RecordSuccessAsync(
                 startedAt,
                 deleted,
@@ -135,7 +135,7 @@ public sealed class NotificationDeliveryRetentionService : BackgroundService
             .CountAsync(cancellationToken);
     }
 
-    private async Task<int> DeleteExpiredDeliveriesAsync(
+    private async Task<int> DeleteExpiredRecordsAsync(
         NotificationDeliveryRetentionSettings settings,
         CancellationToken cancellationToken)
     {
@@ -143,20 +143,45 @@ public sealed class NotificationDeliveryRetentionService : BackgroundService
         var context = scope.ServiceProvider.GetRequiredService<PaymentContext>();
         var sqliteMaintenanceService = scope.ServiceProvider.GetService<ISqliteMaintenanceService>();
         var cutoff = DateTime.UtcNow.AddDays(-settings.RetentionDays);
-        var deleted = await BuildExpiredDeliveryQuery(context, cutoff)
-            .OrderBy(item => item.CreatedAt)
-            .ThenBy(item => item.Id)
-            .Take(settings.BatchSize)
-            .ExecuteDeleteAsync(cancellationToken);
+        int deleted;
+        int deletedSmsIntents;
+        await using (var transaction = await context.Database.BeginTransactionAsync(cancellationToken))
+        {
+            deleted = await BuildExpiredDeliveryQuery(context, cutoff)
+                .OrderBy(item => item.CreatedAt)
+                .ThenBy(item => item.Id)
+                .Take(settings.BatchSize)
+                .ExecuteDeleteAsync(cancellationToken);
+            deletedSmsIntents = await context.TaskDeletionSmsIntents
+                .Where(item => item.CompletedAt < cutoff && item.BlockedAt == null
+                    && item.ProtectedMessage == null && item.LeaseToken == null && item.LeaseUntil == null
+                    && !context.NotificationDeliveries.Any(delivery => delivery.EventKey == item.EventKey
+                        && delivery.RecipientUserId == item.RecipientUserId
+                        && delivery.Channel == NotificationChannels.Sms
+                        && delivery.Status == NotificationDeliveryStatus.Pending))
+                .OrderBy(item => item.CompletedAt)
+                .ThenBy(item => item.Id)
+                .Take(settings.BatchSize)
+                .ExecuteDeleteAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
 
-        if (deleted > 0)
+        if (deleted > 0 || deletedSmsIntents > 0)
         {
             await (sqliteMaintenanceService?.CheckpointAsync(cancellationToken) ?? Task.CompletedTask);
+        }
+        if (deleted > 0)
+        {
             _logger.LogInformation(
                 "Deleted {Deleted} notification delivery technical logs older than {CutoffUtc} (retention {RetentionDays} days).",
                 deleted,
                 cutoff,
                 settings.RetentionDays);
+        }
+        if (deletedSmsIntents > 0)
+        {
+            _logger.LogInformation(
+                "Deleted {Deleted} completed task deletion SMS intents older than {CutoffUtc}.", deletedSmsIntents, cutoff);
         }
 
         return deleted;

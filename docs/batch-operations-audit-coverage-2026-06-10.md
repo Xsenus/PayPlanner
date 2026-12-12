@@ -1,3 +1,70 @@
+## Публикация сформированных документов
+
+- `backend/Services/Storage/ManagedCaseDocumentUploadService.cs:606`, `backend/Services/Storage/ManagedCaseDocumentUploadService.cs:627` — удерживают дело и текущую привязку папки на время проверки и публикации.
+- `backend/Services/Storage/ManagedCaseDocumentUploadService.cs:657`, `backend/Services/Storage/ManagedCaseDocumentUploadService.cs:664` — связывают подтверждённый объект и результат попытки с опубликованным документом в одной транзакции.
+- `backend/Services/Storage/StorageObjectService.cs:369`, `backend/Services/Storage/StorageObjectService.cs:679`, `backend/Services/Storage/StorageObjectService.cs:716`, `backend/Services/Storage/StorageObjectService.cs:752` — актуальные позиции условных обновлений привязки, объекта и реплик.
+- `backend/Services/Storage/StorageStageCapacityService.cs:193`, `backend/Services/Storage/StorageStageCapacityService.cs:213`, `backend/Services/Storage/StorageStageCapacityService.cs:348`, `backend/Services/Storage/StorageStageCapacityService.cs:679` — актуальные позиции регистрации писателя, сверки размера и освобождения резерва.
+
+## Привязанные папки Яндекс.Диска
+
+В кандидате задокументировано операций — 222. При работе с папкой дела условные обновления удерживают строки попытки, привязки, объекта и квоты, фиксируют подтверждение байтов и результат обработки. Перед публикацией сервер заново проверяет права и версию привязки. Документ и связь с хранилищем сохраняются вместе с историей дела.
+
+Актуальные позиции изменённых операций:
+
+- `backend/Controllers/V2/CasesV2Controller.cs:5560`
+- `backend/Controllers/V2/CasesV2Controller.cs:5800`
+- `backend/Controllers/V2/CasesV2Controller.cs:5969`
+- `backend/Data/PaymentContext.cs:5308`
+- `backend/Data/PaymentContext.cs:5311`
+- `backend/Data/PaymentContext.cs:5319`
+- `backend/Services/Storage/ManagedCaseDocumentUploadService.cs:564`
+- `backend/Services/Storage/ManagedCaseDocumentUploadService.cs:615`
+- `backend/Services/Storage/ManagedCaseDocumentUploadService.cs:622`
+- `backend/Services/Storage/StorageCapacityAdmission.cs:195`
+- `backend/Services/Storage/StorageCapacityAdmission.cs:202`
+- `backend/Services/Storage/StorageObjectService.cs:370`
+- `backend/Services/Storage/StorageObjectService.cs:676`
+- `backend/Services/Storage/StorageObjectService.cs:713`
+- `backend/Services/Storage/StorageObjectService.cs:749`
+- `backend/Services/Storage/StorageOperationProcessor.cs:224`
+- `backend/Services/Storage/StorageOperationProcessor.cs:278`
+- `backend/Services/Storage/StorageOperationProcessor.cs:313`
+- `backend/Services/Storage/StorageOperationProcessor.cs:414`
+- `backend/Services/Storage/StorageOperationProcessor.cs:418`
+- `backend/Services/Storage/StorageOperationProcessor.cs:425`
+- `backend/Services/Storage/StorageOperationProcessor.cs:430`
+- `backend/Services/Storage/StorageOperationProcessor.cs:431`
+- `backend/Services/Storage/StorageOperationProcessor.cs:747`
+- `backend/Services/Storage/StorageOperationProcessor.cs:755`
+- `backend/Services/Storage/StorageOperationProcessor.cs:768`
+- `backend/Services/Storage/StorageOperationProcessor.cs:778`
+- `backend/Services/Storage/StorageOperationProcessor.cs:796`
+- `backend/Services/Storage/StorageOperationProcessor.cs:810`
+- `backend/Services/Storage/StorageOperationProcessor.cs:813`
+- `backend/Services/Storage/StorageOperationProcessor.cs:829`
+- `backend/Services/Storage/StorageOperationProcessor.cs:984`
+- `backend/Services/Storage/StorageReconciliationService.cs:246`
+- `backend/Services/Storage/StorageReconciliationService.cs:260`
+
+
+## Очередь SMS об удалении задач
+
+Условные обновления фиксируют аренду, список отправителей и продвижение очереди. Запись допуска SMS и продвижение позиции сохраняются в одной транзакции. Сверка статуса применяет только актуальный ответ для той же доставки. Очистка удаляет завершённые записи после истечения срока хранения. Остальные позиции изменились при объединении веток.
+
+- `backend/Controllers/TasksController.cs:6334` удерживает строку задачи перед повторной проверкой полномочий и удалением.
+- `backend/Data/PaymentContext.cs:5330` удерживает строки удаляемых сотрудников до остановки их таймеров.
+- `backend/Data/PaymentContext.cs:5333` завершает активные таймеры удаляемых сотрудников.
+- `backend/Data/PaymentContext.cs:5341` завершает активные таймеры закрытых задач и сотрудников, чей доступ отозван.
+- `backend/Services/Notifications/NotificationDeliveryRetentionService.cs:154`
+- `backend/Services/Notifications/NotificationDeliveryRetentionService.cs:165`
+- `backend/Services/Notifications/NotificationService.TaskDeletionSms.cs:146`
+- `backend/Services/Notifications/NotificationService.TaskDeletionSms.cs:246`
+- `backend/Services/Notifications/NotificationService.TaskDeletionSms.cs:255`
+- `backend/Services/Notifications/NotificationService.TaskDeletionSms.cs:262`
+- `backend/Services/Notifications/NotificationService.TaskDeletionSms.cs:91`
+- `backend/Services/Notifications/SmsDeliveryStatusReconciliationService.cs:231`
+- `backend/Services/Notifications/SmsDeliveryStatusReconciliationService.cs:240`
+
 ## Инвентаризация выпуска от 4 декабря 2026
 
 Проверка охватывает 200 операций. Две добавленные операции обслуживают списки в счётчиках меню.
@@ -21,7 +88,7 @@
 - `backend/Controllers/TasksController.cs:5627`
 - `backend/Controllers/TasksController.cs:5858`
 - `backend/Controllers/TasksController.cs:6024`
-- `backend/Controllers/TasksController.cs:6323`
+- `backend/Controllers/TasksController.cs:6334`
 
 ## Инвентаризация выпуска от 3 декабря 2026
 
@@ -72,7 +139,7 @@
 
 ## Инвентаризация выпуска от 2 декабря 2026
 
-Проверка охватывает 194 операции. Технические блокировки денежного журнала и банковского импорта удерживают существующие счета до проверки доступа. Обновления интервалов завершают учёт времени при удалении сотрудника или закрытии задачи.
+Проверка текущей версии охватывает 196 операций. Технические блокировки денежного журнала и банковского импорта удерживают существующие счета до проверки доступа. Обновления интервалов завершают учёт времени при удалении сотрудника или закрытии задачи.
 
 - `backend/Controllers/MoneyOperationsController.cs:1954`
 - `backend/Data/PaymentContext.cs:5280`
@@ -99,6 +166,23 @@
 - `backend/Services/Clients/TerminationRefundControl.cs:206`
 - `backend/Services/Clients/TerminationRefundControl.cs:232`
 
+## Актуальные позиции операций подготовки PDF подписи
+
+Условный UPDATE атомарно сохраняет ключ повторной подготовки подписи и связывает подтверждённый исходный PDF с приватным каталогом до переноса. Второй условный UPDATE снимает этот ключ после подтверждённого отката собственной новой подготовки и проверки неизменности файла. Обе операции сверяют исходную запись и квитанцию. Регистрация документа и её аудит сохраняются в штатной транзакции.
+
+- `backend/Data/PaymentContext.cs:5283`
+- `backend/Data/PaymentContext.cs:5286`
+- `backend/Data/PaymentContext.cs:5294`
+- `backend/Services/ElectronicSignatureService.cs:555`
+- `backend/Services/ElectronicSignatureService.cs:769`
+- `backend/Services/Storage/StorageStageCapacityService.SignatureSnapshots.cs:91`
+- `backend/Services/Storage/StorageStageCapacityService.SignatureSnapshots.cs:129`
+- `backend/Services/Storage/StorageStageCapacityService.SignatureSnapshots.cs:140` — удерживает запись снимка на время регистрации конверта. Транзакция сохраняет конверт и историю вместе, а подтверждённый снимок под опубликованным конвертом сохраняется.
+- `backend/Services/Storage/StorageStageCapacityService.cs:188`
+- `backend/Services/Storage/StorageStageCapacityService.cs:208`
+- `backend/Services/Storage/StorageStageCapacityService.cs:343`
+- `backend/Services/Storage/StorageStageCapacityService.cs:662`
+
 ## Дополнение к инвентаризации ветки расторжения от 1 декабря 2026
 
 В ветке 183 массовые операции. Повторная отправка актов и запись результата обновляют только текущую попытку по её ключу и состоянию. Задачи по подписи завершаются при получении подписанного экземпляра, разногласий или при закрытии договора по решению руководителя с приложенной перепиской. При подтверждении согласованного объёма работ закрывается открытая задача по этому спору в той же транзакции, что и решение с версией файла и записью в журнале. При записи протокола ссылки на файлы и событие аудита сохраняются в одной транзакции. Письменный отказ фиксируется со своим событием аудита.
@@ -112,9 +196,9 @@
 - `backend/Controllers/MoneyOperationsController.cs:1952`
 - `backend/Controllers/MoneyOperationsController.LateReceiptCredits.cs:71`
 - `backend/Controllers/MoneyOperationsController.LateReceiptCredits.cs:74`
-- `backend/Controllers/V2/CasesV2Controller.cs:5642`
-- `backend/Controllers/V2/CasesV2Controller.cs:5882`
-- `backend/Controllers/V2/CasesV2Controller.cs:6051`
+- `backend/Controllers/V2/CasesV2Controller.cs:5549`
+- `backend/Controllers/V2/CasesV2Controller.cs:5789`
+- `backend/Controllers/V2/CasesV2Controller.cs:5958`
 - `backend/Data/PaymentContext.cs:5085`
 - `backend/Data/PaymentContext.cs:5088`
 - `backend/Data/PaymentContext.cs:5096`
@@ -213,8 +297,8 @@
 - `backend/Services/DatabaseBackupService.cs:1110`
 - `backend/Services/DatabaseRestoreManagedReplicas.cs:29`
 - `backend/Services/DatabaseRestoreManagedReplicas.cs:92`
-- `backend/Services/ElectronicSignatureService.cs:484`
-- `backend/Services/ElectronicSignatureService.cs:681`
+- `backend/Services/ElectronicSignatureService.cs:487`
+- `backend/Services/ElectronicSignatureService.cs:684`
 - `backend/Services/ExternalAuthService.cs:937`
 - `backend/Services/ExternalAuthService.cs:960`
 - `backend/Services/GoogleCalendarSyncService.cs:192`
@@ -409,8 +493,8 @@
 | backend/Services/DatabaseBackupService.cs:1110 | ExecuteUpdateAsync |
 | backend/Services/DatabaseRestoreManagedReplicas.cs:29 | ExecuteUpdateAsync |
 | backend/Services/DatabaseRestoreManagedReplicas.cs:92 | ExecuteUpdateAsync |
-| backend/Services/ElectronicSignatureService.cs:484 | ExecuteUpdateAsync |
-| backend/Services/ElectronicSignatureService.cs:681 | ExecuteUpdateAsync |
+| backend/Services/ElectronicSignatureService.cs:487 | ExecuteUpdateAsync |
+| backend/Services/ElectronicSignatureService.cs:684 | ExecuteUpdateAsync |
 | backend/Services/ExternalAuthService.cs:937 | ExecuteUpdateAsync |
 | backend/Services/ExternalAuthService.cs:960 | ExecuteUpdateAsync |
 | backend/Services/GoogleCalendarSyncService.cs:192 | ExecuteUpdateAsync |
@@ -611,3 +695,5 @@ EF-операции `ExecuteUpdateAsync` и `ExecuteDeleteAsync` обходят 
 
 - Подготовка writer: `backend/Services/Storage/StorageStageCapacityService.cs:171` — условный UPDATE Pending/подготовка на точном ключе, объекте, пути, binding, группе и размере блокирует строку до создания маркера и commit активации. Снятие долга не выполняется, несохранённые tracked изменения не сохраняются.
 - Прекращение подготовки: `backend/Services/Storage/StorageStagePreparationRecovery.cs:61` — условный UPDATE той же точной старой подготовки под Serializable; отсутствие файла и физическая authority проверяются после захвата строки. Epoch обновляется в той же транзакции; живой/подменённый marker, существующие байты и изменённая строка сохраняются. Preview не выполняет UPDATE.
+
+- Обработка истёкшей ссылки согласования: `backend/Services/ExternalWorkOrderApprovalNotifications.cs:214` — условно записать время обработки, пока отметка отсутствует. Текущее решение по наряду не меняется.

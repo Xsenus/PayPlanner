@@ -678,10 +678,11 @@ describe('ContractDetailPage integration', () => {
         fireEvent.click(await screen.findByText('Подписант PDF'));
         fireEvent.click(screen.getByLabelText(/Подтверждаю выбранную неизменяемую PDF-версию/));
         fireEvent.click(screen.getByRole('button', { name: 'Подготовить неизменяемую версию' }));
-        await waitFor(() => expect(apiService.prepareElectronicSignatureEnvelope).toHaveBeenCalledExactlyOnceWith('contract', 77, pdf, expect.objectContaining({ clientId: 10, signerAccountIds: [7], confirmSnapshotAndSigners: true })));
+        await waitFor(() => expect(apiService.prepareElectronicSignatureEnvelope).toHaveBeenCalledExactlyOnceWith('contract', 77, pdf, expect.objectContaining({ clientId: 10, signerAccountIds: [7], confirmSnapshotAndSigners: true }), expect.any(AbortSignal)));
         expect(apiService.queueMessengerDocumentDelivery).not.toHaveBeenCalled();
       }
-      expect(apiService.downloadContractDocument).toHaveBeenCalledExactlyOnceWith(77, 'pdf');
+      const pdfRequest = channel === 'Э-подпись' ? [77, 'pdf', { signal: expect.any(AbortSignal) }] : [77, 'pdf'];
+      expect(apiService.downloadContractDocument).toHaveBeenCalledExactlyOnceWith(...pdfRequest);
     });
   });
 

@@ -1581,6 +1581,8 @@ function AppContent() {
             canExportTasks={permissions.tasks.canExport}
             canSendMessenger={isAdminRole}
             canSendToYandexDisk={permissions.cases.canExport && permissions.yandexDisk.canCreate}
+            canBindYandexDiskFolder={permissionsLoaded && permissions.cases.canView && permissions.cases.canEdit
+              && permissions.yandexDisk.canView && permissions.yandexDisk.canEdit}
             onBack={() => {
               setSelectedCaseId(null);
               setActiveTab(caseReturnTab === 'caseDetail' ? 'cases' : caseReturnTab);

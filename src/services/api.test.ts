@@ -3,6 +3,7 @@ import { webcrypto } from 'node:crypto';
 
 import { AUTH_SESSION_EXPIRED_EVENT, apiService, extractResponseErrorMessage, StickyNoteConflictError, STICKY_NOTE_REALTIME_EVENT_TYPES } from './api';
 import { resolveApiBaseUrl } from './apiBaseUrl';
+import { AuthSessionChangedError } from './authService';
 
 describe('bank import row search requests', () => {
   afterEach(() => { vi.unstubAllGlobals(); localStorage.clear(); });
@@ -87,12 +88,31 @@ describe('financial work order retry identity', () => {
     vi.stubGlobal('crypto', webcrypto);
   };
   const key = (options?: RequestInit) => new Headers(options?.headers).get('X-Upload-Key');
-  const invoke = (kind: typeof kinds[number], payload = {}) => kind === 'invoice'
-    ? apiService.createCaseWorkOrderInvoice(7, payload) : kind === 'act'
-      ? apiService.createCaseWorkOrderAct(7, payload) : apiService.createCaseWorkOrderContract(7, payload);
+  const invoke = (kind: typeof kinds[number], payload = {}, signal?: AbortSignal) => kind === 'invoice'
+    ? apiService.createCaseWorkOrderInvoice(7, payload, signal) : kind === 'act'
+      ? apiService.createCaseWorkOrderAct(7, payload, signal) : apiService.createCaseWorkOrderContract(7, payload, signal);
   const ready = (kind: typeof kinds[number]) => ({ number: 'OWNED-42', amount: 35, documentId: 101, date: '2026-10-01',
     workOrder: { id: 42, clientCaseId: 7 }, ...(kind === 'invoice' ? { paymentId: 10, invoiceEntityId: 11, dueDate: '2026-10-01' }
       : kind === 'act' ? { actId: 10, lineItemCount: 2 } : { contractId: 10, startDate: '2026-10-01' }) });
+  it.each(kinds)('does not start %s after a new login while preparing the same request', async kind => {
+    login();
+    localStorage.setItem('pp.auth-session-epoch.v1', 'first-login');
+    let finishDigest!: (value: ArrayBuffer) => void;
+    const digest = vi.fn(() => new Promise<ArrayBuffer>(resolve => { finishDigest = resolve; }));
+    vi.stubGlobal('crypto', { subtle: { digest } });
+    const request = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', request);
+
+    const result = invoke(kind);
+    expect(digest).toHaveBeenCalledOnce();
+    const rejected = expect(result).rejects.toBeInstanceOf(AuthSessionChangedError);
+    localStorage.setItem('pp.auth-session-epoch.v1', 'second-login');
+    finishDigest(new ArrayBuffer(32));
+    await rejected;
+    expect(request).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem('pp.case-document-upload-attempts.v1')).toBeNull();
+  });
+
   it.each(kinds)('reuses %s after uncertainty and releases it only after a complete result', async (kind) => {
     login();
     const request = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response('copies pending', { status: 503 }))
@@ -107,6 +127,48 @@ describe('financial work order retry identity', () => {
     expect(request.mock.calls.every(([url, options]) => String(url).endsWith(`create-${kind}`)
       && options?.method === 'POST' && options.body === '{}')).toBe(true);
   });
+  it.each(kinds)('keeps the %s key when a confirmed result arrives after cancellation', async kind => {
+    login();
+    const controller = new AbortController();
+    const response = (options?: RequestInit) => new Response(JSON.stringify(ready(kind)), {
+      status: 201, headers: { 'content-type': 'application/json', 'X-Upload-Key': key(options)! },
+    });
+    let finishRequest!: () => void;
+    const request = vi.fn<typeof fetch>()
+      .mockImplementationOnce((_url, options) => new Promise(resolve => {
+        finishRequest = () => resolve(response(options));
+      }))
+      .mockImplementation(async (_url, options) => response(options));
+    vi.stubGlobal('fetch', request);
+
+    const pending = invoke(kind, {}, controller.signal);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    const original = request.mock.calls[0][1];
+    expect(original?.signal).toBe(controller.signal);
+    controller.abort();
+    finishRequest();
+    await expect(pending).rejects.toBe(controller.signal.reason);
+    expect(await invoke(kind)).toEqual(ready(kind));
+    expect(key(request.mock.calls[1][1])).toBe(key(original));
+  });
+
+  it('does not allocate an attempt when cancellation occurs during fingerprinting', async () => {
+    login();
+    localStorage.setItem('pp.auth-session-epoch.v1', 'owned-test-login');
+    let finishDigest!: (value: ArrayBuffer) => void;
+    vi.stubGlobal('crypto', { subtle: { digest: () => new Promise<ArrayBuffer>(resolve => { finishDigest = resolve; }) } });
+    const request = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', request);
+    const controller = new AbortController();
+
+    const pending = invoke('invoice', {}, controller.signal);
+    controller.abort();
+    finishDigest(new ArrayBuffer(32));
+    await expect(pending).rejects.toBe(controller.signal.reason);
+    expect(request).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem('pp.case-document-upload-attempts.v1')).toBeNull();
+  });
+
   it.each(kinds)('retains %s on partial finance without its document', async (kind) => {
     login();
     const request = vi.fn<typeof fetch>(async (_url, options) => new Response(JSON.stringify({ ...ready(kind), documentId: null }),
@@ -4498,6 +4560,29 @@ describe('generated template retry identity', () => {
     await apiService.generateCaseDocumentTemplate(7, payload);
     expect(key(request.mock.calls[2][1])).not.toBe(first);
   });
+  it('preserves the attempt after an aborted request receives a late confirmation', async () => {
+    login();
+    const controller = new AbortController();
+    let finish!: (response: Response) => void;
+    const request = vi.fn<typeof fetch>().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockImplementation(async (_url, options) => new Response(JSON.stringify(document), { status: 201,
+        headers: { 'content-type': 'application/json', 'X-Upload-Key': key(options) } }));
+    vi.stubGlobal('fetch', request);
+
+    const pending = apiService.generateCaseDocumentTemplate(7, payload, controller.signal);
+    const rejection = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    expect(request.mock.calls[0][1]?.signal).toBe(controller.signal);
+    controller.abort();
+    finish(new Response(JSON.stringify(document), { status: 201,
+      headers: { 'content-type': 'application/json', 'X-Upload-Key': key(request.mock.calls[0][1]) } }));
+    await rejection;
+    expect(request).toHaveBeenCalledOnce();
+
+    expect(await apiService.generateCaseDocumentTemplate(7, payload)).toEqual(document);
+    expect(key(request.mock.calls[1][1])).toBe(key(request.mock.calls[0][1]));
+  });
+
   it.each(['pending', 'foreign-case', 'foreign-key'])('keeps identity when a %s response does not prove completion', async (failure) => {
     login();
     const request = vi.fn<typeof fetch>(async (_url, options) => new Response(JSON.stringify(
@@ -4540,6 +4625,28 @@ describe('generated work order retry identity', () => {
     expect(key(request.mock.calls[2][1])).not.toBe(key(request.mock.calls[0][1]));
     expect(request.mock.calls.every((call) => call[1]?.body === undefined && call[1]?.method === 'POST')).toBe(true);
   });
+  it('keeps the original generation identity if the response arrives after cancellation', async () => {
+    login();
+    const controller = new AbortController();
+    let finish!: (response: Response) => void;
+    const request = vi.fn<typeof fetch>().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockImplementation(async (_url, options) => new Response(JSON.stringify(document), { status: 201,
+        headers: { 'content-type': 'application/json', 'X-Upload-Key': key(options)! } }));
+    vi.stubGlobal('fetch', request);
+    const pending = apiService.generateCaseWorkOrderDocument(7, controller.signal);
+    const rejection = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    expect(request.mock.calls[0][1]?.signal).toBe(controller.signal);
+    controller.abort();
+    finish(new Response(JSON.stringify(document), { status: 201,
+      headers: { 'content-type': 'application/json', 'X-Upload-Key': key(request.mock.calls[0][1])! } }));
+    await rejection;
+
+    expect(request).toHaveBeenCalledOnce();
+    expect(await apiService.generateCaseWorkOrderDocument(7)).toEqual(document);
+    expect(key(request.mock.calls[1][1])).toBe(key(request.mock.calls[0][1]));
+  });
+
   it.each(['pending', 'foreign-case', 'wrong-type', 'foreign-key'])('retains identity on %s without automatic retries', async (failure) => {
     login();
     const value = failure === 'foreign-case' ? { ...document, clientCaseId: 8 }

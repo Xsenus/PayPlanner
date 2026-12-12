@@ -1,10 +1,12 @@
 using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;
+using System.Net;
 using System.Reflection;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -19,6 +21,7 @@ using Npgsql;
 using PayPlanner.Api.Controllers.V2;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Invoices;
@@ -1144,6 +1147,187 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
     }
 
     [Fact]
+    public async Task RegistryUpdateSortUsesAuditTimeAcrossPagesAndExports()
+    {
+        await using var db = await CreateContextAsync();
+        var owner = await CreateUserAsync(db, "owner@example.test", "Сотрудник");
+        var stranger = await CreateUserAsync(db, "stranger@example.test", "Другой сотрудник");
+        var ownClient = new Client { Name = "Свой клиент", IsActive = true, ResponsibleUserId = owner.Id };
+        var otherClient = new Client { Name = "Другой клиент", IsActive = true, ResponsibleUserId = stranger.Id };
+        ClientCase CreateCase(string number, Client client) => new()
+        {
+            CaseNumber = number,
+            Title = number,
+            Client = client,
+            ResponsibleUserId = client.ResponsibleUserId,
+            Status = ClientCaseStatus.Open,
+        };
+        var first = CreateCase("SORT-001", ownClient);
+        var second = CreateCase("SORT-002", ownClient);
+        var sameDate = CreateCase("SORT-003", ownClient);
+        var noDate = CreateCase("SORT-004", ownClient);
+        var hidden = CreateCase("HIDDEN-SORT", otherClient);
+        db.ClientCases.AddRange(first, second, sameDate, noDate, hidden);
+        await db.SaveChangesAsync();
+        var older = new DateTime(2026, 11, 17, 12, 0, 0, DateTimeKind.Utc);
+        var newer = older.AddHours(1);
+        Task<int> SetAuditTimeAsync(ClientCase item, DateTime? timestamp) => db.ClientCases
+            .Where(candidate => candidate.Id == item.Id)
+            .ExecuteUpdateAsync(update => update.SetProperty(candidate => EF.Property<DateTime?>(candidate, "UpdatedAt"), timestamp));
+        await SetAuditTimeAsync(first, older);
+        await SetAuditTimeAsync(second, newer);
+        await SetAuditTimeAsync(sameDate, newer);
+        await SetAuditTimeAsync(noDate, null);
+        await SetAuditTimeAsync(hidden, newer.AddHours(1));
+
+        var controller = CreateController(db, owner);
+        async Task<IReadOnlyList<ClientCase>> ReadPageAsync(string direction, int page)
+        {
+            var result = await controller.Get(null, null, null, null, null, null, null, null, null,
+                null, null, "updatedAt", direction, page: page, pageSize: 2, ct: CancellationToken.None);
+            return GetAnonymousItems(Assert.IsType<OkObjectResult>(result).Value);
+        }
+
+        var firstPage = await ReadPageAsync("asc", 1);
+        Assert.Equal(new[] { first.Id, second.Id }, firstPage.Select(item => item.Id));
+        Assert.Equal(older, firstPage[0].AuditUpdatedAt);
+        var secondPage = await ReadPageAsync("asc", 2);
+        Assert.Equal(new[] { sameDate.Id, noDate.Id }, secondPage.Select(item => item.Id));
+        Assert.Null(secondPage[1].AuditUpdatedAt);
+        Assert.Equal(new[] { second.Id, sameDate.Id }, (await ReadPageAsync("desc", 1)).Select(item => item.Id));
+
+        var export = await controller.ExportRegistryCsv(null, null, null, null, null, null, null, null, null,
+            null, null, "updatedAt", "desc", ct: CancellationToken.None);
+        var csv = await ReadRegistryExportAsync(Assert.IsType<FileStreamResult>(export));
+        Assert.Equal(new[] { "SORT-002", "SORT-003", "SORT-001", "SORT-004" },
+            csv.Split('\n').Skip(1).Where(line => line.Trim().Length > 0)
+                .Select(line => line.Split(';')[0].Trim('"')));
+        Assert.DoesNotContain("HIDDEN-SORT", csv);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RegistryStageAndDueDatesFilterVisiblePagesAndReports(bool postgres)
+    {
+        await using var database = postgres ? await modelTemplate.CreateDatabaseAsync() : null;
+        await using var db = database is null
+            ? await CreateContextAsync()
+            : new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+                .UseNpgsql(database.ConnectionString).Options);
+        var owner = await CreateUserAsync(db, "owner@example.test", "Сотрудник");
+        var stranger = await CreateUserAsync(db, "stranger@example.test", "Другой сотрудник");
+        var ownClient = new Client { Name = "СВОЙ КЛИЕНТ ЁЛКА", IsActive = true, ResponsibleUserId = owner.Id };
+        var otherClient = new Client { Name = "Другой клиент", IsActive = true, ResponsibleUserId = stranger.Id };
+        var day = new DateOnly(2026, 11, 17);
+        var startOfDay = day.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        const string stage = "Подготовка";
+        ClientCase Case(string number, DateTime? due, string currentStage = stage, Client? client = null,
+            ClientCaseStatus status = ClientCaseStatus.Open, string title = "ПРОВЕРКА ФИЛЬТРА ЁЛКА") => new()
+            {
+                CaseNumber = number,
+                Title = title,
+                Client = client ?? ownClient,
+                ResponsibleUserId = (client ?? ownClient).ResponsibleUserId,
+                Status = status,
+                CourtName = "СУД ЁЛКА",
+                CourtCaseNumber = "ЁЛКА-222",
+                Stage = currentStage,
+                DueDate = due,
+            };
+
+        db.ClientCases.AddRange(
+            Case("FILTER-FIRST", startOfDay),
+            Case("FILTER-LAST", startOfDay.AddDays(1).AddMinutes(-1)),
+            Case("BEFORE-DAY", startOfDay.AddMinutes(-1)),
+            Case("AFTER-DAY", startOfDay.AddDays(1)),
+            Case("NO-DUE", null),
+            Case("OTHER-STAGE", startOfDay, "Подготовка черновика"),
+            Case("CLOSED-CASE", startOfDay, status: ClientCaseStatus.Closed),
+            Case("OTHER-TITLE", startOfDay, title: "Другое дело"),
+            Case("HIDDEN-CASE", startOfDay, client: otherClient));
+        await db.SaveChangesAsync();
+
+        using var server = CourtSearchServer(db, owner, new CourtSearchProvider(() => Task.CompletedTask));
+        using var client = server.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Court-Search-User", owner.Id.ToString(CultureInfo.InvariantCulture));
+        var common = $"status=Open&search={Uri.EscapeDataString("фильтра")}&stage={Uri.EscapeDataString($" {stage} ")}&sortBy=caseNumber&sortDir=asc";
+        var dates = "dueFrom=2026-11-17&dueTo=2026-11-17";
+        var filtered = $"{common}&{dates}";
+        async Task<string[]> ReadAsync(string query, int total)
+        {
+            using var response = await client.GetAsync($"/api/v2/cases?{query}");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.Equal(total, body.RootElement.GetProperty("total").GetInt32());
+            return body.RootElement.GetProperty("items").EnumerateArray()
+                .Select(row => row.GetProperty("caseNumber").GetString()!).ToArray();
+        }
+
+        Assert.Equal(["FILTER-FIRST"], await ReadAsync($"{filtered}&page=1&pageSize=1", 2));
+        Assert.Equal(["FILTER-LAST"], await ReadAsync($"{filtered}&page=2&pageSize=1", 2));
+        Assert.Equal(["AFTER-DAY", "BEFORE-DAY", "FILTER-FIRST", "FILTER-LAST", "NO-DUE"], await ReadAsync(common, 5));
+        Assert.Equal(["AFTER-DAY", "FILTER-FIRST", "FILTER-LAST"], await ReadAsync($"{common}&dueFrom=2026-11-17", 3));
+        Assert.Equal(["BEFORE-DAY", "FILTER-FIRST", "FILTER-LAST"], await ReadAsync($"{common}&dueTo=2026-11-17", 3));
+        Assert.Equal(["AFTER-DAY", "BEFORE-DAY", "FILTER-FIRST", "FILTER-LAST"], await ReadAsync($"{common}&dueTo=9999-12-31", 4));
+
+        var textFilters = new[]
+        {
+            (Name: "caseNumber", Value: "filter-"),
+            (Name: "caseTitle", Value: "проверка фильтра ёлка"),
+            (Name: "clientName", Value: "свой клиент ёлка"),
+            (Name: "courtName", Value: "суд ёлка"),
+            (Name: "courtCaseNumber", Value: "ёлка-222"),
+        };
+        foreach (var (name, value) in textFilters)
+        {
+            var query = $"{filtered}&{name}={Uri.EscapeDataString(value)}";
+            Assert.Equal(["FILTER-FIRST", "FILTER-LAST"], await ReadAsync(query, 2));
+            using var selected = await client.GetAsync($"/api/v2/cases?{query}&includeSelectionIds=true");
+            Assert.Equal(HttpStatusCode.OK, selected.StatusCode);
+            using var selection = JsonDocument.Parse(await selected.Content.ReadAsStringAsync());
+            Assert.Equal(2, selection.RootElement.GetProperty("selectionIds").GetArrayLength());
+            using var csv = await client.GetAsync($"/api/v2/cases/export.csv?{query}");
+            Assert.Equal(HttpStatusCode.OK, csv.StatusCode);
+            AssertMatchingReport(await csv.Content.ReadAsStringAsync());
+        }
+
+        foreach (var route in new[] { "export.csv", "export.xls", "print" })
+        {
+            using var response = await client.GetAsync($"/api/v2/cases/{route}?{filtered}");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            AssertMatchingReport(await response.Content.ReadAsStringAsync());
+        }
+
+        var pdfService = new FakeInvoiceDocumentPdfService("pdf");
+        var controller = CreateController(db, owner, pdfService: pdfService);
+        var pdf = await controller.ExportRegistryPdf(null, null, ClientCaseStatus.Open, "фильтра", null, null, null, null,
+            null, null, null, "caseNumber", "asc",
+            refinements: new CaseRegistryRefinements { Stage = stage, DueFrom = day, DueTo = day });
+        await using var pdfContent = Assert.IsType<FileStreamResult>(pdf).FileStream;
+        AssertMatchingReport(pdfService.LastHtml);
+
+        foreach (var route in new[] { "", "/export.csv", "/export.xls", "/export.pdf", "/print" })
+        {
+            using var inverted = await client.GetAsync($"/api/v2/cases{route}?dueFrom=2026-11-18&dueTo=2026-11-17");
+            Assert.Equal(HttpStatusCode.BadRequest, inverted.StatusCode);
+        }
+        using var invalidDate = await client.GetAsync("/api/v2/cases?dueFrom=2026-11-31");
+        Assert.Equal(HttpStatusCode.BadRequest, invalidDate.StatusCode);
+
+        static void AssertMatchingReport(string report)
+        {
+            Assert.Contains("FILTER-FIRST", report);
+            Assert.Contains("FILTER-LAST", report);
+            Assert.True(report.IndexOf("FILTER-FIRST", StringComparison.Ordinal) < report.IndexOf("FILTER-LAST", StringComparison.Ordinal));
+            foreach (var excluded in new[] { "BEFORE-DAY", "AFTER-DAY", "NO-DUE", "OTHER-STAGE", "CLOSED-CASE", "OTHER-TITLE", "HIDDEN-CASE" })
+            {
+                Assert.DoesNotContain(excluded, report);
+            }
+        }
+    }
+
+    [Fact]
     public async Task ExportRegistryCsv_AppliesVisibilityAndFilters()
     {
         await using var db = await CreateContextAsync();
@@ -1170,7 +1354,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             new ClientCase
             {
                 Client = visibleClient,
-                Title = "Видимое дело",
+                Title = "Видимое ДЕЛО",
                 CaseNumber = "CASE-001",
                 ResponsibleUserId = owner.Id,
                 Status = ClientCaseStatus.Open,
@@ -1219,13 +1403,13 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             scope: null,
             ct: CancellationToken.None);
 
-        var file = Assert.IsType<FileContentResult>(result);
+        var file = Assert.IsType<FileStreamResult>(result);
         Assert.Equal("text/csv; charset=utf-8", file.ContentType);
         Assert.StartsWith(expectedFilePrefix, file.FileDownloadName);
-        var csv = Encoding.UTF8.GetString(file.FileContents);
+        var csv = await ReadRegistryExportAsync(file);
         Assert.Contains("№ дела", csv);
         Assert.Contains("CASE-001", csv);
-        Assert.Contains("Видимое дело", csv);
+        Assert.Contains("Видимое ДЕЛО", csv);
         Assert.DoesNotContain("Оплачено (доступные платежи)", csv);
         Assert.Contains("В работе", csv);
         Assert.Contains("05.06.2026 16:00", csv);
@@ -1250,14 +1434,14 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             scope: null,
             ct: CancellationToken.None);
 
-        var excelFile = Assert.IsType<FileContentResult>(excelResult);
+        var excelFile = Assert.IsType<FileStreamResult>(excelResult);
         Assert.Equal("application/vnd.ms-excel; charset=utf-8", excelFile.ContentType);
         Assert.StartsWith(expectedFilePrefix, excelFile.FileDownloadName);
         Assert.EndsWith(".xls", excelFile.FileDownloadName);
-        var excel = Encoding.UTF8.GetString(excelFile.FileContents);
+        var excel = await ReadRegistryExportAsync(excelFile);
         Assert.Contains("Excel.Sheet", excel);
         Assert.Contains("CASE-001", excel);
-        Assert.Contains("Видимое дело", excel);
+        Assert.Contains("Видимое ДЕЛО", excel);
         Assert.DoesNotContain("Финансовые суммы рассчитаны только по доступным платежам", excel);
         Assert.Contains("05.06.2026 16:00", excel);
         Assert.DoesNotContain("05.06.2026 12:00", excel);
@@ -1280,12 +1464,13 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             scope: null,
             ct: CancellationToken.None);
 
-        var pdfFile = Assert.IsType<FileContentResult>(pdfResult);
+        var pdfFile = Assert.IsType<FileStreamResult>(pdfResult);
         Assert.Equal("application/pdf", pdfFile.ContentType);
         Assert.StartsWith(expectedFilePrefix, pdfFile.FileDownloadName);
         Assert.EndsWith(".pdf", pdfFile.FileDownloadName);
-        Assert.Equal(Encoding.UTF8.GetBytes("pdf"), pdfFile.FileContents);
+        Assert.Equal("pdf", await ReadRegistryExportAsync(pdfFile));
         Assert.Contains("Реестр дел", pdfService.LastHtml);
+        Assert.Contains("tbody tr { break-inside: avoid; }", pdfService.LastHtml);
         Assert.Contains("CASE-001", pdfService.LastHtml);
         Assert.Contains("05.06.2026 16:00", pdfService.LastHtml);
         Assert.DoesNotContain("05.06.2026 12:00", pdfService.LastHtml);
@@ -1308,14 +1493,17 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             scope: null,
             ct: CancellationToken.None);
 
-        var print = Assert.IsType<ContentResult>(printResult);
+        var print = Assert.IsType<FileStreamResult>(printResult);
         Assert.Equal("text/html; charset=utf-8", print.ContentType);
-        Assert.Contains("Реестр дел", print.Content);
-        Assert.DoesNotContain("Финансовые суммы рассчитаны только по доступным платежам", print.Content);
-        Assert.Contains("CASE-001", print.Content);
-        Assert.Contains("05.06.2026 16:00", print.Content);
-        Assert.DoesNotContain("05.06.2026 12:00", print.Content);
-        Assert.DoesNotContain("CASE-002", print.Content);
+        Assert.Empty(print.FileDownloadName);
+        var html = await ReadRegistryExportAsync(print);
+        Assert.Contains("Реестр дел", html);
+        Assert.Contains("tbody tr { break-inside: avoid; }", html);
+        Assert.DoesNotContain("Финансовые суммы рассчитаны только по доступным платежам", html);
+        Assert.Contains("CASE-001", html);
+        Assert.Contains("05.06.2026 16:00", html);
+        Assert.DoesNotContain("05.06.2026 12:00", html);
+        Assert.DoesNotContain("CASE-002", html);
     }
 
     [Fact]
@@ -2362,7 +2550,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             from: null, to: null, minFee: null, maxFee: null,
             sortBy: null, sortDir: null, scope: null,
             ct: CancellationToken.None);
-        var csv = Encoding.UTF8.GetString(Assert.IsType<FileContentResult>(csvResult).FileContents);
+        var csv = await ReadRegistryExportAsync(Assert.IsType<FileStreamResult>(csvResult));
         Assert.Contains("Оплачено (доступные платежи)", csv);
         Assert.Contains("Долг (расчёт по доступным платежам)", csv);
 
@@ -2372,7 +2560,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             from: null, to: null, minFee: null, maxFee: null,
             sortBy: null, sortDir: null, scope: null,
             ct: CancellationToken.None);
-        var excel = Encoding.UTF8.GetString(Assert.IsType<FileContentResult>(excelResult).FileContents);
+        var excel = await ReadRegistryExportAsync(Assert.IsType<FileStreamResult>(excelResult));
         Assert.Contains("Финансовые суммы рассчитаны только по доступным платежам", excel);
 
         var printResult = await controller.PrintRegistry(
@@ -2381,7 +2569,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             from: null, to: null, minFee: null, maxFee: null,
             sortBy: null, sortDir: null, scope: null,
             ct: CancellationToken.None);
-        var html = Assert.IsType<ContentResult>(printResult).Content;
+        var html = await ReadRegistryExportAsync(Assert.IsType<FileStreamResult>(printResult));
         Assert.Contains("Финансовые суммы рассчитаны только по доступным платежам", html);
     }
 
@@ -3102,7 +3290,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
                 ResponsibleUserId = owner.Id,
                 FeeAmount = 120000m,
                 Priority = "high",
-                CourtName = "арбитражный суд",
+                CourtName = "АрБиТрАжНыЙ суд",
                 CreatedAt = new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc),
             },
             new ClientCase
@@ -13164,8 +13352,10 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal(1, service.CreateCalls);
     }
 
-    [Fact]
-    public async Task RevokeExternalWorkOrderApproval_ReturnsNotFoundWhenActiveRequestIsMissing()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RevokeExternalWorkOrderApproval_ReturnsNotFoundWhenActiveRequestIsMissing(bool targetsVersion)
     {
         await using var db = await CreateContextAsync();
         var owner = await CreateUserAsync(db, "external-approval-revoke@example.com", "Сотрудник отзыва");
@@ -13181,13 +13371,15 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         var service = new RecordingExternalWorkOrderApprovalService { RevokeResult = false };
         var controller = CreateController(db, owner, externalWorkOrderApprovalService: service);
 
-        var result = await controller.RevokeExternalWorkOrderApproval(clientCase.Id, CancellationToken.None);
+        var expectedPublicId = targetsVersion ? Guid.NewGuid() : (Guid?)null;
+        var result = await controller.RevokeExternalWorkOrderApproval(clientCase.Id, CancellationToken.None, expectedPublicId);
 
         var notFound = Assert.IsType<NotFoundObjectResult>(result);
         var message = notFound.Value?.GetType().GetProperty("message")?.GetValue(notFound.Value) as string;
         Assert.Contains("не найден", message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(owner.Id, service.LastActorUserId);
         Assert.Equal(1, service.RevokeCalls);
+        Assert.Equal(expectedPublicId, service.LastExpectedPublicId);
     }
 
     [Fact]
@@ -13227,6 +13419,59 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.IsType<NotFoundResult>(getResult.Result);
         Assert.Equal(0, service.CreateCalls);
         Assert.Equal(0, service.GetCalls);
+    }
+
+    [Fact]
+    public async Task ExternalWorkOrderApprovalHistoryAndPreview_EnforceAccessBeforeCallingService()
+    {
+        await using var db = await CreateContextAsync();
+        var viewer = await CreateUserAsync(db, "external-approval-history-viewer@example.test", "Наблюдатель");
+        viewer.Role!.Permissions.Single(permission => permission.Section == RolePermissionCatalog.Cases).CanEdit = false;
+        var editor = await CreateUserAsync(db, "external-approval-preview-editor@example.test", "Редактор");
+        var noView = await CreateUserAsync(db, "external-approval-history-no-view@example.test", "Без просмотра");
+        noView.Role!.Permissions.Single(permission => permission.Section == RolePermissionCatalog.Cases).CanView = false;
+        var viewerCase = NewCase(viewer);
+        var editorCase = NewCase(editor);
+        db.ClientCases.AddRange(viewerCase, editorCase);
+        await db.SaveChangesAsync();
+
+        var history = new ExternalWorkOrderApprovalHistoryDto([new() { Version = 6, Status = "opened" }], 6);
+        var preview = new ExternalWorkOrderApprovalPreviewDto(
+            "Клиент", "client@example.test", "client", new ExternalWorkOrderSnapshotDto { Version = 1 }, "test-preview");
+        var service = new RecordingExternalWorkOrderApprovalService { History = history, Preview = preview };
+        var viewerController = CreateController(db, viewer, externalWorkOrderApprovalService: service);
+        var editorController = CreateController(db, editor, externalWorkOrderApprovalService: service);
+        var noViewController = CreateController(db, noView, externalWorkOrderApprovalService: service);
+        var request = new CreateExternalWorkOrderApprovalRequest { RecipientEmail = preview.RecipientEmail };
+        var ct = CancellationToken.None;
+
+        Assert.IsType<ForbidResult>((await noViewController.GetExternalWorkOrderApprovalHistory(viewerCase.Id, 7, ct)).Result);
+        Assert.IsType<NotFoundResult>((await viewerController.GetExternalWorkOrderApprovalHistory(editorCase.Id, 7, ct)).Result);
+        Assert.IsType<ForbidResult>((await viewerController.PreviewExternalWorkOrderApproval(viewerCase.Id, request, ct)).Result);
+        Assert.IsType<NotFoundResult>((await editorController.PreviewExternalWorkOrderApproval(viewerCase.Id, request, ct)).Result);
+        Assert.Equal(0, service.HistoryCalls);
+        Assert.Equal(0, service.PreviewCalls);
+
+        var historyResult = await viewerController.GetExternalWorkOrderApprovalHistory(viewerCase.Id, 7, ct);
+        Assert.Same(history, Assert.IsType<OkObjectResult>(historyResult.Result).Value);
+        Assert.Equal(viewerCase.Id, service.LastCaseId);
+        Assert.Equal(7, service.LastBeforeVersion);
+        Assert.Equal(1, service.HistoryCalls);
+
+        var previewResult = await editorController.PreviewExternalWorkOrderApproval(editorCase.Id, request, ct);
+        Assert.Same(preview, Assert.IsType<OkObjectResult>(previewResult.Result).Value);
+        Assert.Equal(editorCase.Id, service.LastCaseId);
+        Assert.Same(request, service.LastPreviewRequest);
+        Assert.Equal(1, service.PreviewCalls);
+
+        static ClientCase NewCase(User owner)
+            => new()
+            {
+                Client = new Client { Name = "Клиент", IsActive = true, ResponsibleUserId = owner.Id },
+                Title = "Дело внешнего согласования",
+                Status = ClientCaseStatus.Open,
+                ResponsibleUserId = owner.Id,
+            };
     }
 
     [Fact]
@@ -14149,6 +14394,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         var draftInvoiceResult = await controller.CreateInvoiceFromWorkOrder(clientCase.Id, new CasesV2Controller.CreateClientCaseWorkOrderInvoiceRequest(), CancellationToken.None);
 
         Assert.IsType<BadRequestObjectResult>(draftInvoiceResult.Result);
+        Assert.False(db.ChangeTracker.HasChanges());
 
         var submitResult = await controller.SubmitWorkOrderApproval(clientCase.Id, new CasesV2Controller.ClientCaseWorkOrderApprovalRequest
         {
@@ -14333,6 +14579,264 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
 
         await db.Entry(clientCase).ReloadAsync();
         Assert.Contains("возвращен на доработку", clientCase.EventHistory, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WorkOrder_ExternalSubmissionPreventsSavingThroughStaleEditors(bool postgres)
+    {
+        await using var database = postgres ? await modelTemplate.CreateDatabaseAsync() : null;
+        await using var db = database is null ? await CreateContextAsync() : CreatePostgresContext();
+        var owner = await CreateUserAsync(db, "work-order-stale-editor@example.test", "Редактор");
+        var workOrder = new ClientCaseWorkOrder
+        {
+            ClientCase = new ClientCase
+            {
+                Client = new Client { Name = "Клиент", IsActive = true, ResponsibleUserId = owner.Id },
+                Title = "Дело с внешним согласованием",
+                Status = ClientCaseStatus.Open,
+                ResponsibleUserId = owner.Id,
+            },
+            Title = "Исходный расчёт",
+            TotalAmount = 1000,
+            Items =
+            [
+                new ClientCaseWorkOrderItem
+                {
+                    ServiceName = "Исходная услуга",
+                    Quantity = 1,
+                    UnitPrice = 1000,
+                    TotalAmount = 1000,
+                    SortOrder = 1,
+                },
+            ],
+        };
+        db.ClientCaseWorkOrders.Add(workOrder);
+        await db.SaveChangesAsync();
+        var caseId = workOrder.ClientCaseId;
+        var itemId = workOrder.Items.Single().Id;
+        var updateItem = new CasesV2Controller.UpsertClientCaseWorkOrderItemRequest
+        {
+            ServiceName = "Изменённая услуга",
+            Quantity = 1,
+            UnitPrice = 2000,
+        };
+        Func<CasesV2Controller, Task<IActionResult?>>[] edits =
+        [
+            async controller => (await controller.UpdateWorkOrder(caseId, new() { Title = "Новое название" }, CancellationToken.None)).Result,
+            async controller => await controller.DeleteWorkOrder(caseId, CancellationToken.None),
+            async controller => (await controller.AddWorkOrderItem(caseId, updateItem, CancellationToken.None)).Result,
+            async controller => (await controller.UpdateWorkOrderItem(caseId, itemId, updateItem, CancellationToken.None)).Result,
+            async controller => (await controller.DeleteWorkOrderItem(caseId, itemId, CancellationToken.None)).Result,
+        ];
+        var editContexts = new List<PaymentContext>();
+        try
+        {
+            foreach (var _ in edits)
+            {
+                var editorDb = database is null
+                    ? new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(db.Database.GetDbConnection()).Options)
+                    : CreatePostgresContext();
+                editContexts.Add(editorDb);
+                var trackedDraft = await editorDb.ClientCaseWorkOrders.Include(item => item.Items).SingleAsync();
+                Assert.Equal("draft", trackedDraft.Status);
+            }
+
+            var service = new ExternalWorkOrderApprovalService(db, new NoopEmailService(),
+                new ConfigurationBuilder().Build(), new EnabledExternalWorkOrderApprovalOptions());
+            var sender = CreateController(db, owner, externalWorkOrderApprovalService: service);
+            var sent = await sender.CreateExternalWorkOrderApproval(caseId, new()
+            {
+                RecipientName = "Клиент",
+                RecipientEmail = "external@example.test",
+            }, CancellationToken.None);
+            Assert.IsType<OkObjectResult>(sent.Result);
+
+            for (var index = 0; index < edits.Length; index++)
+            {
+                var error = Assert.IsType<BadRequestObjectResult>(
+                    await edits[index](CreateController(editContexts[index], owner)));
+                var message = JsonSerializer.SerializeToElement(error.Value).GetProperty("message").GetString();
+                Assert.Contains("на согласовании", message, StringComparison.OrdinalIgnoreCase);
+            }
+
+            var stored = await db.ClientCaseWorkOrders.AsNoTracking().Include(item => item.Items).SingleAsync();
+            Assert.Equal("pending_approval", stored.Status);
+            Assert.Equal("Исходный расчёт", stored.Title);
+            Assert.Equal(1000, stored.TotalAmount);
+            var item = Assert.Single(stored.Items);
+            Assert.Equal(itemId, item.Id);
+            Assert.Equal("Исходная услуга", item.ServiceName);
+            var snapshot = await db.ExternalWorkOrderApprovalRequests.AsNoTracking().SingleAsync();
+            Assert.Equal("pending", snapshot.Status);
+            var savedVersion = JsonSerializer.Deserialize<ExternalWorkOrderSnapshotDto>(snapshot.SnapshotJson, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            Assert.Equal("Исходный расчёт", savedVersion!.Title);
+            Assert.Equal(1000, savedVersion.TotalAmount);
+        }
+        finally
+        {
+            foreach (var editorDb in editContexts) await editorDb.DisposeAsync();
+        }
+
+        PostgreSqlPaymentContext CreatePostgresContext()
+            => new(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database!.ConnectionString).Options);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WorkOrder_ItemMutationConflictsWhileExternalApprovalHoldsOrder(bool update)
+    {
+        await using var database = await modelTemplate.CreateDatabaseAsync();
+        var options = new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database.ConnectionString).Options;
+        await using var db = new PostgreSqlPaymentContext(options);
+        var owner = await CreateUserAsync(db, "work-order-concurrent-approval@example.test", "Редактор");
+        var order = new ClientCaseWorkOrder
+        {
+            ClientCase = new ClientCase
+            {
+                Client = new Client { Name = "Клиент", IsActive = true, ResponsibleUserId = owner.Id },
+                Title = "Дело с внешним согласованием",
+                Status = ClientCaseStatus.Open,
+                ResponsibleUserId = owner.Id,
+            },
+            Title = "Заказ-наряд",
+            TotalAmount = 1000,
+            Items =
+            [
+                new ClientCaseWorkOrderItem
+                {
+                    ServiceName = "Исходная услуга",
+                    Quantity = 1,
+                    UnitPrice = 1000,
+                    TotalAmount = 1000,
+                    SortOrder = 1,
+                },
+            ],
+        };
+        db.ClientCaseWorkOrders.Add(order);
+        await db.SaveChangesAsync();
+
+        var itemId = order.Items.Single().Id;
+        var caseId = order.ClientCaseId;
+        var initialHistory = order.ClientCase.EventHistory;
+        var itemRequest = new CasesV2Controller.UpsertClientCaseWorkOrderItemRequest
+        {
+            ServiceName = "Изменённая услуга",
+            Quantity = 1,
+            UnitPrice = 2000,
+        };
+
+        await using var approval = new PostgreSqlPaymentContext(options);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using (var heldOrder = await approval.Database.BeginTransactionAsync(deadline.Token))
+        {
+            await approval.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT \"Id\" FROM \"ClientCaseWorkOrders\" WHERE \"Id\" = {order.Id} FOR UPDATE", deadline.Token);
+            var controller = CreateController(db, owner);
+            var result = update
+                ? await controller.UpdateWorkOrderItem(caseId, itemId, itemRequest, deadline.Token)
+                : await controller.AddWorkOrderItem(caseId, itemRequest, deadline.Token);
+            Assert.IsType<ConflictObjectResult>(result.Result);
+            Assert.Null(db.Database.CurrentTransaction);
+        }
+
+        var saved = await db.ClientCaseWorkOrders.AsNoTracking()
+            .Include(item => item.Items).Include(item => item.ClientCase)
+            .SingleAsync(item => item.Id == order.Id);
+        Assert.Equal("draft", saved.Status);
+        Assert.Equal(1000, saved.TotalAmount);
+        Assert.Equal("Исходная услуга", Assert.Single(saved.Items).ServiceName);
+        Assert.Equal(initialHistory, saved.ClientCase.EventHistory);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WorkOrder_InternalTransitionsRevokeSupersededExternalLink(bool postgres)
+    {
+        await using var database = postgres ? await modelTemplate.CreateDatabaseAsync() : null;
+        await using var db = database is null
+            ? await CreateContextAsync()
+            : new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+                .UseNpgsql(database.ConnectionString).Options);
+        var owner = await CreateUserAsync(db, "work-order-internal-approver@example.test", "Согласующий");
+        var order = new ClientCaseWorkOrder
+        {
+            ClientCase = new ClientCase
+            {
+                Client = new Client { Name = "Клиент", IsActive = true, ResponsibleUserId = owner.Id },
+                Title = "Дело",
+                Status = ClientCaseStatus.Open,
+                ResponsibleUserId = owner.Id,
+            },
+            Title = "Заказ-наряд",
+            TotalAmount = 1000,
+            Items =
+            [
+                new ClientCaseWorkOrderItem
+                {
+                    ServiceName = "Услуга",
+                    Quantity = 1,
+                    UnitPrice = 1000,
+                    TotalAmount = 1000,
+                    SortOrder = 1,
+                },
+            ],
+        };
+        db.ClientCaseWorkOrders.Add(order);
+        await db.SaveChangesAsync();
+        var caseId = order.ClientCaseId;
+        var ct = CancellationToken.None;
+        string? lastEmail = null;
+        var service = new ExternalWorkOrderApprovalService(db, new NoopEmailService(body => lastEmail = body),
+            new ConfigurationBuilder().Build(), new EnabledExternalWorkOrderApprovalOptions());
+        var controller = CreateController(db, owner, externalWorkOrderApprovalService: service);
+        var change = new CasesV2Controller.ClientCaseWorkOrderApprovalRequest { Comment = "Решение сотрудника" };
+        (string ExpectedStatus, Func<Task<ActionResult<CasesV2Controller.ClientCaseWorkOrderDto>>> Apply)[] commands =
+        [
+            ("pending_approval", () => controller.SubmitWorkOrderApproval(caseId, change, ct)),
+            ("approved", () => controller.ApproveWorkOrder(caseId, change, ct)),
+            ("revision_required", () => controller.RequestWorkOrderRevision(caseId, change, ct)),
+        ];
+
+        for (var index = 0; index < commands.Length; index++)
+        {
+            var sent = await controller.CreateExternalWorkOrderApproval(caseId, new()
+            {
+                RecipientName = "Клиент",
+                RecipientEmail = "external@example.test",
+            }, ct);
+            var request = Assert.IsType<ExternalWorkOrderApprovalStatusDto>(Assert.IsType<OkObjectResult>(sent.Result).Value);
+            var token = Uri.UnescapeDataString(Regex.Match(lastEmail!, @"#token=([^""&<]+)").Groups[1].Value);
+            var otp = Regex.Match(lastEmail!, @">(\d{6})</strong>").Groups[1].Value;
+            Assert.NotEmpty(token);
+            Assert.NotEmpty(otp);
+            if (index != 0) Assert.Equal("opened", (await service.OpenAsync(request.PublicId, token, ct)).Status);
+
+            var result = await commands[index].Apply();
+            var saved = Assert.IsType<CasesV2Controller.ClientCaseWorkOrderDto>(
+                Assert.IsType<OkObjectResult>(result.Result).Value);
+            Assert.Equal(commands[index].ExpectedStatus, saved.Status);
+            var revoked = await db.ExternalWorkOrderApprovalRequests.AsNoTracking()
+                .SingleAsync(item => item.PublicId == request.PublicId);
+            Assert.Equal("revoked", revoked.Status);
+            Assert.NotNull(revoked.RevokedAt);
+            Assert.Equal(owner.Id, revoked.RevokedByUserId);
+            Assert.NotEmpty(revoked.RevocationReason);
+
+            var openError = await Assert.ThrowsAsync<ExternalWorkOrderApprovalException>(() =>
+                service.OpenAsync(request.PublicId, token, ct));
+            Assert.Equal("link_unavailable", openError.Code);
+            var decisionError = await Assert.ThrowsAsync<ExternalWorkOrderApprovalException>(() =>
+                service.DecideAsync(request.PublicId, new() { Token = token, Otp = otp, Decision = "approved" }, null, null, ct));
+            Assert.Equal("link_unavailable", decisionError.Code);
+        }
+
+        Assert.Equal("revision_required", await db.ClientCaseWorkOrders
+            .AsNoTracking().Where(item => item.Id == order.Id).Select(item => item.Status).SingleAsync());
+        Assert.Equal(3, await db.ExternalWorkOrderApprovalRequests.CountAsync(item => item.Status == "revoked"));
     }
 
     [Fact]
@@ -14912,7 +15416,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             NullLogger<NotificationService>.Instance);
     }
 
-    private sealed class NoopEmailService : IEmailService
+    private sealed class NoopEmailService(Action<string>? recordBody = null) : IEmailService
     {
         public Task SendRegistrationPendingEmailAsync(string toEmail, string fullName) => Task.CompletedTask;
         public Task SendRegistrationApprovedEmailAsync(string toEmail, string fullName) => Task.CompletedTask;
@@ -14926,10 +15430,25 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             bool isHtml = false,
             CancellationToken cancellationToken = default,
             EmailSendSettings? settings = null)
-            => Task.CompletedTask;
+        {
+            recordBody?.Invoke(body);
+            return Task.CompletedTask;
+        }
 
         public Task SendEmailWithAttachmentAsync(string toEmail, string subject, string body, string attachmentFileName, byte[] attachmentBytes, string attachmentContentType)
             => Task.CompletedTask;
+    }
+
+    private sealed class EnabledExternalWorkOrderApprovalOptions : IOptionsMonitor<AppFeatureFlagsOptions>
+    {
+        public AppFeatureFlagsOptions CurrentValue { get; } = new()
+        {
+            Legal = new LegalFeatureFlagsOptions { ExternalWorkOrderApproval = true },
+        };
+
+        public AppFeatureFlagsOptions Get(string? name) => CurrentValue;
+
+        public IDisposable? OnChange(Action<AppFeatureFlagsOptions, string?> listener) => null;
     }
 
     private sealed class NoopTelegramNotificationService : ITelegramNotificationService
@@ -14964,21 +15483,45 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
     private sealed class RecordingExternalWorkOrderApprovalService : IExternalWorkOrderApprovalService
     {
         public ExternalWorkOrderApprovalStatusDto? LatestStatus { get; init; }
+        public ExternalWorkOrderApprovalHistoryDto History { get; init; } = new([], null);
+        public ExternalWorkOrderApprovalPreviewDto Preview { get; init; } = new("", "", "", new(), "");
         public ExternalWorkOrderApprovalStatusDto CreatedStatus { get; init; } = new();
         public bool RevokeResult { get; init; }
         public int GetCalls { get; private set; }
+        public int HistoryCalls { get; private set; }
+        public int PreviewCalls { get; private set; }
         public int CreateCalls { get; private set; }
         public int RevokeCalls { get; private set; }
+        public Guid? LastExpectedPublicId { get; private set; }
         public int LastCaseId { get; private set; }
+        public int? LastBeforeVersion { get; private set; }
         public int? LastActorUserId { get; private set; }
         public string LastActorName { get; private set; } = string.Empty;
         public CreateExternalWorkOrderApprovalRequest? LastCreateRequest { get; private set; }
+        public CreateExternalWorkOrderApprovalRequest? LastPreviewRequest { get; private set; }
 
         public Task<ExternalWorkOrderApprovalStatusDto?> GetLatestStatusAsync(int caseId, CancellationToken ct)
         {
             GetCalls++;
             LastCaseId = caseId;
             return Task.FromResult(LatestStatus);
+        }
+
+        public Task<ExternalWorkOrderApprovalHistoryDto> GetHistoryAsync(int caseId, int? beforeVersion, CancellationToken ct)
+        {
+            HistoryCalls++;
+            LastCaseId = caseId;
+            LastBeforeVersion = beforeVersion;
+            return Task.FromResult(History);
+        }
+
+        public Task<ExternalWorkOrderApprovalPreviewDto> PreviewAsync(
+            int caseId, CreateExternalWorkOrderApprovalRequest request, CancellationToken ct)
+        {
+            PreviewCalls++;
+            LastCaseId = caseId;
+            LastPreviewRequest = request;
+            return Task.FromResult(Preview);
         }
 
         public Task<ExternalWorkOrderApprovalStatusDto> CreateAsync(
@@ -14996,9 +15539,10 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             return Task.FromResult(CreatedStatus);
         }
 
-        public Task<bool> RevokeAsync(int caseId, int? actorUserId, string actorName, CancellationToken ct)
+        public Task<bool> RevokeAsync(int caseId, int? actorUserId, string actorName, CancellationToken ct, Guid? expectedPublicId = null)
         {
             RevokeCalls++;
+            LastExpectedPublicId = expectedPublicId;
             LastCaseId = caseId;
             LastActorUserId = actorUserId;
             LastActorName = actorName;

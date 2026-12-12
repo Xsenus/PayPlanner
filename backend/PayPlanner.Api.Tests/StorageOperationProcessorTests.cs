@@ -21,6 +21,134 @@ public sealed class StorageOperationProcessorTests(ITestOutputHelper output)
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task GenericStorageRetainsScopedCaseFolderReplica(bool connected)
+    {
+        await using var f = await Fixture.CreateAsync(connected: connected);
+        var id = await f.SeedReplicateAsync(status: StorageOperationStatuses.Succeeded);
+        var operation = await f.Db.StorageOperations.AsNoTracking().SingleAsync(o => o.Id == id);
+        var original = JsonSerializer.Deserialize<StorageOperationPayload>(operation.PayloadJson!)!.SourceLocator!;
+        var scopedLocator = CaseFolderReplicaPlan.LocatorFor("target", id);
+        f.Target.Objects[scopedLocator] = f.Content;
+        var scopedReplica = new StorageReplica
+        {
+            StorageObjectGenerationId = operation.StorageObjectGenerationId!.Value,
+            ProviderKey = f.Target.Key,
+            ConnectionId = "target",
+            Locator = scopedLocator,
+            Status = StorageReplicaStatuses.Available,
+            SizeBytes = f.Content.Length,
+            Sha256 = f.Sha256,
+            LastVerifiedAt = f.Clock.UtcNow
+        };
+        f.Db.StorageReplicas.AddRange(scopedReplica, new StorageReplica
+        {
+            StorageObjectGenerationId = scopedReplica.StorageObjectGenerationId,
+            ProviderKey = f.Source.Key,
+            ConnectionId = connected ? "source" : null,
+            Locator = original,
+            Status = StorageReplicaStatuses.Available,
+            SizeBytes = f.Content.Length,
+            Sha256 = f.Sha256
+        });
+        await f.Db.SaveChangesAsync();
+        f.Db.ChangeTracker.Clear();
+
+        var registry = new StorageProviderRegistry([f.Source, f.Target]);
+        var options = new StaticOptionsMonitor<StorageOrchestrationOptions>(new()
+        {
+            Enabled = true,
+            ProviderConnections = new() { ["source"] = "source", ["target"] = "target" },
+            DefaultPolicy = new() { WriteProviders = ["target", "source"], ReadProviders = ["target", "source"] }
+        });
+        var storage = new StorageObjectService(f.Db, new StoragePolicyService(options, registry), registry, options);
+        var reconciliation = new StorageReconciliationService(f.Db, registry);
+        await using (var read = await storage.OpenReadAsync(operation.StorageObjectId, default))
+        {
+            Assert.NotNull(read);
+            Assert.Equal(f.Source.Key, read.ProviderKey);
+            using var received = new MemoryStream();
+            await read.Content.CopyToAsync(received);
+            Assert.Equal(f.Content, received.ToArray());
+        }
+        var verified = await reconciliation.RunAsync(apply: true, default);
+        Assert.Equal(1, verified.HealthyReplicas);
+        Assert.Equal(1, verified.ReplicasChecked);
+        Assert.Empty(verified.Issues);
+
+        Assert.True(f.Source.Objects.Remove(original));
+        var missing = await reconciliation.RunAsync(apply: true, default);
+        Assert.Equal(1, missing.MissingReplicas);
+        Assert.Equal(0, missing.RepairOperationsQueued);
+        Assert.Null(await storage.OpenReadAsync(operation.StorageObjectId, default));
+
+        Assert.True(await storage.DeleteAsync(operation.StorageObjectId, null, "owned synthetic tombstone", default));
+        Assert.Single(await f.Db.StorageTombstones.AsNoTracking().ToArrayAsync());
+        var initialDelete = await f.Db.StorageOperations.AsNoTracking().SingleAsync(o => o.OperationType == StorageOperationTypes.Delete);
+        Assert.Equal(f.Source.Key, initialDelete.ProviderKey);
+        var tombstoned = await reconciliation.RunAsync(apply: true, default);
+        Assert.DoesNotContain(tombstoned.Issues, issue => issue.ReplicaId == scopedReplica.Id);
+        Assert.False(await f.Db.StorageOperations.AsNoTracking().AnyAsync(o => o.ProviderKey == f.Target.Key && o.Id != id));
+
+        var retained = await f.Db.StorageReplicas.AsNoTracking().SingleAsync(r => r.Id == scopedReplica.Id);
+        Assert.Equal(StorageReplicaStatuses.Available, retained.Status);
+        Assert.Equal(f.Clock.UtcNow, retained.LastVerifiedAt);
+        Assert.Null(retained.LastError);
+        Assert.Equal(f.Content, f.Target.Objects[scopedLocator]);
+        Assert.Equal(0, f.Target.ReadCalls + f.Target.HeadCalls + f.Target.PutCalls + f.Target.DeleteCalls);
+    }
+
+    [Theory]
+    [InlineData(StorageOperationTypes.Delete, "target")]
+    [InlineData(StorageOperationTypes.Verify, "target")]
+    [InlineData(StorageOperationTypes.Replicate, "source")]
+    [InlineData(StorageOperationTypes.Repair, "original")]
+    public async Task GenericWorkerRejectsQueuedScopedCaseFolderLocator(string operationType, string position)
+    {
+        await using var f = await Fixture.CreateAsync();
+        var deleting = operationType == StorageOperationTypes.Delete;
+        var id = await f.SeedReplicateAsync(isDeleted: deleting);
+        var operation = await f.Db.StorageOperations.SingleAsync(o => o.Id == id);
+        var payload = JsonSerializer.Deserialize<StorageOperationPayload>(operation.PayloadJson!)!;
+        var scopedProvider = position == "source" ? f.Source : f.Target;
+        var scopedLocator = CaseFolderReplicaPlan.LocatorFor(scopedProvider.Key, id);
+        scopedProvider.Objects[scopedLocator] = f.Content;
+        var scopedReplica = new StorageReplica
+        {
+            StorageObjectGenerationId = operation.StorageObjectGenerationId!.Value,
+            ProviderKey = scopedProvider.Key,
+            Locator = scopedLocator,
+            Status = StorageReplicaStatuses.Available,
+            SizeBytes = f.Content.Length,
+            Sha256 = f.Sha256
+        };
+        f.Db.StorageReplicas.Add(scopedReplica);
+        if (deleting)
+            f.Db.StorageTombstones.Add(new() { StorageObjectId = operation.StorageObjectId, Generation = 1, DeletedAt = f.Clock.UtcNow });
+        operation.OperationType = operationType;
+        operation.PayloadJson = JsonSerializer.Serialize(position switch
+        {
+            "target" => payload with { TargetLocator = scopedLocator },
+            "source" => payload with { SourceLocator = scopedLocator },
+            "original" => payload with { OriginalTargetLocator = scopedLocator },
+            _ => throw new ArgumentOutOfRangeException(nameof(position))
+        });
+        await f.Db.SaveChangesAsync();
+
+        var batch = await f.Processor.ProcessBatchAsync("owned-generic-locator-guard", default);
+        Assert.Equal(1, batch.DeadLettered);
+        Assert.Equal(0, batch.Succeeded);
+        var rejected = await f.Db.StorageOperations.AsNoTracking().SingleAsync(o => o.Id == id);
+        Assert.Equal("A case folder locator requires its scoped copy operation.", rejected.LastError);
+        Assert.Equal(StorageReplicaStatuses.Available,
+            (await f.Db.StorageReplicas.AsNoTracking().SingleAsync(r => r.Id == scopedReplica.Id)).Status);
+        Assert.Equal(f.Content, scopedProvider.Objects[scopedLocator]);
+        Assert.Equal(0, f.Source.ReadCalls + f.Source.HeadCalls + f.Source.PutCalls + f.Source.DeleteCalls);
+        Assert.Equal(0, f.Target.ReadCalls + f.Target.HeadCalls + f.Target.PutCalls + f.Target.DeleteCalls);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task ManagedReaderNeverProbesMismatchedConnectionAndCanUseVerifiedFallback(bool fallback)
     {
         await using var f = await Fixture.CreateAsync(connected: true);

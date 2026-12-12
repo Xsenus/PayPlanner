@@ -93,6 +93,37 @@ public sealed class YandexDiskServiceTests
             DateTimeOffset.UtcNow, TimeSpan.FromMinutes(1)).CanSchedule);
     }
 
+    [Fact]
+    public async Task CapacityDiscardsResponseForReconfiguredConnection()
+    {
+        await using var scope = await CreateDbScopeAsync();
+        YandexDiskService service = null!;
+        string connectionId = string.Empty;
+        using var client = new HttpClient(new AsyncFakeYandexDiskHandler(async request =>
+        {
+            Assert.Equal("first-token", request.Headers.Authorization!.Parameter);
+            await service.UpsertConnectionAsync(new()
+            {
+                Id = connectionId,
+                Name = "Working disk",
+                OAuthToken = "replacement-token",
+                IsEnabled = true,
+            });
+            return JsonResponse("{\"total_space\":1000,\"used_space\":100,\"user\":{\"uid\":\"1\"}}");
+        }));
+        service = new YandexDiskService(scope.Db, client);
+        connectionId = (await service.UpsertConnectionAsync(new()
+        {
+            Name = "Working disk",
+            OAuthToken = "first-token",
+            IsEnabled = true,
+        })).Id;
+
+        var error = await Assert.ThrowsAsync<YandexDiskOperationException>(() => service.GetCapacityAsync(connectionId));
+
+        Assert.Equal(409, error.StatusCode);
+    }
+
     [Theory]
     [InlineData(401)]
     [InlineData(403)]
@@ -353,6 +384,184 @@ public sealed class YandexDiskServiceTests
         var legacyToken = (await scope.Db.SystemSettings.SingleAsync(item => item.Key == "integrations.yandexDisk.oauthToken")).Value;
         Assert.StartsWith("protected:v1:", legacyToken);
         Assert.DoesNotContain("main-token", legacyToken);
+    }
+
+    [Fact]
+    public async Task ArchiveConnectionReadsFilesAndRejectsEveryWriteWithoutContactingYandex()
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var requests = new List<string>();
+        using var client = new HttpClient(new FakeYandexDiskHandler(request =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            var path = request.RequestUri!.AbsolutePath;
+            requests.Add(path);
+            return path switch
+            {
+                "/v1/disk" => JsonResponse("""{"total_space":100,"used_space":25,"user":{"uid":"12345"}}"""),
+                "/v1/disk/resources" => JsonResponse("""{"name":"Archive","path":"disk:/Archive","type":"dir","_embedded":{"total":0,"items":[]}}"""),
+                "/v1/disk/resources/download" => JsonResponse("""{"href":"https://downloader.disk.yandex.ru/readonly-fixture"}"""),
+                "/readonly-fixture" => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3]) },
+                _ => throw new InvalidOperationException($"Unexpected request {path}."),
+            };
+        }));
+        var service = new YandexDiskService(scope.Db, client);
+        var archive = await service.UpsertConnectionAsync(new()
+        {
+            Name = "Архив",
+            RootPath = "/Archive",
+            OAuthToken = "archive-token",
+            IsReadOnly = true,
+        });
+        Assert.True(archive.IsReadOnly);
+        Assert.True((await service.UpsertConnectionAsync(new() { Id = archive.Id, Name = "Архив дел" })).IsReadOnly);
+        Assert.Empty(await service.ListCaseFolderConnectionsAsync(CancellationToken.None));
+
+        using var file = new MemoryStream([1, 2, 3]);
+        Func<Task>[] writes =
+        [
+            () => service.CreateFolderAsync(archive.Id, "/new"),
+            () => service.CopyAsync(archive.Id, "/existing.dat", "/copy.dat", false),
+            () => service.MoveAsync(archive.Id, "/existing.dat", "/moved.dat", false),
+            () => service.DeleteAsync(archive.Id, "/existing.dat", false),
+            () => service.UploadAsync(archive.Id, "/existing.dat", file, "application/octet-stream", true),
+            () => service.SaveTextFileAsync(archive.Id, new() { Path = "/existing.dat", Content = "updated" }),
+            () => service.CreateFolderAsync("/new"),
+            () => service.VerifyCaseFolderAsync(archive.Id, "", CancellationToken.None),
+        ];
+        foreach (var write in writes)
+        {
+            var rejected = await Assert.ThrowsAsync<YandexDiskOperationException>(write);
+            Assert.Equal(StatusCodes.Status403Forbidden, rejected.StatusCode);
+            Assert.True(rejected.ArchiveReadOnly);
+        }
+        Assert.Empty(requests);
+        Assert.Equal(0, file.Position);
+
+        Assert.Equal("Archive", (await service.ListAsync(archive.Id, "/", 100, 0)).Current.Name);
+        Assert.Equal(100L, (await service.GetCapacityAsync(archive.Id)).TotalBytes);
+        Assert.Equal(new byte[] { 1, 2, 3 }, (await service.DownloadAsync(archive.Id, "/existing.dat")).Content);
+        var test = await service.TestConnectionAsync(archive.Id, new());
+        Assert.True(test.Success);
+        Assert.Equal("root", Assert.Single(test.Steps).Key);
+        Assert.Equal(new[] { "/v1/disk/resources", "/v1/disk", "/v1/disk/resources/download", "/readonly-fixture", "/v1/disk/resources" }, requests);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UploadLinkCannotBeUsedAfterTheConnectionBecomesAnArchive(bool testConnection)
+    {
+        await using var scope = await CreateDbScopeAsync();
+        YandexDiskService service = null!;
+        string connectionId = string.Empty;
+        var uploadLinks = 0;
+        using var http = new HttpClient(new AsyncFakeYandexDiskHandler(async request =>
+        {
+            Assert.Equal("cloud-api.yandex.net", request.RequestUri!.Host);
+            if (request.RequestUri.AbsolutePath == "/v1/disk/resources/upload")
+            {
+                uploadLinks++;
+                await service.UpsertConnectionAsync(new() { Id = connectionId, IsReadOnly = true });
+                return JsonResponse("""{"href":"https://upload.local/archive"}""");
+            }
+
+            Assert.Equal("/v1/disk/resources", request.RequestUri.AbsolutePath);
+            return JsonResponse("""{"path":"disk:/Working","type":"dir"}""");
+        }));
+        service = new YandexDiskService(scope.Db, http);
+        connectionId = (await service.UpsertConnectionAsync(new()
+        {
+            Name = "Working",
+            RootPath = "/Working",
+            OAuthToken = "working-token",
+        })).Id;
+
+        using var content = new MemoryStream([1, 2, 3]);
+        var error = await Assert.ThrowsAsync<YandexDiskOperationException>(async () =>
+        {
+            if (testConnection)
+                await service.TestConnectionAsync(connectionId, new());
+            else
+                await service.UploadAsync(connectionId, "existing.dat", content, "application/octet-stream", true);
+        });
+
+        Assert.Equal(403, error.StatusCode);
+        Assert.True(error.ArchiveReadOnly);
+        Assert.False(error.OutcomeUnknown);
+        Assert.Equal(1, uploadLinks);
+    }
+
+    [Fact]
+    public async Task MissingArchiveRootIsReportedWithoutCreatingIt()
+    {
+        await using var scope = await CreateDbScopeAsync();
+        var requests = 0;
+        using var client = new HttpClient(new FakeYandexDiskHandler(request =>
+        {
+            requests++;
+            Assert.Equal(HttpMethod.Get, request.Method);
+            return new HttpResponseMessage(HttpStatusCode.NotFound)
+            {
+                Content = new StringContent("""{"message":"Not Found","error":"DiskNotFoundError"}""", Encoding.UTF8, "application/json"),
+            };
+        }));
+        var service = new YandexDiskService(scope.Db, client);
+        var archive = await service.UpsertConnectionAsync(new()
+        {
+            Name = "Архив",
+            RootPath = "/Missing",
+            OAuthToken = "archive-token",
+            IsReadOnly = true,
+        });
+
+        var result = await Assert.ThrowsAsync<YandexDiskOperationException>(() => service.ListAsync(archive.Id, "/", 100, 0));
+        Assert.Equal(StatusCodes.Status404NotFound, result.StatusCode);
+        Assert.Equal(1, requests);
+    }
+
+    [Fact]
+    public async Task ArchiveOAuthRequestsOnlyReadAccessAndChecksTheExistingFolder()
+    {
+        await using var scope = await CreateDbScopeAsync();
+        scope.Db.SystemSettings.AddRange(
+            new SystemSetting { Key = "auth.yandex.enabled", Value = "true" },
+            new SystemSetting { Key = "auth.yandex.clientId", Value = "archive-client" },
+            new SystemSetting { Key = "auth.yandex.clientSecret", Value = "archive-secret" });
+        await scope.Db.SaveChangesAsync();
+
+        var requests = new List<string>();
+        using var client = new HttpClient(new FakeYandexDiskHandler(request =>
+        {
+            var route = $"{request.Method} {request.RequestUri!.AbsolutePath}";
+            requests.Add(route);
+            return route switch
+            {
+                "POST /token" => JsonResponse("""{"access_token":"archive-token","token_type":"bearer"}"""),
+                "GET /v1/disk" => JsonResponse("""{"user":{"login":"archive"}}"""),
+                "GET /v1/disk/resources" => JsonResponse("""{"name":"Archive","path":"disk:/Archive","type":"dir"}"""),
+                _ => throw new InvalidOperationException($"Unexpected request {route}."),
+            };
+        }));
+        var service = new YandexDiskService(scope.Db, client);
+        var httpContext = new DefaultHttpContext();
+        httpContext.Request.Scheme = "https";
+        httpContext.Request.Host = new HostString("payplanner.test");
+        var started = await service.StartOAuthAsync(7, new()
+        {
+            Name = "Архив",
+            RootPath = "/Archive",
+            IsReadOnly = true,
+        }, httpContext.Request);
+
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri(started.AuthUrl).Query);
+        Assert.Equal("cloud_api:disk.read", Assert.Single(query["scope"]));
+        var html = await service.HandleOAuthCallbackAsync(started.State, "confirmation-code", null, null, httpContext.Request);
+        Assert.Contains("Яндекс.Диск подключён", html);
+        var connection = Assert.Single((await service.GetConnectionsOverviewAsync()).Connections);
+        Assert.True(connection.IsReadOnly);
+        Assert.True(connection.IsConfigured);
+        Assert.Equal(new[] { "POST /token", "GET /v1/disk", "GET /v1/disk/resources" }, requests);
     }
 
     [Fact]

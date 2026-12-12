@@ -2467,7 +2467,7 @@ export function ContractDetailPage({
           documentId={contract.id}
           documentName={`Договор ${contract.number || contract.id}`}
           documentType="contract"
-          preparePdf={() => apiService.downloadContractDocument(contract.id, 'pdf')}
+          preparePdf={(signal) => apiService.downloadContractDocument(contract.id, 'pdf', { signal })}
           onClose={() => setElectronicSignatureOpen(null)}
         />
       ) : null}

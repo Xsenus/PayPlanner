@@ -245,11 +245,36 @@ public sealed partial class ManagedCaseDocumentWireTests
     [InlineData("invoice", "unknown-quota")]
     [InlineData("act", "unknown-quota")]
     [InlineData("contract", "unknown-quota")]
-    public async Task RealHttpFinancialYandexCopiesPublishOneFrozenFinancialResultAcrossRestart(string kind, string failure)
+    [InlineData("invoice", "process-kill", false)]
+    [InlineData("invoice", "process-kill", true)]
+    [InlineData("invoice", "before-commit", false)]
+    [InlineData("invoice", "before-commit", true)]
+    [InlineData("invoice", "after-commit", false)]
+    [InlineData("invoice", "after-commit", true)]
+    [InlineData("act", "process-kill", false)]
+    [InlineData("act", "process-kill", true)]
+    [InlineData("act", "before-commit", false)]
+    [InlineData("act", "before-commit", true)]
+    [InlineData("act", "after-commit", false)]
+    [InlineData("act", "after-commit", true)]
+    [InlineData("contract", "process-kill", false)]
+    [InlineData("contract", "process-kill", true)]
+    [InlineData("contract", "before-commit", false)]
+    [InlineData("contract", "before-commit", true)]
+    [InlineData("contract", "after-commit", false)]
+    [InlineData("contract", "after-commit", true)]
+    [InlineData("invoice", BeforeCommitReadOnlyLongPath, false)]
+    [InlineData("invoice", BeforeCommitReadOnlyLongPath, true)]
+    [InlineData("act", BeforeCommitReadOnlyLongPath, false)]
+    [InlineData("act", BeforeCommitReadOnlyLongPath, true)]
+    [InlineData("contract", BeforeCommitReadOnlyLongPath, false)]
+    [InlineData("contract", BeforeCommitReadOnlyLongPath, true)]
+    public async Task RealHttpFinancialYandexCopiesPublishOneFrozenFinancialResultAcrossRestart(string kind, string failure, bool postgres = false)
     {
         await using var endpoint = await LoopbackYandexDiskEndpoint.StartAsync();
-        await using var runtime = await SyntheticWritableBackendProcess.StartAsync(template: sqliteTemplate, workerEnabled: true,
-            uploadCapacityChecks: true, yandexCopy: endpoint);
+        await using var runtime = await SyntheticWritableBackendProcess.StartAsync(template: postgres ? null : sqliteTemplate,
+            postgresTemplate: postgres ? postgresTemplate : null, workerEnabled: true,
+            uploadCapacityChecks: true, yandexCopy: endpoint, longCaseFilePath: failure == BeforeCommitReadOnlyLongPath);
         var caseId = await LoginAndCreateCaseAsync(runtime);
         await using (var seed = runtime.OpenDatabase())
         {
@@ -309,16 +334,20 @@ public sealed partial class ManagedCaseDocumentWireTests
             Assert.True(failed.Retried + failed.Unknown > 0); await AssertNoFinancialPublicationAsync();
             endpoint.FailUploadLink = false;
         }
-        await runtime.RestartAsync(TimeSpan.Zero);
+        if (failure == "process-kill") await RestartAfterGeneratedSecondCopyCommitAsync(runtime, endpoint);
+        else if (StopsDuringGeneratedPublication(failure))
+            await RestartDuringGeneratedPublicationAsync(runtime, endpoint, failure, caseId);
+        else await runtime.RestartAsync(TimeSpan.Zero);
         for (var retry = 0; retry < 5; retry++)
         {
             await using (var db = runtime.OpenDatabase())
             {
-                var due = DateTime.SpecifyKind(DateTime.UtcNow.AddSeconds(-1), DateTimeKind.Unspecified);
+                var due = DateTime.UtcNow.AddSeconds(-1);
+                var recoveryDue = DateTime.SpecifyKind(due, DateTimeKind.Unspecified);
                 await db.GeneratedFinancialDocumentAttempts.Where(a => a.PublishedDocumentId == null && a.RecoveryLeaseToken == null)
-                    .ExecuteUpdateAsync(s => s.SetProperty(a => a.RecoveryNextAttemptAt, due));
+                    .ExecuteUpdateAsync(s => s.SetProperty(a => a.RecoveryNextAttemptAt, recoveryDue));
                 await db.StorageOperations.Where(o => o.Status != StorageOperationStatuses.Succeeded && o.Status != StorageOperationStatuses.DeadLetter)
-                    .ExecuteUpdateAsync(s => s.SetProperty(o => o.NextAttemptAt, DateTime.UtcNow.AddSeconds(-1)));
+                    .ExecuteUpdateAsync(s => s.SetProperty(o => o.NextAttemptAt, due));
             }
             Assert.Equal(0, (await runtime.RunOwnedYandexWorkerAsync()).DeadLettered);
             await using var proof = runtime.OpenDatabase();

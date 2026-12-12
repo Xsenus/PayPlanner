@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CaseDocumentUploadStatusPanel } from './CaseDocumentUploadStatusPanel';
 import type { CaseDocumentUploadState } from '../../services/api';
 
-const api = vi.hoisted(() => ({ getCaseDocumentUploadStates: vi.fn(), getPendingCaseDocumentUploads: vi.fn(), retireCaseDocumentUpload: vi.fn() }));
+const api = vi.hoisted(() => ({
+  getCaseDocumentUploadStates: vi.fn(), getPendingCaseDocumentUploads: vi.fn(),
+  retireCaseDocumentUpload: vi.fn(), uploadCaseDocument: vi.fn(),
+}));
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 7, role: { id: 10 } } }) }));
 const dialog = vi.hoisted(() => ({ confirm: vi.fn() }));
 vi.mock('../../hooks/useDialog', () => ({ useDialog: () => dialog }));
@@ -155,6 +158,32 @@ describe('CaseDocumentUploadStatusPanel', () => {
     expect(onPublished).toHaveBeenCalledTimes(2); expect(api.retireCaseDocumentUpload).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('alert')).toBeNull(); expect(screen.getByText(/Прежняя попытка уже добавила документ/)).toBeTruthy();
   });
+  it('releases the retirement action when refreshing the confirmed document times out', async () => {
+    api.getPendingCaseDocumentUploads.mockResolvedValueOnce({ items: [waiting], nextCursor: null })
+      .mockResolvedValue({ items: [], nextCursor: null });
+    api.retireCaseDocumentUpload.mockResolvedValue({ ...waiting, status: 'uploaded', documentId: 601, version: 2 });
+    dialog.confirm.mockResolvedValue(true);
+    const onPublished = vi.fn<(signal: AbortSignal) => Promise<void>>()
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce(undefined);
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
+    await flush();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Подготовить новую загрузку' }));
+    await flush();
+    const [stalledSignal] = onPublished.mock.calls[0];
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Обновить загрузки' }).disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+
+    expect(stalledSignal.aborted).toBe(true);
+    expect(onPublished).toHaveBeenCalledTimes(2);
+    expect(api.retireCaseDocumentUpload).toHaveBeenCalledTimes(1);
+    expect(api.uploadCaseDocument).not.toHaveBeenCalled();
+    expect(screen.getByText(/Прежняя попытка уже добавила документ/)).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Обновить загрузки' }).disabled).toBe(false);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
   it.each(['confirmation', 'POST'])('aborts an old %s when the case changes and ignores late completion', async (stage) => {
     api.getPendingCaseDocumentUploads.mockResolvedValueOnce({ items: [waiting], nextCursor: null })
       .mockResolvedValue({ items: [{ ...waiting, fileName: 'new-case.pdf' }], nextCursor: null });
@@ -192,6 +221,61 @@ describe('CaseDocumentUploadStatusPanel', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('cancels a stalled document refresh and retries reading from the known publication', async () => {
+    api.getPendingCaseDocumentUploads.mockResolvedValue({
+      items: [{ ...waiting, status: 'uploaded', documentId: 601, version: 2 }],
+      nextCursor: null,
+    });
+    const onPublished = vi.fn<(signal: AbortSignal) => Promise<void>>()
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce(undefined);
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
+    await flush();
+
+    const [stalledSignal] = onPublished.mock.calls[0];
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(stalledSignal.aborted).toBe(true);
+    expect(screen.getByRole('alert').textContent).toContain('Не удалось обновить');
+    expect(screen.getByText('Добавлен')).toBeTruthy();
+    expect(onPublished).toHaveBeenCalledTimes(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(onPublished).toHaveBeenCalledTimes(2);
+    expect(api.getPendingCaseDocumentUploads).toHaveBeenCalledTimes(1);
+    expect(api.getCaseDocumentUploadStates).not.toHaveBeenCalled();
+    expect(api.retireCaseDocumentUpload).not.toHaveBeenCalled();
+    expect(api.uploadCaseDocument).not.toHaveBeenCalled();
+    expect(screen.getByText('Добавлен')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops automatic document refresh and retries only the document list on request', async () => {
+    api.getPendingCaseDocumentUploads.mockResolvedValue({
+      items: [{ ...waiting, status: 'uploaded', documentId: 601, version: 2 }], nextCursor: null,
+    });
+    const onPublished = vi.fn()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(undefined);
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
+    await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+
+    expect(onPublished).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(screen.getByText('document.pdf')).toBeTruthy();
+    expect(screen.getByText('Добавлен')).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Обновить список документов' })); });
+    expect(onPublished).toHaveBeenCalledTimes(4);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(api.getPendingCaseDocumentUploads).toHaveBeenCalledOnce();
+    expect(api.getCaseDocumentUploadStates).not.toHaveBeenCalled();
+    expect(api.retireCaseDocumentUpload).not.toHaveBeenCalled();
+    expect(api.uploadCaseDocument).not.toHaveBeenCalled();
+  });
+
   it('does not confirm an uploaded state without its document version', async () => {
     api.getPendingCaseDocumentUploads.mockResolvedValue({ items: [{ ...waiting, status: 'uploaded', documentId: 601, version: null }], nextCursor: null });
     const onPublished = vi.fn();
@@ -204,7 +288,8 @@ describe('CaseDocumentUploadStatusPanel', () => {
   beforeEach(() => {
     const session = documentCopyTestSession(); onTestFinished(() => session.restore());
     vi.useFakeTimers(); api.getCaseDocumentUploadStates.mockReset(); api.getPendingCaseDocumentUploads.mockReset();
-    api.retireCaseDocumentUpload.mockReset(); dialog.confirm.mockReset(); dialog.confirm.mockResolvedValue(false);
+    api.retireCaseDocumentUpload.mockReset(); api.uploadCaseDocument.mockReset();
+    dialog.confirm.mockReset(); dialog.confirm.mockResolvedValue(false);
     // Existing scenarios supply the same discovery data; polling still uses exact-key states.
     api.getPendingCaseDocumentUploads.mockImplementation(async () => ({ items: await api.getCaseDocumentUploadStates(), nextCursor: null }));
   });
@@ -239,6 +324,233 @@ describe('CaseDocumentUploadStatusPanel', () => {
     expect(screen.getAllByRole('listitem').at(-1)?.textContent).toContain('Не завершено');
   });
 
+  it('recovers the first discovery after reopening and then polls only the returned keys', async () => {
+    api.getPendingCaseDocumentUploads
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockRejectedValueOnce(new Error('HTTP 503 Service Unavailable'))
+      .mockResolvedValueOnce({ items: [waiting], nextCursor: null, localPublicationConfirmed: true });
+    api.getCaseDocumentUploadStates.mockResolvedValue([waiting]);
+    const onPublished = vi.fn().mockResolvedValue(undefined);
+    const initial = render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
+    await flush();
+    initial.unmount();
+    expect(api.getPendingCaseDocumentUploads.mock.calls[0][2].aborted).toBe(true);
+
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
+    await flush();
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.queryByText('document.pdf')).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(4999); });
+    expect(api.getPendingCaseDocumentUploads).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+
+    expect(api.getPendingCaseDocumentUploads).toHaveBeenCalledTimes(3);
+    const reopenedSignal = api.getPendingCaseDocumentUploads.mock.calls[2][2];
+    expect(reopenedSignal.aborted).toBe(false);
+    expect(api.getPendingCaseDocumentUploads).toHaveBeenLastCalledWith(101, undefined, reopenedSignal);
+    expect(screen.getByText('document.pdf')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(onPublished).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(api.getPendingCaseDocumentUploads).toHaveBeenCalledTimes(3);
+    expect(api.getCaseDocumentUploadStates).toHaveBeenCalledExactlyOnceWith(101, ['key-1'], expect.any(AbortSignal), { acknowledgePublishedAttempts: true });
+    expect(api.retireCaseDocumentUpload).not.toHaveBeenCalled();
+    expect(api.uploadCaseDocument).not.toHaveBeenCalled();
+  });
+
+  it.each([401, 403, 404])('stops discovery when a temporary failure is followed by HTTP %s', async (status) => {
+    api.getPendingCaseDocumentUploads.mockRejectedValueOnce(new Error('HTTP 503 Service Unavailable'))
+      .mockRejectedValueOnce(new Error(`HTTP ${status}`));
+    const onPublished = vi.fn();
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
+    await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+    expect(api.getPendingCaseDocumentUploads).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('alert').textContent).toContain('Нет доступа');
+    expect(api.getCaseDocumentUploadStates).not.toHaveBeenCalled();
+    expect(onPublished).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('times out a hung discovery and retries without uploading the file', async () => {
+    api.getPendingCaseDocumentUploads.mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce({ items: [waiting], nextCursor: null });
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={vi.fn()} />);
+    await flush();
+    const signal = api.getPendingCaseDocumentUploads.mock.calls[0][2];
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(signal.aborted).toBe(true);
+    expect(screen.getByRole('alert')).toBeTruthy();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(api.getPendingCaseDocumentUploads).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('document.pdf')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(api.uploadCaseDocument).not.toHaveBeenCalled();
+  });
+
+  it('caps failed discovery reads at two retries', async () => {
+    api.getPendingCaseDocumentUploads.mockRejectedValue(new TypeError('Failed to fetch'));
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={vi.fn()} />);
+    await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(34999); });
+    expect(api.getPendingCaseDocumentUploads).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60001); });
+    expect(api.getPendingCaseDocumentUploads).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole('button', { name: 'Обновить загрузки' })).toBeTruthy();
+    expect(api.getCaseDocumentUploadStates).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('abandons scheduled discovery when the old owner loses its scope before render', async () => {
+    let current = true;
+    const parent = { scope: 'initial-owner', busy: false, capture: () => ({ isCurrent: () => current }), begin: vi.fn(() => null) };
+    api.getPendingCaseDocumentUploads.mockRejectedValueOnce(new Error('HTTP 503 Service Unavailable'));
+    const onPublished = vi.fn();
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} actionOwner={parent} onPublished={onPublished} />);
+    await flush();
+    current = false;
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+    expect(api.getPendingCaseDocumentUploads).toHaveBeenCalledTimes(1);
+    expect(api.getCaseDocumentUploadStates).not.toHaveBeenCalled();
+    expect(onPublished).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('retries a temporary 503 with the same exact keys and refreshes confirmed documents once', async () => {
+    const second = { ...waiting, uploadKey: 'key-2', fileName: 'another.pdf' };
+    api.getPendingCaseDocumentUploads.mockResolvedValue({ items: [waiting, second], nextCursor: 'older' });
+    api.getCaseDocumentUploadStates
+      .mockRejectedValueOnce(new Error('HTTP 503 Service Unavailable'))
+      .mockResolvedValueOnce([{ ...waiting, status: 'uploaded', documentId: 601, version: 2 }, second]);
+    const onPublished = vi.fn().mockResolvedValue(undefined);
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
+    await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(screen.getByText('document.pdf')).toBeTruthy();
+    expect(screen.getByText('another.pdf')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('Показано последнее подтверждённое состояние');
+    expect(screen.getAllByRole('button', { name: 'Подготовить новую загрузку' }).every(button => button.matches(':disabled'))).toBe(true);
+    expect(screen.getByRole('button', { name: 'Следующая страница' }).matches(':disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Обновить загрузки' }).matches(':disabled')).toBe(false);
+    expect(onPublished).not.toHaveBeenCalled();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(api.getCaseDocumentUploadStates).toHaveBeenCalledTimes(2);
+    for (const call of api.getCaseDocumentUploadStates.mock.calls) {
+      expect(call).toEqual([101, ['key-1', 'key-2'], expect.any(AbortSignal), { acknowledgePublishedAttempts: true }]);
+    }
+    expect(api.getPendingCaseDocumentUploads).toHaveBeenCalledTimes(1);
+    expect(onPublished).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('Добавлен')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Следующая страница' })).toHaveProperty('disabled', false);
+    expect(screen.getByRole('button', { name: 'Подготовить новую загрузку' })).toHaveProperty('disabled', false);
+    expect(api.retireCaseDocumentUpload).not.toHaveBeenCalled();
+    expect(api.uploadCaseDocument).not.toHaveBeenCalled();
+  });
+
+  it('aborts a timed-out status read and ignores its late completion after recovery', async () => {
+    let finishOldRead!: (rows: CaseDocumentUploadState[]) => void;
+    api.getPendingCaseDocumentUploads.mockResolvedValue({ items: [waiting], nextCursor: null });
+    api.getCaseDocumentUploadStates
+      .mockImplementationOnce(() => new Promise<CaseDocumentUploadState[]>((resolve) => { finishOldRead = resolve; }))
+      .mockResolvedValueOnce([{ ...waiting, status: 'uploaded', documentId: 601, version: 2 }]);
+    const onPublished = vi.fn().mockResolvedValue(undefined);
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
+    await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    const oldSignal = api.getCaseDocumentUploadStates.mock.calls[0][2] as AbortSignal;
+    expect(oldSignal.aborted).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(oldSignal.aborted).toBe(true);
+    expect(screen.getByText('document.pdf')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Подготовить новую загрузку' })).toHaveProperty('disabled', true);
+    expect(onPublished).not.toHaveBeenCalled();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(api.getCaseDocumentUploadStates).toHaveBeenCalledTimes(2);
+    expect(api.getCaseDocumentUploadStates).toHaveBeenLastCalledWith(101, ['key-1'], expect.any(AbortSignal), { acknowledgePublishedAttempts: true });
+    await act(async () => { finishOldRead([{ ...waiting, fileName: 'stale.pdf', status: 'uploaded', documentId: 602, version: 1 }]); });
+    expect(screen.queryByText('stale.pdf')).toBeNull();
+    expect(onPublished).toHaveBeenCalledTimes(1);
+    expect(api.getPendingCaseDocumentUploads).toHaveBeenCalledTimes(1);
+    expect(api.retireCaseDocumentUpload).not.toHaveBeenCalled();
+    expect(api.uploadCaseDocument).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops the exact-key recovery immediately when a retry receives 403', async () => {
+    api.getPendingCaseDocumentUploads.mockResolvedValue({ items: [waiting], nextCursor: null });
+    api.getCaseDocumentUploadStates.mockRejectedValueOnce(new Error('HTTP 503 Service Unavailable'))
+      .mockRejectedValueOnce(new Error('HTTP 403 Forbidden'));
+    const onPublished = vi.fn();
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
+    await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(screen.getByRole('alert').textContent).toContain('Нет доступа');
+    expect(screen.queryByText('document.pdf')).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+    expect(api.getCaseDocumentUploadStates).toHaveBeenCalledTimes(2);
+    expect(api.getPendingCaseDocumentUploads).toHaveBeenCalledTimes(1);
+    expect(onPublished).not.toHaveBeenCalled();
+  });
+
+  it('caps consecutive temporary failures at two retries before requiring a manual refresh', async () => {
+    api.getPendingCaseDocumentUploads.mockResolvedValue({ items: [waiting], nextCursor: null });
+    api.getCaseDocumentUploadStates.mockRejectedValue(new Error('HTTP 503 Service Unavailable'));
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={vi.fn()} />);
+    await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(39999); });
+    expect(api.getCaseDocumentUploadStates).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(api.getCaseDocumentUploadStates).toHaveBeenCalledTimes(3);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+    expect(api.getCaseDocumentUploadStates).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole('button', { name: 'Обновить загрузки' })).toBeTruthy();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps the exact-key retry limit when a document list refresh also needs recovery', async () => {
+    const confirmed = { ...waiting, uploadKey: 'confirmed', status: 'uploaded', documentId: 601, version: 2 };
+    api.getPendingCaseDocumentUploads.mockResolvedValue({ items: [confirmed, waiting], nextCursor: null });
+    api.getCaseDocumentUploadStates.mockRejectedValue(new Error('HTTP 503 Service Unavailable'));
+    const onPublished = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
+    await flush();
+    expect(onPublished).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(39999); });
+    expect(api.getCaseDocumentUploadStates).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60001); });
+    expect(api.getCaseDocumentUploadStates).toHaveBeenCalledTimes(3);
+    expect(onPublished).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['in-flight', 'scheduled retry'])('cancels an exact-key read on close during %s', async (stage) => {
+    let finishOldRead!: (rows: CaseDocumentUploadState[]) => void;
+    api.getPendingCaseDocumentUploads.mockResolvedValue({ items: [waiting], nextCursor: null });
+    if (stage === 'in-flight') {
+      api.getCaseDocumentUploadStates.mockImplementationOnce(() => new Promise<CaseDocumentUploadState[]>((resolve) => { finishOldRead = resolve; }));
+    } else {
+      api.getCaseDocumentUploadStates.mockRejectedValueOnce(new Error('HTTP 503 Service Unavailable'));
+    }
+    const onPublished = vi.fn();
+    const view = render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
+    await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    const oldSignal = api.getCaseDocumentUploadStates.mock.calls[0][2] as AbortSignal;
+    view.unmount();
+    if (stage === 'in-flight') {
+      expect(oldSignal.aborted).toBe(true);
+      await act(async () => { finishOldRead([{ ...waiting, status: 'uploaded', documentId: 601, version: 2 }]); });
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+    expect(api.getCaseDocumentUploadStates).toHaveBeenCalledTimes(1);
+    expect(onPublished).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('refreshes two confirmed versions of one document once and retains both attempts', async () => {
     const attempts = [waiting, { ...waiting, uploadKey: 'key-2' }];
     api.getPendingCaseDocumentUploads.mockResolvedValue({ items: attempts, nextCursor: null });
@@ -252,9 +564,31 @@ describe('CaseDocumentUploadStatusPanel', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('stops refreshing a confirmed receipt and hides its name when document access is revoked', async () => {
+  it('bounds automatic document refreshes and offers one read-only retry from the receipt', async () => {
     api.getPendingCaseDocumentUploads.mockResolvedValue({ items: [{ ...waiting, status: 'uploaded', documentId: 601, version: 2 }], nextCursor: null });
-    const onPublished = vi.fn().mockRejectedValue(new Error('HTTP 403 Forbidden'));
+    const onPublished = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
+    await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(95_000); });
+    expect(onPublished).toHaveBeenCalledTimes(3);
+    expect(screen.getByText('Добавлен')).toBeTruthy();
+    expect(vi.getTimerCount()).toBe(0);
+
+    onPublished.mockResolvedValueOnce(undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить список документов' }));
+    await flush();
+    expect(onPublished).toHaveBeenCalledTimes(4);
+    expect(api.getPendingCaseDocumentUploads).toHaveBeenCalledOnce();
+    expect(api.getCaseDocumentUploadStates).not.toHaveBeenCalled();
+    expect(api.retireCaseDocumentUpload).not.toHaveBeenCalled();
+    expect(api.uploadCaseDocument).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([401, 403, 404])('stops refreshing and hides the receipt after HTTP %i', async status => {
+    api.getPendingCaseDocumentUploads.mockResolvedValue({ items: [{ ...waiting, status: 'uploaded', documentId: 601, version: 2 }], nextCursor: null });
+    const onPublished = vi.fn().mockRejectedValue(new Error(`HTTP ${status}: Доступ к документам ограничен`));
     render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
     await flush();
     expect(screen.queryByText('document.pdf')).toBeNull();
@@ -323,6 +657,29 @@ describe('CaseDocumentUploadStatusPanel', () => {
     const calls = api.getCaseDocumentUploadStates.mock.calls.length;
     await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
     expect(api.getCaseDocumentUploadStates).toHaveBeenCalledTimes(calls);
+  });
+
+  it.each([403, 404])('clears the previous retirement outcome after discovery returns HTTP %s', async status => {
+    const retired = { ...waiting, status: 'retired' as const };
+    api.getPendingCaseDocumentUploads.mockResolvedValueOnce({ items: [waiting], nextCursor: null })
+      .mockRejectedValueOnce(new Error(`HTTP ${status}`))
+      .mockResolvedValue({ items: [], nextCursor: null });
+    dialog.confirm.mockResolvedValue(true);
+    api.retireCaseDocumentUpload.mockResolvedValue(retired);
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={vi.fn()} />);
+    await flush();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Подготовить новую загрузку' }));
+    await flush();
+    expect(screen.getByRole('alert').textContent).toContain('Нет доступа');
+    expect(screen.queryByText('document.pdf')).toBeNull();
+    expect(screen.queryByText(/Прежняя попытка прекращена\. Новый файл/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить загрузки' }));
+    await flush();
+    expect(screen.queryByRole('region', { name: 'Состояние ваших загрузок' })).toBeNull();
+    expect(api.retireCaseDocumentUpload).toHaveBeenCalledTimes(1);
+    expect(api.uploadCaseDocument).not.toHaveBeenCalled();
   });
 
   it('aborts the request and ignores a late response after closing the card', async () => {

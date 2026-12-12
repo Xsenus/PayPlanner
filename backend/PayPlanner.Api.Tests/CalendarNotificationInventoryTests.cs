@@ -79,17 +79,22 @@ public class CalendarNotificationInventoryTests
             "TaskCompletionNotificationPolicy.ApprovalEventType", "notifications.NotifyApprovalCompletionForEventAsync",
             "TaskCompletionNotificationPolicy.OriginForEventType(item.EventType)");
 
-        AssertMethodContains(
-            controllerSource,
-            "DeleteTask",
-            "DeleteTaskForConnectedUsersAsync",
-            "NotifyTaskCancelledAsync");
+        foreach (var method in new[] { "DeleteTask", "BulkDeleteTasks" })
+        {
+            AssertMethodContains(controllerSource, method,
+                "DeleteTaskForConnectedUsersAsync",
+                "PrepareTaskDeletionNotificationAsync",
+                "deleteTransaction.CommitAsync",
+                "sendSms(ct)",
+                "PublishTaskJournalChangedAsync");
+        }
 
-        AssertMethodContains(
-            controllerSource,
-            "BulkDeleteTasks",
-            "DeleteTaskForConnectedUsersAsync",
-            "NotifyTaskCancelledAsync");
+        var notificationSource = ReadSourceFile("backend", "Services", "Notifications", "NotificationService.cs");
+        Assert.Matches(
+            """PrepareTaskDeletionNotificationAsync\([^)]*\)\s*=>\s*NotifyTaskCancellationAsync\(task, actorName, actorUserId, "Удалена", smsAfterCommit, cancellationToken\);""",
+            notificationSource);
+        AssertMethodContains(notificationSource, "NotifyTaskCancellationAsync",
+            "UserNotificationTypes.TaskCancelled", "StageTaskDeletionSms");
     }
 
     [Fact]

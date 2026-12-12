@@ -6349,7 +6349,7 @@ export function InvoiceModal({
           documentId={invoice.id}
           documentName={`Счёт ${invoice.number || invoice.id}`}
           documentType="invoice"
-          preparePdf={() => apiService.downloadInvoiceDocument(invoice.id, 'pdf')}
+          preparePdf={(signal) => apiService.downloadInvoiceDocument(invoice.id, 'pdf', { signal })}
           onClose={() => setElectronicSignatureOpen(null)}
         />
       ) : null}

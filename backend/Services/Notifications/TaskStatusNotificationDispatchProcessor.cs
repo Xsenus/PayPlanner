@@ -186,9 +186,12 @@ public sealed class TaskStatusNotificationDispatchProcessor(
 }
 
 public sealed class TaskStatusNotificationDispatchWorker(IServiceScopeFactory scopes,
-    ILogger<TaskStatusNotificationDispatchWorker> logger) : BackgroundService
+    ILogger<TaskStatusNotificationDispatchWorker> logger, IConfiguration configuration) : BackgroundService
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken)
+        => Task.WhenAll(DispatchTaskStatusesAsync(stoppingToken), DispatchTaskDeletionSmsAsync(stoppingToken));
+
+    private async Task DispatchTaskStatusesAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
         TaskOverdueEscalation.Cursor? cursor = null;
@@ -210,6 +213,22 @@ public sealed class TaskStatusNotificationDispatchWorker(IServiceScopeFactory sc
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception error) { logger.LogWarning(error, "Overdue task escalation staging will be retried."); }
+        } while (await timer.WaitForNextTickAsync(stoppingToken));
+    }
+
+    private async Task DispatchTaskDeletionSmsAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
+        do
+        {
+            try
+            {
+                if (!configuration.GetValue(NotificationService.DurableTaskDeletionSmsKey, false)) continue;
+                await using var scope = scopes.CreateAsyncScope();
+                await scope.ServiceProvider.GetRequiredService<NotificationService>().ProcessTaskDeletionSmsBatchAsync(stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+            catch (Exception error) { logger.LogWarning("Task deletion SMS dispatch did not complete: {ErrorType}.", error.GetType().Name); }
         } while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 }

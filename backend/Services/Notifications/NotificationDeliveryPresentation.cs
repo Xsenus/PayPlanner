@@ -27,10 +27,24 @@ public static class NotificationDeliveryPresentation
         return channel;
     }
 
+    public static string? ResolveProviderStatus(NotificationDelivery delivery)
+        => ResolveChannel(delivery) == NotificationChannels.Sms
+            && delivery.ProviderStatus == SmsProviderMessageStatuses.Accepted
+            && (string.IsNullOrWhiteSpace(delivery.ProviderKey) || string.IsNullOrWhiteSpace(delivery.ProviderMessageId))
+                ? SmsProviderMessageStatuses.Unknown
+                : delivery.ProviderStatus;
+
     public static string ResolveRecipientAddress(NotificationDelivery delivery)
     {
         var address = delivery.RecipientAddress?.Trim() ?? string.Empty;
-        if (!string.Equals(ResolveChannel(delivery), NotificationChannels.WebPush, StringComparison.OrdinalIgnoreCase))
+        var channel = ResolveChannel(delivery);
+        if (string.Equals(channel, NotificationChannels.Sms, StringComparison.OrdinalIgnoreCase))
+        {
+            var number = SmsPhoneNumberNormalizer.Normalize(address).E164;
+            return number is null ? "SMS-номер" : $"SMS-номер •••• {number[^4..]}";
+        }
+
+        if (!string.Equals(channel, NotificationChannels.WebPush, StringComparison.OrdinalIgnoreCase))
         {
             return address;
         }

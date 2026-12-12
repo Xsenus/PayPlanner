@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Net;
 using System.Text.Json;
 using System.Text;
@@ -6,8 +7,11 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using PayPlanner.Api.Data;
+using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Storage;
 using PayPlanner.Api.Services.LegalIntegrations;
@@ -32,6 +36,10 @@ public sealed class SyntheticYandexHostingStartup : IHostingStartup
     internal const string LocalFaultKey = "PAYPLANNER_SYNTHETIC_LOCAL_ACK_FAULT";
     internal const string LocalFaultFile = "owned-local-drop-next-put";
     internal const string LocalPutFile = "owned-local-put-count";
+    internal const string LocalPutPausedFile = "owned-local-put-paused";
+
+    internal const string PublicationCommitFaultFile = "owned-publication-commit-fault";
+    internal const string PublicationCommitPausedFile = "owned-publication-commit-paused";
 
     public void Configure(IWebHostBuilder builder)
     {
@@ -49,13 +57,13 @@ public sealed class SyntheticYandexHostingStartup : IHostingStartup
                 throw new InvalidOperationException("Synthetic Yandex activation must be true or false.");
             var root = Path.GetFullPath(context.HostingEnvironment.ContentRootPath);
             var name = Path.GetFileName(root);
-            const string prefix = "pp_task_upload_browser_";
-            var database = new SqliteConnectionStringBuilder(configuration["ConnectionStrings:Default"]
-                ?? throw new InvalidOperationException("Missing synthetic database configuration.")).DataSource;
+            const string prefix = SyntheticWritableBackendProcess.RootPrefix;
+            var connection = configuration["ConnectionStrings:Default"]
+                ?? throw new InvalidOperationException("Missing synthetic database configuration.");
             if (!name.StartsWith(prefix, StringComparison.Ordinal)
                 || !Guid.TryParseExact(name[prefix.Length..], "N", out _)
                 || !string.Equals(Path.GetDirectoryName(root), Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)
-                || !string.Equals(Path.GetFullPath(database), Path.Combine(root, "synthetic.db"), StringComparison.OrdinalIgnoreCase)
+                || !HasOwnedDatabase(configuration, root, connection)
                 || configuration["Email:Enabled"] != "false" || configuration["BackgroundServices:Enabled"] != "false"
                 || !Uri.TryCreate(configuration[EndpointKey], UriKind.Absolute, out var endpoint)
                 || endpoint.Scheme != "http" || endpoint.Host != "127.0.0.1" || endpoint.Port <= 0
@@ -66,6 +74,11 @@ public sealed class SyntheticYandexHostingStartup : IHostingStartup
             services.AddHttpClient<IYandexDiskService, YandexDiskService>()
                 .ConfigurePrimaryHttpMessageHandler(() => new OwnedYandexTransport(endpoint));
             services.AddSingleton<IStartupFilter>(new OwnedWorkerFilter(secret));
+            var publicationCommit = new OwnedPublicationCommitPause(root);
+            if (configuration["Database:Provider"] == "postgresql")
+                services.ConfigureDbContext<PostgreSqlPaymentContext>(options => options.AddInterceptors(publicationCommit));
+            else
+                services.ConfigureDbContext<PaymentContext>(options => options.AddInterceptors(publicationCommit));
             if (configuration[LocalFaultKey] == "true")
                 // Hosting startup runs before Program registers its registry.
                 // Resolve the final provider descriptors lazily; an explicit
@@ -86,6 +99,14 @@ public sealed class SyntheticYandexHostingStartup : IHostingStartup
         });
     }
 
+    private static bool HasOwnedDatabase(IConfiguration configuration, string root, string connection)
+    {
+        if (configuration["Database:Provider"] == "postgresql")
+            return RestoredConnectionDiagnosticsHostingStartup.ValidateSynthetic(configuration, root);
+        var database = new SqliteConnectionStringBuilder(connection).DataSource;
+        return string.Equals(Path.GetFullPath(database), Path.Combine(root, "synthetic.db"), StringComparison.OrdinalIgnoreCase);
+    }
+
     // Only registered after the existing owned-root, loopback and mail-off guard.
     private sealed class OwnedLocalResponseLoss(LocalStorageProvider inner, string root)
         : IStorageProvider, IStorageCapacityProvider, IStorageRepairDestinationProvider
@@ -99,6 +120,11 @@ public sealed class SyntheticYandexHostingStartup : IHostingStartup
             await File.AppendAllTextAsync(Path.Combine(root, LocalPutFile), "put\n", ct);
             var fault = Path.Combine(root, LocalFaultFile);
             if (!File.Exists(fault)) return result;
+            if (await File.ReadAllTextAsync(fault, ct) == "pause-before-ack")
+            {
+                File.Move(fault, Path.Combine(root, LocalPutPausedFile));
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            }
             File.Delete(fault);
             return result with { Status = StorageOperationStatus.Unknown, Error = "Owned local response lost after successful file persistence." };
         }
@@ -108,6 +134,30 @@ public sealed class SyntheticYandexHostingStartup : IHostingStartup
         public Task<StorageCapacityResource> ObserveCapacityAsync(string key, string? connection, long minimum, CancellationToken ct)
             => inner.ObserveCapacityAsync(key, connection, minimum, ct);
         public string CreateRepairLocator(string original, Guid generation, string key) => inner.CreateRepairLocator(original, generation, key);
+    }
+
+    private sealed class OwnedPublicationCommitPause(string root) : DbTransactionInterceptor
+    {
+        public override async ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction,
+            TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
+        {
+            await PauseAsync(eventData, "before-commit", cancellationToken);
+            return result;
+        }
+
+        public override Task TransactionCommittedAsync(DbTransaction transaction, TransactionEndEventData eventData,
+            CancellationToken cancellationToken = default)
+            => PauseAsync(eventData, "after-commit", cancellationToken);
+
+        private async Task PauseAsync(DbContextEventData eventData, string boundary, CancellationToken ct)
+        {
+            var fault = Path.Combine(root, PublicationCommitFaultFile);
+            if (!File.Exists(fault) || eventData.Context?.ChangeTracker.Entries<ClientCaseDocument>().Any() != true
+                || await File.ReadAllTextAsync(fault, ct) != boundary) return;
+
+            File.Move(fault, Path.Combine(root, PublicationCommitPausedFile));
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+        }
     }
 
     private sealed class OwnedCourtTransport(string path) : HttpMessageHandler

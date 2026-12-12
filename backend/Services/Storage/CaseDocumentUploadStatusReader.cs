@@ -25,7 +25,8 @@ public sealed record CaseDocumentUploadState(Guid UploadKey,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? RequestedDocumentKey,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? DocumentType,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? RequestedStatus, string Message,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CaseDocumentGenerationState? Generation = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CaseDocumentGenerationState? Generation = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? CaseFolderBindingVersion = null);
 
 public interface ICaseDocumentUploadStatusReader
 {
@@ -336,6 +337,6 @@ public sealed class CaseDocumentUploadStatusReader(PaymentContext db,
             _ => "Результат этой попытки не подтверждён. Не меняйте файл или данные попытки; повторите проверку позже."
         };
         return new(key, name, status, documentId, version, sha, receipt?.ContentType, receipt?.DocumentKey, receipt?.RequestedDocumentKey,
-            receipt?.DocumentType, receipt?.Status, message, generation);
+            receipt?.DocumentType, receipt?.Status, message, generation, (receipt ?? generationSource)?.CaseFolder?.BindingVersion);
     }
 }

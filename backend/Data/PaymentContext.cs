@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Http;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -266,6 +267,12 @@ public class PaymentContext : DbContext
                 relational.WithMigrationsAssembly(MigrationsAssembly.Value));
         }
 
+        if (relational?.Connection is SqliteConnection sqliteConnection)
+        {
+            CaseSearchText.RegisterSqliteFunction(sqliteConnection);
+        }
+        optionsBuilder.AddInterceptors(CaseSearchText.ConnectionInterceptor);
+
         base.OnConfiguring(optionsBuilder);
     }
 
@@ -302,6 +309,10 @@ public class PaymentContext : DbContext
     /// </summary>
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.HasDbFunction(() => CaseSearchText.Lower(default))
+            .HasName(Database.IsSqlite() ? CaseSearchText.SqliteFunctionName : "lower")
+            .IsBuiltIn();
+
         var postgresDateTimeConverter = new ValueConverter<DateTime, DateTime>(
             value => NormalizePostgreSqlTimestamp(value),
             value => NormalizePostgreSqlTimestamp(value));
@@ -2140,6 +2151,18 @@ public class PaymentContext : DbContext
             entity.HasIndex(e => e.IsClientAndSupplier).HasDatabaseName("IX_Clients_IsClientAndSupplier");
             entity.HasIndex(e => e.ResponsibleUserId).HasDatabaseName("IX_Clients_ResponsibleUserId");
             entity.HasIndex(e => e.BirthDate).HasDatabaseName("IX_Clients_BirthDate");
+        });
+
+        modelBuilder.Entity<CaseYandexFolderBinding>(entity =>
+        {
+            entity.HasKey(binding => binding.ClientCaseId);
+            entity.Property(binding => binding.ClientCaseId).ValueGeneratedNever();
+            entity.Property(binding => binding.ConnectionId).HasMaxLength(80).IsRequired();
+            entity.Property(binding => binding.AccountUid).HasMaxLength(128).IsRequired();
+            entity.Property(binding => binding.FolderPath).HasMaxLength(2048).IsRequired();
+            entity.Property(binding => binding.Version).IsConcurrencyToken();
+            entity.HasOne<ClientCase>().WithOne().HasForeignKey<CaseYandexFolderBinding>(binding => binding.ClientCaseId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         // ------------------ ClientCase ------------------
@@ -4433,6 +4456,17 @@ public class PaymentContext : DbContext
             entity.HasIndex(item => new { item.ClientCaseId, item.Kind, item.SourceId, item.Id }).HasDatabaseName("IX_CaseCourtNotifications_Source");
         });
 
+        modelBuilder.Entity<TaskDeletionSmsIntent>(entity =>
+        {
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Id).ValueGeneratedNever();
+            entity.Property(item => item.EventKey).HasMaxLength(240).IsRequired();
+            entity.Property(item => item.LeaseToken).HasMaxLength(32);
+            entity.Property(item => item.FailureCode).HasMaxLength(32);
+            entity.HasIndex(item => new { item.CompletedAt, item.BlockedAt, item.NextAttemptAt, item.Id })
+                .HasDatabaseName("IX_TaskDeletionSmsIntents_Due");
+        });
+
         modelBuilder.Entity<TaskStatusNotificationOutbox>(entity =>
         {
             entity.HasKey(item => item.Id);
@@ -4992,6 +5026,9 @@ public class PaymentContext : DbContext
             }
             entity.HasIndex(item => new { item.Status, item.ResourceKey });
             entity.HasIndex(item => item.ObjectId);
+            entity.HasIndex(item => item.SignatureSnapshotAttemptHash).IsUnique()
+                .HasDatabaseName("IX_StorageCapacityReservations_SignatureSnapshotAttempt")
+                .HasFilter("\"SignatureSnapshotAttemptHash\" IS NOT NULL");
             entity.ToTable(table =>
             {
                 table.HasCheckConstraint("CK_StorageCapacityReservations_Bytes", "\"Bytes\" >= 0");
@@ -5858,6 +5895,8 @@ public class PaymentContext : DbContext
     /// </summary>
     public DbSet<ClientCase> ClientCases { get; set; }
 
+    public DbSet<CaseYandexFolderBinding> CaseYandexFolderBindings { get; set; }
+
     public DbSet<ClientCaseCourtRecoveryPayment> ClientCaseCourtRecoveryPayments { get; set; }
 
     public DbSet<ClientCaseContract> ClientCaseContracts { get; set; }
@@ -6061,6 +6100,7 @@ public class PaymentContext : DbContext
     public DbSet<MaxOutboxMessage> MaxOutboxMessages { get; set; }
     public DbSet<TaskJournalDeadlineChangeRequest> TaskJournalDeadlineChangeRequests { get; set; }
     public DbSet<TaskStatusNotificationOutbox> TaskStatusNotificationOutboxes { get; set; }
+    public DbSet<TaskDeletionSmsIntent> TaskDeletionSmsIntents { get; set; }
     public DbSet<CaseCourtNotificationOutbox> CaseCourtNotificationOutboxes { get; set; }
     public DbSet<PaymentOverdueNotificationOutbox> PaymentOverdueNotificationOutboxes { get; set; }
     public DbSet<TaskJournalFile> TaskJournalFiles { get; set; }

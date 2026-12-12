@@ -176,9 +176,11 @@ function trxSummary(path) {
 // messages, configuration, environment variables, or arbitrary JSON properties.
 export function executionReport(resultsRoot, shard) {
   assert.ok(Number.isInteger(shard) && shard >= 0 && shard <= 15, 'Invalid shard');
-  directory(resultsRoot);
   const root = join(resultsRoot, `shard-${shard}`);
-  try { directory(root); } catch (error) {
+  try {
+    directory(resultsRoot);
+    directory(root);
+  } catch (error) {
     if (error.code === 'ENOENT') return { shard, available: false };
     throw error;
   }
@@ -209,13 +211,57 @@ export function executionReport(resultsRoot, shard) {
   return { shard, available: true, events, batches };
 }
 
+export function failureAnnotations(report) {
+  const prefix = `::warning title=Backend shard ${report.shard} diagnostics::`;
+  if (!report.available) return [prefix + 'No shard results were recorded.'];
+  const failures = report.batches.filter(batch => !batch.qualified);
+  if (failures.length === 0) {
+    return [prefix + `No unqualified batch recorded (batches=${report.batches.length}).`];
+  }
+  const batchLimit = 8;
+  const testLimit = 6;
+  const annotations = [
+    prefix + `Unqualified batches=${failures.length}; omitted batches=${Math.max(0, failures.length - batchLimit)}.`,
+  ];
+  for (const batch of failures.slice(0, batchLimit)) {
+    const { results } = batch;
+    const tests = results.unsuccessfulCaseDetails ?? [];
+    const details = tests.slice(0, testLimit).map(test => ({
+      id: test.id,
+      outcome: test.outcome,
+      ms: test.durationMs,
+      kinds: test.observedExceptionKinds.slice(0, 3),
+      codes: test.observedFailureCodes.slice(0, 3),
+    }));
+    annotations.push(prefix + JSON.stringify({
+      batch: batch.batch,
+      metadata: batch.metadataPresent,
+      exit: batch.exitCode,
+      error: batch.errorKind,
+      outcomes: results.capturedOutcomes ?? null,
+      browserStages: results.browserFailureStages ?? [],
+      tests: details,
+      omittedTests: (results.omittedIds ?? 0) + tests.length - details.length,
+    }));
+  }
+  return annotations;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const shard = process.argv[2] ?? '';
+  const annotate = process.env.PAYPLANNER_SHARD_OUTCOME === 'failure';
+  const validShard = /^(?:[0-9]|1[0-5])$/.test(shard);
   try {
-    assert.match(process.argv[2] ?? '', /^(0|[1-9][0-9]*)$/);
+    assert.ok(validShard);
     assert.equal(process.argv.length, 3);
-    console.log(JSON.stringify(executionReport(resolve('test-results'), Number(process.argv[2]))));
+    const report = executionReport(resolve('test-results'), Number(shard));
+    console.log(JSON.stringify(report));
+    if (annotate) for (const line of failureAnnotations(report)) console.log(line);
   } catch {
     console.error('Backend execution report unavailable; retained artifacts remain authoritative');
+    if (annotate && validShard) {
+      console.log(`::warning title=Backend shard ${shard} diagnostics::Execution metadata unavailable.`);
+    }
     process.exitCode = 1;
   }
 }

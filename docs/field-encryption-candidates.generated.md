@@ -3,7 +3,7 @@
 Файл сформирован командой `npm run audit:encryption-inventory:update`.
 Он дополняет ручную карту и не является утверждённой бизнес-классификацией.
 
-Всего кандидатов вне ручной карты: 393.
+Всего кандидатов вне ручной карты: 396.
 
 - `Act`: `Act.Comment`, `Act.CounterpartyInn`
 - `ActLineItem`: `ActLineItem.Name`
@@ -19,6 +19,7 @@
 - `BaseCurrencyDictionaryItem`: `BaseCurrencyDictionaryItem.Description`, `BaseCurrencyDictionaryItem.Name`
 - `CaseCourtNotificationOutbox`: `CaseCourtNotificationOutbox.LeaseToken`
 - `CasePositionTemplate`: `CasePositionTemplate.Text`
+- `CaseYandexFolderBinding`: `CaseYandexFolderBinding.AccountUid`
 - `CashInventory`: `CashInventory.AccountName`, `CashInventory.AccountingBalance`, `CashInventory.Comment`, `CashInventory.MoneyAccountId`
 - `CashOrder`: `CashOrder.Account`, `CashOrder.Comment`, `CashOrder.CreatedByUserName`, `CashOrder.MoneyAccountId`, `CashOrder.PayerName`, `CashOrder.ReceiverName`, `CashOrder.SelectedMoneyAccountId`, `CashOrder.UpdatedByUserName`
 - `Client`: `Client.Addresses`, `Client.AuditCreatedByUserName`, `Client.AuditDeletedByUserName`, `Client.AuditUpdatedByUserName`, `Client.Passports`, `Client.ResponsibleUserName`
@@ -118,8 +119,9 @@
 - `SpreadsheetImportBatchOperation`: `SpreadsheetImportBatchOperation.SourceFileName`
 - `StickyNote`: `StickyNote.AssignedUserName`, `StickyNote.AuthorUserName`, `StickyNote.IsPinned`
 - `StickyNoteBoard`: `StickyNoteBoard.Description`, `StickyNoteBoard.Notes`, `StickyNoteBoard.OwnerUserName`
-- `StorageCapacityReservation`: `StorageCapacityReservation.GeneratedRecoveryLeaseToken`, `StorageCapacityReservation.ProductContextJson`
+- `StorageCapacityReservation`: `StorageCapacityReservation.GeneratedRecoveryLeaseToken`, `StorageCapacityReservation.ProductContextJson`, `StorageCapacityReservation.SignatureSnapshotAttemptHash`
 - `StorageObject`: `StorageObject.LogicalName`
+- `TaskDeletionSmsIntent`: `TaskDeletionSmsIntent.LeaseToken`
 - `TaskJournalComment`: `TaskJournalComment.AuthorName`, `TaskJournalComment.ExternalCommentId`
 - `TaskJournalDeadlineChangeRequest`: `TaskJournalDeadlineChangeRequest.CreatedComment`, `TaskJournalDeadlineChangeRequest.CreatedCommentId`, `TaskJournalDeadlineChangeRequest.DecidedByName`, `TaskJournalDeadlineChangeRequest.DecisionComment`, `TaskJournalDeadlineChangeRequest.DecisionCommentEntry`, `TaskJournalDeadlineChangeRequest.DecisionCommentId`, `TaskJournalDeadlineChangeRequest.RequestedByName`, `TaskJournalDeadlineChangeRequest.ReviewerDispatchLeaseToken`, `TaskJournalDeadlineChangeRequest.ReviewerName`
 - `TaskJournalFile`: `TaskJournalFile.StoredFileName`, `TaskJournalFile.UploadedByName`

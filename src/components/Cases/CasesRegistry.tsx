@@ -6,11 +6,12 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Archive, ArrowUpDown, Bookmark, Briefcase, ClipboardPlus, Download, Loader2, LockKeyhole, Pencil, Plus, Printer, RefreshCw, Search, Settings2, ShieldAlert, Trash2, UserRound, WalletCards } from 'lucide-react';
 
 import { useAuth } from '../../contexts/AuthContext';
-import { apiService } from '../../services/api';
+import { ApiHttpFailure, apiService } from '../../services/api';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { useDialog } from '../../hooks/useDialog';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
+import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
 import { awaitOwnedUiResult, StaleUiOperationError } from '../../utils/StaleUiOperationError';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
@@ -26,6 +27,7 @@ import { TableColumnSettings } from '../ui/TableColumnSettings';
 
 type SortKey =
   | 'createdAt'
+  | 'updatedAt'
   | 'caseNumber'
   | 'title'
   | 'client'
@@ -36,28 +38,83 @@ type SortKey =
   | 'startDate'
   | 'dueDate'
   | 'feeAmount'
+  | 'incomeTotal'
+  | 'incomePaid'
+  | 'incomeOutstanding'
   | 'priority'
   | 'court'
+  | 'courtCaseNumber'
+  | 'contractNumber'
   | 'nextHearingAt'
   | 'lastViewedAt';
 
 type SortDir = 'asc' | 'desc';
 type CaseScope = 'all' | 'active' | 'mine' | 'control' | 'archive';
 type CaseActivityFilter = 'all' | 'active' | 'inactive';
+type RegistryResult = { version: number; items: ClientCase[]; total: number; statusCounts?: Record<string, number> };
+const EMPTY_ROWS: ClientCase[] = [];
+const EMPTY_SELECTION: number[] = [];
+const EMPTY_CASE_TEXT_FILTERS = {
+  caseNumber: '',
+  caseTitle: '',
+  clientName: '',
+  courtName: '',
+  courtCaseNumber: '',
+  contractNumber: '',
+};
+type CaseRegistryTextFilters = typeof EMPTY_CASE_TEXT_FILTERS;
+const CASE_TEXT_FILTER_FIELDS = [
+  { key: 'caseNumber', label: 'По внутреннему номеру', maxLength: 64 },
+  { key: 'caseTitle', label: 'По названию дела', maxLength: 256 },
+  { key: 'clientName', label: 'По клиенту или юрлицу', maxLength: 256 },
+  { key: 'courtName', label: 'По названию суда', maxLength: 200 },
+  { key: 'courtCaseNumber', label: 'По номеру дела в суде', maxLength: 100 },
+  { key: 'contractNumber', label: 'По номеру договора', maxLength: 160 },
+] as const satisfies ReadonlyArray<{ key: keyof CaseRegistryTextFilters; label: string; maxLength: number }>;
+
+const EMPTY_PAYMENT_RANGES = { minIncomeTotal: '', maxIncomeTotal: '', minPaid: '', maxPaid: '', minDebt: '', maxDebt: '' };
+type CaseRegistryPaymentRanges = typeof EMPTY_PAYMENT_RANGES;
+const PAYMENT_FILTER_FIELDS = [
+  { key: 'minIncomeTotal', label: 'Счета от' },
+  { key: 'maxIncomeTotal', label: 'Счета до' },
+  { key: 'minPaid', label: 'Оплачено от' },
+  { key: 'maxPaid', label: 'Оплачено до' },
+  { key: 'minDebt', label: 'Долг от' },
+  { key: 'maxDebt', label: 'Долг до' },
+] as const satisfies ReadonlyArray<{ key: keyof CaseRegistryPaymentRanges; label: string }>;
+
+function parseRegistryAmount(value: string) {
+  const amount = Number(value);
+  return value.trim() && Number.isFinite(amount) ? amount : undefined;
+}
+
 type CaseRegistryViewState = {
   search: string;
   status: string;
   caseScope: CaseScope;
   activityFilter: CaseActivityFilter;
   caseType: string;
-  responsibleUserId: string;
+  stage?: string;
+  responsibleUserId?: string;
+  responsibleUserIds?: number[];
   priority: string;
   from: string;
   to: string;
+  dueFrom?: string;
+  dueTo?: string;
+  createdFrom?: string;
+  createdTo?: string;
+  updatedFrom?: string;
+  updatedTo?: string;
+  textFilters?: Partial<CaseRegistryTextFilters>;
+  hearingFrom?: string;
+  hearingTo?: string;
   minFee: string;
   maxFee: string;
+  paymentRanges?: Partial<CaseRegistryPaymentRanges>;
   sortBy: SortKey;
   sortDir: SortDir;
+  page?: number;
   pageSize: number;
 };
 type CaseRegistrySavedView = {
@@ -80,12 +137,15 @@ type CaseColumnKey =
   | 'caseType'
   | 'stage'
   | 'createdAt'
+  | 'updatedAt'
   | 'startDate'
   | 'dueDate'
   | 'lastViewedAt'
   | 'feeAmount'
   | 'priority'
   | 'court'
+  | 'courtCaseNumber'
+  | 'contractNumber'
   | 'nextHearingAt'
   | 'incomeTotal'
   | 'overdueTaskCount'
@@ -111,6 +171,13 @@ const STATUS_OPTIONS = [
   { value: 'Lost', label: 'Проиграно' },
 ];
 
+const CASE_STATUS_CHART_COLORS: Record<string, string> = {
+  Open: 'bg-blue-500',
+  OnHold: 'bg-amber-500',
+  Closed: 'bg-emerald-500',
+  Lost: 'bg-rose-500',
+};
+
 const PRIORITY_OPTIONS = [
   { value: '', label: 'Любой приоритет' },
   { value: 'low', label: 'Низкий' },
@@ -132,12 +199,25 @@ const CASE_ACTIVITY_FILTER_OPTIONS: Array<{ value: CaseActivityFilter; label: st
   { value: 'inactive', label: 'Без движения по сроку' },
 ];
 const CASE_REGISTRY_VIEW_STORAGE_KEY = 'pp.cases_registry_views.v1';
+const MAX_REGISTRY_RESPONSIBLES = 500;
+const MAX_REGISTRY_SELECTED_CASES = 500;
+const REGISTRY_READ_TIMEOUT_MS = 30_000;
+const REGISTRY_BULK_UPDATE_TIMEOUT_MS = 30_000;
+const REGISTRY_BULK_REFRESH_MESSAGE = 'Не удалось подтвердить результат массового изменения. Обновите список дел перед повторной попыткой.';
+const REGISTRY_EXPORT_TIMEOUT_MS = 120_000;
+const CASE_REGISTRY_EXPORT_FORMATS = [
+  { extension: 'csv', label: 'CSV', method: 'exportCasesRegistryCsv' },
+  { extension: 'xls', label: 'Excel', method: 'exportCasesRegistryExcel' },
+  { extension: 'pdf', label: 'PDF', method: 'exportCasesRegistryPdf' },
+] as const;
+type CaseRegistryExportFormat = (typeof CASE_REGISTRY_EXPORT_FORMATS)[number];
 
 const CASE_COLUMN_CONFIGS: Array<{
   key: CaseColumnKey;
   label: string;
   sortKey?: SortKey;
   defaultWidth: number;
+  defaultVisible?: boolean;
 }> = [
   { key: 'caseNumber', label: '№ дела', sortKey: 'caseNumber', defaultWidth: 120 },
   { key: 'title', label: 'Название', sortKey: 'title', defaultWidth: 260 },
@@ -147,19 +227,22 @@ const CASE_COLUMN_CONFIGS: Array<{
   { key: 'caseType', label: 'Тип', sortKey: 'caseType', defaultWidth: 160 },
   { key: 'stage', label: 'Этап', sortKey: 'stage', defaultWidth: 190 },
   { key: 'createdAt', label: 'Создано', sortKey: 'createdAt', defaultWidth: 130 },
+  { key: 'updatedAt', label: 'Обновлено', sortKey: 'updatedAt', defaultWidth: 160, defaultVisible: false },
   { key: 'startDate', label: 'Начало', sortKey: 'startDate', defaultWidth: 130 },
   { key: 'dueDate', label: 'Срок', sortKey: 'dueDate', defaultWidth: 130 },
   { key: 'lastViewedAt', label: 'Просмотр ответственным', sortKey: 'lastViewedAt', defaultWidth: 210 },
   { key: 'feeAmount', label: 'Гонорар', sortKey: 'feeAmount', defaultWidth: 140 },
   { key: 'priority', label: 'Приоритет', sortKey: 'priority', defaultWidth: 140 },
   { key: 'court', label: 'Суд', sortKey: 'court', defaultWidth: 240 },
+  { key: 'courtCaseNumber', label: '№ в суде', sortKey: 'courtCaseNumber', defaultWidth: 160, defaultVisible: false },
+  { key: 'contractNumber', label: 'Договоры', sortKey: 'contractNumber', defaultWidth: 180, defaultVisible: false },
   { key: 'nextHearingAt', label: 'Заседание', sortKey: 'nextHearingAt', defaultWidth: 140 },
-  { key: 'incomeTotal', label: 'Счета', defaultWidth: 130 },
+  { key: 'incomeTotal', label: 'Счета', sortKey: 'incomeTotal', defaultWidth: 130 },
   { key: 'overdueTaskCount', label: 'Просрочено', defaultWidth: 130 },
   { key: 'progress', label: 'Прогресс', defaultWidth: 140 },
   { key: 'activity', label: 'Автоконтроль', defaultWidth: 260 },
-  { key: 'incomePaid', label: 'Оплачено', defaultWidth: 130 },
-  { key: 'incomeOutstanding', label: 'Долг', defaultWidth: 130 },
+  { key: 'incomePaid', label: 'Оплачено', sortKey: 'incomePaid', defaultWidth: 130 },
+  { key: 'incomeOutstanding', label: 'Долг', sortKey: 'incomeOutstanding', defaultWidth: 130 },
   { key: 'actions', label: 'Действия', defaultWidth: 150 },
 ];
 
@@ -192,6 +275,14 @@ function getResponsibleName(item: ClientCase, responsibles: ActResponsible[]) {
   );
 }
 
+function RegistryCellText({ value, className = '' }: { value?: string | null; className?: string }) {
+  return (
+    <span className={`block truncate ${className}`} title={value && value !== '—' ? value : undefined}>
+      {value || '—'}
+    </span>
+  );
+}
+
 function getResponsibleLastViewedAt(item: ClientCase) {
   return item.lastViewedByResponsibleAt ?? item.lastViewedAt ?? null;
 }
@@ -212,11 +303,6 @@ function getPriorityClass(priority?: string | null) {
   if (priority === 'high') return 'bg-orange-100 text-orange-700 border-orange-200';
   if (priority === 'low') return 'bg-slate-100 text-slate-600 border-slate-200';
   return 'bg-indigo-100 text-indigo-700 border-indigo-200';
-}
-
-function csvCell(value: unknown) {
-  const text = value === null || value === undefined ? '' : String(value);
-  return `"${text.replace(/"/g, '""')}"`;
 }
 
 function formatMoney(value?: number | null) {
@@ -256,11 +342,6 @@ function getLatestCaseActivityAt(item: ClientCase) {
   }
 
   return new Date(Math.max(...values.map((value) => value.getTime()))).toISOString();
-}
-
-function formatTaskSummaryValue(item: ClientCase, value?: number, percent = false) {
-  if (item.taskSummaryVisibility === 'none') return 'Недоступно';
-  return `${value ?? 0}${percent ? '%' : ''}${item.taskSummaryVisibility === 'partial' ? ' (доступные)' : ''}`;
 }
 
 function getCaseActivityBadge(item: ClientCase) {
@@ -325,6 +406,14 @@ function getCaseActivityBadge(item: ClientCase) {
   };
 }
 
+function getSavedResponsibleUserIds(filters: CaseRegistryViewState) {
+  const ids = Array.isArray(filters.responsibleUserIds)
+    ? filters.responsibleUserIds
+    : [Number(filters.responsibleUserId)];
+  return [...new Set(ids.filter((id) => Number.isInteger(id) && id > 0 && id <= 2_147_483_647))]
+    .slice(0, MAX_REGISTRY_RESPONSIBLES);
+}
+
 function loadSavedRegistryViews(): CaseRegistrySavedView[] {
   if (typeof window === 'undefined') {
     return [];
@@ -369,9 +458,11 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
   const { user, isAdmin } = useAuth();
   const { prompt } = useDialog();
   const permissions = useRolePermissions(user?.role?.id);
+  const canViewCases = isAdmin() || permissions.cases.canView;
   const canEditCases = isAdmin() || permissions.cases.canEdit;
   const canExportCases = isAdmin() || permissions.cases.canExport;
   const canViewFinance = isAdmin() || permissions.payments.canView;
+  const canViewContracts = isAdmin() || permissions.contracts?.canView === true;
   const canViewClients = isAdmin() || permissions.clients.canView;
   const canViewLegalEntities = isAdmin() || permissions.legalEntities.canView;
   const canManageCaseAccess = canEditCases;
@@ -382,32 +473,102 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     return scopes;
   }, [canViewClients, canViewLegalEntities]);
   const canSelectCaseOwner = allowedOwnerScopes.length > 0;
-  const [items, setItems] = useState<ClientCase[]>([]);
-  const [accessRequests, setAccessRequests] = useState<ClientCaseAccessRequest[]>([]);
-  const [accessRequestsLoading, setAccessRequestsLoading] = useState(false);
-  const [resolvingAccessCaseId, setResolvingAccessCaseId] = useState<number | null>(null);
+  const { scope: registryScope, capture: captureRegistry } = useDocumentDeliveryOwner(JSON.stringify([
+    user?.id, user?.role?.id, user?.departmentId, user?.department, canViewCases,
+    permissions.cases.viewScope, canViewFinance, permissions.payments.viewScope,
+    canViewContracts, permissions.contracts?.viewScope,
+  ]));
+  const registryAccess = useRef({ scope: registryScope, version: 0 });
+  if (registryAccess.current.scope !== registryScope) {
+    registryAccess.current = { scope: registryScope, version: registryAccess.current.version + 1 };
+  }
+  const registryVersion = registryAccess.current.version;
+  const [result, setResult] = useState<RegistryResult | null>(null);
+  const currentResult = result?.version === registryVersion ? result : null;
+  const items = currentResult?.items ?? EMPTY_ROWS;
+  const total = currentResult?.total ?? 0;
+  const updateRows = (update: (rows: ClientCase[]) => ClientCase[]) => {
+    setResult(current => current?.version === registryVersion
+      ? { ...current, items: update(current.items) }
+      : current);
+  };
+  const { scope: accessRequestScope, capture: captureAccessRequests } =
+    useDocumentDeliveryOwner(JSON.stringify([registryScope, canManageCaseAccess]));
+  const [accessRequestsResult, setAccessRequestsResult] = useState<{
+    scope: string; items: ClientCaseAccessRequest[]; loading?: boolean; error?: string;
+  } | null>(null);
+  const [accessRequestsAttempt, setAccessRequestsAttempt] = useState(0);
+  const pendingAccessDecisions = useRef(new Map<number, { scope: string }>());
+  const [resolvingAccess, setResolvingAccess] = useState<{ scope: string; ids: number[] } | null>(null);
+  const currentAccessRequests = accessRequestsResult?.scope === accessRequestScope ? accessRequestsResult : null;
+  const accessRequests = currentAccessRequests?.items ?? [];
+  const accessRequestsLoading = currentAccessRequests?.loading;
+  const accessRequestsError = currentAccessRequests?.error;
   const [responsibles, setResponsibles] = useState<ActResponsible[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loadingPage, setLoading] = useState(true);
+  const loading = canViewCases && (loadingPage || !currentResult);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [registryExporting, setRegistryExporting] = useState(false);
-  const [registryExcelExporting, setRegistryExcelExporting] = useState(false);
-  const [registryPdfExporting, setRegistryPdfExporting] = useState(false);
-  const [registryPrinting, setRegistryPrinting] = useState(false);
-  const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
+  const statusCounts = currentResult?.statusCounts;
+  const statusChart = statusCounts ? STATUS_OPTIONS.flatMap(({ value, label }) => {
+    const count = statusCounts[value] || 0;
+    return count > 0 ? [{ value, label, count }] : [];
+  }) : [];
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebouncedValue(search.trim(), 300);
-  const previousRegistrySearchRef = useRef(debouncedSearch);
   const [status, setStatus] = useState('');
   const [caseScope, setCaseScope] = useState<CaseScope>('all');
   const [activityFilter, setActivityFilter] = useState<CaseActivityFilter>('all');
   const [canFilterActivity, setCanFilterActivity] = useState<boolean | null>(null);
   const [caseType, setCaseType] = useState('');
-  const [responsibleUserId, setResponsibleUserId] = useState('');
+  const [stage, setStage] = useState('');
+  const stageFilter = stage.trim();
+  const debouncedStage = useDebouncedValue(stageFilter, 300);
+  const [textFilters, setTextFilters] = useState(EMPTY_CASE_TEXT_FILTERS);
+  const debouncedTextFilters = useDebouncedValue(textFilters, 300);
+  const [hearingFrom, setHearingFrom] = useState('');
+  const [hearingTo, setHearingTo] = useState('');
+  const [responsibleUserIds, setResponsibleUserIds] = useState<number[]>([]);
+  const selectedResponsibleIds = useMemo(() => new Set(responsibleUserIds), [responsibleUserIds]);
   const [priority, setPriority] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
+  const [dueFrom, setDueFrom] = useState('');
+  const [dueTo, setDueTo] = useState('');
+  const [createdFrom, setCreatedFrom] = useState('');
+  const [createdTo, setCreatedTo] = useState('');
+  const [updatedFrom, setUpdatedFrom] = useState('');
+  const [updatedTo, setUpdatedTo] = useState('');
+  const [paymentRanges, setPaymentRanges] = useState(EMPTY_PAYMENT_RANGES);
+  const debouncedPaymentRanges = useDebouncedValue(paymentRanges, 300);
+  const availablePaymentRanges = canViewFinance ? debouncedPaymentRanges : EMPTY_PAYMENT_RANGES;
+  const registryRefinements = useMemo(() => ({
+    stage: debouncedStage || undefined,
+    responsibleUserIds: responsibleUserIds.length > 0 ? responsibleUserIds : undefined,
+    dueFrom: dueFrom || undefined,
+    dueTo: dueTo || undefined,
+    createdFrom: createdFrom || undefined,
+    createdTo: createdTo || undefined,
+    updatedFrom: updatedFrom || undefined,
+    updatedTo: updatedTo || undefined,
+    caseNumber: debouncedTextFilters.caseNumber.trim() || undefined,
+    caseTitle: debouncedTextFilters.caseTitle.trim() || undefined,
+    clientName: debouncedTextFilters.clientName.trim() || undefined,
+    courtName: debouncedTextFilters.courtName.trim() || undefined,
+    courtCaseNumber: debouncedTextFilters.courtCaseNumber.trim() || undefined,
+    contractNumber: canViewContracts ? debouncedTextFilters.contractNumber.trim() || undefined : undefined,
+    hearingFrom: hearingFrom || undefined,
+    hearingTo: hearingTo || undefined,
+    minIncomeTotal: parseRegistryAmount(availablePaymentRanges.minIncomeTotal),
+    maxIncomeTotal: parseRegistryAmount(availablePaymentRanges.maxIncomeTotal),
+    minPaid: parseRegistryAmount(availablePaymentRanges.minPaid),
+    maxPaid: parseRegistryAmount(availablePaymentRanges.maxPaid),
+    minDebt: parseRegistryAmount(availablePaymentRanges.minDebt),
+    maxDebt: parseRegistryAmount(availablePaymentRanges.maxDebt),
+  }), [availablePaymentRanges, canViewContracts, createdFrom, createdTo, debouncedStage, debouncedTextFilters,
+    dueFrom, dueTo, hearingFrom, hearingTo, responsibleUserIds, updatedFrom, updatedTo]);
+  const registryFiltersPending = search.trim() !== debouncedSearch || stageFilter !== debouncedStage
+    || textFilters !== debouncedTextFilters || (canViewFinance && paymentRanges !== debouncedPaymentRanges);
   const [minFee, setMinFee] = useState('');
   const [maxFee, setMaxFee] = useState('');
   const [sortBy, setSortBy] = useState<SortKey>('createdAt');
@@ -415,12 +576,18 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
   const [savedViews, setSavedViews] = useState<CaseRegistrySavedView[]>(() => loadSavedRegistryViews());
   const [selectedSavedViewId, setSelectedSavedViewId] = useState('');
   const [reloadToken, setReloadToken] = useState(0);
-  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const registryReadSequence = useRef(0);
+  const [bulkRefresh, setBulkRefresh] = useState<{ version: number; afterRead: number } | null>(null);
+  const bulkRefreshRequired = bulkRefresh?.version === registryVersion;
+  const [selectedCaseIds, setSelectedIds] = useState<number[]>([]);
+  const selectedIds = currentResult ? selectedCaseIds : EMPTY_SELECTION;
   const [bulkStatus, setBulkStatus] = useState('');
   const [bulkResponsibleUserId, setBulkResponsibleUserId] = useState('');
   const [bulkStage, setBulkStage] = useState('');
   const [bulkPriority, setBulkPriority] = useState('');
   const [bulkControlState, setBulkControlState] = useState<'keep' | 'on' | 'off'>('keep');
+  const [bulkReminderState, setBulkReminderState] = useState<'keep' | 'on' | 'off'>('keep');
+  const [bulkReminderReason, setBulkReminderReason] = useState('');
   const [creatingTaskCaseId, setCreatingTaskCaseId] = useState<number | null>(null);
   const [controlCaseId, setControlCaseId] = useState<number | null>(null);
   const [courtSyncCaseId, setCourtSyncCaseId] = useState<number | null>(null);
@@ -432,8 +599,9 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
   const [editingCase, setEditingCase] = useState<ClientCase | null>(null);
   const [caseContextMenu, setCaseContextMenu] = useState<CaseContextMenuState | null>(null);
   const caseColumnConfigs = useMemo(
-    () => CASE_COLUMN_CONFIGS.filter((column) => canViewFinance || !FINANCIAL_CASE_COLUMNS.has(column.key)),
-    [canViewFinance],
+    () => CASE_COLUMN_CONFIGS.filter((column) =>
+      (canViewFinance || !FINANCIAL_CASE_COLUMNS.has(column.key)) && (canViewContracts || column.key !== 'contractNumber')),
+    [canViewContracts, canViewFinance],
   );
   const {
     visibleColumns,
@@ -458,16 +626,56 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     columns: caseColumnConfigs.map((column) => ({
       key: column.key,
       defaultWidth: column.defaultWidth,
+      defaultVisible: column.defaultVisible,
     })),
     defaultPageSize: 25,
     maxPageSize: 200,
   });
 
-  const canBulkEditCases = canEditCases && (isAdmin() || permissions.cases.canView);
-  const bulkActionOwner = useDocumentDeliveryOwner(JSON.stringify([user?.id, user?.role?.id, canBulkEditCases,
-    selectedIds, bulkStatus, bulkResponsibleUserId, bulkStage, bulkPriority, bulkControlState,
-    page, pageSize, search, status, caseScope, activityFilter, caseType, responsibleUserId, priority, from, to, minFee, maxFee, sortBy, sortDir, items.map(item => item.id)]));
-  const bulkSaving = bulkActionOwner.busy;
+  const pageFilterKey = JSON.stringify([registryScope, search.trim(), activityFilter, caseScope, caseType,
+    stageFilter, responsibleUserIds, priority, from, to, dueFrom, dueTo, createdFrom, createdTo, updatedFrom, updatedTo,
+    textFilters, hearingFrom, hearingTo, minFee, maxFee, paymentRanges, status, pageSize]);
+  const [pagination, setPagination] = useState<{ filterKey: string | null; page: number }>({ filterKey: pageFilterKey, page: 1 });
+  // A saved view supplies a page before its filters render and take ownership of that page.
+  const page = pagination.filterKey === pageFilterKey || pagination.filterKey === null ? pagination.page : 1;
+  if (pagination.filterKey !== pageFilterKey) {
+    setPagination({ filterKey: pageFilterKey, page });
+  }
+  const changePage = (nextPage: number) => setPagination({ filterKey: pageFilterKey, page: nextPage });
+
+  const canBulkEditCases = canViewCases && canEditCases;
+  const canRunBulkUpdate = canBulkEditCases && !bulkRefreshRequired && !loading && !registryFiltersPending;
+  const canSelectCases = canViewCases && (canEditCases || canExportCases);
+  const canExportRegistry = canViewCases && canExportCases;
+  const reportScope = JSON.stringify([registryScope, canExportRegistry]);
+  const registryExportOwners = {
+    csv: useDocumentDeliveryOwner(reportScope),
+    xls: useDocumentDeliveryOwner(reportScope),
+    pdf: useDocumentDeliveryOwner(reportScope),
+  };
+  const registryPrintOwner = useDocumentDeliveryOwner(reportScope);
+  const pendingPrint = useRef<{ tab: Window; controller: AbortController } | null>(null);
+  const bulkActionOwner = useDocumentDeliveryOwner(JSON.stringify([reportScope, canBulkEditCases, canSelectCases,
+    selectedIds, bulkStatus, bulkResponsibleUserId, bulkStage, bulkPriority, bulkControlState, bulkReminderState, bulkReminderReason,
+    page, pageSize, search, status, caseScope, activityFilter, caseType, stageFilter, responsibleUserIds, priority,
+    from, to, dueFrom, dueTo, createdFrom, createdTo, updatedFrom, updatedTo, textFilters, hearingFrom, hearingTo,
+    minFee, maxFee, paymentRanges, sortBy, sortDir, items.map(item => item.id)]));
+  const bulkWriteOwner = useDocumentDeliveryOwner(JSON.stringify([registryScope, canBulkEditCases]));
+  const bulkSaving = bulkActionOwner.busy || bulkWriteOwner.busy;
+
+  useEffect(() => {
+    const closePendingPrint = () => {
+      const print = pendingPrint.current;
+      pendingPrint.current = null;
+      print?.controller.abort();
+      if (print && !print.tab.closed) print.tab.close();
+    };
+    window.addEventListener('pagehide', closePendingPrint);
+    return () => {
+      window.removeEventListener('pagehide', closePendingPrint);
+      closePendingPrint();
+    };
+  }, [registryPrintOwner.scope]);
 
   useEffect(() => {
     if (canViewFinance) {
@@ -476,8 +684,15 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
 
     setMinFee('');
     setMaxFee('');
-    setSortBy((current) => current === 'feeAmount' ? 'createdAt' : current);
+    setPaymentRanges(EMPTY_PAYMENT_RANGES);
+    setSortBy((current) => FINANCIAL_CASE_COLUMNS.has(current) ? 'createdAt' : current);
   }, [canViewFinance]);
+
+  useEffect(() => {
+    if (canViewContracts) return;
+    setTextFilters((current) => current.contractNumber ? { ...current, contractNumber: '' } : current);
+    setSortBy((current) => current === 'contractNumber' ? 'createdAt' : current);
+  }, [canViewContracts]);
 
   useEffect(() => {
     let cancelled = false;
@@ -500,102 +715,128 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
 
   useEffect(() => {
     if (!canManageCaseAccess) {
-      setAccessRequests([]);
-      setAccessRequestsLoading(false);
-      return undefined;
+      setAccessRequestsResult(null);
+      return;
     }
-
-    let cancelled = false;
+    const owner = captureAccessRequests();
+    if (!owner) return;
     const controller = new AbortController();
-    setAccessRequestsLoading(true);
-    void apiService.getCaseAccessRequests({ signal: controller.signal })
+    let active = true;
+    const current = () => active && owner.isCurrent();
+    setAccessRequestsResult({ scope: accessRequestScope, items: [], loading: true });
+    void awaitAbortableRequest(controller, signal => apiService.getCaseAccessRequests({ signal }),
+      10_000, 'Запросы доступа не успели загрузиться.')
       .then((result) => {
-        if (!cancelled) {
-          setAccessRequests(result ?? []);
-        }
+        if (current()) setAccessRequestsResult({ scope: accessRequestScope, items: result ?? [] });
       })
-      .catch(() => {
-        if (!cancelled) {
-          setAccessRequests([]);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setAccessRequestsLoading(false);
-        }
+      .catch(error => {
+        if (current()) setAccessRequestsResult({
+          scope: accessRequestScope,
+          items: [],
+          error: extractDisplayErrorMessage(error, 'Не удалось загрузить запросы доступа.'),
+        });
       });
 
     return () => {
-      cancelled = true;
+      active = false;
       controller.abort();
     };
-  }, [canManageCaseAccess, reloadToken]);
+  }, [accessRequestScope, accessRequestsAttempt, canManageCaseAccess, captureAccessRequests, reloadToken]);
 
   useEffect(() => {
-    if (page !== 1 && previousRegistrySearchRef.current !== debouncedSearch) {
-      return undefined;
-    }
-    previousRegistrySearchRef.current = debouncedSearch;
+    if (!canViewCases || registryFiltersPending) return undefined;
+    const owner = captureRegistry();
+    if (!owner) return undefined;
     const controller = new AbortController();
+    const readSequence = ++registryReadSequence.current;
+    let active = true;
+    const isCurrent = () => active && owner.isCurrent();
+    let redirectingToLastPage = false;
     setLoading(true);
     setError(null);
 
-    void apiService.getCasesV2({
-      search: debouncedSearch || undefined,
-      status: status || undefined,
-      caseType: caseType.trim() || undefined,
-      responsibleUserId: responsibleUserId ? Number(responsibleUserId) : undefined,
-      priority: priority || undefined,
-      from: from || undefined,
-      to: to || undefined,
-      minFee: canViewFinance && minFee ? Number(minFee) : undefined,
-      maxFee: canViewFinance && maxFee ? Number(maxFee) : undefined,
-      scope: caseScope === 'all' ? undefined : caseScope,
-      activity: activityFilter === 'all' ? undefined : activityFilter,
-      sortBy,
-      sortDir,
-      page,
-      pageSize,
-    }, { signal: controller.signal })
+    setResult(current => current?.version === registryVersion ? { ...current, statusCounts: undefined } : current);
+
+    void awaitAbortableRequest(
+      controller,
+      (signal) => apiService.getCasesV2({
+        ...registryRefinements,
+        includeStatusSummary: true,
+        includeContractNumbers: canViewContracts,
+        search: debouncedSearch || undefined,
+        status: status || undefined,
+        caseType: caseType.trim() || undefined,
+        priority: priority || undefined,
+        from: from || undefined,
+        to: to || undefined,
+        minFee: canViewFinance && minFee ? Number(minFee) : undefined,
+        maxFee: canViewFinance && maxFee ? Number(maxFee) : undefined,
+        scope: caseScope === 'all' ? undefined : caseScope,
+        activity: activityFilter === 'all' ? undefined : activityFilter,
+        sortBy,
+        sortDir,
+        page,
+        pageSize,
+      }, { signal }),
+      REGISTRY_READ_TIMEOUT_MS,
+      'Не удалось дождаться загрузки реестра дел. Нажмите «Обновить».',
+    )
       .then((casesResult) => {
-        if (controller.signal.aborted) return;
-        setItems(casesResult.items ?? []);
-        setTotal(casesResult.total ?? 0);
+        if (!isCurrent()) return;
+        const resultTotal = casesResult.total ?? 0;
+        const lastPage = Math.max(1, Math.ceil(resultTotal / pageSize));
+        if (page > lastPage) {
+          redirectingToLastPage = true;
+          setPagination({ filterKey: pageFilterKey, page: lastPage });
+          return;
+        }
+        setResult({
+          version: registryVersion,
+          items: casesResult.items ?? EMPTY_ROWS,
+          total: resultTotal,
+          statusCounts: casesResult.statusCounts ?? undefined,
+        });
+        if (Array.isArray(casesResult.items) && Number.isSafeInteger(casesResult.total) && casesResult.total >= 0) {
+          setBulkRefresh(current => current?.version === registryVersion && readSequence > current.afterRead ? null : current);
+        }
         setCanFilterActivity(casesResult.canFilterActivity ?? null);
         if (casesResult.canFilterActivity === false) setActivityFilter('all');
       })
       .catch((err) => {
-        if (controller.signal.aborted) return;
+        if (!isCurrent()) return;
+        setResult({ version: registryVersion, items: EMPTY_ROWS, total: 0 });
         if (activityFilter !== 'all' && typeof err === 'object' && err !== null && 'status' in err && err.status === 403) {
-          setItems([]);
-          setTotal(0);
           setCanFilterActivity(false);
           setActivityFilter('all');
           setNotice('Фильтр активности сброшен: текущие права не позволяют его применять.');
           return;
         }
-        setItems([]);
-        setTotal(0);
         setError(err instanceof Error ? err.message : 'Не удалось загрузить реестр дел.');
       })
       .finally(() => {
-        if (!controller.signal.aborted) {
+        if (isCurrent() && !redirectingToLastPage) {
           setLoading(false);
         }
       });
 
     return () => {
+      active = false;
       controller.abort();
     };
-  }, [activityFilter, canViewFinance, caseScope, caseType, debouncedSearch, from, maxFee, minFee, page, pageSize, priority, reloadToken, responsibleUserId, sortBy, sortDir, status, to]);
+  }, [activityFilter, canViewCases, canViewContracts, canViewFinance, captureRegistry, caseScope, caseType, debouncedSearch, from, maxFee, minFee,
+    page, pageFilterKey, pageSize, priority, registryFiltersPending, registryRefinements, reloadToken, sortBy, sortDir,
+    status, registryVersion, to]);
 
   useEffect(() => {
-    setPage(1);
-  }, [activityFilter, caseScope, caseType, debouncedSearch, from, maxFee, minFee, pageSize, priority, responsibleUserId, status, to]);
+    setSelectedIds((current) => current.length === 0 ? current : []);
+  }, [activityFilter, canBulkEditCases, canExportCases, canSelectCases, canViewContracts, canViewFinance, caseScope, caseType, createdFrom, createdTo, dueFrom, dueTo,
+    from, hearingFrom, hearingTo, maxFee, minFee, paymentRanges, priority, responsibleUserIds, search, stageFilter, status, textFilters,
+    to, updatedFrom, updatedTo, registryScope]);
 
   useEffect(() => {
-    setSelectedIds((current) => current.filter((id) => items.some((item) => item.id === id)));
-  }, [items]);
+    setEditingCase(null);
+    setCaseContextMenu(null);
+  }, [registryScope]);
 
   useEffect(() => {
     if (!caseContextMenu) return undefined;
@@ -659,14 +900,26 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     caseScope,
     activityFilter,
     caseType,
-    responsibleUserId,
+    stage,
+    responsibleUserIds,
     priority,
     from,
     to,
+    dueFrom,
+    dueTo,
+    createdFrom,
+    createdTo,
+    updatedFrom,
+    updatedTo,
+    textFilters: { ...textFilters, contractNumber: textFilters.contractNumber || undefined },
+    hearingFrom,
+    hearingTo,
     minFee,
     maxFee,
+    paymentRanges,
     sortBy,
     sortDir,
+    page,
     pageSize,
   });
 
@@ -676,16 +929,42 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     setCaseScope(filters.caseScope ?? 'all');
     setActivityFilter(canFilterActivity === false ? 'all' : filters.activityFilter ?? 'all');
     setCaseType(filters.caseType ?? '');
-    setResponsibleUserId(filters.responsibleUserId ?? '');
+    setStage(filters.stage ?? '');
+    setResponsibleUserIds(getSavedResponsibleUserIds(filters));
     setPriority(filters.priority ?? '');
     setFrom(filters.from ?? '');
     setTo(filters.to ?? '');
+    setDueFrom(filters.dueFrom ?? '');
+    setDueTo(filters.dueTo ?? '');
+    setCreatedFrom(filters.createdFrom ?? '');
+    setCreatedTo(filters.createdTo ?? '');
+    setUpdatedFrom(filters.updatedFrom ?? '');
+    setUpdatedTo(filters.updatedTo ?? '');
+    setTextFilters(CASE_TEXT_FILTER_FIELDS.reduce((values, { key, maxLength }) => {
+      const saved = filters.textFilters?.[key];
+      values[key] = typeof saved === 'string' && (key !== 'contractNumber' || canViewContracts) ? saved.slice(0, maxLength) : '';
+      return values;
+    }, { ...EMPTY_CASE_TEXT_FILTERS }));
+    setHearingFrom(filters.hearingFrom ?? '');
+    setHearingTo(filters.hearingTo ?? '');
     setMinFee(filters.minFee ?? '');
     setMaxFee(filters.maxFee ?? '');
-    setSortBy(filters.sortBy ?? 'createdAt');
+    setPaymentRanges(canViewFinance ? PAYMENT_FILTER_FIELDS.reduce((ranges, { key }) => {
+      const saved = filters.paymentRanges?.[key];
+      ranges[key] = typeof saved === 'string' && parseRegistryAmount(saved) !== undefined ? saved : '';
+      return ranges;
+    }, { ...EMPTY_PAYMENT_RANGES }) : EMPTY_PAYMENT_RANGES);
+    const savedSort = filters.sortBy ?? 'createdAt';
+    const allowedSort = (canViewFinance || !FINANCIAL_CASE_COLUMNS.has(savedSort))
+      && (canViewContracts || savedSort !== 'contractNumber');
+    setSortBy(allowedSort ? savedSort : 'createdAt');
     setSortDir(filters.sortDir ?? 'desc');
     setPageSize(filters.pageSize || 25);
-    setPage(1);
+    const savedPage = filters.page ?? 1;
+    setPagination({
+      filterKey: null,
+      page: Number.isInteger(savedPage) && savedPage > 0 && savedPage <= 2_147_483_647 ? savedPage : 1,
+    });
   };
 
   const saveCurrentView = async () => {
@@ -754,10 +1033,10 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
   const allPageSelected = items.length > 0 && items.every((item) => selectedIdSet.has(item.id));
 
   const buildRegistryQueryParams = () => ({
-    search: search.trim() || undefined,
+    ...registryRefinements,
+    search: debouncedSearch || undefined,
     status: status || undefined,
     caseType: caseType.trim() || undefined,
-    responsibleUserId: responsibleUserId ? Number(responsibleUserId) : undefined,
     priority: priority || undefined,
     from: from || undefined,
     to: to || undefined,
@@ -769,137 +1048,193 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     sortDir,
   });
 
-  const exportRegistryCsv = async () => {
-    if (!canExportCases) {
-      setError('У роли нет права на выгрузку реестра дел.');
-      return;
-    }
+  const requestRegistryExport = (format: CaseRegistryExportFormat, selected?: readonly number[]) =>
+    awaitAbortableRequest(new AbortController(), (signal) => apiService[format.method](buildRegistryQueryParams(), selected, signal),
+      REGISTRY_EXPORT_TIMEOUT_MS, `Не удалось дождаться выгрузки в ${format.label}. Повторите попытку.`);
 
-    setRegistryExporting(true);
+  const exportRegistry = async (format: CaseRegistryExportFormat) => {
+    const operation = canExportRegistry && !loading && !registryFiltersPending
+      ? registryExportOwners[format.extension].begin() : null;
+    if (!operation) return;
     setError(null);
     try {
-      const { blob, fileName } = await apiService.exportCasesRegistryCsv(buildRegistryQueryParams());
-      downloadBlob(fileName || 'cases-registry.csv', blob);
-      setNotice('Реестр дел выгружен в CSV.');
+      const { blob, fileName } = await awaitOwnedUiResult(
+        () => requestRegistryExport(format), operation.isCurrent,
+      );
+      if (!operation.isCurrent()) return;
+      downloadBlob(fileName || `cases-registry.${format.extension}`, blob);
+      setNotice(`Реестр дел выгружен в ${format.label}.`);
     } catch (err) {
-      setError(extractDisplayErrorMessage(err, 'Не удалось выгрузить реестр дел в CSV.'));
+      if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) {
+        setError(extractDisplayErrorMessage(err, `Не удалось выгрузить реестр дел в ${format.label}.`));
+      }
     } finally {
-      setRegistryExporting(false);
-    }
-  };
-
-  const exportRegistryExcel = async () => {
-    if (!canExportCases) {
-      setError('У роли нет права на выгрузку реестра дел.');
-      return;
-    }
-
-    setRegistryExcelExporting(true);
-    setError(null);
-    try {
-      const { blob, fileName } = await apiService.exportCasesRegistryExcel(buildRegistryQueryParams());
-      downloadBlob(fileName || 'cases-registry.xls', blob);
-      setNotice('Реестр дел выгружен в Excel.');
-    } catch (err) {
-      setError(extractDisplayErrorMessage(err, 'Не удалось выгрузить реестр дел в Excel.'));
-    } finally {
-      setRegistryExcelExporting(false);
-    }
-  };
-
-  const exportRegistryPdf = async () => {
-    if (!canExportCases) {
-      setError('У роли нет права на выгрузку реестра дел.');
-      return;
-    }
-
-    setRegistryPdfExporting(true);
-    setError(null);
-    try {
-      const { blob, fileName } = await apiService.exportCasesRegistryPdf(buildRegistryQueryParams());
-      downloadBlob(fileName || 'cases-registry.pdf', blob);
-      setNotice('Реестр дел выгружен в PDF.');
-    } catch (err) {
-      setError(extractDisplayErrorMessage(err, 'Не удалось выгрузить реестр дел в PDF.'));
-    } finally {
-      setRegistryPdfExporting(false);
+      operation.finish();
     }
   };
 
   const printRegistry = async () => {
-    if (!canExportCases) {
-      setError('У роли нет права на печать реестра дел.');
-      return;
-    }
-
-    setRegistryPrinting(true);
+    const operation = canExportRegistry && !loading && !registryFiltersPending ? registryPrintOwner.begin() : null;
+    if (!operation) return;
     setError(null);
+    const controller = new AbortController();
+    const { signal } = controller;
+    let print: typeof pendingPrint.current = null;
+    let closeCheck: number | undefined;
+    let deadline: number | undefined;
     try {
-      const html = await apiService.getCasesRegistryPrintHtml(buildRegistryQueryParams());
+      const tab = window.open('', '_blank');
+      if (!tab) throw new Error('Разрешите открытие новой вкладки для печати и повторите попытку.');
+      print = { tab, controller };
+      pendingPrint.current = print;
+      tab.opener = null;
+      tab.document.title = 'Подготовка реестра к печати';
+      tab.document.body.textContent = 'Подготавливаем реестр к печати…';
+      const columns = orderedVisibleColumns.filter((column) => column !== 'actions');
+      const cancelled = new Promise<never>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+      closeCheck = window.setInterval(() => {
+        if (tab.closed) controller.abort();
+      }, 500);
+      deadline = window.setTimeout(() => {
+        controller.abort(new Error('Реестр не успел подготовиться к печати. Нажмите «Печать» ещё раз.'));
+      }, 60_000);
+      const html = await Promise.race([cancelled, apiService.getCasesRegistryPrintHtml({
+        ...buildRegistryQueryParams(), printColumns: columns.length > 0 ? columns : ['caseNumber'],
+      }, signal)]);
+      if (signal.aborted || !operation.isCurrent() || pendingPrint.current !== print || tab.closed) return;
       const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
       const url = URL.createObjectURL(blob);
-      window.open(url, '_blank', 'noopener,noreferrer');
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      tab.location.replace(url);
+      pendingPrint.current = null;
     } catch (err) {
-      setError(extractDisplayErrorMessage(err, 'Не удалось открыть печатную форму реестра дел.'));
+      if (operation.isCurrent() && !(err instanceof DOMException && err.name === 'AbortError')) {
+        setError(extractDisplayErrorMessage(err, 'Не удалось открыть печатную форму реестра дел.'));
+      }
     } finally {
-      setRegistryPrinting(false);
+      window.clearInterval(closeCheck);
+      window.clearTimeout(deadline);
+      if (print && pendingPrint.current === print) {
+        pendingPrint.current = null;
+        if (!print.tab.closed) print.tab.close();
+      }
+      operation.finish();
     }
   };
 
   const resolveAccessRequest = async (request: ClientCaseAccessRequest, grant: boolean) => {
-    setResolvingAccessCaseId(request.clientCaseId);
+    const operation = canManageCaseAccess && accessRequests.includes(request) ? captureAccessRequests() : null;
+    if (!operation) return;
+    const caseId = request.clientCaseId;
+    if (pendingAccessDecisions.current.get(caseId)?.scope === accessRequestScope) return;
+    const decision = { scope: accessRequestScope };
+    pendingAccessDecisions.current.set(caseId, decision);
+    setResolvingAccess(current => ({
+      scope: accessRequestScope,
+      ids: [...(current?.scope === accessRequestScope ? current.ids : []), caseId],
+    }));
     setError(null);
     setNotice(null);
     try {
       await apiService.resolveCaseAccessRequest(request.clientCaseId, { grant });
-      setAccessRequests((current) => current.filter((item) => item.clientCaseId !== request.clientCaseId));
+      if (!operation.isCurrent()) return;
+      setAccessRequestsResult(current => current?.scope === accessRequestScope
+        ? { ...current, items: current.items.filter(item => item.clientCaseId !== request.clientCaseId) }
+        : current);
       setNotice(grant
         ? `Доступ к делу «${request.title || request.caseNumber || request.clientCaseId}» открыт.`
         : `Запрос доступа к делу «${request.title || request.caseNumber || request.clientCaseId}» отклонен.`);
       setReloadToken((value) => value + 1);
     } catch (err) {
-      setError(extractDisplayErrorMessage(err, 'Не удалось обработать запрос доступа к делу.'));
+      if (operation.isCurrent()) setError(extractDisplayErrorMessage(err, 'Не удалось обработать запрос доступа к делу.'));
     } finally {
-      setResolvingAccessCaseId(null);
+      if (pendingAccessDecisions.current.get(caseId) === decision) pendingAccessDecisions.current.delete(caseId);
+      if (operation.isCurrent()) setResolvingAccess(current => current?.scope === accessRequestScope
+        ? { ...current, ids: current.ids.filter(id => id !== caseId) }
+        : current);
+    }
+  };
+
+  const changeSelection = (ids: number[]) => {
+    if (ids.length > MAX_REGISTRY_SELECTED_CASES) {
+      setError('Для массовых действий можно выбрать до 500 дел.');
+      return;
+    }
+    setSelectedIds(ids);
+  };
+
+  const selectAllMatchingCases = async () => {
+    const operation = canSelectCases && total <= MAX_REGISTRY_SELECTED_CASES
+      ? bulkActionOwner.begin('select-all') : null;
+    if (!operation) return;
+    setError(null);
+    try {
+      const params = { ...buildRegistryQueryParams(), page: 1, pageSize: 1, includeSelectionIds: true };
+      const result = await awaitOwnedUiResult(
+        () => awaitAbortableRequest(new AbortController(), (signal) => apiService.getCasesV2(params, { signal }),
+          REGISTRY_READ_TIMEOUT_MS, 'Не удалось дождаться выбора всех дел. Повторите попытку.'),
+        operation.isCurrent,
+      );
+      const ids = result.selectionIds;
+      if (!ids || ids.length !== result.total || ids.length > MAX_REGISTRY_SELECTED_CASES
+        || new Set(ids).size !== ids.length || ids.some(id => !Number.isSafeInteger(id) || id <= 0)) {
+        throw new Error('Не удалось получить список дел для выбора.');
+      }
+      setSelectedIds(ids);
+    } catch (err) {
+      if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) {
+        setError(extractDisplayErrorMessage(err, 'Не удалось выбрать все дела.'));
+      }
+    } finally {
+      operation.finish();
     }
   };
 
   const toggleSelected = (id: number) => {
-    setSelectedIds((current) => (
-      current.includes(id)
-        ? current.filter((itemId) => itemId !== id)
-        : [...current, id]
-    ));
+    changeSelection(selectedIdSet.has(id) ? selectedIds.filter((itemId) => itemId !== id) : [...selectedIds, id]);
   };
 
   const togglePageSelected = () => {
-    if (allPageSelected) {
-      setSelectedIds((current) => current.filter((id) => !items.some((item) => item.id === id)));
-      return;
-    }
-
-    setSelectedIds((current) => Array.from(new Set([...current, ...items.map((item) => item.id)])));
+    const pageIds = new Set(items.map((item) => item.id));
+    changeSelection(allPageSelected
+      ? selectedIds.filter((id) => !pageIds.has(id))
+      : Array.from(new Set([...selectedIds, ...pageIds])));
   };
 
   const runBulkCaseUpdate = async (payload: Parameters<typeof apiService.bulkUpdateCases>[0], kind: 'apply' | 'archive' | 'one') => {
-    const operation = canBulkEditCases ? bulkActionOwner.begin(kind) : null;
-    if (!operation) return;
+    if (!canRunBulkUpdate || bulkSaving) return;
+    const operation = bulkActionOwner.capture();
+    const write = operation ? bulkWriteOwner.begin(kind) : null;
+    if (!operation || !write) return;
     setError(null);
     setNotice(null);
+    const controller = new AbortController();
+    const requireRegistryRefresh = () => setBulkRefresh({ version: registryVersion, afterRead: registryReadSequence.current });
     try {
-      const result = await awaitOwnedUiResult(() => apiService.bulkUpdateCases(payload), operation.isCurrent);
+      const result = await awaitAbortableRequest(controller, signal => apiService.bulkUpdateCases(payload, signal),
+        REGISTRY_BULK_UPDATE_TIMEOUT_MS, REGISTRY_BULK_REFRESH_MESSAGE);
+      if (!write.isCurrent()) return;
       const expected = new Set(payload.ids).size;
       if (!result || !Number.isSafeInteger(result.updated) || result.updated < 1 || result.updated > expected
         || !Number.isSafeInteger(result.requested) || result.requested !== expected) {
-        throw new Error('Не удалось подтвердить результат массового изменения. Обновите список дел перед повторной попыткой.');
+        requireRegistryRefresh();
+        return;
       }
+      if (!operation.isCurrent()) return;
       if (kind === 'one') {
         setSelectedIds(current => current.filter(id => id !== payload.ids[0]));
         setNotice('Дело отправлено в архив.');
       } else {
         setSelectedIds([]);
-        setBulkStatus(''); setBulkResponsibleUserId(''); setBulkStage(''); setBulkPriority(''); setBulkControlState('keep');
+        setBulkStatus('');
+        setBulkResponsibleUserId('');
+        setBulkStage('');
+        setBulkPriority('');
+        setBulkControlState('keep');
+        setBulkReminderState('keep');
+        setBulkReminderReason('');
         const partial = result.updated !== result.requested;
         setNotice(kind === 'apply'
           ? partial ? `Массовое изменение применено: обработано дел ${result.updated} из ${result.requested}. Остальные дела недоступны или удалены.` : `Массовое изменение применено: обновлено дел ${result.updated}.`
@@ -907,12 +1242,26 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
       }
       setReloadToken(value => value + 1);
     } catch (err) {
-      if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) setError(extractDisplayErrorMessage(err, 'Не удалось выполнить групповое изменение дел.'));
-    } finally { operation.finish(); }
+      if (!write.isCurrent()) return;
+      if (controller.signal.aborted || err instanceof TypeError || err instanceof SyntaxError
+        || (err instanceof ApiHttpFailure && (err.status === 408 || err.status >= 500))) {
+        requireRegistryRefresh();
+      } else if (operation.isCurrent()) {
+        setError(extractDisplayErrorMessage(err, 'Не удалось выполнить групповое изменение дел.'));
+      }
+    } finally { write.finish(); }
   };
 
+  const normalizedBulkReminderReason = bulkReminderReason.trim();
+  const bulkReminderReasonRequired = bulkReminderState === 'off' && (
+    selectedItems.length < selectedIds.length || selectedItems.some((item) => item.inactivityRemindersEnabled !== false)
+  );
+  const canApplyBulkUpdate = Boolean(bulkStatus || bulkResponsibleUserId || bulkStage.trim() || bulkPriority
+    || bulkControlState !== 'keep' || bulkReminderState !== 'keep')
+    && (!bulkReminderReasonRequired || normalizedBulkReminderReason.length > 0);
+
   const applyBulkUpdate = async () => {
-    if (selectedIds.length === 0 || (!bulkStatus && !bulkResponsibleUserId && !bulkStage.trim() && !bulkPriority && bulkControlState === 'keep')) return;
+    if (selectedIds.length === 0 || !canApplyBulkUpdate) return;
     await runBulkCaseUpdate({
       ids: selectedIds,
       status: bulkStatus || undefined,
@@ -920,6 +1269,10 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
       stage: bulkStage.trim() || undefined,
       priority: bulkPriority || undefined,
       isUnderControl: bulkControlState === 'keep' ? undefined : bulkControlState === 'on',
+      ...(bulkReminderState === 'keep' ? {} : {
+        inactivityRemindersEnabled: bulkReminderState === 'on',
+        inactivityRemindersDisabledReason: bulkReminderState === 'off' ? normalizedBulkReminderReason : undefined,
+      }),
     }, 'apply');
   };
 
@@ -952,7 +1305,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     setNotice(null);
     try {
       const updated = await apiService.updateCaseControl(item.id, !item.isUnderControl);
-      setItems((current) => current.map((caseItem) => (caseItem.id === updated.id ? updated : caseItem)));
+      updateRows(rows => rows.map(item => item.id === updated.id ? updated : item));
       setNotice(updated.isUnderControl ? 'Дело поставлено на контроль.' : 'Дело снято с контроля.');
       setReloadToken((value) => value + 1);
     } catch (err) {
@@ -977,67 +1330,22 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     }
   };
 
-  const exportCsv = (sourceItems = items, fileName = 'cases-registry.csv') => {
-    if (!canExportCases) {
-      setError('У роли нет права на выгрузку реестра дел.');
-      return;
-    }
-
-    if (sourceItems.length === 0) {
-      return;
-    }
-
-    const header = ['№ дела', 'Название', 'Клиент/юр. лицо', 'Ответственный', 'Статус', 'Тип', 'Этап', 'Создано', 'Начало', 'Срок', 'Открытые задачи', 'Просроченные задачи', 'Выполненные задачи', 'Прогресс', 'Последняя активность', 'Следующий автоконтроль', 'Причина исключения', 'Просмотр ответственным', 'Активность подтвердил', 'Приоритет', 'Суд', '№ в суде', 'Заседание'];
-    if (canViewFinance) {
-      header.splice(15, 0, 'Гонорар', 'Счета', 'Оплачено', 'Долг');
-    }
-    const rows = sourceItems.map((item) => {
-      const row = [
-      item.caseNumber,
-      item.title,
-      getOwnerName(item),
-      getResponsibleName(item, responsibles),
-      STATUS_LABELS[item.status] ?? item.status,
-      item.caseType,
-      item.stage,
-      toRuDate(item.createdAt),
-      toRuDate(item.startDate),
-      toRuDate(item.dueDate),
-      formatTaskSummaryValue(item, item.openTaskCount),
-      formatTaskSummaryValue(item, item.overdueTaskCount),
-      formatTaskSummaryValue(item, item.completedTaskCount),
-      formatTaskSummaryValue(item, item.taskProgressPercent, true),
-      toRuDate(getLatestCaseActivityAt(item)),
-      formatProfileDateTime(item.nextInactivityControlAt, timeZoneId),
-      item.inactivityControlExclusionReason || '',
-      toRuDate(getResponsibleLastViewedAt(item)),
-      item.activityConfirmedByUserName || '',
-      PRIORITY_LABELS[item.priority ?? ''] ?? item.priority,
-      item.courtName,
-      item.courtCaseNumber,
-      formatProfileDateTime(item.nextHearingAt, timeZoneId),
-      ];
-      if (canViewFinance) {
-        row.splice(
-          15,
-          0,
-          typeof item.feeAmount === 'number' ? formatCurrencySmart(item.feeAmount).full : '',
-          formatMoney(item.incomeTotal),
-          formatMoney(item.incomePaid),
-          formatMoney(item.incomeOutstanding),
-        );
+  const exportSelectedCases = async (format: CaseRegistryExportFormat) => {
+    const operation = canSelectCases && canExportCases && selectedIds.length > 0 ? bulkActionOwner.begin('selected-export') : null;
+    if (!operation) return;
+    setError(null);
+    try {
+      const { blob, fileName } = await awaitOwnedUiResult(
+        () => requestRegistryExport(format, selectedIds), operation.isCurrent,
+      );
+      downloadBlob(fileName || `cases-registry-selected.${format.extension}`, blob);
+    } catch (err) {
+      if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) {
+        setError(extractDisplayErrorMessage(err, 'Не удалось выгрузить выбранные дела.'));
       }
-
-      return row;
-    });
-    const csv = [header, ...rows].map((row) => row.map(csvCell).join(';')).join('\n');
-    const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = fileName;
-    link.click();
-    URL.revokeObjectURL(url);
+    } finally {
+      operation.finish();
+    }
   };
 
   const openCase = (item: ClientCase) => {
@@ -1091,7 +1399,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
 
     const source = originalSource ?? editingCase;
     const updated = await apiService.updateCaseV2(editingCase.id, buildCaseUpdatePayload(source, patch), source);
-    setItems((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+    updateRows(rows => rows.map(item => item.id === updated.id ? updated : item));
     setEditingCase(null);
     setNotice('Дело обновлено.');
     setReloadToken((value) => value + 1);
@@ -1099,31 +1407,33 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
 
   const renderCaseCell = (columnKey: CaseColumnKey, item: ClientCase) => {
     switch (columnKey) {
-      case 'caseNumber':
+      case 'caseNumber': {
+        const number = item.caseNumber || `#${item.id}`;
         return (
-          <button type="button" onClick={() => openCase(item)} className="font-semibold text-blue-700 hover:underline">
-            {item.caseNumber || `#${item.id}`}
+          <button type="button" onClick={() => openCase(item)} title={number} className="block max-w-full truncate text-left font-semibold text-blue-700 hover:underline">
+            {number}
           </button>
         );
+      }
       case 'title':
         return (
           <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-medium text-slate-900">{item.title || 'Без названия'}</span>
-              {item.isUnderControl ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-700">
-                  <ShieldAlert className="h-3 w-3" />
-                  На контроле
-                </span>
-              ) : null}
-            </div>
-            {item.description ? <div className="mt-1 line-clamp-2 text-xs text-slate-500">{item.description}</div> : null}
+            <RegistryCellText value={item.title || 'Без названия'} className="font-medium text-slate-900" />
+            {item.isUnderControl ? (
+              <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-700">
+                <ShieldAlert className="h-3 w-3 shrink-0" />
+                На контроле
+              </span>
+            ) : null}
+            {item.description ? (
+              <div className="mt-1 line-clamp-2 break-words text-xs text-slate-500" title={item.description}>{item.description}</div>
+            ) : null}
           </div>
         );
       case 'client':
-        return getOwnerName(item);
+        return <RegistryCellText value={getOwnerName(item)} />;
       case 'responsible':
-        return getResponsibleName(item, responsibles);
+        return <RegistryCellText value={getResponsibleName(item, responsibles)} />;
       case 'status':
         return (
           <span className={`inline-flex rounded-full border px-2.5 py-1 text-xs font-medium ${getStatusClass(item.status)}`}>
@@ -1131,11 +1441,13 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
           </span>
         );
       case 'caseType':
-        return item.caseType || '—';
+        return <RegistryCellText value={item.caseType} />;
       case 'stage':
-        return item.stage || '—';
+        return <RegistryCellText value={item.stage} />;
       case 'createdAt':
         return toRuDate(item.createdAt) || '—';
+      case 'updatedAt':
+        return formatProfileDateTime(item.auditUpdatedAt, timeZoneId) || '—';
       case 'startDate':
         return toRuDate(item.startDate) || '—';
       case 'dueDate':
@@ -1144,7 +1456,9 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
         return (
           <div>
             <div>{toRuDate(getResponsibleLastViewedAt(item)) || '—'}</div>
-            {getResponsibleLastViewedByName(item) ? <div className="mt-1 text-xs text-slate-500">{getResponsibleLastViewedByName(item)}</div> : null}
+            {getResponsibleLastViewedByName(item) ? (
+              <RegistryCellText value={getResponsibleLastViewedByName(item)} className="mt-1 text-xs text-slate-500" />
+            ) : null}
           </div>
         );
       case 'feeAmount':
@@ -1158,11 +1472,15 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
       case 'court':
         return (
           <div>
-            <div>{item.courtName || '—'}</div>
-            {item.courtCaseNumber ? <div className="mt-1 text-xs text-slate-500">№ {item.courtCaseNumber}</div> : null}
-            {item.judicialUid ? <div className="mt-1 text-xs font-semibold text-cyan-700">UID {item.judicialUid}</div> : null}
+            <RegistryCellText value={item.courtName} />
+            {item.courtCaseNumber ? <RegistryCellText value={`№ ${item.courtCaseNumber}`} className="mt-1 text-xs text-slate-500" /> : null}
+            {item.judicialUid ? <RegistryCellText value={`UID ${item.judicialUid}`} className="mt-1 text-xs font-semibold text-cyan-700" /> : null}
           </div>
         );
+      case 'courtCaseNumber':
+        return <RegistryCellText value={item.courtCaseNumber?.trim()} />;
+      case 'contractNumber':
+        return <RegistryCellText value={item.registryContractNumbers?.join(', ')} />;
       case 'nextHearingAt':
         return item.nextHearingAt ? formatProfileDateTime(item.nextHearingAt, timeZoneId) : '—';
       case 'incomeTotal':
@@ -1276,15 +1594,17 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
               className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-cyan-200 text-cyan-700 hover:bg-cyan-50 disabled:cursor-not-allowed disabled:opacity-50">
               {courtSyncCaseId === item.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
             </button>
-            <button
-              type="button"
-              onClick={() => void archiveCase(item.id)}
-              disabled={bulkSaving || item.status === 'Closed'}
-              aria-label="В архив"
-              title="В архив"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-amber-200 text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50">
-              <Archive className="h-4 w-4" />
-            </button>
+            {canBulkEditCases ? (
+              <button
+                type="button"
+                onClick={() => void archiveCase(item.id)}
+                disabled={!canRunBulkUpdate || bulkSaving || item.status === 'Closed'}
+                aria-label="В архив"
+                title="В архив"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-amber-200 text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50">
+                <Archive className="h-4 w-4" />
+              </button>
+            ) : null}
           </div>
         );
       default:
@@ -1301,18 +1621,21 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     return (
       <article key={item.id} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
         <div className="flex items-start gap-3">
-          <SystemCheckbox
-            type="checkbox"
-            checked={selectedIdSet.has(item.id)}
-            onChange={() => toggleSelected(item.id)}
-            aria-label={`Выбрать дело ${item.caseNumber || item.id}`}
-            className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-          />
+          {canSelectCases ? (
+            <SystemCheckbox
+              type="checkbox"
+              checked={selectedIdSet.has(item.id)}
+              disabled={registryFiltersPending}
+              onChange={() => toggleSelected(item.id)}
+              aria-label={`Выбрать дело ${item.caseNumber || item.id}`}
+              className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+            />
+          ) : null}
           <div className="min-w-0 flex-1">
-            <button type="button" onClick={() => openCase(item)} className="text-left font-semibold text-blue-700 hover:underline">
+            <button type="button" onClick={() => openCase(item)} className="max-w-full break-words text-left font-semibold text-blue-700 hover:underline">
               {item.caseNumber || `#${item.id}`} · {item.title || 'Без названия'}
             </button>
-            <div className="mt-1 text-sm text-slate-600">{getOwnerName(item)}</div>
+            <div className="mt-1 break-words text-sm text-slate-600">{getOwnerName(item)}</div>
           </div>
         </div>
 
@@ -1456,35 +1779,27 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
               className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100">
               <RefreshCw className="h-4 w-4" /> Обновить
             </button>
-            {canExportCases ? (
+            {canExportRegistry ? (
               <>
-                <button
-                  type="button"
-                  onClick={() => void exportRegistryCsv()}
-                  disabled={loading || registryExporting}
-                  className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50">
-                  {registryExporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} CSV
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void exportRegistryExcel()}
-                  disabled={loading || registryExcelExporting}
-                  className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50">
-                  {registryExcelExporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} Excel
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void exportRegistryPdf()}
-                  disabled={loading || registryPdfExporting}
-                  className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50">
-                  {registryPdfExporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} PDF
-                </button>
+                {CASE_REGISTRY_EXPORT_FORMATS.map((format) => {
+                  const exporting = registryExportOwners[format.extension].busy;
+                  return (
+                    <button
+                      key={format.extension}
+                      type="button"
+                      onClick={() => void exportRegistry(format)}
+                      disabled={loading || registryFiltersPending || exporting}
+                      className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50">
+                      {exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} {format.label}
+                    </button>
+                  );
+                })}
                 <button
                   type="button"
                   onClick={() => void printRegistry()}
-                  disabled={loading || registryPrinting}
+                  disabled={loading || registryFiltersPending || registryPrintOwner.busy}
                   className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50">
-                  {registryPrinting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />} Печать
+                  {registryPrintOwner.busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />} Печать
                 </button>
               </>
             ) : null}
@@ -1564,7 +1879,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
               {mobileFiltersOpen ? 'Скрыть фильтры' : 'Показать фильтры'}
             </button>
           </div>
-          <div className={`${mobileFiltersOpen ? 'grid' : 'hidden'} gap-3 md:grid md:grid-cols-2 xl:grid-cols-6`}>
+          <div className={`${mobileFiltersOpen ? 'grid' : 'hidden'} items-end gap-3 md:grid md:grid-cols-2 xl:grid-cols-6`}>
             <label className="relative xl:col-span-2">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
@@ -1587,18 +1902,135 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
             <datalist id="case-types">
               {typeOptions.map((type) => <option key={type} value={type} />)}
             </datalist>
-            <SystemSelect value={responsibleUserId} onChange={(event) => setResponsibleUserId(event.target.value)} className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm">
-              <option value="">Все ответственные</option>
-              {responsibles.map((responsible) => <option key={responsible.id} value={responsible.id}>{responsible.fullName}</option>)}
-            </SystemSelect>
+            <details className="relative min-w-0">
+              <summary className="h-10 cursor-pointer truncate rounded-lg border border-slate-200 bg-white px-3 text-sm leading-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500">
+                {responsibleUserIds.length > 0 ? `Ответственные: ${responsibleUserIds.length}` : 'Все ответственные'}
+              </summary>
+              <fieldset aria-label="Назначенные ответственные" className="absolute z-20 mt-1 grid max-h-60 w-full min-w-48 gap-2 overflow-auto rounded-lg border border-slate-200 bg-white p-3 shadow-lg">
+                {responsibleUserIds.length > 0 ? (
+                  <button type="button" onClick={() => setResponsibleUserIds([])} className="justify-self-start text-left text-xs font-medium text-blue-700 underline">
+                    Сбросить выбор ответственных
+                  </button>
+                ) : null}
+                {responsibles.map((responsible) => {
+                  const checked = selectedResponsibleIds.has(responsible.id);
+                  return (
+                    <label key={responsible.id} className="flex min-w-0 items-start gap-2 break-words text-sm text-slate-700">
+                      <SystemCheckbox
+                        checked={checked}
+                        disabled={!checked && responsibleUserIds.length >= MAX_REGISTRY_RESPONSIBLES}
+                        onChange={(event) => {
+                          const select = event.target.checked;
+                          setResponsibleUserIds((current) => {
+                            if (!select) return current.filter((id) => id !== responsible.id);
+                            if (current.includes(responsible.id) || current.length >= MAX_REGISTRY_RESPONSIBLES) return current;
+                            return [...current, responsible.id];
+                          });
+                        }}
+                      />
+                      <span className="min-w-0">{responsible.fullName}</span>
+                    </label>
+                  );
+                })}
+                {responsibles.length === 0 ? <span className="text-sm text-slate-500">Нет доступных сотрудников</span> : null}
+              </fieldset>
+            </details>
             <SystemSelect value={priority} onChange={(event) => setPriority(event.target.value)} className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm">
               {PRIORITY_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
             </SystemSelect>
             <SystemSelect aria-label="Фильтр активности дела" value={activityFilter} onChange={(event) => setActivityFilter(event.target.value as CaseActivityFilter)} className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm">
               {CASE_ACTIVITY_FILTER_OPTIONS.map((option) => <option key={option.value} value={option.value} disabled={canFilterActivity === false && option.value !== 'all'}>{option.label}</option>)}
             </SystemSelect>
+            <input
+              aria-label="Стадия дела"
+              placeholder="Точное название стадии"
+              maxLength={160}
+              value={stage}
+              onChange={(event) => setStage(event.target.value)}
+              className="h-10 min-w-0 rounded-lg border border-slate-200 bg-white px-3 text-sm"
+            />
+            <label className="min-w-0 text-xs text-slate-600">
+              <span className="mb-1 block">Срок с</span>
+              <SystemDateInput type="date" aria-label="Срок с" value={dueFrom} max={dueTo || undefined} onChange={(event) => setDueFrom(event.target.value)} />
+            </label>
+            <label className="min-w-0 text-xs text-slate-600">
+              <span className="mb-1 block">Срок по</span>
+              <SystemDateInput type="date" aria-label="Срок по" value={dueTo} min={dueFrom || undefined} onChange={(event) => setDueTo(event.target.value)} />
+            </label>
             {canFilterActivity === false ? <p className="text-xs text-slate-600">Фильтр активности доступен при полном доступе к задачам и заявкам.</p> : null}
           </div>
+
+          <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <label className="min-w-0 text-xs text-slate-600">
+              <span className="mb-1 block">Создано с</span>
+              <SystemDateInput type="date" aria-label="Создано с" value={createdFrom} max={createdTo || undefined} onChange={(event) => setCreatedFrom(event.target.value)} />
+            </label>
+            <label className="min-w-0 text-xs text-slate-600">
+              <span className="mb-1 block">Создано по</span>
+              <SystemDateInput type="date" aria-label="Создано по" value={createdTo} min={createdFrom || undefined} onChange={(event) => setCreatedTo(event.target.value)} />
+            </label>
+            <label className="min-w-0 text-xs text-slate-600">
+              <span className="mb-1 block">Обновлено с</span>
+              <SystemDateInput type="date" aria-label="Обновлено с" value={updatedFrom} max={updatedTo || undefined} onChange={(event) => setUpdatedFrom(event.target.value)} />
+            </label>
+            <label className="min-w-0 text-xs text-slate-600">
+              <span className="mb-1 block">Обновлено по</span>
+              <SystemDateInput type="date" aria-label="Обновлено по" value={updatedTo} min={updatedFrom || undefined} onChange={(event) => setUpdatedTo(event.target.value)} />
+            </label>
+          </div>
+
+          <details className="mt-3 rounded-lg border border-slate-200 px-3">
+            <summary className="cursor-pointer py-2 text-sm font-medium text-slate-700">
+              Номер, название, клиент и суд
+            </summary>
+            <div className="grid gap-3 pb-3 sm:grid-cols-2 xl:grid-cols-4">
+              {CASE_TEXT_FILTER_FIELDS.filter(({ key }) => canViewContracts || key !== 'contractNumber').map(({ key, label, maxLength }) => (
+                <label key={key} className="min-w-0 text-xs text-slate-600">
+                  <span className="mb-1 block">{label}</span>
+                  <input
+                    className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm"
+                    value={textFilters[key]}
+                    maxLength={maxLength}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setTextFilters((current) => ({ ...current, [key]: value }));
+                    }}
+                  />
+                </label>
+              ))}
+              <label className="min-w-0 text-xs text-slate-600">
+                <span className="mb-1 block">Заседание с</span>
+                <SystemDateInput type="date" aria-label="Заседание с" value={hearingFrom} max={hearingTo || undefined} onChange={(event) => setHearingFrom(event.target.value)} />
+              </label>
+              <label className="min-w-0 text-xs text-slate-600">
+                <span className="mb-1 block">Заседание по</span>
+                <SystemDateInput type="date" aria-label="Заседание по" value={hearingTo} min={hearingFrom || undefined} onChange={(event) => setHearingTo(event.target.value)} />
+              </label>
+            </div>
+          </details>
+
+          {canViewFinance ? (
+            <details className="mt-3 rounded-lg border border-slate-200 px-3">
+              <summary className="cursor-pointer py-2 text-sm font-medium text-slate-700">Счета, оплата и долг</summary>
+              <div className="grid gap-3 pb-3 sm:grid-cols-2 xl:grid-cols-6">
+                {PAYMENT_FILTER_FIELDS.map(({ key, label }) => (
+                  <label key={key} className="min-w-0 text-xs text-slate-600">
+                    <span className="mb-1 block">{label}</span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm"
+                      value={paymentRanges[key]}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setPaymentRanges((current) => ({ ...current, [key]: value }));
+                      }}
+                    />
+                  </label>
+                ))}
+              </div>
+            </details>
+          ) : null}
 
           <div className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-6">
             <SystemDateInput type="date" value={from} onChange={(event) => setFrom(event.target.value)} className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm" aria-label="Дата с" />
@@ -1620,13 +2052,25 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
                 setActivityFilter('all');
                 setStatus('');
                 setCaseType('');
-                setResponsibleUserId('');
+                setStage('');
+                setResponsibleUserIds([]);
                 setPriority('');
                 setFrom('');
                 setTo('');
+                setDueFrom('');
+                setDueTo('');
+                setCreatedFrom('');
+                setCreatedTo('');
+                setUpdatedFrom('');
+                setUpdatedTo('');
+                setTextFilters(EMPTY_CASE_TEXT_FILTERS);
+                setHearingFrom('');
+                setHearingTo('');
                 setMinFee('');
                 setMaxFee('');
+                setPaymentRanges(EMPTY_PAYMENT_RANGES);
                 setSelectedSavedViewId('');
+                changePage(1);
               }}
               className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-100">
               Сбросить
@@ -1634,7 +2078,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
           </div>
         </div>
 
-        {canManageCaseAccess && (accessRequestsLoading || accessRequests.length > 0) ? (
+        {canManageCaseAccess && (accessRequestsLoading || accessRequestsError || accessRequests.length > 0) ? (
           <section className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 shadow-sm">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <div>
@@ -1642,15 +2086,24 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
                   <LockKeyhole className="h-4 w-4" />
                   Запросы доступа к скрытым делам
                 </div>
-                <div className="mt-1 text-xs text-amber-800">
-                  {accessRequestsLoading ? 'Проверяем ожидающие запросы...' : `Ожидает решения: ${accessRequests.length}`}
-                </div>
+                {accessRequestsError ? (
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-amber-900">
+                    <p role="alert">{accessRequestsError}</p>
+                    <button type="button" onClick={() => setAccessRequestsAttempt(value => value + 1)}
+                      className="font-semibold underline">Обновить запросы доступа</button>
+                  </div>
+                ) : (
+                  <div className="mt-1 text-xs text-amber-800">
+                    {accessRequestsLoading ? 'Проверяем ожидающие запросы...' : `Ожидает решения: ${accessRequests.length}`}
+                  </div>
+                )}
               </div>
             </div>
             {accessRequests.length > 0 ? (
               <div className="mt-3 grid gap-3 xl:grid-cols-2">
                 {accessRequests.map((request) => {
                   const caseLabel = request.caseNumber ? `№ ${request.caseNumber}` : `#${request.clientCaseId}`;
+                  const resolving = resolvingAccess?.scope === accessRequestScope && resolvingAccess.ids.includes(request.clientCaseId);
                   return (
                     <article key={request.clientCaseId} className="rounded-lg border border-amber-200 bg-white p-3">
                       <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
@@ -1679,14 +2132,14 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
                           <button
                             type="button"
                             onClick={() => void resolveAccessRequest(request, true)}
-                            disabled={resolvingAccessCaseId === request.clientCaseId}
+                            disabled={resolving}
                             className="h-9 rounded-lg bg-emerald-600 px-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
                             Разрешить
                           </button>
                           <button
                             type="button"
                             onClick={() => void resolveAccessRequest(request, false)}
-                            disabled={resolvingAccessCaseId === request.clientCaseId}
+                            disabled={resolving}
                             className="h-9 rounded-lg border border-rose-200 bg-rose-50 px-3 text-sm font-medium text-rose-700 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50">
                             Отклонить
                           </button>
@@ -1700,93 +2153,153 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
           </section>
         ) : null}
 
+        {!loading && !registryFiltersPending && total > 0 && statusChart.length > 0 ? (
+          <section aria-label="Дела по статусам" className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+            <div aria-hidden="true" className="flex h-2 overflow-hidden rounded-full bg-slate-100">
+              {statusChart.map(({ value, count }) => (
+                <span key={value} className={CASE_STATUS_CHART_COLORS[value]} style={{ width: `${count / total * 100}%` }} />
+              ))}
+            </div>
+            <dl className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-sm text-slate-700">
+              {statusChart.map(({ value, label, count }) => (
+                <div key={value} className="flex items-center gap-2">
+                  <dt className="flex items-center gap-2">
+                    <span aria-hidden="true" className={`h-2 w-2 rounded-full ${CASE_STATUS_CHART_COLORS[value]}`} />
+                    {label}
+                  </dt>
+                  <dd className="font-semibold tabular-nums">{count}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+        ) : null}
+
         {canViewFinance && items.some((item) => item.hasCompletePaymentVisibility === false) ? (
           <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
             В реестре показаны только доступные вам платежи. Суммы по отдельным делам и выбранной группе могут быть неполными.
           </div>
         ) : null}
 
-        {selectedIds.length > 0 ? (
+        {canSelectCases && total > items.length && total <= MAX_REGISTRY_SELECTED_CASES && selectedIds.length < total ? (
+          <div className="flex justify-start">
+            <button
+              type="button"
+              onClick={() => void selectAllMatchingCases()}
+              disabled={loading || registryFiltersPending || bulkSaving}
+              className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50">
+              Выбрать все дела ({total})
+            </button>
+          </div>
+        ) : null}
+
+        {canSelectCases && selectedIds.length > 0 ? (
           <div className="rounded-xl border border-blue-100 bg-blue-50/60 p-4 shadow-sm">
             <div className="flex flex-col gap-3 xl:flex-row xl:flex-wrap xl:items-center">
               <div className="text-sm font-semibold text-blue-900">
                 Выбрано дел: {selectedIds.length}
               </div>
-              {canViewFinance ? (
+              {canViewFinance && selectedItems.length === selectedIds.length ? (
                 <div className="grid gap-1 text-xs text-blue-900 sm:grid-cols-3">
                   <span>Гонорар: {formatCurrencySmart(selectedSummary.feeAmount).full}</span>
                   <span>Оплачено: {formatCurrencySmart(selectedSummary.incomePaid).full}</span>
                   <span>Долг: {formatCurrencySmart(selectedSummary.incomeOutstanding).full}</span>
                 </div>
               ) : null}
-              <SystemSelect
-                value={bulkStatus}
-                onChange={(event) => setBulkStatus(event.target.value)}
-                className="h-10 rounded-lg border border-blue-100 bg-white px-3 text-sm">
-                <option value="">Не менять статус</option>
-                {STATUS_OPTIONS.filter((option) => option.value).map((option) => (
-                  <option key={option.value} value={option.value}>{option.label}</option>
-                ))}
-              </SystemSelect>
-              <SystemSelect
-                value={bulkResponsibleUserId}
-                onChange={(event) => setBulkResponsibleUserId(event.target.value)}
-                aria-label="Массово сменить ответственного"
-                className="h-10 rounded-lg border border-blue-100 bg-white px-3 text-sm">
-                <option value="">Не менять ответственного</option>
-                {responsibles.map((responsible) => (
-                  <option key={responsible.id} value={responsible.id}>{responsible.fullName}</option>
-                ))}
-              </SystemSelect>
-              <input
-                value={bulkStage}
-                onChange={(event) => setBulkStage(event.target.value)}
-                aria-label="Массово сменить стадию"
-                placeholder="Не менять стадию"
-                className="h-10 rounded-lg border border-blue-100 bg-white px-3 text-sm"
-              />
-              <SystemSelect
-                value={bulkPriority}
-                onChange={(event) => setBulkPriority(event.target.value)}
-                aria-label="Массово сменить приоритет"
-                className="h-10 rounded-lg border border-blue-100 bg-white px-3 text-sm">
-                <option value="">Не менять приоритет</option>
-                {PRIORITY_OPTIONS.filter((option) => option.value).map((option) => (
-                  <option key={option.value} value={option.value}>{option.label}</option>
-                ))}
-              </SystemSelect>
-              <SystemSelect
-                value={bulkControlState}
-                onChange={(event) => setBulkControlState(event.target.value as 'keep' | 'on' | 'off')}
-                aria-label="Массово изменить контроль"
-                className="h-10 rounded-lg border border-blue-100 bg-white px-3 text-sm">
-                <option value="keep">Не менять контроль</option>
-                <option value="on">Поставить на контроль</option>
-                <option value="off">Снять с контроля</option>
-              </SystemSelect>
-              <button
-                type="button"
-                onClick={() => void applyBulkUpdate()}
-                disabled={bulkSaving || (!bulkStatus && !bulkResponsibleUserId && !bulkStage.trim() && !bulkPriority && bulkControlState === 'keep')}
-                className="h-10 rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">
-                {bulkSaving ? 'Сохраняем...' : 'Применить'}
-              </button>
-              {canExportCases ? (
+              {canBulkEditCases ? (
+                <>
+                  <SystemSelect
+                    value={bulkStatus}
+                    onChange={(event) => setBulkStatus(event.target.value)}
+                    className="h-10 rounded-lg border border-blue-100 bg-white px-3 text-sm">
+                    <option value="">Не менять статус</option>
+                    {STATUS_OPTIONS.filter((option) => option.value).map((option) => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </SystemSelect>
+                  <SystemSelect
+                    value={bulkResponsibleUserId}
+                    onChange={(event) => setBulkResponsibleUserId(event.target.value)}
+                    aria-label="Массово сменить ответственного"
+                    className="h-10 rounded-lg border border-blue-100 bg-white px-3 text-sm">
+                    <option value="">Не менять ответственного</option>
+                    {responsibles.map((responsible) => (
+                      <option key={responsible.id} value={responsible.id}>{responsible.fullName}</option>
+                    ))}
+                  </SystemSelect>
+                  <input
+                    value={bulkStage}
+                    onChange={(event) => setBulkStage(event.target.value)}
+                    aria-label="Массово сменить стадию"
+                    placeholder="Не менять стадию"
+                    className="h-10 rounded-lg border border-blue-100 bg-white px-3 text-sm"
+                  />
+                  <SystemSelect
+                    value={bulkPriority}
+                    onChange={(event) => setBulkPriority(event.target.value)}
+                    aria-label="Массово сменить приоритет"
+                    className="h-10 rounded-lg border border-blue-100 bg-white px-3 text-sm">
+                    <option value="">Не менять приоритет</option>
+                    {PRIORITY_OPTIONS.filter((option) => option.value).map((option) => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </SystemSelect>
+                  <SystemSelect
+                    value={bulkControlState}
+                    onChange={(event) => setBulkControlState(event.target.value as 'keep' | 'on' | 'off')}
+                    aria-label="Массово изменить контроль"
+                    className="h-10 rounded-lg border border-blue-100 bg-white px-3 text-sm">
+                    <option value="keep">Не менять контроль</option>
+                    <option value="on">Поставить на контроль</option>
+                    <option value="off">Снять с контроля</option>
+                  </SystemSelect>
+                  <SystemSelect
+                    value={bulkReminderState}
+                    onChange={(event) => setBulkReminderState(event.target.value as 'keep' | 'on' | 'off')}
+                    aria-label="Массово изменить напоминания о бездействии"
+                    className="h-10 rounded-lg border border-blue-100 bg-white px-3 text-sm">
+                    <option value="keep">Не менять напоминания</option>
+                    <option value="on">Включить напоминания</option>
+                    <option value="off">Отключить напоминания</option>
+                  </SystemSelect>
+                  {bulkReminderState === 'off' ? (
+                    <input
+                      value={bulkReminderReason}
+                      onChange={(event) => setBulkReminderReason(event.target.value)}
+                      aria-label="Причина отключения напоминаний"
+                      required={bulkReminderReasonRequired}
+                      placeholder="Причина отключения напоминаний"
+                      maxLength={1000}
+                      className="h-10 min-w-0 rounded-lg border border-blue-100 bg-white px-3 text-sm"
+                    />
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => void applyBulkUpdate()}
+                    disabled={!canRunBulkUpdate || bulkSaving || !canApplyBulkUpdate}
+                    className="h-10 rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">
+                    {bulkSaving ? 'Сохраняем...' : 'Применить'}
+                  </button>
+                </>
+              ) : null}
+              {canExportCases ? CASE_REGISTRY_EXPORT_FORMATS.map((format) => (
+                <button
+                  key={format.extension}
+                  type="button"
+                  onClick={() => void exportSelectedCases(format)}
+                  disabled={registryFiltersPending || bulkSaving}
+                  className="inline-flex h-10 items-center gap-2 rounded-lg border border-blue-100 bg-white px-4 text-sm font-medium text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50">
+                  <Download className="h-4 w-4" /> {format.label} выбранных
+                </button>
+              )) : null}
+              {canBulkEditCases ? (
                 <button
                   type="button"
-                  onClick={() => exportCsv(selectedItems, 'cases-registry-selected.csv')}
-                  disabled={selectedItems.length === 0 || bulkSaving}
-                  className="inline-flex h-10 items-center gap-2 rounded-lg border border-blue-100 bg-white px-4 text-sm font-medium text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50">
-                  <Download className="h-4 w-4" /> CSV выбранных
+                  onClick={() => void archiveSelectedCases()}
+                  disabled={!canRunBulkUpdate || bulkSaving || selectedIds.length === 0}
+                  className="h-10 rounded-lg border border-amber-200 bg-amber-50 px-4 text-sm font-medium text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50">
+                  В архив
                 </button>
               ) : null}
-              <button
-                type="button"
-                onClick={() => void archiveSelectedCases()}
-                disabled={bulkSaving || selectedIds.length === 0}
-                className="h-10 rounded-lg border border-amber-200 bg-amber-50 px-4 text-sm font-medium text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50">
-                В архив
-              </button>
               <button
                 type="button"
                 onClick={() => setSelectedIds([])}
@@ -1798,6 +2311,9 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
           </div>
         ) : null}
 
+        {bulkRefreshRequired ? (
+          <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">{REGISTRY_BULK_REFRESH_MESSAGE}</div>
+        ) : null}
         {error ? (
           <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div>
         ) : null}
@@ -1822,16 +2338,16 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
           <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600 shadow-sm">
             <button
               type="button"
-              onClick={() => setPage((value) => Math.max(1, value - 1))}
-              disabled={page <= 1 || loading}
+              onClick={() => changePage(Math.max(1, page - 1))}
+              disabled={page <= 1 || loading || registryFiltersPending}
               className="rounded-lg border border-slate-200 px-3 py-1.5 disabled:cursor-not-allowed disabled:opacity-50">
               Назад
             </button>
             <span>{page} / {totalPages}</span>
             <button
               type="button"
-              onClick={() => setPage((value) => Math.min(totalPages, value + 1))}
-              disabled={page >= totalPages || loading}
+              onClick={() => changePage(Math.min(totalPages, page + 1))}
+              disabled={page >= totalPages || loading || registryFiltersPending}
               className="rounded-lg border border-slate-200 px-3 py-1.5 disabled:cursor-not-allowed disabled:opacity-50">
               Вперёд
             </button>
@@ -1840,30 +2356,34 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
 
         <div className="hidden overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm md:block">
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm" style={{ minWidth: getTableWidth(48, 1200) }}>
+            <table className="table-fixed text-left text-sm" style={{ width: getTableWidth(canSelectCases ? 48 : 0), minWidth: '100%' }}>
+              <colgroup>
+                {canSelectCases ? <col style={{ width: 48 }} /> : null}
+                {visibleCaseColumns.map((column) => <col key={column.key} style={{ width: getColumnWidth(column.key) }} />)}
+              </colgroup>
               <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">
                 <tr>
-                  <th className="w-12 px-4 py-3">
-                    <SystemCheckbox
-                      type="checkbox"
-                      checked={allPageSelected}
-                      onChange={togglePageSelected}
-                      aria-label="Выбрать все дела на странице"
-                      className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                    />
-                  </th>
+                  {canSelectCases ? (
+                    <th className="px-4 py-2">
+                      <SystemCheckbox
+                        type="checkbox"
+                        checked={allPageSelected}
+                        disabled={loading || registryFiltersPending}
+                        onChange={togglePageSelected}
+                        aria-label="Выбрать все дела на странице"
+                        className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                      />
+                    </th>
+                  ) : null}
                   {visibleCaseColumns.map((column) => (
-                    <th
-                      key={column.key}
-                      className="relative px-4 py-3"
-                      style={{ width: getColumnWidth(column.key) }}>
+                    <th key={column.key} className="relative px-4 py-2">
                       {column.sortKey ? (
-                        <button type="button" onClick={() => changeSort(column.sortKey!)} className="inline-flex items-center gap-1 hover:text-slate-900">
-                          {column.label}
-                          <ArrowUpDown className="h-3.5 w-3.5" />
+                        <button type="button" onClick={() => changeSort(column.sortKey!)} className="flex max-w-full items-center gap-1 hover:text-slate-900">
+                          <span title={column.label} className="truncate">{column.label}</span>
+                          <ArrowUpDown className="h-3.5 w-3.5 shrink-0" />
                         </button>
                       ) : (
-                        <span>{column.label}</span>
+                        <RegistryCellText value={column.label} />
                       )}
                       <div
                         role="separator"
@@ -1878,13 +2398,13 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
               <tbody className="divide-y divide-slate-100">
                 {loading ? (
                   <tr>
-                    <td colSpan={visibleCaseColumns.length + 1} className="px-4 py-12 text-center text-slate-500">
+                    <td colSpan={visibleCaseColumns.length + (canSelectCases ? 1 : 0)} className="px-4 py-12 text-center text-slate-500">
                       <span className="inline-flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Загрузка дел...</span>
                     </td>
                   </tr>
                 ) : items.length === 0 ? (
                   <tr>
-                    <td colSpan={visibleCaseColumns.length + 1} className="px-4 py-12 text-center text-slate-500">По текущим фильтрам дел нет.</td>
+                    <td colSpan={visibleCaseColumns.length + (canSelectCases ? 1 : 0)} className="px-4 py-12 text-center text-slate-500">По текущим фильтрам дел нет.</td>
                   </tr>
                 ) : (
                   items.map((item) => (
@@ -1892,17 +2412,20 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
                       key={item.id}
                       onContextMenu={(event) => openCaseContextMenu(event, item)}
                       className="align-top hover:bg-slate-50">
-                      <td className="px-4 py-3">
-                        <SystemCheckbox
-                          type="checkbox"
-                          checked={selectedIdSet.has(item.id)}
-                          onChange={() => toggleSelected(item.id)}
-                          aria-label={`Выбрать дело ${item.caseNumber || item.id}`}
-                          className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                        />
-                      </td>
+                      {canSelectCases ? (
+                        <td className="px-4 py-2">
+                          <SystemCheckbox
+                            type="checkbox"
+                            checked={selectedIdSet.has(item.id)}
+                            disabled={registryFiltersPending}
+                            onChange={() => toggleSelected(item.id)}
+                            aria-label={`Выбрать дело ${item.caseNumber || item.id}`}
+                            className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                          />
+                        </td>
+                      ) : null}
                       {visibleCaseColumns.map((column) => (
-                        <td key={column.key} className="px-4 py-3 text-slate-700" style={{ width: getColumnWidth(column.key) }}>
+                        <td key={column.key} className="px-4 py-2 text-slate-700">
                           {renderCaseCell(column.key, item)}
                         </td>
                       ))}
@@ -1918,16 +2441,16 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setPage((value) => Math.max(1, value - 1))}
-                disabled={page <= 1 || loading}
+                onClick={() => changePage(Math.max(1, page - 1))}
+                disabled={page <= 1 || loading || registryFiltersPending}
                 className="rounded-lg border border-slate-200 px-3 py-1.5 disabled:cursor-not-allowed disabled:opacity-50">
                 Назад
               </button>
               <span>{page} / {totalPages}</span>
               <button
                 type="button"
-                onClick={() => setPage((value) => Math.min(totalPages, value + 1))}
-                disabled={page >= totalPages || loading}
+                onClick={() => changePage(Math.min(totalPages, page + 1))}
+                disabled={page >= totalPages || loading || registryFiltersPending}
                 className="rounded-lg border border-slate-200 px-3 py-1.5 disabled:cursor-not-allowed disabled:opacity-50">
                 Вперёд
               </button>
@@ -1967,11 +2490,11 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
           onSave={updateCase}
           onPositionReviewed={(review) => {
             setEditingCase((current) => current ? { ...current, ...review } : current);
-            setItems((current) => current.map((item) => item.id === editingCase.id ? { ...item, ...review } : item));
+            updateRows(rows => rows.map(item => item.id === editingCase.id ? { ...item, ...review } : item));
           }}
           onNextHearingConfirmed={(confirmation) => {
             setEditingCase((current) => current ? { ...current, ...confirmation } : current);
-            setItems((current) => current.map((item) => item.id === editingCase.id ? { ...item, ...confirmation } : item));
+            updateRows(rows => rows.map(item => item.id === editingCase.id ? { ...item, ...confirmation } : item));
           }}
           allowEdit={canEditCases}
           canViewFinance={canViewFinance}
@@ -2048,15 +2571,19 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
             className="flex w-full items-center gap-2 px-3 py-2 text-left text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50">
             <RefreshCw className="h-4 w-4 text-cyan-700" /> Проверить суд
           </button>
-          <div className="my-1 border-t border-slate-100" />
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => runContextMenuAction(() => void archiveCase(caseContextMenu.item.id))}
-            disabled={bulkSaving || caseContextMenu.item.status === 'Closed'}
-            className="flex w-full items-center gap-2 px-3 py-2 text-left text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50">
-            <Archive className="h-4 w-4" /> В архив
-          </button>
+          {canBulkEditCases ? (
+            <>
+              <div className="my-1 border-t border-slate-100" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => runContextMenuAction(() => void archiveCase(caseContextMenu.item.id))}
+                disabled={!canRunBulkUpdate || bulkSaving || caseContextMenu.item.status === 'Closed'}
+                className="flex w-full items-center gap-2 px-3 py-2 text-left text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50">
+                <Archive className="h-4 w-4" /> В архив
+              </button>
+            </>
+          ) : null}
         </div>
       ) : null}
     </div>

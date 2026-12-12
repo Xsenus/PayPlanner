@@ -1,5 +1,5 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { DialogProvider } from '../../contexts/DialogContext';
 import { apiService } from '../../services/api';
@@ -7,6 +7,19 @@ import type { ClientCase } from '../../types';
 import type { TaskJournalItem } from '../../utils/taskJournalStore';
 import { CasesRegistry } from './CasesRegistry';
 import { documentCopyTestSession } from '../../test/documentCopySession';
+
+function mockPrintWindow() {
+  const preview = {
+    opener: window,
+    document: document.implementation.createHTMLDocument(),
+    location: { replace: vi.fn() },
+    close: vi.fn(),
+    closed: false,
+  };
+  const open = vi.spyOn(window, 'open').mockReturnValue(preview as unknown as Window);
+  onTestFinished(() => open.mockRestore());
+  return { open, preview };
+}
 
 const authState = vi.hoisted(() => ({
   user: {
@@ -24,6 +37,7 @@ const permissionsState = vi.hoisted(() => ({
   clientsCanView: true,
   legalEntitiesCanView: true,
   paymentsCanView: true,
+  paymentsViewScope: 'all',
 }));
 
 const dialogMock = vi.hoisted(() => ({
@@ -53,7 +67,8 @@ function createTaskJournalItem(overrides: Partial<TaskJournalItem> = {}): TaskJo
   };
 }
 
-vi.mock('../../services/api', () => ({
+vi.mock('../../services/api', async (importOriginal) => ({
+  ApiHttpFailure: (await importOriginal<typeof import('../../services/api')>()).ApiHttpFailure,
   apiService: {
     getCasesV2: vi.fn(),
     exportCasesRegistryCsv: vi.fn(),
@@ -117,7 +132,7 @@ vi.mock('../../hooks/useRolePermissions', () => ({
       cases: { ...section, canExport: permissionsState.casesCanExport, canEdit: permissionsState.casesCanEdit },
       accounts: { ...section },
       acts: { ...section },
-      payments: { ...section, canView: permissionsState.paymentsCanView },
+      payments: { ...section, canView: permissionsState.paymentsCanView, viewScope: permissionsState.paymentsViewScope },
       contracts: { ...section },
       dictionaries: { ...section },
       roles: { ...section },
@@ -175,6 +190,39 @@ function createCase(overrides: Partial<ClientCase> = {}): ClientCase {
   } as ClientCase;
 }
 
+const registryTextFilters = {
+  caseNumber: '2026-001',
+  caseTitle: 'Земцов',
+  clientName: 'Виктор',
+  courtName: 'Арбитражный суд',
+  courtCaseNumber: 'А55-123',
+};
+const registryHearingFilters = { hearingFrom: '2026-05-21', hearingTo: '2026-05-24' };
+const enterRegistryColumnFilters = () => {
+  fireEvent.click(screen.getByText('Номер, название, клиент и суд', { selector: 'summary' }));
+  fireEvent.change(screen.getByLabelText('По внутреннему номеру'), { target: { value: registryTextFilters.caseNumber } });
+  fireEvent.change(screen.getByLabelText('По названию дела'), { target: { value: registryTextFilters.caseTitle } });
+  fireEvent.change(screen.getByLabelText('По клиенту или юрлицу'), { target: { value: registryTextFilters.clientName } });
+  fireEvent.change(screen.getByLabelText('По названию суда'), { target: { value: registryTextFilters.courtName } });
+  fireEvent.change(screen.getByLabelText('По номеру дела в суде'), { target: { value: registryTextFilters.courtCaseNumber } });
+  fireEvent.change(screen.getByLabelText('Заседание с'), { target: { value: registryHearingFilters.hearingFrom } });
+  fireEvent.change(screen.getByLabelText('Заседание по'), { target: { value: registryHearingFilters.hearingTo } });
+};
+
+const registryTimestampFilters = {
+  createdFrom: '2026-05-02',
+  createdTo: '2026-05-10',
+  updatedFrom: '2026-05-18',
+  updatedTo: '2026-05-24',
+};
+
+function enterRegistryTimestampFilters() {
+  fireEvent.change(screen.getByLabelText('Создано с'), { target: { value: registryTimestampFilters.createdFrom } });
+  fireEvent.change(screen.getByLabelText('Создано по'), { target: { value: registryTimestampFilters.createdTo } });
+  fireEvent.change(screen.getByLabelText('Обновлено с'), { target: { value: registryTimestampFilters.updatedFrom } });
+  fireEvent.change(screen.getByLabelText('Обновлено по'), { target: { value: registryTimestampFilters.updatedTo } });
+}
+
 describe('CasesRegistry', () => {
   beforeEach(() => {
     dialogMock.prompt.mockReset();
@@ -185,6 +233,7 @@ describe('CasesRegistry', () => {
     permissionsState.clientsCanView = true;
     permissionsState.legalEntitiesCanView = true;
     permissionsState.paymentsCanView = true;
+    permissionsState.paymentsViewScope = 'all';
     window.localStorage.removeItem('pp.cases_registry_views.v1');
     vi.mocked(apiService.getCasesV2).mockReset();
     vi.mocked(apiService.getCasesV2).mockResolvedValue({
@@ -312,6 +361,31 @@ describe('CasesRegistry', () => {
     const filterHeader = savedViewBar?.parentElement;
     expect(filterHeader?.className).toContain('xl:flex-row');
     expect(filterHeader?.className).not.toContain('lg:flex-row');
+  });
+
+  it('shows status counts for the complete filtered selection, including other pages', async () => {
+    vi.mocked(apiService.getCasesV2).mockResolvedValue({
+      items: [createCase()],
+      total: 91,
+      page: 1,
+      pageSize: 25,
+      statusCounts: { Open: 90, OnHold: 1 },
+    });
+    render(<CasesRegistry />);
+
+    const summary = await screen.findByRole('region', { name: 'Дела по статусам' });
+    expect(within(summary).getByText('В работе').nextElementSibling?.textContent).toBe('90');
+    expect(within(summary).getByText('Приостановлено').nextElementSibling?.textContent).toBe('1');
+    expect(apiService.getCasesV2).toHaveBeenLastCalledWith(
+      expect.objectContaining({ includeStatusSummary: true, page: 1, pageSize: 25 }), expect.any(Object),
+    );
+
+    vi.mocked(apiService.getCasesV2).mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 25, statusCounts: {} });
+    fireEvent.change(screen.getByDisplayValue('Все статусы'), { target: { value: 'Lost' } });
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Дела по статусам' })).toBeNull());
+    expect(apiService.getCasesV2).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: 'Lost', includeStatusSummary: true }), expect.any(Object),
+    );
   });
 
   it('loads the registry and opens the related client case', async () => {
@@ -504,16 +578,16 @@ describe('CasesRegistry', () => {
     fireEvent.change(screen.getByDisplayValue('Все статусы'), {
       target: { value: 'Open' },
     });
-    fireEvent.change(screen.getByDisplayValue('Все ответственные'), {
-      target: { value: '7' },
-    });
+    fireEvent.click(screen.getByText('Все ответственные', { selector: 'summary' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Кожеваткин Андрей Владимирович' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Диденко Анна Владимировна' }));
 
     await waitFor(() => {
       expect(apiService.getCasesV2).toHaveBeenLastCalledWith(
         expect.objectContaining({
           search: 'земцов',
           status: 'Open',
-          responsibleUserId: 7,
+          responsibleUserIds: [7, 8],
         }),
         expect.objectContaining({ signal: expect.any(AbortSignal) }),
       );
@@ -558,6 +632,63 @@ describe('CasesRegistry', () => {
     unmount();
 
     expect(requestSignal?.aborted).toBe(true);
+  });
+
+  it('retries timed-out access requests without reloading the registry or showing the old response', async () => {
+    const current = {
+      clientCaseId: 15, caseNumber: 'CASE-15', title: 'Текущий запрос',
+      ownerName: 'Клиент', responsibleName: 'Ответственный', requestedByUserName: 'Сотрудник', reason: '',
+      requestedAt: '2026-05-19T09:00:00Z', isHiddenFromExecutor: true,
+    };
+    let finish!: (items: typeof current[]) => void;
+    const read = vi.mocked(apiService.getCaseAccessRequests);
+    read.mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce([current]);
+    vi.useFakeTimers();
+    try {
+      await act(async () => { render(<CasesRegistry />); });
+      const signal = read.mock.calls[0][0]?.signal;
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(signal?.aborted).toBe(true);
+      expect(screen.getByText('Запросы доступа не успели загрузиться.')).toBeTruthy();
+      const registryReads = vi.mocked(apiService.getCasesV2).mock.calls.length;
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Обновить запросы доступа' }));
+      });
+      expect(screen.getByText(/Текущий запрос/u)).toBeTruthy();
+      expect(apiService.getCaseAccessRequests).toHaveBeenCalledTimes(2);
+      expect(apiService.getCasesV2).toHaveBeenCalledTimes(registryReads);
+      await act(async () => { finish([{ ...current, title: 'Запоздавший запрос' }]); });
+      expect(screen.queryByText(/Запоздавший запрос/u)).toBeNull();
+      expect(apiService.resolveCaseAccessRequest).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears access requests and ignores a pending decision after the editor loses permission', async () => {
+    authState.isAdmin = false;
+    const read = vi.mocked(apiService.getCaseAccessRequests);
+    read.mockResolvedValueOnce([{
+      clientCaseId: 15, caseNumber: 'CASE-15', title: 'Тестовый запрос доступа',
+      ownerName: 'Клиент', responsibleName: 'Ответственный', requestedByUserName: 'Сотрудник', reason: '',
+      requestedAt: '2026-05-19T09:00:00Z', isHiddenFromExecutor: true,
+    }]);
+    const resolve = vi.mocked(apiService.resolveCaseAccessRequest);
+    const response = {
+      clientCaseId: 15, granted: true, resolvedAt: '2026-05-19T10:00:00Z',
+      resolvedByUserName: 'Администратор', isHiddenFromExecutor: false,
+    };
+    let finish!: (result: typeof response) => void;
+    resolve.mockReturnValueOnce(new Promise(done => { finish = done; }));
+    const view = render(<CasesRegistry />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Разрешить' }));
+    expect(resolve).toHaveBeenCalledOnce();
+    permissionsState.casesCanEdit = false;
+    view.rerender(<CasesRegistry />);
+    expect(screen.queryByText(/Тестовый запрос доступа/u)).toBeNull();
+    await act(async () => { finish(response); });
+    expect(screen.queryByText(/Доступ к делу .* открыт/u)).toBeNull();
+    expect(read).toHaveBeenCalledOnce();
   });
 
   it('aborts an obsolete active registry request', async () => {
@@ -629,24 +760,73 @@ describe('CasesRegistry', () => {
     await waitFor(() => expect(apiService.getCasesV2).toHaveBeenCalledTimes(2));
   });
 
-  it('exports the filtered registry through the backend export endpoint', async () => {
+  it('reuses the list date, stage and assignee filters for CSV, Excel and PDF exports', async () => {
     const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:cases-registry');
     const revokeObjectUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
     const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    onTestFinished(() => {
+      createObjectUrl.mockRestore();
+      revokeObjectUrl.mockRestore();
+      anchorClick.mockRestore();
+    });
+    vi.mocked(apiService.getCasesV2).mockImplementation(async (params) => ({
+      items: [createCase()], total: 26, page: params?.page ?? 1, pageSize: 25,
+    }));
 
     render(<CasesRegistry />);
 
     await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Вперёд' })[0]);
+    await waitFor(() => expect(apiService.getCasesV2).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 2 }), expect.any(Object),
+    ));
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getAllByLabelText('Выбрать дело 2026-001')[0]);
+    expect(screen.getByText(/Выбрано дел: 1/u)).toBeTruthy();
+
+    const filters = {
+      ...registryTimestampFilters,
+      ...registryTextFilters,
+      ...registryHearingFilters,
+      stage: 'Подготовка', dueFrom: '2026-05-19', dueTo: '2026-05-21',
+      search: 'земцов', status: 'Open', sortBy: 'createdAt', sortDir: 'desc',
+      responsibleUserIds: [7, 8],
+    };
+    enterRegistryTimestampFilters();
+    expect(screen.queryByText(/Выбрано дел: 1/u)).toBeNull();
+    await waitFor(() => expect(apiService.getCasesV2).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ...registryTimestampFilters, page: 1 }), expect.any(Object),
+    ));
+    expect(vi.mocked(apiService.getCasesV2).mock.calls.some(([params]) => !!params?.createdFrom && params.page !== 1)).toBe(false);
+    fireEvent.click(screen.getByText('Все ответственные', { selector: 'summary' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Кожеваткин Андрей Владимирович' }));
+    expect(screen.queryByText(/Выбрано дел: 1/u)).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Диденко Анна Владимировна' }));
+    await waitFor(() => expect(apiService.getCasesV2).toHaveBeenLastCalledWith(
+      expect.objectContaining({ responsibleUserIds: [7, 8], page: 1 }), expect.any(Object),
+    ));
+    expect(vi.mocked(apiService.getCasesV2).mock.calls.some(([params]) => !!params?.responsibleUserIds && params.page !== 1)).toBe(false);
+    fireEvent.change(screen.getByLabelText('Стадия дела'), { target: { value: ` ${filters.stage} ` } });
+    expect(screen.queryByText(/Выбрано дел: 1/u)).toBeNull();
+    expect((screen.getByRole('button', { name: /^CSV$/u }) as HTMLButtonElement).disabled).toBe(true);
+    await waitFor(() => expect(apiService.getCasesV2).toHaveBeenLastCalledWith(
+      expect.objectContaining({ stage: filters.stage, page: 1 }), expect.any(Object),
+    ));
+    expect(vi.mocked(apiService.getCasesV2).mock.calls.some(([params]) => !!params?.stage && params.page !== 1)).toBe(false);
+    fireEvent.change(screen.getByLabelText('Срок с'), { target: { value: filters.dueFrom } });
+    fireEvent.change(screen.getByLabelText('Срок по'), { target: { value: filters.dueTo } });
     fireEvent.change(screen.getByPlaceholderText('Поиск по делу, клиенту, суду'), {
-      target: { value: 'земцов' },
+      target: { value: filters.search },
     });
     fireEvent.change(screen.getByDisplayValue('Все статусы'), {
-      target: { value: 'Open' },
+      target: { value: filters.status },
     });
+    enterRegistryColumnFilters();
+    expect((screen.getByRole('button', { name: /^CSV$/u }) as HTMLButtonElement).disabled).toBe(true);
 
     await waitFor(() => {
       expect(apiService.getCasesV2).toHaveBeenLastCalledWith(
-        expect.objectContaining({ search: 'земцов', status: 'Open' }),
+        expect.objectContaining({ ...filters, page: 1 }),
         expect.objectContaining({ signal: expect.any(AbortSignal) }),
       );
     }, { timeout: 5000 });
@@ -654,63 +834,357 @@ describe('CasesRegistry', () => {
     fireEvent.click(screen.getByRole('button', { name: /^CSV$/u }));
 
     await waitFor(() => {
-      expect(apiService.exportCasesRegistryCsv).toHaveBeenCalledWith(expect.objectContaining({
-        search: 'земцов',
-        status: 'Open',
-        sortBy: 'createdAt',
-        sortDir: 'desc',
-      }));
+      expect(apiService.exportCasesRegistryCsv).toHaveBeenCalledWith(expect.objectContaining(filters), undefined, expect.any(AbortSignal));
     });
     expect(createObjectUrl).toHaveBeenCalled();
     expect(anchorClick).toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: /^Excel$/u }));
     await waitFor(() => {
-      expect(apiService.exportCasesRegistryExcel).toHaveBeenCalledWith(expect.objectContaining({
-        search: 'земцов',
-        status: 'Open',
-        sortBy: 'createdAt',
-        sortDir: 'desc',
-      }));
+      expect(apiService.exportCasesRegistryExcel).toHaveBeenCalledWith(expect.objectContaining(filters), undefined, expect.any(AbortSignal));
     });
 
     fireEvent.click(screen.getByRole('button', { name: /^PDF$/u }));
     await waitFor(() => {
-      expect(apiService.exportCasesRegistryPdf).toHaveBeenCalledWith(expect.objectContaining({
-        search: 'земцов',
-        status: 'Open',
-        sortBy: 'createdAt',
-        sortDir: 'desc',
-      }));
+      expect(apiService.exportCasesRegistryPdf).toHaveBeenCalledWith(expect.objectContaining(filters), undefined, expect.any(AbortSignal));
     });
-
-    createObjectUrl.mockRestore();
-    revokeObjectUrl.mockRestore();
-    anchorClick.mockRestore();
   });
 
   it('opens the filtered registry print form through the backend endpoint', async () => {
     const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:cases-print');
     const revokeObjectUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
-    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const { open, preview } = mockPrintWindow();
+    onTestFinished(() => {
+      createObjectUrl.mockRestore();
+      revokeObjectUrl.mockRestore();
+    });
 
+    const storageKey = 'pp.cases_registry_table_settings.v1';
+    const previousSettings = window.localStorage.getItem(storageKey);
+    onTestFinished(() => {
+      if (previousSettings === null) window.localStorage.removeItem(storageKey);
+      else window.localStorage.setItem(storageKey, previousSettings);
+    });
+    window.localStorage.setItem(storageKey, JSON.stringify({
+      visibleColumns: ['title', 'caseNumber', 'actions'],
+      columnOrder: [
+        'title', 'caseNumber', 'client', 'responsible', 'status', 'caseType', 'stage', 'createdAt', 'updatedAt',
+        'startDate', 'dueDate', 'lastViewedAt', 'feeAmount', 'priority', 'court', 'courtCaseNumber', 'contractNumber',
+        'nextHearingAt', 'incomeTotal', 'overdueTaskCount', 'progress', 'activity', 'incomePaid', 'incomeOutstanding', 'actions',
+      ],
+      pageSize: 25,
+    }));
     render(<CasesRegistry />);
 
     await screen.findByText('ЗЕМЦОВ - банкротство');
+    const filters = {
+      ...registryTimestampFilters,
+      ...registryTextFilters,
+      ...registryHearingFilters,
+      stage: 'Подготовка', dueFrom: '2026-05-19', dueTo: '2026-05-21', responsibleUserIds: [7, 8],
+    };
+    const reads = vi.mocked(apiService.getCasesV2).mock.calls.length;
+    enterRegistryColumnFilters();
+    fireEvent.change(screen.getByLabelText('Стадия дела'), { target: { value: filters.stage } });
+    enterRegistryTimestampFilters();
+    fireEvent.change(screen.getByLabelText('Срок с'), { target: { value: filters.dueFrom } });
+    fireEvent.change(screen.getByLabelText('Срок по'), { target: { value: filters.dueTo } });
+    fireEvent.click(screen.getByText('Все ответственные', { selector: 'summary' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Кожеваткин Андрей Владимирович' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Диденко Анна Владимировна' }));
+    expect(apiService.getCasesV2).toHaveBeenCalledTimes(reads);
+    await waitFor(() => expect(apiService.getCasesV2).toHaveBeenLastCalledWith(
+      expect.objectContaining(filters), expect.any(Object),
+    ));
     fireEvent.click(screen.getByRole('button', { name: 'Печать' }));
 
     await waitFor(() => {
       expect(apiService.getCasesRegistryPrintHtml).toHaveBeenCalledWith(expect.objectContaining({
+        ...filters,
         sortBy: 'createdAt',
         sortDir: 'desc',
-      }));
+        printColumns: ['title', 'caseNumber'],
+      }), expect.any(AbortSignal));
     });
     expect(createObjectUrl).toHaveBeenCalled();
-    expect(open).toHaveBeenCalledWith('blob:cases-print', '_blank', 'noopener,noreferrer');
+    expect(open).toHaveBeenCalledExactlyOnceWith('', '_blank');
+    expect(open.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(apiService.getCasesRegistryPrintHtml).mock.invocationCallOrder[0]);
+    expect(preview.opener).toBeNull();
+    expect(preview.location.replace).toHaveBeenCalledExactlyOnceWith('blob:cases-print');
+    expect(preview.close).not.toHaveBeenCalled();
+  });
 
-    createObjectUrl.mockRestore();
-    revokeObjectUrl.mockRestore();
-    open.mockRestore();
+  it('explains blocked print tabs before requesting the report', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    onTestFinished(() => open.mockRestore());
+    render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Печать' }));
+
+    expect(await screen.findByText('Разрешите открытие новой вкладки для печати и повторите попытку.')).toBeTruthy();
+    expect(apiService.getCasesRegistryPrintHtml).not.toHaveBeenCalled();
+  });
+
+  it('closes the pending print tab if the request fails', async () => {
+    const { preview } = mockPrintWindow();
+    vi.mocked(apiService.getCasesRegistryPrintHtml).mockRejectedValueOnce(new Error('Не удалось подготовить реестр.'));
+    render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Печать' }));
+
+    expect(await screen.findByText('Не удалось подготовить реестр.')).toBeTruthy();
+    expect(preview.close).toHaveBeenCalledTimes(1);
+    expect(preview.location.replace).not.toHaveBeenCalled();
+  });
+
+  it.each(['timeout', 'closed tab'] as const)('allows another print attempt after %s', async (reason) => {
+    const { open, preview } = mockPrintWindow();
+    const nextTab = { ...preview, document: document.implementation.createHTMLDocument(), location: { replace: vi.fn() }, close: vi.fn() };
+    open.mockReturnValueOnce(preview as unknown as Window).mockReturnValueOnce(nextTab as unknown as Window);
+    const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:recovered-print');
+    const revokeObjectUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    onTestFinished(() => {
+      createObjectUrl.mockRestore();
+      revokeObjectUrl.mockRestore();
+      vi.useRealTimers();
+    });
+    let finish!: (html: string) => void;
+    const print = vi.mocked(apiService.getCasesRegistryPrintHtml);
+    print.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    vi.useFakeTimers();
+
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Печать' });
+    fireEvent.click(button);
+    const [filters, signal] = print.mock.calls[0];
+    expect(button.disabled).toBe(true);
+    if (reason === 'closed tab') preview.closed = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(reason === 'timeout' ? 60000 : 500); });
+    expect(signal?.aborted).toBe(true);
+    expect(button.disabled).toBe(false);
+    expect(preview.close).toHaveBeenCalledTimes(reason === 'timeout' ? 1 : 0);
+    expect(screen.queryByText(/Реестр не успел подготовиться к печати/)).toBe(reason === 'timeout'
+      ? screen.getByText(/Реестр не успел подготовиться к печати/)
+      : null);
+
+    await act(async () => { fireEvent.click(button); });
+    expect(print).toHaveBeenCalledTimes(2);
+    expect(print).toHaveBeenLastCalledWith(filters, expect.any(AbortSignal));
+    expect(nextTab.location.replace).toHaveBeenCalledExactlyOnceWith('blob:recovered-print');
+    await act(async () => { finish('<html>Запоздавший результат</html>'); });
+    expect(preview.location.replace).not.toHaveBeenCalled();
+    expect(nextTab.close).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Реестр не успел подготовиться к печати/)).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+    expect(revokeObjectUrl).toHaveBeenCalledWith('blob:recovered-print');
+  });
+
+  it('adds the optional update column without changing saved columns and reuses its order for export', async () => {
+    const key = 'pp.cases_registry_table_settings.v1';
+    const oldSettings = window.localStorage.getItem(key);
+    const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:cases-registry');
+    const revokeObjectUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    onTestFinished(() => {
+      if (oldSettings === null) window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, oldSettings);
+      createObjectUrl.mockRestore();
+      revokeObjectUrl.mockRestore();
+      anchorClick.mockRestore();
+    });
+    window.localStorage.setItem(key, JSON.stringify({
+      visibleColumns: ['title'], columnOrder: ['title', 'createdAt'], pageSize: 25,
+    }));
+    vi.mocked(apiService.getCasesV2).mockResolvedValue({
+      items: [createCase({ auditUpdatedAt: '2026-05-21T10:35:00Z' })], total: 1, page: 1, pageSize: 25,
+    });
+
+    render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    expect(screen.queryByRole('columnheader', { name: /Создано/ })).toBeNull();
+    expect(screen.queryByRole('columnheader', { name: /Обновлено/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Колонки' }));
+    fireEvent.click(screen.getByLabelText('Показать колонку Обновлено'));
+    expect(screen.getByRole('columnheader', { name: /Обновлено/ })).toBeTruthy();
+    expect(screen.getByText(/21\.05\.2026/u)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Обновлено/u }));
+    await waitFor(() => expect(apiService.getCasesV2).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sortBy: 'updatedAt', sortDir: 'asc' }), expect.any(Object),
+    ));
+    fireEvent.click(screen.getByRole('button', { name: /^Обновлено/u }));
+    await waitFor(() => expect(apiService.getCasesV2).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sortBy: 'updatedAt', sortDir: 'desc' }), expect.any(Object),
+    ));
+    fireEvent.click(screen.getByRole('button', { name: /^CSV$/u }));
+    await waitFor(() => expect(apiService.exportCasesRegistryCsv).toHaveBeenCalledWith(expect.objectContaining({
+      sortBy: 'updatedAt', sortDir: 'desc',
+    }), undefined, expect.any(AbortSignal)));
+    expect(anchorClick).toHaveBeenCalledOnce();
+  });
+
+  it('selects and sorts the court case number separately from the registry number and court', async () => {
+    const key = 'pp.cases_registry_table_settings.v1';
+    const oldSettings = window.localStorage.getItem(key);
+    const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:cases-registry');
+    const revokeObjectUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    onTestFinished(() => {
+      if (oldSettings === null) window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, oldSettings);
+      createObjectUrl.mockRestore();
+      revokeObjectUrl.mockRestore();
+      anchorClick.mockRestore();
+    });
+    const visibleColumns = ['caseNumber', 'court', 'title'];
+    window.localStorage.setItem(key, JSON.stringify({
+      visibleColumns, columnOrder: [...visibleColumns, 'createdAt'], pageSize: 25,
+    }));
+    vi.mocked(apiService.getCasesV2).mockResolvedValue({
+      items: [createCase({ caseNumber: 'CRM-002', courtCaseNumber: 'А55-010/2026' })],
+      total: 1, page: 1, pageSize: 25,
+    });
+
+    render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    expect(screen.getByText('CRM-002')).toBeTruthy();
+    expect(screen.getByText('№ А55-010/2026')).toBeTruthy();
+    expect(screen.queryByRole('columnheader', { name: /^№ в суде/u })).toBeNull();
+    expect(screen.queryByRole('columnheader', { name: /^Создано/u })).toBeNull();
+    const savedVisibleColumns = JSON.parse(window.localStorage.getItem(key) ?? '{}').visibleColumns;
+    fireEvent.click(screen.getByRole('button', { name: 'Колонки' }));
+    fireEvent.click(screen.getByLabelText('Показать колонку № в суде'));
+    expect(screen.getByRole('cell', { name: 'А55-010/2026' })).toBeTruthy();
+    expect(screen.getByText('№ А55-010/2026')).toBeTruthy();
+    const nextVisibleColumns: string[] = JSON.parse(window.localStorage.getItem(key) ?? '{}').visibleColumns;
+    expect(nextVisibleColumns).toContain('courtCaseNumber');
+    expect(nextVisibleColumns.filter((column) => column !== 'courtCaseNumber')).toEqual(savedVisibleColumns);
+
+    for (const [label, sortBy, sortDir] of [
+      ['№ дела', 'caseNumber', 'asc'],
+      ['Суд', 'court', 'asc'],
+      ['№ в суде', 'courtCaseNumber', 'asc'],
+      ['№ в суде', 'courtCaseNumber', 'desc'],
+    ]) {
+      fireEvent.click(screen.getByRole('button', { name: label }));
+      await waitFor(() => expect(apiService.getCasesV2).toHaveBeenLastCalledWith(
+        expect.objectContaining({ sortBy, sortDir }), expect.any(Object),
+      ));
+    }
+    fireEvent.click(screen.getByRole('button', { name: /^CSV$/u }));
+    await waitFor(() => expect(apiService.exportCasesRegistryCsv).toHaveBeenCalledWith(expect.objectContaining({
+      sortBy: 'courtCaseNumber', sortDir: 'desc',
+    }), undefined, expect.any(AbortSignal)));
+    expect(anchorClick).toHaveBeenCalledOnce();
+  });
+
+  it('preserves the full tooltip text of compact registry cells', async () => {
+    const caseNumber = 'CRM-2026-123456789-123456789';
+    const title = 'Длинное название дела о восстановлении срока подачи заявления';
+    const description = 'Подготовить ходатайство и собрать подтверждения для нового заседания.';
+    const clientName = 'Независимая организация правовой поддержки и консультаций';
+    const context = createCase();
+    const onOpenCase = vi.fn();
+    expect(context.client).toBeTruthy();
+    vi.mocked(apiService.getCasesV2).mockResolvedValue({
+      items: [createCase({
+        caseNumber, title, description, client: { ...context.client!, name: clientName },
+        responsibleUserName: 'Сотрудник с длинным полным именем',
+        stage: 'Подготовка документов для нового судебного заседания',
+        courtName: 'Арбитражный суд с длинным официальным названием',
+        courtCaseNumber: 'А55-123456789-123456789/2026',
+      })],
+      total: 1, page: 1, pageSize: 25,
+    });
+
+    render(<CasesRegistry onOpenCase={onOpenCase} />);
+
+    const number = await screen.findByRole('button', { name: caseNumber });
+    expect(number.getAttribute('title')).toBe(caseNumber);
+    fireEvent.click(number);
+    expect(onOpenCase).toHaveBeenCalledWith(1);
+    for (const fullText of [
+      title, description, clientName, 'Сотрудник с длинным полным именем',
+      'Подготовка документов для нового судебного заседания',
+      'Арбитражный суд с длинным официальным названием', '№ А55-123456789-123456789/2026',
+    ]) {
+      expect(screen.getByTitle(fullText).textContent).toBe(fullText);
+    }
+  });
+
+  it('replaces rows and clears the selection when the payment scope narrows', async () => {
+    authState.isAdmin = false;
+    const restricted = {
+      items: [createCase({ title: 'Дело после обновления доступа' })],
+      total: 1,
+      page: 1,
+      pageSize: 25,
+    };
+    let resolve!: (response: typeof restricted) => void;
+    const pending = new Promise<typeof restricted>(done => { resolve = done; });
+    const view = render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getAllByLabelText('Выбрать дело 2026-001')[0]);
+    expect(screen.getByText(/Выбрано дел: 1/u)).toBeTruthy();
+
+    vi.mocked(apiService.getCasesV2).mockReturnValue(pending);
+    permissionsState.paymentsViewScope = 'own';
+    view.rerender(<CasesRegistry />);
+
+    expect(screen.queryByText('ЗЕМЦОВ - банкротство')).toBeNull();
+    expect(screen.queryByText(/Выбрано дел: 1/u)).toBeNull();
+    await act(async () => resolve(restricted));
+    expect(await screen.findByText('Дело после обновления доступа')).toBeTruthy();
+  });
+
+  it('drops delayed exports and print after a change to the payment scope', async () => {
+    authState.isAdmin = false;
+    const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:old-scope');
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    const { open, preview } = mockPrintWindow();
+    const report = { blob: new Blob(['старые суммы']), fileName: 'old-scope' };
+    let resolveReport!: (value: typeof report) => void;
+    let resolvePrint!: (value: string) => void;
+    const reportResult = new Promise<typeof report>(done => { resolveReport = done; });
+    const printResult = new Promise<string>(done => { resolvePrint = done; });
+    vi.mocked(apiService.exportCasesRegistryCsv).mockReturnValueOnce(reportResult);
+    vi.mocked(apiService.exportCasesRegistryExcel).mockReturnValueOnce(reportResult);
+    vi.mocked(apiService.exportCasesRegistryPdf).mockReturnValueOnce(reportResult);
+    vi.mocked(apiService.getCasesRegistryPrintHtml).mockReturnValueOnce(printResult);
+
+    try {
+      const view = render(<CasesRegistry />);
+      await screen.findByText('ЗЕМЦОВ - банкротство');
+      for (const name of ['CSV', 'Excel', 'PDF', 'Печать']) {
+        fireEvent.click(screen.getByRole('button', { name }));
+      }
+      expect(apiService.exportCasesRegistryCsv).toHaveBeenCalledOnce();
+      expect(apiService.exportCasesRegistryExcel).toHaveBeenCalledOnce();
+      expect(apiService.exportCasesRegistryPdf).toHaveBeenCalledOnce();
+      expect(apiService.getCasesRegistryPrintHtml).toHaveBeenCalledOnce();
+
+      permissionsState.paymentsViewScope = 'own';
+      view.rerender(<CasesRegistry />);
+      await act(async () => {
+        resolveReport(report);
+        resolvePrint('<html>старые суммы</html>');
+      });
+
+      expect(createObjectUrl).not.toHaveBeenCalled();
+      expect(click).not.toHaveBeenCalled();
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(preview.close).toHaveBeenCalledTimes(1);
+      expect(preview.location.replace).not.toHaveBeenCalled();
+      await waitFor(() => expect(screen.getByRole('button', { name: 'CSV' })).toHaveProperty('disabled', false));
+      fireEvent.click(screen.getByRole('button', { name: 'CSV' }));
+      await waitFor(() => expect(click).toHaveBeenCalledOnce());
+    } finally {
+      createObjectUrl.mockRestore();
+      click.mockRestore();
+    }
   });
 
   it('hides registry export actions when the role cannot export cases', async () => {
@@ -725,6 +1199,73 @@ describe('CasesRegistry', () => {
     expect(screen.queryByRole('button', { name: /^Excel$/u })).toBeNull();
     expect(screen.queryByRole('button', { name: /^PDF$/u })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Печать' })).toBeNull();
+  });
+
+  it('shows and searches visible contract numbers in the registry', async () => {
+    vi.mocked(apiService.getCasesV2).mockResolvedValue({
+      items: [createCase({ registryContractNumbers: ['DOC-010', 'DOC-011'] })], total: 1, page: 1, pageSize: 25,
+    });
+    render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Колонки' }));
+    fireEvent.click(screen.getByLabelText('Показать колонку Договоры'));
+    expect(screen.getByTitle('DOC-010, DOC-011')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Договоры' }));
+    fireEvent.click(screen.getByText('Номер, название, клиент и суд', { selector: 'summary' }));
+    fireEvent.change(screen.getByLabelText('По номеру договора'), { target: { value: 'DOC-010' } });
+    await waitFor(() => expect(apiService.getCasesV2).toHaveBeenLastCalledWith(expect.objectContaining({
+      contractNumber: 'DOC-010', includeContractNumbers: true, sortBy: 'contractNumber', sortDir: 'asc',
+    }), expect.any(Object)));
+  });
+
+  it('combines rapid payment range edits and applies the final amounts to the list and reports', async () => {
+    const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:payment-cases');
+    const revokeObjectUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    onTestFinished(() => {
+      createObjectUrl.mockRestore();
+      revokeObjectUrl.mockRestore();
+      anchorClick.mockRestore();
+    });
+    vi.mocked(apiService.getCasesV2).mockResolvedValue({
+      items: [createCase()], total: 26, page: 1, pageSize: 25,
+    });
+    render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    vi.mocked(apiService.getCasesV2).mockClear();
+    const csvButton = screen.getByRole('button', { name: /^CSV$/u });
+    const selectAll = screen.getByRole('button', { name: 'Выбрать все дела (26)' });
+    fireEvent.click(screen.getByText('Счета, оплата и долг', { selector: 'summary' }));
+    fireEvent.change(screen.getByLabelText('Счета от'), { target: { value: '1' } });
+    fireEvent.change(screen.getByLabelText('Счета от'), { target: { value: '12' } });
+    fireEvent.change(screen.getByLabelText('Счета от'), { target: { value: '120' } });
+    fireEvent.change(screen.getByLabelText('Счета до'), { target: { value: '210.5' } });
+    fireEvent.change(screen.getByLabelText('Оплачено от'), { target: { value: '55.25' } });
+    fireEvent.change(screen.getByLabelText('Оплачено до'), { target: { value: '140' } });
+    fireEvent.change(screen.getByLabelText('Долг от'), { target: { value: '0' } });
+    fireEvent.change(screen.getByLabelText('Долг до'), { target: { value: '80' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Долг' }));
+    const expected = {
+      minIncomeTotal: 120, maxIncomeTotal: 210.5, minPaid: 55.25, maxPaid: 140, minDebt: 0, maxDebt: 80,
+      sortBy: 'incomeOutstanding', sortDir: 'asc',
+    };
+
+    expect(apiService.getCasesV2).not.toHaveBeenCalled();
+    expect(csvButton).toHaveProperty('disabled', true);
+    expect(selectAll).toHaveProperty('disabled', true);
+    fireEvent.click(csvButton);
+    expect(apiService.exportCasesRegistryCsv).not.toHaveBeenCalled();
+
+    await waitFor(() => {
+      expect(apiService.getCasesV2).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ ...expected, page: 1 }), expect.any(Object),
+      );
+      expect(csvButton).toHaveProperty('disabled', false);
+      expect(selectAll).toHaveProperty('disabled', false);
+    });
+    fireEvent.click(csvButton);
+    await waitFor(() => expect(apiService.exportCasesRegistryCsv).toHaveBeenCalledWith(expect.objectContaining(expected), undefined, expect.any(AbortSignal)));
   });
 
   it('hides case finance data and actions when the role cannot view payments', async () => {
@@ -742,6 +1283,8 @@ describe('CasesRegistry', () => {
     expect(screen.queryByText('Долг')).toBeNull();
     expect(screen.queryByPlaceholderText('Гонорар от')).toBeNull();
     expect(screen.queryByPlaceholderText('Гонорар до')).toBeNull();
+    expect(screen.queryByText('Счета, оплата и долг', { selector: 'summary' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Долг' })).toBeNull();
     expect(screen.queryByLabelText('Открыть финансы дела')).toBeNull();
     expect(screen.queryByText(/150\s*000\s*₽/u)).toBeNull();
     expect(screen.queryByText(/35\s*000\s*₽/u)).toBeNull();
@@ -796,9 +1339,75 @@ describe('CasesRegistry', () => {
         stage: 'Судебное производство',
         priority: 'urgent',
         isUnderControl: true,
-      });
+      }, expect.any(AbortSignal));
     });
     expect(await screen.findByText('Массовое изменение применено: обновлено дел 1.')).toBeTruthy();
+  });
+
+  it.each(['on', 'off'] as const)('changes inactivity reminders across the selected cases (%s)', async (choice) => {
+    vi.mocked(apiService.getCasesV2).mockResolvedValue({
+      items: [createCase({ inactivityRemindersEnabled: true }), createCase({
+        id: 2, caseNumber: '2026-002', title: 'Второе дело', inactivityRemindersEnabled: false,
+      })],
+      total: 2, page: 1, pageSize: 25,
+    });
+    vi.mocked(apiService.bulkUpdateCases).mockResolvedValue({ updated: 2, requested: 2 });
+    render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+
+    fireEvent.click(screen.getAllByLabelText('Выбрать дело 2026-001')[0]);
+    fireEvent.click(screen.getAllByLabelText('Выбрать дело 2026-002')[0]);
+    fireEvent.change(screen.getByLabelText('Массово изменить напоминания о бездействии'), { target: { value: choice } });
+    const apply = screen.getByRole<HTMLButtonElement>('button', { name: 'Применить' });
+    if (choice === 'off') {
+      expect(apply.disabled).toBe(true);
+      expect(apiService.bulkUpdateCases).not.toHaveBeenCalled();
+      fireEvent.change(screen.getByLabelText('Причина отключения напоминаний'), {
+        target: { value: '  Ожидаем судебное решение  ' },
+      });
+    } else {
+      expect(screen.queryByLabelText('Причина отключения напоминаний')).toBeNull();
+    }
+
+    expect(apply.disabled).toBe(false);
+    fireEvent.click(apply);
+    await waitFor(() => expect(apiService.bulkUpdateCases).toHaveBeenCalledWith(expect.objectContaining({
+      ids: [1, 2],
+      inactivityRemindersEnabled: choice === 'on',
+      inactivityRemindersDisabledReason: choice === 'off' ? 'Ожидаем судебное решение' : undefined,
+    }), expect.any(AbortSignal)));
+    expect(await screen.findByText('Массовое изменение применено: обновлено дел 2.')).toBeTruthy();
+    expect(apiService.bulkUpdateCases).toHaveBeenCalledOnce();
+  });
+
+  it('requires a reason when disabling reminders for a selection that extends beyond the current page', async () => {
+    const selectedIds = Array.from({ length: 26 }, (_, index) => index + 1);
+    const caseOnPage = createCase({ inactivityRemindersEnabled: false });
+    vi.mocked(apiService.getCasesV2).mockImplementation(async (params) => ({
+      items: params?.includeSelectionIds ? [] : [caseOnPage],
+      total: selectedIds.length,
+      page: 1,
+      pageSize: params?.pageSize ?? 25,
+      selectionIds: params?.includeSelectionIds ? selectedIds : undefined,
+    }));
+    vi.mocked(apiService.bulkUpdateCases).mockResolvedValue({ updated: 26, requested: 26 });
+    render(<CasesRegistry />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Выбрать все дела (26)' }));
+    await screen.findByText('Выбрано дел: 26');
+    fireEvent.change(screen.getByLabelText('Массово изменить напоминания о бездействии'), { target: { value: 'off' } });
+
+    const apply = screen.getByRole<HTMLButtonElement>('button', { name: 'Применить' });
+    expect(apply.disabled).toBe(true);
+    expect(apiService.bulkUpdateCases).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('Причина отключения напоминаний'), { target: { value: 'Ожидаем документы' } });
+    fireEvent.click(apply);
+    await waitFor(() => expect(apiService.bulkUpdateCases).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      ids: selectedIds,
+      inactivityRemindersEnabled: false,
+      inactivityRemindersDisabledReason: 'Ожидаем документы',
+    }), expect.any(AbortSignal)));
   });
 
   it.each(['apply', 'archive'])('case bulk boundary: %s reports the visible subset instead of the selected count', async action => {
@@ -829,7 +1438,51 @@ describe('CasesRegistry', () => {
     vi.mocked(apiService.bulkUpdateCases).mockResolvedValue({ updated: 2, requested: 1 });
     render(<CasesRegistry />); await screen.findByText('ЗЕМЦОВ - банкротство'); fireEvent.click(screen.getAllByLabelText('Выбрать дело 2026-001')[0]); fireEvent.change(screen.getByDisplayValue('Не менять статус'), { target: { value: 'OnHold' } }); fireEvent.click(screen.getByRole('button', { name: 'Применить' }));
     expect(await screen.findByText('Не удалось подтвердить результат массового изменения. Обновите список дел перед повторной попыткой.')).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Применить' }).disabled).toBe(true);
     expect((screen.getAllByLabelText('Выбрать дело 2026-001')[0] as HTMLInputElement).checked).toBe(true); expect(apiService.bulkUpdateCases).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the bulk draft through a lost response and unlocks writes after a successful refresh', async () => {
+    const update = vi.mocked(apiService.bulkUpdateCases);
+    const read = vi.mocked(apiService.getCasesV2);
+    let finishLate!: (result: { updated: number; requested: number }) => void;
+    update.mockImplementationOnce(() => new Promise(resolve => { finishLate = resolve; }));
+    render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getAllByLabelText('Выбрать дело 2026-001')[0]);
+    const draft = screen.getByLabelText<HTMLInputElement>('Массово сменить стадию');
+    fireEvent.change(draft, { target: { value: 'Подготовка отчёта' } });
+    const apply = screen.getByRole<HTMLButtonElement>('button', { name: 'Применить' });
+    const refresh = screen.getByRole('button', { name: /^Обновить$/u });
+    read.mockClear();
+    read.mockRejectedValueOnce(new Error('Реестр недоступен')).mockResolvedValueOnce({
+      items: [createCase({ title: 'Дело после обновления', stage: 'Подготовка отчёта' })], total: 1, page: 1, pageSize: 25,
+    });
+
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    fireEvent.click(apply);
+    fireEvent.change(draft, { target: { value: 'Следующее изменение' } });
+    expect(apply.disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(update.mock.calls[0][1]?.aborted).toBe(true);
+    expect(screen.getByRole('alert').textContent).toContain('Обновите список дел перед повторной попыткой');
+    expect(apply.disabled).toBe(true);
+    expect(draft.value).toBe('Следующее изменение');
+    expect(read).not.toHaveBeenCalled();
+
+    await act(async () => { fireEvent.click(refresh); });
+    expect(screen.getByText('Реестр недоступен')).toBeTruthy();
+    expect(apply.disabled).toBe(true);
+    await act(async () => { fireEvent.click(refresh); });
+    expect(screen.getByText('Дело после обновления')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(apply.disabled).toBe(false);
+    expect(draft.value).toBe('Следующее изменение');
+    await act(async () => { finishLate({ updated: 1, requested: 1 }); });
+    expect(screen.queryByText('Массовое изменение применено: обновлено дел 1.')).toBeNull();
+    expect((screen.getAllByLabelText('Выбрать дело 2026-001')[0] as HTMLInputElement).checked).toBe(true);
+    expect(update).toHaveBeenCalledOnce();
   });
 
   it.each((['selection', 'role', 'permission', 'draft', 'login', 'unmount'] as const).flatMap(change => ['success', 'error'].map(outcome => ({ change, outcome }))))('case bulk ownership: late $outcome cannot follow $change', async ({ change, outcome }) => {
@@ -863,7 +1516,7 @@ describe('CasesRegistry', () => {
       expect(apiService.bulkUpdateCases).toHaveBeenCalledWith({
         ids: [1],
         status: 'Closed',
-      });
+      }, expect.any(AbortSignal));
     });
   });
 
@@ -928,45 +1581,308 @@ describe('CasesRegistry', () => {
     });
   });
 
-  it('exports only selected cases from the bulk actions panel', async () => {
-    let exportedBlob: Blob | null = null;
-    const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
-      exportedBlob = blob as Blob;
-      return 'blob:cases-selected';
-    });
+  it('exports the fixed selection across pages and clears it when filters change', async () => {
+    const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:cases-selected');
     const revokeObjectUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
     const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
-
-    vi.mocked(apiService.getCasesV2).mockResolvedValueOnce({
-      items: [
-        createCase(),
-        createCase({ id: 2, caseNumber: '2026-002', title: 'ИВАНОВ - спор', client: { ...createCase().client!, id: 13, name: 'Иванов Иван Иванович' } }),
-      ],
-      total: 2,
-      page: 1,
-      pageSize: 25,
+    onTestFinished(() => {
+      createObjectUrl.mockRestore();
+      revokeObjectUrl.mockRestore();
+      anchorClick.mockRestore();
+    });
+    const file = new Blob(['№ дела\n2026-001\n2026-003'], { type: 'text/csv' });
+    vi.mocked(apiService.exportCasesRegistryCsv).mockResolvedValue({ blob: file, fileName: 'cases-selected.csv' });
+    vi.mocked(apiService.getCasesV2).mockImplementation(async (params) => {
+      const page = params?.page ?? 1;
+      const items = page === 1 ? [createCase(), createCase({
+        id: 2, caseNumber: '2026-002', title: 'Дело без отметки',
+      })] : [createCase({ id: 3, caseNumber: '2026-003', title: 'Дело со второй страницы' })];
+      return { items, total: 26, page, pageSize: 25 };
     });
 
     render(<CasesRegistry />);
-
     await screen.findByText('ЗЕМЦОВ - банкротство');
     fireEvent.click(screen.getAllByLabelText('Выбрать дело 2026-001')[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Вперёд' })[0]);
+
+    await screen.findByText('Дело со второй страницы');
+    expect(screen.getByText('Выбрано дел: 1')).toBeTruthy();
+    fireEvent.click(screen.getAllByLabelText('Выбрать дело 2026-003')[0]);
+    expect(screen.getByText('Выбрано дел: 2')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /CSV выбранных/u }));
 
-    expect(createObjectUrl).toHaveBeenCalledTimes(1);
-    expect(anchorClick).toHaveBeenCalledTimes(1);
-    expect(revokeObjectUrl).toHaveBeenCalledWith('blob:cases-selected');
-    expect(exportedBlob).not.toBeNull();
+    await waitFor(() => expect(anchorClick).toHaveBeenCalledOnce());
+    expect(apiService.exportCasesRegistryCsv).toHaveBeenCalledWith(
+      expect.objectContaining({ sortBy: 'createdAt', sortDir: 'desc' }), [1, 3], expect.any(AbortSignal),
+    );
+    expect(createObjectUrl).toHaveBeenCalledWith(file);
+    fireEvent.click(screen.getByRole('button', { name: /Excel выбранных/u }));
+    await waitFor(() => expect(anchorClick).toHaveBeenCalledTimes(2));
+    expect(apiService.exportCasesRegistryExcel).toHaveBeenCalledWith(
+      expect.objectContaining({ sortBy: 'createdAt', sortDir: 'desc' }), [1, 3], expect.any(AbortSignal),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /PDF выбранных/u }));
+    await waitFor(() => expect(anchorClick).toHaveBeenCalledTimes(3));
+    expect(apiService.exportCasesRegistryPdf).toHaveBeenCalledWith(
+      expect.objectContaining({ sortBy: 'createdAt', sortDir: 'desc' }), [1, 3], expect.any(AbortSignal),
+    );
 
-    const text = await exportedBlob!.text();
-    expect(text).toContain('2026-001');
-    expect(text).toContain('ЗЕМЦОВ - банкротство');
-    expect(text).not.toContain('2026-002');
-    expect(text).not.toContain('ИВАНОВ - спор');
+    fireEvent.change(screen.getByDisplayValue('Все статусы'), { target: { value: 'Closed' } });
+    expect(screen.queryByText('Выбрано дел: 2')).toBeNull();
+  });
 
-    createObjectUrl.mockRestore();
-    revokeObjectUrl.mockRestore();
-    anchorClick.mockRestore();
+  it('retries a stalled registry refresh with the same search and ignores its late rows', async () => {
+    const request = vi.mocked(apiService.getCasesV2);
+    const firstResult = { items: [createCase()], total: 1, page: 1, pageSize: 25 };
+    render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.change(screen.getByPlaceholderText('Поиск по делу, клиенту, суду'), { target: { value: 'Земцов' } });
+    await waitFor(() => expect(request).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'Земцов' }), expect.anything()));
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    request.mockClear();
+    let finishLate!: (result: Awaited<ReturnType<typeof apiService.getCasesV2>>) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { finishLate = resolve; }))
+      .mockResolvedValueOnce({ ...firstResult, items: [createCase({ title: 'Дело после повтора' })] });
+
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const refresh = screen.getByRole('button', { name: /^Обновить$/u });
+    fireEvent.click(refresh);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(screen.getByText('Не удалось дождаться загрузки реестра дел. Нажмите «Обновить».')).toBeTruthy();
+    expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
+
+    await act(async () => { fireEvent.click(refresh); });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1][0]).toEqual(request.mock.calls[0][0]);
+    expect(request.mock.calls[1][1]?.signal?.aborted).toBe(false);
+    await act(async () => { finishLate({ ...firstResult, items: [createCase({ title: 'Запоздавшее дело' })] }); });
+    expect(screen.getByText('Дело после повтора')).toBeTruthy();
+    expect(screen.queryByText('Запоздавшее дело')).toBeNull();
+  });
+
+  it('retries a stalled all-matching selection while keeping the selected row', async () => {
+    const request = vi.mocked(apiService.getCasesV2);
+    const ids = Array.from({ length: 26 }, (_, index) => index + 1);
+    const result = { items: [createCase()], total: ids.length, page: 1, pageSize: 25 };
+    request.mockResolvedValue(result);
+    render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getAllByLabelText('Выбрать дело 2026-001')[0]);
+    request.mockClear();
+    let finishLate!: (selection: Awaited<ReturnType<typeof apiService.getCasesV2>>) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { finishLate = resolve; }))
+      .mockResolvedValueOnce({ ...result, selectionIds: ids });
+
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const selectAll = screen.getByRole('button', { name: 'Выбрать все дела (26)' });
+    fireEvent.click(selectAll);
+    expect(selectAll).toHaveProperty('disabled', true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(screen.getByText('Не удалось дождаться выбора всех дел. Повторите попытку.')).toBeTruthy();
+    expect(screen.getByText('Выбрано дел: 1')).toBeTruthy();
+    expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(selectAll).toHaveProperty('disabled', false);
+
+    await act(async () => { fireEvent.click(selectAll); });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1][0]).toEqual(request.mock.calls[0][0]);
+    await act(async () => { finishLate({ ...result, total: 2, selectionIds: [1, 90] }); });
+    expect(screen.getByText('Выбрано дел: 26')).toBeTruthy();
+    expect(screen.queryByText('Выбрано дел: 2')).toBeNull();
+  });
+
+  it('selects every matching case across pages without requesting the other case rows', async () => {
+    const selectedIds = Array.from({ length: 26 }, (_, index) => index + 1);
+    vi.mocked(apiService.getCasesV2).mockImplementation(async (params) => ({
+      items: params?.includeSelectionIds ? [] : [createCase()],
+      total: selectedIds.length,
+      page: 1,
+      pageSize: params?.pageSize ?? 25,
+      selectionIds: params?.includeSelectionIds ? selectedIds : undefined,
+    }));
+    render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Выбрать все дела (26)' }));
+    expect(await screen.findByText('Выбрано дел: 26')).toBeTruthy();
+    expect(apiService.getCasesV2).toHaveBeenLastCalledWith(expect.objectContaining({
+      page: 1, pageSize: 1, includeSelectionIds: true,
+    }), { signal: expect.any(AbortSignal) });
+    expect(screen.queryByRole('button', { name: 'Выбрать все дела (26)' })).toBeNull();
+  });
+
+  it('exports selected and all matching cases with export permission alone', async () => {
+    authState.isAdmin = false;
+    permissionsState.casesCanEdit = false;
+    const selectedIds = Array.from({ length: 26 }, (_, index) => index + 1);
+    const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:export-only');
+    const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    onTestFinished(() => {
+      createObjectUrl.mockRestore();
+      anchorClick.mockRestore();
+    });
+    vi.mocked(apiService.getCasesV2).mockImplementation(async (params) => ({
+      items: params?.includeSelectionIds ? [] : [createCase()],
+      total: selectedIds.length,
+      page: 1,
+      pageSize: params?.pageSize ?? 25,
+      selectionIds: params?.includeSelectionIds ? selectedIds : undefined,
+    }));
+
+    const { rerender } = render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getAllByLabelText('Выбрать дело 2026-001')[0]);
+    expect(screen.getByText('Выбрано дел: 1')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Применить' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'В архив' })).toBeNull();
+    expect(screen.queryByLabelText('Массово сменить ответственного')).toBeNull();
+
+    fireEvent.contextMenu(screen.getAllByRole('button', { name: '2026-001' })[0]);
+    expect(screen.getByRole('menu', { name: 'Действия по делу 2026-001' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'В архив' })).toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Выбрать все дела (26)' }));
+    expect(await screen.findByText('Выбрано дел: 26')).toBeTruthy();
+    expect(apiService.getCasesV2).toHaveBeenLastCalledWith(expect.objectContaining({ includeSelectionIds: true }), { signal: expect.any(AbortSignal) });
+    fireEvent.click(screen.getByRole('button', { name: /CSV выбранных/u }));
+    await waitFor(() => expect(anchorClick).toHaveBeenCalledOnce());
+    expect(apiService.exportCasesRegistryCsv).toHaveBeenCalledWith(expect.anything(), selectedIds, expect.any(AbortSignal));
+    expect(apiService.bulkUpdateCases).not.toHaveBeenCalled();
+
+    permissionsState.casesCanExport = false;
+    rerender(<CasesRegistry />);
+    expect(screen.queryAllByLabelText('Выбрать дело 2026-001')).toHaveLength(0);
+    expect(screen.queryByText('Выбрано дел: 26')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Выбрать все дела (26)' })).toBeNull();
+  });
+
+  it('discards a selected CSV response from an earlier login', async () => {
+    const session = documentCopyTestSession();
+    const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:old-selected-cases');
+    onTestFinished(() => {
+      session.restore();
+      createObjectUrl.mockRestore();
+    });
+    let resolve!: (file: { blob: Blob; fileName: string }) => void;
+    vi.mocked(apiService.exportCasesRegistryCsv).mockReturnValue(new Promise(done => { resolve = done; }));
+    render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+
+    fireEvent.click(screen.getAllByLabelText('Выбрать дело 2026-001')[0]);
+    fireEvent.click(screen.getByRole('button', { name: /CSV выбранных/u }));
+    await waitFor(() => expect(apiService.exportCasesRegistryCsv).toHaveBeenCalledOnce());
+    session.replace('actor');
+    await act(async () => resolve({ blob: new Blob(['2026-001']), fileName: 'old-selection.csv' }));
+
+    expect(createObjectUrl).not.toHaveBeenCalled();
+  });
+
+  it.each(['all', 'selected'] as const)('lets the user retry a stalled %s CSV export without downloading its late result', async (scope) => {
+    const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:registry-retry');
+    const clickLink = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    onTestFinished(() => {
+      vi.useRealTimers();
+      createObjectUrl.mockRestore();
+      clickLink.mockRestore();
+    });
+    const request = vi.mocked(apiService.exportCasesRegistryCsv);
+    const fresh = new Blob(['fresh CSV']);
+    let finishLate!: (file: { blob: Blob; fileName: string }) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { finishLate = resolve; }))
+      .mockResolvedValueOnce({ blob: fresh, fileName: 'fresh.csv' });
+
+    render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    if (scope === 'selected') fireEvent.click(screen.getAllByLabelText('Выбрать дело 2026-001')[0]);
+    const button = screen.getByRole('button', { name: scope === 'selected' ? /CSV выбранных/u : /^CSV$/u });
+
+    vi.useFakeTimers();
+    fireEvent.click(button);
+    expect(button).toHaveProperty('disabled', true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(screen.getByText(/Не удалось дождаться выгрузки в CSV/u)).toBeTruthy();
+    const first = request.mock.calls[0];
+    expect(first[2]).toHaveProperty('aborted', true);
+    expect(button).toHaveProperty('disabled', false);
+
+    await act(async () => { fireEvent.click(button); });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1].slice(0, 2)).toEqual(first.slice(0, 2));
+    expect(request.mock.calls[1][2]).toHaveProperty('aborted', false);
+    await act(async () => { finishLate({ blob: new Blob(['old CSV']), fileName: 'old.csv' }); });
+    expect(createObjectUrl).toHaveBeenCalledExactlyOnceWith(fresh);
+    expect(clickLink).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['CSV', 'exportCasesRegistryCsv'],
+    ['Excel', 'exportCasesRegistryExcel'],
+    ['PDF', 'exportCasesRegistryPdf'],
+  ] as const)('discards a full %s response from an earlier login and accepts a new request', async (label, method) => {
+    const session = documentCopyTestSession();
+    const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:report-session');
+    const clickLink = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    onTestFinished(() => {
+      session.restore();
+      createObjectUrl.mockRestore();
+      clickLink.mockRestore();
+    });
+    let resolveOld!: (file: { blob: Blob; fileName: string }) => void;
+    const request = vi.mocked(apiService[method]);
+    const currentFile = new Blob(['current cases']);
+    request
+      .mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }))
+      .mockResolvedValueOnce({ blob: currentFile, fileName: 'current-cases' });
+    const { rerender } = render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+
+    const button = screen.getByRole('button', { name: label });
+    fireEvent.click(button);
+    expect(request).toHaveBeenCalledOnce();
+    expect(button).toHaveProperty('disabled', true);
+    session.replace('login');
+    await act(async () => resolveOld({ blob: new Blob(['old cases']), fileName: 'old-cases' }));
+    expect(createObjectUrl).not.toHaveBeenCalled();
+    expect(clickLink).not.toHaveBeenCalled();
+
+    rerender(<CasesRegistry />);
+    await waitFor(() => expect(screen.getByRole('button', { name: label })).toHaveProperty('disabled', false));
+    fireEvent.click(screen.getByRole('button', { name: label }));
+    await waitFor(() => expect(clickLink).toHaveBeenCalledOnce());
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(createObjectUrl).toHaveBeenCalledExactlyOnceWith(currentFile);
+  });
+
+  it('discards a pending print form when the role loses export permission', async () => {
+    authState.isAdmin = false;
+    const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:old-print-form');
+    const { open, preview } = mockPrintWindow();
+    onTestFinished(() => {
+      createObjectUrl.mockRestore();
+    });
+    let resolve!: (html: string) => void;
+    vi.mocked(apiService.getCasesRegistryPrintHtml).mockImplementationOnce(
+      () => new Promise(done => { resolve = done; }),
+    );
+    const { rerender } = render(<CasesRegistry />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Печать' }));
+    expect(apiService.getCasesRegistryPrintHtml).toHaveBeenCalledOnce();
+    const signal = vi.mocked(apiService.getCasesRegistryPrintHtml).mock.calls[0][1];
+    permissionsState.casesCanExport = false;
+    rerender(<CasesRegistry />);
+    await act(async () => resolve('<html><body>old cases</body></html>'));
+
+    expect(screen.queryByRole('button', { name: 'Печать' })).toBeNull();
+    expect(signal?.aborted).toBe(true);
+    expect(createObjectUrl).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(preview.close).toHaveBeenCalledTimes(1);
+    expect(preview.location.replace).not.toHaveBeenCalled();
   });
 
   it('allows the user to hide columns and persists the registry preset', async () => {
@@ -993,61 +1909,149 @@ describe('CasesRegistry', () => {
     );
   });
 
-  it('saves and applies registry filter views', async () => {
+  it('saves and applies registry filters and the current page', async () => {
+    const storageKey = 'pp.cases_registry_views.v1';
+    window.localStorage.setItem(storageKey, JSON.stringify([{
+      id: 'legacy-view',
+      name: 'Прежнее представление',
+      filters: { status: 'Closed', from: '2026-05-01', to: '2026-05-30', responsibleUserId: '8' },
+    }]));
+    const filters = {
+      ...registryTimestampFilters,
+      ...registryHearingFilters,
+      search: 'земцов', status: 'Open', stage: 'Подготовка', dueFrom: '2026-05-19', dueTo: '2026-05-21',
+      responsibleUserIds: [7, 8],
+    };
+    vi.mocked(apiService.getCasesV2).mockImplementation(async (params) => ({
+      items: [createCase()], total: 76, page: params?.page ?? 1, pageSize: 25,
+    }));
 
     render(<CasesRegistry />);
 
     await screen.findByText('ЗЕМЦОВ - банкротство');
     fireEvent.change(screen.getByPlaceholderText('Поиск по делу, клиенту, суду'), {
-      target: { value: 'земцов' },
+      target: { value: filters.search },
     });
     fireEvent.change(screen.getByDisplayValue('Все статусы'), {
-      target: { value: 'Open' },
+      target: { value: filters.status },
     });
+    fireEvent.change(screen.getByLabelText('Стадия дела'), { target: { value: filters.stage } });
+    enterRegistryTimestampFilters();
+    enterRegistryColumnFilters();
+    fireEvent.change(screen.getByLabelText('Срок с'), { target: { value: filters.dueFrom } });
+    fireEvent.change(screen.getByLabelText('Срок по'), { target: { value: filters.dueTo } });
+    fireEvent.click(screen.getByText('Все ответственные', { selector: 'summary' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Кожеваткин Андрей Владимирович' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Диденко Анна Владимировна' }));
+    expect(screen.getByText('Ответственные: 2', { selector: 'summary' })).toBeTruthy();
 
     await waitFor(() => {
       expect(apiService.getCasesV2).toHaveBeenLastCalledWith(
-        expect.objectContaining({ search: 'земцов', status: 'Open' }),
+        expect.objectContaining({ ...filters, ...registryTextFilters }),
         expect.objectContaining({ signal: expect.any(AbortSignal) }),
       );
     });
 
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Вперёд' })[0]);
+    await waitFor(() => expect(apiService.getCasesV2).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ...filters, page: 2 }), expect.any(Object),
+    ));
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить вид' }));
 
     await waitFor(() => {
-      expect(window.localStorage.getItem('pp.cases_registry_views.v1')).not.toBeNull();
+      expect(JSON.parse(window.localStorage.getItem(storageKey) ?? '[]')).toHaveLength(2);
     });
-    const savedRaw = window.localStorage.getItem('pp.cases_registry_views.v1');
+    const savedRaw = window.localStorage.getItem(storageKey);
     expect(savedRaw).not.toBeNull();
     const savedViews = JSON.parse(savedRaw!);
     expect(savedViews[0]).toEqual(expect.objectContaining({
       name: 'Активные Земцов',
     }));
     expect(savedViews[0].filters).toEqual(expect.objectContaining({
-      search: 'земцов',
-      status: 'Open',
+      ...filters,
+      textFilters: registryTextFilters,
       sortBy: 'createdAt',
       sortDir: 'desc',
+      page: 2,
     }));
 
     fireEvent.click(screen.getByRole('button', { name: 'Сбросить' }));
+    await waitFor(() => expect(apiService.getCasesV2).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        search: undefined, status: undefined, stage: undefined, dueFrom: undefined, dueTo: undefined,
+        createdFrom: undefined, createdTo: undefined, updatedFrom: undefined, updatedTo: undefined,
+        caseNumber: undefined, caseTitle: undefined, clientName: undefined, courtName: undefined, courtCaseNumber: undefined,
+        hearingFrom: undefined, hearingTo: undefined,
+        responsibleUserIds: undefined, page: 1,
+      }),
+      expect.any(Object),
+    ));
+    vi.mocked(apiService.getCasesV2).mockClear();
     fireEvent.change(screen.getByLabelText('Сохраненные представления'), {
       target: { value: savedViews[0].id },
     });
 
     await waitFor(() => {
       expect(apiService.getCasesV2).toHaveBeenLastCalledWith(
-        expect.objectContaining({ search: 'земцов', status: 'Open', page: 1 }),
+        expect.objectContaining({ ...filters, ...registryTextFilters, page: 2 }),
         expect.objectContaining({ signal: expect.any(AbortSignal) }),
       );
     });
+    expect(apiService.getCasesV2).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(screen.getByLabelText('Сохраненные представления'), { target: { value: 'legacy-view' } });
+    await waitFor(() => expect(apiService.getCasesV2).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        status: 'Closed', from: '2026-05-01', to: '2026-05-30', stage: undefined, dueFrom: undefined, dueTo: undefined,
+        createdFrom: undefined, createdTo: undefined, updatedFrom: undefined, updatedTo: undefined,
+        caseNumber: undefined, caseTitle: undefined, clientName: undefined, courtName: undefined, courtCaseNumber: undefined,
+        hearingFrom: undefined, hearingTo: undefined,
+        responsibleUserIds: [8], page: 1,
+      }),
+      expect.any(Object),
+    ));
+    expect(screen.getByRole('checkbox', { name: 'Диденко Анна Владимировна' })).toHaveProperty('checked', true);
+    expect(screen.getByRole('checkbox', { name: 'Кожеваткин Андрей Владимирович' })).toHaveProperty('checked', false);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Сбросить выбор ответственных' }));
+    await waitFor(() => expect(apiService.getCasesV2).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: 'Closed', responsibleUserIds: undefined }),
+      expect.any(Object),
+    ));
+
+    fireEvent.change(screen.getByLabelText('Сохраненные представления'), { target: { value: savedViews[0].id } });
 
     fireEvent.click(screen.getByRole('button', { name: 'Удалить сохраненное представление' }));
 
     await waitFor(() => {
-      expect(JSON.parse(window.localStorage.getItem('pp.cases_registry_views.v1') ?? '[]')).toHaveLength(0);
+      expect(JSON.parse(window.localStorage.getItem(storageKey) ?? '[]')).toHaveLength(1);
     });
     expect(screen.getByText('Представление «Активные Земцов» удалено.')).toBeTruthy();
+  });
+
+  it('loads the last available page when a saved view now has fewer results', async () => {
+    window.localStorage.setItem('pp.cases_registry_views.v1', JSON.stringify([{
+      id: 'saved-page',
+      name: 'Банкротство',
+      filters: { search: 'банкротство', page: 4, pageSize: 50 },
+    }]));
+    vi.mocked(apiService.getCasesV2).mockImplementation(async ({ search, page = 1, pageSize = 25 } = {}) => ({
+      items: page === 4 ? [] : [createCase({ title: search ? 'Последняя доступная страница' : 'Начальный список' })],
+      total: 53,
+      page,
+      pageSize,
+    }));
+    render(<CasesRegistry />);
+    await screen.findByText('Начальный список');
+    vi.mocked(apiService.getCasesV2).mockClear();
+
+    fireEvent.change(screen.getByLabelText('Сохраненные представления'), { target: { value: 'saved-page' } });
+
+    await screen.findByText('Последняя доступная страница');
+    expect(screen.getAllByText('2 / 2')).toHaveLength(2);
+    expect(vi.mocked(apiService.getCasesV2).mock.calls.map(([params]) => [params?.search, params?.page, params?.pageSize]))
+      .toEqual([['банкротство', 4, 50], ['банкротство', 2, 50]]);
   });
 
   it('runs row quick actions for task creation and case finance', async () => {

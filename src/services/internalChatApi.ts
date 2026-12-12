@@ -1,5 +1,7 @@
-import { getApiBaseUrl, getAuthToken } from './api';
+import { ApiHttpFailure, getApiBaseUrl, getAuthToken } from './api';
 import { apiFetch as fetch } from './apiTransport';
+import { assertAuthSessionIdentity, captureAuthSessionIdentity } from './authService';
+import { downloadBlob } from '../utils/downloadBlob';
 
 export type InternalChatThreadKind = 'task' | 'channel' | 'direct';
 export type InternalChatNotificationMode = 'all' | 'mentions' | 'muted';
@@ -122,7 +124,7 @@ async function chatRequest<T>(path: string, options: RequestOptions = {}): Promi
     } catch {
       // The API may return a plain, user-readable validation message.
     }
-    throw new Error(message.replace(/^"|"$/g, ''));
+    throw new ApiHttpFailure(response.status, message.replace(/^"|"$/g, ''));
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
@@ -161,7 +163,8 @@ export const internalChatApi = {
   setPersonalState: (threadId: number, state: 'visible' | 'hidden' | 'archived') => chatRequest<void>(`/threads/${threadId}/personal-state`, {
     method: 'PUT', body: JSON.stringify({ state }),
   }),
-  getMessages: (threadId: number, params: { beforeId?: number; afterId?: number; search?: string; authorUserId?: number; from?: string; to?: string; mentionedMe?: boolean } = {}) => {
+  getMessages: (threadId: number, params: { beforeId?: number; afterId?: number; search?: string;
+    authorUserId?: number; from?: string; to?: string; mentionedMe?: boolean; signal?: AbortSignal } = {}) => {
     const query = new URLSearchParams();
     if (params.beforeId) query.set('beforeId', String(params.beforeId));
     if (params.afterId !== undefined) query.set('afterId', String(params.afterId));
@@ -170,16 +173,17 @@ export const internalChatApi = {
     if (params.from) query.set('from', params.from);
     if (params.to) query.set('to', params.to);
     if (params.mentionedMe) query.set('mentionedMe', 'true');
-    return chatRequest<InternalChatMessagePage>(`/threads/${threadId}/messages${query.size ? `?${query}` : ''}`);
+    return chatRequest<InternalChatMessagePage>(`/threads/${threadId}/messages${query.size ? `?${query}` : ''}`, { signal: params.signal });
   },
-  sendMessage: (threadId: number, text: string, files: File[], replyToMessageId?: number | null, mentionUserIds: number[] = [], clientRequestId?: string) => {
+  sendMessage: (threadId: number, text: string, files: File[], replyToMessageId?: number | null,
+    mentionUserIds: number[] = [], clientRequestId?: string, signal?: AbortSignal) => {
     const body = new FormData();
     body.append('text', text);
     if (clientRequestId) body.append('clientRequestId', clientRequestId);
     if (replyToMessageId) body.append('replyToMessageId', String(replyToMessageId));
     mentionUserIds.forEach((id) => body.append('mentionUserIds', String(id)));
     files.forEach((file) => body.append('files', file));
-    return chatRequest<InternalChatMessage | InternalChatSendState>(`/threads/${threadId}/messages`, { method: 'POST', body });
+    return chatRequest<InternalChatMessage | InternalChatSendState>(`/threads/${threadId}/messages`, { method: 'POST', body, signal });
   },
   editMessage: (messageId: number, text: string, mentionUserIds: number[] = []) => chatRequest<InternalChatMessage>(`/messages/${messageId}`, {
     method: 'PUT', body: JSON.stringify({ text, mentionUserIds }),
@@ -194,8 +198,8 @@ export const internalChatApi = {
   setNoReplyReminder: (messageId: number, enabled: boolean) => chatRequest<InternalChatMessage>(`/messages/${messageId}/no-reply-reminder`, {
     method: 'POST', body: JSON.stringify({ enabled }),
   }),
-  markRead: (threadId: number, messageId?: number) => chatRequest<void>(`/threads/${threadId}/read`, {
-    method: 'POST', body: JSON.stringify({ messageId: messageId ?? null }),
+  markRead: (threadId: number, messageId?: number, signal?: AbortSignal) => chatRequest<void>(`/threads/${threadId}/read`, {
+    method: 'POST', body: JSON.stringify({ messageId: messageId ?? null }), signal,
   }),
   setNotificationMode: (threadId: number, mode: InternalChatNotificationMode) => chatRequest<void>(`/threads/${threadId}/notification-mode`, {
     method: 'PUT', body: JSON.stringify({ mode }),
@@ -204,21 +208,28 @@ export const internalChatApi = {
     method: 'POST', body: JSON.stringify(request),
   }),
   attachmentUrl: (attachmentId: number) => `${getApiBaseUrl()}/internal-chat/attachments/${attachmentId}`,
-  getAttachmentBlob: async (attachmentId: number) => {
+  getAttachmentBlob: async (attachmentId: number, signal?: AbortSignal) => {
+    signal?.throwIfAborted();
+    const session = captureAuthSessionIdentity();
     const token = getAuthToken();
     const response = await fetch(`${getApiBaseUrl()}/internal-chat/attachments/${attachmentId}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      cache: 'no-store',
+      signal,
     });
-    if (!response.ok) throw new Error('Не удалось загрузить файл.');
-    return response.blob();
+    signal?.throwIfAborted();
+    assertAuthSessionIdentity(session);
+    if (!response.ok) throw new ApiHttpFailure(response.status, 'Не удалось загрузить файл.');
+    const blob = await response.blob();
+    signal?.throwIfAborted();
+    assertAuthSessionIdentity(session);
+    return blob;
   },
-  downloadAttachment: async (attachment: InternalChatAttachment) => {
-    const blob = await internalChatApi.getAttachmentBlob(attachment.id);
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = attachment.fileName;
-    link.click();
-    URL.revokeObjectURL(url);
+  downloadAttachment: async (attachment: InternalChatAttachment, signal?: AbortSignal) => {
+    const session = captureAuthSessionIdentity();
+    const blob = await internalChatApi.getAttachmentBlob(attachment.id, signal);
+    signal?.throwIfAborted();
+    assertAuthSessionIdentity(session);
+    downloadBlob(blob, attachment.fileName);
   },
 };

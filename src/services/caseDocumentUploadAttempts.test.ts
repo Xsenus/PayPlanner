@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { beginCaseDocumentGeneration, beginCaseDocumentUpload, confirmCaseDocumentUpload, confirmPublishedCaseDocumentUploads, confirmRetiredCaseDocumentUpload } from './caseDocumentUploadAttempts';
+import { beginCaseDocumentGeneration, beginCaseDocumentUpload, confirmCaseDocumentUpload, confirmPublishedCaseDocumentUploads,
+  confirmRetiredCaseDocumentUpload, getUnconfirmedCaseDocumentUploadKeys } from './caseDocumentUploadAttempts';
 import { API_BASE_URL } from './apiBaseUrl';
 import { ApiService } from './api';
 import { AuthSessionChangedError, authService } from './authService';
@@ -166,6 +167,41 @@ describe('case document attempt identity', () => {
   });
 });
 
+describe('bound case folder uploads', () => {
+  const version = 'e2f3bf04-8481-4f6c-8968-882ca2a1937c';
+  const changed = '52e8b95a-862b-4a71-ab07-5cb61f568579';
+
+  it('reuses the attempt only for the same folder and keeps ordinary uploads independent', async () => {
+    const request = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ message: 'Подтверждаем копию.' }), {
+      status: 503, headers: { 'content-type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', request);
+    localStorage.setItem('pp_token', token(1));
+    for (const target of [version.toUpperCase(), version, changed, undefined]) {
+      await expect(new ApiService().uploadCaseDocument(15, file(), { caseFolderBindingVersion: target })).rejects.toThrow('503');
+    }
+    const posts = request.mock.calls.filter((call) => call[1]?.method === 'POST');
+    const keys = posts.map((call) => new Headers(call[1]?.headers).get('X-Upload-Key'));
+    expect(keys[0]).toBe(keys[1]);
+    expect(new Set(keys).size).toBe(3);
+    expect(posts.map((call) => (call[1]?.body as FormData).get('caseFolderBindingVersion'))).toEqual([version, version, changed, null]);
+    expect(getUnconfirmedCaseDocumentUploadKeys(15, API_BASE_URL, token(1))).toEqual([keys[0], keys[2], keys[3]]);
+    await expect(new ApiService().uploadCaseDocument(15, file(), { caseFolderBindingVersion: '' })).rejects.toThrow('Откройте папку');
+    expect(request.mock.calls.filter((call) => call[1]?.method === 'POST')).toHaveLength(4);
+  });
+
+  it('acknowledges a published attempt only with its original folder version', () => {
+    const scope = JSON.stringify(['case-folder', API_BASE_URL, 15, '', 'Документ', 'Подготовлен', version]);
+    const attempt = beginCaseDocumentUpload(scope, file(), token(1));
+    const receipt = { uploadKey: attempt.key, status: 'uploaded', documentId: 17, version: 1 };
+    confirmPublishedCaseDocumentUploads(15, API_BASE_URL, [receipt], token(1), token(1));
+    confirmPublishedCaseDocumentUploads(15, API_BASE_URL, [{ ...receipt, caseFolderBindingVersion: changed }], token(1), token(1));
+    expect(beginCaseDocumentUpload(scope, file(), token(1))).toEqual(attempt);
+    confirmPublishedCaseDocumentUploads(15, API_BASE_URL, [{ ...receipt, caseFolderBindingVersion: version }], token(1), token(1));
+    expect(sessionStorage.getItem('pp.case-document-upload-attempts.v1')).toBeNull();
+  });
+});
+
 describe.each(['case', 'version'] as const)('case document API %s contract', (kind) => {
   const upload = (api: ApiService, selected: File) => kind === 'case'
     ? api.uploadCaseDocument(15, selected, { documentType: 'Документ', status: 'Подготовлен' })
@@ -225,6 +261,58 @@ describe.each(['case', 'version'] as const)('case document API %s contract', (ki
     expect(request.mock.calls.filter((call) => call[1]?.method === 'POST')).toHaveLength(1);
     expect(request.mock.calls[1][1]?.cache).toBe('no-store');
     expect(sessionStorage.getItem('pp.case-document-upload-attempts.v1')).toBeNull();
+  });
+
+  it('recovers the same published file when the upload response stalls', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal('crypto', webcrypto);
+      let resolveLate!: (response: Response) => void;
+      let key = '';
+      const request = vi.fn<typeof fetch>(async (url, options) => {
+        if (options?.method === 'POST') {
+          key = new Headers(options.headers).get('X-Upload-Key')!;
+          return new Promise(resolve => { resolveLate = resolve; });
+        }
+        const endpoint = new URL(String(url));
+        if (endpoint.pathname.endsWith('/documents/uploads')) {
+          expect(endpoint.searchParams.get('uploadKeys')).toBe(key);
+          return Response.json([{ ...intentMetadata, uploadKey: key, status: 'uploaded', documentId: 18, version: 2,
+            sha256: createHash('sha256').update('owned bytes').digest('hex') }]);
+        }
+        return Response.json({ id: 18, clientCaseId: 15, documentKey: 'receipt-key', version: 2, sizeBytes: 11 });
+      });
+      vi.stubGlobal('fetch', request);
+      const result = upload(new ApiService(), file());
+      const confirmed = result.catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
+      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3));
+      expect(await confirmed).toMatchObject({ id: 18 });
+      resolveLate(Response.json({ id: 99 }));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(request.mock.calls.map((call) => call[1]?.method ?? 'GET')).toEqual(['POST', 'GET', 'GET']);
+      expect(sessionStorage.getItem('pp.case-document-upload-attempts.v1')).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps the old attempt and skips proof reads after the session changes during a stalled upload', async () => {
+    vi.useFakeTimers();
+    try {
+      localStorage.setItem('pp_token', token(1));
+      const request = vi.fn<typeof fetch>(() => new Promise(() => {}));
+      vi.stubGlobal('fetch', request);
+      const result = upload(new ApiService(), file()).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(1);
+      const originalRegistry = sessionStorage.getItem('pp.case-document-upload-attempts.v1');
+      expect(originalRegistry).not.toBeNull();
+      localStorage.setItem('pp_token', token(2));
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(await result).toBeInstanceOf(AuthSessionChangedError);
+      expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
+      expect(request).toHaveBeenCalledOnce();
+      expect(sessionStorage.getItem('pp.case-document-upload-attempts.v1')).toBe(originalRegistry);
+    } finally { vi.useRealTimers(); }
   });
 
   it('rejects a generated receipt even when it matches the selected file hash and metadata', async () => {
@@ -292,18 +380,19 @@ describe.each(['case', 'version'] as const)('case document API %s contract', (ki
     expect(sessionStorage.getItem('pp.case-document-upload-attempts.v1')).not.toBeNull();
   });
 
-  it('bounds a stalled status request and retains the original error and identity', async () => {
+  it.each(['honors abort', 'ignores abort'])('bounds a stalled status request that %s and retains the original error and identity', async (transport) => {
     vi.useFakeTimers();
     try {
       const request = vi.fn<typeof fetch>(async (_url, options) => {
         if (options?.method === 'POST') throw new TypeError('owned lost response');
         return await new Promise<Response>((_resolve, reject) => {
-          options!.signal!.addEventListener('abort', () => reject(new DOMException('owned timeout', 'AbortError')), { once: true });
+          if (transport === 'honors abort') options!.signal!.addEventListener('abort', () => reject(new DOMException('owned timeout', 'AbortError')), { once: true });
         });
       });
       vi.stubGlobal('fetch', request);
       const outcome = expect(upload(new ApiService(), file())).rejects.toThrow('owned lost response');
       await vi.advanceTimersByTimeAsync(5000);
+      expect(request.mock.calls[1][1]?.signal?.aborted).toBe(true);
       await outcome;
       expect(request.mock.calls.filter((call) => call[1]?.method === 'POST')).toHaveLength(1);
       expect(sessionStorage.getItem('pp.case-document-upload-attempts.v1')).not.toBeNull();
@@ -437,6 +526,24 @@ describe('explicit retirement API proof', () => {
     }); vi.stubGlobal('fetch', request);
     await expect(new ApiService().retireCaseDocumentUpload(15, attempt.key, controller.signal)).rejects.toThrow();
     expect(request).toHaveBeenCalledTimes(1); expect(sessionStorage.getItem('pp.case-document-upload-attempts.v1')).toBe(before);
+  });
+  it.each(['lost response', 'server response'])('preserves the original attempt after a same-user new login and a %s', async (mode) => {
+    const attempt = prepare();
+    localStorage.setItem('pp.auth-session-epoch.v1', 'original-login');
+    const before = sessionStorage.getItem('pp.case-document-upload-attempts.v1');
+    const request = vi.fn<typeof fetch>(async (_url, options) => {
+      if (options?.method === 'POST') {
+        localStorage.setItem('pp.auth-session-epoch.v1', 'new-login');
+        if (mode === 'lost response') throw new TypeError('lost ACK');
+        return response({}, 503);
+      }
+      return response([proof(attempt.key)]);
+    });
+    vi.stubGlobal('fetch', request);
+
+    await expect(new ApiService().retireCaseDocumentUpload(15, attempt.key)).rejects.toBeInstanceOf(AuthSessionChangedError);
+    expect(request.mock.calls.map((call) => call[1]?.method)).toEqual(['POST']);
+    expect(sessionStorage.getItem('pp.case-document-upload-attempts.v1')).toBe(before);
   });
   it('does not transmit when the confirmation belongs to an earlier actor', async () => {
     const attempt = prepare(); localStorage.setItem('pp_token', token(2));

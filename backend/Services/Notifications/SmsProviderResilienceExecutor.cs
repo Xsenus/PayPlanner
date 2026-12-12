@@ -86,7 +86,9 @@ public sealed class SmsProviderResilienceExecutor
                 }
 
                 var circuitOpened = RecordTransientFailure();
-                if (attempt >= _options.MaxAttempts || circuitOpened)
+                // An unconfirmed request may already have been accepted by the provider.
+                if (result.Status == SmsProviderMessageStatuses.Unknown
+                    || attempt >= _options.MaxAttempts || circuitOpened)
                 {
                     return result;
                 }
@@ -118,26 +120,15 @@ public sealed class SmsProviderResilienceExecutor
             var sendTask = _provider.SendAsync(request, providerCancellation.Token);
             return await sendTask.WaitAsync(_options.OperationTimeout, cancellationToken);
         }
-        catch (TimeoutException)
+        catch (Exception ex) when (ex is TimeoutException
+            || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
             await providerCancellation.CancelAsync();
-            return new SmsProviderSendResult(
-                false,
-                null,
-                SmsProviderMessageStatuses.Failed,
-                ErrorCode: "provider-timeout",
-                ErrorMessage: "SMS provider request timed out.",
-                IsTransient: true);
+            return SmsProviderSendResult.Unconfirmed("provider-timeout", "SMS provider request timed out.");
         }
         catch (HttpRequestException)
         {
-            return new SmsProviderSendResult(
-                false,
-                null,
-                SmsProviderMessageStatuses.Failed,
-                ErrorCode: "provider-http-error",
-                ErrorMessage: "SMS provider request failed.",
-                IsTransient: true);
+            return SmsProviderSendResult.Unconfirmed("provider-http-error", "SMS provider request failed.");
         }
     }
 

@@ -455,28 +455,28 @@ namespace PayPlanner.Api.Extensions
 
             if (!string.IsNullOrWhiteSpace(search))
             {
-                search = search.Trim().ToLower();
+                search = search.Trim().ToLowerInvariant();
                 q = q.Where(c =>
-                    (c.CaseNumber != null && c.CaseNumber.ToLower().Contains(search)) ||
-                    (c.Title != null && c.Title.ToLower().Contains(search)) ||
-                    (c.Description != null && c.Description.ToLower().Contains(search)) ||
-                    (c.CaseType != null && c.CaseType.ToLower().Contains(search)) ||
-                    (c.Stage != null && c.Stage.ToLower().Contains(search)) ||
-                    (c.CourtName != null && c.CourtName.ToLower().Contains(search)) ||
-                    (c.CourtCaseNumber != null && c.CourtCaseNumber.ToLower().Contains(search)) ||
-                    (c.JudicialUid != null && c.JudicialUid.ToLower().Contains(search)) ||
-                    (c.Claimant != null && c.Claimant.ToLower().Contains(search)) ||
-                    (c.Defendant != null && c.Defendant.ToLower().Contains(search)) ||
-                    (c.ThirdParties != null && c.ThirdParties.ToLower().Contains(search)) ||
-                    (c.Representatives != null && c.Representatives.ToLower().Contains(search)) ||
-                    (c.JudgeName != null && c.JudgeName.ToLower().Contains(search)) ||
-                    (c.CourtSecretaryContacts != null && c.CourtSecretaryContacts.ToLower().Contains(search)) ||
-                    (c.DocumentsSummary != null && c.DocumentsSummary.ToLower().Contains(search)) ||
-                    (c.EventHistory != null && c.EventHistory.ToLower().Contains(search)) ||
-                    (c.Strategy != null && c.Strategy.ToLower().Contains(search)) ||
-                    (c.Client != null && c.Client.Name != null && c.Client.Name.ToLower().Contains(search)) ||
-                    (c.LegalEntity != null && c.LegalEntity.ShortName != null && c.LegalEntity.ShortName.ToLower().Contains(search)) ||
-                    (c.LegalEntity != null && c.LegalEntity.FullName != null && c.LegalEntity.FullName.ToLower().Contains(search)));
+                    (c.CaseNumber != null && CaseSearchText.Lower(c.CaseNumber)!.Contains(search)) ||
+                    (c.Title != null && CaseSearchText.Lower(c.Title)!.Contains(search)) ||
+                    (c.Description != null && CaseSearchText.Lower(c.Description)!.Contains(search)) ||
+                    (c.CaseType != null && CaseSearchText.Lower(c.CaseType)!.Contains(search)) ||
+                    (c.Stage != null && CaseSearchText.Lower(c.Stage)!.Contains(search)) ||
+                    (c.CourtName != null && CaseSearchText.Lower(c.CourtName)!.Contains(search)) ||
+                    (c.CourtCaseNumber != null && CaseSearchText.Lower(c.CourtCaseNumber)!.Contains(search)) ||
+                    (c.JudicialUid != null && CaseSearchText.Lower(c.JudicialUid)!.Contains(search)) ||
+                    (c.Claimant != null && CaseSearchText.Lower(c.Claimant)!.Contains(search)) ||
+                    (c.Defendant != null && CaseSearchText.Lower(c.Defendant)!.Contains(search)) ||
+                    (c.ThirdParties != null && CaseSearchText.Lower(c.ThirdParties)!.Contains(search)) ||
+                    (c.Representatives != null && CaseSearchText.Lower(c.Representatives)!.Contains(search)) ||
+                    (c.JudgeName != null && CaseSearchText.Lower(c.JudgeName)!.Contains(search)) ||
+                    (c.CourtSecretaryContacts != null && CaseSearchText.Lower(c.CourtSecretaryContacts)!.Contains(search)) ||
+                    (c.DocumentsSummary != null && CaseSearchText.Lower(c.DocumentsSummary)!.Contains(search)) ||
+                    (c.EventHistory != null && CaseSearchText.Lower(c.EventHistory)!.Contains(search)) ||
+                    (c.Strategy != null && CaseSearchText.Lower(c.Strategy)!.Contains(search)) ||
+                    (c.Client != null && c.Client.Name != null && CaseSearchText.Lower(c.Client.Name)!.Contains(search)) ||
+                    (c.LegalEntity != null && c.LegalEntity.ShortName != null && CaseSearchText.Lower(c.LegalEntity.ShortName)!.Contains(search)) ||
+                    (c.LegalEntity != null && c.LegalEntity.FullName != null && CaseSearchText.Lower(c.LegalEntity.FullName)!.Contains(search)));
             }
             return q;
         }
@@ -585,7 +585,7 @@ namespace PayPlanner.Api.Extensions
                 : q.Where(c => !inactiveQuery.Select(inactiveCase => inactiveCase.Id).Contains(c.Id));
         }
 
-        public static IQueryable<ClientCase> ApplyCaseSort(this IQueryable<ClientCase> q, string? sortBy, string? sortDir)
+        public static IOrderedQueryable<ClientCase> ApplyCaseSort(this IQueryable<ClientCase> q, string? sortBy, string? sortDir)
         {
             bool desc = string.Equals(sortDir, "desc", StringComparison.OrdinalIgnoreCase);
             return (sortBy?.ToLowerInvariant()) switch

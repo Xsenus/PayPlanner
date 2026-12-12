@@ -1,6 +1,7 @@
 import { acknowledgePaymentCreate, assertPaymentCreateOwner, fencePaymentCreateAdoption, createPaymentGuarded, inspectPaymentCreate, openCommittedPaymentCreate, paymentCreateTokenMatches,
   type PaymentCreateContext, type PaymentCreateOwner, type PaymentCreatePorts, type PendingPaymentCreate } from './paymentCreateAttempts';
 import { createClientRequestId } from '../utils/clientRequestId';
+import { awaitAbortableRequest } from '../utils/awaitAbortableRequest';
 import { createActGuarded, type ActCreateOptions } from './actCreateAttempts';
 import { balanceApplicationInspectionPath, parseBalanceApplicationInspection, parseManagedBalanceApplicationResult, prepareBalanceApplicationCommand, type BalanceApplicationOwnerKind } from './balanceApplicationInspection';
 import { API_BASE_URL } from './apiBaseUrl';
@@ -10,14 +11,17 @@ import { acknowledgeBalanceApplication, applyBalanceGuarded, balanceApplicationI
   type BalanceApplicationPorts, type PendingBalanceApplication, type ReadyBalanceApplication } from './balanceApplicationAttempts';
 import type { DocumentImagePrintOptions } from '../types/documentImagePrint';
 import { apiFetch as fetch } from './apiTransport';
-import { authService, assertAuthSessionIdentity, captureAuthSessionIdentity, AuthSessionChangedError } from './authService';
+import { authService, assertAuthSessionIdentity, captureAuthSessionIdentity, AuthSessionChangedError, type AuthSessionIdentity } from './authService';
 import { TaskFileUploadAcceptedError } from './taskFileUploadReceipt';
 import { beginCaseDocumentUpload, beginCaseDocumentGeneration, confirmCaseDocumentUpload, confirmPublishedCaseDocumentUploads,
   confirmRetiredCaseDocumentUpload, confirmCompletedCaseDocumentUpload, isCaseDocumentUploadActorCurrent,
-  getUnconfirmedCaseDocumentUploadKeys } from './caseDocumentUploadAttempts';
+  getUnconfirmedCaseDocumentUploadKeys, isCaseFolderBindingVersion } from './caseDocumentUploadAttempts';
 import type { TaskStickerStyles } from '../utils/taskStickerStyles';
 
 export const AUTH_SESSION_EXPIRED_EVENT = 'payplanner:auth-session-expired';
+const CASE_DOCUMENT_UPLOAD_TIMEOUT_MS = 300_000;
+const CASE_DOCUMENT_UPLOAD_TIMEOUT_MESSAGE = 'Сервер не подтвердил загрузку за пять минут. Проверьте состояние загрузок.';
+type CaseDocumentUploadProof = { documentKey: string | null; documentType: string; status: string; caseFolderBindingVersion?: string };
 export type LegalEntityDirectoryItem = Pick<LegalEntitySummary, 'id' | 'shortName' | 'fullName' | 'inn' | 'phone' | 'email'>;
 
 export interface SalesRequestInvoiceCandidate {
@@ -61,6 +65,7 @@ export interface CaseDocumentUploadState {
   requestedStatus: string | null;
   message: string;
   generation?: CaseDocumentGenerationState | null;
+  caseFolderBindingVersion?: string;
 }
 export interface CaseDocumentUploadPage {
   items: CaseDocumentUploadState[];
@@ -718,6 +723,7 @@ export interface YandexDiskConnectionDto {
   id: string;
   name: string;
   isEnabled: boolean;
+  isReadOnly?: boolean;
   isConfigured: boolean;
   requiresReconnect: boolean;
   rootPath: string;
@@ -730,11 +736,18 @@ export interface YandexDiskConnectionsOverviewDto {
   oAuthCallbackUrl?: string | null;
 }
 
+export interface YandexDiskCapacityDto {
+  totalBytes: number;
+  availableBytes: number;
+  checkedAt: string;
+}
+
 export interface StartYandexDiskAuthRequest {
   connectionId?: string | null;
   name?: string | null;
   rootPath?: string | null;
   isEnabled?: boolean;
+  isReadOnly?: boolean;
   returnUrl?: string | null;
 }
 
@@ -763,6 +776,7 @@ export interface UpsertYandexDiskConnectionRequest extends UpdateYandexDiskSetti
   id?: string | null;
   name?: string | null;
   isEnabled?: boolean;
+  isReadOnly?: boolean;
 }
 
 export interface YandexDiskResourceDto {
@@ -783,6 +797,32 @@ export interface YandexDiskListResponseDto {
   limit: number;
   offset: number;
   total: number;
+}
+
+export interface CaseYandexDiskResourceDto {
+  name: string;
+  path: string;
+  type: 'dir' | 'file';
+  size?: number | null;
+  modified?: string | null;
+}
+
+export interface CaseYandexDiskBindingOptionsDto {
+  version: string | null;
+  connections: { id: string; name: string; rootPath: string }[];
+}
+
+export interface CaseYandexDiskListingDto {
+  bindingVersion: string;
+  checkedAt?: string;
+  page: {
+    path: string;
+    items: CaseYandexDiskResourceDto[];
+    isReadOnly?: boolean;
+    limit: number;
+    offset: number;
+    total: number;
+  };
 }
 
 export interface YandexDiskOperationResultDto {
@@ -1280,6 +1320,8 @@ export interface SmsNotificationDiagnosticsDto {
   lastFailedDeliveryAt?: string | null;
   lastDeliveryError?: string | null;
   pendingCount: number;
+  queuedCount?: number;
+  acceptedCount?: number;
   failedCount: number;
   deliveredCount: number;
   deliverySampleSize: number;
@@ -2972,23 +3014,46 @@ type PaymentsExportParams = {
   sortBy?: PaymentSortKey;
   sortDir?: SortDir;
 };
-type CasesRegistryExportParams = {
+type CasesRegistryQueryParams = {
   clientId?: number;
   legalEntityId?: number;
   status?: string;
   search?: string;
   responsibleUserId?: number;
+  responsibleUserIds?: readonly number[];
   caseType?: string;
+  stage?: string;
   priority?: string;
   from?: string;
   to?: string;
+  dueFrom?: string;
+  dueTo?: string;
+  createdFrom?: string;
+  createdTo?: string;
+  updatedFrom?: string;
+  updatedTo?: string;
   minFee?: number;
   maxFee?: number;
+  minIncomeTotal?: number;
+  maxIncomeTotal?: number;
+  minPaid?: number;
+  maxPaid?: number;
+  minDebt?: number;
+  maxDebt?: number;
   scope?: 'all' | 'active' | 'archive' | 'mine' | string;
   activity?: 'all' | 'active' | 'inactive' | string;
   inactiveDays?: number;
+  caseNumber?: string;
+  caseTitle?: string;
+  clientName?: string;
+  courtName?: string;
+  courtCaseNumber?: string;
+  contractNumber?: string;
+  hearingFrom?: string;
+  hearingTo?: string;
   sortBy?:
     | 'createdAt'
+    | 'updatedAt'
     | 'title'
     | 'status'
     | 'caseNumber'
@@ -2999,8 +3064,13 @@ type CasesRegistryExportParams = {
     | 'startDate'
     | 'dueDate'
     | 'feeAmount'
+    | 'incomeTotal'
+    | 'incomePaid'
+    | 'incomeOutstanding'
     | 'priority'
     | 'court'
+    | 'courtCaseNumber'
+    | 'contractNumber'
     | 'nextHearingAt'
     | 'lastViewedAt';
   sortDir?: SortDir;
@@ -3544,8 +3614,14 @@ export class ApiService {
     return this.request<YandexDiskSettingsDto>('/yandex-disk/settings');
   }
 
-  async getYandexDiskConnections() {
-    return this.request<YandexDiskConnectionsOverviewDto>('/yandex-disk/connections');
+  async getYandexDiskConnections(signal?: AbortSignal) {
+    return this.request<YandexDiskConnectionsOverviewDto>('/yandex-disk/connections', { signal, cache: 'no-store' });
+  }
+
+  async getYandexDiskCapacity(id: string, signal?: AbortSignal) {
+    return this.request<YandexDiskCapacityDto>(
+      `/yandex-disk/connections/${encodeURIComponent(id)}/capacity`, { cache: 'no-store', signal },
+    );
   }
 
   async upsertYandexDiskConnection(payload: UpsertYandexDiskConnectionRequest) {
@@ -3555,15 +3631,16 @@ export class ApiService {
     });
   }
 
-  async startYandexDiskAuth(payload: StartYandexDiskAuthRequest) {
+  async startYandexDiskAuth(payload: StartYandexDiskAuthRequest, signal?: AbortSignal) {
     return this.request<YandexDiskStartAuthResponseDto>('/yandex-disk/auth/start', {
       method: 'POST',
       body: JSON.stringify(payload),
+      signal,
     });
   }
 
-  async getYandexDiskAuthStatus(state: string) {
-    return this.request<YandexDiskAuthStatusDto>(`/yandex-disk/auth/status/${encodeURIComponent(state)}`);
+  async getYandexDiskAuthStatus(state: string, signal?: AbortSignal) {
+    return this.request<YandexDiskAuthStatusDto>(`/yandex-disk/auth/status/${encodeURIComponent(state)}`, { signal, cache: 'no-store' });
   }
 
   async deleteYandexDiskConnection(id: string) {
@@ -3593,11 +3670,42 @@ export class ApiService {
     });
   }
 
-  async listYandexDiskResources(path = '/', connectionId?: string | null) {
+  async listYandexDiskResources(path = '/', connectionId?: string | null, limit = 100, offset = 0, signal?: AbortSignal) {
     const base = connectionId
       ? `/yandex-disk/connections/${encodeURIComponent(connectionId)}/resources`
       : '/yandex-disk/resources';
-    return this.request<YandexDiskListResponseDto>(`${base}?path=${encodeURIComponent(path)}`);
+    const query = new URLSearchParams({ path, limit: String(limit), offset: String(offset) });
+    return this.request<YandexDiskListResponseDto>(`${base}?${query}`, { signal, cache: 'no-store' });
+  }
+
+  async getCaseYandexDiskFolder(caseId: number, signal: AbortSignal) {
+    return this.request<{ version: string }>(`/yandex-disk/cases/${caseId}/folder`, { signal, cache: 'no-store' });
+  }
+
+  async getCaseYandexDiskBindingOptions(caseId: number, signal: AbortSignal) {
+    return this.request<CaseYandexDiskBindingOptionsDto>(`/yandex-disk/cases/${caseId}/folder/binding-options`, {
+      signal, cache: 'no-store',
+    });
+  }
+
+  async bindCaseYandexDiskFolder(
+    caseId: number, binding: { connectionId: string; folderPath: string; expectedVersion: string | null }, signal: AbortSignal,
+  ) {
+    return this.request<{ version: string }>(`/yandex-disk/cases/${caseId}/folder`, {
+      method: 'PUT', body: JSON.stringify(binding), signal, cache: 'no-store',
+    });
+  }
+
+  async listCaseYandexDiskFolder(caseId: number, path: string, limit: number, offset: number, signal: AbortSignal) {
+    const query = new URLSearchParams({ path, limit: String(limit), offset: String(offset) });
+    return this.request<CaseYandexDiskListingDto>(`/yandex-disk/cases/${caseId}/folder/resources?${query}`, {
+      signal, cache: 'no-store',
+    });
+  }
+
+  async downloadCaseYandexDiskFile(caseId: number, expectedVersion: string, path: string, signal: AbortSignal) {
+    const query = new URLSearchParams({ expectedVersion, path });
+    return this.downloadYandexDiskResource(`/yandex-disk/cases/${caseId}/folder/download?${query}`, path, signal);
   }
 
   async createYandexDiskFolder(path: string, connectionId?: string | null) {
@@ -3646,13 +3754,19 @@ export class ApiService {
     });
   }
 
-  async downloadYandexDiskFile(path: string, connectionId?: string | null) {
+  async downloadYandexDiskFile(path: string, connectionId?: string | null, signal?: AbortSignal) {
     const base = connectionId
       ? `/yandex-disk/connections/${encodeURIComponent(connectionId)}/download`
       : '/yandex-disk/download';
+    return this.downloadYandexDiskResource(`${base}?path=${encodeURIComponent(path)}`, path, signal);
+  }
+
+  private async downloadYandexDiskResource(endpoint: string, path: string, signal?: AbortSignal) {
+    if (signal?.aborted) throw new DOMException('Запрос отменён.', 'AbortError');
     const session = captureAuthSessionIdentity();
-    const url = `${API_BASE_URL}${base}?path=${encodeURIComponent(path)}`;
-    const { response, sessionRefreshed } = await this.fetchWithSessionRefresh(url, {});
+    const { response, sessionRefreshed } = await this.fetchWithSessionRefresh(
+      `${API_BASE_URL}${endpoint}`, signal ? { signal, cache: 'no-store' } : {},
+    );
 
     assertAuthSessionIdentity(session);
     if (!response.ok) {
@@ -3665,6 +3779,7 @@ export class ApiService {
     }
 
     const blob = await response.blob();
+    if (signal?.aborted) throw new DOMException('Запрос отменён.', 'AbortError');
     assertAuthSessionIdentity(session);
     return {
       blob,
@@ -3672,9 +3787,9 @@ export class ApiService {
     };
   }
 
-  async getYandexDiskTextFile(path: string, connectionId?: string | null) {
+  async getYandexDiskTextFile(path: string, connectionId?: string | null, signal?: AbortSignal) {
     const base = connectionId ? `/yandex-disk/connections/${encodeURIComponent(connectionId)}/text` : '/yandex-disk/text';
-    return this.request<YandexDiskTextFileDto>(`${base}?path=${encodeURIComponent(path)}`);
+    return this.request<YandexDiskTextFileDto>(`${base}?path=${encodeURIComponent(path)}`, { signal, cache: 'no-store' });
   }
 
   async saveYandexDiskTextFile(path: string, content: string, overwrite = true, connectionId?: string | null) {
@@ -3685,16 +3800,16 @@ export class ApiService {
     });
   }
 
-  async getYandexDiskCrmSyncSettings() {
-    return this.request<YandexDiskCrmSyncSettingsDto>('/yandex-disk/crm-sync/settings');
+  async getYandexDiskCrmSyncSettings(signal?: AbortSignal) {
+    return this.request<YandexDiskCrmSyncSettingsDto>('/yandex-disk/crm-sync/settings', { signal, cache: 'no-store' });
   }
 
-  async getYandexDiskCrmSyncPreview() {
-    return this.request<YandexDiskCrmSyncPreviewDto>('/yandex-disk/crm-sync/preview');
+  async getYandexDiskCrmSyncPreview(signal?: AbortSignal) {
+    return this.request<YandexDiskCrmSyncPreviewDto>('/yandex-disk/crm-sync/preview', { signal, cache: 'no-store' });
   }
 
-  async getYandexDiskCrmSyncStatus() {
-    return this.request<YandexDiskCrmSyncStatusReportDto>('/yandex-disk/crm-sync/status');
+  async getYandexDiskCrmSyncStatus(signal?: AbortSignal) {
+    return this.request<YandexDiskCrmSyncStatusReportDto>('/yandex-disk/crm-sync/status', { signal, cache: 'no-store' });
   }
 
   async updateYandexDiskCrmSyncSettings(payload: UpdateYandexDiskCrmSyncSettingsRequest) {
@@ -4648,8 +4763,8 @@ export class ApiService {
   }
 
   // ===== Notifications =====
-  async getNotificationSettings() {
-    return this.request<NotificationSettingsDto>('/notifications/settings');
+  async getNotificationSettings(options?: { signal?: AbortSignal }) {
+    return this.request<NotificationSettingsDto>('/notifications/settings', options);
   }
 
   async getContractExpirationRecipientSettings() {
@@ -4681,8 +4796,8 @@ export class ApiService {
     });
   }
 
-  async getNotificationChannels() {
-    return this.request<NotificationChannelDto[]>('/notifications/channels');
+  async getNotificationChannels(options?: { signal?: AbortSignal }) {
+    return this.request<NotificationChannelDto[]>('/notifications/channels', options);
   }
 
   async updateEmailNotificationSettings(payload: UpdateEmailNotificationSettingsRequest) {
@@ -4831,10 +4946,11 @@ export class ApiService {
     phoneNumber?: string | null;
     subject?: string | null;
     message?: string | null;
-  }) {
+  }, signal?: AbortSignal) {
     return this.request<SendNotificationTestResponseDto>('/notifications/test', {
       method: 'POST',
       body: JSON.stringify(payload),
+      signal,
     });
   }
 
@@ -4843,14 +4959,14 @@ export class ApiService {
     status?: string | null;
     page?: number;
     pageSize?: number;
-  }) {
+  }, signal?: AbortSignal) {
     const q = buildQuery({
       channel: params?.channel,
       status: params?.status,
       page: params?.page ?? 1,
       pageSize: params?.pageSize ?? 20,
     });
-    return this.request<PagedResult<NotificationDeliveryDto>>(`/notifications/deliveries${q}`);
+    return this.request<PagedResult<NotificationDeliveryDto>>(`/notifications/deliveries${q}`, { signal });
   }
 
   async retryNotificationDelivery(id: number) {
@@ -6196,9 +6312,10 @@ export class ApiService {
     return this.request<UserPushSubscriptionDto[]>('/notifications/inbox/push/subscriptions');
   }
 
-  async getWebPushDiagnostics(options?: { suppressAuthSessionExpired?: boolean }) {
+  async getWebPushDiagnostics(options?: { suppressAuthSessionExpired?: boolean; signal?: AbortSignal }) {
     return this.request<WebPushDiagnosticsDto>('/notifications/inbox/push/diagnostics', {
       suppressAuthSessionExpired: options?.suppressAuthSessionExpired,
+      signal: options?.signal,
     });
   }
 
@@ -7746,44 +7863,16 @@ export class ApiService {
     return this.request<ClientCase[]>(`/v1/cases${q}`, { signal: options?.signal, cache: 'no-store' });
   }
 
-  async getCasesV2(params?: {
-    clientId?: number;
-    legalEntityId?: number;
-    status?: string;
-    search?: string;
-    responsibleUserId?: number;
-    caseType?: string;
-    priority?: string;
-    from?: string;
-    to?: string;
-    minFee?: number;
-    maxFee?: number;
-    scope?: 'all' | 'active' | 'archive' | 'mine' | string;
-    activity?: 'all' | 'active' | 'inactive' | string;
-    inactiveDays?: number;
+  async getCasesV2(params?: CasesRegistryQueryParams & {
     courtOnly?: boolean;
     courtState?: 'all' | 'upcoming' | 'soon' | 'overdue' | 'without-hearing' | 'under-control' | string;
     courtInstance?: 'first' | 'appeal' | 'cassation' | 'supervision' | 'supreme' | string;
     ourCourtRole?: string;
     minClaimAmount?: number;
     maxClaimAmount?: number;
-    sortBy?:
-      | 'createdAt'
-      | 'title'
-      | 'status'
-      | 'caseNumber'
-      | 'client'
-      | 'caseType'
-      | 'stage'
-      | 'responsible'
-      | 'startDate'
-      | 'dueDate'
-      | 'feeAmount'
-      | 'priority'
-      | 'court'
-      | 'nextHearingAt'
-      | 'lastViewedAt';
-    sortDir?: SortDir;
+    includeStatusSummary?: boolean;
+    includeSelectionIds?: boolean;
+    includeContractNumbers?: boolean;
     page?: number;
     pageSize?: number;
   }, options?: { signal?: AbortSignal }) {
@@ -7792,7 +7881,11 @@ export class ApiService {
       page: params?.page ?? 1,
       pageSize: params?.pageSize ?? 50,
     });
-    return this.request<PagedResult<ClientCase> & { canFilterActivity?: boolean }>(`/v2/cases${q}`, {
+    return this.request<PagedResult<ClientCase> & {
+      canFilterActivity?: boolean;
+      statusCounts?: Record<string, number>;
+      selectionIds?: number[];
+    }>(`/v2/cases${q}`, {
       signal: options?.signal,
     });
   }
@@ -7875,78 +7968,51 @@ export class ApiService {
     });
   }
 
-  async exportCasesRegistryCsv(params?: CasesRegistryExportParams) {
-    const q = buildQuery(params ?? {});
+  exportCasesRegistryCsv(params?: CasesRegistryQueryParams, selectedIds?: readonly number[], signal?: AbortSignal) {
+    return this.exportRegistryFile('csv', params, selectedIds, signal);
+  }
+
+  exportCasesRegistryExcel(params?: CasesRegistryQueryParams, selectedIds?: readonly number[], signal?: AbortSignal) {
+    return this.exportRegistryFile('xls', params, selectedIds, signal);
+  }
+
+  exportCasesRegistryPdf(params?: CasesRegistryQueryParams, selectedIds?: readonly number[], signal?: AbortSignal) {
+    return this.exportRegistryFile('pdf', params, selectedIds, signal);
+  }
+
+  private async exportRegistryFile(
+    extension: 'csv' | 'xls' | 'pdf', params?: CasesRegistryQueryParams, selectedIds?: readonly number[], signal?: AbortSignal,
+  ) {
     const token = getAuthToken();
-    const response = await fetch(`${API_BASE_URL}/v2/cases/export.csv${q}`, {
-      method: 'GET',
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    const route = `/v2/cases/${selectedIds ? 'export-selected' : 'export'}.${extension}`;
+    const query = selectedIds ? '' : buildQuery(params ?? {});
+    const headers = new Headers(token ? { Authorization: `Bearer ${token}` } : undefined);
+    if (selectedIds) headers.set('Content-Type', 'application/json');
+
+    const response = await fetch(`${API_BASE_URL}${route}${query}`, {
+      method: selectedIds ? 'POST' : 'GET',
+      headers,
+      signal,
+      body: selectedIds ? JSON.stringify({ ids: selectedIds, sortBy: params?.sortBy, sortDir: params?.sortDir }) : undefined,
     });
 
     if (!response.ok) {
       const text = await extractResponseErrorMessage(response);
       throw new Error(
-        `HTTP ${response.status} ${response.statusText} at ${API_BASE_URL}/v2/cases/export.csv ${text ? `- ${text}` : ''}`,
+        `HTTP ${response.status} ${response.statusText} at ${API_BASE_URL}${route} ${text ? `- ${text}` : ''}`,
       );
     }
 
     return {
       blob: await response.blob(),
-      fileName:
-        parseContentDispositionFileName(response.headers.get('content-disposition')) ??
-        'cases-registry.csv',
+      fileName: parseContentDispositionFileName(response.headers.get('content-disposition')) ??
+        `cases-registry${selectedIds ? '-selected' : ''}.${extension}`,
     };
   }
 
-  async exportCasesRegistryExcel(params?: CasesRegistryExportParams) {
+  async getCasesRegistryPrintHtml(params?: CasesRegistryQueryParams & { printColumns?: readonly string[] }, signal?: AbortSignal) {
     const q = buildQuery(params ?? {});
-    const token = getAuthToken();
-    const response = await fetch(`${API_BASE_URL}/v2/cases/export.xls${q}`, {
-      method: 'GET',
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-    });
-
-    if (!response.ok) {
-      const text = await extractResponseErrorMessage(response);
-      throw new Error(
-        `HTTP ${response.status} ${response.statusText} at ${API_BASE_URL}/v2/cases/export.xls ${text ? `- ${text}` : ''}`,
-      );
-    }
-
-    return {
-      blob: await response.blob(),
-      fileName:
-        parseContentDispositionFileName(response.headers.get('content-disposition')) ??
-        'cases-registry.xls',
-    };
-  }
-
-  async exportCasesRegistryPdf(params?: CasesRegistryExportParams) {
-    const q = buildQuery(params ?? {});
-    const token = getAuthToken();
-    const response = await fetch(`${API_BASE_URL}/v2/cases/export.pdf${q}`, {
-      method: 'GET',
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-    });
-
-    if (!response.ok) {
-      const text = await extractResponseErrorMessage(response);
-      throw new Error(
-        `HTTP ${response.status} ${response.statusText} at ${API_BASE_URL}/v2/cases/export.pdf ${text ? `- ${text}` : ''}`,
-      );
-    }
-
-    return {
-      blob: await response.blob(),
-      fileName:
-        parseContentDispositionFileName(response.headers.get('content-disposition')) ??
-        'cases-registry.pdf',
-    };
-  }
-
-  async getCasesRegistryPrintHtml(params?: CasesRegistryExportParams) {
-    const q = buildQuery(params ?? {});
-    return this.request<string>(`/v2/cases/print${q}`);
+    return this.request<string>(`/v2/cases/print${q}`, { signal });
   }
 
   async bulkUpdateCases(payload: {
@@ -7959,10 +8025,11 @@ export class ApiService {
     inactivityRemindersEnabled?: boolean;
     inactivityRemindersDisabledReason?: string;
     isUnderControl?: boolean;
-  }) {
+  }, signal?: AbortSignal) {
     return this.request<{ updated: number; requested: number }>('/v2/cases/bulk-update', {
       method: 'POST',
       body: JSON.stringify(payload),
+      signal,
     });
   }
 
@@ -7982,7 +8049,7 @@ export class ApiService {
 
   async getCaseAccessRequests(options?: { signal?: AbortSignal }) {
     return this.request<ClientCaseAccessRequest[]>('/v2/cases/access-requests', {
-      signal: options?.signal,
+      signal: options?.signal, cache: 'no-store',
     });
   }
 
@@ -8132,8 +8199,8 @@ export class ApiService {
     date?: string | null;
     dueDate?: string | null;
     description?: string;
-  } = {}) {
-    return this.createFinancialWorkOrderDocument<ClientCaseWorkOrderInvoice>(caseId, 'invoice', payload);
+  } = {}, signal?: AbortSignal) {
+    return this.createFinancialWorkOrderDocument<ClientCaseWorkOrderInvoice>(caseId, 'invoice', payload, signal);
   }
 
   async createCaseWorkOrderAct(caseId: number, payload: {
@@ -8141,8 +8208,8 @@ export class ApiService {
     date?: string | null;
     title?: string;
     comment?: string;
-  } = {}) {
-    return this.createFinancialWorkOrderDocument<ClientCaseWorkOrderAct>(caseId, 'act', payload);
+  } = {}, signal?: AbortSignal) {
+    return this.createFinancialWorkOrderDocument<ClientCaseWorkOrderAct>(caseId, 'act', payload, signal);
   }
 
   async createCaseWorkOrderContract(caseId: number, payload: {
@@ -8153,24 +8220,30 @@ export class ApiService {
     isOpenEnded?: boolean | null;
     title?: string;
     description?: string;
-  } = {}) {
-    return this.createFinancialWorkOrderDocument<ClientCaseWorkOrderContract>(caseId, 'contract', payload);
+  } = {}, signal?: AbortSignal) {
+    return this.createFinancialWorkOrderDocument<ClientCaseWorkOrderContract>(caseId, 'contract', payload, signal);
   }
 
   private async createFinancialWorkOrderDocument<T extends ClientCaseWorkOrderInvoice | ClientCaseWorkOrderAct | ClientCaseWorkOrderContract>(
-    caseId: number, kind: 'invoice' | 'act' | 'contract', payload: object,
+    caseId: number, kind: 'invoice' | 'act' | 'contract', payload: object, signal?: AbortSignal,
   ): Promise<T> {
+    signal?.throwIfAborted();
+    const session = captureAuthSessionIdentity();
     const token = getAuthToken();
     const body = JSON.stringify(payload, Object.keys(payload).sort());
     // Keep the tab registry bounded even when a description is long. This is a
     // retry fingerprint; only the server's frozen source proves publication.
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body));
+    signal?.throwIfAborted();
+    assertAuthSessionIdentity(session);
     const fingerprint = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
     const attempt = beginCaseDocumentGeneration(JSON.stringify(['financial', API_BASE_URL, caseId, kind, fingerprint]), token);
     const saved = await this.request<T>(`/v2/cases/${caseId}/work-order/create-${kind}`, {
-      method: 'POST', body, headers: { 'X-Upload-Key': attempt.key }, expectedStatus: 201,
+      method: 'POST', body, headers: { 'X-Upload-Key': attempt.key }, expectedStatus: 201, signal,
       caseGenerationKey: attempt.key, caseUploadActorToken: token ?? undefined,
     });
+    signal?.throwIfAborted();
+    assertAuthSessionIdentity(session);
     const entityId = saved && typeof saved === 'object' ? (kind === 'invoice' && 'paymentId' in saved ? saved.paymentId
       : kind === 'act' && 'actId' in saved ? saved.actId : kind === 'contract' && 'contractId' in saved ? saved.contractId : null) : null;
     if (!saved || !Number.isSafeInteger(entityId) || entityId! <= 0
@@ -8216,31 +8289,43 @@ export class ApiService {
     );
   }
 
-  async createExternalWorkOrderApproval(caseId: number, payload: {
-    recipientName: string;
-    recipientEmail: string;
-    recipientType: 'client' | 'representative';
-    documentIds?: number[];
-    deliveryChannel?: 'email' | 'email_and_max';
-  }) {
+  async previewExternalWorkOrderApproval(caseId: number, payload: ExternalWorkOrderApprovalInput, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    return this.request<ExternalWorkOrderApprovalPreview>(
+      `/v2/cases/${caseId}/work-order/external-approval/preview`,
+      { method: 'POST', body: JSON.stringify(payload), signal, cache: 'no-store' },
+    );
+  }
+
+  async getExternalWorkOrderApprovalHistory(caseId: number, beforeVersion?: number, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const query = beforeVersion === undefined ? '' : `?beforeVersion=${beforeVersion}`;
+    return this.request<ExternalWorkOrderApprovalHistory>(
+      `/v2/cases/${caseId}/work-order/external-approval/history${query}`,
+      { signal, cache: 'no-store' },
+    );
+  }
+
+  async createExternalWorkOrderApproval(caseId: number, payload: ExternalWorkOrderApprovalInput & { expectedPreviewKey?: string }) {
     return this.request<ExternalWorkOrderApprovalStatus>(
       `/v2/cases/${caseId}/work-order/external-approval`,
       { method: 'POST', body: JSON.stringify(payload) },
     );
   }
 
-  async createPublicWorkOrderAttachmentGrant(publicId: string, attachmentPublicId: string, token: string) {
+  async createPublicWorkOrderAttachmentGrant(publicId: string, attachmentPublicId: string, token: string, signal?: AbortSignal) {
     return this.request<{ grantToken: string; expiresAt: string }>(
       `/public/work-order-approvals/${encodeURIComponent(publicId)}/attachments/${encodeURIComponent(attachmentPublicId)}/grant`,
       {
         method: 'POST',
         body: JSON.stringify({ token }),
         suppressAuthSessionExpired: true,
+        signal,
       },
     );
   }
 
-  async downloadPublicWorkOrderAttachment(publicId: string, attachmentPublicId: string, grantToken: string) {
+  async downloadPublicWorkOrderAttachment(publicId: string, attachmentPublicId: string, grantToken: string, signal?: AbortSignal) {
     const response = await fetch(
       `${API_BASE_URL}/public/work-order-approvals/${encodeURIComponent(publicId)}/attachments/${encodeURIComponent(attachmentPublicId)}/download`,
       {
@@ -8249,6 +8334,7 @@ export class ApiService {
         body: JSON.stringify({ grantToken }),
         cache: 'no-store',
         referrerPolicy: 'no-referrer',
+        signal,
       },
     );
     if (!response.ok) {
@@ -8258,17 +8344,21 @@ export class ApiService {
     return response.blob();
   }
 
-  async revokeExternalWorkOrderApproval(caseId: number) {
-    return this.request<void>(`/v2/cases/${caseId}/work-order/external-approval`, { method: 'DELETE' });
+  async revokeExternalWorkOrderApproval(caseId: number, expectedPublicId: string, signal?: AbortSignal) {
+    return this.request<void>(
+      `/v2/cases/${caseId}/work-order/external-approval?expectedPublicId=${encodeURIComponent(expectedPublicId)}`,
+      { method: 'DELETE', signal },
+    );
   }
 
-  async openPublicWorkOrderApproval(publicId: string, token: string) {
+  async openPublicWorkOrderApproval(publicId: string, token: string, signal?: AbortSignal) {
     return this.request<PublicWorkOrderApproval>(
       `/public/work-order-approvals/${encodeURIComponent(publicId)}/open`,
       {
         method: 'POST',
         body: JSON.stringify({ token }),
         suppressAuthSessionExpired: true,
+        signal,
       },
     );
   }
@@ -8276,15 +8366,16 @@ export class ApiService {
   async decidePublicWorkOrderApproval(publicId: string, payload: {
     token: string;
     otp: string;
-    decision: 'approved' | 'revision_requested';
+    decision: WorkOrderApprovalDecision;
     comment?: string;
-  }) {
+  }, signal?: AbortSignal) {
     return this.request<PublicWorkOrderApprovalDecision>(
       `/public/work-order-approvals/${encodeURIComponent(publicId)}/decision`,
       {
         method: 'POST',
         body: JSON.stringify(payload),
         suppressAuthSessionExpired: true,
+        signal,
       },
     );
   }
@@ -8415,17 +8506,19 @@ export class ApiService {
     });
   }
 
-  async getCaseWorkOrderPrintHtml(caseId: number) {
-    return this.request<string>(`/v2/cases/${caseId}/work-order/print`);
+  async getCaseWorkOrderPrintHtml(caseId: number, signal?: AbortSignal) {
+    return this.request<string>(`/v2/cases/${caseId}/work-order/print`, { signal, cache: 'no-store', expectedStatus: 200 });
   }
 
-  async generateCaseWorkOrderDocument(caseId: number) {
+  async generateCaseWorkOrderDocument(caseId: number, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const token = getAuthToken();
     const attempt = beginCaseDocumentGeneration(JSON.stringify(['work-order', API_BASE_URL, caseId]), token);
     const saved = await this.request<ClientCaseDocument>(`/v2/cases/${caseId}/work-order/generate-document`, {
       method: 'POST', headers: { 'X-Upload-Key': attempt.key }, expectedStatus: 201,
-      caseGenerationKey: attempt.key, caseUploadActorToken: token ?? undefined,
+      caseGenerationKey: attempt.key, caseUploadActorToken: token ?? undefined, signal,
     });
+    signal?.throwIfAborted();
     if (!saved || !Number.isSafeInteger(saved.id) || saved.id <= 0 || saved.clientCaseId !== caseId
       || !Number.isSafeInteger(saved.version) || saved.version <= 0 || !/^work-order-[1-9]\d*$/.test(saved.documentKey ?? '')
       || saved.documentType !== 'Заказ-наряд' || !['Подготовлен', 'Согласован'].includes(saved.status))
@@ -8434,9 +8527,9 @@ export class ApiService {
     return saved;
   }
 
-  async runCaseCourtSync(caseId: number, payload?: ClientCaseCourtSyncRunRequest) {
+  async runCaseCourtSync(caseId: number, payload?: ClientCaseCourtSyncRunRequest, signal?: AbortSignal) {
     return this.request<ClientCaseCourtSyncRun>(`/v2/cases/${caseId}/court-sync/run`, {
-      method: 'POST',
+      method: 'POST', signal,
       ...(payload ? { body: JSON.stringify(payload) } : {}),
     });
   }
@@ -8983,17 +9076,17 @@ export class ApiService {
     };
   }
 
-  async getElectronicSignatureConfiguration() {
-    return this.request<ElectronicSignatureConfigurationDto>('/electronic-signatures/configuration');
+  async getElectronicSignatureConfiguration(signal?: AbortSignal) {
+    return this.request<ElectronicSignatureConfigurationDto>('/electronic-signatures/configuration', { signal });
   }
 
-  async getElectronicSignatureRecipients(clientId: number) {
+  async getElectronicSignatureRecipients(clientId: number, signal?: AbortSignal) {
     const query = buildQuery({ clientId });
-    return this.request<ElectronicSignatureRecipientDto[]>(`/electronic-signatures/recipients${query}`);
+    return this.request<ElectronicSignatureRecipientDto[]>(`/electronic-signatures/recipients${query}`, { signal });
   }
 
-  async getElectronicSignatureHistory(documentType: 'invoice' | 'act' | 'contract', documentId: number) {
-    return this.request<ElectronicSignatureEnvelopeDto[]>(`/electronic-signatures/financial-documents/${documentType}/${documentId}`);
+  async getElectronicSignatureHistory(documentType: 'invoice' | 'act' | 'contract', documentId: number, signal?: AbortSignal) {
+    return this.request<ElectronicSignatureEnvelopeDto[]>(`/electronic-signatures/financial-documents/${documentType}/${documentId}`, { signal, cache: 'no-store' });
   }
 
   async prepareElectronicSignatureEnvelope(
@@ -9011,6 +9104,7 @@ export class ApiService {
       powerOfAttorneyReference?: string;
       confirmSnapshotAndSigners: boolean;
     },
+    signal?: AbortSignal,
   ) {
     const form = new FormData();
     form.append('file', pdf, `${documentType}-${documentId}.pdf`);
@@ -9025,21 +9119,23 @@ export class ApiService {
     if (payload.powerOfAttorneyReference) form.append('powerOfAttorneyReference', payload.powerOfAttorneyReference);
     return this.request<ElectronicSignatureEnvelopeDto>(
       `/electronic-signatures/financial-documents/${documentType}/${documentId}/prepare`,
-      { method: 'POST', body: form },
+      { method: 'POST', body: form, signal, expectedStatus: 200 },
     );
   }
 
-  async cancelElectronicSignatureEnvelope(publicId: string, reason?: string) {
+  async cancelElectronicSignatureEnvelope(publicId: string, reason?: string, signal?: AbortSignal) {
     return this.request<ElectronicSignatureEnvelopeDto>(`/electronic-signatures/${publicId}/cancel`, {
       method: 'POST',
       body: JSON.stringify({ reason: reason?.trim() || null }),
+      signal,
     });
   }
 
-  async downloadElectronicSignatureEvidencePackage(publicId: string) {
+  async downloadElectronicSignatureEvidencePackage(publicId: string, signal?: AbortSignal) {
     const token = getAuthToken();
     const response = await fetch(`${API_BASE_URL}/electronic-signatures/${encodeURIComponent(publicId)}/evidence-package`, {
       method: 'GET',
+      signal,
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     });
     if (!response.ok) {
@@ -9052,7 +9148,8 @@ export class ApiService {
     };
   }
 
-  async uploadCaseDocument(caseId: number, file: File, payload?: { documentType?: string; status?: string; documentKey?: string }) {
+  async uploadCaseDocument(caseId: number, file: File,
+    payload?: { documentType?: string; status?: string; documentKey?: string; caseFolderBindingVersion?: string }) {
     const form = new FormData();
     form.append('file', file);
     if (payload?.documentType) {
@@ -9064,34 +9161,30 @@ export class ApiService {
     if (payload?.documentKey) {
       form.append('documentKey', payload.documentKey);
     }
-
-    const attempt = beginCaseDocumentUpload(JSON.stringify(['case', API_BASE_URL, caseId, payload?.documentKey ?? '',
-      payload?.documentType?.trim() || 'Документ', payload?.status?.trim() || 'Подготовлен']), file, getAuthToken());
-    let saved: ClientCaseDocument;
-    try {
-      saved = await this.request<ClientCaseDocument>(`/v2/cases/${caseId}/documents`, {
-        method: 'POST', body: form, headers: { 'X-Upload-Key': attempt.key },
-      });
-    } catch (error) {
-      const recovered = await this.recoverCaseDocumentUpload(caseId, attempt.key, file, error, {
-        documentKey: payload?.documentKey?.trim() || null,
-        documentType: payload?.documentType?.trim() || 'Документ', status: payload?.status?.trim() || 'Подготовлен',
-      });
-      if (!recovered) throw error;
-      saved = recovered;
+    const bindingVersion = payload?.caseFolderBindingVersion?.toLowerCase();
+    if (bindingVersion !== undefined) {
+      if (!isCaseFolderBindingVersion(bindingVersion)) throw new Error('Откройте папку дела заново перед загрузкой.');
+      form.append('caseFolderBindingVersion', bindingVersion);
     }
-    confirmCaseDocumentUpload(attempt);
-    return saved;
+    const attempt = beginCaseDocumentUpload(JSON.stringify([bindingVersion ? 'case-folder' : 'case', API_BASE_URL, caseId, payload?.documentKey ?? '',
+      payload?.documentType?.trim() || 'Документ', payload?.status?.trim() || 'Подготовлен', ...(bindingVersion ? [bindingVersion] : [])]), file, getAuthToken());
+    return this.submitCaseDocumentUpload(`/v2/cases/${caseId}/documents`, form, attempt, file, caseId, {
+      documentKey: payload?.documentKey?.trim() || null,
+      documentType: payload?.documentType?.trim() || 'Документ', status: payload?.status?.trim() || 'Подготовлен',
+      caseFolderBindingVersion: bindingVersion,
+    });
   }
 
   async retireCaseDocumentUpload(caseId: number, uploadKey: string, signal?: AbortSignal,
     requestToken: string | null = getAuthToken()): Promise<CaseDocumentUploadState> {
     if (!Number.isSafeInteger(caseId) || caseId <= 0 || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(uploadKey))
       throw new Error('Некорректный идентификатор попытки загрузки.');
+    const session = captureAuthSessionIdentity();
     const guard = () => {
       if (signal?.aborted) throw new DOMException('Запрос отменён.', 'AbortError');
       if (!isCaseDocumentUploadActorCurrent(requestToken, getAuthToken()))
         throw new ApiHttpFailure(403, 'HTTP 403: сессия изменилась. Обновите состояние загрузок.');
+      assertAuthSessionIdentity(session);
     };
     guard();
     const perform = async <T>(path: string, method: 'POST' | 'GET', timeoutMs: number): Promise<T> => {
@@ -9144,37 +9237,47 @@ export class ApiService {
 
   async getPendingCaseDocumentUploads(caseId: number, after?: string | null, signal?: AbortSignal)
     : Promise<CaseDocumentUploadPage & { localPublicationConfirmed?: boolean }> {
+    const session = captureAuthSessionIdentity();
     const requestToken = getAuthToken();
+    const requireCurrentToken = () => {
+      assertAuthSessionIdentity(session);
+      const token = getAuthToken();
+      if (requestToken !== token && !isCaseDocumentUploadActorCurrent(requestToken, token))
+        throw new ApiHttpFailure(403, 'HTTP 403: сессия изменилась. Обновите состояние загрузок.');
+      return token;
+    };
     const query = new URLSearchParams();
     if (after != null) query.set('after', after);
     const page = await this.request<CaseDocumentUploadPage>(`/v2/cases/${caseId}/documents/uploads/pending${query.size ? `?${query}` : ''}`,
       { signal, cache: 'no-store' });
-    if (requestToken !== getAuthToken() && !isCaseDocumentUploadActorCurrent(requestToken, getAuthToken()))
-      throw new ApiHttpFailure(403, 'HTTP 403: сессия изменилась. Обновите состояние загрузок.');
-    if (!signal?.aborted) confirmPublishedCaseDocumentUploads(caseId, API_BASE_URL, page.items, requestToken, getAuthToken());
-    let localPublicationConfirmed = false;
-    if (after == null && !signal?.aborted) {
+    let currentToken = requireCurrentToken();
+    if (signal?.aborted) return page;
+    const exactReceipts = new Map<string, CaseDocumentUploadState>();
+    if (after == null) {
       const keys = getUnconfirmedCaseDocumentUploadKeys(caseId, API_BASE_URL, requestToken, page.items.map((item) => item.uploadKey));
       // The registry contains at most 64 attempts. Read at most two bounded
       // batches, never upload again or turn discovery into published history.
       for (let offset = 0; offset < keys.length; offset += 50) {
-        if (signal?.aborted) return page;
-        if (requestToken !== getAuthToken() && !isCaseDocumentUploadActorCurrent(requestToken, getAuthToken()))
-          throw new ApiHttpFailure(403, 'HTTP 403: сессия изменилась. Обновите состояние загрузок.');
         const batch = keys.slice(offset, offset + 50);
         const requested = new Set(batch);
         const receipts = await this.getCaseDocumentUploadStates(caseId, batch, signal);
+        currentToken = requireCurrentToken();
         if (signal?.aborted) return page;
-        if (requestToken !== getAuthToken() && !isCaseDocumentUploadActorCurrent(requestToken, getAuthToken()))
-          throw new ApiHttpFailure(403, 'HTTP 403: сессия изменилась. Обновите состояние загрузок.');
         for (const receipt of receipts) {
           if (typeof receipt.uploadKey !== 'string' || !requested.has(receipt.uploadKey.toLowerCase())
             || receipt.status !== 'uploaded' || !receipt.sha256?.match(/^[a-f0-9]{64}$/i)
             || typeof receipt.documentKey !== 'string' || !receipt.documentKey.trim()) continue;
-          if (confirmCompletedCaseDocumentUpload(caseId, API_BASE_URL, receipt, requestToken, getAuthToken()))
-            localPublicationConfirmed = true;
+          exactReceipts.set(receipt.uploadKey.toLowerCase(), receipt);
         }
       }
+    }
+    // A later read can fail before the caller sees publication proof. Preserve
+    // every local retry identity until the full discovery result can be returned.
+    confirmPublishedCaseDocumentUploads(caseId, API_BASE_URL, page.items, requestToken, currentToken);
+    let localPublicationConfirmed = false;
+    for (const receipt of exactReceipts.values()) {
+      if (confirmCompletedCaseDocumentUpload(caseId, API_BASE_URL, receipt, requestToken, currentToken))
+        localPublicationConfirmed = true;
     }
     if (localPublicationConfirmed) return { ...page, localPublicationConfirmed: true };
     return page;
@@ -9197,29 +9300,54 @@ export class ApiService {
     return states;
   }
 
-  private async recoverCaseDocumentUpload(caseId: number | undefined, uploadKey: string, file: File, error: unknown,
-    expected: { documentKey: string | null; documentType: string; status: string } | null) {
-    // A definitive rejection must never turn into success for an earlier file
-    // with the same browser metadata. Unknown outcomes require an exact byte proof.
-    if (!caseId || !expected || file.size > 25 * 1024 * 1024 || (error instanceof ApiHttpFailure && error.status < 500)) return null;
-    const controller = new AbortController();
-    const timeout = globalThis.setTimeout(() => controller.abort(), 5000);
+  private async recoverCaseDocumentUpload(caseId: number, uploadKey: string, file: File,
+    expected: CaseDocumentUploadProof, session: AuthSessionIdentity, signal: AbortSignal) {
+    const states = await this.getCaseDocumentUploadStates(caseId, [uploadKey], signal);
+    signal.throwIfAborted();
+    assertAuthSessionIdentity(session);
+    if (!Array.isArray(states) || states.length !== 1) return null;
+    const [state] = states;
+    if (state?.uploadKey?.toLowerCase() !== uploadKey.toLowerCase() || state.status !== 'uploaded'
+      || state.generation != null || !state.documentId || !state.version || !state.sha256?.match(/^[a-f0-9]{64}$/i)) return null;
+    if (state.requestedDocumentKey !== expected.documentKey || state.documentType !== expected.documentType
+      || state.requestedStatus !== expected.status || state.fileName !== file.name
+      || state.caseFolderBindingVersion?.toLowerCase() !== expected.caseFolderBindingVersion
+      || state.contentType !== (file.type.trim() || 'application/octet-stream') || !state.documentKey) return null;
+    const bytes = await file.arrayBuffer();
+    signal.throwIfAborted();
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    const sha = Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, '0')).join('');
+    if (signal.aborted || sha !== state.sha256.toLowerCase()) return null;
+    assertAuthSessionIdentity(session);
+    const document = await this.getCaseDocument(state.documentId, signal);
+    return document.id === state.documentId && document.clientCaseId === caseId
+      && document.documentKey === state.documentKey && document.version === state.version && document.sizeBytes === file.size ? document : null;
+  }
+
+  private async submitCaseDocumentUpload(endpoint: string, form: FormData,
+    attempt: ReturnType<typeof beginCaseDocumentUpload>, file: File, caseId: number | undefined,
+    expected: CaseDocumentUploadProof | null) {
+    const session = captureAuthSessionIdentity();
+    let saved: ClientCaseDocument;
     try {
-      const states = await this.getCaseDocumentUploadStates(caseId, [uploadKey], controller.signal);
-      if (!Array.isArray(states)) return null;
-      const state = states.find((item) => item.uploadKey.toLowerCase() === uploadKey.toLowerCase());
-      if (state?.status !== 'uploaded' || state.generation != null || !state.documentId || !state.version || !state.sha256?.match(/^[a-f0-9]{64}$/i)) return null;
-      if (state.requestedDocumentKey !== expected.documentKey || state.documentType !== expected.documentType
-        || state.requestedStatus !== expected.status || state.fileName !== file.name
-        || state.contentType !== (file.type.trim() || 'application/octet-stream') || !state.documentKey) return null;
-      const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
-      const sha = Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, '0')).join('');
-      if (controller.signal.aborted || sha !== state.sha256.toLowerCase()) return null;
-      const document = await this.getCaseDocument(state.documentId, controller.signal);
-      return document.id === state.documentId && document.clientCaseId === caseId
-        && document.documentKey === state.documentKey && document.version === state.version && document.sizeBytes === file.size ? document : null;
-    } catch { return null; } // Retain the original error and unresolved identity if status/receipt cannot be proved.
-    finally { globalThis.clearTimeout(timeout); }
+      saved = await awaitAbortableRequest(new AbortController(), (signal) =>
+        this.request<ClientCaseDocument>(endpoint, { method: 'POST', body: form, headers: { 'X-Upload-Key': attempt.key }, signal }),
+        CASE_DOCUMENT_UPLOAD_TIMEOUT_MS, CASE_DOCUMENT_UPLOAD_TIMEOUT_MESSAGE);
+    } catch (error) {
+      assertAuthSessionIdentity(session);
+      // An uncertain outcome needs exact proof. A definitive rejection retains the attempt.
+      if (!caseId || !expected || file.size > 25 * 1024 * 1024 || (error instanceof ApiHttpFailure && error.status < 500)) throw error;
+      const recovered = await awaitAbortableRequest(new AbortController(),
+        (signal) => this.recoverCaseDocumentUpload(caseId, attempt.key, file, expected, session, signal),
+        5_000, 'Истекло время проверки результата загрузки.',
+      ).catch(() => null);
+      assertAuthSessionIdentity(session);
+      if (!recovered) throw error;
+      saved = recovered;
+    }
+    assertAuthSessionIdentity(session);
+    confirmCaseDocumentUpload(attempt);
+    return saved;
   }
 
   async uploadCaseDocumentVersion(documentId: number, file: File,
@@ -9235,24 +9363,14 @@ export class ApiService {
 
     const attempt = beginCaseDocumentUpload(JSON.stringify(['version', API_BASE_URL, documentId,
       payload?.documentType?.trim() ?? '', payload?.status?.trim() ?? '']), file, getAuthToken());
-    let saved: ClientCaseDocument;
-    try {
-      saved = await this.request<ClientCaseDocument>(`/case-documents/${documentId}/versions`, {
-        method: 'POST', body: form, headers: { 'X-Upload-Key': attempt.key },
-      });
-    } catch (error) {
-      const recovered = await this.recoverCaseDocumentUpload(payload?.clientCaseId, attempt.key, file, error,
-        payload?.documentKey && payload.documentType && payload.status ? {
-          documentKey: payload.documentKey.trim(), documentType: payload.documentType.trim(), status: payload.status.trim(),
-        } : null);
-      if (!recovered) throw error;
-      saved = recovered;
-    }
-    confirmCaseDocumentUpload(attempt);
-    return saved;
+    return this.submitCaseDocumentUpload(`/case-documents/${documentId}/versions`, form, attempt, file, payload?.clientCaseId,
+      payload?.documentKey && payload.documentType && payload.status ? {
+        documentKey: payload.documentKey.trim(), documentType: payload.documentType.trim(), status: payload.status.trim(),
+      } : null);
   }
 
-  async generateCaseDocumentTemplate(caseId: number, payload: { templateKey?: string; documentType?: string; status?: string }) {
+  async generateCaseDocumentTemplate(caseId: number, payload: { templateKey?: string; documentType?: string; status?: string }, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const normalized = {
       templateKey: payload.templateKey?.trim() || undefined,
       documentType: payload.documentType?.trim() || undefined,
@@ -9263,8 +9381,9 @@ export class ApiService {
       normalized.templateKey ?? '', normalized.documentType ?? '', normalized.status]), token);
     const saved = await this.request<ClientCaseDocument>(`/v2/cases/${caseId}/documents/generate-template`, {
       method: 'POST', body: JSON.stringify(normalized), headers: { 'X-Upload-Key': attempt.key },
-      expectedStatus: 201, caseGenerationKey: attempt.key, caseUploadActorToken: token ?? undefined,
+      expectedStatus: 201, caseGenerationKey: attempt.key, caseUploadActorToken: token ?? undefined, signal,
     });
+    signal?.throwIfAborted();
     if (!saved || !Number.isSafeInteger(saved.id) || saved.id <= 0 || saved.clientCaseId !== caseId
       || !Number.isSafeInteger(saved.version) || saved.version <= 0 || !saved.documentKey?.startsWith('template-')
       || saved.status !== normalized.status || (normalized.documentType && saved.documentType !== normalized.documentType))
@@ -10953,8 +11072,12 @@ import type {
   ClientCaseWorkOrderContract,
   ClientCaseWorkOrderInvoice,
   ExternalWorkOrderApprovalStatus,
+  ExternalWorkOrderApprovalInput,
+  ExternalWorkOrderApprovalPreview,
+  ExternalWorkOrderApprovalHistory,
   PublicWorkOrderApproval,
   PublicWorkOrderApprovalDecision,
+  WorkOrderApprovalDecision,
   AccountSuggestion,
   SummaryStats,
   PeriodKey,

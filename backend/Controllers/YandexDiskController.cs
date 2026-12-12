@@ -52,6 +52,24 @@ public sealed class YandexDiskController : ControllerBase
         return Ok(result);
     }
 
+    [HttpGet("connections/{id}/capacity")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<YandexDiskCapacityDto>> GetCapacity(string id, CancellationToken ct)
+    {
+        var forbidden = await RequirePermissionAsync(permission => permission.CanView, ct);
+        if (forbidden is not null) return forbidden;
+
+        var result = await ExecuteAsync(async () =>
+        {
+            var capacity = await _service.GetCapacityAsync(id, ct);
+            return new YandexDiskCapacityDto(
+                capacity.TotalBytes, Math.Max(0, capacity.TotalBytes - capacity.UsedBytes), DateTimeOffset.UtcNow);
+        });
+
+        forbidden = await RequirePermissionAsync(permission => permission.CanView, ct);
+        return forbidden is null ? result : forbidden;
+    }
+
     [HttpPut("connections")]
     public async Task<ActionResult<YandexDiskConnectionDto>> UpsertConnection(
         [FromBody] UpsertYandexDiskConnectionRequest request,
@@ -67,7 +85,7 @@ public sealed class YandexDiskController : ControllerBase
             await AddAuditAsync(
                 isNew ? "ConnectionCreated" : "ConnectionUpdated",
                 isNew ? "Создано подключение Я.Диска." : "Обновлено подключение Я.Диска.",
-                new { value.Id, value.Name, value.RootPath, value.IsEnabled, value.IsConfigured, request.ClearToken },
+                new { value.Id, value.Name, value.RootPath, value.IsEnabled, value.IsReadOnly, value.IsConfigured, request.ClearToken },
                 ct);
         }
 
@@ -957,6 +975,9 @@ public sealed class YandexDiskController : ControllerBase
 
     private static ActionResult MapError(YandexDiskOperationException ex)
     {
+        if (ex.ArchiveReadOnly)
+            return new ObjectResult(ex.Message) { StatusCode = StatusCodes.Status403Forbidden };
+
         if (ex.StatusCode >= 400 && ex.StatusCode < 500)
         {
             return new BadRequestObjectResult(ex.Message);

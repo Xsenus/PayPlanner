@@ -92,6 +92,18 @@ public sealed partial class StorageObjectService(
 
         var normalizedIdempotency = request.IdempotencyKey.Trim();
         var operationKey = BuildOperationKey(normalizedIdempotency, "commit");
+        var caseIntent = request.DataClass == "case-document" && request.OwnerType == "case-document"
+            ? ManagedCaseDocumentUploadService.ParseIntent(request.ProductContextJson) : null;
+        var caseFolder = caseIntent?.CaseFolder;
+        if (caseFolder is not null && (!checkUploadCapacity || !ManagedCaseDocumentUploadService.IsValidResumeIntent(caseIntent)
+            || caseIntent!.DocumentId != null || request.OwnerId != $"upload:case:{caseIntent.CaseId}:{caseIntent.ActorId}:{caseIntent.UploadKey:N}"
+            || normalizedIdempotency != $"case-document:{caseIntent.CaseId}:{caseIntent.ActorId}:{caseIntent.UploadKey:N}"
+            || request.CreatedByUserId != caseIntent.ActorId || request.ExpectedSizeBytes != caseIntent.SizeBytes
+            || request.ExpectedSha256 != caseIntent.Sha256 || request.LogicalName != caseIntent.FileName || request.ContentType != caseIntent.ContentType
+            || !writeProviderKeys.Contains("local") || !writeProviderKeys.Contains("yandex-disk")
+            || options.CurrentValue.ProviderConnections.GetValueOrDefault("yandex-disk")?.Trim() != caseFolder.Location.ConnectionId
+            || !await caseFolder.CurrentBinding(db, caseIntent.CaseId).AnyAsync(cancellationToken)))
+            return new(Guid.Empty, 0, "failed", 0, policy.RequiredCopies, policy.PolicyVersion, "The exact case folder is unavailable.");
         var replay = await ReplayAsync();
         if (replay is not null) return replay;
 
@@ -155,13 +167,12 @@ public sealed partial class StorageObjectService(
 
         var objectId = Guid.NewGuid();
         const long generationNumberNew = 1;
-        var safeName = SanitizeName(request.LogicalName);
-        var relativeLocator = $"{SanitizeSegment(request.DataClass)}/{objectId:N}/{generationNumberNew}/{safeName}";
+        var relativeLocator = GetInitialLocalLocator(request.DataClass, objectId, request.LogicalName);
         StorageUploadCapacityReservations.Ticket? reservation = null;
         if (checkUploadCapacity)
         {
             var (ticket, error) = await StorageUploadCapacityReservations.PrepareAsync(db, providers, options,
-                policy, request, BuildOperationKey(normalizedIdempotency, "capacity"), objectId, relativeLocator, cancellationToken);
+                policy, request, BuildOperationKey(normalizedIdempotency, "capacity"), objectId, relativeLocator, cancellationToken, caseFolder);
             if (ticket is null)
                 return new(Guid.Empty, 0, "failed", 0, policy.RequiredCopies, policy.PolicyVersion, error);
             reservation = ticket;
@@ -217,7 +228,7 @@ public sealed partial class StorageObjectService(
                 return new(Guid.Empty, 0, "failed", 0, policy.RequiredCopies, policy.PolicyVersion,
                     "Storage upload policy changed; retry with the same key.");
             var (verified, error) = await StorageUploadCapacityReservations.PrepareAsync(db, providers, options,
-                currentPolicy, request, reservation.Key, objectId, relativeLocator, cancellationToken);
+                currentPolicy, request, reservation.Key, objectId, relativeLocator, cancellationToken, caseFolder);
             if (verified is null || verified.BindingHash != reservation.BindingHash)
                 return new(Guid.Empty, 0, "failed", 0, policy.RequiredCopies, policy.PolicyVersion, error);
         }
@@ -294,8 +305,16 @@ public sealed partial class StorageObjectService(
             var connectionId = reservation is null
                 ? options.CurrentValue.ProviderConnections.GetValueOrDefault(providerKey)
                 : reservation.Connections.GetValueOrDefault(providerKey);
-            var targetLocator = reservation is null ? BuildConnectedLocator(providerKey, relativeLocator)
+            var replicaOperationId = Guid.NewGuid();
+            var scoped = caseFolder is not null && string.Equals(providerKey, "yandex-disk", StringComparison.OrdinalIgnoreCase);
+            var targetLocator = scoped ? CaseFolderReplicaPlan.LocatorFor(caseFolder!.Location.ConnectionId, replicaOperationId)
+                : reservation is null ? BuildConnectedLocator(providerKey, relativeLocator)
                 : $"{connectionId}/{relativeLocator}";
+            var payload = scoped
+                ? JsonSerializer.Serialize(new CaseFolderReplicaPlan(targetLocator, "local", relativeLocator,
+                    caseIntent!.CaseId, caseIntent.ActorId, caseIntent.UploadKey, caseFolder!.BindingVersion,
+                    caseFolder.Location, generation.SizeBytes, generation.Sha256), JsonOptions)
+                : JsonSerializer.Serialize(new StorageOperationPayload(targetLocator, "local", relativeLocator), JsonOptions);
             generation.Replicas.Add(new StorageReplica
             {
                 ProviderKey = providerKey,
@@ -309,13 +328,14 @@ public sealed partial class StorageObjectService(
             });
             storageObject.Operations.Add(new StorageOperation
             {
+                Id = replicaOperationId,
                 StorageObjectGeneration = generation,
-                OperationType = StorageOperationTypes.Replicate,
+                OperationType = scoped ? StorageOperationTypes.ReplicateCaseFolder : StorageOperationTypes.Replicate,
                 Status = StorageOperationStatuses.Pending,
                 IdempotencyKey = BuildOperationKey(normalizedIdempotency, providerKey),
                 ProviderKey = providerKey,
                 ConnectionId = connectionId,
-                PayloadJson = JsonSerializer.Serialize(new StorageOperationPayload(targetLocator, "local", relativeLocator), JsonOptions),
+                PayloadJson = payload,
                 NextAttemptAt = now,
                 CreatedAt = now,
                 UpdatedAt = now,
@@ -345,6 +365,12 @@ public sealed partial class StorageObjectService(
             {
                 await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
                 await StorageUploadCapacityReservations.ReleaseForPublicationAsync(db, reservation, cancellationToken);
+                if (caseFolder is not null && await caseFolder.CurrentBinding(db, caseIntent!.CaseId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(b => b.Version, b => b.Version), cancellationToken) != 1)
+                {
+                    DetachProposed();
+                    return new(Guid.Empty, 0, "failed", 0, policy.RequiredCopies, policy.PolicyVersion, "The case folder changed before the upload was recorded.");
+                }
                 await db.SaveChangesAsync(cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
             }
@@ -421,7 +447,7 @@ public sealed partial class StorageObjectService(
             .SingleOrDefaultAsync(r => r.IdempotencyKey == key && r.ResourceKey == resource, ct);
         if (row is null || row.Status != StorageCapacityReservationStatuses.Pending || row.BindingHash != binding
             || row.Bytes != size || row.ProductContextJson != request.ProductContextJson || row.ObjectId == Guid.Empty
-            || row.LocalLocator != $"{SanitizeSegment(request.DataClass)}/{row.ObjectId:N}/1/{SanitizeName(request.LogicalName)}") return null;
+            || row.LocalLocator != GetInitialLocalLocator(request.DataClass, row.ObjectId, request.LogicalName)) return null;
         async Task<bool> StillReservedAsync()
         {
             var currentPolicy = policies.Evaluate(request.DataClass);
@@ -491,7 +517,7 @@ public sealed partial class StorageObjectService(
         var ranking = policy.ReadProviders.Select((key, index) => (key, index))
             .ToDictionary(item => item.key, item => item.index, StringComparer.OrdinalIgnoreCase);
         var replicas = generation.Replicas
-            .Where(item => item.Status == StorageReplicaStatuses.Available)
+            .Where(item => item.Status == StorageReplicaStatuses.Available && !CaseFolderReplicaPlan.IsScopedLocator(item.Locator))
             .OrderBy(item => ranking.GetValueOrDefault(item.ProviderKey, int.MaxValue))
             .ThenByDescending(item => item.LastVerifiedAt)
             .ToArray();
@@ -621,6 +647,10 @@ public sealed partial class StorageObjectService(
 
     private static FileStream CreateVerifiedReadSpool(Guid objectId)
     {
+        var directory = Path.GetTempPath();
+        // A verified read may be interrupted before disposal. The kernel reclaims an unnamed
+        // file when the child exits, even if the read was handed to another handler in the API.
+        if (LinuxLocalCopy.TryOpenPrivateSpool(directory) is { } anonymous) return anonymous;
         var settings = new FileStreamOptions
         {
             Mode = FileMode.CreateNew,
@@ -630,7 +660,7 @@ public sealed partial class StorageObjectService(
             Options = FileOptions.Asynchronous | FileOptions.SequentialScan | FileOptions.DeleteOnClose
         };
         if (!OperatingSystem.IsWindows()) settings.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        return new FileStream(Path.Combine(Path.GetTempPath(), $"pp_verified_read_{objectId:N}_{Guid.NewGuid():N}.tmp"), settings);
+        return new FileStream(Path.Combine(directory, $"pp_verified_read_{objectId:N}_{Guid.NewGuid():N}.tmp"), settings);
     }
 
     public async Task<bool> DeleteAsync(Guid objectId, int? deletedByUserId, string? reason, CancellationToken cancellationToken)
@@ -681,6 +711,8 @@ public sealed partial class StorageObjectService(
         var physicalDeleteAt = policy.RetentionDays is { } days ? now.AddDays(days) : now;
         foreach (var replica in replicas)
         {
+            // The tombstone hides the object. Physical cleanup of a bound folder needs separate authority.
+            if (CaseFolderReplicaPlan.IsScopedLocator(replica.Locator)) continue;
             await db.StorageReplicas.Where(item => item.Id == replica.Id).ExecuteUpdateAsync(setters => setters
                 .SetProperty(item => item.Status, StorageReplicaStatuses.DeletePending)
                 .SetProperty(item => item.UpdatedAt, now), cancellationToken);
@@ -731,7 +763,7 @@ public sealed partial class StorageObjectService(
         return $"{connectionId.Trim()}/{relativeLocator}";
     }
 
-    private static string BuildOperationKey(string idempotencyKey, string suffix)
+    internal static string BuildOperationKey(string idempotencyKey, string suffix)
     {
         var value = $"write:{idempotencyKey}:{suffix}";
         return value.Length <= 160 ? value : $"write:{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value))).ToLowerInvariant()}:{suffix}"[..160];
@@ -739,6 +771,9 @@ public sealed partial class StorageObjectService(
 
     public static string GetCommitOperationKey(string idempotencyKey) => BuildOperationKey(idempotencyKey.Trim(), "commit");
     public static string GetCapacityReservationKey(string idempotencyKey) => BuildOperationKey(idempotencyKey.Trim(), "capacity");
+
+    internal static string GetInitialLocalLocator(string dataClass, Guid objectId, string logicalName)
+        => $"{SanitizeSegment(dataClass)}/{objectId:N}/1/{SanitizeName(logicalName)}";
 
     private static string SanitizeName(string name)
     {

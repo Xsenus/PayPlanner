@@ -308,6 +308,92 @@ public partial class NotificationServiceTests
             NotificationDeliveryPresentation.ResolveError(legacyDelivery));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SmsDeliveryLog_MasksRecipientsAndFiltersByDisplayedStatus(bool postgres)
+    {
+        await using var template = postgres ? new PostgreSqlModelTemplate() : null;
+        if (template is not null) await template.InitializeAsync();
+        await using var lease = template is not null ? await template.CreateDatabaseAsync() : null;
+        await using PaymentContext db = postgres
+            ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+                .UseNpgsql(lease!.ConnectionString).Options)
+            : await CreateContextAsync();
+        var viewer = await CreateUserAsync(db, "sms-journal-viewer@example.test");
+        db.RolePermissions.Add(new RolePermission
+        {
+            RoleId = viewer.RoleId,
+            Section = RolePermissionCatalog.Notifications,
+            CanView = true,
+            CanEdit = false
+        });
+        await db.SaveChangesAsync();
+        const string validAddress = "+79991234567";
+        const string legacyAddress = "legacy unparsed address";
+        var valid = await CreateSmsDeliveryAsync(db, validAddress, NotificationDeliveryStatus.Sent, DateTime.UtcNow);
+        var legacy = await CreateSmsDeliveryAsync(db, legacyAddress, NotificationDeliveryStatus.Failed, DateTime.UtcNow);
+        valid.ProviderKey = "smsru";
+        valid.ProviderMessageId = "verified-receipt";
+        valid.ProviderStatus = SmsProviderMessageStatuses.Accepted;
+        legacy.Status = NotificationDeliveryStatus.Sent;
+        legacy.ProviderKey = "smsru";
+        legacy.ProviderMessageId = " ";
+        legacy.ProviderStatus = SmsProviderMessageStatuses.Accepted;
+        await db.SaveChangesAsync();
+        var controller = new NotificationsController(db, null!, null!, null!)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity([
+                        new Claim(ClaimTypes.NameIdentifier, viewer.Id.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                    ], "fixture"))
+                }
+            }
+        };
+
+        var action = await controller.GetDeliveries(NotificationChannels.Sms, status: null);
+        var response = Assert.IsType<OkObjectResult>(action.Result);
+        var page = Assert.IsType<PagedResponse<NotificationDeliveryDto>>(response.Value);
+        Assert.Equal(2, page.Total);
+        Assert.Equal(SmsProviderMessageStatuses.Accepted, Assert.Single(page.Items, item => item.Id == valid.Id).ProviderStatus);
+        Assert.Equal(SmsProviderMessageStatuses.Unknown, Assert.Single(page.Items, item => item.Id == legacy.Id).ProviderStatus);
+        Assert.Equal("SMS-номер •••• 4567", Assert.Single(page.Items, item => item.Id == valid.Id).RecipientAddress);
+        Assert.Equal("SMS-номер", Assert.Single(page.Items, item => item.Id == legacy.Id).RecipientAddress);
+        Assert.Equal(validAddress, await db.NotificationDeliveries.Where(item => item.Id == valid.Id)
+            .Select(item => item.RecipientAddress).SingleAsync());
+        Assert.Equal(legacyAddress, await db.NotificationDeliveries.Where(item => item.Id == legacy.Id)
+            .Select(item => item.RecipientAddress).SingleAsync());
+
+        var failed = await CreateSmsDeliveryAsync(db, validAddress, NotificationDeliveryStatus.Failed, DateTime.UtcNow);
+        var lost = await CreateSmsDeliveryAsync(db, validAddress, NotificationDeliveryStatus.Failed, DateTime.UtcNow);
+        lost.ProviderKey = "smsru";
+        lost.ProviderStatus = SmsProviderMessageStatuses.Unknown;
+        await db.SaveChangesAsync();
+
+        async Task<PagedResponse<NotificationDeliveryDto>> ReadStatusAsync(string status, int pageNumber = 1)
+        {
+            var result = await controller.GetDeliveries(NotificationChannels.Sms, status, pageNumber, pageSize: 1);
+            return Assert.IsType<PagedResponse<NotificationDeliveryDto>>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        }
+
+        var sentPage = await ReadStatusAsync(NotificationDeliveryStatus.Sent);
+        Assert.Equal(1, sentPage.Total);
+        Assert.Equal(valid.Id, Assert.Single(sentPage.Items).Id);
+        var failedPage = await ReadStatusAsync(NotificationDeliveryStatus.Failed);
+        Assert.Equal(1, failedPage.Total);
+        Assert.Equal(failed.Id, Assert.Single(failedPage.Items).Id);
+        var firstUnknownPage = await ReadStatusAsync(SmsProviderMessageStatuses.Unknown);
+        var secondUnknownPage = await ReadStatusAsync(SmsProviderMessageStatuses.Unknown, pageNumber: 2);
+        Assert.Equal(2, firstUnknownPage.Total);
+        Assert.Equal(firstUnknownPage.Total, secondUnknownPage.Total);
+        Assert.Equal(lost.Id, Assert.Single(firstUnknownPage.Items).Id);
+        Assert.Equal(legacy.Id, Assert.Single(secondUnknownPage.Items).Id);
+        Assert.Equal(SmsProviderMessageStatuses.Unknown, Assert.Single(secondUnknownPage.Items).ProviderStatus);
+    }
+
     [Fact]
     public async Task SmsChannel_IsSkippedAndLoggedWhenProviderIsDisabled()
     {
@@ -384,6 +470,42 @@ public partial class NotificationServiceTests
         var delivery = await db.NotificationDeliveries.SingleAsync();
         Assert.Equal("+79991234567", delivery.RecipientAddress);
         Assert.Equal(NotificationDeliveryStatus.Sent, delivery.Status);
+    }
+
+    [Fact]
+    public async Task SendTest_SkipsSmsWhenLinkedUserIsDeactivated()
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateUserAsync(db, "sms-recipient@example.test", phoneNumber: "+7 (999) 123-45-67");
+        var smsService = new RecordingSmsNotificationService();
+        var service = CreateService(db, new RecordingEmailService(), new RecordingTelegramService(), smsNotificationService: smsService);
+        var controller = new NotificationsController(db, service, null!, null!)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+        var request = new SendNotificationTestRequest { Channel = NotificationChannels.Sms, UserId = user.Id };
+
+        var activeAction = await controller.SendTest(request, CancellationToken.None);
+        var sent = Assert.IsType<SendNotificationTestResponseDto>(Assert.IsType<OkObjectResult>(activeAction.Result).Value);
+        Assert.True(sent.Success);
+        Assert.Equal(NotificationDeliveryStatus.Sent, sent.Status);
+        Assert.Equal("+79991234567", Assert.Single(smsService.Messages).PhoneNumber);
+
+        Assert.Equal(1, await db.Users.Where(item => item.Id == user.Id)
+            .ExecuteUpdateAsync(update => update.SetProperty(item => item.IsActive, false)));
+
+        var inactiveAction = await controller.SendTest(request, CancellationToken.None);
+        var skipped = Assert.IsType<SendNotificationTestResponseDto>(Assert.IsType<OkObjectResult>(inactiveAction.Result).Value);
+        Assert.False(skipped.Success);
+        Assert.Equal(NotificationDeliveryStatus.Skipped, skipped.Status);
+        Assert.Equal("Получатель недоступен для SMS.", skipped.Error);
+        Assert.Single(smsService.Messages);
+
+        var saved = await db.NotificationDeliveries.AsNoTracking().SingleAsync(item => item.Status == NotificationDeliveryStatus.Skipped);
+        Assert.Equal(user.Id, saved.RecipientUserId);
+        Assert.Equal(skipped.Error, saved.Error);
+        Assert.Null(saved.ProviderMessageId);
+        Assert.Null(saved.SentAt);
     }
 
     [Fact]
@@ -696,7 +818,14 @@ public partial class NotificationServiceTests
                 Status = NotificationDeliveryStatus.Sent,
                 CreatedAt = now.AddDays(-45),
                 SentAt = now.AddDays(-45).AddMinutes(1)
-            });
+            },
+            ProviderDelivery("accepted", NotificationDeliveryStatus.Sent, SmsProviderMessageStatuses.Accepted, "receipt-1"),
+            ProviderDelivery("accepted-without-id", NotificationDeliveryStatus.Sent, SmsProviderMessageStatuses.Accepted, null),
+            ProviderDelivery("accepted-with-blank-id", NotificationDeliveryStatus.Sent, SmsProviderMessageStatuses.Accepted, " "),
+            ProviderDelivery("accepted-without-provider", NotificationDeliveryStatus.Sent, SmsProviderMessageStatuses.Accepted, "receipt-orphan", providerKey: null),
+            ProviderDelivery("unknown", NotificationDeliveryStatus.Sent, SmsProviderMessageStatuses.Unknown, "receipt-2"),
+            ProviderDelivery("confirmed", NotificationDeliveryStatus.Sent, SmsProviderMessageStatuses.Delivered, "receipt-3"),
+            ProviderDelivery("unconfirmed", NotificationDeliveryStatus.Failed, SmsProviderMessageStatuses.Unknown, null));
         await db.SaveChangesAsync();
         var smsService = new SystemSmsNotificationService(db);
         await smsService.SaveDiagnosticsAsync(new SmsProviderDiagnosticsSnapshot(
@@ -715,11 +844,13 @@ public partial class NotificationServiceTests
         Assert.Equal(1_250.50m, diagnostics.Balance);
         Assert.Equal("RUB", diagnostics.BalanceCurrency);
         Assert.Equal(now.AddMinutes(-5), diagnostics.LastCheckedAt);
-        Assert.Equal(1, diagnostics.PendingCount);
-        Assert.Equal(1, diagnostics.DeliveredCount);
+        Assert.Equal(7, diagnostics.PendingCount);
+        Assert.Equal(1, diagnostics.QueuedCount);
+        Assert.Equal(1, diagnostics.AcceptedCount);
+        Assert.Equal(2, diagnostics.DeliveredCount);
         Assert.Equal(1, diagnostics.FailedCount);
-        Assert.Equal(2, diagnostics.DeliverySampleSize);
-        Assert.Equal(50m, diagnostics.DeliveredRatePercent);
+        Assert.Equal(3, diagnostics.DeliverySampleSize);
+        Assert.Equal(66.7m, diagnostics.DeliveredRatePercent);
         Assert.Equal(
             "Подробности ошибки скрыты. Проверьте настройки и журнал SMS-доставок.",
             diagnostics.LastDeliveryError);
@@ -728,6 +859,41 @@ public partial class NotificationServiceTests
         Assert.Equal(now.AddDays(-2).AddMinutes(1), diagnostics.LastSuccessfulDeliveryAt);
         Assert.Single(interceptor.ReaderCommands, command =>
             command.Contains("FROM \"NotificationDeliveries\"", StringComparison.Ordinal));
+
+        NotificationDelivery ProviderDelivery(string scenario, string status, string providerStatus, string? receipt,
+            string? providerKey = SmsRuProvider.ProviderKey)
+            => new()
+            {
+                EventKey = $"sms:diagnostics:{scenario}",
+                Channel = NotificationChannels.Sms,
+                RecipientAddress = "+79990000005",
+                Status = status,
+                ProviderKey = providerKey,
+                ProviderStatus = providerStatus,
+                ProviderMessageId = receipt,
+                CreatedAt = now.AddDays(-3)
+            };
+    }
+
+    [Fact]
+    public async Task SmsSettings_ReturnsQueueWithoutAnyCompletedDelivery()
+    {
+        await using var db = await CreateContextAsync();
+        db.NotificationDeliveries.Add(new NotificationDelivery
+        {
+            EventKey = "sms:diagnostics:queue-only",
+            Channel = NotificationChannels.Sms,
+            RecipientAddress = "+79990000005",
+            Status = NotificationDeliveryStatus.Pending,
+        });
+        await db.SaveChangesAsync();
+
+        var settings = await new SystemSmsNotificationService(db).GetSettingsAsync();
+
+        Assert.Equal(1, settings.Diagnostics.QueuedCount);
+        Assert.Equal(0, settings.Diagnostics.AcceptedCount);
+        Assert.Null(settings.Diagnostics.LastSuccessfulDeliveryAt);
+        Assert.Null(settings.Diagnostics.LastFailedDeliveryAt);
     }
 
     [Fact]
@@ -1051,6 +1217,71 @@ public partial class NotificationServiceTests
         Assert.Equal(
             SmsProviderIdempotencyKey.Create("sms:test:retry", "+79996667788", null),
             smsService.Messages[0].IdempotencyKey);
+    }
+
+    [Fact]
+    public Task SmsDelivery_ReplayedEventDoesNotResendAfterAcceptedPostLosesAcknowledgement()
+        => AssertUnconfirmedSmsIsNotResentAsync(receiptBody: null);
+
+    [Fact]
+    public Task SmsDelivery_ReplayedEventDoesNotResendAfterPositiveResponseWithInvalidId()
+        => AssertUnconfirmedSmsIsNotResentAsync(
+            """{"status":"OK","sms":{"79996667788":{"status_code":100,"sms_id":"id\u0007bad"}}}""");
+
+    private static async Task AssertUnconfirmedSmsIsNotResentAsync(string? receiptBody)
+    {
+        await using var db = await CreateContextAsync();
+        await SeedEmailSettingsAsync(db);
+        var user = await CreateUserAsync(db, "sms-lost-ack@example.test", phoneNumber: "+7 (999) 666-77-88");
+        var handler = new UnconfirmedSmsReceiptHandler(receiptBody);
+        using var httpClient = new HttpClient(handler) { BaseAddress = new Uri("https://sms.example.test/") };
+        var protection = new EphemeralDataProtectionProvider();
+        var firstSmsService = CreateSmsService(db);
+        var settings = await firstSmsService.UpdateSettingsAsync(new UpdateSmsNotificationSettingsRequest
+        {
+            Enabled = true,
+            ProviderKey = SmsRuProvider.ProviderKey,
+            SenderName = "PayPlanner",
+            ApiToken = "synthetic-token",
+            QuietHoursEnabled = false,
+        });
+        Assert.True(settings.Ready);
+
+        var email = new RecordingEmailService();
+        var telegram = new RecordingTelegramService();
+        var message = new NotificationMessage("Напоминание", "В CRM есть новое уведомление.");
+        string[] channels = [NotificationChannels.Sms, NotificationChannels.Email];
+        const string eventKey = "sms:test:lost-ack";
+        var originalDeliveries = await CreateService(db, email, telegram, smsNotificationService: firstSmsService)
+            .SendToUserAsync(user.Id, message, channels, eventKey);
+        var originalSms = Assert.Single(originalDeliveries, item => item.Channel == NotificationChannels.Sms);
+        Assert.Equal(NotificationDeliveryStatus.Sent,
+            Assert.Single(originalDeliveries, item => item.Channel == NotificationChannels.Email).Status);
+
+        var replayOptions = new DbContextOptionsBuilder<PaymentContext>().UseSqlite(db.Database.GetDbConnection()).Options;
+        await using var replayDb = new PaymentContext(replayOptions);
+        var replayDeliveries = await CreateService(replayDb, email, telegram, smsNotificationService: CreateSmsService(replayDb))
+            .SendToUserAsync(user.Id, message, channels, eventKey);
+
+        Assert.Empty(replayDeliveries);
+        Assert.Equal(1, handler.Posts);
+        Assert.Single(handler.Charges);
+        Assert.Single(email.Messages);
+
+        var saved = await replayDb.NotificationDeliveries.AsNoTracking().SingleAsync(item =>
+            item.Channel == NotificationChannels.Sms && item.EventKey == eventKey);
+        Assert.Equal(originalSms.Id, saved.Id);
+        Assert.Equal(NotificationDeliveryStatus.Failed, saved.Status);
+        Assert.Equal(SmsProviderMessageStatuses.Unknown, saved.ProviderStatus);
+        Assert.Equal(SmsRuProvider.ProviderKey, saved.ProviderKey);
+        Assert.Null(saved.ProviderMessageId);
+        Assert.Null(saved.SentAt);
+        Assert.Contains("Статус доставки пока неизвестен", saved.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain("synthetic upstream response", saved.Error, StringComparison.Ordinal);
+
+        SystemSmsNotificationService CreateSmsService(PaymentContext context)
+            => new(context, dataProtectionProvider: protection,
+                providers: [new SmsRuProvider(httpClient, new SmsProviderCredentialStore(context, protection))]);
     }
 
     [Fact]
@@ -11874,6 +12105,31 @@ public partial class NotificationServiceTests
         }
     }
 
+    private sealed class UnconfirmedSmsReceiptHandler(string? receiptBody) : HttpMessageHandler
+    {
+        public int Posts { get; private set; }
+        public List<string> Charges { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("/sms/send", request.RequestUri?.AbsolutePath);
+            Posts++;
+            var form = await request.Content!.ReadAsStringAsync(cancellationToken);
+            Assert.Contains("to=79996667788", form, StringComparison.Ordinal);
+            Charges.Add($"charge-{Posts}");
+            if (receiptBody is not null)
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(receiptBody, System.Text.Encoding.UTF8, "application/json"),
+                };
+            }
+
+            throw new HttpRequestException("synthetic upstream response was lost after acceptance");
+        }
+    }
+
     private sealed class RecordingSmsNotificationService : ISmsNotificationService
     {
         public List<(string PhoneNumber, string Text, string IdempotencyKey)> Messages { get; } = [];
@@ -11900,6 +12156,7 @@ public partial class NotificationServiceTests
 
         public SmsSendResult NextResult { get; set; } = new(true, NotificationDeliveryStatus.Sent);
         public Exception? SendException { get; set; }
+        public Func<CancellationToken, Task>? BeforeSendAsync { get; set; }
 
         public Task<SmsNotificationSettingsDto> GetSettingsAsync(CancellationToken cancellationToken = default)
         {
@@ -11918,19 +12175,24 @@ public partial class NotificationServiceTests
             return Task.FromResult(DeliveryPolicy);
         }
 
-        public Task<SmsSendResult> SendMessageAsync(
+        public async Task<SmsSendResult> SendMessageAsync(
             string phoneNumber,
             string text,
             string idempotencyKey,
             CancellationToken cancellationToken = default)
         {
+            if (BeforeSendAsync is not null)
+            {
+                await BeforeSendAsync(cancellationToken);
+            }
+
             Messages.Add((phoneNumber, text, idempotencyKey));
             if (SendException is not null)
             {
-                return Task.FromException<SmsSendResult>(SendException);
+                throw SendException;
             }
 
-            return Task.FromResult(NextResult);
+            return NextResult;
         }
     }
 

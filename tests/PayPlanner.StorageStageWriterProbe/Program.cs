@@ -31,13 +31,35 @@ internal static class StageWriterProbe
                 ?? throw new IOException("Native file identity is unavailable.")));
             return;
         }
+        if (args is ["local-copy" or "compatibility-copy", var localCopyRoot])
+        {
+            var ownedRoot = ValidateRoot(localCopyRoot);
+            RequireMailIsolation();
+            var settings = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                [LocalStoragePaths.RootConfigurationKey] = Path.Combine(ownedRoot, "objects")
+            }).Build();
+            var provider = new LocalStorageProvider(new ProbeEnvironment(ownedRoot), settings);
+            using var input = new PausedLocalCopyInput(ownedRoot);
+            if (args[0] == "compatibility-copy")
+            {
+                var directory = Path.Combine(ownedRoot, "objects");
+                var sha = Convert.ToHexString(SHA256.HashData(new byte[81921]));
+                await ExclusiveUploadFileWriter.PublishVerifiedCopyAsync(input, Path.Combine(directory, "compatibility.tmp"),
+                    Path.Combine(directory, "copy.bin"), 81921, sha, default);
+            }
+            else await provider.PutAsync(new("copy.bin", input, "application/octet-stream", 81921), default);
+            throw new InvalidOperationException("Owned local copy unexpectedly passed its pause.");
+        }
         if (args.Length != 3 || args[0] is not ("sqlite" or "postgres")
-            || args[2] is not ("missing" or "partial" or "complete" or "checkpoint-empty" or "checkpoint-planned" or "checkpoint-complete" or "checkpoint-partial-first" or "checkpoint-partial-next" or "original-empty" or "original-planned" or "original-complete" or "original-partial-first" or "original-partial-next" or "original-metrics" or "evidence-partial-first" or "evidence-partial-next" or "evidence-metrics" or "pdf-partial-first" or "pdf-partial-next" or "pdf-metrics"))
+            || args[2] is not ("missing" or "partial" or "complete" or "checkpoint-empty" or "checkpoint-planned" or "checkpoint-complete" or "checkpoint-partial-first" or "checkpoint-partial-next" or "generated-planned" or "generated-partial-next" or "compatibility-writing" or "compatibility-published" or "original-empty" or "original-planned" or "original-complete" or "original-partial-first" or "original-partial-next" or "original-metrics" or "evidence-partial-first" or "evidence-partial-next" or "evidence-metrics" or "pdf-partial-first" or "pdf-partial-next" or "pdf-metrics" or "pdf-after-settlement" or "pdf-before-move" or "pdf-before-registration"))
             throw new ArgumentException("Owned stage probe arguments are invalid.");
         var root = ValidateRoot(args[1]);
         var name = Path.GetFileName(root);
         RequireMailIsolation();
-        var partialBlock = args[2] is "checkpoint-partial-first" or "checkpoint-partial-next";
+        var generated = args[2] is "generated-planned" or "generated-partial-next";
+        var afterFirst = args[2] is "checkpoint-partial-next" or "generated-partial-next";
+        var partialBlock = args[2] == "checkpoint-partial-first" || afterFirst;
         var checkpointClock = Stopwatch.StartNew();
         ReportCheckpoint("startup");
         var pause = new CheckpointPause();
@@ -50,7 +72,7 @@ internal static class StageWriterProbe
             throw new InvalidOperationException("Owned fixture must disable database email.");
         ReportCheckpoint("database-ready");
         var storageRoot = Path.Combine(root, "objects");
-        var stageDirectory = Path.Combine(storageRoot, ".process-stage");
+        var stageDirectory = Path.Combine(storageRoot, generated ? ".generated-case-staging-v1" : ".process-stage");
         Directory.CreateDirectory(stageDirectory);
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -64,8 +86,37 @@ internal static class StageWriterProbe
         List<IStorageProvider> probeProviders = [new LocalStorageProvider(environment, configuration)];
         if (args[2].StartsWith("evidence-", StringComparison.Ordinal) || args[2].StartsWith("pdf-", StringComparison.Ordinal))
             probeProviders.Add(new LegacyLocalStorageProvider(environment, configuration));
+        var compatibility = args[2] is "compatibility-writing" or "compatibility-published";
+        if (compatibility) probeProviders.Add(new LegacyLocalStorageProvider(environment, configuration));
         var registry = new StorageProviderRegistry(probeProviders);
         var stages = new StorageStageCapacityService(db, registry, options, environment, configuration);
+        if (compatibility)
+        {
+            var directory = Path.Combine(ApplicationFileStoragePaths.ResolveRoot(environment, configuration),
+                "case-documents", "1");
+            Directory.CreateDirectory(directory);
+            var temporary = Path.Combine(directory, "compatibility.tmp");
+            var destination = Path.Combine(directory, "compatibility.pdf");
+            var bytes = new byte[81921];
+            Array.Fill(bytes, (byte)0x5a);
+            var reservation = await stages.ReserveCompatibilityAsync("case-document:1:1:owned-probe:compat",
+                temporary, bytes.Length, "files", default);
+            var compatibilityTicket = reservation.Ticket ?? throw new InvalidOperationException(reservation.Error);
+            try
+            {
+                using Stream input = args[2] == "compatibility-writing"
+                    ? new PausedLocalCopyInput(root, bytes[..^1], () => WriteCheckpointReadyAsync(root, compatibilityTicket))
+                    : new MemoryStream(bytes, writable: false);
+                await ExclusiveUploadFileWriter.PublishVerifiedCopyAsync(input, temporary, destination,
+                    bytes.Length, Convert.ToHexString(SHA256.HashData(bytes)), default);
+                if (args[2] == "compatibility-writing")
+                    throw new InvalidOperationException("Owned compatibility copy unexpectedly passed its pause.");
+                await WriteCheckpointReadyAsync(root, compatibilityTicket);
+                await Task.Delay(Timeout.Infinite);
+            }
+            finally { await compatibilityTicket.CloseWriterAsync(); }
+            return;
+        }
         if (args[2].StartsWith("evidence-", StringComparison.Ordinal))
         {
             var original = await File.ReadAllBytesAsync(Path.Combine(root, "evidence-owned-source.pdf"));
@@ -219,9 +270,12 @@ internal static class StageWriterProbe
         if (args[2].StartsWith("pdf-", StringComparison.Ordinal))
         {
             var metricsMode = args[2] == "pdf-metrics";
+            var afterSettlement = args[2] == "pdf-after-settlement";
+            var beforeRegistration = args[2] == "pdf-before-registration";
+            var beforeMove = args[2] == "pdf-before-move";
             var original = metricsMode ? [] : await File.ReadAllBytesAsync(Path.Combine(root, "pdf-owned-source.pdf"));
-            if (!metricsMode && (original.Length != StorageStageFileReceipt.MaximumBlockBytes * 2 + 4
-                || !original.AsSpan(0, 8).SequenceEqual("%PDF-1.7"u8)))
+            if (!metricsMode && (original.Length < 8 || !original.AsSpan(0, 8).SequenceEqual("%PDF-1.7"u8)
+                || (!afterSettlement && !beforeRegistration && !beforeMove && original.Length != StorageStageFileReceipt.MaximumBlockBytes * 2 + 4)))
                 throw new InvalidOperationException("Owned PDF source is invalid.");
             var user = new User
             {
@@ -300,6 +354,36 @@ internal static class StageWriterProbe
             Stream? facade = null;
             var pdfStages = new PartialOriginalStages(stages, (ownedTicket, checkpoint) =>
             {
+                if (afterSettlement) return;
+                if (beforeMove)
+                {
+                    queries.AfterSignatureSnapshotRegistration = async () =>
+                    {
+                        await WriteCheckpointReadyAsync(root, ownedTicket);
+                        await Task.Delay(Timeout.Infinite);
+                    };
+                    return;
+                }
+                if (beforeRegistration)
+                {
+                    var snapshot = Path.Combine(storageRoot, ownedTicket.ObjectId.ToString("N"), "original.pdf");
+                    pause.BeforeStarting = WaitForRegistrationAsync;
+                    return;
+
+                    async Task WaitForRegistrationAsync()
+                    {
+                        // Staging transactions precede the move. The owned, final
+                        // snapshot exists only when Prepare reaches registration.
+                        if (!File.Exists(snapshot))
+                        {
+                            pause.BeforeStarting = WaitForRegistrationAsync;
+                            return;
+                        }
+                        await WriteCheckpointReadyAsync(root, ownedTicket);
+                        await Task.Delay(Timeout.Infinite);
+                    }
+                }
+
                 var descriptor = typeof(StorageStageCheckpointWriter).GetField("_file",
                     System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.GetValue(checkpoint) as FileStream
                     ?? throw new InvalidOperationException("Owned PDF descriptor is unavailable.");
@@ -345,7 +429,7 @@ internal static class StageWriterProbe
                     await Task.Delay(Timeout.Infinite);
                 }
                 pause.AfterCommitted = Fault;
-            }, output => facade = output);
+            }, output => facade = output, afterSettlement ? WaitAfterSettlementAsync : null);
             var producer = new ElectronicSignatureService(db, configuration, protection, environment,
                 storageOptions: options, stageCapacity: pdfStages);
             await producer.PrepareAsync(new("invoice", 101, 1, null,
@@ -353,6 +437,12 @@ internal static class StageWriterProbe
                 user.Id, [new ElectronicSignatureSignerDraft("Owned signer", "owned-signer@example.test")]),
                 new MemoryStream(original), "owned.pdf", default);
             throw new InvalidOperationException("PDF process probe did not pause.");
+
+            async Task WaitAfterSettlementAsync(StorageStageCapacityTicket ticket)
+            {
+                await WriteCheckpointReadyAsync(root, ticket);
+                await Task.Delay(Timeout.Infinite);
+            }
         }
         if (args[2].StartsWith("original-", StringComparison.Ordinal))
         {
@@ -479,14 +569,14 @@ internal static class StageWriterProbe
             }
             throw new InvalidOperationException("Original producer unexpectedly passed its pause boundary.");
         }
-        var path = Path.Combine(stageDirectory, "original.tmp");
-        var upper = partialBlock ? StorageStageFileReceipt.MaximumBlockBytes * (args[2] == "checkpoint-partial-next" ? 2L : 1L) : 4;
+        var path = Path.Combine(stageDirectory, generated ? $"{Guid.NewGuid():N}.tmp" : "original.tmp");
+        var upper = partialBlock ? StorageStageFileReceipt.MaximumBlockBytes * (afterFirst ? 2L : 1L) : 4;
         var admission = await stages.ReserveAsync("process-probe:" + name, path, upper, default);
         var ticket = admission.Ticket ?? throw new InvalidOperationException(admission.Error);
         ReportCheckpoint("reservation-committed");
         try
         {
-            if (args[2].StartsWith("checkpoint-", StringComparison.Ordinal))
+            if (generated || args[2].StartsWith("checkpoint-", StringComparison.Ordinal))
             {
                 await using var checkpoint = await stages.OpenCheckpointWriterAsync(ticket, default);
                 ReportCheckpoint("writer-open");
@@ -494,10 +584,13 @@ internal static class StageWriterProbe
                 {
                     var first = new byte[StorageStageFileReceipt.MaximumBlockBytes];
                     Array.Fill(first, (byte)0x31);
-                    if (args[2] == "checkpoint-partial-next") await checkpoint.WriteBlockAsync(first, default);
-                    if (args[2] == "checkpoint-partial-next") ReportCheckpoint("first-block-written");
-                    var block = args[2] == "checkpoint-partial-next" ? new byte[first.Length] : first;
-                    if (args[2] == "checkpoint-partial-next") Array.Fill(block, (byte)0x52);
+                    if (afterFirst)
+                    {
+                        await checkpoint.WriteBlockAsync(first, default);
+                        ReportCheckpoint("first-block-written");
+                    }
+                    var block = afterFirst ? new byte[first.Length] : first;
+                    if (afterFirst) Array.Fill(block, (byte)0x52);
                     // Controlled I/O fault in this owned test process only. Use
                     // the real CreateNew descriptor, never reopen by pathname.
                     // This is not a claim of interrupting the OS WriteAsync call.
@@ -532,7 +625,7 @@ internal static class StageWriterProbe
                     await WriteCheckpointReadyAsync(root, ticket);
                     await Task.Delay(Timeout.Infinite);
                 }
-                if (args[2] == "checkpoint-planned")
+                if (args[2] is "checkpoint-planned" or "generated-planned")
                     pause.AfterCommitted = async () => { await WriteCheckpointReadyAsync(root, ticket); await Task.Delay(Timeout.Infinite); };
                 await checkpoint.WriteBlockAsync(new byte[] { 1, 2, 3, 4 }, default);
                 await checkpoint.CompleteAsync(default);
@@ -582,7 +675,8 @@ internal static class StageWriterProbe
     // Test-only decorator: forwards every real service operation and observes
     // the actual coalescing facade's writer before the original source is read.
     private sealed class PartialOriginalStages(StorageStageCapacityService inner,
-        Action<StorageStageCapacityTicket, StorageStageCheckpointWriter> prepare, Action<Stream>? observeFacade = null) : IStorageStageCapacityService
+        Action<StorageStageCapacityTicket, StorageStageCheckpointWriter> prepare, Action<Stream>? observeFacade = null,
+        Func<StorageStageCapacityTicket, Task>? afterSettlement = null) : IStorageStageCapacityService
     {
         public Task<StorageStageFileReceipt> WriteCheckpointedFileAsync(StorageStageCapacityTicket ticket,
             Func<Stream, StorageStageFileReceipt, CancellationToken, Task> write, CancellationToken ct)
@@ -602,7 +696,11 @@ internal static class StageWriterProbe
             => inner.ReserveCompatibilityAsync(identity, path, size, alias, ct);
         public Task<StorageStageCapacityTicket> ConfirmPhysicalSizeAsync(StorageStageCapacityTicket ticket, long size, CancellationToken ct)
             => inner.ConfirmPhysicalSizeAsync(ticket, size, ct);
-        public Task SettlePhysicalAsync(StorageStageCapacityTicket ticket, CancellationToken ct) => inner.SettlePhysicalAsync(ticket, ct);
+        public async Task SettlePhysicalAsync(StorageStageCapacityTicket ticket, CancellationToken ct)
+        {
+            await inner.SettlePhysicalAsync(ticket, ct);
+            if (afterSettlement is not null) await afterSettlement(ticket);
+        }
         public Task ReleaseAsync(StorageStageCapacityTicket ticket, CancellationToken ct) => inner.ReleaseAsync(ticket, ct);
         public Task<StorageStageRecoveryReport> ReconcilePendingAsync(bool apply, int limit, TimeSpan age, CancellationToken ct, string? afterKey = null)
             => inner.ReconcilePendingAsync(apply, limit, age, ct, afterKey);
@@ -673,6 +771,7 @@ internal static class StageWriterProbe
     private sealed class CheckpointQueryCounts : DbCommandInterceptor
     {
         internal int Reservations, Copies, Total;
+        internal Func<Task>? AfterSignatureSnapshotRegistration;
         public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
             CommandEventData data, InterceptionResult<DbDataReader> result, CancellationToken ct = default)
         {
@@ -684,6 +783,17 @@ internal static class StageWriterProbe
         public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
             CommandEventData data, InterceptionResult<int> result, CancellationToken ct = default)
         { Total++; return ValueTask.FromResult(result); }
+        public override async ValueTask<int> NonQueryExecutedAsync(DbCommand command, CommandExecutedEventData eventData,
+            int result, CancellationToken ct = default)
+        {
+            if (result == 1 && AfterSignatureSnapshotRegistration is { } afterRegistration
+                && command.CommandText.Contains("\"SignatureSnapshotAttemptHash\" =", StringComparison.Ordinal))
+            {
+                AfterSignatureSnapshotRegistration = null;
+                await afterRegistration();
+            }
+            return result;
+        }
         public override ValueTask<InterceptionResult<object>> ScalarExecutingAsync(DbCommand command,
             CommandEventData data, InterceptionResult<object> result, CancellationToken ct = default)
         { Total++; return ValueTask.FromResult(result); }
@@ -725,6 +835,29 @@ internal static class StageWriterProbe
         if (Environment.GetEnvironmentVariable("Email__Enabled") != "false"
             || Environment.GetEnvironmentVariable("BackgroundServices__Enabled") != "false")
             throw new InvalidOperationException("Probe mail isolation is required.");
+    }
+
+    private sealed class PausedLocalCopyInput(string root, byte[]? bytes = null, Func<Task>? onPause = null)
+        : MemoryStream(bytes ?? new byte[81920], writable: false)
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var count = await base.ReadAsync(buffer, cancellationToken);
+            if (count != 0) return count;
+            if (onPause is not null)
+            {
+                await onPause();
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+                return 0;
+            }
+            using var process = Process.GetCurrentProcess();
+            var identity = OwnedProcessIdentity.Capture(process);
+            var pending = Path.Combine(root, "copy-ready.pending");
+            await File.WriteAllTextAsync(pending, identity, cancellationToken);
+            File.Move(pending, Path.Combine(root, "copy-ready"), overwrite: false);
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
     }
 
     private static PostgreSqlPaymentContext CreatePostgres(string name, params IInterceptor[] interceptors)

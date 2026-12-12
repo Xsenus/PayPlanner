@@ -2177,6 +2177,35 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         });
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.CaseYandexFolderBinding", b =>
+                {
+                    b.Property<int>("ClientCaseId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("AccountUid")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("ConnectionId")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<string>("FolderPath")
+                        .IsRequired()
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<Guid>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.HasKey("ClientCaseId");
+
+                    b.ToTable("CaseYandexFolderBindings");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ClientCase", b =>
                 {
                     b.Property<int>("Id")
@@ -12538,6 +12567,10 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Property<DateTime?>("ReleasedAt")
                         .HasColumnType("timestamp without time zone");
 
+                    b.Property<string>("SignatureSnapshotAttemptHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<string>("StageFileReceiptJson")
                         .HasMaxLength(1024)
                         .HasColumnType("character varying(1024)");
@@ -12566,6 +12599,11 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.HasKey("IdempotencyKey", "ResourceKey");
 
                     b.HasIndex("ObjectId");
+
+                    b.HasIndex("SignatureSnapshotAttemptHash")
+                        .IsUnique()
+                        .HasDatabaseName("IX_StorageCapacityReservations_SignatureSnapshotAttempt")
+                        .HasFilter("\"SignatureSnapshotAttemptHash\" IS NOT NULL");
 
                     b.HasIndex("Status", "ResourceKey");
 
@@ -12935,6 +12973,68 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                         .HasDatabaseName("IX_SystemSettings_Key");
 
                     b.ToTable("SystemSettings");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.TaskDeletionSmsIntent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("BlockedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime?>("CompletedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("EventKey")
+                        .IsRequired()
+                        .HasMaxLength(240)
+                        .HasColumnType("character varying(240)");
+
+                    b.Property<int>("FailedAttempts")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("FailureCode")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("LeaseToken")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime?>("LeaseUntil")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime>("NextAttemptAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<int>("NextSender")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ProtectedMessage")
+                        .HasColumnType("text");
+
+                    b.Property<int>("RecipientUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("SalesRequestId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SenderIdsJson")
+                        .HasColumnType("text");
+
+                    b.Property<int>("TaskId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CompletedAt", "BlockedAt", "NextAttemptAt", "Id")
+                        .HasDatabaseName("IX_TaskDeletionSmsIntents_Due");
+
+                    b.ToTable("TaskDeletionSmsIntents");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.TaskJournalComment", b =>
@@ -16042,6 +16142,15 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Navigation("LegalEntity");
 
                     b.Navigation("Payment");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.CaseYandexFolderBinding", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ClientCase", null)
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.CaseYandexFolderBinding", "ClientCaseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.ClientCase", b =>

@@ -65,7 +65,13 @@ export function confirmCaseDocumentUpload(attempt: Attempt): void {
 type GenerationProof = { kind: string; requestSha256: string; templateKey: string | null;
   documentType: string | null; status: string | null; sourceVerified: boolean;
   financialKind?: 'invoice' | 'act' | 'contract' | null };
-type PublicationReceipt = { uploadKey: string; status: string; documentId: number | null; version: number | null; generation?: GenerationProof | null };
+type PublicationReceipt = { uploadKey: string; status: string; documentId: number | null; version: number | null;
+  generation?: GenerationProof | null; caseFolderBindingVersion?: string };
+
+export const isCaseFolderBindingVersion = (value: unknown): value is string => typeof value === 'string'
+  && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value) && value !== '00000000-0000-0000-0000-000000000000';
+
+const isCaseFolderAttempt = (scope: unknown[]) => scope[0] === 'case-folder' && scope.length === 7 && isCaseFolderBindingVersion(scope[6]);
 
 // Receipts come from an authorized read of this case. They can release a retry
 // identity without a browser File, but cannot confirm the bytes of a new POST.
@@ -111,6 +117,7 @@ export function getUnconfirmedCaseDocumentUploadKeys(caseId: number, apiBaseUrl:
       const scope: unknown = JSON.parse(identity[1]);
       if (!Array.isArray(scope) || scope[1] !== apiBaseUrl || scope[2] !== caseId) continue;
       const supported = (scope[0] === 'case' && scope.length === 6)
+        || isCaseFolderAttempt(scope)
         || (scope[0] === 'template' && scope.length === 6)
         || (scope[0] === 'work-order' && scope.length === 3)
         || (scope[0] === 'financial' && scope.length === 5 && ['invoice', 'act', 'contract'].includes(scope[3])
@@ -123,7 +130,7 @@ export function getUnconfirmedCaseDocumentUploadKeys(caseId: number, apiBaseUrl:
 }
 
 function acknowledgeCaseDocumentAttempts(caseId: number, apiBaseUrl: string,
-  receipts: readonly { uploadKey: string; status: string; documentId?: number | null; version?: number | null; generation?: GenerationProof | null }[],
+  receipts: readonly (Pick<PublicationReceipt, 'uploadKey' | 'status'> & Partial<PublicationReceipt>)[],
   requestToken: string | null, currentToken: string | null, proof: 'published' | 'retired'): boolean {
   const actor = actorScope(requestToken);
   if (actor === 'unidentified' || actor !== actorScope(currentToken) || !Number.isSafeInteger(caseId) || caseId <= 0
@@ -180,6 +187,9 @@ function acknowledgeCaseDocumentAttempts(caseId: number, apiBaseUrl: string,
         }
         // A generated receipt cannot acknowledge a browser file upload.
         if (proof === 'published' && receipt?.generation != null) return true;
+        if (isCaseFolderAttempt(scope)) return scope[2] !== caseId || matching.length !== 1
+          || (proof === 'published' && receipt?.caseFolderBindingVersion?.toLowerCase() !== scope[6]);
+        if (proof === 'published' && receipt?.caseFolderBindingVersion != null) return true;
         if (scope[0] === 'case') return scope.length !== 6 || scope[2] !== caseId;
         // Version attempts store their source document ID. The exact attempt key
         // in the authorized case receipt identifies the published version.
