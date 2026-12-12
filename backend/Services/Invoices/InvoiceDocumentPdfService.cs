@@ -51,6 +51,7 @@ public sealed class InvoiceDocumentPdfService : IInvoiceDocumentPdfService
                 Format = PaperFormat.A4,
                 PrintBackground = true,
                 PreferCSSPageSize = true,
+                DisplayHeaderFooter = false,
                 WaitForFonts = true,
             }).WaitAsync(ct);
         }, ct);
@@ -69,6 +70,7 @@ public sealed class InvoiceDocumentPdfService : IInvoiceDocumentPdfService
                 Format = PaperFormat.A4,
                 PrintBackground = true,
                 PreferCSSPageSize = true,
+                DisplayHeaderFooter = false,
                 WaitForFonts = true,
                 Timeout = RegistryPdfTimeoutMs,
             }).WaitAsync(ct);

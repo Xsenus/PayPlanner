@@ -3446,24 +3446,46 @@ export function InvoiceModal({
     return previewWindow;
   };
 
-  const printHtmlInWindow = (html: string, previewWindow: Window | null | undefined, owner: DocumentDeliveryRead) => {
+  const printPdfInWindow = (pdf: Blob, previewWindow: Window | null | undefined, owner: DocumentDeliveryRead) => {
     if (!previewWindow || previewWindow.closed) {
       throw new Error('Окно печати было закрыто до загрузки документа. Повторите ещё раз.');
     }
+    if (pdf.type !== 'application/pdf') {
+      throw new Error('Не удалось получить PDF для печати счёта.');
+    }
 
-    previewWindow.document.open();
-    previewWindow.document.write(html);
-    previewWindow.document.close();
-    window.setTimeout(() => {
-      if (!owner.isCurrent()) { if (!previewWindow.closed) previewWindow.close(); return; }
-      if (previewWindow.closed) return;
+    // Navigating the popup itself discards its initial document and load handler.
+    const doc = previewWindow.document;
+    const frame = doc.createElement('iframe');
+    frame.title = 'Печатная форма счёта';
+    frame.style.cssText = 'width:100vw;height:100vh;border:0;display:block';
+    const href = URL.createObjectURL(pdf);
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      URL.revokeObjectURL(href);
+    };
+    frame.onload = () => {
+      frame.onload = null;
+      if (previewWindow.closed || !owner.isCurrent()) {
+        if (!previewWindow.closed) previewWindow.close();
+        release();
+        return;
+      }
       try {
         previewWindow.focus();
-        previewWindow.print();
-      } catch (error) {
-        console.error('html print failed', error);
+        frame.contentWindow?.print();
+      } catch {
+        // A restricted PDF viewer can still print from its toolbar.
+        doc.title = 'Счёт — выберите «Печать» в окне PDF';
       }
-    }, 250);
+    };
+    previewWindow.addEventListener('pagehide', release, { once: true });
+    window.setTimeout(release, 60_000);
+    doc.title = 'Печать счёта';
+    frame.src = href;
+    doc.body.replaceChildren(frame);
   };
 
   const deferClose = useCallback((callback: () => void) => {
@@ -3506,9 +3528,7 @@ export function InvoiceModal({
         : await apiService.downloadInvoiceDocument(request.documentId, request.format, options);
       requireCurrentCopy();
       if (request.format === 'print') {
-        const html = await blob.text();
-        requireCurrentCopy();
-        printHtmlInWindow(html, previewWindow, request.owner);
+        printPdfInWindow(blob, previewWindow, request.owner);
       } else {
         downloadBlob(blob, buildInvoiceDocumentFileName(invoice.number, invoice.date, request.format, request.templateKey));
       }

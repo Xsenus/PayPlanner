@@ -3,7 +3,7 @@ import { apiService } from './api';
 import { authService } from './authService';
 
 const flags = { includeLogo: false, includeSeal: true, includeSignature: false };
-describe('explicit HTML print preparation transport', () => {
+describe('explicit document print preparation transport', () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.removeItem('pp.auth-session-epoch.v1'); localStorage.removeItem('pp_token'); });
   it.each(['invoices', 'contracts'] as const)('uses a noncached POST for %s and preserves independent false flags', async section => {
     const request = vi.fn<typeof fetch>().mockResolvedValue(new Response('<html>prepared</html>'));
@@ -15,7 +15,10 @@ describe('explicit HTML print preparation transport', () => {
     const [target, options] = request.mock.calls[0];
     const url = new URL(String(target), 'https://local.invalid');
     expect(url.pathname).toMatch(new RegExp(`/${section}/7/print$`));
-    expect(Object.fromEntries(url.searchParams)).toEqual({ templateKey: 'invoice-offer', includeLogo: 'false', includeSeal: 'true', includeSignature: 'false' });
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      templateKey: 'invoice-offer', includeLogo: 'false', includeSeal: 'true', includeSignature: 'false',
+      ...(section === 'invoices' ? { format: 'pdf' } : {}),
+    });
     expect(options?.method).toBe('POST'); expect(options?.cache).toBe('no-store');
     expect(options?.signal).toBe(cancellation.signal); expect(options?.body).toBeUndefined();
   });
