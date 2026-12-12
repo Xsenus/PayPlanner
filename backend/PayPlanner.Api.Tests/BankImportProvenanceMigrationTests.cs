@@ -164,6 +164,8 @@ public sealed class BankImportProvenanceMigrationTests
             "20261203095501_AddTaskOverdueEscalationPostgres",
             "20261203153001_AddTaskObserverSubscriptionsPostgres",
             "20261212024300_AddManualCaseJournalsPostgreSql",
+            "20261212093228_AddTerminationRefundDetailsRequestsPostgreSql",
+            "20261212095432_AddChatMessageCaseAtPublicationPostgreSql",
         } : new[]
         {
             "20261027031742_AddTaskTimeTracking", "20261027130000_AddSalesRequestServiceInvoice",
@@ -222,6 +224,8 @@ public sealed class BankImportProvenanceMigrationTests
             "20261203095500_AddTaskOverdueEscalation",
             "20261203153000_AddTaskObserverSubscriptions",
             "20261212024253_AddManualCaseJournals",
+            "20261212093219_AddTerminationRefundDetailsRequests",
+            "20261212095423_AddChatMessageCaseAtPublication",
         };
         Assert.Equal(new[] { current, policy, paymentAttempts, chatHistory }.Concat(remaining), migrations[(provenanceIndex + 1)..]);
         var upgrade = previousStage > 0;

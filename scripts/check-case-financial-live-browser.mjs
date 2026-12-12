@@ -6,7 +6,7 @@ import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createServer as createControlServer } from 'node:http';
 import { prepareSyntheticBrowserUi } from './synthetic-browser-ui.mjs';
-import { closeCaseBrowserSession, createCaseReadLifecycle, createCaseStartupReadTrace, isCaseBoundaryRead } from './case-retirement-browser-lifecycle.mjs';
+import { closeCaseBrowserSession, createCaseReadLifecycle, createCaseStartupReadTrace, isCaseBoundaryRead, isNativePdfViewerAsset } from './case-retirement-browser-lifecycle.mjs';
 import { redactChatBrowserDiagnostic } from './chat-browser-read-lifecycle.mjs';
 
 const api = new URL(process.env.CASE_RETIREMENT_API);
@@ -159,6 +159,7 @@ try {
     let firstHandled; const first = new Promise(resolve => { firstHandled = resolve; });
     const path = '/api/v2/cases/' + settings.caseId + '/work-order/create-' + kind;
     const keys = []; const outside = []; const errors = []; const unexpectedWrites = [];
+    let printingInvoice = false;
     let otherWrites = 0; let invoiceId = 0; let checkingInvoiceCard = false; let tablePreferenceWrites = 0; let invoicePrintWrites = 0;
     let openingInvoiceCard = false; let invoiceViewRequests = 0;
     page.setDefaultTimeout(45000);
@@ -170,6 +171,7 @@ try {
     });
     await page.context().route('**/*', async route => {
       const request = route.request(); const url = new URL(request.url());
+      if ((${isNativePdfViewerAsset})(request, printingInvoice)) return route.continue();
       if (![settings.api, settings.ui].includes(url.origin)) { outside.push(url.origin); return route.abort(); }
       if (url.origin === settings.api && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())
         && !['/api/auth/login', '/api/user-activity', '/api/user-activity/heartbeat', '/api/notifications/mark-read',
@@ -349,6 +351,7 @@ try {
         await dialog.getByRole('button', { name: label, exact: true }).click();
         await dialog.waitFor({ state: 'hidden' });
       };
+      printingInvoice = true;
       for (const signed of [false, true]) {
         await page.getByRole('button', { name: /^Печать/ }).click();
         const responseReady = page.waitForResponse(response => {
@@ -389,6 +392,7 @@ try {
         printProofs.push({ signed, nativePrintCalls: 1, sha256 });
         await popup.close();
       }
+      printingInvoice = false;
       for (const format of ['PDF', 'Word']) {
         await page.getByRole('button', { name: /^Скачать$/ }).click();
         const ready = page.waitForEvent('download');
@@ -439,7 +443,7 @@ try {
     const pdfProof = JSON.parse(inspected.stdout);
     assert.equal(pdfProof.qualified, true);
     assert.equal(pdfProof.files.length, 3);
-    const proof = JSON.stringify({ schemaVersion: 1, browser: browserProof.printProofs, pdf: pdfProof }, null, 2);
+    const proof = JSON.stringify({ schemaVersion: 2, browser: browserProof.printProofs, pdf: pdfProof }, null, 2);
     await writeFile(join(root, 'invoice-print-validation.json'), proof, { flag: 'wx', mode: 0o600 });
     if (artifactDirectory) await writeFile(join(artifactDirectory, 'invoice-print-validation.json'), proof, { flag: 'wx', mode: 0o600 });
     phase('pdf-verified');

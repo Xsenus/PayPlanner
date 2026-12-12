@@ -91,7 +91,7 @@ public sealed partial class ManagedCaseDocumentWireTests
             var reportBytes = await File.ReadAllBytesAsync(Path.Combine(runtime.Root, "invoice-print-validation.json"));
             Assert.InRange(reportBytes.Length, 1, 1024 * 1024);
             using var report = JsonDocument.Parse(reportBytes);
-            Assert.Equal(1, report.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.Equal(2, report.RootElement.GetProperty("schemaVersion").GetInt32());
             var browserProofs = report.RootElement.GetProperty("browser").EnumerateArray().ToArray();
             Assert.Equal(2, browserProofs.Length);
             Assert.False(browserProofs[0].GetProperty("signed").GetBoolean());
@@ -99,21 +99,29 @@ public sealed partial class ManagedCaseDocumentWireTests
             foreach (var browserProof in browserProofs)
             {
                 Assert.Equal(1, browserProof.GetProperty("nativePrintCalls").GetInt32());
-                foreach (var assertion in new[] { "markupEqual", "printStylesEqual", "imageResourcesEqual" })
-                    Assert.True(browserProof.GetProperty(assertion).GetBoolean());
-                var appearance = browserProof.GetProperty("appearance");
-                foreach (var section in new[] { "css", "styles", "images" })
-                    Assert.True(appearance.GetProperty(section).GetArrayLength() > 0);
+                // The popup now prints the server PDF directly. Match the response
+                // digest to the bytes captured from the very same native print URL.
+                var file = browserProof.GetProperty("signed").GetBoolean() ? "invoice-print-signed.pdf" : "invoice-print-plain.pdf";
+                Assert.Equal(printedFiles[file], browserProof.GetProperty("sha256").GetString());
             }
             var pdfReport = report.RootElement.GetProperty("pdf");
             Assert.True(pdfReport.GetProperty("qualified").GetBoolean());
             var pdfFiles = pdfReport.GetProperty("files").EnumerateArray().ToArray();
-            Assert.Equal(3, pdfFiles.Length);
+            Assert.Equal(new[] { "invoice-print-plain.pdf", "invoice-print-signed.pdf", "invoice-download-pdf.pdf" },
+                pdfFiles.Select(item => item.GetProperty("file").GetString()));
+            Assert.NotEqual(printedFiles["invoice-print-plain.pdf"], printedFiles["invoice-print-signed.pdf"]);
+            Assert.Equal(pdfFiles[0].GetProperty("pages").GetInt32(), pdfFiles[1].GetProperty("pages").GetInt32());
+            Assert.True(pdfFiles[1].GetProperty("imageOccurrences").GetInt32() >= pdfFiles[0].GetProperty("imageOccurrences").GetInt32() + 2);
             foreach (var pdfFile in pdfFiles)
             {
                 var name = pdfFile.GetProperty("file").GetString()!;
                 Assert.True(printedFiles.TryGetValue(name, out var expectedHash));
                 Assert.Equal(expectedHash, pdfFile.GetProperty("sha256").GetString());
+                Assert.InRange(pdfFile.GetProperty("pages").GetInt32(), 1, 3);
+                Assert.NotEmpty(pdfFile.GetProperty("fonts").EnumerateArray());
+                var images = pdfFile.GetProperty("images").GetArrayLength();
+                Assert.True(images > 0);
+                Assert.Equal(images, pdfFile.GetProperty("imageOccurrences").GetInt32());
                 foreach (var assertion in new[] { "textKeysVerified", "amountVerified", "a4AndClippingVerified" })
                     Assert.True(pdfFile.GetProperty(assertion).GetBoolean());
             }

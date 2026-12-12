@@ -139,12 +139,18 @@ public partial class ProviderSpecificSqlTests
     [InlineData("passport-backfill-unbounded")]
     [InlineData("passport-backfill-wrong-checkpoint")]
     [InlineData("passport-backfill-missing-checkpoint-lock")]
+    [InlineData("chat-case-wrong-provider")]
+    [InlineData("chat-case-wrong-transaction")]
+    [InlineData("chat-case-wrong-parameter")]
+    [InlineData("chat-case-without-lock")]
     public void ForUpdateRegistry_RejectsUnregisteredOrUnguardedSql(string mutation)
     {
         var root = FindRepositoryRoot();
         AssertRepositoryForUpdateSql(root);
         var relativePath = mutation switch
         {
+            "chat-case-wrong-provider" or "chat-case-wrong-transaction" or "chat-case-wrong-parameter" or "chat-case-without-lock"
+                => "backend/Services/InternalChatThreadLock.cs",
             "approval-wrong-provider" or "approval-without-transaction" or "approval-wrong-order"
                 or "approval-without-sqlite-transaction" or "approval-mutation-without-nowait"
                 => "backend/Services/ExternalWorkOrderApprovalTransaction.cs",
@@ -189,6 +195,10 @@ public partial class ProviderSpecificSqlTests
             ? "" : File.ReadAllText(Path.Combine(root, relativePath));
         var changed = mutation switch
         {
+            "chat-case-wrong-provider" => original.Replace("if (db.Database.IsNpgsql())", "if (true)", StringComparison.Ordinal),
+            "chat-case-wrong-transaction" => original.Replace("db.Database.CurrentTransaction is null", "false", StringComparison.Ordinal),
+            "chat-case-wrong-parameter" => original.Replace("{taskId.Value} FOR SHARE", "{threadId} FOR SHARE", StringComparison.Ordinal),
+            "chat-case-without-lock" => original.Replace(" FOR SHARE", "", StringComparison.Ordinal),
             "approval-wrong-provider" => original.Replace("if (db.Database.IsNpgsql())", "if (true)", StringComparison.Ordinal),
             "approval-without-transaction" => original.Replace("tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);", "", StringComparison.Ordinal),
             "approval-wrong-order" => original.Replace("{orderId} FOR UPDATE", "{0} FOR UPDATE", StringComparison.Ordinal),
@@ -989,10 +999,26 @@ public partial class ProviderSpecificSqlTests
         Approve(approvalPath, approvalSource, "LockForCaseMutationAsync", approvalMutationStart, approvalTransactionStart,
             ["""$"SELECT \"Id\" FROM \"ClientCaseWorkOrders\" WHERE \"ClientCaseId\" = {caseId} FOR UPDATE NOWAIT", ct);"""]);
 
+        const string chatPath = "backend/Services/InternalChatThreadLock.cs";
+        var chatSource = ReadSource(chatPath);
+        var chatStart = chatSource.IndexOf("public static async Task<int?> ReadCaseForPublicationAsync(", StringComparison.Ordinal);
+        Assert.True(chatStart >= 0);
+        var chatEnd = chatSource.IndexOf("\n    }", chatStart, StringComparison.Ordinal);
+        Assert.True(chatEnd > chatStart);
+        AssertOrdered(chatSource[chatStart..chatEnd],
+            "if (db.Database.CurrentTransaction is null)", "throw new InvalidOperationException(",
+            "var taskId = await db.InternalChatThreads.AsNoTracking()", "thread.Id == threadId && thread.Kind == InternalChatThreadKinds.Task",
+            "Select(thread => thread.TaskJournalItemId)", "if (!taskId.HasValue) return null;",
+            "if (db.Database.IsNpgsql())", "await db.Database.ExecuteSqlInterpolatedAsync(",
+            "{taskId.Value} FOR SHARE", "return await db.TaskJournalItems.AsNoTracking().Where(task => task.Id == taskId.Value)",
+            "Select(task => task.ClientCaseId)");
+        Approve(chatPath, chatSource, "ReadCaseForPublicationAsync", chatStart, chatEnd,
+            ["""$"SELECT \"Id\" FROM \"TaskJournalItems\" WHERE \"Id\" = {taskId.Value} FOR SHARE", ct);"""], "FOR SHARE");
+
         Assert.Equal(121, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
-        Assert.Equal(131, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));
+        Assert.Equal(132, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));
         Assert.Equal(1, approved.Count(statement => statement.Contains("FOR NO KEY UPDATE", StringComparison.Ordinal)));
-        Assert.Equal(253, approved.Count);
+        Assert.Equal(254, approved.Count);
 
         // Exact identities include owner, method range, line and complete SQL call.
         // An extra statement in any other production file/method remains a failure.

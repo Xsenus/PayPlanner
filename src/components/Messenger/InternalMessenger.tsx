@@ -714,6 +714,36 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     } else void loadMessages();
   }, [historyReloadSerial, loadMessages]);
 
+  // The publication is broadcast before /resume returns. Both notifications
+  // can request the same page. Let the first read finish, then read once more
+  // for events that arrived in flight. Direct navigation still takes priority.
+  const liveRefresh = useRef<{ requestId: number; repeat: boolean; done: Promise<void> } | null>(null);
+  const refreshLatestMessages = useCallback(() => {
+    const scope = editScopeRef.current;
+    if (!scope) return Promise.resolve();
+    const active = liveRefresh.current;
+    if (active && active.requestId === loadRequestId.current) {
+      active.repeat = true;
+      return active.done;
+    }
+    const refresh = { requestId: -1, repeat: false, done: Promise.resolve() };
+    liveRefresh.current = refresh;
+    const run = async () => {
+      try {
+        do {
+          refresh.repeat = false;
+          const result = loadMessages();
+          refresh.requestId = loadRequestId.current;
+          await result;
+        } while (refresh.repeat && scope === editScopeRef.current && refresh.requestId === loadRequestId.current);
+      } finally {
+        if (liveRefresh.current === refresh) liveRefresh.current = null;
+      }
+    };
+    refresh.done = run();
+    return refresh.done;
+  }, [loadMessages]);
+
   const syncHistoryWhileBrowsing = useCallback(async () => {
     if (historySyncRef.current || historyBusyRef.current) return;
     const scope = editScopeRef.current;
@@ -736,12 +766,12 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   useEffect(() => {
     const connection = createNotificationsHubConnection();
     connection.on(REALTIME_TASK_JOURNAL_CHANGED_EVENT, () => {
-      if (!hasNewer) void loadMessages(); else void syncHistoryWhileBrowsing();
+      if (!hasNewer) void refreshLatestMessages(); else void syncHistoryWhileBrowsing();
     });
     connection.on(REALTIME_USER_NOTIFICATION_CREATED_EVENT, () => undefined);
     void connection.start().catch(() => undefined);
     return () => { void stopNotificationsHubConnection(connection); };
-  }, [hasNewer, loadMessages, syncHistoryWhileBrowsing]);
+  }, [hasNewer, refreshLatestMessages, syncHistoryWhileBrowsing]);
 
   const prepareHistoryAction = async () => {
     if (historyBusyRef.current || sending || editInFlightRef.current
@@ -1000,7 +1030,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   };
 
   const refreshMessage = async () => {
-    await loadMessages();
+    await refreshLatestMessages();
     onThreadChanged?.();
   };
 

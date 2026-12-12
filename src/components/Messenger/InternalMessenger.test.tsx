@@ -1125,6 +1125,27 @@ describe('InternalMessenger', () => {
     expect(chatApiMock.getThreads.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
+  it('finishes the active chat refresh and coalesces further publication events without missing a message', async () => {
+    render(<InternalMessenger />);
+    await screen.findByText('документ');
+    const handlers = connectionMock.on.mock.calls.filter(([name]) => name === 'taskJournalChanged').map(([, handler]) => handler);
+    let finish!: (value: unknown) => void;
+    const refreshed = { ...message, id: 23, text: 'Последнее сообщение' };
+    chatApiMock.getMessages.mockClear();
+    chatApiMock.getMessages.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    chatApiMock.getMessages.mockResolvedValue({ items: [message, refreshed], hasMore: false });
+
+    await act(async () => { handlers.forEach(handler => handler()); });
+    const signal = chatApiMock.getMessages.mock.calls[0][1].signal;
+    await act(async () => { handlers.forEach(handler => { handler(); handler(); }); });
+    expect(signal.aborted).toBe(false);
+    expect(chatApiMock.getMessages).toHaveBeenCalledTimes(1);
+
+    await act(async () => { finish({ items: [message], hasMore: false }); });
+    expect(await within(screen.getByLabelText('Сообщения чата')).findByText('Последнее сообщение')).toBeTruthy();
+    expect(chatApiMock.getMessages).toHaveBeenCalledTimes(2);
+  });
+
   it('does not duplicate a sent message when realtime loads it before the send request returns', async () => {
     const created = { ...message, id: 23, authorUserId: 7, authorName: 'Я', text: 'Готово' };
     let finishSend: (value: typeof created) => void = () => undefined;
