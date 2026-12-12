@@ -62,7 +62,8 @@ import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { Tab } from '../../types/tabs';
 import { getTabHref } from '../../appRouting';
 import { apiService, type MenuUnreadSection, type NavigationGroupDto } from '../../services/api';
-import { MenuUnreadRegisterDialog } from './MenuUnreadRegisterDialog';
+import { MenuUnreadRegisterDialog, type MenuUnreadRegisterPosition } from './MenuUnreadRegisterDialog';
+import { USER_NOTIFICATIONS_EVENT, type UserNotificationsChangedDetail } from '../../utils/userNotifications';
 import {
   PAYMENT_ADVANCE_REVIEW_CHANGED_EVENT,
   requestPaymentAdvanceReviewFilter,
@@ -72,7 +73,7 @@ interface NavigationProps {
   activeTab: Tab;
   onTabChange: (tab: Tab) => void;
   unreadSummary?: { newTasks: number; unreadMessages: number; newInvoices?: number };
-  onOpenUnreadRecord?: (section: MenuUnreadSection, id: number) => void;
+  onOpenUnreadRecord?: (section: MenuUnreadSection, id: number, reopenRegister?: () => boolean) => void;
 }
 
 const LS_KEY = 'pp.sidebar_collapsed';
@@ -171,8 +172,40 @@ export default function Navigation({ activeTab, onTabChange, unreadSummary, onOp
   const [mobileOpen, setMobileOpen] = useState(false);
   const [advanceDecisionCount, setAdvanceDecisionCount] = useState(0);
   const unreadOwner = `${currentUserId}:${user?.role?.id}:${getAuthOperationEpoch()}`;
-  const [unreadRegister, setUnreadRegister] = useState<{ owner: string; section: MenuUnreadSection } | null>(null);
-  const openUnreadSection = unreadRegister?.owner === unreadOwner ? unreadRegister.section : null;
+  const unreadTaskScope = permissions.tasks.canView ? permissions.tasks.viewScope ?? 'own' : null;
+  const unreadInvoiceScope = permissions.accounts.canView ? permissions.accounts.viewScope ?? 'own' : null;
+  const getUnreadScope = useCallback((section: MenuUnreadSection) => {
+    if (section === 'tasks') return unreadTaskScope;
+    if (section === 'invoices') return unreadInvoiceScope;
+    return 'messages';
+  }, [unreadTaskScope, unreadInvoiceScope]);
+  const [unreadRegister, setUnreadRegister] = useState<{
+    owner: string; section: MenuUnreadSection; scope: string; position?: MenuUnreadRegisterPosition;
+  } | null>(null);
+  const openUnreadRegister = unreadRegister?.owner === unreadOwner && unreadRegister.scope === getUnreadScope(unreadRegister.section)
+    ? unreadRegister : null;
+  const unreadRegisterGeneration = useRef(0);
+
+  useLayoutEffect(() => () => {
+    unreadRegisterGeneration.current += 1;
+  }, [getUnreadScope, unreadOwner]);
+
+  useEffect(() => {
+    setUnreadRegister((register) => register?.owner === unreadOwner && register.scope === getUnreadScope(register.section)
+      ? register : null);
+  }, [getUnreadScope, unreadOwner]);
+
+  useEffect(() => {
+    const invalidateUnreadRegister = (event: Event) => {
+      const reason = (event as CustomEvent<UserNotificationsChangedDetail>).detail?.reason;
+      if (reason === 'role-permissions-changed' || reason === 'user-role-changed') {
+        unreadRegisterGeneration.current += 1;
+        setUnreadRegister(null);
+      }
+    };
+    window.addEventListener(USER_NOTIFICATIONS_EVENT, invalidateUnreadRegister);
+    return () => window.removeEventListener(USER_NOTIFICATIONS_EVENT, invalidateUnreadRegister);
+  }, []);
 
   const [collapsed, setCollapsed] = useState(() => readSidebarCollapsed(collapsedStorageKey));
 
@@ -1067,7 +1100,12 @@ export default function Navigation({ activeTab, onTabChange, unreadSummary, onOp
           {badge && badgeLabel && registerSection ? (
             <button type="button" aria-label={`Открыть список. ${badgeLabel}`} title={badgeLabel}
               data-testid={badge.testId}
-              onClick={() => setUnreadRegister({ owner: unreadOwner, section: registerSection })}
+              onClick={() => {
+                const scope = getUnreadScope(registerSection);
+                if (!scope) return;
+                unreadRegisterGeneration.current += 1;
+                setUnreadRegister({ owner: unreadOwner, section: registerSection, scope });
+              }}
               className={[
                 'absolute inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-rose-600 px-1 text-[11px] font-bold leading-none tabular-nums text-white hover:bg-rose-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white',
                 collapsed ? 'right-1 top-1' : hasChildren ? 'right-10 top-1/2 -translate-y-1/2' : 'right-4 top-1/2 -translate-y-1/2',
@@ -1175,13 +1213,24 @@ export default function Navigation({ activeTab, onTabChange, unreadSummary, onOp
 
   return (
     <>
-      {openUnreadSection ? (
-        <MenuUnreadRegisterDialog key={openUnreadSection} section={openUnreadSection}
+      {openUnreadRegister ? (
+        <MenuUnreadRegisterDialog key={openUnreadRegister.section} section={openUnreadRegister.section} position={openUnreadRegister.position}
           onClose={() => setUnreadRegister(null)}
-          onOpenRecord={(section, id) => {
+          onOpenRecord={(section, id, position) => {
             setUnreadRegister(null);
             setMobileOpen(false);
-            onOpenUnreadRecord?.(section, id);
+            if (!position) {
+              onOpenUnreadRecord?.(section, id);
+              return;
+            }
+            const generation = unreadRegisterGeneration.current;
+            const authEpoch = getAuthOperationEpoch();
+            onOpenUnreadRecord?.(section, id, () => {
+              if (unreadRegisterGeneration.current !== generation || getAuthOperationEpoch() !== authEpoch) return false;
+              unreadRegisterGeneration.current += 1;
+              setUnreadRegister({ owner: unreadOwner, section, scope: openUnreadRegister.scope, position });
+              return true;
+            });
           }} />
       ) : null}
       {/* Mobile menu button */}

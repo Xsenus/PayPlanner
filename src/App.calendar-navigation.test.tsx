@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
+import type { MenuUnreadSection } from './services/api';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from './App';
@@ -12,6 +13,8 @@ import type { CaseDetailNavigation } from './components/Cases/CaseDetailPage';
 const caseNavigationTestState = vi.hoisted(() => ({
   current: null as { navigation: CaseDetailNavigation; apply: (navigation: CaseDetailNavigation) => void } | null,
 }));
+
+const reopenUnreadRegister = vi.hoisted(() => vi.fn<() => boolean>());
 
 const permissionsState = vi.hoisted(() => ({
   paymentsCanView: true,
@@ -105,7 +108,16 @@ vi.mock('./hooks/useRolePermissions', () => {
 });
 
 vi.mock('./components/Navigation/Navigation', () => ({
-  default: ({ activeTab }: { activeTab: string }) => <nav data-testid="navigation">{activeTab}</nav>,
+  default: ({ activeTab, onOpenUnreadRecord }: {
+    activeTab: string;
+    onOpenUnreadRecord?: (section: MenuUnreadSection, id: number, reopen: () => boolean) => void;
+  }) => (
+    <>
+      <nav data-testid="navigation">{activeTab}</nav>
+      <button type="button" onClick={() => onOpenUnreadRecord?.('tasks', 101, reopenUnreadRegister)}>open unread task</button>
+      <button type="button" onClick={() => onOpenUnreadRecord?.('invoices', 528, reopenUnreadRegister)}>open unread invoice</button>
+    </>
+  ),
 }));
 
 vi.mock('./components/TopBar/TopBar', () => ({
@@ -275,11 +287,23 @@ vi.mock('./components/Clients/Clients', () => ({
 }));
 
 vi.mock('./components/Accounts/Accounts', () => ({
-  Accounts: ({ routeInvoiceId, onOpenTaskBilling, initialCreateDraft }: { routeInvoiceId?: number | null; onOpenTaskBilling?: () => void; initialCreateDraft?: { draft: { billingTaskIds?: number[] } } | null }) => (
-    <section data-testid="accounts-view">invoice {routeInvoiceId ?? 'none'}
-      {onOpenTaskBilling && <button onClick={onOpenTaskBilling}>open billing analysis</button>}
-      {initialCreateDraft && <span>draft tasks {initialCreateDraft.draft.billingTaskIds?.join(',')}</span>}
-    </section>
+  Accounts: ({ routeInvoiceId, onRouteInvoiceChange, onRouteInvoicePageBack, onOpenTaskBilling, initialCreateDraft }: {
+    routeInvoiceId?: number | null;
+    onRouteInvoiceChange?: (id: number | null) => void;
+    onRouteInvoicePageBack?: () => void;
+    onOpenTaskBilling?: () => void;
+    initialCreateDraft?: { draft: { billingTaskIds?: number[] } } | null;
+  }) => (
+    <>
+      <section data-testid="accounts-view">invoice {routeInvoiceId ?? 'none'}
+        {onOpenTaskBilling && <button onClick={onOpenTaskBilling}>open billing analysis</button>}
+        {initialCreateDraft && <span>draft tasks {initialCreateDraft.draft.billingTaskIds?.join(',')}</span>}
+      </section>
+      {routeInvoiceId && <button type="button" onClick={() => {
+        onRouteInvoicePageBack?.();
+        onRouteInvoiceChange?.(null);
+      }}>back from unread invoice</button>}
+    </>
   ),
 }));
 
@@ -320,6 +344,7 @@ vi.mock('./components/Profile/ProfilePage', () => ({
 describe('App calendar client navigation', () => {
   beforeEach(() => {
     caseNavigationTestState.current = null;
+    reopenUnreadRegister.mockReset().mockReturnValue(true);
     window.history.replaceState({}, '', '/?ppTab=calendar');
     window.localStorage.clear();
     window.sessionStorage.clear();
@@ -654,6 +679,22 @@ describe('App calendar client navigation', () => {
     expect(screen.getByTestId('case-navigation').textContent).toBe(JSON.stringify({ activeTab: 'documents' }));
     act(() => second.apply(second.navigation));
     expect(screen.getByTestId('case-navigation').textContent).toBe('');
+  });
+
+  it.each([
+    ['open unread task', 'task 101', 'save task'],
+    ['open unread invoice', 'invoice 528', 'back from unread invoice'],
+  ])('reopens the register and the originating tab when closing a full card via %s', async (open, detail, close) => {
+    render(<App />);
+    await screen.findByTestId('calendar-view');
+
+    fireEvent.click(screen.getByRole('button', { name: open }));
+    expect(await screen.findByText(detail)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: close }));
+
+    expect(await screen.findByTestId('calendar-view')).toBeTruthy();
+    expect(reopenUnreadRegister).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(detail)).toBeNull();
   });
 
   it('returns to notifications after saving a task opened from notifications', async () => {
