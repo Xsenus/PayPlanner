@@ -95,7 +95,7 @@ public sealed partial class YandexCalendarSyncService
 
     private async Task<bool> TryCreateTaskFromYandexAsync(YandexCalendarConnection connection,
         YandexCalendarSyncCalendar calendar, YandexEventItem item, YandexTaskAccess? taskAccess,
-        DataVisibilityAccess calendarAccess, Dictionary<int, TimeZoneInfo> timeZones, CancellationToken ct)
+        DataVisibilityAccess calendarAccess, Dictionary<int, TimeZoneInfo> timeZones, DateTime? syncFromUtc, CancellationToken ct)
     {
         if (item.Deleted || item.PayPlannerTaskId.HasValue || item.PayPlannerHash is not null || item.Start is null
             || item.Id.StartsWith("payplanner-task-", StringComparison.OrdinalIgnoreCase)
@@ -125,7 +125,7 @@ public sealed partial class YandexCalendarSyncService
         }
 
         var start = ResolveYandexEventDate(item.Start, zone);
-        if (!start.HasValue || (connection.SyncFromDate.HasValue && start.Value < connection.SyncFromDate.Value.Date))
+        if (!start.HasValue || (syncFromUtc.HasValue && start.Value < syncFromUtc.Value))
         {
             return false;
         }

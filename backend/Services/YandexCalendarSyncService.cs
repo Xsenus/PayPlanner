@@ -579,9 +579,11 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
             return new ConnectionSyncResult(0, 0, errors);
         }
 
+        DateTime? syncFromUtc;
         try
         {
-            importedEvents += await ImportYandexChangesAsync(connection, visibility, cancellationToken);
+            syncFromUtc = await ResolveSyncFromUtcAsync(connection, cancellationToken);
+            importedEvents += await ImportYandexChangesAsync(connection, visibility, syncFromUtc, cancellationToken);
             if (importedEvents > 0 && _realtimePublisher is not null)
             {
                 await _realtimePublisher.PublishTaskJournalChangedAsync(cancellationToken);
@@ -607,9 +609,9 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
             return new ConnectionSyncResult(0, importedEvents, errors);
         }
         var settings = await LoadCalendarSyncSettingsAsync(cancellationToken);
-        errors += await DeleteLinksOutsideSyncWindowAsync(connection, cancellationToken);
+        errors += await DeleteLinksOutsideSyncWindowAsync(connection, syncFromUtc, cancellationToken);
 
-        var tasksQuery = BuildTasksForConnectionQuery(connection, visibility);
+        var tasksQuery = BuildTasksForConnectionQuery(connection, visibility, syncFromUtc);
         var processedTasks = 0;
         var preservedTracking = CalendarSyncTaskPager.CaptureTrackedEntities(_db);
         await foreach (var tasks in CalendarSyncTaskPager.ReadPagesAsync(tasksQuery, cancellationToken))
@@ -726,7 +728,7 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
 
         var logContext = new CalendarSyncLogContext(connection.Id, connection.User, [task]);
 
-        if (IsBeforeSyncFromDate(connection, task))
+        if (await ResolveSyncFromUtcAsync(connection, cancellationToken) is { } syncFromUtc && task.DueAt < syncFromUtc)
         {
             await DeleteTaskLinkOutsideSyncWindowAsync(connection, task.Id, cancellationToken, logContext);
             connection.LastIncrementalSyncAt = DateTime.UtcNow;
@@ -846,7 +848,8 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
         }
     }
 
-    private async Task<int> ImportYandexChangesAsync(YandexCalendarConnection connection, DataVisibilityAccess? visibility, CancellationToken cancellationToken)
+    private async Task<int> ImportYandexChangesAsync(YandexCalendarConnection connection, DataVisibilityAccess? visibility,
+        DateTime? syncFromUtc, CancellationToken cancellationToken)
     {
         if (visibility is null) return 0;
         var imported = 0;
@@ -868,7 +871,8 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
                 var links = await LoadYandexImportLinksAsync(connection, calendar, eventPage, cancellationToken);
                 foreach (var yandexEvent in eventPage)
                 {
-                    if (await ApplyYandexEventAsync(connection, calendar, yandexEvent, accessToken, cancellationToken, importTimeZones, visibility, taskAccess, links))
+                    if (await ApplyYandexEventAsync(connection, calendar, yandexEvent, accessToken, cancellationToken,
+                            importTimeZones, visibility, taskAccess, links, syncFromUtc))
                     {
                         imported++;
                     }
@@ -893,7 +897,8 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
         Dictionary<int, TimeZoneInfo> importTimeZones,
         DataVisibilityAccess visibility,
         YandexTaskAccess? taskAccess,
-        YandexImportLinks links)
+        YandexImportLinks links,
+        DateTime? syncFromUtc)
     {
         var link = links.ByEvent.GetValueOrDefault(yandexEvent.Id);
         if (CalendarCreateReservation.Parse(link?.LastError) is not null) return false;
@@ -957,7 +962,7 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
         if (link is null)
         {
             return await TryCreateTaskFromYandexAsync(connection, calendar, yandexEvent, taskAccess,
-                visibility, importTimeZones, cancellationToken);
+                visibility, importTimeZones, syncFromUtc, cancellationToken);
         }
 
         if (link.TaskJournalItem is null || !CanSyncTaskForConnection(connection, link.TaskJournalItem, visibility))
@@ -1350,10 +1355,11 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
                 group => (IReadOnlyCollection<TaskJournalComment>)group.ToArray());
     }
 
-    private IQueryable<TaskJournalItem> BuildTasksForConnectionQuery(YandexCalendarConnection connection, DataVisibilityAccess? visibility)
+    private IQueryable<TaskJournalItem> BuildTasksForConnectionQuery(YandexCalendarConnection connection,
+        DataVisibilityAccess? visibility, DateTime? syncFromUtc)
     {
         var now = DateTime.UtcNow;
-        var from = ResolveSyncFromDate(connection) ?? now.AddDays(-30);
+        var from = syncFromUtc ?? now.AddDays(-30);
         var to = now.AddDays(365);
         var query = _db.TaskJournalItems
             .Include(item => item.Participants)
@@ -1440,10 +1446,10 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
         return timeZone;
     }
 
-    private async Task<int> DeleteLinksOutsideSyncWindowAsync(YandexCalendarConnection connection, CancellationToken cancellationToken)
+    private async Task<int> DeleteLinksOutsideSyncWindowAsync(YandexCalendarConnection connection, DateTime? syncFromUtc,
+        CancellationToken cancellationToken)
     {
-        var syncFromDate = ResolveSyncFromDate(connection);
-        if (!syncFromDate.HasValue)
+        if (!syncFromUtc.HasValue)
         {
             return 0;
         }
@@ -1452,7 +1458,7 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
             .Where(item =>
                 item.ConnectionId == connection.Id &&
                 item.SyncStatus == "active" &&
-                item.TaskJournalItem.DueAt < syncFromDate.Value);
+                item.TaskJournalItem.DueAt < syncFromUtc.Value);
         var upperLinkId = await linksQuery.MaxAsync(item => (int?)item.Id, cancellationToken) ?? 0;
         if (upperLinkId == 0)
         {
@@ -1563,11 +1569,6 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
     private async Task DeleteTaskLinkOutsideSyncWindowAsync(YandexCalendarConnection connection, int taskId, CancellationToken cancellationToken,
         CalendarSyncLogContext? logContext = null)
     {
-        if (!ResolveSyncFromDate(connection).HasValue)
-        {
-            return;
-        }
-
         var link = await _db.YandexCalendarTaskLinks
             .FirstOrDefaultAsync(item =>
                 item.ConnectionId == connection.Id &&
@@ -2875,13 +2876,11 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
     private static DateTime? NormalizeSyncFromDate(DateTime? value)
         => value?.Date;
 
-    private static DateTime? ResolveSyncFromDate(YandexCalendarConnection connection)
-        => connection.SyncFromDate?.Date;
-
-    private static bool IsBeforeSyncFromDate(YandexCalendarConnection connection, TaskJournalItem task)
+    private async Task<DateTime?> ResolveSyncFromUtcAsync(YandexCalendarConnection connection, CancellationToken cancellationToken)
     {
-        var syncFromDate = ResolveSyncFromDate(connection);
-        return syncFromDate.HasValue && task.DueAt < syncFromDate.Value;
+        if (connection.SyncFromDate is not { } date) return null;
+        var zone = await ResolveUserTimeZoneAsync(connection.UserId, cancellationToken);
+        return CalendarTimeZoneHelper.FromUserLocalToUtc(date.Date, zone);
     }
 
     private async Task EnsureUserCanManageCalendarAsync(HttpRequest request, CancellationToken cancellationToken)
