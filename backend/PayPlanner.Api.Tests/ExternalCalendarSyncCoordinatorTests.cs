@@ -256,8 +256,12 @@ public sealed class ExternalCalendarSyncCoordinatorTests
         await using var db = await CreateContextAsync();
         var task = new TaskJournalItem
         {
-            Title = "Проверка календарной очереди", AuthorName = "Автор", AssigneeName = "Исполнитель",
-            ObjectName = "Тест", Status = "new", DueAt = DateTime.UtcNow.AddHours(1),
+            Title = "Проверка календарной очереди",
+            AuthorName = "Автор",
+            AssigneeName = "Исполнитель",
+            ObjectName = "Тест",
+            Status = "new",
+            DueAt = DateTime.UtcNow.AddHours(1),
         };
         db.TaskJournalItems.Add(task);
         await db.SaveChangesAsync();
