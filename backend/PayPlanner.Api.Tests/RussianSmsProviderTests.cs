@@ -136,6 +136,29 @@ public sealed class RussianSmsProviderTests
     }
 
     [Theory]
+    [InlineData("[]")]
+    [InlineData("null")]
+    [InlineData("{")]
+    [InlineData("""{"status":"ERROR","sms":{"sms-42":{"status_code":103}}}""")]
+    [InlineData("""{"status":"OK","sms":{"another-message":{"status_code":103}}}""")]
+    [InlineData("""{"status":"OK","sms":{"sms-42":{"status_code":[]}}}""")]
+    public async Task SmsRu_StatusTreatsUnusableResponsesAsUnknown(string response)
+    {
+        var handler = new RecordingHandler(_ => Json(response));
+        using var client = CreateClient(handler, "https://sms.ru/");
+        ISmsProvider provider = new SmsRuProvider(client, new FixedCredentialStore());
+
+        var result = await provider.GetMessageStatusAsync(
+            new SmsProviderMessageStatusRequest("sms-42", "+79991112233"));
+
+        Assert.Equal("sms-42", result.ProviderMessageId);
+        Assert.Equal(SmsProviderMessageStatuses.Unknown, result.Status);
+        Assert.Null(result.RawProviderStatus);
+        Assert.Equal("sms-ru-status-unavailable", result.ErrorCode);
+        Assert.Equal(1, handler.CallCount);
+    }
+
+    [Theory]
     [InlineData(1, SmsProviderMessageStatuses.Delivered)]
     [InlineData(3, SmsProviderMessageStatuses.Expired)]
     [InlineData(20, SmsProviderMessageStatuses.Failed)]
