@@ -38,9 +38,9 @@ namespace PayPlanner.Api.Migrations
                 name: "IX_InternalChatMessages_CaseAtPublication_Id",
                 table: "InternalChatMessages");
 
-            migrationBuilder.DropColumn(
-                name: "CaseIdAtPublication",
-                table: "InternalChatMessages");
+            // This guarded, hand-authored migration has no generated target model
+            // for the SQLite provider to rebuild. Use the native SQLite operation.
+            migrationBuilder.Sql("""ALTER TABLE "InternalChatMessages" DROP COLUMN "CaseIdAtPublication";""");
         }
     }
 }
