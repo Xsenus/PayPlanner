@@ -1,0 +1,401 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CaseJournalDraft, CaseJournalQuery, CaseJournalRow } from '../../services/api';
+import { documentCopyTestSession } from '../../test/documentCopySession';
+import { CasePostalJournal } from './CasePostalJournal';
+
+const api = vi.hoisted(() => ({
+  getCaseJournal: vi.fn(),
+  saveCaseJournal: vi.fn(),
+  getCaseDocumentRegistry: vi.fn(),
+  downloadCaseDocument: vi.fn(),
+}));
+vi.mock('../../services/api', () => ({ apiService: api }));
+
+type Row = CaseJournalRow<'postal'>;
+const props = { caseId: 15, canEdit: true, timeZoneId: 'Asia/Novosibirsk' };
+const letter: Row = {
+  id: 62, entryId: 41, version: 2, direction: 'incoming', itemType: 'letter',
+  occurredAt: '2026-09-05T07:22:15Z', createdAt: '2026-09-05T08:23:43Z',
+  correspondent: 'АО «ТБанк»', subject: 'Ответ на претензию', trackingNumber: 'RA123456789RU',
+  status: 'received', note: 'Получено под подпись', authorName: 'Алексей С.',
+  documentId: 90, documentName: 'Ответ.pdf',
+};
+const packet: Row = {
+  id: 70, entryId: 70, version: 1, direction: 'outgoing', itemType: 'packet',
+  occurredAt: '2026-09-08T23:15:00', createdAt: '2026-09-09T02:18:12Z',
+  correspondent: 'Арбитражный суд', subject: 'Заявление и документы', status: 'sent',
+};
+const page = (items: Row[], current = 1, total = items.length) => ({ items, total, page: current, pageSize: 20 });
+const button = (name: string | RegExp) => screen.getByRole('button', { name });
+const change = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } });
+function select(name: string, value: string) {
+  fireEvent.click(screen.getByRole('combobox', { name: new RegExp(`^${name}\\.`) }));
+  fireEvent.click(screen.getByRole('option', { name: value }));
+}
+
+let session: ReturnType<typeof documentCopyTestSession>;
+beforeEach(() => {
+  session = documentCopyTestSession();
+  vi.resetAllMocks();
+  api.getCaseJournal.mockResolvedValue(page([letter, packet]));
+  api.saveCaseJournal.mockImplementation(async (_caseId, _kind, draft: CaseJournalDraft<'postal'>) => ({
+    ...draft, id: 120, entryId: draft.entryId ?? 120, version: (draft.expectedVersion ?? 0) + 1,
+    createdAt: '2026-12-10T09:45:00Z',
+  }));
+});
+afterEach(() => session.restore());
+
+async function add() {
+  render(<CasePostalJournal {...props} />);
+  await screen.findByText('Входящее письмо');
+  fireEvent.click(button('Добавить отправление'));
+  change('Отправитель', '  Отдел контроля  ');
+  change('Тема или содержание', '  Уведомление  ');
+}
+
+async function editLetter() {
+  render(<CasePostalJournal {...props} />);
+  fireEvent.click(await screen.findByRole('button', { name: /Входящее письмо/ }));
+  fireEvent.click(button('Изменить статус'));
+}
+
+function fillUntrackedLetter() {
+  fireEvent.click(button('Добавить отправление'));
+  change('Отправитель', 'Отдел контроля');
+  change('Тема или содержание', 'Заявление без трек-номера');
+  change('Дата и время события', '2026-09-09T13:07');
+  change('Комментарий', 'Передано лично');
+}
+
+async function disconnectUntrackedLetter(mode: 'pending' | 'network') {
+  const retainedAttempt = { current: null };
+  const view = render(<CasePostalJournal {...props} retainedAttempt={retainedAttempt} />);
+  await screen.findByText('Входящее письмо');
+  fillUntrackedLetter();
+  if (mode === 'pending') api.saveCaseJournal.mockReturnValueOnce(new Promise<Row>(() => {}));
+  else api.saveCaseJournal.mockRejectedValueOnce(new Error('Failed to fetch'));
+  fireEvent.click(button('Сохранить отправление'));
+  if (mode === 'network') await screen.findByText(/Сохранение не подтверждено/);
+  expect(api.saveCaseJournal).toHaveBeenCalledOnce();
+  const [, , payload, signal] = api.saveCaseJournal.mock.calls[0];
+  expect(payload).toMatchObject({
+    operationId: expect.any(String), trackingNumber: null, itemType: 'letter',
+    subject: 'Заявление без трек-номера', occurredAt: '2026-09-09T06:07:00.000Z', note: 'Передано лично',
+  });
+  const original = { ...payload };
+  view.unmount();
+  if (mode === 'pending') expect(signal.aborted).toBe(true);
+  return { retainedAttempt, original };
+}
+
+function expectNewLetterBlocked() {
+  const addButton = screen.queryByRole('button', { name: 'Добавить отправление' });
+  if (addButton) expect(addButton).toHaveProperty('disabled', true);
+  expect(screen.queryByRole('form', { name: 'Новое отправление' })).toBeNull();
+}
+
+describe('Журнал Почта РФ', () => {
+  it('показывает ручные события в часовом поясе дела и доступное вложение без кнопок записи для читателя', async () => {
+    render(<CasePostalJournal {...props} canEdit={false} />);
+    expect(screen.getByRole('link', { name: /Отследить отправление/ }).getAttribute('href')).toBe('https://www.pochta.ru/tracking');
+    expect(await screen.findByText('Входящее письмо')).toBeTruthy();
+    expect(api.getCaseJournal).toHaveBeenCalledExactlyOnceWith(15, 'postal',
+      expect.objectContaining({ page: 1, pageSize: 20, order: 'desc' }), expect.any(AbortSignal));
+    expect(screen.getByText(/05\.09\.2026.*14:22/)).toBeTruthy();
+    expect(screen.getByText(/09\.09\.2026.*06:15/)).toBeTruthy();
+    expect(button(/Входящее письмо/).textContent).toContain('От кого: АО «ТБанк»');
+    expect(button(/Исходящая бандероль/).textContent).toContain('Кому: Арбитражный суд');
+    expect(screen.getByText('Трек-номер: RA123456789RU')).toBeTruthy();
+    expect(screen.getByText('Содержание: Заявление и документы')).toBeTruthy();
+    expect(screen.queryByText('Получено под подпись')).toBeNull();
+    fireEvent.click(button(/Входящее письмо/));
+    expect(screen.getByText('Получено под подпись')).toBeTruthy();
+    expect(screen.getByText(/Алексей С\./)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Добавить отправление|Изменить статус/ })).toBeNull();
+    expect(api.getCaseDocumentRegistry).not.toHaveBeenCalled();
+    api.downloadCaseDocument.mockRejectedValueOnce(new Error('HTTP 403'));
+    fireEvent.click(button('Скачать Ответ.pdf'));
+    await screen.findByText(/Документ недоступен/);
+    expect(api.downloadCaseDocument).toHaveBeenCalledExactlyOnceWith(15, 90, { signal: expect.any(AbortSignal) });
+  });
+
+  it('при чтении не объявляет журнал пустым, позволяет повторить неудачное чтение', async () => {
+    api.getCaseJournal.mockRejectedValueOnce(new Error('Failed to fetch')).mockResolvedValueOnce(page([]));
+    render(<CasePostalJournal {...props} />);
+    expect(screen.getByRole('status').textContent).toContain('Загрузка');
+    expect(screen.queryByText(/пока нет почтовых/)).toBeNull();
+    expect(button('Добавить отправление')).toHaveProperty('disabled', true);
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить' }));
+    await screen.findByText('По делу пока нет почтовых отправлений.');
+    expect(api.getCaseJournal).toHaveBeenCalledTimes(2);
+    expect(button('Добавить отправление')).toHaveProperty('disabled', false);
+  });
+
+  it('передаёт поиск, направление, статус и порядок на сервер и сбрасывает страницу', async () => {
+    api.getCaseJournal.mockImplementation(async (_caseId, _kind, query: CaseJournalQuery) =>
+      query.search ? page([]) : page([query.page === 2 ? packet : letter], query.page, 21));
+    render(<CasePostalJournal {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Вперёд' }));
+    await screen.findByText('Исходящая бандероль');
+    select('Фильтр по направлению', 'Входящие');
+    await screen.findByText('Входящее письмо');
+    select('Фильтр по статусу', 'Получено');
+    select('Сортировка по дате', 'Сначала старые');
+    change('Поиск по отправлениям', '  уведомление ');
+    expect(screen.queryByText('Входящее письмо')).toBeNull();
+    await screen.findByText('По заданным условиям отправлений нет.');
+    expect(api.getCaseJournal).toHaveBeenLastCalledWith(15, 'postal', expect.objectContaining({
+      search: 'уведомление', page: 1, direction: 'incoming', status: 'received', order: 'asc',
+    }), expect.any(AbortSignal));
+  });
+
+  it('по запросу читает историю одного отправления и не позволяет править старую версию', async () => {
+    const prior: Row = { ...letter, id: 41, version: 1, note: 'Ожидаем письмо', status: 'registered', documentId: null };
+    api.getCaseJournal.mockResolvedValueOnce(page([letter])).mockResolvedValueOnce(page([letter, prior]));
+    render(<CasePostalJournal {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Входящее письмо/ }));
+    expect(api.getCaseJournal).toHaveBeenCalledOnce();
+    fireEvent.click(button('История отправления'));
+    await screen.findByText('Ожидаем письмо');
+    expect(api.getCaseJournal).toHaveBeenLastCalledWith(15, 'postal', expect.objectContaining({
+      entryId: 41, page: 1, order: 'desc',
+    }), expect.any(AbortSignal));
+    expect(screen.queryByRole('button', { name: /Добавить отправление|Изменить статус/ })).toBeNull();
+    expect(screen.queryByRole('searchbox')).toBeNull();
+    fireEvent.click(button('К журналу'));
+    await screen.findByText('Исходящая бандероль');
+    expect(screen.queryByText('Ожидаем письмо')).toBeNull();
+    expect(api.getCaseJournal.mock.calls.at(-1)?.[2].entryId).toBeUndefined();
+  });
+
+  it('регистрирует исходящую бандероль с документом, нормализует трек и переводит местное время в UTC', async () => {
+    await add();
+    expect(screen.getByText('Новосибирск (UTC+7)')).toBeTruthy();
+    expect(api.getCaseDocumentRegistry).not.toHaveBeenCalled();
+    select('Направление', 'Исходящее');
+    select('Вид отправления', 'Бандероль');
+    change('Получатель', '  Арбитражный суд  ');
+    change('Дата и время события', '2026-12-01T00:15');
+    change('Трек-номер', ' ra 123456789 ru ');
+    api.getCaseDocumentRegistry.mockResolvedValueOnce({
+      page: 1, pageSize: 10, total: 1,
+      items: [{ id: 75, clientCaseId: 15, originalFileName: 'Заявление.pdf', documentType: 'Заявление', version: 3 }],
+    });
+    fireEvent.click(button('Выбрать документ'));
+    fireEvent.click(await screen.findByRole('button', { name: /Заявление\.pdf/ }));
+    fireEvent.click(button('Сохранить отправление'));
+    await screen.findByText('Отправление сохранено.');
+    expect(api.saveCaseJournal).toHaveBeenCalledExactlyOnceWith(15, 'postal', {
+      operationId: expect.any(String), direction: 'outgoing', itemType: 'packet', status: 'registered',
+      occurredAt: '2026-11-30T17:15:00.000Z', trackingNumber: 'RA123456789RU',
+      correspondent: 'Арбитражный суд', subject: 'Уведомление', note: null, documentId: 75,
+    }, expect.any(AbortSignal));
+    expect(api.getCaseJournal).toHaveBeenCalledTimes(2);
+  });
+
+  it('отклоняет пустые обязательные поля, неполный трек и неявное получение или ошибку', async () => {
+    await add();
+    const save = button('Сохранить отправление');
+    change('Отправитель', '  ');
+    fireEvent.click(save);
+    expect(screen.getByRole('alert').textContent).toContain('Укажите отправителя');
+    change('Отправитель', 'ООО «Пример»');
+    change('Тема или содержание', '   ');
+    fireEvent.click(save);
+    expect(screen.getByRole('alert').textContent).toContain('Укажите тему');
+    change('Тема или содержание', 'Иск');
+    for (const track of ['1234567890123', 'RA12345678RU', 'РА123456789RU', 'RA1234567890RU']) {
+      change('Трек-номер', track);
+      fireEvent.click(save);
+      expect(screen.getByRole('alert').textContent).toContain('полный трек-номер');
+    }
+    change('Трек-номер', '12345678901234');
+    select('Статус', 'Получено');
+    fireEvent.click(save);
+    expect(screen.getByRole('alert').textContent).toContain('чем подтверждено получение');
+    select('Статус', 'Ошибка');
+    change('Причина ошибки', '   ');
+    fireEvent.click(save);
+    expect(screen.getByRole('alert').textContent).toContain('причину ошибки');
+    expect(api.saveCaseJournal).not.toHaveBeenCalled();
+    change('Причина ошибки', 'Адресат выбыл');
+    fireEvent.click(save);
+    await screen.findByText('Отправление сохранено.');
+    expect(api.saveCaseJournal.mock.calls[0][2]).toMatchObject({
+      trackingNumber: '12345678901234', status: 'error', note: 'Адресат выбыл',
+    });
+  });
+
+  it('добавляет событие к актуальной версии, сохраняет секунды и исключает внесение задним числом', async () => {
+    await editLetter();
+    expect(screen.getByLabelText('Трек-номер')).toHaveProperty('disabled', true);
+    expect(screen.getByLabelText('Подтверждение получения')).toHaveProperty('value', '');
+    expect(screen.getByText('Ответ.pdf')).toBeTruthy();
+    change('Дата и время события', '2026-09-05T14:21');
+    fireEvent.click(button('Сохранить событие'));
+    expect(screen.getByRole('alert').textContent).toContain('раньше последнего события');
+    expect(api.saveCaseJournal).not.toHaveBeenCalled();
+    change('Дата и время события', '2026-09-05T14:22');
+    change('Подтверждение получения', '  Уточнение по уведомлению о вручении  ');
+    fireEvent.click(button('Сохранить событие'));
+    await screen.findByText('Событие сохранено.');
+    expect(api.saveCaseJournal).toHaveBeenCalledExactlyOnceWith(15, 'postal', expect.objectContaining({
+      entryId: 41, expectedVersion: 2, trackingNumber: 'RA123456789RU', documentId: 90,
+      occurredAt: '2026-09-05T07:22:15.000Z', status: 'received', note: 'Уточнение по уведомлению о вручении',
+    }), expect.any(AbortSignal));
+  });
+
+  it('сохраняет ключ операции при повторе после потери ответа и не отправляет повторный запрос параллельно', async () => {
+    await add();
+    api.saveCaseJournal.mockRejectedValueOnce(new Error('Failed to fetch'));
+    const save = button('Сохранить отправление');
+    act(() => { save.click(); save.click(); });
+    expect(api.saveCaseJournal).toHaveBeenCalledOnce();
+    expect((await screen.findByRole('alert')).textContent).toContain('Сохранение не подтверждено');
+    fireEvent.click(save);
+    await screen.findByText('Отправление сохранено.');
+    const [first, retry] = api.saveCaseJournal.mock.calls;
+    expect(first[2]).toMatchObject({ operationId: expect.any(String), trackingNumber: null, status: 'registered' });
+    expect(retry[2]).toEqual(first[2]);
+  });
+
+  it('после разрыва во время записи повторяет исходное письмо только по команде и с прежним ключом', async () => {
+    const { retainedAttempt, original } = await disconnectUntrackedLetter('pending');
+    let finishRead!: (result: ReturnType<typeof page>) => void;
+    api.getCaseJournal.mockReturnValueOnce(new Promise<ReturnType<typeof page>>(resolve => { finishRead = resolve; }));
+    render(<CasePostalJournal {...props} retainedAttempt={retainedAttempt} />);
+    expectNewLetterBlocked();
+    await act(async () => finishRead(page([packet])));
+    const retry = await screen.findByRole('button', { name: 'Повторить сохранение' });
+    expect(api.saveCaseJournal).toHaveBeenCalledOnce();
+    expectNewLetterBlocked();
+    let finishSave!: (result: Row) => void;
+    api.saveCaseJournal.mockReturnValueOnce(new Promise<Row>(resolve => { finishSave = resolve; }));
+    act(() => { retry.click(); retry.click(); });
+    expect(api.saveCaseJournal).toHaveBeenCalledTimes(2);
+    expect(api.saveCaseJournal).toHaveBeenNthCalledWith(2, 15, 'postal', original, expect.any(AbortSignal));
+    expectNewLetterBlocked();
+    const dismiss = screen.queryByRole('button', { name: 'Сверка завершена' });
+    if (dismiss) expect(dismiss).toHaveProperty('disabled', true);
+    await act(async () => finishSave({ ...original, id: 122, entryId: 122, version: 1, createdAt: '2026-09-09T06:08:00Z' }));
+    await waitFor(() => expect(button('Добавить отправление')).toHaveProperty('disabled', false));
+    expect(screen.queryByRole('button', { name: 'Повторить сохранение' })).toBeNull();
+    expect(retainedAttempt.current).toBeNull();
+  });
+
+  it('после ошибки сети позволяет завершить сверку без повторного запроса и создать письмо с новым ключом', async () => {
+    const { retainedAttempt, original } = await disconnectUntrackedLetter('network');
+    const reconnected = render(<CasePostalJournal {...props} retainedAttempt={retainedAttempt} />);
+    const dismiss = await screen.findByRole('button', { name: 'Сверка завершена' });
+    expect(button('Повторить сохранение')).toBeTruthy();
+    expectNewLetterBlocked();
+    fireEvent.click(dismiss);
+    await waitFor(() => expect(button('Добавить отправление')).toHaveProperty('disabled', false));
+    expect(api.saveCaseJournal).toHaveBeenCalledOnce();
+    expect(retainedAttempt.current).toBeNull();
+    reconnected.unmount();
+    render(<CasePostalJournal {...props} retainedAttempt={retainedAttempt} />);
+    await screen.findByText('Входящее письмо');
+    expect(screen.queryByRole('button', { name: 'Повторить сохранение' })).toBeNull();
+    fillUntrackedLetter();
+    fireEvent.click(button('Сохранить отправление'));
+    await screen.findByText('Отправление сохранено.');
+    expect(api.saveCaseJournal).toHaveBeenCalledTimes(2);
+    const next = api.saveCaseJournal.mock.calls[1][2];
+    expect(next).toEqual({ ...original, operationId: expect.any(String) });
+    expect(next.operationId).not.toBe(original.operationId);
+  });
+
+  it('не показывает данные и действия незавершённой попытки при отказе в чтении после переподключения', async () => {
+    const { retainedAttempt } = await disconnectUntrackedLetter('network');
+    api.getCaseJournal.mockRejectedValueOnce(new Error('HTTP 403 Forbidden'));
+    render(<CasePostalJournal {...props} retainedAttempt={retainedAttempt} />);
+    expect((await screen.findByRole('alert')).textContent).toContain('Нет доступа');
+    expect(screen.queryByRole('button', { name: /Повторить сохранение|Сверка завершена/ })).toBeNull();
+    expect(screen.queryByText(/Заявление без трек-номера/)).toBeNull();
+    expectNewLetterBlocked();
+    expect(api.saveCaseJournal).toHaveBeenCalledOnce();
+  });
+
+  it('сохраняет часовой пояс открытой формы до записи, даже если позже пришли настройки профиля', async () => {
+    const view = render(<CasePostalJournal {...props} />);
+    await screen.findByText('Входящее письмо');
+    fireEvent.click(button('Добавить отправление'));
+    change('Отправитель', 'Организация');
+    change('Тема или содержание', 'Претензия');
+    change('Дата и время события', '2026-09-07T12:00');
+    view.rerender(<CasePostalJournal {...props} timeZoneId="Europe/Moscow" />);
+    expect(screen.getByText('Новосибирск (UTC+7)')).toBeTruthy();
+    fireEvent.click(button('Сохранить отправление'));
+    await screen.findByText('Отправление сохранено.');
+    expect(api.saveCaseJournal.mock.calls[0][2].occurredAt).toBe('2026-09-07T05:00:00.000Z');
+    await screen.findByText(/05\.09\.2026.*10:22/);
+  });
+
+  it('не записывает старую версию поверх параллельного изменения', async () => {
+    await editLetter();
+    api.saveCaseJournal.mockRejectedValueOnce(new Error('HTTP 409 - Отправление уже изменено.'));
+    api.getCaseJournal.mockResolvedValueOnce(page([{ ...letter, id: 91, version: 3, subject: 'Новая редакция' }]));
+    change('Подтверждение получения', 'Квитанция');
+    fireEvent.click(button('Сохранить событие'));
+    await screen.findByText(/Запись уже изменилась/);
+    expect(screen.getByLabelText('Подтверждение получения')).toHaveProperty('value', 'Квитанция');
+    expect(button('Сохранить событие')).toHaveProperty('disabled', true);
+    fireEvent.click(button('Отмена'));
+    expect(screen.getByText('Тема: Новая редакция')).toBeTruthy();
+    expect(api.saveCaseJournal).toHaveBeenCalledOnce();
+  });
+
+  it('не повторяет запись после конфликта, если новый статус вывел отправление из фильтра', async () => {
+    api.getCaseJournal.mockResolvedValueOnce(page([letter]));
+    render(<CasePostalJournal {...props} />);
+    await screen.findByText('Входящее письмо');
+    api.getCaseJournal.mockResolvedValueOnce(page([packet]));
+    select('Фильтр по статусу', 'Отправлено');
+    fireEvent.click(await screen.findByRole('button', { name: /Исходящая бандероль/ }));
+    fireEvent.click(button('Изменить статус'));
+    api.saveCaseJournal.mockRejectedValueOnce(new Error('HTTP 409 - Отправление уже изменено.'));
+    api.getCaseJournal.mockResolvedValueOnce(page([]));
+    change('Комментарий', 'Уточнение по квитанции');
+    fireEvent.click(button('Сохранить событие'));
+    await screen.findByText(/Запись уже изменилась/);
+    expect(api.getCaseJournal).toHaveBeenLastCalledWith(15, 'postal', expect.objectContaining({ status: 'sent' }), expect.any(AbortSignal));
+    expect(screen.getByLabelText('Комментарий')).toHaveProperty('value', 'Уточнение по квитанции');
+    change('Комментарий', 'Дополнение');
+    expect(button('Сохранить событие')).toHaveProperty('disabled', true);
+    fireEvent.submit(screen.getByRole('form', { name: 'Новое событие отправления' }));
+    expect(api.saveCaseJournal).toHaveBeenCalledOnce();
+    fireEvent.click(button('Отмена'));
+    expect(screen.getByText('По заданным условиям отправлений нет.')).toBeTruthy();
+  });
+
+  it('очищает карточку после отказа в доступе к записи и не возвращает данные повторным чтением', async () => {
+    await editLetter();
+    api.saveCaseJournal.mockRejectedValueOnce(new Error('HTTP 403'));
+    change('Подтверждение получения', 'Подпись');
+    fireEvent.click(button('Сохранить событие'));
+    expect((await screen.findByRole('alert')).textContent).toContain('Нет доступа');
+    expect(screen.queryByLabelText('Подтверждение получения')).toBeNull();
+    expect(screen.queryByText('Входящее письмо')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Добавить отправление' })).toBeNull();
+  });
+
+  it('не переносит черновик или ответ от прежнего дела при переключении', async () => {
+    let resolve!: (row: Row) => void;
+    api.saveCaseJournal.mockReturnValueOnce(new Promise<Row>(yes => { resolve = yes; }));
+    const view = render(<CasePostalJournal {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Входящее письмо/ }));
+    fireEvent.click(button('Изменить статус'));
+    change('Подтверждение получения', 'Данные прежнего дела');
+    fireEvent.click(button('Сохранить событие'));
+    api.getCaseJournal.mockResolvedValueOnce(page([]));
+    view.rerender(<CasePostalJournal {...props} caseId={73} />);
+    await screen.findByText('По делу пока нет почтовых отправлений.');
+    expect(api.saveCaseJournal.mock.calls[0][3].aborted).toBe(true);
+    await act(async () => resolve({ ...letter, id: 101, version: 3 }));
+    expect(screen.queryByText('Событие сохранено.')).toBeNull();
+    expect(screen.queryByLabelText('Подтверждение получения')).toBeNull();
+    expect(api.getCaseJournal).toHaveBeenCalledTimes(2);
+  });
+});

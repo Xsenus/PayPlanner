@@ -19,7 +19,7 @@ public sealed class TaskObserverMigrationTests
             .UseSqlite(connection).UsePayPlannerSqliteMigrations().Options);
         Assert.False(db.Database.HasPendingModelChanges());
         await db.Database.MigrateAsync();
-        var previous = db.Database.GetMigrations().TakeLast(2).First();
+        const string previous = "20261203095500_AddTaskOverdueEscalation";
         var task = new TaskJournalItem
         {
             Title = "Historical task",
@@ -44,9 +44,10 @@ public sealed class TaskObserverMigrationTests
         using var db = new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
             .UseNpgsql("Host=127.0.0.1;Database=unused_observer_schema_test").Options);
         Assert.False(db.Database.HasPendingModelChanges());
-        var migrations = db.Database.GetMigrations().TakeLast(2).ToArray();
-        Assert.EndsWith("_AddTaskObserverSubscriptionsPostgres", migrations[1]);
-        var sql = db.GetService<IMigrator>().GenerateScript(migrations[0], migrations[1]);
+        const string previous = "20261203095501_AddTaskOverdueEscalationPostgres";
+        const string current = "20261203153001_AddTaskObserverSubscriptionsPostgres";
+        Assert.Contains(current, db.Database.GetMigrations());
+        var sql = db.GetService<IMigrator>().GenerateScript(previous, current);
         Assert.Contains("\"IsObserverSubscription\" boolean NOT NULL DEFAULT FALSE", sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("MaxOutboxMessages", sql);
     }

@@ -1,0 +1,312 @@
+import { useId, useState, type FormEvent } from 'react';
+import { ChevronRight, FileText, Gavel, History, Plus, RefreshCw, Scale, Search } from 'lucide-react';
+
+import type { CaseJournalDraft, CaseJournalRow } from '../../services/api';
+import { courtAmountToInput, parseCourtAmountInput } from '../../utils/courtAmounts';
+import { toRuDate } from '../../utils/dateUtils';
+import { formatCurrencySmart } from '../../utils/formatters';
+import { formatDateTimeInTimeZone, fromTimeZoneDateTimeInput, parseInstant, toTimeZoneDateTimeInput } from '../../utils/timeZoneDate';
+import { normalizeUserTimeZoneId, USER_TIME_ZONE_OPTIONS } from '../../utils/timeZoneOptions';
+import { SystemDateInput } from '../ui/SystemDateInput';
+import { SystemSelect } from '../ui/SystemSelect';
+import { JournalDocumentDownload, JournalDocumentPicker, JournalPagination } from './CaseJournalShared';
+import { useCaseJournal } from './useCaseJournal';
+
+type Entry = CaseJournalRow<'enforcement'>;
+type Draft = CaseJournalDraft<'enforcement'>;
+
+interface JournalProps {
+  caseId: number;
+  canEdit: boolean;
+  timeZoneId?: string;
+  writSubmittedAt?: string | null;
+}
+
+const statuses = {
+  opened: { label: 'Возбуждено', color: 'bg-blue-50 text-blue-800' },
+  active: { label: 'В работе', color: 'bg-indigo-50 text-indigo-800' },
+  partial: { label: 'Частично исполнено', color: 'bg-amber-50 text-amber-900' },
+  terminated: { label: 'Прекращено', color: 'bg-slate-100 text-slate-700' },
+  completed: { label: 'Окончено', color: 'bg-emerald-50 text-emerald-800' },
+} satisfies Record<Draft['status'], { label: string; color: string }>;
+const statusOptions = Object.entries(statuses).map(([value, { label }]) => <option key={value} value={value}>{label}</option>);
+const field = 'mt-1 block w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-sm font-normal text-slate-900 read-only:bg-slate-100';
+const secondary = 'inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50';
+const primary = 'inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50';
+
+function EnforcementEditor({ caseId, previous, timeZoneId, saving, stale, saveError, onSave, onCancel }: {
+  caseId: number;
+  previous?: Entry;
+  timeZoneId: string;
+  saving: boolean;
+  stale: boolean;
+  saveError: string | null;
+  onSave: (draft: Draft) => void;
+  onCancel: () => void;
+}) {
+  const [status, setStatus] = useState<Draft['status']>(previous?.status ?? 'opened');
+  const [localTime, setLocalTime] = useState(() => {
+    const start = previous ? Math.max(Date.now(), parseInstant(previous.occurredAt).getTime()) : Date.now();
+    return toTimeZoneDateTimeInput(new Date(start), timeZoneId);
+  });
+  const [documentId, setDocumentId] = useState<number | null>(null);
+  const [validation, setValidation] = useState('');
+  const zoneHelp = useId();
+  const zoneLabel = USER_TIME_ZONE_OPTIONS.find(zone => zone.value === timeZoneId)?.label ?? timeZoneId;
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (saving || stale) return;
+    const data = new FormData(event.currentTarget);
+    const text = (name: string) => String(data.get(name) ?? '').trim();
+    const proceedingNumber = previous?.proceedingNumber ?? text('proceedingNumber');
+    const department = text('department');
+    const debtor = text('debtor');
+    const action = text('action');
+    if (!proceedingNumber || !department || !debtor || !action) {
+      return setValidation('Укажите номер производства, подразделение ФССП, должника и действие.');
+    }
+    if (!localTime) return setValidation('Укажите дату и время события.');
+    // The picker only shows minutes. Never regress a recorded event to the start of that minute.
+    const occurredAt = previous && toTimeZoneDateTimeInput(previous.occurredAt, timeZoneId) === localTime
+      ? parseInstant(previous.occurredAt).toISOString()
+      : fromTimeZoneDateTimeInput(localTime, timeZoneId);
+    if (toTimeZoneDateTimeInput(occurredAt, timeZoneId) !== localTime) {
+      return setValidation('Проверьте дату и время события в выбранном часовом поясе.');
+    }
+    if (previous && parseInstant(occurredAt) < parseInstant(previous.occurredAt)) {
+      return setValidation('Дата и время события не могут быть раньше предыдущего события.');
+    }
+    const amount = parseCourtAmountInput(text('amount'));
+    const balance = parseCourtAmountInput(text('balance'));
+    if (amount === null || balance === null || !Number.isFinite(amount) || !Number.isFinite(balance)) {
+      return setValidation('Укажите сумму и остаток от 0 до 999 999 999 999,99 ₽ с точностью до копеек.');
+    }
+    if (balance > amount) return setValidation('Остаток не может превышать сумму взыскания.');
+    if (status === 'partial' && (balance === 0 || balance === amount)) {
+      return setValidation('При частичном исполнении остаток должен быть больше нуля и меньше суммы взыскания.');
+    }
+    setValidation('');
+    onSave({
+      ...(previous && { entryId: previous.entryId, expectedVersion: previous.version }),
+      proceedingNumber, department, debtor, officer: text('officer') || null,
+      amount, balance, status, action, occurredAt, note: text('note') || null, documentId,
+    });
+  }
+
+  return (
+    <form aria-label={previous ? 'Новое событие' : 'Новое исполнительное производство'} onSubmit={submit} onInput={() => setValidation('')} noValidate className="space-y-3">
+      <fieldset disabled={saving} className="grid min-w-0 gap-3 text-xs font-medium text-slate-700 sm:grid-cols-2">
+        <legend className="mb-2 text-sm font-semibold text-slate-900">{previous ? 'Новое событие' : 'Новое исполнительное производство'}</legend>
+        {previous && <p className="font-normal leading-5 text-slate-600 sm:col-span-2">
+          Последнее событие — {formatDateTimeInTimeZone(previous.occurredAt, timeZoneId)}. Предыдущая запись останется в истории.
+        </p>}
+        <label className="min-w-0">Номер исполнительного производства<span aria-hidden="true"> *</span>
+          <input name="proceedingNumber" autoFocus={!previous} required readOnly={!!previous} maxLength={80} defaultValue={previous?.proceedingNumber} className={field} />
+        </label>
+        <label className="min-w-0">Подразделение ФССП<span aria-hidden="true"> *</span>
+          <input name="department" required maxLength={300} defaultValue={previous?.department} className={field} />
+        </label>
+        <label className="min-w-0">Должник<span aria-hidden="true"> *</span>
+          <input name="debtor" required maxLength={250} defaultValue={previous?.debtor} className={field} />
+        </label>
+        <label className="min-w-0">Судебный пристав
+          <input name="officer" maxLength={250} defaultValue={previous?.officer ?? ''} className={field} />
+        </label>
+        <label className="min-w-0">Сумма взыскания, ₽<span aria-hidden="true"> *</span>
+          <input name="amount" inputMode="decimal" required defaultValue={courtAmountToInput(previous?.amount)} className={field} />
+        </label>
+        <label className="min-w-0">Остаток долга, ₽<span aria-hidden="true"> *</span>
+          <input name="balance" inputMode="decimal" required defaultValue={courtAmountToInput(previous?.balance)} className={field} />
+        </label>
+        <label className="min-w-0">Статус производства<span aria-hidden="true"> *</span>
+          <SystemSelect aria-label="Статус производства" value={status} required disabled={saving}
+            onChange={event => { setValidation(''); setStatus(event.target.value as Draft['status']); }} className="mt-1 w-full">
+            {statusOptions}
+          </SystemSelect>
+        </label>
+        <label className="min-w-0">Дата и время события<span aria-hidden="true"> *</span>
+          <SystemDateInput aria-label="Дата и время события" aria-describedby={zoneHelp} type="datetime-local" required disabled={saving}
+            value={localTime} onChange={event => { setValidation(''); setLocalTime(event.target.value); }} className="mt-1 w-full" />
+          <span id={zoneHelp} className="mt-1 block font-normal text-slate-500">{zoneLabel}</span>
+        </label>
+        <label className="min-w-0 sm:col-span-2">Действие<span aria-hidden="true"> *</span>
+          <input name="action" autoFocus={!!previous} required maxLength={300} placeholder="Например, вынесено постановление" className={field} />
+        </label>
+        <label className="min-w-0 sm:col-span-2">Описание события
+          <textarea name="note" maxLength={1000} rows={2} className={field} />
+        </label>
+        <div className="min-w-0 sm:col-span-2">
+          <JournalDocumentPicker caseId={caseId} value={documentId} onChange={setDocumentId} disabled={saving} />
+        </div>
+      </fieldset>
+      {validation || saveError ? <p role="alert" className="text-sm text-rose-700">{validation || saveError}</p> : null}
+      {stale && <p className="text-amber-900">Данные производства изменились. Скопируйте нужный текст, закройте форму и откройте актуальную запись.</p>}
+      <div className="flex flex-wrap justify-end gap-2">
+        <button type="button" disabled={saving} onClick={onCancel} className={secondary}>Отмена</button>
+        <button type="submit" disabled={saving || stale} className={primary}>{saving ? 'Сохранение…' : 'Сохранить запись'}</button>
+      </div>
+    </form>
+  );
+}
+
+function EnforcementEvent({ caseId, row, timeZoneId, history, onAppend, onHistory }: {
+  caseId: number;
+  row: Entry;
+  timeZoneId: string;
+  history: boolean;
+  onAppend?: () => void;
+  onHistory: () => void;
+}) {
+  const { label, color } = statuses[row.status];
+  const Icon = row.documentId ? FileText : Gavel;
+  const [expanded, setExpanded] = useState(history);
+  const detailsId = useId();
+  return (
+    <li className="min-w-0 py-2">
+      <button type="button" aria-expanded={expanded} aria-controls={detailsId} onClick={() => setExpanded(value => !value)}
+        className="grid w-full grid-cols-[1.25rem_minmax(0,1fr)_1rem] items-start gap-x-2 gap-y-1 rounded-md py-1 text-left hover:bg-slate-50 sm:grid-cols-[1.25rem_5.25rem_minmax(0,1fr)_auto_1rem]">
+        <Icon aria-hidden="true" className="mt-0.5 h-4 w-4 text-blue-800" />
+        <time className="text-xs leading-5 tabular-nums text-slate-600" dateTime={row.occurredAt}>{formatDateTimeInTimeZone(row.occurredAt, timeZoneId)}</time>
+        <span className="col-start-2 row-start-2 min-w-0 [overflow-wrap:anywhere] sm:col-start-3 sm:row-start-1">
+          <span className="block font-semibold text-blue-950">{row.action}</span>
+          <span className="block text-xs leading-5 text-slate-700">№ {row.proceedingNumber}</span>
+          <span className="block text-xs leading-5 text-slate-500">{row.department}</span>
+        </span>
+        <span className={`col-start-2 row-start-3 justify-self-start rounded-full px-2 py-1 text-xs font-medium sm:col-start-4 sm:row-start-1 ${color}`}>{label}</span>
+        <ChevronRight aria-hidden="true" className={`col-start-3 row-start-1 mt-0.5 h-4 w-4 text-slate-500 sm:col-start-5 ${expanded ? 'rotate-90' : ''}`} />
+      </button>
+      {expanded && <div id={detailsId} className="ml-7 space-y-2 pt-1 text-slate-700 [overflow-wrap:anywhere]">
+        <dl className="grid gap-2 sm:grid-cols-2">
+          <div><dt className="text-xs text-slate-500">Должник</dt><dd>{row.debtor}</dd></div>
+          <div><dt className="text-xs text-slate-500">Судебный пристав</dt><dd>{row.officer || 'Не указан'}</dd></div>
+          <div><dt className="text-xs text-slate-500">Сумма взыскания</dt><dd>{formatCurrencySmart(row.amount).full}</dd></div>
+          <div><dt className="text-xs text-slate-500">Остаток долга</dt><dd>{formatCurrencySmart(row.balance).full}</dd></div>
+        </dl>
+        {row.note ? <p className="whitespace-pre-wrap">{row.note}</p> : null}
+        {row.documentId ? <JournalDocumentDownload caseId={caseId} documentId={row.documentId} documentName={row.documentName} /> : null}
+        <p className="text-xs text-slate-500">Запись от {formatDateTimeInTimeZone(row.createdAt, timeZoneId)}{row.authorName ? ` · ${row.authorName}` : ''}</p>
+        {!history && (
+          <div className="flex flex-wrap gap-2">
+            {onAppend && <button type="button" className={secondary} onClick={onAppend}><Plus aria-hidden="true" className="h-4 w-4" />Добавить событие</button>}
+            <button type="button" className={secondary} onClick={onHistory}><History aria-hidden="true" className="h-4 w-4" />История производства</button>
+          </div>
+        )}
+      </div>}
+    </li>
+  );
+}
+
+export function CaseEnforcementJournal(props: JournalProps) {
+  return <EnforcementJournalContent key={`${props.caseId}:${props.canEdit}`} {...props} />;
+}
+
+function EnforcementJournalContent({ caseId, canEdit, timeZoneId, writSubmittedAt }: JournalProps) {
+  const journal = useCaseJournal('enforcement', caseId, canEdit);
+  const [editor, setEditor] = useState<{ previous?: Entry; zone: string } | null>(null);
+  const [notice, setNotice] = useState('');
+  const zone = normalizeUserTimeZoneId(timeZoneId);
+  const history = journal.entryId !== null;
+  const filtered = !!(journal.search.trim() || journal.status);
+  const current = editor?.previous;
+  const stale = !!current && !journal.loading && !journal.error &&
+    journal.items.find(row => row.entryId === current.entryId)?.version !== current.version;
+
+  function begin(previous?: Entry) {
+    setNotice('');
+    journal.beginDraft();
+    setEditor({ previous, zone });
+  }
+
+  async function save(draft: Draft) {
+    if (await journal.save(draft)) {
+      setEditor(null);
+      setNotice('Запись добавлена в журнал ФССП.');
+    }
+  }
+
+  function reload() {
+    setNotice('');
+    journal.reload();
+  }
+
+  return (
+    <section aria-label="Журнал ФССП" className="min-w-0 space-y-3 rounded-xl border border-slate-200 bg-white p-3 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 font-semibold text-slate-900"><Scale aria-hidden="true" className="h-5 w-5 text-blue-800" />Журнал ФССП</h2>
+        {!editor && !journal.accessDenied && (
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={reload} disabled={journal.loading} className={secondary} aria-label="Обновить журнал ФССП" title="Обновить журнал ФССП">
+              <RefreshCw aria-hidden="true" className="h-4 w-4" />
+            </button>
+            {canEdit && !history && (
+              <button type="button" className={primary} disabled={journal.loading || !!journal.error} onClick={() => begin()}>
+                <Plus aria-hidden="true" className="h-4 w-4" />Добавить производство
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      <p className="text-xs leading-5 text-slate-600">
+        {writSubmittedAt && !journal.accessDenied && <>Исполнительный лист подан в ФССП {toRuDate(writSubmittedAt)}. </>}
+        Сведения вносятся вручную и могут устареть. Записи в журнале не меняют платежи по делу.
+      </p>
+      {notice && !history && !filtered && !journal.accessDenied && journal.page === 1 && <p role="status" className="text-emerald-800">{notice}</p>}
+      {journal.error && (
+        <div role="alert" className="rounded-lg bg-amber-50 p-2 text-amber-900">
+          {journal.error} {!journal.accessDenied && <button type="button" onClick={reload} disabled={journal.loading} className="font-semibold underline">Повторить загрузку</button>}
+        </div>
+      )}
+      {journal.accessDenied ? (
+        !journal.error && <p role="alert" className="text-rose-700">{journal.saveError || 'Нет доступа к журналу.'}</p>
+      ) : editor ? (
+        <EnforcementEditor caseId={caseId} previous={current} timeZoneId={editor.zone} saving={journal.saving} stale={stale}
+          saveError={journal.saveError} onSave={save} onCancel={() => setEditor(null)} />
+      ) : (
+        <>
+          {history ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-semibold text-slate-800 [overflow-wrap:anywhere]">История производства{journal.items[0] && ` № ${journal.items[0].proceedingNumber}`}</h3>
+              <button type="button" className={secondary} onClick={() => journal.setEntryId(null)}>К журналу</button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="relative min-w-0 flex-1 basis-48">
+                <Search aria-hidden="true" className="absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
+                <input type="search" maxLength={100} aria-label="Поиск по журналу ФССП" placeholder="Поиск по записям журнала"
+                  className="w-full rounded-lg border border-slate-200 py-2 pl-8 pr-2" value={journal.search} onChange={event => journal.setSearch(event.target.value)} />
+              </label>
+              <SystemSelect aria-label="Фильтр по статусу производства" value={journal.status} onChange={event => journal.setStatus(event.target.value)} className="w-full sm:w-52">
+                <option value="">Все статусы</option>{statusOptions}
+              </SystemSelect>
+              <SystemSelect aria-label="Порядок событий" value={journal.order} onChange={event => journal.setOrder(event.target.value === 'asc' ? 'asc' : 'desc')} className="w-full sm:w-44">
+                <option value="desc">Сначала новые</option>
+                <option value="asc">Сначала старые</option>
+              </SystemSelect>
+            </div>
+          )}
+          {journal.loading ? (
+            <p role="status" className="text-slate-500">Загрузка журнала ФССП…</p>
+          ) : !journal.error && (
+            <>
+              {journal.items.length ? (
+                <ol className="divide-y divide-slate-100 border-y border-slate-100">
+                  {journal.items.map(row => (
+                    <EnforcementEvent key={row.id} caseId={caseId} row={row} timeZoneId={zone} history={history}
+                      onAppend={canEdit && !history ? () => begin(row) : undefined}
+                      onHistory={() => journal.setEntryId(row.entryId)} />
+                  ))}
+                </ol>
+              ) : (
+                <p className="rounded-lg border border-dashed border-slate-200 p-3 text-slate-500">
+                  {history ? 'Нет доступных событий производства.' : filtered ? 'По выбранным условиям записей нет.' : 'По делу пока нет записей ФССП.'}
+                </p>
+              )}
+              <JournalPagination page={journal.page} pageSize={journal.pageSize} total={journal.total} onChange={journal.setPage} />
+            </>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

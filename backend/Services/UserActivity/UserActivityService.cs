@@ -76,7 +76,7 @@ public class UserActivityService : IUserActivityService
     private static readonly HashSet<string> SensitiveQueryKeys = new(StringComparer.OrdinalIgnoreCase)
     {
         "access_token", "refresh_token", "authorization", "code", "device_id", "hash",
-        "otp", "password", "signature", "state", "token",
+        "otp", "password", "signature", "state", "token", "search",
     };
 
     private readonly IDbContextFactory<PaymentContext> _contextFactory;

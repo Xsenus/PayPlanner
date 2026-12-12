@@ -96,6 +96,8 @@ vi.mock('../../services/api', () => ({
     getLegalEntityDirectoryPage: vi.fn(),
     getContacts: vi.fn(),
     getCaseDocuments: vi.fn(),
+    getCaseJournal: vi.fn(),
+    saveCaseJournal: vi.fn(),
     getPendingCaseDocumentUploads: vi.fn(),
     retireCaseDocumentUpload: vi.fn(),
     getCaseDocumentUploadStates: vi.fn(),
@@ -895,6 +897,8 @@ describe('CaseDetailPage', () => {
     window.sessionStorage.clear();
     vi.mocked(apiService.getCaseV2).mockReset();
     vi.mocked(apiService.getCaseV2).mockResolvedValue(createCase());
+    vi.mocked(apiService.getCaseJournal).mockReset().mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 });
+    vi.mocked(apiService.saveCaseJournal).mockReset();
     vi.mocked(apiService.getFeatureFlags).mockReset();
     vi.mocked(apiService.getFeatureFlags).mockResolvedValue({
       legal: {
@@ -2563,7 +2567,8 @@ describe('CaseDetailPage', () => {
 
     const menu = screen.getByRole('navigation', { name: 'Быстрый доступ к разделам дела' });
     const registryLink = within(menu).getByRole('link', { name: /ЕФРСБ/u });
-    const postalLink = within(menu).getByRole('link', { name: /Почта РФ/u });
+    fireEvent.click(within(menu).getByRole('button', { name: 'Быстрый доступ: Почта РФ' }));
+    const postalLink = within(await screen.findByLabelText('Журнал Почта РФ')).getByRole('link', { name: /Отследить отправление/u });
     expect(registryLink.getAttribute('href')).toBe('https://bankrot.fedresurs.ru/');
     expect(postalLink.getAttribute('href')).toBe('https://www.pochta.ru/tracking');
     for (const link of [registryLink, postalLink]) {
@@ -2577,11 +2582,57 @@ describe('CaseDetailPage', () => {
     expect(within(menu).getByRole('button', { name: 'Быстрый доступ: История' }).getAttribute('aria-current')).toBeNull();
   });
 
+  it('PAY-26/27: journals load on demand and finance revocation hides proceedings even on restore', async () => {
+    const view = render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    expect(apiService.getCaseJournal).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Быстрый доступ: ФССП' }));
+    expect(await screen.findByLabelText('Журнал ФССП')).toBeTruthy();
+    await waitFor(() => expect(apiService.getCaseJournal).toHaveBeenCalledWith(
+      15, 'enforcement', expect.objectContaining({ page: 1 }), expect.any(AbortSignal),
+    ));
+    const reads = vi.mocked(apiService.getCaseJournal).mock.calls.length;
+    view.rerender(<CaseDetailPage caseId={15} canViewFinance={false} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    expect(screen.queryByLabelText('Журнал ФССП')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Быстрый доступ: ФССП' })).toBeNull();
+    expect(apiService.getCaseJournal).toHaveBeenCalledTimes(reads);
+    fireEvent.click(screen.getByRole('button', { name: 'Быстрый доступ: Почта РФ' }));
+    expect(await screen.findByLabelText('Журнал Почта РФ')).toBeTruthy();
+    await waitFor(() => expect(apiService.getCaseJournal).toHaveBeenLastCalledWith(
+      15, 'postal', expect.objectContaining({ page: 1 }), expect.any(AbortSignal),
+    ));
+  });
+
+  it('PAY-27: an interrupted creation survives a reconnect only within the same access scope', async () => {
+    const props = { caseId: 15, onBack: vi.fn(), canEdit: true };
+    const view = render(<CaseDetailPage {...props} caseRefreshKey={0} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Быстрый доступ: Почта РФ' }));
+    const add = await screen.findByRole('button', { name: 'Добавить отправление' });
+    await waitFor(() => expect(add).toHaveProperty('disabled', false));
+    fireEvent.click(add);
+    fireEvent.change(screen.getByLabelText('Отправитель'), { target: { value: 'Отдел контроля' } });
+    fireEvent.change(screen.getByLabelText('Тема или содержание'), { target: { value: 'Письмо без трека' } });
+    vi.mocked(apiService.saveCaseJournal).mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить отправление' }));
+    expect(await screen.findByText(/Сохранение не подтверждено/)).toBeTruthy();
+    view.rerender(<CaseDetailPage {...props} caseRefreshKey={1} />);
+    expect(await screen.findByRole('button', { name: 'Повторить сохранение' })).toBeTruthy();
+    expect(apiService.saveCaseJournal).toHaveBeenCalledTimes(1);
+    view.rerender(<CaseDetailPage {...props} caseRefreshKey={2} canEdit={false} />);
+    expect(await screen.findByLabelText('Журнал Почта РФ')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Повторить сохранение' })).toBeNull();
+    view.rerender(<CaseDetailPage {...props} caseRefreshKey={3} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Добавить отправление' })).toHaveProperty('disabled', false));
+    expect(screen.queryByRole('button', { name: 'Повторить сохранение' })).toBeNull();
+    expect(apiService.saveCaseJournal).toHaveBeenCalledTimes(1);
+  });
+
   it('PAY-21: every available quick link selects the matching case section', async () => {
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
     await screen.findByText('ЗЕМЦОВ - банкротство');
     const menu = screen.getByRole('navigation', { name: 'Быстрый доступ к разделам дела' });
-    const sections = ['Участники', 'Задачи', 'Суд', 'События', 'Финансы', 'Заказ-наряд', 'Документы', 'Переписка', 'История'];
+    const sections = ['Участники', 'Задачи', 'Суд', 'События', 'ФССП', 'Почта РФ', 'Финансы', 'Заказ-наряд', 'Документы', 'Переписка', 'История'];
     for (const section of sections) {
       const link = within(menu).getByRole('button', { name: `Быстрый доступ: ${section}` });
       fireEvent.click(link);

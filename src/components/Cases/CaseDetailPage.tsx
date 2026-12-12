@@ -15,6 +15,9 @@ import { CaseAppealDecisionAction } from './CaseAppealDecisionAction';
 import { CasePreHearingActions } from './CasePreHearingActions';
 import { CaseHearingPreparationChecklist } from './CaseHearingPreparationChecklist';
 import { CasePositionTemplatePicker } from './CasePositionTemplatePicker';
+import { CaseEnforcementJournal } from './CaseEnforcementJournal';
+import { CasePostalJournal } from './CasePostalJournal';
+import type { JournalAttempt } from './useCaseJournal';
 import { CourtRecoveryPanel } from './CourtRecoveryPanel';
 import { CourtPartiesReadError, CourtPartiesSummary } from './CourtPartiesSummary';
 import { ExecutiveWritDocumentUpload } from './ExecutiveWritDocumentUpload';
@@ -40,6 +43,7 @@ import {
   FileSpreadsheet,
   FileText,
   Gavel,
+  Landmark,
   Loader2,
   ListFilter,
   ClipboardCheck,
@@ -137,7 +141,7 @@ interface CaseDetailPageProps {
   canSendToYandexDisk?: boolean;
 }
 
-type CaseDetailTab = 'overview' | 'participants' | 'tasks' | 'court' | 'events' | 'finance' | 'workOrder' | 'documents' | 'conversation' | 'history';
+type CaseDetailTab = 'overview' | 'participants' | 'tasks' | 'court' | 'events' | 'enforcement' | 'postal' | 'finance' | 'workOrder' | 'documents' | 'conversation' | 'history';
 
 export interface CaseDetailNavigation {
   tab: CaseDetailTab;
@@ -334,6 +338,8 @@ const DETAIL_TABS: Array<{ key: CaseDetailTab; label: string }> = [
   { key: 'tasks', label: 'Задачи' },
   { key: 'court', label: 'Суд' },
   { key: 'events', label: 'События' },
+  { key: 'enforcement', label: 'ФССП' },
+  { key: 'postal', label: 'Почта РФ' },
   { key: 'finance', label: 'Финансы' },
   { key: 'workOrder', label: 'Заказ-наряд' },
   { key: 'documents', label: 'Документы' },
@@ -346,6 +352,8 @@ const QUICK_ACCESS_HINTS: Partial<Record<CaseDetailTab, string>> = {
   tasks: 'Текущие и просроченные',
   court: 'Судебные дела и заседания',
   events: 'Журнал событий дела',
+  enforcement: 'Исполнительные производства',
+  postal: 'Почтовые отправления',
   finance: 'Счета и платежи',
   workOrder: 'Работы и согласование',
   documents: 'Все документы по делу',
@@ -359,6 +367,8 @@ const QUICK_ACCESS_ICONS = {
   tasks: ClipboardCheck,
   court: Gavel,
   events: Clock3,
+  enforcement: Landmark,
+  postal: Mail,
   finance: WalletCards,
   workOrder: ClipboardPlus,
   documents: FileText,
@@ -368,7 +378,6 @@ const QUICK_ACCESS_ICONS = {
 
 const CASE_EXTERNAL_LINKS = [
   { label: 'ЕФРСБ', hint: 'Реестр банкротств', href: 'https://bankrot.fedresurs.ru/', Icon: Database },
-  { label: 'Почта РФ', hint: 'Отследить отправление', href: 'https://www.pochta.ru/tracking', Icon: Mail },
 ];
 
 const CASE_QUICK_LINK_CLASS = 'flex min-w-0 items-center gap-2.5 rounded-lg border border-transparent px-2 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
@@ -549,6 +558,10 @@ interface WorkOrderItemDraft {
 
 function getCaseDetailViewStateKey(caseId: number, actor: string) {
   return `pp.case-detail.${caseId}.view.v2.${encodeURIComponent(actor)}`;
+}
+
+function needsFinanceAccess(tab: CaseDetailTab | undefined) {
+  return tab === 'finance' || tab === 'enforcement';
 }
 
 function isCaseDetailTab(value: unknown): value is CaseDetailTab {
@@ -1556,6 +1569,11 @@ function buildStageTransitionPrompt(previousStage: string | null | undefined, ne
   };
 }
 
+function retainedCaseState(scope: string) {
+  const postal: JournalAttempt<'postal'> = { current: null };
+  return { scope, draft: { current: null as CaseEditDraft | null }, postal };
+}
+
 export function CaseDetailPage(props: CaseDetailPageProps) {
   const { user } = useAuth();
   const [explicitAccessRevision, setExplicitAccessRevision] = useState(0);
@@ -1580,16 +1598,17 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
     props.canEdit ?? true, props.canDelete ?? true, props.canViewFinance ?? true, props.canViewTasks ?? true,
     props.canCreateTasks ?? true, props.canEditTasks ?? false, props.canEditTaskBilling ?? props.canEditTasks ?? false,
     props.canExportTasks ?? false, props.canSendMessenger ?? false, props.canSendToYandexDisk ?? false, session, explicitAccessRevision]);
-  // Keep at most one in-memory draft across a connection refresh. A different
+  // Keep one draft and one unconfirmed postal creation in memory. A different
   // case, session, actor or permission scope discards it before the next render.
-  const retainedEditor = useRef({ scope: accessScope, draft: { current: null as CaseEditDraft | null } });
+  const retainedEditor = useRef(retainedCaseState(accessScope));
   if (retainedEditor.current.scope !== accessScope)
-    retainedEditor.current = { scope: accessScope, draft: { current: null } };
+    retainedEditor.current = retainedCaseState(accessScope);
   const owner = useDocumentDeliveryOwner(JSON.stringify([accessScope, props.caseRefreshKey]));
   const guard = <Args extends unknown[],>(callback: ((...args: Args) => void) | undefined) => callback
     ? (...args: Args) => { if (owner.capture()) callback(...args); } : undefined;
   if (!captureAuthSessionIdentity().authenticated) return <p className="p-3 text-sm text-slate-600">Войдите в систему, чтобы открыть дело.</p>;
-  return <CaseDetailScreen key={owner.scope} {...props} screenOwner={owner} retainedEditorDraft={retainedEditor.current.draft} markedViewedCaseIdRef={markedViewedCaseIdRef}
+  return <CaseDetailScreen key={owner.scope} {...props} screenOwner={owner} retainedEditorDraft={retainedEditor.current.draft}
+    retainedPostalAttempt={retainedEditor.current.postal} markedViewedCaseIdRef={markedViewedCaseIdRef}
     canPreviewClientPortal={user?.role?.name?.toLowerCase() === 'admin'}
     onBack={() => { if (owner.capture()) props.onBack(); }}
     onOpenClient={guard(props.onOpenClient)} onOpenLegalEntity={guard(props.onOpenLegalEntity)}
@@ -1601,6 +1620,7 @@ function CaseDetailScreen({
   screenOwner,
   canPreviewClientPortal,
   retainedEditorDraft,
+  retainedPostalAttempt,
   markedViewedCaseIdRef,
   caseId,
   navigation,
@@ -1625,7 +1645,7 @@ function CaseDetailScreen({
   canExportTasks = false,
   canSendMessenger = false,
   canSendToYandexDisk = false,
-}: CaseDetailPageProps & { screenOwner: CaseOperationParent; canPreviewClientPortal: boolean; retainedEditorDraft: { current: CaseEditDraft | null }; markedViewedCaseIdRef: { current: number | null } }) {
+}: CaseDetailPageProps & { screenOwner: CaseOperationParent; canPreviewClientPortal: boolean; retainedEditorDraft: { current: CaseEditDraft | null }; retainedPostalAttempt: JournalAttempt<'postal'>; markedViewedCaseIdRef: { current: number | null } }) {
   const { confirm, prompt } = useDialog();
   const { capture: captureScreen, begin: beginScreenOperation, busy: pageBusy } = screenOwner;
   const viewStateActor = useMemo(() => captureAuthSessionIdentity().actor, []);
@@ -1710,7 +1730,7 @@ function CaseDetailScreen({
   const caseManagementRef = useRef<HTMLDetailsElement>(null);
   const caseShortcutsRef = useRef<HTMLElement>(null);
   const [activeTab, setActiveTab] = useState<CaseDetailTab>(
-    (canViewFinance || initialViewState.activeTab !== 'finance')
+    (canViewFinance || !needsFinanceAccess(initialViewState.activeTab))
       && (canViewTasks || initialViewState.activeTab !== 'tasks')
       ? initialViewState.activeTab ?? 'overview'
       : 'overview',
@@ -1946,7 +1966,7 @@ function CaseDetailScreen({
   useEffect(() => {
     const savedState = readCaseDetailViewState(caseId, viewStateActor);
     setActiveTab(
-      (canViewFinance || savedState.activeTab !== 'finance')
+      (canViewFinance || !needsFinanceAccess(savedState.activeTab))
         && (canViewTasks || savedState.activeTab !== 'tasks')
         ? savedState.activeTab ?? 'overview'
         : 'overview',
@@ -2013,7 +2033,7 @@ function CaseDetailScreen({
   useEffect(() => {
     if (!navigation || !captureScreen()) return;
     setActiveTab(
-      (!canViewFinance && navigation.tab === 'finance') || (!canViewTasks && navigation.tab === 'tasks')
+      (!canViewFinance && needsFinanceAccess(navigation.tab)) || (!canViewTasks && navigation.tab === 'tasks')
         ? 'overview' : navigation.tab,
     );
     if (navigation.courtOverview !== undefined) setCourtOverview(navigation.courtOverview);
@@ -2022,14 +2042,14 @@ function CaseDetailScreen({
 
   const visibleDetailTabs = useMemo(
     () => DETAIL_TABS.filter((tab) =>
-      (canViewFinance || tab.key !== 'finance')
+      (canViewFinance || !needsFinanceAccess(tab.key))
       && (canViewTasks || tab.key !== 'tasks'),
     ),
     [canViewFinance, canViewTasks],
   );
 
   useEffect(() => {
-    if ((!canViewFinance && activeTab === 'finance') || (!canViewTasks && activeTab === 'tasks')) {
+    if ((!canViewFinance && needsFinanceAccess(activeTab)) || (!canViewTasks && activeTab === 'tasks')) {
       setActiveTab('overview');
     }
 
@@ -2129,6 +2149,7 @@ function CaseDetailScreen({
         if (!isReadCurrent()) return;
         if (isHttpErrorStatus(err, 401) || isHttpErrorStatus(err, 403) || isHttpErrorStatus(err, 404)) {
           retainedEditorDraft.current = null;
+          retainedPostalAttempt.current = null;
           setCaseEditDraftState(null);
           setEditPageOpen(false);
         }
@@ -2143,7 +2164,7 @@ function CaseDetailScreen({
       readController.abort();
       if (caseMainRead.current === readController) caseMainRead.current = null;
     };
-  }, [captureScreen, caseId, reloadToken, taskAccessKey, retainedEditorDraft]);
+  }, [captureScreen, caseId, reloadToken, taskAccessKey, retainedEditorDraft, retainedPostalAttempt]);
 
   useEffect(() => {
     if (caseItem?.id !== caseId) return;
@@ -2589,7 +2610,9 @@ function CaseDetailScreen({
   useEffect(() => {
     if (caseItem?.id !== caseId) return;
 
-    if (!hasCourtBindingDetails(caseItem) && !hasInstanceCourtBinding) {
+    if (!hasCourtBindingDetails({
+      courtCaseNumber: caseItem.courtCaseNumber, judicialUid: caseItem.judicialUid, courtUrl: caseItem.courtUrl,
+    }) && !hasInstanceCourtBinding) {
       setCourtSyncLogs([]);
       setCourtSyncLogsError(null);
       setCourtSyncLogsLoading(false);
@@ -2843,6 +2866,7 @@ function CaseDetailScreen({
     if (!captureScreen()) return;
     if (isHttpErrorStatus(error, 401) || isHttpErrorStatus(error, 403)) {
       retainedEditorDraft.current = null;
+      retainedPostalAttempt.current = null;
       setCaseEditDraftState(null);
       setEditPageOpen(false);
       caseReadConfirmed.current = false; currentCase.current = null; setCaseItem(null);
@@ -4912,6 +4936,20 @@ function CaseDetailScreen({
               canCreateTask={canCreateCaseTask}
               onOpenTask={canViewTasks ? onOpenTask : undefined}
             />
+          ) : null}
+
+          {canViewFinance && activeTab === 'enforcement' ? (
+            <CaseEnforcementJournal
+              caseId={caseItem.id}
+              canEdit={canEdit}
+              timeZoneId={caseTimeZoneId}
+              writSubmittedAt={caseItem.executiveWritSubmittedTo === 'fssp' ? caseItem.executiveWritSubmittedAt : null}
+            />
+          ) : null}
+
+          {activeTab === 'postal' ? (
+            <CasePostalJournal caseId={caseItem.id} canEdit={canEdit} timeZoneId={caseTimeZoneId}
+              retainedAttempt={retainedPostalAttempt} />
           ) : null}
 
           {activeTab === 'events' ? (

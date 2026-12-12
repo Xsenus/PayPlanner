@@ -2244,6 +2244,26 @@ public class PaymentContext : DbContext
         });
 
         // ------------------ ClientCaseDocument ------------------
+        modelBuilder.Entity<CaseJournalEntry>(entity =>
+        {
+            entity.HasOne<ClientCase>().WithMany().HasForeignKey(item => item.ClientCaseId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(item => new { item.ClientCaseId, item.Kind, item.NumberKey })
+                .IsUnique().HasDatabaseName("UX_CaseJournalEntries_Case_Kind_Number");
+        });
+
+        modelBuilder.Entity<CaseJournalRevision>(entity =>
+        {
+            entity.HasOne(item => item.Entry).WithMany().HasForeignKey(item => item.EntryId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(item => item.Document).WithMany().HasForeignKey(item => item.DocumentId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.Property(item => item.Amount).HasPrecision(14, 2);
+            entity.Property(item => item.Balance).HasPrecision(14, 2);
+            entity.HasIndex(item => new { item.EntryId, item.Version }).IsUnique();
+            entity.HasIndex(item => item.OperationId).IsUnique();
+        });
+
         modelBuilder.Entity<ClientCaseDocument>(entity =>
         {
             entity.HasKey(e => e.Id);
@@ -4860,6 +4880,10 @@ public class PaymentContext : DbContext
         modelBuilder.Entity<ClientCaseHearingPreparationDocument>()
             .HasQueryFilter(item => ClientCaseHearingPreparations.Any(parent => parent.Id == item.ClientCaseHearingPreparationId)
                 && ClientCaseDocuments.Any(parent => parent.Id == item.ClientCaseDocumentId));
+        modelBuilder.Entity<CaseJournalEntry>()
+            .HasQueryFilter(item => ClientCases.Any(parent => parent.Id == item.ClientCaseId));
+        modelBuilder.Entity<CaseJournalRevision>()
+            .HasQueryFilter(item => CaseJournalEntries.Any(parent => parent.Id == item.EntryId));
         modelBuilder.Entity<ClientCaseDocument>()
             .HasQueryFilter(item => ClientCases.Any(parent => parent.Id == item.ClientCaseId));
         modelBuilder.Entity<ClientCaseRelatedParty>()
@@ -5838,6 +5862,8 @@ public class PaymentContext : DbContext
 
     public DbSet<ClientCaseContract> ClientCaseContracts { get; set; }
 
+    public DbSet<CaseJournalEntry> CaseJournalEntries => Set<CaseJournalEntry>();
+    public DbSet<CaseJournalRevision> CaseJournalRevisions => Set<CaseJournalRevision>();
     public DbSet<ClientCaseDocument> ClientCaseDocuments { get; set; }
 
     public DbSet<ClientCaseRelatedParty> ClientCaseRelatedParties { get; set; }

@@ -188,6 +188,73 @@ export interface PagedResult<T> {
   pageSize: number;
 }
 
+interface CaseJournalFields {
+  postal: {
+    direction: 'incoming' | 'outgoing';
+    itemType: 'letter' | 'packet';
+    correspondent: string;
+    trackingNumber?: string | null;
+    subject: string;
+    status: 'registered' | 'sent' | 'received' | 'error';
+  };
+  enforcement: {
+    proceedingNumber: string;
+    department: string;
+    debtor: string;
+    officer?: string | null;
+    amount: number;
+    balance: number;
+    action: string;
+    status: 'opened' | 'active' | 'partial' | 'terminated' | 'completed';
+  };
+}
+
+export type CaseJournalKind = keyof CaseJournalFields;
+type JournalData<K extends CaseJournalKind> = CaseJournalFields[K] & {
+  occurredAt: string;
+  documentId?: number | null;
+  note?: string | null;
+};
+
+export type CaseJournalDraft<K extends CaseJournalKind> = JournalData<K> & {
+  entryId?: number;
+  expectedVersion?: number;
+};
+
+export type CaseJournalRow<K extends CaseJournalKind> = JournalData<K> & {
+  id: number;
+  entryId: number;
+  version: number;
+  createdAt: string;
+  documentName?: string | null;
+  authorName?: string | null;
+};
+
+export interface CaseJournalQuery {
+  page: number;
+  pageSize: number;
+  search?: string;
+  status?: string;
+  direction?: string;
+  entryId?: number;
+  order?: 'asc' | 'desc';
+}
+
+// Keep read-only revision metadata out of the strict append contract.
+function journalCommand(kind: CaseJournalKind, draft: CaseJournalDraft<CaseJournalKind> & { operationId: string }) {
+  const { operationId, entryId, expectedVersion, occurredAt, status, documentId, note } = draft;
+  const common = { operationId, entryId, expectedVersion, occurredAt, status, documentId, note };
+  if (kind === 'postal' && 'direction' in draft) {
+    const { direction, itemType, correspondent, trackingNumber, subject } = draft;
+    return { ...common, direction, itemType, correspondent, trackingNumber, subject };
+  }
+  if (kind === 'enforcement' && 'proceedingNumber' in draft) {
+    const { proceedingNumber, department, debtor, officer, amount, balance, action } = draft;
+    return { ...common, proceedingNumber, department, debtor, officer, amount, balance, action };
+  }
+  throw new Error('Проверьте тип записи журнала.');
+}
+
 export interface InvoiceReferenceDictionaries {
   invoiceUnits: BaseDictItem[];
   services: ServiceDictionaryItem[];
@@ -8576,6 +8643,21 @@ export class ApiService {
     return this.request<void>(`/v2/cases/${caseId}/related-parties/${relatedPartyId}`, { method: 'DELETE' });
   }
 
+  async getCaseJournal<K extends CaseJournalKind>(caseId: number, kind: K, query: CaseJournalQuery, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const params = buildQuery({ ...query });
+    return this.request<PagedResult<CaseJournalRow<K>>>(`/v2/cases/${caseId}/journals/${kind}${params}`, {
+      signal, cache: 'no-store', expectedStatus: 200,
+    });
+  }
+
+  async saveCaseJournal<K extends CaseJournalKind>(caseId: number, kind: K, payload: CaseJournalDraft<K> & { operationId: string }, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    return this.request<CaseJournalRow<K>>(`/v2/cases/${caseId}/journals/${kind}`, {
+      method: 'POST', body: JSON.stringify(journalCommand(kind, payload)), signal, cache: 'no-store', expectedStatus: 200,
+    });
+  }
+
   async getCaseDocuments(caseId: number, signal?: AbortSignal) {
     return this.request<ClientCaseDocument[]>(`/v2/cases/${caseId}/documents`, { signal, cache: 'no-store' });
   }
@@ -8593,7 +8675,8 @@ export class ApiService {
     latestOnly?: boolean;
     page?: number;
     pageSize?: number;
-  }) {
+  }, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const q = buildQuery({
       clientCaseId: params?.clientCaseId,
       search: params?.search,
@@ -8608,7 +8691,7 @@ export class ApiService {
       page: params?.page ?? 1,
       pageSize: params?.pageSize ?? 50,
     });
-    return this.request<PagedResult<ClientCaseDocument>>(`/case-documents${q}`);
+    return this.request<PagedResult<ClientCaseDocument>>(`/case-documents${q}`, { signal, cache: 'no-store' });
   }
 
   async getCaseDocumentTemplates(options?: { signal?: AbortSignal }) {
