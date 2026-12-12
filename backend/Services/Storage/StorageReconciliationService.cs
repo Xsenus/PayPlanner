@@ -146,12 +146,15 @@ public sealed class StorageReconciliationService(
                         var verified = new List<StorageReplica>();
                         var damaged = new Dictionary<string, List<StorageReplica>> { [StorageReplicaStatuses.Missing] = [], [StorageReplicaStatuses.Corrupt] = [] };
                         var deleteKeys = storageObject.IsDeleted && apply
-                            ? replicas.Select(r => $"reconcile:delete:{generation.Id:N}:{r.Id}").ToArray() : [];
+                            ? replicas.Where(r => !CaseFolderReplicaPlan.IsScopedLocator(r.Locator))
+                                .Select(r => $"reconcile:delete:{generation.Id:N}:{r.Id}").ToArray() : [];
                         var existingDeletes = deleteKeys.Length == 0 ? new HashSet<string>() :
                             (await db.StorageOperations.AsNoTracking().Where(o => deleteKeys.Contains(o.IdempotencyKey)).Select(o => o.IdempotencyKey).ToArrayAsync(cancellationToken)).ToHashSet();
                         foreach (var replica in replicas)
                         {
                             cancellationToken.ThrowIfCancellationRequested();
+                            // Scoped replicas remain catalogue entries. Only the bound worker can verify them.
+                            if (CaseFolderReplicaPlan.IsScopedLocator(replica.Locator)) continue;
                             checkedReplicas++;
                             if (storageObject.IsDeleted)
                             {

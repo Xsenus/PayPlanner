@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { preparePackage, sha256 } from './prepare-deployment-package.mjs';
-import { andreyInstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext, reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision, release970InstalledRevision, release971InstalledRevision, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
+import { andreyInstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext, reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision, release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
 import { parseWorkflow } from './validate-deploy-workflow.mjs';
-import { canonicalBytes } from './xsenus-artifact-store.mjs';
+import { canonicalBytes, safeRelativePath } from './xsenus-artifact-store.mjs';
 
 const revision = 'a'.repeat(40);
 test('admits only the replayed unified migration sources and catalog', () => {
@@ -29,6 +29,31 @@ const env = { COMPUTERNAME: 'XSENUS', GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY:
     'backend-format': { result: 'success', outputs: {} },
     backend: { result: 'success', outputs: { 'backend-artifact-id': 'xsenus-local-v1:' + 'c'.repeat(64), 'manifest-sha': 'd'.repeat(64) } },
   }) };
+
+test('selects only the reviewed 1.14.972 upgrade with its measured schema and complete release catalog', t => {
+  const catalog = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const input = fixture(t, false, false, catalog);
+  input.operator.expectedPreviousRevision = release972InstalledRevision;
+  const review = JSON.parse(readFileSync(resolve('scripts/deploy-case-workflow-review.json')));
+  const files = ['scripts/deployment-baseline-case-workflow.json', 'scripts/deploy-case-workflow-delta.json',
+    'scripts/deploy-case-workflow-review.json', ...Object.keys(review.migrationSourceFiles)];
+  for (const file of files) {
+    const dest = join(input.root, file);
+    mkdirSync(dirname(dest), { recursive: true });
+    copyFileSync(resolve(file), dest);
+  }
+  const { plan } = createPlan(input);
+  assert.equal(plan.expectedBaselineMigrationRows.length, 267);
+  assert.deepEqual(plan.expectedMigration.split('+'), review.migrationIds);
+  assert.deepEqual(plan.expectedReleaseSeeds, JSON.parse(catalog).slice(0, 4));
+  assert.equal(plan.expectedProtectedTables.length, 16);
+  const source = Object.keys(review.migrationSourceFiles).find(file => file.includes('AddManualCaseJournalsPostgreSql.cs'));
+  writeFileSync(join(input.root, source), '// unreviewed change');
+  assert.throws(() => createPlan(input), /Reviewed unified migration source changed/u);
+  copyFileSync(resolve(source), join(input.root, source));
+  writeFileSync(join(input.root, files[1]), '{}');
+  assert.throws(() => createPlan(input), /Reviewed unified schema fixture changed/u);
+});
 
 function fixture(t, candidate = false, annual = false, initialCatalog = Buffer.from('[{"releaseId":"published"}]')) {
   const root = mkdtempSync(join(tmpdir(), 'pp-ci-plan-'));
@@ -388,10 +413,25 @@ test('rejects reordered or substituted installed migrations and incomplete histo
 });
 
 
-test('admits the exact Andrey migration baseline and rejects changed release or migration lists', () => {
+test('admits the exact Andrey migration baseline and rejects changed sources, releases or migrations', t => {
   const root = resolve('.');
   const baseline = JSON.parse(readFileSync(join(root, 'scripts/deployment-baseline-andrey.json'), 'utf8'));
-  assert.doesNotThrow(() => validateReviewedBaseline(baseline, root));
+  const reviewedRevision = '2f64e5edadc2deb2f2babca7a3c521d65b684b83';
+  const reviewedRoot = mkdtempSync(join(tmpdir(), 'pp-ci-andrey-'));
+  t.after(() => rmSync(reviewedRoot, { recursive: true, force: true }));
+  mkdirSync(join(reviewedRoot, 'scripts'));
+  for (const file of ['deploy-andrey-review.json', 'deploy-andrey-delta.json']) {
+    copyFileSync(join(root, 'scripts', file), join(reviewedRoot, 'scripts', file));
+  }
+  const { migrationSourceFiles } = JSON.parse(readFileSync(join(reviewedRoot, 'scripts/deploy-andrey-review.json'), 'utf8'));
+  for (const source of Object.keys(migrationSourceFiles)) {
+    safeRelativePath(source);
+    const bytes = execFileSync('git', ['cat-file', 'blob', `${reviewedRevision}:${source}`], { cwd: root, windowsHide: true });
+    const target = join(reviewedRoot, source);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, bytes);
+  }
+  assert.doesNotThrow(() => validateReviewedBaseline(baseline, reviewedRoot));
   assert.equal(baseline.expectedMigration.split('+').length, 39);
   const catalog = readFileSync(join(root, 'backend/AppReleases/releases.json'));
   const start = catalog.indexOf('  {\n    "releaseId": "2026-12-03-invoice-menu-counter",\n');
@@ -407,11 +447,15 @@ test('admits the exact Andrey migration baseline and rejects changed release or 
   assert.deepEqual(published.slice(0, entries.length), entries);
   assert.throws(() => validateReviewedBaseline({
     ...baseline, expectedReleaseSeeds: baseline.expectedReleaseSeeds.slice(0, -1),
-  }, root), /baseline differs/u);
+  }, reviewedRoot), /baseline differs/u);
   const incomplete = baseline.expectedMigration.split('+');
   incomplete.splice(-2, 1);
-  assert.throws(() => validateReviewedBaseline({ ...baseline, expectedMigration: incomplete.join('+') }, root),
+  assert.throws(() => validateReviewedBaseline({ ...baseline, expectedMigration: incomplete.join('+') }, reviewedRoot),
     /Exact reviewed unified migration set required/u);
+  const model = join(reviewedRoot, 'backend/Data/PaymentContext.cs');
+  writeFileSync(model, '\n', { flag: 'a' });
+  assert.throws(() => validateReviewedBaseline(baseline, reviewedRoot),
+    /Reviewed unified migration source changed: backend\/Data\/PaymentContext\.cs/u);
 });
 
 test('selects the reviewed 267-row Andrey source only for the pinned operator revision', t => {
@@ -498,6 +542,7 @@ for (const [installedVersion, installedRevision, version, releaseId, itemCount] 
   ['1.14.969', release969InstalledRevision, '1.14.970', '2026-12-06-task-billing-wizard', 3],
   ['1.14.970', release970InstalledRevision, '1.14.971', '2026-12-07-task-header-max-overdue', 2],
   ['1.14.971', release971InstalledRevision, '1.14.972', '2026-12-07-invoice-installment-task-actions', 4],
+  ['1.14.972', release972InstalledRevision, '1.14.973', '2026-12-08-client-payment-links-yandex', 2],
 ]) test(`selects the reviewed ${installedVersion} source and binds the exact ${version} release`, t => {
   const current = readFileSync(resolve('backend/AppReleases/releases.json'));
   const releaseStart = current.indexOf(Buffer.from(`\n  {\n    "releaseId": "${releaseId}",`));

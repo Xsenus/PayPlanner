@@ -197,6 +197,118 @@ public sealed partial class StorageStageCapacityServiceTests : IClassFixture<Pos
         }
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task StoppedCompatibilityWriterReleasesOnlyItsReservation(bool postgres, bool published)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        await using var fixture = await CreateWriterFixtureAsync(postgres);
+        var assembly = Path.Combine(AppContext.BaseDirectory, "PayPlanner.StorageStageWriterProbe.dll");
+        Assert.True(File.Exists(assembly));
+        var start = new ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false,
+            RedirectStandardError = true,
+            WorkingDirectory = fixture.Root
+        };
+        start.Environment.Clear();
+        foreach (var key in new[] { "PATH", "DOTNET_ROOT", "DOTNET_ROOT_X64" })
+            if (Environment.GetEnvironmentVariable(key) is { } value) start.Environment[key] = value;
+        start.Environment["Email__Enabled"] = "false";
+        start.Environment["BackgroundServices__Enabled"] = "false";
+        if (postgres) start.Environment["PAYPLANNER_TEST_POSTGRES"] = fixture.AdminConnectionString!;
+        start.ArgumentList.Add(assembly);
+        start.ArgumentList.Add(postgres ? "postgres" : "sqlite");
+        start.ArgumentList.Add(fixture.Root);
+        start.ArgumentList.Add(published ? "compatibility-published" : "compatibility-writing");
+        using var writer = Process.Start(start) ?? throw new InvalidOperationException("Owned compatibility writer did not start.");
+        var identity = OwnedProcessIdentity.Capture(writer);
+        var errors = writer.StandardError.ReadToEndAsync();
+
+        try
+        {
+            var readyPath = Path.Combine(fixture.Root, "writer-ready.json");
+            var deadline = DateTime.UtcNow.AddSeconds(25);
+            while (!File.Exists(readyPath) && !writer.HasExited && DateTime.UtcNow < deadline) await Task.Delay(25);
+            Assert.True(File.Exists(readyPath), writer.HasExited ? await errors : "Compatibility writer readiness timed out.");
+            using var ready = JsonDocument.Parse(await File.ReadAllTextAsync(readyPath));
+            Assert.Equal(writer.Id, ready.RootElement.GetProperty("ProcessId").GetInt32());
+            Assert.Equal(identity, ready.RootElement.GetProperty("ProcessIdentity").GetString());
+            var ticket = Assert.IsType<StorageStageCapacityTicket>(
+                ready.RootElement.GetProperty("Ticket").Deserialize<StorageStageCapacityTicket>());
+            var root = Path.Combine(fixture.Root, "App_Data");
+            Assert.Equal(StorageCapacityAdmission.ResourceKey("legacy-local", "files"), ticket.ResourceKey);
+            Assert.Equal(Path.Combine(root, "case-documents", "1", "compatibility.tmp"), ticket.AbsolutePath);
+            var directory = Path.GetDirectoryName(ticket.AbsolutePath)!;
+            var destination = Path.Combine(directory, "compatibility.pdf");
+            var neighbor = Path.Combine(directory, "neighbor.pdf");
+            var marker = Path.Combine(root, ".stage-writer-fences-v1", ticket.ObjectId.ToString("N") + ".lock");
+            var bytes = new byte[81921];
+            Array.Fill(bytes, (byte)0x5a);
+            await File.WriteAllBytesAsync(neighbor, bytes);
+            Assert.True(File.Exists(marker));
+            Assert.False(File.Exists(ticket.AbsolutePath));
+            Assert.Equal(published, File.Exists(destination));
+
+            var old = DateTime.UtcNow.AddHours(-12);
+            Assert.Equal(1, await fixture.Db.StorageCapacityReservations.Where(r => r.IdempotencyKey == ticket.Key)
+                .ExecuteUpdateAsync(s => s.SetProperty(r => r.CreatedAt, old).SetProperty(r => r.UpdatedAt, old)));
+            var epoch = await EpochAsync();
+            foreach (var apply in new[] { false, true })
+            {
+                var live = await ReconcileAsync(apply);
+                Assert.Equal("writerNotProvenStopped", Assert.Single(live.Items).Status);
+                Assert.Equal(0, live.Settled);
+                Assert.Equal(StorageCapacityReservationStatuses.Pending, await fixture.StatusAsync(ticket.Key));
+                Assert.Equal(epoch, await EpochAsync());
+            }
+
+            await StopWriterAsync();
+            var preview = await ReconcileAsync(false);
+            Assert.Equal("eligibleMissingStage", Assert.Single(preview.Items).Status);
+            Assert.Equal(1, preview.Eligible);
+            Assert.Equal(0, preview.Settled);
+            Assert.True(File.Exists(marker));
+            Assert.Equal(epoch, await EpochAsync());
+            var applied = await ReconcileAsync(true);
+            Assert.Equal("releasedMissingStage", Assert.Single(applied.Items).Status);
+            Assert.Equal(1, applied.Settled);
+            Assert.Equal(StorageCapacityReservationStatuses.Released, await fixture.StatusAsync(ticket.Key));
+            Assert.False(File.Exists(marker));
+            Assert.False(File.Exists(ticket.AbsolutePath));
+            Assert.Equal(epoch + 1, await EpochAsync());
+
+            if (published) Assert.Equal(bytes, await File.ReadAllBytesAsync(destination));
+            else Assert.False(File.Exists(destination));
+            Assert.Equal(bytes, await File.ReadAllBytesAsync(neighbor));
+            Assert.Empty((await ReconcileAsync(true)).Items);
+            Assert.Equal(epoch + 1, await EpochAsync());
+            Assert.Equal(1, await fixture.Db.StorageCapacityReservations.CountAsync());
+            Assert.Equal(0, await fixture.Db.StorageObjects.CountAsync());
+        }
+        finally
+        {
+            await StopWriterAsync();
+            await errors;
+        }
+
+        Task<StorageStageRecoveryReport> ReconcileAsync(bool apply) =>
+            fixture.Stages.ReconcilePendingAsync(apply, 10, TimeSpan.FromMinutes(10), default);
+
+        Task<long> EpochAsync() => fixture.Db.StorageCapacityEpochs.Select(e => e.Version).SingleAsync();
+
+        async Task StopWriterAsync()
+        {
+            if (writer.HasExited) return;
+            Assert.Equal(identity, OwnedProcessIdentity.Capture(writer));
+            writer.Kill();
+            await writer.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
     private sealed class WriterProcessFixture : IAsyncDisposable
     {
         private const string Prefix = "pp_stage_fence_";

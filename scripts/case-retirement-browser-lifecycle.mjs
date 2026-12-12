@@ -1,5 +1,16 @@
 import { setTimeout as delay } from 'node:timers/promises';
 
+// Serialized into the isolated CLI session. Chrome exposes its built-in PDF
+// viewer to context-wide routing. These packaged files have no network origin.
+export function isNativePdfViewerAsset(request, printing) {
+  if (!printing || request.method() !== 'GET') return false;
+  const url = new URL(request.url());
+  if (url.port || url.username || url.password) return false;
+  const builtin = url.protocol === 'chrome:' && url.hostname === 'resources';
+  const viewer = url.protocol === 'chrome-extension:' && url.hostname === 'mhjfbmdgcfjbbpaeojofohoefgiehjai';
+  return (builtin || viewer) && ['stylesheet', 'script', 'image', 'font'].includes(request.resourceType());
+}
+
 function processExists(pid) {
   try { process.kill(pid, 0); return true; }
   catch (error) { if (error.code === 'ESRCH') return false; throw error; }

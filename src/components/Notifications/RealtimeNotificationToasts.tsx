@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { HubConnection, HubConnectionState } from '@microsoft/signalr';
 import { useToast } from '../../hooks/useToast';
 import { apiService, type UserNotificationDto } from '../../services/api';
+import { ROLE_PERMISSIONS_REFRESH_EVENT } from '../../services/permissionsService';
 import {
   canStartNotificationsHubConnection,
   createNotificationsHubConnection,
@@ -906,6 +907,7 @@ export function RealtimeNotificationToasts({
         }
 
         fallbackBaselineReadyRef.current = true;
+        window.dispatchEvent(new Event(ROLE_PERMISSIONS_REFRESH_EVENT));
         lastFallbackPollStartedAtMs = pollStartedAtMs;
         confirmedSeenThroughMs = Math.max(confirmedSeenThroughMs, pollStartedAtMs);
         if (!missedReplayInFlight) {
@@ -1010,6 +1012,8 @@ export function RealtimeNotificationToasts({
             return replayMissedNotifications(initialMissedSinceMs, 'missed-replay');
         });
         await handshake;
+        if (disposed) return;
+        const recoveredFromFallback = fallbackPollingActive;
         updateRealtimeNotificationDiagnostics({
           status: 'connected',
           fallbackPollingActive: false,
@@ -1018,6 +1022,9 @@ export function RealtimeNotificationToasts({
           lastError: null,
         });
         stopFallbackPolling();
+        if (recoveredFromFallback) {
+          emitUserNotificationsChanged({ source: 'realtime', reason: 'reconnected' });
+        }
         // Read again after the first snapshot to cover notifications created during the handshake.
         await initialReplay;
         if (disposed) return;

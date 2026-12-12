@@ -1,3 +1,4 @@
+import { CaseTaskConversation, type CaseConversationFilters, type CaseConversationSearchDraft } from './CaseTaskConversation';
 import { captureCaseEditSource, caseDateInput, caseHearingInput, caseNullableTextInput, caseTextInput, caseWritSubmissionInput } from '../../utils/caseEditInput';
 import { buildCaseUpdatePayload } from '../../utils/caseEditPayload';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
@@ -15,10 +16,14 @@ import { CaseAppealDecisionAction } from './CaseAppealDecisionAction';
 import { CasePreHearingActions } from './CasePreHearingActions';
 import { CaseHearingPreparationChecklist } from './CaseHearingPreparationChecklist';
 import { CasePositionTemplatePicker } from './CasePositionTemplatePicker';
+import { CaseEnforcementJournal } from './CaseEnforcementJournal';
+import { CasePostalJournal } from './CasePostalJournal';
+import type { JournalAttempt } from './useCaseJournal';
 import { CourtRecoveryPanel } from './CourtRecoveryPanel';
 import { CourtPartiesReadError, CourtPartiesSummary } from './CourtPartiesSummary';
 import { ExecutiveWritDocumentUpload } from './ExecutiveWritDocumentUpload';
 import { CaseDocumentUploadStatusPanel } from './CaseDocumentUploadStatusPanel';
+import { CaseYandexFolderPanel } from './CaseYandexFolderPanel';
 import { MessengerDocumentDeliveryModal } from './MessengerDocumentDeliveryModal';
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
@@ -40,6 +45,7 @@ import {
   FileSpreadsheet,
   FileText,
   Gavel,
+  Landmark,
   Loader2,
   ListFilter,
   ClipboardCheck,
@@ -62,15 +68,17 @@ import {
   X,
 } from 'lucide-react';
 
-import { apiService, type ContactDirectoryItemDto, type LegalEntityDirectoryItem } from '../../services/api';
+import { ApiHttpFailure, apiService, type ContactDirectoryItemDto, type LegalEntityDirectoryItem } from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useDocumentDeliveryOwner, type DocumentDeliveryOperation, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import { captureAuthSessionIdentity } from '../../services/authService';
 import { USER_NOTIFICATIONS_EVENT, type UserNotificationsChangedDetail } from '../../utils/userNotifications';
 import { useDialog } from '../../hooks/useDialog';
 import { useNestedCaseOperationOwner, type CaseOperationParent } from '../../hooks/useNestedCaseOperationOwner';
+import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
 import { awaitOwnedUiResult, StaleUiOperationError } from '../../utils/StaleUiOperationError';
 import { ObjectAuditHistoryCard } from '../ui/ObjectAuditHistoryCard';
+import { ExternalWorkOrderApprovalHistoryPanel, ExternalWorkOrderApprovalPreview, ExternalWorkOrderApprovalStatusLabel } from './ExternalWorkOrderApprovalReview';
 import type {
   ActResponsible,
   Client,
@@ -84,7 +92,6 @@ import type {
   ClientCaseCourtParty,
   ClientCaseCourtSyncLog,
   ClientCaseCourtSyncRun,
-  ClientCaseCourtSyncRunRequest,
   ClientCaseCourtSyncSearchResult,
   ClientCaseDocument,
   ClientCaseDocumentTemplate,
@@ -94,12 +101,15 @@ import type {
   ClientCaseTimelineEntry,
   ClientCaseWorkOrder,
   ClientCaseWorkOrderItem,
+  ExternalWorkOrderApprovalInput,
+  ExternalWorkOrderApprovalPreview as WorkOrderApprovalPreview,
   ExternalWorkOrderApprovalStatus,
   DocumentStatusEntity,
   ProceduralDeadlineCalculationResult,
 } from '../../types';
 import { toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
+import { isCaseDocumentAccessDenied } from '../../utils/caseDocumentAccess';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { courtAmountToInput, hasInvalidCourtAmounts, parseCourtAmountInput } from '../../utils/courtAmounts';
@@ -135,9 +145,10 @@ interface CaseDetailPageProps {
   canExportTasks?: boolean;
   canSendMessenger?: boolean;
   canSendToYandexDisk?: boolean;
+  canBindYandexDiskFolder?: boolean;
 }
 
-type CaseDetailTab = 'overview' | 'participants' | 'tasks' | 'court' | 'events' | 'finance' | 'workOrder' | 'documents' | 'conversation' | 'history';
+type CaseDetailTab = 'overview' | 'participants' | 'tasks' | 'court' | 'events' | 'enforcement' | 'postal' | 'finance' | 'workOrder' | 'documents' | 'conversation' | 'history';
 
 export interface CaseDetailNavigation {
   tab: CaseDetailTab;
@@ -334,6 +345,8 @@ const DETAIL_TABS: Array<{ key: CaseDetailTab; label: string }> = [
   { key: 'tasks', label: 'Задачи' },
   { key: 'court', label: 'Суд' },
   { key: 'events', label: 'События' },
+  { key: 'enforcement', label: 'ФССП' },
+  { key: 'postal', label: 'Почта РФ' },
   { key: 'finance', label: 'Финансы' },
   { key: 'workOrder', label: 'Заказ-наряд' },
   { key: 'documents', label: 'Документы' },
@@ -346,6 +359,8 @@ const QUICK_ACCESS_HINTS: Partial<Record<CaseDetailTab, string>> = {
   tasks: 'Текущие и просроченные',
   court: 'Судебные дела и заседания',
   events: 'Журнал событий дела',
+  enforcement: 'Исполнительные производства',
+  postal: 'Почтовые отправления',
   finance: 'Счета и платежи',
   workOrder: 'Работы и согласование',
   documents: 'Все документы по делу',
@@ -359,6 +374,8 @@ const QUICK_ACCESS_ICONS = {
   tasks: ClipboardCheck,
   court: Gavel,
   events: Clock3,
+  enforcement: Landmark,
+  postal: Mail,
   finance: WalletCards,
   workOrder: ClipboardPlus,
   documents: FileText,
@@ -368,7 +385,6 @@ const QUICK_ACCESS_ICONS = {
 
 const CASE_EXTERNAL_LINKS = [
   { label: 'ЕФРСБ', hint: 'Реестр банкротств', href: 'https://bankrot.fedresurs.ru/', Icon: Database },
-  { label: 'Почта РФ', hint: 'Отследить отправление', href: 'https://www.pochta.ru/tracking', Icon: Mail },
 ];
 
 const CASE_QUICK_LINK_CLASS = 'flex min-w-0 items-center gap-2.5 rounded-lg border border-transparent px-2 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
@@ -530,6 +546,7 @@ interface DocumentPreviewState {
 }
 
 const MAX_INLINE_TEXT_PREVIEW_BYTES = 2 * 1024 * 1024;
+const DOCUMENT_CONTENT_TIMEOUT_MS = 120_000;
 
 interface WorkOrderHeaderDraft {
   title: string;
@@ -549,6 +566,10 @@ interface WorkOrderItemDraft {
 
 function getCaseDetailViewStateKey(caseId: number, actor: string) {
   return `pp.case-detail.${caseId}.view.v2.${encodeURIComponent(actor)}`;
+}
+
+function needsFinanceAccess(tab: CaseDetailTab | undefined) {
+  return tab === 'finance' || tab === 'enforcement';
 }
 
 function isCaseDetailTab(value: unknown): value is CaseDetailTab {
@@ -1556,6 +1577,11 @@ function buildStageTransitionPrompt(previousStage: string | null | undefined, ne
   };
 }
 
+function retainedCaseState(scope: string) {
+  const postal: JournalAttempt<'postal'> = { current: null };
+  return { scope, draft: { current: null as CaseEditDraft | null }, postal };
+}
+
 export function CaseDetailPage(props: CaseDetailPageProps) {
   const { user } = useAuth();
   const [explicitAccessRevision, setExplicitAccessRevision] = useState(0);
@@ -1579,17 +1605,19 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
     user?.id, user?.role?.id, user?.departmentId, user?.department,
     props.canEdit ?? true, props.canDelete ?? true, props.canViewFinance ?? true, props.canViewTasks ?? true,
     props.canCreateTasks ?? true, props.canEditTasks ?? false, props.canEditTaskBilling ?? props.canEditTasks ?? false,
-    props.canExportTasks ?? false, props.canSendMessenger ?? false, props.canSendToYandexDisk ?? false, session, explicitAccessRevision]);
-  // Keep at most one in-memory draft across a connection refresh. A different
+    props.canExportTasks ?? false, props.canSendMessenger ?? false, props.canSendToYandexDisk ?? false,
+    props.canBindYandexDiskFolder ?? false, session, explicitAccessRevision]);
+  // Keep one draft and one unconfirmed postal creation in memory. A different
   // case, session, actor or permission scope discards it before the next render.
-  const retainedEditor = useRef({ scope: accessScope, draft: { current: null as CaseEditDraft | null } });
+  const retainedEditor = useRef(retainedCaseState(accessScope));
   if (retainedEditor.current.scope !== accessScope)
-    retainedEditor.current = { scope: accessScope, draft: { current: null } };
+    retainedEditor.current = retainedCaseState(accessScope);
   const owner = useDocumentDeliveryOwner(JSON.stringify([accessScope, props.caseRefreshKey]));
   const guard = <Args extends unknown[],>(callback: ((...args: Args) => void) | undefined) => callback
     ? (...args: Args) => { if (owner.capture()) callback(...args); } : undefined;
   if (!captureAuthSessionIdentity().authenticated) return <p className="p-3 text-sm text-slate-600">Войдите в систему, чтобы открыть дело.</p>;
-  return <CaseDetailScreen key={owner.scope} {...props} screenOwner={owner} retainedEditorDraft={retainedEditor.current.draft} markedViewedCaseIdRef={markedViewedCaseIdRef}
+  return <CaseDetailScreen key={owner.scope} {...props} screenOwner={owner} retainedEditorDraft={retainedEditor.current.draft}
+    retainedPostalAttempt={retainedEditor.current.postal} markedViewedCaseIdRef={markedViewedCaseIdRef}
     canPreviewClientPortal={user?.role?.name?.toLowerCase() === 'admin'}
     onBack={() => { if (owner.capture()) props.onBack(); }}
     onOpenClient={guard(props.onOpenClient)} onOpenLegalEntity={guard(props.onOpenLegalEntity)}
@@ -1601,6 +1629,7 @@ function CaseDetailScreen({
   screenOwner,
   canPreviewClientPortal,
   retainedEditorDraft,
+  retainedPostalAttempt,
   markedViewedCaseIdRef,
   caseId,
   navigation,
@@ -1625,7 +1654,8 @@ function CaseDetailScreen({
   canExportTasks = false,
   canSendMessenger = false,
   canSendToYandexDisk = false,
-}: CaseDetailPageProps & { screenOwner: CaseOperationParent; canPreviewClientPortal: boolean; retainedEditorDraft: { current: CaseEditDraft | null }; markedViewedCaseIdRef: { current: number | null } }) {
+  canBindYandexDiskFolder = false,
+}: CaseDetailPageProps & { screenOwner: CaseOperationParent; canPreviewClientPortal: boolean; retainedEditorDraft: { current: CaseEditDraft | null }; retainedPostalAttempt: JournalAttempt<'postal'>; markedViewedCaseIdRef: { current: number | null } }) {
   const { confirm, prompt } = useDialog();
   const { capture: captureScreen, begin: beginScreenOperation, busy: pageBusy } = screenOwner;
   const viewStateActor = useMemo(() => captureAuthSessionIdentity().actor, []);
@@ -1664,6 +1694,7 @@ function CaseDetailScreen({
   const [participantsLoadError, setParticipantsLoadError] = useState(false);
   const [participantReadAttempt, setParticipantReadAttempt] = useState(0);
   const [loadedDocuments, setDocuments] = useState<ClientCaseDocument[]>([]);
+  const documentListReadSequence = useRef(0);
   const documents = useMemo(() => loadedDocuments.filter(document => document.clientCaseId === caseId), [loadedDocuments, caseId]);
   const [courtEvents, setCourtEvents] = useState<ClientCaseCourtEvent[]>([]);
   const [eventSearch, setEventSearch] = useState('');
@@ -1710,7 +1741,7 @@ function CaseDetailScreen({
   const caseManagementRef = useRef<HTMLDetailsElement>(null);
   const caseShortcutsRef = useRef<HTMLElement>(null);
   const [activeTab, setActiveTab] = useState<CaseDetailTab>(
-    (canViewFinance || initialViewState.activeTab !== 'finance')
+    (canViewFinance || !needsFinanceAccess(initialViewState.activeTab))
       && (canViewTasks || initialViewState.activeTab !== 'tasks')
       ? initialViewState.activeTab ?? 'overview'
       : 'overview',
@@ -1722,6 +1753,8 @@ function CaseDetailScreen({
   const [documentsLoadError, setDocumentsLoadError] = useState(false);
   const [courtEventsLoading, setCourtEventsLoading] = useState(true);
   const [courtEventsError, setCourtEventsError] = useState<string | null>(null);
+  const [courtEventsReadAttempt, setCourtEventsReadAttempt] = useState(0);
+  const eventJournalReadReady = !courtEventsLoading && !courtEventsError;
   const [courtInstancesLoading, setCourtInstancesLoading] = useState(true);
   const [courtInstancesError, setCourtInstancesError] = useState<string | null>(null);
   const [courtDirectoryLoading, setCourtDirectoryLoading] = useState(false);
@@ -1734,19 +1767,32 @@ function CaseDetailScreen({
   const [courtSyncLogsError, setCourtSyncLogsError] = useState<string | null>(null);
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [conversationLoading, setConversationLoading] = useState(false);
+  const [conversationView, setConversationView] = useState<{ caseId: number; source: 'case' | 'tasks' | 'all' }>();
+  const conversationSource = canViewTasks && conversationView?.caseId === caseId ? conversationView.source : 'case';
+  const conversationFilters = useMemo<{ scope: string; filters?: CaseConversationFilters; draft?: CaseConversationSearchDraft }>(
+    () => ({ scope: JSON.stringify([caseId, taskAccessKey, canViewTasks]) }), [caseId, taskAccessKey, canViewTasks],
+  );
+  const [conversationAttempt, setConversationAttempt] = useState(0);
+  const [conversationPublication, setConversationPublication] = useState(0);
+  const conversationReadVersion = useRef(0);
+  const sendingConversation = useRef(false);
+  const [conversationError, setConversationError] = useState(false);
   const [financeLoading, setFinanceLoading] = useState(false);
-  const [workOrderLoading, setWorkOrderLoading] = useState(false);
+  const [workOrderLoading, setWorkOrderLoading] = useState(true);
+  const [workOrderReadError, setWorkOrderReadError] = useState<string | null>(null);
+  const [workOrderReadAttempt, setWorkOrderReadAttempt] = useState(0);
+  const canUseWorkOrderAsSource = !workOrderLoading && !workOrderReadError && Boolean(workOrder?.id);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const [headerReloadToken, setHeaderReloadToken] = useState(0);
   const [documentReloadToken, setDocumentReloadToken] = useState(0);
+  const [courtSyncLogRevision, setCourtSyncLogRevision] = useState(0);
   const [creatingTask, setCreatingTask] = useState(false);
   const [savingHeader, setSavingHeader] = useState(false);
   const [reviewingPosition, setReviewingPosition] = useState(false);
   const [confirmingNextHearing, setConfirmingNextHearing] = useState(false);
   const [requestingAccess, setRequestingAccess] = useState(false);
-  const [generatingDocument, setGeneratingDocument] = useState(false);
   const [uploadingDocument, setUploadingDocument] = useState(false);
   const [uploadRevision, setUploadRevision] = useState(0);
   const [uploadingDocumentVersionId, setUploadingDocumentVersionId] = useState<number | null>(null);
@@ -1756,7 +1802,6 @@ function CaseDetailScreen({
   const [documentPreview, setDocumentPreview] = useState<DocumentPreviewState | null>(null);
   const [updatingDocumentId, setUpdatingDocumentId] = useState<number | null>(null);
   const [deletingDocumentId, setDeletingDocumentId] = useState<number | null>(null);
-  const [syncingCourt, setSyncingCourt] = useState(false);
   const [searchingCourtSync, setSearchingCourtSync] = useState(false);
   const [bindingCourtSyncSource, setBindingCourtSyncSource] = useState(false);
   const [savingCourtInstance, setSavingCourtInstance] = useState(false);
@@ -1778,20 +1823,22 @@ function CaseDetailScreen({
   const [deletingWorkOrder, setDeletingWorkOrder] = useState(false);
   const [savingWorkOrderItem, setSavingWorkOrderItem] = useState(false);
   const [deletingWorkOrderItemId, setDeletingWorkOrderItemId] = useState<number | null>(null);
-  const [creatingWorkOrderInvoice, setCreatingWorkOrderInvoice] = useState(false);
-  const [creatingWorkOrderAct, setCreatingWorkOrderAct] = useState(false);
-  const [creatingWorkOrderContract, setCreatingWorkOrderContract] = useState(false);
-  const [printingWorkOrder, setPrintingWorkOrder] = useState(false);
-  const [generatingWorkOrderDocument, setGeneratingWorkOrderDocument] = useState(false);
+  const documentGenerationRequest = useRef<AbortController | null>(null);
   const [workOrderApprovalAction, setWorkOrderApprovalAction] = useState<'submit' | 'approve' | 'revision' | null>(null);
   const [workOrderApprovalComment, setWorkOrderApprovalComment] = useState('');
   const [externalApprovalAvailable, setExternalApprovalAvailable] = useState(false);
   const [externalApprovalStatus, setExternalApprovalStatus] = useState<ExternalWorkOrderApprovalStatus | null>(null);
+  const [externalApprovalReady, setExternalApprovalReady] = useState(false);
+  const [externalApprovalReadError, setExternalApprovalReadError] = useState<string | null>(null);
+  const [externalApprovalReadAttempt, setExternalApprovalReadAttempt] = useState(0);
   const [externalApprovalRecipientName, setExternalApprovalRecipientName] = useState('');
   const [externalApprovalRecipientEmail, setExternalApprovalRecipientEmail] = useState('');
   const [externalApprovalRecipientType, setExternalApprovalRecipientType] = useState<'client' | 'representative'>('client');
   const [externalApprovalDeliveryChannel, setExternalApprovalDeliveryChannel] = useState<'email' | 'email_and_max'>('email');
   const [externalApprovalSaving, setExternalApprovalSaving] = useState(false);
+  const [unconfirmedApprovalRevocation, setUnconfirmedApprovalRevocation] = useState<ExternalWorkOrderApprovalStatus | null>(null);
+  const revokeApprovalConfirmation = useRef<AbortController | null>(null);
+  useEffect(() => () => revokeApprovalConfirmation.current?.abort(), [screenOwner.scope]);
   const [externalApprovalDocumentIds, setExternalApprovalDocumentIds] = useState<number[]>([]);
   const [copiedLink, setCopiedLink] = useState(false);
   const [editPageOpen, setEditPageOpen] = useState(() => retainedEditorDraft.current !== null);
@@ -1808,8 +1855,25 @@ function CaseDetailScreen({
   const childCaseOwner = useNestedCaseOperationOwner(JSON.stringify(['case-detail-children', caseId, taskAccessKey, canEdit, canDelete, canViewFinance, canViewTasks, editPageOpen]),
     { ...screenOwner, begin: beginCaseOperation }, caseItem?.id === caseId);
   const savingCaseEdit = childCaseOwner.kind === 'case-edit:save';
+  const generatingDocument = childCaseOwner.kind === 'document:generateDocument';
+  useEffect(() => () => documentGenerationRequest.current?.abort(), [childCaseOwner.scope]);
   const participantDeletePrompt = useRef<AbortController | null>(null);
   useEffect(() => () => participantDeletePrompt.current?.abort(), [childCaseOwner.scope]);
+  const workOrderPrintOwner = useDocumentDeliveryOwner(JSON.stringify([screenOwner.scope, activeTab, editPageOpen]));
+  const pendingWorkOrderPrint = useRef<{ controller: AbortController; tab: Window | null } | null>(null);
+  useEffect(() => {
+    const cancel = () => {
+      const pending = pendingWorkOrderPrint.current;
+      pendingWorkOrderPrint.current = null;
+      pending?.controller.abort();
+      if (pending?.tab && !pending.tab.closed) pending.tab.close();
+    };
+    window.addEventListener('pagehide', cancel);
+    return () => {
+      window.removeEventListener('pagehide', cancel);
+      cancel();
+    };
+  }, [workOrderPrintOwner.scope]);
   const documentReadOwner = useDocumentDeliveryOwner(JSON.stringify(['case-document-content', screenOwner.scope, editPageOpen]));
   const documentContentRead = useRef<AbortController | null>(null);
   const documentDeletePrompt = useRef<AbortController | null>(null);
@@ -1817,8 +1881,6 @@ function CaseDetailScreen({
     documentContentRead.current?.abort();
     documentDeletePrompt.current?.abort();
   }, [documentReadOwner.scope]);
-  const childDocumentRead = useRef<AbortController | null>(null);
-  useEffect(() => () => childDocumentRead.current?.abort(), [childCaseOwner.scope]);
   const [stageTransitionPrompt, setStageTransitionPrompt] = useState<StageTransitionPromptState | null>(null);
   const [statusDraft, setStatusDraft] = useState('Open');
   const [priorityDraft, setPriorityDraft] = useState('normal');
@@ -1899,7 +1961,12 @@ function CaseDetailScreen({
 
   const courtOwner = useNestedCaseOperationOwner(JSON.stringify(['case-court', activeTab, activeCourtInstance]), childCaseOwner);
   const courtPrompt = useRef<AbortController | null>(null);
-  useEffect(() => () => courtPrompt.current?.abort(), [courtOwner.scope]);
+  const courtSyncRequest = useRef<AbortController | null>(null);
+  const syncingCourt = courtOwner.kind === 'court:sync' || courtOwner.kind === 'court:manual-check';
+  useEffect(() => () => {
+    courtPrompt.current?.abort();
+    courtSyncRequest.current?.abort();
+  }, [courtOwner.scope]);
   const currentCourtRows = useRef({ instance: activeCourtInstance, courtInstances, courtEvents, courtParties, proceduralDeadlines, searchResults: courtSyncSearchResults });
   currentCourtRows.current = { instance: activeCourtInstance, courtInstances, courtEvents, courtParties, proceduralDeadlines, searchResults: courtSyncSearchResults };
   const courtContextIsCurrent = () => !!courtOwner.capture() && currentCourtRows.current.instance === activeCourtInstance;
@@ -1946,7 +2013,7 @@ function CaseDetailScreen({
   useEffect(() => {
     const savedState = readCaseDetailViewState(caseId, viewStateActor);
     setActiveTab(
-      (canViewFinance || savedState.activeTab !== 'finance')
+      (canViewFinance || !needsFinanceAccess(savedState.activeTab))
         && (canViewTasks || savedState.activeTab !== 'tasks')
         ? savedState.activeTab ?? 'overview'
         : 'overview',
@@ -1965,6 +2032,8 @@ function CaseDetailScreen({
     setDocumentSourceId('');
     setDocumentSourceStage('');
     setWorkOrder(null);
+    setWorkOrderReadError(null);
+    setWorkOrderLoading(true);
     setEditPageOpen(retainedEditorDraft.current !== null);
     setCaseEditDraftState(retainedEditorDraft.current);
     setCourtEvents([]);
@@ -2013,7 +2082,7 @@ function CaseDetailScreen({
   useEffect(() => {
     if (!navigation || !captureScreen()) return;
     setActiveTab(
-      (!canViewFinance && navigation.tab === 'finance') || (!canViewTasks && navigation.tab === 'tasks')
+      (!canViewFinance && needsFinanceAccess(navigation.tab)) || (!canViewTasks && navigation.tab === 'tasks')
         ? 'overview' : navigation.tab,
     );
     if (navigation.courtOverview !== undefined) setCourtOverview(navigation.courtOverview);
@@ -2022,14 +2091,14 @@ function CaseDetailScreen({
 
   const visibleDetailTabs = useMemo(
     () => DETAIL_TABS.filter((tab) =>
-      (canViewFinance || tab.key !== 'finance')
+      (canViewFinance || !needsFinanceAccess(tab.key))
       && (canViewTasks || tab.key !== 'tasks'),
     ),
     [canViewFinance, canViewTasks],
   );
 
   useEffect(() => {
-    if ((!canViewFinance && activeTab === 'finance') || (!canViewTasks && activeTab === 'tasks')) {
+    if ((!canViewFinance && needsFinanceAccess(activeTab)) || (!canViewTasks && activeTab === 'tasks')) {
       setActiveTab('overview');
     }
 
@@ -2129,6 +2198,7 @@ function CaseDetailScreen({
         if (!isReadCurrent()) return;
         if (isHttpErrorStatus(err, 401) || isHttpErrorStatus(err, 403) || isHttpErrorStatus(err, 404)) {
           retainedEditorDraft.current = null;
+          retainedPostalAttempt.current = null;
           setCaseEditDraftState(null);
           setEditPageOpen(false);
         }
@@ -2143,7 +2213,7 @@ function CaseDetailScreen({
       readController.abort();
       if (caseMainRead.current === readController) caseMainRead.current = null;
     };
-  }, [captureScreen, caseId, reloadToken, taskAccessKey, retainedEditorDraft]);
+  }, [captureScreen, caseId, reloadToken, taskAccessKey, retainedEditorDraft, retainedPostalAttempt]);
 
   useEffect(() => {
     if (caseItem?.id !== caseId) return;
@@ -2401,10 +2471,13 @@ function CaseDetailScreen({
     const owner = captureScreen();
     if (!owner) return;
     const readController = new AbortController();
-    const isReadCurrent = () => !readController.signal.aborted && owner.isCurrent();
+    const sequence = ++documentListReadSequence.current;
+    let reading = true;
+    const isReadCurrent = () => reading && owner.isCurrent() && sequence === documentListReadSequence.current;
     setDocumentsLoading(true);
     setDocumentsLoadError(false);
-    apiService.getCaseDocuments(caseId, readController.signal)
+    awaitAbortableRequest(readController, (signal) => apiService.getCaseDocuments(caseId, signal),
+      10_000, 'Не удалось загрузить документы дела.')
       .then((items) => {
         if (isReadCurrent()) setDocuments(items);
       })
@@ -2419,6 +2492,7 @@ function CaseDetailScreen({
       });
 
     return () => {
+      reading = false;
       readController.abort();
     };
   }, [captureScreen, activeTab, caseId, documentReloadToken, externalApprovalAvailable, reloadToken, headerReloadToken]);
@@ -2429,11 +2503,17 @@ function CaseDetailScreen({
     const owner = captureScreen();
     if (!owner) return;
     const readController = new AbortController();
-    const isReadCurrent = () => !readController.signal.aborted && owner.isCurrent();
-    void apiService.getCaseDocuments(caseId, readController.signal)
+    const sequence = ++documentListReadSequence.current;
+    let reading = true;
+    const isReadCurrent = () => reading && owner.isCurrent() && sequence === documentListReadSequence.current;
+    void awaitAbortableRequest(readController, (signal) => apiService.getCaseDocuments(caseId, signal),
+      10_000, 'Не удалось загрузить документы дела.')
       .then((items) => { if (isReadCurrent()) setDocuments(items); })
       .catch(() => { if (isReadCurrent()) setDocuments([]); });
-    return () => { readController.abort(); };
+    return () => {
+      reading = false;
+      readController.abort();
+    };
   }, [captureScreen, activeTab, caseId, documentReloadToken, editPageOpen, externalApprovalAvailable]);
 
   useEffect(() => {
@@ -2554,7 +2634,7 @@ function CaseDetailScreen({
     return () => {
       readController.abort();
     };
-  }, [captureScreen, activeTab, caseId, reloadToken, headerReloadToken]);
+  }, [captureScreen, activeTab, caseId, reloadToken, headerReloadToken, courtEventsReadAttempt]);
 
   useEffect(() => {
     const owner = captureScreen();
@@ -2589,7 +2669,9 @@ function CaseDetailScreen({
   useEffect(() => {
     if (caseItem?.id !== caseId) return;
 
-    if (!hasCourtBindingDetails(caseItem) && !hasInstanceCourtBinding) {
+    if (!hasCourtBindingDetails({
+      courtCaseNumber: caseItem.courtCaseNumber, judicialUid: caseItem.judicialUid, courtUrl: caseItem.courtUrl,
+    }) && !hasInstanceCourtBinding) {
       setCourtSyncLogs([]);
       setCourtSyncLogsError(null);
       setCourtSyncLogsLoading(false);
@@ -2627,7 +2709,7 @@ function CaseDetailScreen({
     caseItem?.id,
     caseItem?.judicialUid,
     hasInstanceCourtBinding,
-    reloadToken, headerReloadToken,
+    reloadToken, headerReloadToken, courtSyncLogRevision,
   ]);
 
   useEffect(() => {
@@ -2667,52 +2749,74 @@ function CaseDetailScreen({
     const owner = captureScreen();
     if (!owner) return;
     const readController = new AbortController();
-    const isReadCurrent = () => !readController.signal.aborted && owner.isCurrent();
     const sequence = ++workOrderReadSequence.current;
+    let active = true;
+    const isReadCurrent = () => active && owner.isCurrent() && sequence === workOrderReadSequence.current;
     workOrderPublicationRead.current?.abort();
     setWorkOrderLoading(true);
-    apiService.getCaseWorkOrder(caseId, readController.signal)
+    setWorkOrderReadError(null);
+    void awaitAbortableRequest(
+      readController,
+      (signal) => apiService.getCaseWorkOrder(caseId, signal),
+      10_000,
+      'Сервер не успел загрузить заказ-наряд.',
+    )
       .then((loadedWorkOrder) => {
-        if (!isReadCurrent() || sequence !== workOrderReadSequence.current) return;
+        if (!isReadCurrent()) return;
+        if (loadedWorkOrder && loadedWorkOrder.clientCaseId !== caseId) {
+          throw new Error('Не удалось подтвердить заказ-наряд текущего дела.');
+        }
         setWorkOrder(loadedWorkOrder);
         setWorkOrderDraft(buildWorkOrderHeaderDraft(loadedWorkOrder?.id ? loadedWorkOrder : null));
         setWorkOrderItemDrafts(Object.fromEntries(
           (loadedWorkOrder?.items ?? []).map((item) => [item.id, buildWorkOrderItemDraft(item)]),
         ));
       })
-      .catch(() => {
-        if (!isReadCurrent() || sequence !== workOrderReadSequence.current) return;
-        setWorkOrder(null);
-        setWorkOrderDraft(buildWorkOrderHeaderDraft(null));
-        setWorkOrderItemDrafts({});
+      .catch((error) => {
+        if (isReadCurrent()) setWorkOrderReadError(extractDisplayErrorMessage(error, 'Не удалось загрузить заказ-наряд.'));
       })
       .finally(() => {
-        if (isReadCurrent() && sequence === workOrderReadSequence.current) setWorkOrderLoading(false);
-      });
-
-    apiService.getFeatureFlags({ signal: readController.signal })
-      .then(async (flags) => {
-        if (!isReadCurrent()) return;
-        const available = Boolean(flags.legal.externalWorkOrderApproval);
-        setExternalApprovalAvailable(available);
-        if (!available) {
-          setExternalApprovalStatus(null);
-          return;
-        }
-        const status = await apiService.getExternalWorkOrderApproval(caseId, { signal: readController.signal });
-        if (isReadCurrent()) setExternalApprovalStatus(status ?? null);
-      })
-      .catch(() => {
-        if (isReadCurrent()) {
-          setExternalApprovalAvailable(false);
-          setExternalApprovalStatus(null);
-        }
+        if (isReadCurrent()) setWorkOrderLoading(false);
       });
 
     return () => {
+      active = false;
       readController.abort();
     };
-  }, [captureScreen, activeTab, caseId, reloadToken, headerReloadToken]);
+  }, [captureScreen, activeTab, caseId, reloadToken, headerReloadToken, workOrderReadAttempt]);
+
+  useEffect(() => {
+    if (activeTab !== 'workOrder' && activeTab !== 'documents') return;
+    const owner = captureScreen();
+    if (!owner) return;
+    const controller = new AbortController();
+    let active = true;
+    const current = () => active && owner.isCurrent();
+    setExternalApprovalReady(false);
+    setExternalApprovalReadError(null);
+
+    void awaitAbortableRequest(controller, async (signal) => {
+      const flags = await apiService.getFeatureFlags({ signal });
+      if (!current()) return null;
+      signal.throwIfAborted();
+      const available = Boolean(flags.legal.externalWorkOrderApproval);
+      setExternalApprovalAvailable(available);
+      return available ? (await apiService.getExternalWorkOrderApproval(caseId, { signal })) ?? null : null;
+    }, 10_000, 'Сведения о внешнем согласовании не успели загрузиться.')
+      .then(status => {
+        if (!current()) return;
+        setExternalApprovalStatus(status);
+        setExternalApprovalReady(true);
+      })
+      .catch(error => {
+        if (current()) setExternalApprovalReadError(extractDisplayErrorMessage(error, 'Не удалось загрузить сведения о внешнем согласовании.'));
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [captureScreen, activeTab, caseId, reloadToken, headerReloadToken, externalApprovalReadAttempt]);
 
   useEffect(() => {
     if (!caseItem) return;
@@ -2761,19 +2865,21 @@ function CaseDetailScreen({
   }, [captureScreen, activeTab, caseId, caseItem?.eventHistory, reloadToken, headerReloadToken]);
 
   useEffect(() => {
-    if (activeTab !== 'conversation') return;
+    if (activeTab !== 'conversation' || conversationSource !== 'case') return;
 
     const owner = captureScreen();
     if (!owner) return;
     const readController = new AbortController();
-    const isReadCurrent = () => !readController.signal.aborted && owner.isCurrent();
+    const version = ++conversationReadVersion.current;
+    const isReadCurrent = () => !readController.signal.aborted && owner.isCurrent() && conversationReadVersion.current === version;
+    setConversationError(false);
     setConversationLoading(true);
     apiService.getCaseConversation(caseId, { signal: readController.signal })
       .then((items) => {
         if (isReadCurrent()) setConversation(items ?? []);
       })
       .catch(() => {
-        if (isReadCurrent()) setConversation([]);
+        if (isReadCurrent()) { setConversation([]); setConversationError(true); }
       })
       .finally(() => {
         if (isReadCurrent()) setConversationLoading(false);
@@ -2782,7 +2888,7 @@ function CaseDetailScreen({
     return () => {
       readController.abort();
     };
-  }, [captureScreen, activeTab, caseId, reloadToken, headerReloadToken]);
+  }, [captureScreen, activeTab, caseId, reloadToken, headerReloadToken, conversationSource, conversationAttempt]);
 
   useEffect(() => {
     if (!caseItem) return;
@@ -2843,6 +2949,7 @@ function CaseDetailScreen({
     if (!captureScreen()) return;
     if (isHttpErrorStatus(error, 401) || isHttpErrorStatus(error, 403)) {
       retainedEditorDraft.current = null;
+      retainedPostalAttempt.current = null;
       setCaseEditDraftState(null);
       setEditPageOpen(false);
       caseReadConfirmed.current = false; currentCase.current = null; setCaseItem(null);
@@ -3048,8 +3155,10 @@ function CaseDetailScreen({
     const operation = childCaseOwner.begin('document:generateDocument');
     if (!operation) return;
 
-    setGeneratingDocument(true);
+    const controller = new AbortController();
+    documentGenerationRequest.current = controller;
     setError(null);
+    setNotice(null);
     try {
       const selectedTemplate = availableDocumentTemplates.find((item) => item.key === documentTemplateKey)
         ?? availableDocumentTemplates[0];
@@ -3057,21 +3166,19 @@ function CaseDetailScreen({
         throw new Error('Нет доступных шаблонов документов для типа этого дела.');
       }
 
-      await awaitOwnedUiResult(() => apiService.generateCaseDocumentTemplate(caseItem.id, {
+      await awaitOwnedUiResult(() => awaitAbortableRequest(controller, (signal) => apiService.generateCaseDocumentTemplate(caseItem.id, {
         templateKey: selectedTemplate.key,
         documentType: selectedTemplate.documentType,
         status: 'Подготовлен',
-      }), operation.isCurrent);
+      }, signal), 30_000, 'Формирование документа не подтвердилось. Проверьте состояние во вкладке «Документы».'), operation.isCurrent);
       setNotice(`Документ по шаблону «${selectedTemplate.label}» сформирован.`);
       setActiveTab('documents');
       setReloadToken((value) => value + 1);
     } catch (err) {
       if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) setError(extractDisplayErrorMessage(err, 'Не удалось сформировать документ по делу.'));
     } finally {
-      if (operation.isCurrent()) {
-        setGeneratingDocument(false);
-        setUploadRevision((value) => value + 1);
-      }
+      if (documentGenerationRequest.current === controller) documentGenerationRequest.current = null;
+      if (operation.isCurrent()) setUploadRevision((value) => value + 1);
       operation.finish();
     }
   };
@@ -3079,6 +3186,7 @@ function CaseDetailScreen({
   const uploadDocument = async () => {
     if (!caseItem || !captureScreen()) return;
     if (!canManageDocuments) return;
+    if (documentSourceType === 'workOrder' && !canUseWorkOrderAsSource) return;
     if (!documentFile) {
       setError('Выберите файл документа для загрузки.');
       return;
@@ -3137,7 +3245,10 @@ function CaseDetailScreen({
     setError(null);
     setNotice(null);
     try {
-      const result = await awaitOwnedUiResult(() => apiService.downloadCaseDocument(caseItem.id, caseDocument.id, { signal: controller.signal }), operation.isCurrent);
+      const result = await awaitOwnedUiResult(() => awaitAbortableRequest(controller,
+        (signal) => apiService.downloadCaseDocument(caseItem.id, caseDocument.id, { signal }),
+        DOCUMENT_CONTENT_TIMEOUT_MS, 'Не удалось дождаться скачивания документа. Повторите попытку.',
+      ), operation.isCurrent);
       downloadBlob(result.blob, result.fileName || caseDocument.originalFileName || `case-document-${caseDocument.id}`);
       setNotice(`Документ «${caseDocument.originalFileName}» подготовлен к скачиванию.`);
     } catch (err) {
@@ -3164,22 +3275,34 @@ function CaseDetailScreen({
     setError(null);
     setNotice(null);
     try {
-      const result = await awaitOwnedUiResult(() => apiService.downloadCaseDocument(caseItem.id, caseDocument.id, { signal: controller.signal }), operation.isCurrent);
-      const contentType = result.blob.type || caseDocument.contentType || '';
-      const normalizedContentType = contentType.toLowerCase();
-      const isHtml = normalizedContentType.includes('html');
-      const isText = normalizedContentType.startsWith('text/') && !isHtml;
-      const readableContent = (isHtml || (isText && result.blob.size <= MAX_INLINE_TEXT_PREVIEW_BYTES))
-        ? await awaitOwnedUiResult(() => result.blob.text(), operation.isCurrent)
-        : undefined;
+      const { result, contentType, htmlContent, textContent } = await awaitOwnedUiResult(
+        () => awaitAbortableRequest(controller, async (signal) => {
+          const result = await apiService.downloadCaseDocument(caseItem.id, caseDocument.id, { signal });
+          signal.throwIfAborted();
+          const contentType = result.blob.type || caseDocument.contentType || '';
+          const normalizedContentType = contentType.toLowerCase();
+          const isHtml = normalizedContentType.includes('html');
+          const isText = normalizedContentType.startsWith('text/') && !isHtml;
+          const readableContent = (isHtml || (isText && result.blob.size <= MAX_INLINE_TEXT_PREVIEW_BYTES))
+            ? await result.blob.text()
+            : undefined;
+          return {
+            result,
+            contentType,
+            htmlContent: isHtml ? readableContent : undefined,
+            textContent: isText ? readableContent : undefined,
+          };
+        }, DOCUMENT_CONTENT_TIMEOUT_MS, 'Не удалось дождаться предпросмотра документа. Повторите попытку.'),
+        operation.isCurrent,
+      );
       const url = URL.createObjectURL(result.blob);
       setDocumentPreview({
         document: caseDocument,
         url,
         contentType,
         fileName: result.fileName || caseDocument.originalFileName || `case-document-${caseDocument.id}`,
-        htmlContent: isHtml ? readableContent : undefined,
-        textContent: isText ? readableContent : undefined,
+        htmlContent,
+        textContent,
       });
     } catch (err) {
       if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) setError(err instanceof Error ? err.message : 'Не удалось открыть предпросмотр документа по делу.');
@@ -3335,19 +3458,28 @@ function CaseDetailScreen({
       return;
     }
 
+    const owner = captureScreen();
+    if (!owner || sendingConversation.current || !caseReadConfirmed.current) return;
+    sendingConversation.current = true;
     setAddingConversationEntry(true);
     setError(null);
     setNotice(null);
     try {
       const items = await apiService.addCaseConversationEntry(caseItem.id, conversationFiles.length > 0 ? { text, files: conversationFiles } : { text });
+      if (!owner.isCurrent()) return;
+      conversationReadVersion.current += 1;
+      setConversationLoading(false);
+      setConversationError(false);
+      setConversationPublication(value => value + 1);
       setConversation(items ?? []);
       setConversationDraft('');
       setConversationFiles([]);
       setNotice('Сообщение добавлено в переписку по делу.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось добавить сообщение в переписку по делу.');
+      if (owner.isCurrent()) setError(err instanceof Error ? err.message : 'Не удалось добавить сообщение в переписку по делу.');
     } finally {
-      setAddingConversationEntry(false);
+      sendingConversation.current = false;
+      if (owner.isCurrent()) setAddingConversationEntry(false);
     }
   };
 
@@ -3362,7 +3494,10 @@ function CaseDetailScreen({
     setError(null);
     setNotice(null);
     try {
-      const result = await awaitOwnedUiResult(() => apiService.downloadCaseDocument(caseItem.id, attachment.documentId, { signal: controller.signal }), operation.isCurrent);
+      const result = await awaitOwnedUiResult(() => awaitAbortableRequest(controller,
+        (signal) => apiService.downloadCaseDocument(caseItem.id, attachment.documentId, { signal }),
+        DOCUMENT_CONTENT_TIMEOUT_MS, 'Не удалось дождаться скачивания вложения. Повторите попытку.',
+      ), operation.isCurrent);
       downloadBlob(result.blob, result.fileName || attachment.fileName || `case-conversation-attachment-${attachment.documentId}`);
       setNotice(`Файл «${attachment.fileName || result.fileName}» подготовлен к скачиванию.`);
     } catch (err) {
@@ -3375,10 +3510,8 @@ function CaseDetailScreen({
     }
   };
 
-  const performCourtSync = async (operation: DocumentDeliveryOperation, payload?: ClientCaseCourtSyncRunRequest) => {
-    const result = payload
-      ? await awaitOwnedUiResult(() => apiService.runCaseCourtSync(caseId, payload), operation.isCurrent)
-      : await awaitOwnedUiResult(() => apiService.runCaseCourtSync(caseId), operation.isCurrent);
+  const performCourtSync = async (operation: DocumentDeliveryOperation, request: () => Promise<ClientCaseCourtSyncRun>) => {
+    const result = await awaitOwnedUiResult(request, operation.isCurrent);
     if (!result || result.clientCaseId !== caseId) throw new Error('Не удалось подтвердить проверку текущего дела.');
     setLastCourtSyncResult(result);
     setNotice(result.status === 'external-sync-completed' ? null : result.message);
@@ -3386,31 +3519,49 @@ function CaseDetailScreen({
     setReloadToken((value) => value + 1);
   };
 
-  const runCourtSync = async (payload?: ClientCaseCourtSyncRunRequest) => {
-    if (!caseItem) return;
-    const operation = beginCourtCommand('court:sync'); if (!operation) return;
-    setSyncingCourt(true); setError(null); setNotice(null);
-    try { await performCourtSync(operation, payload); }
-    catch (err) { if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) reportCaseError(err, 'Не удалось запустить проверку судебного источника.'); }
-    finally { if (captureScreen()) setSyncingCourt(false); operation.finish(); }
+  const runCourtSync = async () => {
+    const operation = beginCourtCommand('court:sync');
+    if (!operation) return;
+    const controller = new AbortController();
+    courtSyncRequest.current = controller;
+    setError(null);
+    setNotice(null);
+    try {
+      await performCourtSync(operation, () => awaitAbortableRequest(controller,
+        (signal) => apiService.runCaseCourtSync(caseId, undefined, signal), 120_000,
+        'Проверка судебного источника не подтвердилась. Проверьте журнал судебных проверок и вкладку «Документы».',
+      ));
+    } catch (err) {
+      if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) {
+        reportCaseError(err, 'Не удалось запустить проверку судебного источника.');
+        if (controller.signal.aborted) {
+          setCourtSyncLogRevision((value) => value + 1);
+          setDocumentReloadToken((value) => value + 1);
+          setUploadRevision((value) => value + 1);
+        }
+      }
+    } finally {
+      if (courtSyncRequest.current === controller) courtSyncRequest.current = null;
+      operation.finish();
+    }
   };
 
   const recordManualCourtCheck = async () => {
     const operation = beginCourtCommand('court:manual-check'); if (!operation) return;
     const controller = new AbortController(); courtPrompt.current = controller;
-    setSyncingCourt(true); setError(null); setNotice(null);
+    setError(null); setNotice(null);
     try {
       const comment = await awaitOwnedUiResult(() => prompt({
         signal: controller.signal, title: 'Ручная проверка суда', label: 'Комментарий', multiline: true,
         confirmLabel: 'Сохранить', cancelLabel: 'Отмена',
       }), operation.isCurrent);
       if (comment === null) return;
-      await performCourtSync(operation, { manualOnly: true, comment: comment.trim() });
+      await performCourtSync(operation, () => apiService.runCaseCourtSync(caseId, { manualOnly: true, comment: comment.trim() }));
     } catch (err) {
       if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) reportCaseError(err, 'Не удалось сохранить ручную проверку суда.');
     } finally {
       if (courtPrompt.current === controller) courtPrompt.current = null;
-      controller.abort(); if (captureScreen()) setSyncingCourt(false); operation.finish();
+      controller.abort(); operation.finish();
     }
   };
 
@@ -3989,11 +4140,27 @@ function CaseDetailScreen({
 
   const refreshPublishedDocuments = async (signal: AbortSignal, owner: DocumentDeliveryRead | null) => {
     if (!owner) throw new StaleUiOperationError();
-    const current = () => !signal.aborted && owner.isCurrent();
-    const items = await awaitOwnedUiResult(() => apiService.getCaseDocuments(caseId, signal), current);
-    if (!Array.isArray(items) || !items.every(item => item && item.clientCaseId === caseId && Number.isSafeInteger(item.id) && item.id > 0))
-      throw new Error('Не удалось подтвердить документы текущего дела.');
-    setDocuments(items);
+    const sequence = documentListReadSequence.current;
+    const current = () => !signal.aborted && owner.isCurrent() && sequence === documentListReadSequence.current;
+    try {
+      const items = await awaitOwnedUiResult(() => apiService.getCaseDocuments(caseId, signal), current);
+      if (!Array.isArray(items) || !items.every(item => item && item.clientCaseId === caseId && Number.isSafeInteger(item.id) && item.id > 0))
+        throw new Error('Не удалось подтвердить документы текущего дела.');
+      documentListReadSequence.current++;
+      setDocuments(items);
+      setDocumentsLoadError(false);
+      setDocumentsLoading(false);
+    } catch (error) {
+      if (current() && isCaseDocumentAccessDenied(error)) {
+        documentListReadSequence.current++;
+        documentContentRead.current?.abort(new StaleUiOperationError());
+        setDocumentPreview(null);
+        setDocuments([]);
+        setDocumentsLoadError(true);
+        setDocumentsLoading(false);
+      }
+      throw error;
+    }
   };
 
   const applyLoadedWorkOrder = (loadedWorkOrder: ClientCaseWorkOrder | null) => {
@@ -4005,7 +4172,7 @@ function CaseDetailScreen({
   };
 
   const saveWorkOrderHeader = async () => {
-    if (!caseItem) return;
+    if (!caseItem || !captureScreen() || workOrderLoading || workOrderReadError) return;
 
     setSavingWorkOrder(true);
     setError(null);
@@ -4126,107 +4293,124 @@ function CaseDetailScreen({
     }
   };
 
-  const createInvoiceFromWorkOrder = async () => {
-    if (!caseItem || !workOrder?.id) return;
+  const createFinancialDocumentFromWorkOrder = async (kind: 'invoice' | 'act' | 'contract') => {
+    if (!caseItem || workOrder?.clientCaseId !== caseItem.id || !workOrder.id || !canViewFinance) return;
+    const operation = childCaseOwner.begin(`work-order:${kind}`);
+    if (!operation) return;
 
-    setCreatingWorkOrderInvoice(true);
+    const actions = {
+      invoice: { method: 'createCaseWorkOrderInvoice', name: 'Счет', failure: 'Не удалось создать счет на основе заказ-наряда.' },
+      act: { method: 'createCaseWorkOrderAct', name: 'Акт', failure: 'Не удалось создать акт на основе заказ-наряда.' },
+      contract: { method: 'createCaseWorkOrderContract', name: 'Договор', failure: 'Не удалось создать договор на основе заказ-наряда.' },
+    } as const;
+    const { method, name, failure } = actions[kind];
+
+    const controller = new AbortController();
+    documentGenerationRequest.current = controller;
     setError(null);
     setNotice(null);
     try {
-      const result = await apiService.createCaseWorkOrderInvoice(caseItem.id);
+      const result = await awaitOwnedUiResult(() => awaitAbortableRequest(controller,
+        async (signal) => apiService[method](caseItem.id, undefined, signal), 30_000,
+        'Создание финансового документа не подтвердилось. Проверьте состояние во вкладке «Документы».',
+      ), operation.isCurrent);
       applyLoadedWorkOrder(result.workOrder);
-      setNotice(`Счет №${result.number} создан на сумму ${formatMoney(result.amount)}.`);
+      setNotice(`${name} №${result.number} создан на сумму ${formatMoney(result.amount ?? 0)}.`);
       setReloadToken((value) => value + 1);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось создать счет на основе заказ-наряда.');
+      if (operation.isCurrent() && !(err instanceof StaleUiOperationError) && !(err instanceof DOMException && err.name === 'AbortError')) {
+        setError(err instanceof Error ? err.message : failure);
+      }
     } finally {
-      setCreatingWorkOrderInvoice(false);
-      setUploadRevision((value) => value + 1);
-    }
-  };
-
-  const createActFromWorkOrder = async () => {
-    if (!caseItem || !workOrder?.id) return;
-
-    setCreatingWorkOrderAct(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const result = await apiService.createCaseWorkOrderAct(caseItem.id);
-      applyLoadedWorkOrder(result.workOrder);
-      setNotice(`Акт №${result.number} создан на сумму ${formatMoney(result.amount)}.`);
-      setReloadToken((value) => value + 1);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось создать акт на основе заказ-наряда.');
-    } finally {
-      setCreatingWorkOrderAct(false);
-      setUploadRevision((value) => value + 1);
-    }
-  };
-
-  const createContractFromWorkOrder = async () => {
-    if (!caseItem || !workOrder?.id) return;
-
-    setCreatingWorkOrderContract(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const result = await apiService.createCaseWorkOrderContract(caseItem.id);
-      applyLoadedWorkOrder(result.workOrder);
-      setNotice(`Договор №${result.number} создан на сумму ${formatMoney(result.amount ?? 0)}.`);
-      setReloadToken((value) => value + 1);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось создать договор на основе заказ-наряда.');
-    } finally {
-      setCreatingWorkOrderContract(false);
-      setUploadRevision((value) => value + 1);
+      if (documentGenerationRequest.current === controller) documentGenerationRequest.current = null;
+      if (operation.isCurrent()) setUploadRevision((value) => value + 1);
+      operation.finish();
     }
   };
 
   const printWorkOrder = async () => {
-    if (!caseItem || !workOrder?.id) return;
-
-    setPrintingWorkOrder(true);
+    const screen = captureScreen();
+    if (!screen || !caseReadConfirmed.current || !caseItem
+      || caseItem.id !== caseId || workOrder?.clientCaseId !== caseId || !workOrder.id) return;
+    const operation = workOrderPrintOwner.begin('work-order:print');
+    if (!operation) return;
+    const controller = new AbortController();
+    const isCurrent = () => operation.isCurrent() && screen.isCurrent() && caseReadConfirmed.current;
+    let closeCheck: number | undefined;
     setError(null);
     setNotice(null);
     try {
-      const html = await apiService.getCaseWorkOrderPrintHtml(caseItem.id);
+      const tab = window.open('', '_blank');
+      pendingWorkOrderPrint.current = { controller, tab };
+      if (tab) {
+        tab.opener = null;
+        tab.document.title = 'Подготовка заказ-наряда к печати';
+        tab.document.body.textContent = 'Подготавливаем заказ-наряд к печати…';
+        closeCheck = window.setInterval(() => {
+          if (tab.closed) controller.abort();
+        }, 500);
+      }
+      const html = await awaitAbortableRequest(controller,
+        signal => apiService.getCaseWorkOrderPrintHtml(caseId, signal), 60_000,
+        'Заказ-наряд не успел подготовиться к печати. Нажмите «Печать» ещё раз.',
+      );
+      if (!isCurrent() || tab?.closed) return;
+      if (typeof html !== 'string' || !html.trim()) throw new Error('Сервер не вернул печатную форму заказ-наряда.');
       const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
       const url = URL.createObjectURL(blob);
-      const opened = window.open(url, '_blank', 'noopener,noreferrer');
-      if (!opened) {
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      if (tab) {
+        tab.location.replace(url);
+      } else {
         const link = window.document.createElement('a');
         link.href = url;
-        link.download = `case-${caseItem.id}-work-order.html`;
+        link.download = `case-${caseId}-work-order.html`;
         window.document.body.appendChild(link);
         link.click();
         link.remove();
       }
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      pendingWorkOrderPrint.current = null;
       setNotice('Печатная форма заказ-наряда подготовлена.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось подготовить печатную форму заказ-наряда.');
+      if (isCurrent() && !(err instanceof DOMException && err.name === 'AbortError')) {
+        setError(extractDisplayErrorMessage(err, 'Не удалось подготовить печатную форму заказ-наряда.'));
+      }
     } finally {
-      setPrintingWorkOrder(false);
+      window.clearInterval(closeCheck);
+      const pending = pendingWorkOrderPrint.current;
+      if (pending?.controller === controller) {
+        pendingWorkOrderPrint.current = null;
+        if (pending.tab && !pending.tab.closed) pending.tab.close();
+      }
+      operation.finish();
     }
   };
 
   const generateWorkOrderDocument = async () => {
-    if (!caseItem || !workOrder?.id) return;
+    if (!caseItem || workOrder?.clientCaseId !== caseItem.id || !workOrder.id || !canEdit) return;
+    const operation = childCaseOwner.begin('work-order:generate');
+    if (!operation) return;
 
-    setGeneratingWorkOrderDocument(true);
+    const controller = new AbortController();
+    documentGenerationRequest.current = controller;
     setError(null);
     setNotice(null);
     try {
-      const document = await apiService.generateCaseWorkOrderDocument(caseItem.id);
+      const document = await awaitOwnedUiResult(() => awaitAbortableRequest(controller,
+        (signal) => apiService.generateCaseWorkOrderDocument(caseItem.id, signal), 30_000,
+        'Подготовка заказ-наряда не подтвердилась. Проверьте состояние во вкладке «Документы».',
+      ), operation.isCurrent);
       setReloadToken((value) => value + 1);
       setNotice(`Заказ-наряд сохранен в документы дела: ${document.originalFileName}.`);
       setActiveTab('documents');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось сохранить заказ-наряд в документы дела.');
+      if (operation.isCurrent() && !(err instanceof StaleUiOperationError) && !(err instanceof DOMException && err.name === 'AbortError')) {
+        setError(extractDisplayErrorMessage(err, 'Не удалось сохранить заказ-наряд в документы дела.'));
+      }
     } finally {
-      setGeneratingWorkOrderDocument(false);
-      setUploadRevision((value) => value + 1);
+      if (documentGenerationRequest.current === controller) documentGenerationRequest.current = null;
+      if (operation.isCurrent()) setUploadRevision((value) => value + 1);
+      operation.finish();
     }
   };
 
@@ -4257,62 +4441,105 @@ function CaseDetailScreen({
     }
   };
 
-  const sendExternalWorkOrderApproval = async () => {
-    if (!caseItem || !externalApprovalRecipientName.trim() || !externalApprovalRecipientEmail.trim()) {
-      setError('Укажите имя и email клиента или представителя.');
-      return;
-    }
+  const sendExternalWorkOrderApproval = async (request: ExternalWorkOrderApprovalInput,
+    preview: WorkOrderApprovalPreview, signal: AbortSignal) => {
+    const owner = captureScreen();
+    if (!caseItem || !canEdit || !owner || signal.aborted || !externalApprovalAvailable || !externalApprovalReady || unconfirmedApprovalRevocation) return false;
 
     const confirmed = await confirm({
-      title: externalApprovalStatus ? 'Отправить новую версию?' : 'Отправить клиенту?',
-      description: externalApprovalStatus
-        ? `Предыдущая активная ссылка будет отозвана. Получатель получит новую ссылку, код и ${externalApprovalDocumentIds.length} вложений.`
-        : `Получатель получит одноразовую ссылку, код подтверждения и ${externalApprovalDocumentIds.length} вложений по email${externalApprovalDeliveryChannel === 'email_and_max' ? ', а безопасную кнопку перехода — также в MAX' : ''}.`,
+      signal,
+      title: `Отправить версию ${preview.snapshot.version}?`,
+      description: `Получатель: ${preview.recipientName} (${preview.recipientEmail}). Ссылка и код подтверждения придут по email${request.deliveryChannel === 'email_and_max' ? ', ссылка также придёт в MAX' : ''}.${externalApprovalStatus ? ' Предыдущая активная ссылка будет отозвана.' : ''}`,
       confirmLabel: 'Отправить',
     });
-    if (!confirmed) return;
+    if (!confirmed || signal.aborted || !owner.isCurrent()) return false;
 
     setExternalApprovalSaving(true);
     setError(null);
     try {
       const status = await apiService.createExternalWorkOrderApproval(caseItem.id, {
-        recipientName: externalApprovalRecipientName.trim(),
-        recipientEmail: externalApprovalRecipientEmail.trim(),
-        recipientType: externalApprovalRecipientType,
-        documentIds: externalApprovalDocumentIds,
-        deliveryChannel: externalApprovalDeliveryChannel,
+        ...request,
+        expectedPreviewKey: preview.previewKey,
       });
+      if (!owner.isCurrent()) return true;
       setExternalApprovalStatus(status);
       setNotice(`Версия ${status.version} отправлена на ${status.recipientEmail}.`);
-      const loadedWorkOrder = await apiService.getCaseWorkOrder(caseItem.id);
-      applyLoadedWorkOrder(loadedWorkOrder);
+      setWorkOrderLoading(true);
+      setWorkOrderReadAttempt(value => value + 1);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось отправить заказ-наряд клиенту.');
+      if (owner.isCurrent()) setError(extractDisplayErrorMessage(err, 'Не удалось отправить заказ-наряд клиенту.'));
     } finally {
-      setExternalApprovalSaving(false);
+      if (owner.isCurrent()) setExternalApprovalSaving(false);
     }
+    return true;
   };
 
   const revokeExternalWorkOrderApproval = async () => {
-    if (!caseItem) return;
-    const confirmed = await confirm({
-      title: 'Отозвать внешнюю ссылку?',
-      description: 'Клиент больше не сможет открыть ссылку или принять решение по этой версии.',
-      confirmLabel: 'Отозвать',
-      variant: 'danger',
-    });
-    if (!confirmed) return;
-
-    setExternalApprovalSaving(true);
-    setError(null);
+    const owner = captureScreen();
+    const target = unconfirmedApprovalRevocation ?? externalApprovalStatus;
+    if (!caseItem || !canEdit || !owner || !target || !externalApprovalAvailable || !externalApprovalReady
+      || externalApprovalSaving || revokeApprovalConfirmation.current) return;
+    const { publicId, version } = target;
+    const controller = new AbortController();
+    revokeApprovalConfirmation.current = controller;
+    const isCurrent = () => !controller.signal.aborted && owner.isCurrent();
+    let checking = Boolean(unconfirmedApprovalRevocation);
     try {
-      await apiService.revokeExternalWorkOrderApproval(caseItem.id);
-      setExternalApprovalStatus((current) => current ? { ...current, status: 'revoked' } : current);
+      if (!checking) {
+        const confirmed = await confirm({
+          signal: controller.signal,
+          title: `Отозвать ссылку на версию ${version}?`,
+          description: 'Клиент больше не сможет открыть ссылку или принять решение по этой версии.',
+          confirmLabel: 'Отозвать',
+          variant: 'danger',
+        });
+        if (!confirmed || !isCurrent()) return;
+      }
+
+      setExternalApprovalSaving(true);
+      setError(null);
+      setNotice(null);
+      if (!checking) {
+        const command = new AbortController();
+        try {
+          await awaitAbortableRequest(command,
+            signal => apiService.revokeExternalWorkOrderApproval(caseItem.id, publicId, signal),
+            15_000, 'Сервер долго не отвечает.', controller.signal);
+        } catch (err) {
+          if (!isCurrent()) return;
+          if (!(command.signal.aborted || err instanceof TypeError
+            || err instanceof ApiHttpFailure && (err.status >= 500 || [404, 408, 409].includes(err.status)))) throw err;
+          checking = true;
+        }
+      }
+      if (!isCurrent()) return;
+      if (checking) {
+        setUnconfirmedApprovalRevocation(target);
+        const [history, latest] = await awaitAbortableRequest(new AbortController(), signal => Promise.all([
+          apiService.getExternalWorkOrderApprovalHistory(caseItem.id, version + 1, signal),
+          apiService.getExternalWorkOrderApproval(caseItem.id, { signal }),
+        ]), 10_000, 'История согласования долго не отвечает.', controller.signal);
+        if (!isCurrent()) return;
+        const selected = history.items.find(item => item.version === version && item.publicId.toLowerCase() === publicId.toLowerCase());
+        if (!selected) throw new Error('Не удалось найти выбранную версию в истории согласования.');
+        setExternalApprovalStatus(current => {
+          if (current && (!latest || current.version > latest.version) && current.version > version) return current;
+          return latest && latest.version > version ? latest : selected;
+        });
+        setUnconfirmedApprovalRevocation(null);
+        if (selected.status === 'revoked') setNotice('Внешняя ссылка отозвана.');
+        else setError('История обновлена. Отзыв этой ссылки не подтверждён.');
+        return;
+      }
+      setExternalApprovalStatus(current => current?.publicId === publicId ? { ...current, status: 'revoked' } : current);
       setNotice('Внешняя ссылка отозвана.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось отозвать внешнюю ссылку.');
+      if (isCurrent()) setError(checking ? 'Не удалось проверить отзыв ссылки. Повторите проверку состояния.'
+        : extractDisplayErrorMessage(err, 'Не удалось отозвать внешнюю ссылку.'));
     } finally {
-      setExternalApprovalSaving(false);
+      revokeApprovalConfirmation.current = null;
+      if (isCurrent()) setExternalApprovalSaving(false);
+      controller.abort();
     }
   };
 
@@ -4469,15 +4696,7 @@ function CaseDetailScreen({
         onBack={closeCaseEditPage}
         onChange={setCaseEditDraft}
         onSave={() => void saveCaseFromPage()}
-        onWritUploaded={async () => {
-          const owner = childCaseOwner.capture(); if (!owner) throw new StaleUiOperationError();
-          const controller = new AbortController(); childDocumentRead.current?.abort(); childDocumentRead.current = controller;
-          try {
-            const rows = await awaitOwnedUiResult(() => apiService.getCaseDocuments(caseItem.id, controller.signal), () => owner.isCurrent() && !controller.signal.aborted);
-            if (!Array.isArray(rows) || !rows.every(row => row.clientCaseId === caseItem.id)) throw new Error('Не удалось подтвердить файлы текущего дела.');
-            setDocuments(rows);
-          } finally { if (childDocumentRead.current === controller) childDocumentRead.current = null; }
-        }}
+        onWritUploaded={(signal) => refreshPublishedDocuments(signal, childCaseOwner.capture())}
         uploadRevision={uploadRevision}
         onUploadAttemptSettled={() => { if (childCaseOwner.capture()) setUploadRevision(value => value + 1); }}
         onUploadPublished={async (signal) => {
@@ -4491,6 +4710,13 @@ function CaseDetailScreen({
             const controller = new AbortController();
             workOrderPublicationRead.current = controller;
             const current = () => !controller.signal.aborted && parent.isCurrent() && sequence === workOrderReadSequence.current;
+            const cancelExpiredOrderRead = () => {
+              if (!(signal.reason instanceof DOMException) || signal.reason.name !== 'TimeoutError') return;
+              if (current()) setWorkOrderLoading(false);
+              controller.abort(signal.reason);
+              if (workOrderPublicationRead.current === controller) workOrderPublicationRead.current = null;
+            };
+            signal.addEventListener('abort', cancelExpiredOrderRead, { once: true });
             setWorkOrderLoading(true);
             try {
               const updated = await awaitOwnedUiResult(() => apiService.getCaseWorkOrder(caseId, controller.signal), current);
@@ -4504,6 +4730,7 @@ function CaseDetailScreen({
                   ? { ...draft, status: updated.status } : draft);
               }
             } finally {
+              signal.removeEventListener('abort', cancelExpiredOrderRead);
               if (current()) setWorkOrderLoading(false);
               if (workOrderPublicationRead.current === controller) workOrderPublicationRead.current = null;
             }
@@ -4914,10 +5141,26 @@ function CaseDetailScreen({
             />
           ) : null}
 
+          {canViewFinance && activeTab === 'enforcement' ? (
+            <CaseEnforcementJournal
+              caseId={caseItem.id}
+              canEdit={canEdit}
+              timeZoneId={caseTimeZoneId}
+              writSubmittedAt={caseItem.executiveWritSubmittedTo === 'fssp' ? caseItem.executiveWritSubmittedAt : null}
+            />
+          ) : null}
+
+          {activeTab === 'postal' ? (
+            <CasePostalJournal caseId={caseItem.id} canEdit={canEdit} timeZoneId={caseTimeZoneId}
+              retainedAttempt={retainedPostalAttempt} />
+          ) : null}
+
           {activeTab === 'events' ? (
             <section className="space-y-3 rounded-xl border border-slate-200 p-3" aria-label="Журнал событий дела">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Судебные события ({courtEvents.length})</h2>
+                <h2 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">
+                  Судебные события{eventJournalReadReady ? ` (${courtEvents.length})` : ''}
+                </h2>
                 {canEdit ? (
                   <button
                     type="button"
@@ -4946,7 +5189,7 @@ function CaseDetailScreen({
                 </label>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                <span role="status">Показано {visibleCourtEvents.length} из {courtEvents.length} · судебные события</span>
+                {eventJournalReadReady ? <span role="status">Показано {visibleCourtEvents.length} из {courtEvents.length} · судебные события</span> : null}
                 {eventFiltersActive ? <button type="button" className="rounded-lg px-2 py-1 font-semibold text-slate-700 hover:bg-slate-50"
                   onClick={() => { setEventSearch(''); setEventTypeFilter(''); setEventDateFrom(''); setEventDateTo(''); }}>Сбросить фильтры событий</button> : null}
               </div>
@@ -4954,7 +5197,14 @@ function CaseDetailScreen({
               {courtEventsLoading ? (
                 <LoadingBlock label="Загрузка событий дела..." />
               ) : courtEventsError ? (
-                <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">{courtEventsError}</div>
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                  <p role="alert">{courtEventsError}</p>
+                  <button type="button" disabled={pageBusy}
+                    onClick={() => { if (captureScreen() && !pageBusy) setCourtEventsReadAttempt(value => value + 1); }}
+                    className="font-semibold underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600">
+                    Повторить загрузку событий
+                  </button>
+                </div>
               ) : visibleCourtEvents.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-slate-200 p-4 text-sm text-slate-500">{courtEvents.length ? 'Нет судебных событий, соответствующих фильтрам.' : 'По делу пока нет событий.'}</div>
               ) : (
@@ -5129,32 +5379,55 @@ function CaseDetailScreen({
             />
           ) : null}
 
-          {activeTab === 'workOrder' ? (
+          {activeTab === 'workOrder' && externalApprovalReadError ? (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+              <p role="alert">{externalApprovalReadError}</p>
+              <button type="button" className="mt-1 font-semibold underline"
+                onClick={() => setExternalApprovalReadAttempt(value => value + 1)}>
+                Обновить сведения о согласовании
+              </button>
+            </div>
+          ) : null}
+
+          {activeTab === 'workOrder' && workOrderLoading ? <LoadingBlock label="Загрузка заказ-наряда..." /> : null}
+          {activeTab === 'workOrder' && !workOrderLoading && workOrderReadError ? (
+            <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+              {workOrderReadError}
+              <button type="button" onClick={() => setWorkOrderReadAttempt(value => value + 1)} className="font-semibold underline">
+                Повторить загрузку заказ-наряда
+              </button>
+            </div>
+          ) : null}
+          {activeTab === 'workOrder' && !workOrderLoading && !workOrderReadError ? (
             <WorkOrderPanel
+              caseId={caseId}
               workOrder={workOrder}
               draft={workOrderDraft}
               itemDrafts={workOrderItemDrafts}
               newItemDraft={newWorkOrderItemDraft}
               responsibles={responsibles}
-              loading={workOrderLoading}
               savingHeader={savingWorkOrder}
               deletingHeader={deletingWorkOrder}
               savingItem={savingWorkOrderItem}
               deletingItemId={deletingWorkOrderItemId}
-              creatingInvoice={creatingWorkOrderInvoice}
-              creatingAct={creatingWorkOrderAct}
-              creatingContract={creatingWorkOrderContract}
-              printing={printingWorkOrder}
-              generatingDocument={generatingWorkOrderDocument}
+              creatingInvoice={childCaseOwner.kind === 'work-order:invoice'}
+              creatingAct={childCaseOwner.kind === 'work-order:act'}
+              creatingContract={childCaseOwner.kind === 'work-order:contract'}
+              printing={workOrderPrintOwner.busy}
+              generatingDocument={childCaseOwner.kind === 'work-order:generate'}
               approvalAction={workOrderApprovalAction}
               approvalComment={workOrderApprovalComment}
               externalApprovalAvailable={externalApprovalAvailable}
+              externalApprovalReady={externalApprovalReady}
+              canEditExternalApproval={canEdit}
+              captureApprovalOwner={captureScreen}
               externalApprovalStatus={externalApprovalStatus}
               externalApprovalRecipientName={externalApprovalRecipientName}
               externalApprovalRecipientEmail={externalApprovalRecipientEmail}
               externalApprovalRecipientType={externalApprovalRecipientType}
               externalApprovalDeliveryChannel={externalApprovalDeliveryChannel}
               externalApprovalSaving={externalApprovalSaving}
+              checkingExternalApprovalRevocation={!!unconfirmedApprovalRevocation}
               documents={documents}
               externalApprovalDocumentIds={externalApprovalDocumentIds}
               onDraftChange={setWorkOrderDraft}
@@ -5166,15 +5439,15 @@ function CaseDetailScreen({
               onExternalApprovalRecipientTypeChange={setExternalApprovalRecipientType}
               onExternalApprovalDeliveryChannelChange={setExternalApprovalDeliveryChannel}
               onExternalApprovalDocumentIdsChange={setExternalApprovalDocumentIds}
-              onSendExternalApproval={() => void sendExternalWorkOrderApproval()}
+              onSendExternalApproval={sendExternalWorkOrderApproval}
               onRevokeExternalApproval={() => void revokeExternalWorkOrderApproval()}
               onSaveHeader={() => void saveWorkOrderHeader()}
               onDeleteHeader={() => void deleteWorkOrder()}
-              onCreateInvoice={canViewFinance ? () => void createInvoiceFromWorkOrder() : undefined}
-              onCreateAct={canViewFinance ? () => void createActFromWorkOrder() : undefined}
-              onCreateContract={canViewFinance ? () => void createContractFromWorkOrder() : undefined}
+              onCreateInvoice={canViewFinance ? () => void createFinancialDocumentFromWorkOrder('invoice') : undefined}
+              onCreateAct={canViewFinance ? () => void createFinancialDocumentFromWorkOrder('act') : undefined}
+              onCreateContract={canViewFinance ? () => void createFinancialDocumentFromWorkOrder('contract') : undefined}
               onPrint={() => void printWorkOrder()}
-              onGenerateDocument={() => void generateWorkOrderDocument()}
+              onGenerateDocument={canEdit ? () => void generateWorkOrderDocument() : undefined}
               onSubmitApproval={() => void runWorkOrderApprovalAction('submit')}
               onApprove={() => void runWorkOrderApprovalAction('approve')}
               onRequestRevision={() => void runWorkOrderApprovalAction('revision')}
@@ -5215,6 +5488,14 @@ function CaseDetailScreen({
                   </div>
                 )}
               </div>
+              {caseReadConfirmed.current ? (
+                <CaseYandexFolderPanel key={childCaseOwner.scope} caseId={caseItem.id} owner={childCaseOwner}
+                  canBind={canEdit && canBindYandexDiskFolder} canUpload={canManageDocuments}
+                  onUploadChanged={(published) => {
+                    setUploadRevision((value) => value + 1);
+                    if (published) setDocumentReloadToken((value) => value + 1);
+                  }} />
+              ) : null}
               {canManageDocuments ? (
                 <fieldset disabled={pageBusy} className="rounded-xl border border-slate-200 p-4">
                   <h2 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Загрузить файл</h2>
@@ -5272,7 +5553,7 @@ function CaseDetailScreen({
                         <option value="case">Только дело</option>
                         {canViewTasks ? <option value="task">Задача</option> : null}
                         <option value="courtEvent">Судебное событие</option>
-                        <option value="workOrder">Заказ-наряд</option>
+                        <option value="workOrder" disabled={!canUseWorkOrderAsSource}>Заказ-наряд</option>
                         <option value="invoice">Счет</option>
                         <option value="stage">Этап дела</option>
                       </SystemSelect>
@@ -5308,7 +5589,7 @@ function CaseDetailScreen({
                     <button
                       type="button"
                       onClick={() => void uploadDocument()}
-                      disabled={uploadingDocument}
+                      disabled={uploadingDocument || (documentSourceType === 'workOrder' && !canUseWorkOrderAsSource)}
                       className="inline-flex items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 md:self-end">
                       {uploadingDocument ? <Loader2 className="h-4 w-4 animate-spin" /> : <FilePlus2 className="h-4 w-4" />} Загрузить
                     </button>
@@ -5360,7 +5641,19 @@ function CaseDetailScreen({
 
           {activeTab === 'conversation' ? (
             <div className="space-y-4">
-              {canEdit ? (
+              {canViewTasks && (
+                <div role="group" aria-label="Источник переписки" className="flex flex-wrap gap-2">
+                  {(['case', 'tasks', 'all'] as const).map(source => (
+                    <button key={source} type="button" aria-pressed={conversationSource === source}
+                      onClick={() => setConversationView({ caseId, source })}
+                      className={`rounded-lg border px-3 py-2 text-sm font-medium ${conversationSource === source
+                        ? 'border-blue-600 bg-blue-50 text-blue-800' : 'border-slate-200 text-slate-700 hover:bg-slate-50'}`}>
+                      {{ case: 'По делу', tasks: 'По задачам', all: 'Все сообщения' }[source]}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {conversationSource !== 'tasks' && (canEdit ? (
                 <section className="rounded-xl border border-slate-200 p-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
@@ -5368,11 +5661,11 @@ function CaseDetailScreen({
                       <p className="mt-1 text-sm text-slate-500">Сообщения видны в контексте этого дела и не смешиваются с общим центром уведомлений.</p>
                     </div>
                     <span className="inline-flex items-center gap-2 rounded-full bg-slate-100 px-3 py-1 text-sm font-medium text-slate-600">
-                      <MessageSquare className="h-4 w-4" /> {conversation.length}
+                      <MessageSquare className="h-4 w-4" /> {conversationSource === 'all' ? 'Сообщение по делу' : conversation.length}
                     </span>
                   </div>
                   <textarea
-                    aria-label="Сообщение во внутреннюю переписку дела"
+                    disabled={addingConversationEntry} aria-label="Сообщение во внутреннюю переписку дела"
                     value={conversationDraft}
                     onChange={(event) => setConversationDraft(event.target.value)}
                     maxLength={2000}
@@ -5394,7 +5687,7 @@ function CaseDetailScreen({
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     <input
                       id="case-conversation-files"
-                      aria-label="Файлы к сообщению"
+                      disabled={addingConversationEntry} aria-label="Файлы к сообщению"
                       type="file"
                       multiple
                       className="sr-only"
@@ -5408,7 +5701,7 @@ function CaseDetailScreen({
                     {conversationFiles.length > 0 ? (
                       <button
                         type="button"
-                        onClick={() => setConversationFiles([])}
+                        disabled={addingConversationEntry} onClick={() => setConversationFiles([])}
                         className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-500 hover:bg-slate-50">
                         <X className="h-4 w-4" /> Очистить
                       </button>
@@ -5427,9 +5720,24 @@ function CaseDetailScreen({
                 </section>
               ) : (
                 <div className="rounded-lg border border-dashed border-slate-200 p-4 text-sm text-slate-500">Переписка доступна только для просмотра.</div>
-              )}
-              {conversationLoading ? (
+              ))}
+              {conversationSource !== 'case' ? (
+                <CaseTaskConversation key={conversationFilters.scope + ':' + conversationSource} caseId={caseId}
+                  initialFilters={conversationFilters.filters} initialSearchDraft={conversationFilters.draft}
+                  onFiltersApplied={filters => { if (captureScreen()) conversationFilters.filters = filters; }}
+                  onSearchDraftChange={draft => { if (captureScreen()) conversationFilters.draft = draft; }}
+                  includeCaseMessages={conversationSource === 'all'} timeZoneId={caseTimeZoneId}
+                  publication={conversationSource === 'all' ? conversationPublication : undefined}
+                  onOpenTask={onOpenTask} onDownloadCaseFile={file => void downloadConversationAttachment(file)} />
+              ) : conversationLoading ? (
                 <LoadingBlock label="Загрузка переписки по делу..." />
+              ) : conversationError ? (
+                <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                  <p>Не удалось загрузить переписку по делу.</p>
+                  <button type="button" className="mt-2 font-semibold underline" onClick={() => setConversationAttempt(attempt => attempt + 1)}>
+                    Повторить загрузку переписки
+                  </button>
+                </div>
               ) : conversation.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-slate-200 p-4 text-sm text-slate-500">Внутренней переписки по делу пока нет.</div>
               ) : (
@@ -5647,7 +5955,7 @@ function CaseEditPage({
   onBack: () => void;
   onChange: (draft: CaseEditDraft) => void;
   onSave: () => void;
-  onWritUploaded: () => Promise<void>;
+  onWritUploaded: (signal: AbortSignal) => Promise<void>;
   uploadRevision: number;
   onUploadAttemptSettled: () => void;
   onUploadPublished: (signal: AbortSignal) => Promise<void>;
@@ -6208,12 +6516,12 @@ function canAttachToExternalWorkOrder(document: ClientCaseDocument) {
 }
 
 function WorkOrderPanel({
+  caseId,
   workOrder,
   draft,
   itemDrafts,
   newItemDraft,
   responsibles,
-  loading,
   savingHeader,
   deletingHeader,
   savingItem,
@@ -6226,12 +6534,16 @@ function WorkOrderPanel({
   approvalAction,
   approvalComment,
   externalApprovalAvailable,
+  externalApprovalReady,
+  canEditExternalApproval,
+  captureApprovalOwner,
   externalApprovalStatus,
   externalApprovalRecipientName,
   externalApprovalRecipientEmail,
   externalApprovalRecipientType,
   externalApprovalDeliveryChannel,
   externalApprovalSaving,
+  checkingExternalApprovalRevocation,
   documents,
   externalApprovalDocumentIds,
   onDraftChange,
@@ -6259,12 +6571,12 @@ function WorkOrderPanel({
   onUpdateItem,
   onDeleteItem,
 }: {
+  caseId: number;
   workOrder: ClientCaseWorkOrder | null;
   draft: WorkOrderHeaderDraft;
   itemDrafts: Record<number, WorkOrderItemDraft>;
   newItemDraft: WorkOrderItemDraft;
   responsibles: ActResponsible[];
-  loading: boolean;
   savingHeader: boolean;
   deletingHeader: boolean;
   savingItem: boolean;
@@ -6277,12 +6589,16 @@ function WorkOrderPanel({
   approvalAction: 'submit' | 'approve' | 'revision' | null;
   approvalComment: string;
   externalApprovalAvailable: boolean;
+  externalApprovalReady: boolean;
+  canEditExternalApproval: boolean;
+  captureApprovalOwner: () => DocumentDeliveryRead | null;
   externalApprovalStatus: ExternalWorkOrderApprovalStatus | null;
   externalApprovalRecipientName: string;
   externalApprovalRecipientEmail: string;
   externalApprovalRecipientType: 'client' | 'representative';
   externalApprovalDeliveryChannel: 'email' | 'email_and_max';
   externalApprovalSaving: boolean;
+  checkingExternalApprovalRevocation: boolean;
   documents: ClientCaseDocument[];
   externalApprovalDocumentIds: number[];
   onDraftChange: (draft: WorkOrderHeaderDraft) => void;
@@ -6294,7 +6610,7 @@ function WorkOrderPanel({
   onExternalApprovalRecipientEmailChange: (value: string) => void;
   onExternalApprovalRecipientTypeChange: (value: 'client' | 'representative') => void;
   onExternalApprovalDeliveryChannelChange: (value: 'email' | 'email_and_max') => void;
-  onSendExternalApproval: () => void;
+  onSendExternalApproval: (request: ExternalWorkOrderApprovalInput, preview: WorkOrderApprovalPreview, signal: AbortSignal) => Promise<boolean>;
   onRevokeExternalApproval: () => void;
   onSaveHeader: () => void;
   onDeleteHeader: () => void;
@@ -6302,7 +6618,7 @@ function WorkOrderPanel({
   onCreateAct?: () => void;
   onCreateContract?: () => void;
   onPrint: () => void;
-  onGenerateDocument: () => void;
+  onGenerateDocument?: () => void;
   onSubmitApproval: () => void;
   onApprove: () => void;
   onRequestRevision: () => void;
@@ -6313,6 +6629,16 @@ function WorkOrderPanel({
   const [auditItemId, setAuditItemId] = useState<number | null>(null);
   const items = workOrder?.items ?? [];
   const hasWorkOrder = Boolean(workOrder?.id);
+  const approvalRequest = {
+    recipientName: externalApprovalRecipientName.trim(),
+    recipientEmail: externalApprovalRecipientEmail.trim(),
+    recipientType: externalApprovalRecipientType,
+    deliveryChannel: externalApprovalDeliveryChannel,
+    documentIds: externalApprovalDocumentIds,
+  } satisfies ExternalWorkOrderApprovalInput;
+  const approvalHistoryKey = JSON.stringify([
+    workOrder?.id, externalApprovalStatus?.publicId, externalApprovalStatus?.status,
+  ]);
   const status = workOrder?.status ?? draft.status;
   const isWorkOrderLocked = status === 'pending_approval' || status === 'approved' || status === 'invoice_created';
   const canSubmitApproval = hasWorkOrder && items.length > 0 && (workOrder?.totalAmount ?? 0) > 0 && status !== 'pending_approval' && status !== 'approved' && status !== 'invoice_created';
@@ -6362,7 +6688,7 @@ function WorkOrderPanel({
               {printing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} Печать
             </button>
           ) : null}
-          {hasWorkOrder ? (
+          {hasWorkOrder && onGenerateDocument ? (
             <button
               type="button"
               onClick={onGenerateDocument}
@@ -6473,7 +6799,7 @@ function WorkOrderPanel({
         </section>
       ) : null}
 
-      {hasWorkOrder && externalApprovalAvailable ? (
+      {workOrder && hasWorkOrder && workOrder.clientCaseId === caseId && externalApprovalAvailable ? (
         <section className="rounded-xl border border-blue-200 bg-blue-50/40 p-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -6484,24 +6810,18 @@ function WorkOrderPanel({
                 Клиент получит защищённую ссылку на неизменяемую версию и шестизначный код по email.
               </p>
             </div>
-            {externalApprovalStatus ? (
+            {externalApprovalReady && externalApprovalStatus ? (
               <div className="rounded-lg bg-white px-3 py-2 text-xs text-slate-600 shadow-sm">
                 <strong className="text-slate-900">Версия {externalApprovalStatus.version}</strong>
                 <span className="mx-1">·</span>
-                {externalApprovalStatus.status === 'pending' ? 'Отправлено'
-                  : externalApprovalStatus.status === 'opened' ? 'Открыто клиентом'
-                    : externalApprovalStatus.status === 'approved' ? 'Согласовано'
-                      : externalApprovalStatus.status === 'revision_requested' ? 'Есть замечания'
-                        : externalApprovalStatus.status === 'revoked' ? 'Отозвано'
-                          : externalApprovalStatus.status === 'expired' ? 'Истекло'
-                            : externalApprovalStatus.status === 'locked' ? 'Заблокировано'
-                              : externalApprovalStatus.status}
+                <ExternalWorkOrderApprovalStatusLabel status={externalApprovalStatus.status} />
               </div>
             ) : null}
           </div>
 
-          <div className="mt-3 grid gap-2 md:grid-cols-2 xl:grid-cols-[140px_1fr_1fr_170px_auto]">
+          {canEditExternalApproval ? <div className="mt-3 grid gap-2 md:grid-cols-2 xl:grid-cols-[140px_1fr_170px_1fr]">
             <select
+              aria-label="Тип получателя согласования"
               value={externalApprovalRecipientType}
               onChange={(event) => onExternalApprovalRecipientTypeChange(event.target.value as 'client' | 'representative')}
               className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100">
@@ -6516,6 +6836,7 @@ function WorkOrderPanel({
               className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
             />
             <select
+              aria-label="Канал доставки согласования"
               value={externalApprovalDeliveryChannel}
               onChange={(event) => onExternalApprovalDeliveryChannelChange(event.target.value as 'email' | 'email_and_max')}
               className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100">
@@ -6530,17 +6851,9 @@ function WorkOrderPanel({
               placeholder="Email получателя"
               className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
             />
-            <button
-              type="button"
-              onClick={onSendExternalApproval}
-              disabled={externalApprovalSaving || !items.length || (workOrder?.totalAmount ?? 0) <= 0}
-              className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">
-              {externalApprovalSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-              {externalApprovalStatus ? 'Новая версия' : 'Отправить'}
-            </button>
-          </div>
+          </div> : null}
 
-          {availableExternalDocuments.length ? (
+          {canEditExternalApproval && availableExternalDocuments.length ? (
             <fieldset className="mt-3 rounded-lg border border-blue-100 bg-white/80 p-3">
               <legend className="px-1 text-xs font-semibold uppercase tracking-[0.1em] text-slate-500">
                 Документы клиенту · до 10
@@ -6576,12 +6889,25 @@ function WorkOrderPanel({
             </fieldset>
           ) : null}
 
-          {externalApprovalStatus ? (
+          {canEditExternalApproval ? (
+            <ExternalWorkOrderApprovalPreview
+              key={JSON.stringify([approvalHistoryKey, workOrder.updatedAt, approvalRequest])}
+              caseId={caseId} captureOwner={captureApprovalOwner} formatDate={formatRuDateTime}
+              request={approvalRequest} saving={externalApprovalSaving} hasPreviousVersion={Boolean(externalApprovalStatus)}
+              disabled={!externalApprovalReady || checkingExternalApprovalRevocation || !items.length || workOrder.totalAmount <= 0 || !approvalRequest.recipientName || !approvalRequest.recipientEmail}
+              onSend={onSendExternalApproval}
+            />
+          ) : null}
+
+          {checkingExternalApprovalRevocation ? (
+            <button type="button" onClick={onRevokeExternalApproval} disabled={!externalApprovalReady || externalApprovalSaving || !canEditExternalApproval}
+              className="mt-3 text-xs font-semibold text-blue-700 underline disabled:opacity-50">Проверить отзыв ссылки</button>
+          ) : externalApprovalReady && externalApprovalStatus ? (
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-blue-100 pt-3 text-xs text-slate-500">
               <span>
                 {externalApprovalStatus.recipientName} · {externalApprovalStatus.recipientEmail} · до {formatRuDateTime(externalApprovalStatus.expiresAt)}
               </span>
-              {(externalApprovalStatus.status === 'pending' || externalApprovalStatus.status === 'opened') ? (
+              {canEditExternalApproval && (externalApprovalStatus.status === 'pending' || externalApprovalStatus.status === 'opened') ? (
                 <button
                   type="button"
                   onClick={onRevokeExternalApproval}
@@ -6592,10 +6918,10 @@ function WorkOrderPanel({
               ) : null}
             </div>
           ) : null}
+          <ExternalWorkOrderApprovalHistoryPanel key={approvalHistoryKey} caseId={caseId}
+            captureOwner={captureApprovalOwner} formatDate={formatRuDateTime} />
         </section>
       ) : null}
-
-      {loading ? <LoadingBlock label="Загрузка заказ-наряда..." /> : null}
 
       {lockMessage ? (
         <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-800">

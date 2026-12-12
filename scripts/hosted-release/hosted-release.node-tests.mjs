@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { parseWorkflow } from '../validate-deploy-workflow.mjs';
 import { verifyArtifactId, verifyFile } from './transfer.mjs';
-import { selectShardArtifacts, stageShardArtifacts } from './shard-artifacts.mjs';
+import { artifactRevision, selectShardArtifacts, stageShardArtifacts } from './shard-artifacts.mjs';
 import { validateHostedRelease } from './validate.mjs';
 
 function workflows() {
@@ -76,6 +76,10 @@ const weakenings = [
   }],
   ['skip package qualification for the exact delivered files', data => { data.entry.jobs.deploy.steps = data.entry.jobs.deploy.steps.filter(step => !step.name.startsWith('Match the package manifest')); }],
   ['allow an error to turn into a passing job', data => { data.shard.jobs.shard.steps[0]['continue-on-error'] = true; }],
+  ['disconnect diagnostics from the exact test step', data => {
+    const step = data.shard.jobs.shard.steps.find(row => row.name === 'Report bounded execution diagnostics');
+    step.env.PAYPLANNER_SHARD_OUTCOME = 'success';
+  }],
 ];
 for (const [name, modify] of weakenings) test(`reject ${name}`, () => {
   const data = workflows();
@@ -109,6 +113,34 @@ function artifact(shard, attempt = 1) {
     workflow_run: { id: artifactContext.runId, head_sha: artifactContext.revision },
   };
 }
+
+test('pull request artifacts use only the exact second parent of the tested merge', () => {
+  const base = 'b'.repeat(40), head = artifactContext.revision, merge = 'a'.repeat(40);
+  const env = { GITHUB_SHA: merge, GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/42/merge' };
+  const event = () => ({ number: 42, pull_request: { base: { sha: base }, head: { sha: head } } });
+  const checkout = () => [merge, base, head];
+  const revision = artifactRevision(env, event, checkout);
+  assert.equal(revision, head);
+  const items = Array.from({ length: 16 }, (_, shard) => artifact(shard));
+  assert.equal(selectShardArtifacts(items, { ...artifactContext, revision }).length, 16);
+  items[3].workflow_run.head_sha = merge;
+  assert.throws(() => selectShardArtifacts(items, { ...artifactContext, revision }), /another revision/);
+  for (const parents of [[merge, head, base], [merge, base], [base, base, head],
+    [merge, base, 'f'.repeat(40)], [merge, 'f'.repeat(40), head], [merge, base, head, base]]) {
+    assert.throws(() => artifactRevision(env, event, () => parents), /exact base/);
+  }
+  assert.throws(() => artifactRevision({ ...env, GITHUB_REF: 'refs/pull/41/merge' }, event, checkout), /merge ref/);
+  assert.throws(() => artifactRevision(env, () => ({ number: 42 }), checkout));
+  assert.throws(() => artifactRevision(env, () => ({}), checkout), /number/);
+});
+
+test('push and manual release workflows always require their exact checkout revision', () => {
+  const unexpected = () => assert.fail('No pull request metadata expected');
+  for (const event of ['push', 'workflow_dispatch']) {
+    assert.equal(artifactRevision({ GITHUB_EVENT_NAME: event, GITHUB_SHA: artifactContext.revision },
+      unexpected, unexpected), artifactContext.revision);
+  }
+});
 
 test('one exact artifact per shard survives a partial retry with double-digit shards', t => {
   const artifacts = Array.from({ length: artifactContext.width }, (_, shard) => artifact(shard));

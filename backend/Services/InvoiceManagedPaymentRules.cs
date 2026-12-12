@@ -234,7 +234,7 @@ public static class InvoiceManagedPaymentRules
             .FirstOrDefault();
     }
 
-    private static string BuildAggregateKey(Payment payment)
+    internal static string BuildAggregateKey(Payment payment)
     {
         if (payment.InvoiceId.HasValue && payment.InvoiceId.Value > 0)
         {

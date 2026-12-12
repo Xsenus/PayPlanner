@@ -4051,6 +4051,72 @@ describe('ClientDetail integration', () => {
     });
   });
 
+  it('resolves historical invoice-kind payments in both ID spaces and prefers their own invoice record', async () => {
+    const historicalPayment = (id: number, invoiceId: number): Payment => ({
+      ...clientPaymentRecord(id), documentKind: 'Invoice', invoiceId,
+    });
+    const invoices = [
+      { ...clientInvoiceRecord(7102), invoiceEntityId: 9102, contractId: 11 },
+      { ...clientInvoiceRecord(9102), invoiceEntityId: 9103 },
+      { ...clientInvoiceRecord(7104), invoiceEntityId: 9104, contractId: 11 },
+      { ...clientInvoiceRecord(7105), invoiceEntityId: 9105 },
+    ];
+    const contracts = [11, 12].map(id => ({ id, number: `Д-${id}` }) as Contract);
+    const payments = [historicalPayment(5102, 9102), { ...historicalPayment(5104, 7104), contractId: 12 },
+      historicalPayment(7105, 9102), historicalPayment(5106, 9910)];
+    const acts = [7102, 9102, 7104, 7105, 9910].map(invoiceId => ({
+      id: invoiceId + 10000, number: `АК-${invoiceId}`, invoiceId, date: '2026-11-02',
+      amount: 1250.75, status: 'Created', createdAt: '2026-11-02T00:00:00Z',
+    } as Act));
+    vi.mocked(apiService.getInvoices).mockResolvedValue({ items: invoices, total: invoices.length, page: 1, pageSize: 200 });
+    vi.mocked(apiService.getActs).mockResolvedValue({ items: acts, total: acts.length, page: 1, pageSize: 200 });
+    vi.mocked(apiService.getContracts).mockResolvedValue({ items: contracts, total: contracts.length, page: 1, pageSize: 200 });
+    usePaymentsPagedMock.mockReturnValue({ ...emptyPaymentsResult, payments, total: payments.length });
+
+    render(<ClientDetail clientId={1} onBack={vi.fn()} initialSection="payments" />);
+    const row = async (id: number) => within((await screen.findByText(`Платёж клиента ${id}`)).closest('tr')!);
+    for (const [paymentId, invoiceId] of [[5102, 7102], [5104, 7104], [7105, 7105]]) {
+      const paymentRow = await row(paymentId);
+      expect(await paymentRow.findByText(`Счет №СЧ-${invoiceId}`)).toBeTruthy();
+      expect(paymentRow.getByText(`Акт №АК-${invoiceId}`)).toBeTruthy();
+      expect(paymentRow.getAllByText(/^(Счет|Акт) №/)).toHaveLength(2);
+    }
+    expect((await row(5102)).getByText('Договор №Д-11')).toBeTruthy();
+    expect((await row(5104)).getByText('Договор №Д-12')).toBeTruthy();
+    expect((await row(5104)).queryByText('Договор №Д-11')).toBeNull();
+    const unavailable = await row(5106);
+    expect(unavailable.queryByText(/^(Договор|Счет|Акт) №/)).toBeNull();
+  });
+
+  it('hides previously loaded invoice and act links when finance viewing rights are revoked', async () => {
+    const invoice = { ...clientInvoiceRecord(7120), invoiceEntityId: 9120 };
+    const actDocument = { id: 8119, invoiceId: invoice.id, number: 'АК-8119', date: '2026-11-02',
+      amount: 1250.75, status: 'Created', createdAt: '2026-11-02T00:00:00Z',
+    } as Act;
+    const payment = { ...clientPaymentRecord(invoice.id), documentKind: 'Invoice' as const, invoiceId: invoice.invoiceEntityId };
+    vi.mocked(apiService.getInvoices).mockResolvedValue({ items: [invoice], total: 1, page: 1, pageSize: 200 });
+    vi.mocked(apiService.getActs).mockResolvedValue({ items: [actDocument], total: 1, page: 1, pageSize: 200 });
+    usePaymentsPagedMock.mockReturnValue({ ...emptyPaymentsResult, payments: [payment], total: 1 });
+    const props = { clientId: 1, initialSection: 'payments' as const, onBack: vi.fn() };
+    const view = render(<ClientDetail {...props} />);
+    const paymentRow = async () => within((await screen.findByText(`Платёж клиента ${payment.id}`)).closest('tr')!);
+    expect(await (await paymentRow()).findByText('Акт №АК-8119')).toBeTruthy();
+
+    vi.mocked(apiService.getActs).mockClear();
+    permissionsResult.acts.canView = false;
+    view.rerender(<ClientDetail {...props} />);
+    const withoutActs = await paymentRow();
+    expect(await withoutActs.findByText('Счет №СЧ-7120')).toBeTruthy();
+    expect(withoutActs.queryByText('Акт №АК-8119')).toBeNull();
+    expect(apiService.getActs).not.toHaveBeenCalled();
+
+    vi.mocked(apiService.getInvoices).mockClear();
+    permissionsResult.accounts.canView = false;
+    view.rerender(<ClientDetail {...props} />);
+    expect((await paymentRow()).queryByText(/^(Счет|Акт) №/)).toBeNull();
+    expect(apiService.getInvoices).not.toHaveBeenCalled();
+  });
+
   it('passes account filters from the client tab to the invoices hook', async () => {
     const user = userEvent.setup();
 

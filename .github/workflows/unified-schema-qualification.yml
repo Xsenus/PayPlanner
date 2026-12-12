@@ -1,0 +1,76 @@
+name: PayPlanner PostgreSQL upgrade rehearsal
+on:
+  push:
+    branches: [codex/payplanner-schema-20261212]
+  workflow_dispatch: {}
+  workflow_call: {}
+permissions:
+  contents: read
+jobs:
+  review-schema:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:18.6
+        ports:
+          - 5432/tcp
+        env:
+          POSTGRES_DB: payplanner
+          POSTGRES_PASSWORD: isolated-synthetic-postgres
+        options: >-
+          --health-cmd "pg_isready -U postgres -d payplanner"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 15
+    env:
+      BackgroundServices__Enabled: "false"
+      Email__Enabled: "false"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_PROCESSOR_COUNT: "2"
+      DOTNET_GCConserveMemory: "9"
+      DOTNET_gcServer: "0"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "9.0.x"
+      - name: Prepare the installed model and validate the sole dependency override
+        run: |
+          set -euo pipefail
+          old=dd15272c5011c3febeccaefe231ec457a24df665
+          patched=9fb0a5665f605d30d7e5f289c403fe1c68684744
+          git fetch --no-tags --depth=2 origin "$patched"
+          test "$(git rev-parse "$patched^")" = "$old"
+          test "$(git diff --name-only "$old" "$patched")" = backend/PayPlanner.Api.csproj
+          mkdir "$RUNNER_TEMP/installed"
+          git archive "$patched" | tar -x -C "$RUNNER_TEMP/installed"
+      - name: Build both migration assemblies without production data
+        run: |
+          set -euo pipefail
+          for root in "$RUNNER_TEMP/installed" "$GITHUB_WORKSPACE"; do
+            (
+              cd "$root"
+              dotnet tool restore
+              dotnet restore backend/PayPlanner.Api.sln --disable-parallel
+              dotnet build backend/PayPlanner.Api.csproj --no-restore --configuration Release -m:1 -p:UseSharedCompilation=false
+            )
+          done
+      - name: Measure the upgrade from the exact 267 migration history
+        env:
+          SCHEMA_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          SCHEMA_INSTALLED: ${{ runner.temp }}/installed
+          PAYPLANNER_PG_MIGRATIONS_CONNECTION: Host=127.0.0.1;Port=${{ job.services.postgres.ports[5432] }};Database=payplanner;Username=postgres;Password=isolated-synthetic-postgres
+        run: |
+          mkdir "$RUNNER_TEMP/payplanner-schema"
+          python3 scripts/qualify-unified-schema.py "$RUNNER_TEMP/payplanner-schema"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: payplanner-unified-synthetic-schema
+          path: |
+            ${{ runner.temp }}/payplanner-schema/schema-delta.json
+            ${{ runner.temp }}/payplanner-schema/qualification.json
+          if-no-files-found: error
+          retention-days: 7

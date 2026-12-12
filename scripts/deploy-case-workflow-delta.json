@@ -1,0 +1,2374 @@
+{
+  "columns": {
+    "added": [
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "AccountUid",
+        "nullable": false,
+        "position": 2,
+        "table": "CaseYandexFolderBindings",
+        "type": "character varying(128)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Action",
+        "nullable": true,
+        "position": 24,
+        "table": "CaseJournalRevisions",
+        "type": "character varying(300)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "AuthorName",
+        "nullable": false,
+        "position": 9,
+        "table": "CaseJournalRevisions",
+        "type": "character varying(256)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ConnectionId",
+        "nullable": false,
+        "position": 3,
+        "table": "CaseYandexFolderBindings",
+        "type": "character varying(80)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Correspondent",
+        "nullable": true,
+        "position": 15,
+        "table": "CaseJournalRevisions",
+        "type": "character varying(250)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Debtor",
+        "nullable": true,
+        "position": 20,
+        "table": "CaseJournalRevisions",
+        "type": "character varying(250)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Department",
+        "nullable": true,
+        "position": 19,
+        "table": "CaseJournalRevisions",
+        "type": "character varying(300)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Direction",
+        "nullable": true,
+        "position": 13,
+        "table": "CaseJournalRevisions",
+        "type": "character varying(12)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "EventKey",
+        "nullable": false,
+        "position": 5,
+        "table": "TaskDeletionSmsIntents",
+        "type": "character varying(240)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "FailureCode",
+        "nullable": true,
+        "position": 7,
+        "table": "TaskDeletionSmsIntents",
+        "type": "character varying(32)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "FolderPath",
+        "nullable": false,
+        "position": 4,
+        "table": "CaseYandexFolderBindings",
+        "type": "character varying(2048)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ItemType",
+        "nullable": true,
+        "position": 14,
+        "table": "CaseJournalRevisions",
+        "type": "character varying(12)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Kind",
+        "nullable": false,
+        "position": 3,
+        "table": "CaseJournalEntries",
+        "type": "character varying(16)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Kind",
+        "nullable": true,
+        "position": 2,
+        "table": "UX_CaseJournalEntries_Case_Kind_Number",
+        "type": "character varying(16)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "LeaseToken",
+        "nullable": true,
+        "position": 8,
+        "table": "TaskDeletionSmsIntents",
+        "type": "character varying(32)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Note",
+        "nullable": true,
+        "position": 11,
+        "table": "CaseJournalRevisions",
+        "type": "character varying(1000)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "NumberKey",
+        "nullable": true,
+        "position": 3,
+        "table": "UX_CaseJournalEntries_Case_Kind_Number",
+        "type": "character varying(80)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "NumberKey",
+        "nullable": true,
+        "position": 4,
+        "table": "CaseJournalEntries",
+        "type": "character varying(80)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Officer",
+        "nullable": true,
+        "position": 21,
+        "table": "CaseJournalRevisions",
+        "type": "character varying(250)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ProceedingNumber",
+        "nullable": true,
+        "position": 18,
+        "table": "CaseJournalRevisions",
+        "type": "character varying(80)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ProtectedMessage",
+        "nullable": true,
+        "position": 12,
+        "table": "TaskDeletionSmsIntents",
+        "type": "text"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "RequestHash",
+        "nullable": false,
+        "position": 5,
+        "table": "CaseJournalRevisions",
+        "type": "character varying(64)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "SearchText",
+        "nullable": false,
+        "position": 25,
+        "table": "CaseJournalRevisions",
+        "type": "text"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "SenderIdsJson",
+        "nullable": true,
+        "position": 15,
+        "table": "TaskDeletionSmsIntents",
+        "type": "text"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "SignatureSnapshotAttemptHash",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_StorageCapacityReservations_SignatureSnapshotAttempt",
+        "type": "character varying(64)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "SignatureSnapshotAttemptHash",
+        "nullable": true,
+        "position": 22,
+        "table": "StorageCapacityReservations",
+        "type": "character varying(64)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Status",
+        "nullable": false,
+        "position": 10,
+        "table": "CaseJournalRevisions",
+        "type": "character varying(16)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Subject",
+        "nullable": true,
+        "position": 17,
+        "table": "CaseJournalRevisions",
+        "type": "character varying(500)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "TrackingNumber",
+        "nullable": true,
+        "position": 16,
+        "table": "CaseJournalRevisions",
+        "type": "character varying(14)"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Amount",
+        "nullable": true,
+        "position": 22,
+        "table": "CaseJournalRevisions",
+        "type": "numeric(14,2)"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "AuthorId",
+        "nullable": false,
+        "position": 8,
+        "table": "CaseJournalRevisions",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Balance",
+        "nullable": true,
+        "position": 23,
+        "table": "CaseJournalRevisions",
+        "type": "numeric(14,2)"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "BlockedAt",
+        "nullable": true,
+        "position": 2,
+        "table": "IX_TaskDeletionSmsIntents_Due",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "BlockedAt",
+        "nullable": true,
+        "position": 2,
+        "table": "TaskDeletionSmsIntents",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "CaseIdAtPublication",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_InternalChatMessages_CaseAtPublication_Id",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "CaseIdAtPublication",
+        "nullable": true,
+        "position": 18,
+        "table": "InternalChatMessages",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ClientCaseId",
+        "nullable": false,
+        "position": 1,
+        "table": "CaseYandexFolderBindings",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ClientCaseId",
+        "nullable": false,
+        "position": 2,
+        "table": "CaseJournalEntries",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ClientCaseId",
+        "nullable": true,
+        "position": 1,
+        "table": "PK_CaseYandexFolderBindings",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ClientCaseId",
+        "nullable": true,
+        "position": 1,
+        "table": "UX_CaseJournalEntries_Case_Kind_Number",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "CompletedAt",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_TaskDeletionSmsIntents_Due",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "CompletedAt",
+        "nullable": true,
+        "position": 3,
+        "table": "TaskDeletionSmsIntents",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ConfirmedAtUtc",
+        "nullable": true,
+        "position": 8,
+        "table": "ContractTerminationRefundDetailsRequests",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ConfirmedByUserId",
+        "nullable": true,
+        "position": 9,
+        "table": "ContractTerminationRefundDetailsRequests",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ConfirmedDocumentId",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_ContractTerminationRefundDetailsRequests_ConfirmedDocumentId",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ConfirmedDocumentId",
+        "nullable": true,
+        "position": 6,
+        "table": "ContractTerminationRefundDetailsRequests",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ConfirmedDocumentVersion",
+        "nullable": true,
+        "position": 7,
+        "table": "ContractTerminationRefundDetailsRequests",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "CreatedAt",
+        "nullable": false,
+        "position": 4,
+        "table": "TaskDeletionSmsIntents",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "CreatedAt",
+        "nullable": false,
+        "position": 7,
+        "table": "CaseJournalRevisions",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "CurrentVersion",
+        "nullable": false,
+        "position": 5,
+        "table": "CaseJournalEntries",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "DocumentId",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_CaseJournalRevisions_DocumentId",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "DocumentId",
+        "nullable": true,
+        "position": 12,
+        "table": "CaseJournalRevisions",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "EntryId",
+        "nullable": false,
+        "position": 2,
+        "table": "CaseJournalRevisions",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "EntryId",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_CaseJournalRevisions_EntryId_Version",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "EscalationTaskId",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_ContractTerminationRefundDetailsRequests_EscalationTaskId",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "EscalationTaskId",
+        "nullable": true,
+        "position": 4,
+        "table": "ContractTerminationRefundDetailsRequests",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "FailedAttempts",
+        "nullable": false,
+        "position": 6,
+        "table": "TaskDeletionSmsIntents",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Id",
+        "nullable": false,
+        "position": 1,
+        "table": "TaskDeletionSmsIntents",
+        "type": "uuid"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Id",
+        "nullable": true,
+        "position": 1,
+        "table": "PK_CaseJournalEntries",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Id",
+        "nullable": true,
+        "position": 1,
+        "table": "PK_CaseJournalRevisions",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Id",
+        "nullable": true,
+        "position": 1,
+        "table": "PK_TaskDeletionSmsIntents",
+        "type": "uuid"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Id",
+        "nullable": true,
+        "position": 2,
+        "table": "IX_InternalChatMessages_CaseAtPublication_Id",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Id",
+        "nullable": true,
+        "position": 4,
+        "table": "IX_TaskDeletionSmsIntents_Due",
+        "type": "uuid"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "LeaseUntil",
+        "nullable": true,
+        "position": 9,
+        "table": "TaskDeletionSmsIntents",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "NextAttemptAt",
+        "nullable": false,
+        "position": 10,
+        "table": "TaskDeletionSmsIntents",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "NextAttemptAt",
+        "nullable": true,
+        "position": 3,
+        "table": "IX_TaskDeletionSmsIntents_Due",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "NextSender",
+        "nullable": false,
+        "position": 11,
+        "table": "TaskDeletionSmsIntents",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "OccurredAt",
+        "nullable": false,
+        "position": 6,
+        "table": "CaseJournalRevisions",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "OperationId",
+        "nullable": false,
+        "position": 4,
+        "table": "CaseJournalRevisions",
+        "type": "uuid"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "OperationId",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_CaseJournalRevisions_OperationId",
+        "type": "uuid"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ProcessId",
+        "nullable": false,
+        "position": 1,
+        "table": "ContractTerminationRefundDetailsRequests",
+        "type": "uuid"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ProcessId",
+        "nullable": true,
+        "position": 1,
+        "table": "PK_ContractTerminationRefundDetailsRequests",
+        "type": "uuid"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "RecipientUserId",
+        "nullable": false,
+        "position": 13,
+        "table": "TaskDeletionSmsIntents",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ReconciliationVersionId",
+        "nullable": false,
+        "position": 2,
+        "table": "ContractTerminationRefundDetailsRequests",
+        "type": "uuid"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ReconciliationVersionId",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_ContractTerminationRefundDetailsRequests_ReconciliationVers~",
+        "type": "uuid"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "RequestedAtUtc",
+        "nullable": false,
+        "position": 5,
+        "table": "ContractTerminationRefundDetailsRequests",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "SalesRequestId",
+        "nullable": true,
+        "position": 14,
+        "table": "TaskDeletionSmsIntents",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "TaskId",
+        "nullable": false,
+        "position": 16,
+        "table": "TaskDeletionSmsIntents",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "TaskId",
+        "nullable": false,
+        "position": 3,
+        "table": "ContractTerminationRefundDetailsRequests",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "TaskId",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_ContractTerminationRefundDetailsRequests_TaskId",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Version",
+        "nullable": false,
+        "position": 3,
+        "table": "CaseJournalRevisions",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Version",
+        "nullable": false,
+        "position": 5,
+        "table": "CaseYandexFolderBindings",
+        "type": "uuid"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Version",
+        "nullable": true,
+        "position": 2,
+        "table": "IX_CaseJournalRevisions_EntryId_Version",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "is_called",
+        "nullable": false,
+        "position": 3,
+        "table": "CaseJournalEntries_Id_seq",
+        "type": "boolean"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "is_called",
+        "nullable": false,
+        "position": 3,
+        "table": "CaseJournalRevisions_Id_seq",
+        "type": "boolean"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "last_value",
+        "nullable": false,
+        "position": 1,
+        "table": "CaseJournalEntries_Id_seq",
+        "type": "bigint"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "last_value",
+        "nullable": false,
+        "position": 1,
+        "table": "CaseJournalRevisions_Id_seq",
+        "type": "bigint"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "log_cnt",
+        "nullable": false,
+        "position": 2,
+        "table": "CaseJournalEntries_Id_seq",
+        "type": "bigint"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "log_cnt",
+        "nullable": false,
+        "position": 2,
+        "table": "CaseJournalRevisions_Id_seq",
+        "type": "bigint"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "d",
+        "name": "Id",
+        "nullable": false,
+        "position": 1,
+        "table": "CaseJournalEntries",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "d",
+        "name": "Id",
+        "nullable": false,
+        "position": 1,
+        "table": "CaseJournalRevisions",
+        "type": "integer"
+      }
+    ],
+    "removed": []
+  },
+  "migrations": {
+    "added": [
+      {
+        "MigrationId": "20261202093137_AddSignatureSnapshotAttemptIndexPostgreSql",
+        "ProductVersion": "9.0.9"
+      },
+      {
+        "MigrationId": "20261202173010_AddTaskDeletionSmsIntentsPostgreSql",
+        "ProductVersion": "9.0.9"
+      },
+      {
+        "MigrationId": "20261202174510_AddCaseYandexFolderBindingsPostgreSql",
+        "ProductVersion": "9.0.9"
+      },
+      {
+        "MigrationId": "20261212024300_AddManualCaseJournalsPostgreSql",
+        "ProductVersion": "9.0.9"
+      },
+      {
+        "MigrationId": "20261212093228_AddTerminationRefundDetailsRequestsPostgreSql",
+        "ProductVersion": "9.0.9"
+      },
+      {
+        "MigrationId": "20261212095432_AddChatMessageCaseAtPublicationPostgreSql",
+        "ProductVersion": "9.0.9"
+      }
+    ],
+    "removed": []
+  },
+  "relations": {
+    "added": [
+      {
+        "forceRowSecurity": false,
+        "kind": "S",
+        "name": "CaseJournalEntries_Id_seq",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "S",
+        "name": "CaseJournalRevisions_Id_seq",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_CaseJournalRevisions_DocumentId",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_CaseJournalRevisions_EntryId_Version",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_CaseJournalRevisions_OperationId",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_ContractTerminationRefundDetailsRequests_ConfirmedDocumentId",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_ContractTerminationRefundDetailsRequests_EscalationTaskId",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_ContractTerminationRefundDetailsRequests_ReconciliationVers~",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_ContractTerminationRefundDetailsRequests_TaskId",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_InternalChatMessages_CaseAtPublication_Id",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_StorageCapacityReservations_SignatureSnapshotAttempt",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_TaskDeletionSmsIntents_Due",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "PK_CaseJournalEntries",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "PK_CaseJournalRevisions",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "PK_CaseYandexFolderBindings",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "PK_ContractTerminationRefundDetailsRequests",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "PK_TaskDeletionSmsIntents",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "UX_CaseJournalEntries_Case_Kind_Number",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "r",
+        "name": "CaseJournalEntries",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "r",
+        "name": "CaseJournalRevisions",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "r",
+        "name": "CaseYandexFolderBindings",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "r",
+        "name": "ContractTerminationRefundDetailsRequests",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "r",
+        "name": "TaskDeletionSmsIntents",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      }
+    ],
+    "removed": []
+  },
+  "constraints": {
+    "added": [
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "CHECK (\"ConfirmedDocumentId\" IS NULL AND \"ConfirmedDocumentVersion\" IS NULL AND \"ConfirmedAtUtc\" IS NULL AND \"ConfirmedByUserId\" IS NULL OR \"ConfirmedDocumentId\" IS NOT NULL AND \"ConfirmedDocumentVersion\" IS NOT NULL AND \"ConfirmedDocumentVersion\" > 0 AND \"ConfirmedAtUtc\" IS NOT NULL AND \"ConfirmedByUserId\" IS NOT NULL)",
+        "name": "CK_ContractTerminationRefundDetailsRequests_Confirmation",
+        "table": "ContractTerminationRefundDetailsRequests",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "FOREIGN KEY (\"ClientCaseId\") REFERENCES \"ClientCases\"(\"Id\") ON DELETE CASCADE",
+        "name": "FK_CaseJournalEntries_ClientCases_ClientCaseId",
+        "table": "CaseJournalEntries",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "FOREIGN KEY (\"ClientCaseId\") REFERENCES \"ClientCases\"(\"Id\") ON DELETE CASCADE",
+        "name": "FK_CaseYandexFolderBindings_ClientCases_ClientCaseId",
+        "table": "CaseYandexFolderBindings",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "FOREIGN KEY (\"ConfirmedDocumentId\") REFERENCES \"ClientCaseDocuments\"(\"Id\") ON DELETE RESTRICT",
+        "name": "FK_ContractTerminationRefundDetailsRequests_ClientCaseDocument~",
+        "table": "ContractTerminationRefundDetailsRequests",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "FOREIGN KEY (\"DocumentId\") REFERENCES \"ClientCaseDocuments\"(\"Id\") ON DELETE SET NULL",
+        "name": "FK_CaseJournalRevisions_ClientCaseDocuments_DocumentId",
+        "table": "CaseJournalRevisions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "FOREIGN KEY (\"EntryId\") REFERENCES \"CaseJournalEntries\"(\"Id\") ON DELETE CASCADE",
+        "name": "FK_CaseJournalRevisions_CaseJournalEntries_EntryId",
+        "table": "CaseJournalRevisions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "FOREIGN KEY (\"EscalationTaskId\") REFERENCES \"TaskJournalItems\"(\"Id\") ON DELETE RESTRICT",
+        "name": "FK_ContractTerminationRefundDetailsRequests_TaskJournalItems_E~",
+        "table": "ContractTerminationRefundDetailsRequests",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "FOREIGN KEY (\"ProcessId\") REFERENCES \"ContractTerminationProcesses\"(\"Id\") ON DELETE RESTRICT",
+        "name": "FK_ContractTerminationRefundDetailsRequests_ContractTerminatio~",
+        "table": "ContractTerminationRefundDetailsRequests",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "FOREIGN KEY (\"ReconciliationVersionId\") REFERENCES \"ContractTerminationReconciliationVersions\"(\"Id\") ON DELETE RESTRICT",
+        "name": "FK_ContractTerminationRefundDetailsRequests_ContractTerminati~1",
+        "table": "ContractTerminationRefundDetailsRequests",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "FOREIGN KEY (\"TaskId\") REFERENCES \"TaskJournalItems\"(\"Id\") ON DELETE RESTRICT",
+        "name": "FK_ContractTerminationRefundDetailsRequests_TaskJournalItems_T~",
+        "table": "ContractTerminationRefundDetailsRequests",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"AccountUid\"",
+        "name": "CaseYandexFolderBindings_AccountUid_not_null",
+        "table": "CaseYandexFolderBindings",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"AuthorId\"",
+        "name": "CaseJournalRevisions_AuthorId_not_null",
+        "table": "CaseJournalRevisions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"AuthorName\"",
+        "name": "CaseJournalRevisions_AuthorName_not_null",
+        "table": "CaseJournalRevisions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"ClientCaseId\"",
+        "name": "CaseJournalEntries_ClientCaseId_not_null",
+        "table": "CaseJournalEntries",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"ClientCaseId\"",
+        "name": "CaseYandexFolderBindings_ClientCaseId_not_null",
+        "table": "CaseYandexFolderBindings",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"ConnectionId\"",
+        "name": "CaseYandexFolderBindings_ConnectionId_not_null",
+        "table": "CaseYandexFolderBindings",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"CreatedAt\"",
+        "name": "CaseJournalRevisions_CreatedAt_not_null",
+        "table": "CaseJournalRevisions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"CreatedAt\"",
+        "name": "TaskDeletionSmsIntents_CreatedAt_not_null",
+        "table": "TaskDeletionSmsIntents",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"CurrentVersion\"",
+        "name": "CaseJournalEntries_CurrentVersion_not_null",
+        "table": "CaseJournalEntries",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"EntryId\"",
+        "name": "CaseJournalRevisions_EntryId_not_null",
+        "table": "CaseJournalRevisions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"EventKey\"",
+        "name": "TaskDeletionSmsIntents_EventKey_not_null",
+        "table": "TaskDeletionSmsIntents",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"FailedAttempts\"",
+        "name": "TaskDeletionSmsIntents_FailedAttempts_not_null",
+        "table": "TaskDeletionSmsIntents",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"FolderPath\"",
+        "name": "CaseYandexFolderBindings_FolderPath_not_null",
+        "table": "CaseYandexFolderBindings",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Id\"",
+        "name": "CaseJournalEntries_Id_not_null",
+        "table": "CaseJournalEntries",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Id\"",
+        "name": "CaseJournalRevisions_Id_not_null",
+        "table": "CaseJournalRevisions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Id\"",
+        "name": "TaskDeletionSmsIntents_Id_not_null",
+        "table": "TaskDeletionSmsIntents",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Kind\"",
+        "name": "CaseJournalEntries_Kind_not_null",
+        "table": "CaseJournalEntries",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"NextAttemptAt\"",
+        "name": "TaskDeletionSmsIntents_NextAttemptAt_not_null",
+        "table": "TaskDeletionSmsIntents",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"NextSender\"",
+        "name": "TaskDeletionSmsIntents_NextSender_not_null",
+        "table": "TaskDeletionSmsIntents",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"OccurredAt\"",
+        "name": "CaseJournalRevisions_OccurredAt_not_null",
+        "table": "CaseJournalRevisions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"OperationId\"",
+        "name": "CaseJournalRevisions_OperationId_not_null",
+        "table": "CaseJournalRevisions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"ProcessId\"",
+        "name": "ContractTerminationRefundDetailsRequests_ProcessId_not_null",
+        "table": "ContractTerminationRefundDetailsRequests",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"RecipientUserId\"",
+        "name": "TaskDeletionSmsIntents_RecipientUserId_not_null",
+        "table": "TaskDeletionSmsIntents",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"ReconciliationVersionId\"",
+        "name": "ContractTerminationRefundDetai_ReconciliationVersionId_not_null",
+        "table": "ContractTerminationRefundDetailsRequests",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"RequestHash\"",
+        "name": "CaseJournalRevisions_RequestHash_not_null",
+        "table": "CaseJournalRevisions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"RequestedAtUtc\"",
+        "name": "ContractTerminationRefundDetailsRequest_RequestedAtUtc_not_null",
+        "table": "ContractTerminationRefundDetailsRequests",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"SearchText\"",
+        "name": "CaseJournalRevisions_SearchText_not_null",
+        "table": "CaseJournalRevisions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Status\"",
+        "name": "CaseJournalRevisions_Status_not_null",
+        "table": "CaseJournalRevisions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"TaskId\"",
+        "name": "ContractTerminationRefundDetailsRequests_TaskId_not_null",
+        "table": "ContractTerminationRefundDetailsRequests",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"TaskId\"",
+        "name": "TaskDeletionSmsIntents_TaskId_not_null",
+        "table": "TaskDeletionSmsIntents",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Version\"",
+        "name": "CaseJournalRevisions_Version_not_null",
+        "table": "CaseJournalRevisions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Version\"",
+        "name": "CaseYandexFolderBindings_Version_not_null",
+        "table": "CaseYandexFolderBindings",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "PRIMARY KEY (\"ClientCaseId\")",
+        "name": "PK_CaseYandexFolderBindings",
+        "table": "CaseYandexFolderBindings",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "PRIMARY KEY (\"Id\")",
+        "name": "PK_CaseJournalEntries",
+        "table": "CaseJournalEntries",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "PRIMARY KEY (\"Id\")",
+        "name": "PK_CaseJournalRevisions",
+        "table": "CaseJournalRevisions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "PRIMARY KEY (\"Id\")",
+        "name": "PK_TaskDeletionSmsIntents",
+        "table": "TaskDeletionSmsIntents",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "PRIMARY KEY (\"ProcessId\")",
+        "name": "PK_ContractTerminationRefundDetailsRequests",
+        "table": "ContractTerminationRefundDetailsRequests",
+        "validated": true
+      }
+    ],
+    "removed": []
+  },
+  "indexes": {
+    "added": [
+      {
+        "definition": "CREATE INDEX \"IX_CaseJournalRevisions_DocumentId\" ON public.\"CaseJournalRevisions\" USING btree (\"DocumentId\")",
+        "live": true,
+        "name": "IX_CaseJournalRevisions_DocumentId",
+        "ready": true,
+        "table": "CaseJournalRevisions",
+        "valid": true
+      },
+      {
+        "definition": "CREATE INDEX \"IX_ContractTerminationRefundDetailsRequests_ConfirmedDocumentId\" ON public.\"ContractTerminationRefundDetailsRequests\" USING btree (\"ConfirmedDocumentId\")",
+        "live": true,
+        "name": "IX_ContractTerminationRefundDetailsRequests_ConfirmedDocumentId",
+        "ready": true,
+        "table": "ContractTerminationRefundDetailsRequests",
+        "valid": true
+      },
+      {
+        "definition": "CREATE INDEX \"IX_ContractTerminationRefundDetailsRequests_ReconciliationVers~\" ON public.\"ContractTerminationRefundDetailsRequests\" USING btree (\"ReconciliationVersionId\")",
+        "live": true,
+        "name": "IX_ContractTerminationRefundDetailsRequests_ReconciliationVers~",
+        "ready": true,
+        "table": "ContractTerminationRefundDetailsRequests",
+        "valid": true
+      },
+      {
+        "definition": "CREATE INDEX \"IX_InternalChatMessages_CaseAtPublication_Id\" ON public.\"InternalChatMessages\" USING btree (\"CaseIdAtPublication\", \"Id\") WHERE (\"CaseIdAtPublication\" IS NOT NULL)",
+        "live": true,
+        "name": "IX_InternalChatMessages_CaseAtPublication_Id",
+        "ready": true,
+        "table": "InternalChatMessages",
+        "valid": true
+      },
+      {
+        "definition": "CREATE INDEX \"IX_TaskDeletionSmsIntents_Due\" ON public.\"TaskDeletionSmsIntents\" USING btree (\"CompletedAt\", \"BlockedAt\", \"NextAttemptAt\", \"Id\")",
+        "live": true,
+        "name": "IX_TaskDeletionSmsIntents_Due",
+        "ready": true,
+        "table": "TaskDeletionSmsIntents",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"IX_CaseJournalRevisions_EntryId_Version\" ON public.\"CaseJournalRevisions\" USING btree (\"EntryId\", \"Version\")",
+        "live": true,
+        "name": "IX_CaseJournalRevisions_EntryId_Version",
+        "ready": true,
+        "table": "CaseJournalRevisions",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"IX_CaseJournalRevisions_OperationId\" ON public.\"CaseJournalRevisions\" USING btree (\"OperationId\")",
+        "live": true,
+        "name": "IX_CaseJournalRevisions_OperationId",
+        "ready": true,
+        "table": "CaseJournalRevisions",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"IX_ContractTerminationRefundDetailsRequests_EscalationTaskId\" ON public.\"ContractTerminationRefundDetailsRequests\" USING btree (\"EscalationTaskId\")",
+        "live": true,
+        "name": "IX_ContractTerminationRefundDetailsRequests_EscalationTaskId",
+        "ready": true,
+        "table": "ContractTerminationRefundDetailsRequests",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"IX_ContractTerminationRefundDetailsRequests_TaskId\" ON public.\"ContractTerminationRefundDetailsRequests\" USING btree (\"TaskId\")",
+        "live": true,
+        "name": "IX_ContractTerminationRefundDetailsRequests_TaskId",
+        "ready": true,
+        "table": "ContractTerminationRefundDetailsRequests",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"IX_StorageCapacityReservations_SignatureSnapshotAttempt\" ON public.\"StorageCapacityReservations\" USING btree (\"SignatureSnapshotAttemptHash\") WHERE (\"SignatureSnapshotAttemptHash\" IS NOT NULL)",
+        "live": true,
+        "name": "IX_StorageCapacityReservations_SignatureSnapshotAttempt",
+        "ready": true,
+        "table": "StorageCapacityReservations",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"PK_CaseJournalEntries\" ON public.\"CaseJournalEntries\" USING btree (\"Id\")",
+        "live": true,
+        "name": "PK_CaseJournalEntries",
+        "ready": true,
+        "table": "CaseJournalEntries",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"PK_CaseJournalRevisions\" ON public.\"CaseJournalRevisions\" USING btree (\"Id\")",
+        "live": true,
+        "name": "PK_CaseJournalRevisions",
+        "ready": true,
+        "table": "CaseJournalRevisions",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"PK_CaseYandexFolderBindings\" ON public.\"CaseYandexFolderBindings\" USING btree (\"ClientCaseId\")",
+        "live": true,
+        "name": "PK_CaseYandexFolderBindings",
+        "ready": true,
+        "table": "CaseYandexFolderBindings",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"PK_ContractTerminationRefundDetailsRequests\" ON public.\"ContractTerminationRefundDetailsRequests\" USING btree (\"ProcessId\")",
+        "live": true,
+        "name": "PK_ContractTerminationRefundDetailsRequests",
+        "ready": true,
+        "table": "ContractTerminationRefundDetailsRequests",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"PK_TaskDeletionSmsIntents\" ON public.\"TaskDeletionSmsIntents\" USING btree (\"Id\")",
+        "live": true,
+        "name": "PK_TaskDeletionSmsIntents",
+        "ready": true,
+        "table": "TaskDeletionSmsIntents",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"UX_CaseJournalEntries_Case_Kind_Number\" ON public.\"CaseJournalEntries\" USING btree (\"ClientCaseId\", \"Kind\", \"NumberKey\")",
+        "live": true,
+        "name": "UX_CaseJournalEntries_Case_Kind_Number",
+        "ready": true,
+        "table": "CaseJournalEntries",
+        "valid": true
+      }
+    ],
+    "removed": []
+  },
+  "triggers": {
+    "added": [
+      {
+        "constraintDefinition": "FOREIGN KEY (\"ClientCaseId\") REFERENCES \"ClientCases\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_CaseJournalEntries_ClientCases_ClientCaseId",
+        "constraintReferencedTable": "ClientCases",
+        "constraintTable": "CaseJournalEntries",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER DELETE ON \"ClientCases\" FROM \"CaseJournalEntries\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_cascade_del\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "ClientCases"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"ClientCaseId\") REFERENCES \"ClientCases\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_CaseJournalEntries_ClientCases_ClientCaseId",
+        "constraintReferencedTable": "ClientCases",
+        "constraintTable": "CaseJournalEntries",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER UPDATE ON \"ClientCases\" FROM \"CaseJournalEntries\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_noaction_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "ClientCases"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"ClientCaseId\") REFERENCES \"ClientCases\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_CaseJournalEntries_ClientCases_ClientCaseId",
+        "constraintReferencedTable": "ClientCases",
+        "constraintTable": "CaseJournalEntries",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER INSERT ON \"CaseJournalEntries\" FROM \"ClientCases\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_ins\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "CaseJournalEntries"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"ClientCaseId\") REFERENCES \"ClientCases\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_CaseJournalEntries_ClientCases_ClientCaseId",
+        "constraintReferencedTable": "ClientCases",
+        "constraintTable": "CaseJournalEntries",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER UPDATE ON \"CaseJournalEntries\" FROM \"ClientCases\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "CaseJournalEntries"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"ClientCaseId\") REFERENCES \"ClientCases\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_CaseYandexFolderBindings_ClientCases_ClientCaseId",
+        "constraintReferencedTable": "ClientCases",
+        "constraintTable": "CaseYandexFolderBindings",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER DELETE ON \"ClientCases\" FROM \"CaseYandexFolderBindings\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_cascade_del\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "ClientCases"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"ClientCaseId\") REFERENCES \"ClientCases\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_CaseYandexFolderBindings_ClientCases_ClientCaseId",
+        "constraintReferencedTable": "ClientCases",
+        "constraintTable": "CaseYandexFolderBindings",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER UPDATE ON \"ClientCases\" FROM \"CaseYandexFolderBindings\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_noaction_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "ClientCases"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"ClientCaseId\") REFERENCES \"ClientCases\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_CaseYandexFolderBindings_ClientCases_ClientCaseId",
+        "constraintReferencedTable": "ClientCases",
+        "constraintTable": "CaseYandexFolderBindings",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER INSERT ON \"CaseYandexFolderBindings\" FROM \"ClientCases\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_ins\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "CaseYandexFolderBindings"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"ClientCaseId\") REFERENCES \"ClientCases\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_CaseYandexFolderBindings_ClientCases_ClientCaseId",
+        "constraintReferencedTable": "ClientCases",
+        "constraintTable": "CaseYandexFolderBindings",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER UPDATE ON \"CaseYandexFolderBindings\" FROM \"ClientCases\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "CaseYandexFolderBindings"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"ConfirmedDocumentId\") REFERENCES \"ClientCaseDocuments\"(\"Id\") ON DELETE RESTRICT",
+        "constraintName": "FK_ContractTerminationRefundDetailsRequests_ClientCaseDocument~",
+        "constraintReferencedTable": "ClientCaseDocuments",
+        "constraintTable": "ContractTerminationRefundDetailsRequests",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER DELETE ON \"ClientCaseDocuments\" FROM \"ContractTerminationRefundDetailsRequests\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_restrict_del\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "ClientCaseDocuments"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"ConfirmedDocumentId\") REFERENCES \"ClientCaseDocuments\"(\"Id\") ON DELETE RESTRICT",
+        "constraintName": "FK_ContractTerminationRefundDetailsRequests_ClientCaseDocument~",
+        "constraintReferencedTable": "ClientCaseDocuments",
+        "constraintTable": "ContractTerminationRefundDetailsRequests",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER UPDATE ON \"ClientCaseDocuments\" FROM \"ContractTerminationRefundDetailsRequests\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_noaction_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "ClientCaseDocuments"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"ConfirmedDocumentId\") REFERENCES \"ClientCaseDocuments\"(\"Id\") ON DELETE RESTRICT",
+        "constraintName": "FK_ContractTerminationRefundDetailsRequests_ClientCaseDocument~",
+        "constraintReferencedTable": "ClientCaseDocuments",
+        "constraintTable": "ContractTerminationRefundDetailsRequests",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER INSERT ON \"ContractTerminationRefundDetailsRequests\" FROM \"ClientCaseDocuments\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_ins\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "ContractTerminationRefundDetailsRequests"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"ConfirmedDocumentId\") REFERENCES \"ClientCaseDocuments\"(\"Id\") ON DELETE RESTRICT",
+        "constraintName": "FK_ContractTerminationRefundDetailsRequests_ClientCaseDocument~",
+        "constraintReferencedTable": "ClientCaseDocuments",
+        "constraintTable": "ContractTerminationRefundDetailsRequests",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER UPDATE ON \"ContractTerminationRefundDetailsRequests\" FROM \"ClientCaseDocuments\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "ContractTerminationRefundDetailsRequests"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"DocumentId\") REFERENCES \"ClientCaseDocuments\"(\"Id\") ON DELETE SET NULL",
+        "constraintName": "FK_CaseJournalRevisions_ClientCaseDocuments_DocumentId",
+        "constraintReferencedTable": "ClientCaseDocuments",
+        "constraintTable": "CaseJournalRevisions",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER DELETE ON \"ClientCaseDocuments\" FROM \"CaseJournalRevisions\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_setnull_del\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "ClientCaseDocuments"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"DocumentId\") REFERENCES \"ClientCaseDocuments\"(\"Id\") ON DELETE SET NULL",
+        "constraintName": "FK_CaseJournalRevisions_ClientCaseDocuments_DocumentId",
+        "constraintReferencedTable": "ClientCaseDocuments",
+        "constraintTable": "CaseJournalRevisions",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER UPDATE ON \"ClientCaseDocuments\" FROM \"CaseJournalRevisions\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_noaction_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "ClientCaseDocuments"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"DocumentId\") REFERENCES \"ClientCaseDocuments\"(\"Id\") ON DELETE SET NULL",
+        "constraintName": "FK_CaseJournalRevisions_ClientCaseDocuments_DocumentId",
+        "constraintReferencedTable": "ClientCaseDocuments",
+        "constraintTable": "CaseJournalRevisions",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER INSERT ON \"CaseJournalRevisions\" FROM \"ClientCaseDocuments\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_ins\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "CaseJournalRevisions"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"DocumentId\") REFERENCES \"ClientCaseDocuments\"(\"Id\") ON DELETE SET NULL",
+        "constraintName": "FK_CaseJournalRevisions_ClientCaseDocuments_DocumentId",
+        "constraintReferencedTable": "ClientCaseDocuments",
+        "constraintTable": "CaseJournalRevisions",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER UPDATE ON \"CaseJournalRevisions\" FROM \"ClientCaseDocuments\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "CaseJournalRevisions"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"EntryId\") REFERENCES \"CaseJournalEntries\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_CaseJournalRevisions_CaseJournalEntries_EntryId",
+        "constraintReferencedTable": "CaseJournalEntries",
+        "constraintTable": "CaseJournalRevisions",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER DELETE ON \"CaseJournalEntries\" FROM \"CaseJournalRevisions\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_cascade_del\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "CaseJournalEntries"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"EntryId\") REFERENCES \"CaseJournalEntries\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_CaseJournalRevisions_CaseJournalEntries_EntryId",
+        "constraintReferencedTable": "CaseJournalEntries",
+        "constraintTable": "CaseJournalRevisions",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER UPDATE ON \"CaseJournalEntries\" FROM \"CaseJournalRevisions\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_noaction_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "CaseJournalEntries"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"EntryId\") REFERENCES \"CaseJournalEntries\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_CaseJournalRevisions_CaseJournalEntries_EntryId",
+        "constraintReferencedTable": "CaseJournalEntries",
+        "constraintTable": "CaseJournalRevisions",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER INSERT ON \"CaseJournalRevisions\" FROM \"CaseJournalEntries\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_ins\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "CaseJournalRevisions"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"EntryId\") REFERENCES \"CaseJournalEntries\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_CaseJournalRevisions_CaseJournalEntries_EntryId",
+        "constraintReferencedTable": "CaseJournalEntries",
+        "constraintTable": "CaseJournalRevisions",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER UPDATE ON \"CaseJournalRevisions\" FROM \"CaseJournalEntries\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "CaseJournalRevisions"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"EscalationTaskId\") REFERENCES \"TaskJournalItems\"(\"Id\") ON DELETE RESTRICT",
+        "constraintName": "FK_ContractTerminationRefundDetailsRequests_TaskJournalItems_E~",
+        "constraintReferencedTable": "TaskJournalItems",
+        "constraintTable": "ContractTerminationRefundDetailsRequests",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER DELETE ON \"TaskJournalItems\" FROM \"ContractTerminationRefundDetailsRequests\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_restrict_del\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "TaskJournalItems"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"EscalationTaskId\") REFERENCES \"TaskJournalItems\"(\"Id\") ON DELETE RESTRICT",
+        "constraintName": "FK_ContractTerminationRefundDetailsRequests_TaskJournalItems_E~",
+        "constraintReferencedTable": "TaskJournalItems",
+        "constraintTable": "ContractTerminationRefundDetailsRequests",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER UPDATE ON \"TaskJournalItems\" FROM \"ContractTerminationRefundDetailsRequests\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_noaction_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "TaskJournalItems"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"EscalationTaskId\") REFERENCES \"TaskJournalItems\"(\"Id\") ON DELETE RESTRICT",
+        "constraintName": "FK_ContractTerminationRefundDetailsRequests_TaskJournalItems_E~",
+        "constraintReferencedTable": "TaskJournalItems",
+        "constraintTable": "ContractTerminationRefundDetailsRequests",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER INSERT ON \"ContractTerminationRefundDetailsRequests\" FROM \"TaskJournalItems\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_ins\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "ContractTerminationRefundDetailsRequests"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"EscalationTaskId\") REFERENCES \"TaskJournalItems\"(\"Id\") ON DELETE RESTRICT",
+        "constraintName": "FK_ContractTerminationRefundDetailsRequests_TaskJournalItems_E~",
+        "constraintReferencedTable": "TaskJournalItems",
+        "constraintTable": "ContractTerminationRefundDetailsRequests",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER UPDATE ON \"ContractTerminationRefundDetailsRequests\" FROM \"TaskJournalItems\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "ContractTerminationRefundDetailsRequests"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"ProcessId\") REFERENCES \"ContractTerminationProcesses\"(\"Id\") ON DELETE RESTRICT",
+        "constraintName": "FK_ContractTerminationRefundDetailsRequests_ContractTerminatio~",
+        "constraintReferencedTable": "ContractTerminationProcesses",
+        "constraintTable": "ContractTerminationRefundDetailsRequests",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER DELETE ON \"ContractTerminationProcesses\" FROM \"ContractTerminationRefundDetailsRequests\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_restrict_del\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "ContractTerminationProcesses"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"ProcessId\") REFERENCES \"ContractTerminationProcesses\"(\"Id\") ON DELETE RESTRICT",
+        "constraintName": "FK_ContractTerminationRefundDetailsRequests_ContractTerminatio~",
+        "constraintReferencedTable": "ContractTerminationProcesses",
+        "constraintTable": "ContractTerminationRefundDetailsRequests",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER UPDATE ON \"ContractTerminationProcesses\" FROM \"ContractTerminationRefundDetailsRequests\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_noaction_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "ContractTerminationProcesses"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"ProcessId\") REFERENCES \"ContractTerminationProcesses\"(\"Id\") ON DELETE RESTRICT",
+        "constraintName": "FK_ContractTerminationRefundDetailsRequests_ContractTerminatio~",
+        "constraintReferencedTable": "ContractTerminationProcesses",
+        "constraintTable": "ContractTerminationRefundDetailsRequests",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER INSERT ON \"ContractTerminationRefundDetailsRequests\" FROM \"ContractTerminationProcesses\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_ins\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "ContractTerminationRefundDetailsRequests"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"ProcessId\") REFERENCES \"ContractTerminationProcesses\"(\"Id\") ON DELETE RESTRICT",
+        "constraintName": "FK_ContractTerminationRefundDetailsRequests_ContractTerminatio~",
+        "constraintReferencedTable": "ContractTerminationProcesses",
+        "constraintTable": "ContractTerminationRefundDetailsRequests",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER UPDATE ON \"ContractTerminationRefundDetailsRequests\" FROM \"ContractTerminationProcesses\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "ContractTerminationRefundDetailsRequests"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"ReconciliationVersionId\") REFERENCES \"ContractTerminationReconciliationVersions\"(\"Id\") ON DELETE RESTRICT",
+        "constraintName": "FK_ContractTerminationRefundDetailsRequests_ContractTerminati~1",
+        "constraintReferencedTable": "ContractTerminationReconciliationVersions",
+        "constraintTable": "ContractTerminationRefundDetailsRequests",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER DELETE ON \"ContractTerminationReconciliationVersions\" FROM \"ContractTerminationRefundDetailsRequests\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_restrict_del\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "ContractTerminationReconciliationVersions"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"ReconciliationVersionId\") REFERENCES \"ContractTerminationReconciliationVersions\"(\"Id\") ON DELETE RESTRICT",
+        "constraintName": "FK_ContractTerminationRefundDetailsRequests_ContractTerminati~1",
+        "constraintReferencedTable": "ContractTerminationReconciliationVersions",
+        "constraintTable": "ContractTerminationRefundDetailsRequests",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER UPDATE ON \"ContractTerminationReconciliationVersions\" FROM \"ContractTerminationRefundDetailsRequests\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_noaction_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "ContractTerminationReconciliationVersions"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"ReconciliationVersionId\") REFERENCES \"ContractTerminationReconciliationVersions\"(\"Id\") ON DELETE RESTRICT",
+        "constraintName": "FK_ContractTerminationRefundDetailsRequests_ContractTerminati~1",
+        "constraintReferencedTable": "ContractTerminationReconciliationVersions",
+        "constraintTable": "ContractTerminationRefundDetailsRequests",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER INSERT ON \"ContractTerminationRefundDetailsRequests\" FROM \"ContractTerminationReconciliationVersions\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_ins\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "ContractTerminationRefundDetailsRequests"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"ReconciliationVersionId\") REFERENCES \"ContractTerminationReconciliationVersions\"(\"Id\") ON DELETE RESTRICT",
+        "constraintName": "FK_ContractTerminationRefundDetailsRequests_ContractTerminati~1",
+        "constraintReferencedTable": "ContractTerminationReconciliationVersions",
+        "constraintTable": "ContractTerminationRefundDetailsRequests",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER UPDATE ON \"ContractTerminationRefundDetailsRequests\" FROM \"ContractTerminationReconciliationVersions\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "ContractTerminationRefundDetailsRequests"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"TaskId\") REFERENCES \"TaskJournalItems\"(\"Id\") ON DELETE RESTRICT",
+        "constraintName": "FK_ContractTerminationRefundDetailsRequests_TaskJournalItems_T~",
+        "constraintReferencedTable": "TaskJournalItems",
+        "constraintTable": "ContractTerminationRefundDetailsRequests",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER DELETE ON \"TaskJournalItems\" FROM \"ContractTerminationRefundDetailsRequests\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_restrict_del\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "TaskJournalItems"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"TaskId\") REFERENCES \"TaskJournalItems\"(\"Id\") ON DELETE RESTRICT",
+        "constraintName": "FK_ContractTerminationRefundDetailsRequests_TaskJournalItems_T~",
+        "constraintReferencedTable": "TaskJournalItems",
+        "constraintTable": "ContractTerminationRefundDetailsRequests",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER UPDATE ON \"TaskJournalItems\" FROM \"ContractTerminationRefundDetailsRequests\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_noaction_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "TaskJournalItems"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"TaskId\") REFERENCES \"TaskJournalItems\"(\"Id\") ON DELETE RESTRICT",
+        "constraintName": "FK_ContractTerminationRefundDetailsRequests_TaskJournalItems_T~",
+        "constraintReferencedTable": "TaskJournalItems",
+        "constraintTable": "ContractTerminationRefundDetailsRequests",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER INSERT ON \"ContractTerminationRefundDetailsRequests\" FROM \"TaskJournalItems\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_ins\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "ContractTerminationRefundDetailsRequests"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"TaskId\") REFERENCES \"TaskJournalItems\"(\"Id\") ON DELETE RESTRICT",
+        "constraintName": "FK_ContractTerminationRefundDetailsRequests_TaskJournalItems_T~",
+        "constraintReferencedTable": "TaskJournalItems",
+        "constraintTable": "ContractTerminationRefundDetailsRequests",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER UPDATE ON \"ContractTerminationRefundDetailsRequests\" FROM \"TaskJournalItems\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "ContractTerminationRefundDetailsRequests"
+      }
+    ],
+    "removed": []
+  },
+  "routines": {
+    "added": [],
+    "removed": []
+  },
+  "sequences": {
+    "added": [
+      {
+        "cache": 1,
+        "cycle": false,
+        "increment": 1,
+        "max": 2147483647,
+        "min": 1,
+        "name": "CaseJournalEntries_Id_seq",
+        "start": 1,
+        "type": "integer"
+      },
+      {
+        "cache": 1,
+        "cycle": false,
+        "increment": 1,
+        "max": 2147483647,
+        "min": 1,
+        "name": "CaseJournalRevisions_Id_seq",
+        "start": 1,
+        "type": "integer"
+      }
+    ],
+    "removed": []
+  },
+  "policies": {
+    "added": [],
+    "removed": []
+  },
+  "types": {
+    "added": [
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "b",
+        "name": "_CaseJournalEntries",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "b",
+        "name": "_CaseJournalRevisions",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "b",
+        "name": "_CaseYandexFolderBindings",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "b",
+        "name": "_ContractTerminationRefundDetailsRequests",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "b",
+        "name": "_TaskDeletionSmsIntents",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "c",
+        "name": "CaseJournalEntries",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "c",
+        "name": "CaseJournalRevisions",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "c",
+        "name": "CaseYandexFolderBindings",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "c",
+        "name": "ContractTerminationRefundDetailsRequests",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "c",
+        "name": "TaskDeletionSmsIntents",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      }
+    ],
+    "removed": []
+  }
+}

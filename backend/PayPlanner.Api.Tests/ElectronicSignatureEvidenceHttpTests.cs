@@ -1,5 +1,7 @@
 using System.IO.Compression;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Abstractions;
@@ -8,6 +10,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using PayPlanner.Api.Controllers;
+using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Storage;
 using Xunit;
@@ -16,6 +19,130 @@ namespace PayPlanner.Api.Tests;
 
 public sealed partial class ElectronicSignatureServiceTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompletedEvidenceHttpRejectsMissingOrUnverifiedArtifactsBeforeReading(bool includeUnverified)
+    {
+        var reader = new EvidenceReader("valid") { Bytes = "%PDF-1.7 evidence"u8.ToArray() };
+        await using var fixture = await Fixture.CreateAsync(productStorageReader: reader);
+        var envelope = await fixture.Service.PrepareAsync(
+            fixture.Request(), new MemoryStream(reader.Bytes), "invoice.pdf", default);
+        envelope.Status = ElectronicSignatureEnvelopeStatuses.Completed;
+        if (includeUnverified)
+        {
+            var directory = Path.GetDirectoryName(envelope.SnapshotPath)!;
+            fixture.Db.ElectronicSignatureArtifacts.AddRange(
+                CreateEvidenceArtifact(envelope, Path.Combine(directory, "verified.sig"), reader.Bytes, "verified"),
+                CreateEvidenceArtifact(envelope, Path.Combine(directory, "pending.sig"), reader.Bytes, "pending"));
+        }
+        await fixture.Db.SaveChangesAsync();
+
+        var controller = new ElectronicSignaturesController(fixture.Db, fixture.Service, new ConfigurationBuilder().Build());
+        var result = Assert.IsType<BadRequestObjectResult>(await controller.DownloadEvidencePackage(envelope.PublicId, default));
+
+        Assert.Contains("проверенных криптографических артефактов",
+            JsonSerializer.SerializeToElement(result.Value).GetProperty("message").GetString());
+        Assert.Empty(reader.Bindings);
+        Assert.Empty(Directory.EnumerateFiles(fixture.Root, "*.zip", SearchOption.AllDirectories));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompletedEvidenceHttpChecksVerifiedArtifactBytes(bool tampered)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var envelope = await fixture.Service.PrepareAsync(
+            fixture.Request(), new MemoryStream("%PDF-1.7 evidence"u8.ToArray()), "invoice.pdf", default);
+        var signature = "synthetic signature"u8.ToArray();
+        var path = Path.Combine(Path.GetDirectoryName(envelope.SnapshotPath)!, "signature.sig");
+        fixture.Db.ElectronicSignatureArtifacts.Add(CreateEvidenceArtifact(envelope, path, signature, "verified"));
+        envelope.Status = ElectronicSignatureEnvelopeStatuses.Completed;
+        await fixture.Db.SaveChangesAsync();
+        await File.WriteAllBytesAsync(path, tampered ? "incorrect signature"u8.ToArray() : signature);
+
+        var controller = new ElectronicSignaturesController(fixture.Db, fixture.Service, new ConfigurationBuilder().Build());
+        var result = await controller.DownloadEvidencePackage(envelope.PublicId, default);
+        if (tampered)
+        {
+            var error = Assert.IsType<BadRequestObjectResult>(result);
+            Assert.Contains("Контрольная сумма файла artifacts/001-signature.sig",
+                JsonSerializer.SerializeToElement(error.Value).GetProperty("message").GetString());
+        }
+        else
+        {
+            var file = Assert.IsType<FileStreamResult>(result);
+            Assert.Equal("application/zip", file.ContentType);
+            await using var stream = file.FileStream;
+            using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
+            var entry = Assert.Single(archive.Entries, item => item.FullName == "artifacts/001-signature.sig");
+            await using var entryStream = entry.Open();
+            using var copy = new MemoryStream();
+            await entryStream.CopyToAsync(copy);
+            Assert.Equal(signature, copy.ToArray());
+        }
+
+        Assert.Empty(Directory.EnumerateFiles(fixture.Root, "*.zip", SearchOption.AllDirectories));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompletedEvidenceHttpChecksArtifactSignerBelongsToEnvelope(bool foreignSigner)
+    {
+        var reader = new EvidenceReader("valid") { Bytes = "%PDF-1.7 owned evidence"u8.ToArray() };
+        await using var fixture = await Fixture.CreateAsync(productStorageReader: reader);
+        using var input = new MemoryStream(reader.Bytes);
+        using var differentVersionInput = new MemoryStream(reader.Bytes);
+        var envelope = await fixture.Service.PrepareAsync(fixture.Request(), input, "invoice.pdf", default);
+        var differentVersion = await fixture.Service.PrepareAsync(fixture.Request(version: 2), differentVersionInput, "invoice.pdf", default);
+        Assert.NotEqual(envelope.Id, differentVersion.Id);
+        var artifact = CreateEvidenceArtifact(
+            envelope, Path.Combine(Path.GetDirectoryName(envelope.SnapshotPath)!, "signature.sig"), reader.Bytes, "verified");
+        var signerEnvelope = foreignSigner ? differentVersion : envelope;
+        artifact.SignerId = Assert.Single(signerEnvelope.Signers, item => item.Order == 1).Id;
+        fixture.Db.ElectronicSignatureArtifacts.Add(artifact);
+        envelope.Status = ElectronicSignatureEnvelopeStatuses.Completed;
+        await fixture.Db.SaveChangesAsync();
+
+        var controller = new ElectronicSignaturesController(fixture.Db, fixture.Service, new ConfigurationBuilder().Build());
+        var result = await controller.DownloadEvidencePackage(envelope.PublicId, default);
+        if (foreignSigner)
+        {
+            var error = Assert.IsType<BadRequestObjectResult>(result);
+            Assert.Contains("связь артефакта с подписантом этой версии",
+                JsonSerializer.SerializeToElement(error.Value).GetProperty("message").GetString());
+            Assert.Empty(reader.Bindings);
+        }
+        else
+        {
+            var package = Assert.IsType<FileStreamResult>(result);
+            await using var stream = package.FileStream;
+            using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
+            var entry = Assert.Single(archive.Entries, item => item.FullName == "artifacts/001-signature.sig");
+            await using var entryStream = entry.Open();
+            using var written = new MemoryStream();
+            await entryStream.CopyToAsync(written);
+            Assert.Equal(reader.Bytes, written.ToArray());
+            Assert.Equal(2, reader.Bindings.Count);
+        }
+
+        Assert.Empty(Directory.EnumerateFiles(fixture.Root, "*.zip", SearchOption.AllDirectories));
+    }
+
+    private static ElectronicSignatureArtifact CreateEvidenceArtifact(
+        ElectronicSignatureEnvelope envelope, string path, byte[] bytes, string verificationStatus) => new()
+        {
+            EnvelopeId = envelope.Id,
+            ArtifactType = "detached-signature",
+            StoragePath = path,
+            FileName = Path.GetFileName(path),
+            SizeBytes = bytes.Length,
+            ChecksumSha256 = Convert.ToHexString(SHA256.HashData(bytes)),
+            VerificationStatus = verificationStatus
+        };
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

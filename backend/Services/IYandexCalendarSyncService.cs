@@ -15,6 +15,12 @@ public interface IYandexCalendarSyncService
     Task<bool> ResolvePendingChangeAsync(int userId, int proposalId, bool accept, DateTime crmVersion, CancellationToken ct);
     Task<YandexCalendarSchedulerRunResult> SyncDueConnectionsAsync(int batchSize, CancellationToken cancellationToken = default);
     Task SyncTaskForConnectedUsersAsync(int taskId, CancellationToken cancellationToken = default);
+    async Task<CalendarTaskDispatchFailureKind?> DispatchTaskForConnectedUsersAsync(int taskId, CancellationToken cancellationToken = default)
+    {
+        await SyncTaskForConnectedUsersAsync(taskId, cancellationToken);
+        return null;
+    }
+
     Task DeleteTaskForConnectedUsersAsync(int taskId, CancellationToken cancellationToken = default);
     Task CleanupDeletedUserAsync(int userId, int actorUserId, CancellationToken cancellationToken = default);
 }

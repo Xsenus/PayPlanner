@@ -55,10 +55,23 @@ export function createChatReadLifecycle(page, isOwnedRead, timeoutMs) {
 // Hard reload and browser close end every API read, including the notification
 // inbox. Wait for their response bodies as well as the chat's own status reads.
 // This helper is serialized into the same minimal Playwright CLI session.
-export async function drainChatNavigationReads(chatReads, apiReads) {
-  await Promise.all([chatReads.drain(), apiReads.drain()]);
-  if (chatReads.snapshot().failed !== 0) throw new Error('An owned chat read failed before navigation.');
-  if (apiReads.snapshot().failed !== 0) throw new Error('An owned API read failed before navigation.');
+export async function drainChatNavigationReads(chatReads, apiReads, page) {
+  // A completed response can cause React to queue another read. Observing the
+  // first empty set alone leaves that request exposed to reload or navigation.
+  const deadline = Date.now() + 20000;
+  for (;;) {
+    await Promise.all([chatReads.drain(), apiReads.drain()]);
+    if (chatReads.snapshot().failed !== 0) throw new Error('An owned chat read failed before navigation.');
+    if (apiReads.snapshot().failed !== 0) throw new Error('An owned API read failed before navigation.');
+    const before = apiReads.snapshot();
+    if (before.pending === 0 && chatReads.snapshot().pending === 0) {
+      if (page) await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))));
+      const after = apiReads.snapshot();
+      if (after.started === before.started && after.pending === 0 && after.failed === 0
+        && chatReads.snapshot().pending === 0 && chatReads.snapshot().failed === 0) return;
+    }
+    if (Date.now() >= deadline) throw new Error('Owned API reads stayed active before navigation.');
+  }
 }
 
 // Serialized into Playwright CLI's minimal VM, which has Date but no performance.

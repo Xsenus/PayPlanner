@@ -68,6 +68,7 @@ public sealed class VerifiedStorageReadLoadTests(ITestOutputHelper output)
                 Enabled = true,
                 DefaultPolicy = new() { WriteProviders = ["local"], ReadProviders = ["local"] }
             });
+            using var anonymousProbe = LinuxLocalCopy.TryOpenPrivateSpool(Path.GetTempPath());
             var allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
             var elapsed = Stopwatch.StartNew();
             await Task.WhenAll(ids.Select(async id =>
@@ -81,8 +82,15 @@ public sealed class VerifiedStorageReadLoadTests(ITestOutputHelper output)
                 Assert.Equal(size, file.Length);
                 Assert.Equal(size, read.SizeBytes);
                 Assert.Equal(hash, read.Sha256);
-                Assert.StartsWith(Path.Combine(Path.GetTempPath(), $"pp_verified_read_{id:N}_"), file.Name);
-                Assert.True(File.Exists(file.Name));
+                if (anonymousProbe is null)
+                {
+                    Assert.StartsWith(Path.Combine(Path.GetTempPath(), $"pp_verified_read_{id:N}_"), file.Name);
+                    Assert.True(File.Exists(file.Name));
+                }
+                else
+                {
+                    Assert.Empty(Directory.EnumerateFiles(Path.GetTempPath(), $"pp_verified_read_{id:N}_*.tmp"));
+                }
                 using var receivedHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 var buffer = new byte[81920];
                 long received = 0;

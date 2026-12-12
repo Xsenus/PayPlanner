@@ -34,13 +34,28 @@ function splitAmountInKopecks(input: string) {
   return Number.isSafeInteger(kopecks) ? kopecks : 0;
 }
 
-export function ContractTerminationRefundPanel({
+export function ContractTerminationRefundPanel(props: Props) {
+  return <RefundForm key={JSON.stringify([props.contractId, props.revision])} {...props} />;
+}
+
+function RefundForm({
   contractId, owner, revision, disabled, canSendFinalAct, canReadFinalSignature, canRecordFinalSignature, mode = 'refund', onRequest,
 }: Props) {
   const [refund, setRefund] = useState<ContractTerminationRefund>();
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [choosingProof, setChoosingProof] = useState(false);
+  const detailsAction = useRef<AbortController | null>(null);
+  const [savingDetails, setSavingDetails] = useState(false);
+  useEffect(() => {
+    setSavingDetails(false);
+    setProof(undefined);
+    setChoosingProof(false);
+    return () => {
+      detailsAction.current?.abort();
+      detailsAction.current = null;
+    };
+  }, [contractId, revision, owner]);
   const [proof, setProof] = useState<ContractTerminationConfirmation>();
   const [moneyAccountId, setMoneyAccountId] = useState(0);
   const [assigneeId, setAssigneeId] = useState(0);
@@ -118,7 +133,35 @@ export function ContractTerminationRefundPanel({
       confirmedConsent,
       ...(remainderMode === 'offset' && target ? { targetContractId: target.contractId, targetInvoicePaymentId: target.invoicePaymentId } : {}),
     } : null;
-  const canRequest = Boolean(offer && proof && offer.bankAccounts.some(item => item.id === moneyAccountId)
+  const details = refund?.detailsRequest;
+  const selectedProof = details ? details.confirmation : proof;
+  const editDetails = async (confirm: boolean) => {
+    if (!owner.isCurrent() || disabled || !offer || detailsAction.current || loadingTargets) return;
+    if (confirm && (!proof || !details?.canConfirm || proof.caseId !== details.caseId)) return;
+    const controller = new AbortController();
+    detailsAction.current = controller;
+    const current = () => !controller.signal.aborted && owner.isCurrent() && detailsAction.current === controller;
+    setSavingDetails(true);
+    try {
+      const result = confirm && details && proof
+        ? await apiService.confirmRefundDetails(contractId, {
+          version: offer.version, taskId: details.taskId, documentId: proof.id, documentVersion: proof.version,
+        }, controller.signal)
+        : await apiService.requestRefundDetails(contractId, offer.version, controller.signal);
+      if (!current()) return;
+      setRefund(value => value?.offer?.version === offer.version ? { ...value, detailsRequest: result } : value);
+      setProof(undefined);
+      setChoosingProof(false);
+    } catch (failure) {
+      if (current()) setError(extractDisplayErrorMessage(failure, 'Не удалось проверить запрос реквизитов. Обновите состояние возврата.'));
+    } finally {
+      if (current()) {
+        detailsAction.current = null;
+        setSavingDetails(false);
+      }
+    }
+  };
+  const canRequest = Boolean(offer && selectedProof && !savingDetails && offer.bankAccounts.some(item => item.id === moneyAccountId)
     && offer.accountants.some(item => item.id === assigneeId) && recipientName.trim().length >= 4
     && /^[0-9]{20}$/.test(recipientAccount.replace(/\s/g, '')) && (!dueDate || dueDate >= offer.earliestDueDate)
     && (!offer.hasBalanceCredit || replaceBalanceCredit) && (!isSplit || split));
@@ -152,7 +195,7 @@ export function ContractTerminationRefundPanel({
               contractId={contractId} owner={owner} disabled={disabled} canSend={canSendFinalAct} canRecord={canRecordFinalSignature} />}
           </> : null}
       </> : null}
-      {offer && onRequest ? <fieldset disabled={disabled || Boolean(error)} className="grid gap-2">
+      {offer && onRequest ? <fieldset disabled={disabled || savingDetails || Boolean(error)} className="grid gap-2">
         <legend>{isSplit ? 'Переплата' : 'К возврату'} {money(offer.amount)}</legend>
         {offer.hasBalanceCredit ? <p>В черновике уже выбрано зачисление на баланс или зачёт по другому договору.</p> : null}
         <label className="grid gap-1">Счёт компании для списания
@@ -167,10 +210,30 @@ export function ContractTerminationRefundPanel({
             {offer.accountants.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
         </label>
-        {proof ? <p>{proof.fileName}</p> : null}
-        <button type="button" className={action + ' justify-self-start'}
-          onClick={() => setChoosingProof(value => !value)}>Выбрать документ с реквизитами</button>
-        {choosingProof ? <ContractTerminationEvidencePicker contractId={contractId} owner={owner} readCases={readCases}
+        {!details && !offer.hasBalanceCredit && !proof ? <div>
+          <button type="button" className={action} disabled={loadingTargets}
+            onClick={() => void editDetails(false)}>Создать задачу на получение реквизитов</button>
+          <p className="text-sm text-slate-600">CRM назначит задачу сотруднику. Письмо клиенту нужно отправить самостоятельно.</p>
+        </div> : null}
+        {details ? <div className="rounded border border-slate-200 bg-slate-50 p-3">
+          <p>Запрос реквизитов № {details.taskId} · дело № {details.caseId} · {details.assignee} · срок {toRuDate(details.dueAtUtc)}</p>
+          {details.confirmation ? <p>Реквизиты подтверждены документом «{details.confirmation.fileName}».</p> : <>
+            <p className="my-2">{details.letter}</p>
+            {details.suggestBalanceCredit ? <p>Прошло пять дней. Зачисление на баланс возможно только с письменного согласия клиента.</p> : null}
+            {!details.canConfirm ? <p>Подтвердить документ может исполнитель задачи.</p> : null}
+            <button type="button" className={action} onClick={() => {
+              setRefund(undefined); setProof(undefined); setAttempt(value => value + 1);
+            }}>Проверить подтверждение</button>
+          </>}
+        </div> : null}
+        {proof && !details?.confirmation ? <p>{proof.fileName}</p> : null}
+        {!details || details.canConfirm ? <button type="button" className={action + ' justify-self-start'}
+          onClick={() => setChoosingProof(value => !value)}>Выбрать документ с реквизитами</button> : null}
+        {details?.canConfirm && proof && proof.caseId !== details.caseId
+          ? <p role="alert">Выберите документ из дела № {details.caseId}, указанного в задаче.</p> : null}
+        {details?.canConfirm && proof && proof.caseId === details.caseId ? <button type="button" className={action + ' justify-self-start'}
+          disabled={loadingTargets} onClick={() => void editDetails(true)}>Подтвердить реквизиты по документу</button> : null}
+        {choosingProof && (!details || details.canConfirm) ? <ContractTerminationEvidencePicker contractId={contractId} owner={owner} readCases={readCases}
           onSelect={item => { setProof(item); setChoosingProof(false); }} onClose={() => setChoosingProof(false)} /> : null}
         <label className="grid gap-1">Получатель по документу
           <input className={field} maxLength={160} value={recipientName} onChange={event => setRecipientName(event.target.value)} />
@@ -222,15 +285,15 @@ export function ContractTerminationRefundPanel({
           </label>
         </> : null}
         <button type="button" className={action + ' justify-self-start'} disabled={!canRequest} onClick={() => {
-          if (!proof || !canRequest) return;
+          if (!selectedProof || !canRequest) return;
           onRequest({
             reconciliationVersionId: offer.reconciliationVersionId,
             signatureExceptionId: offer.signatureExceptionId,
             version: offer.version,
             moneyAccountId,
             assigneeId,
-            detailsDocumentId: proof.id,
-            detailsDocumentVersion: proof.version,
+            detailsDocumentId: selectedProof.id,
+            detailsDocumentVersion: selectedProof.version,
             recipientName: recipientName.trim(),
             recipientAccount,
             dueDate: dueDate || undefined,

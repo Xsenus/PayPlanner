@@ -134,6 +134,9 @@ public sealed class StorageOperationProcessor(
         if (operation is null) return StorageOperationStatuses.Running;
         var now = timeProvider.GetUtcNow().UtcDateTime;
         operation.AttemptCount++;
+        if (operation.OperationType == StorageOperationTypes.ReplicateCaseFolder)
+            return await ProcessCaseFolderReplicaAsync(operation, settings, cancellationToken);
+
         var operationSnapshot = db.Entry(operation).CurrentValues.Clone();
         var repairSnapshots = operation.StorageObjectGeneration is not null
             ? operation.StorageObjectGeneration.Replicas.Select(r => (Replica: r, Values: db.Entry(r).CurrentValues.Clone())).ToArray()
@@ -181,6 +184,11 @@ public sealed class StorageOperationProcessor(
             {
                 return await CompleteFailureAsync(operation, payloadError!, settings, now, cancellationToken, permanent: true);
             }
+            if (CaseFolderReplicaPlan.IsScopedLocator(payload!.TargetLocator)
+                || CaseFolderReplicaPlan.IsScopedLocator(payload.SourceLocator)
+                || CaseFolderReplicaPlan.IsScopedLocator(payload.OriginalTargetLocator))
+                return await CompleteFailureAsync(operation, "A case folder locator requires its scoped copy operation.",
+                    settings, now, cancellationToken, permanent: true);
             if (string.IsNullOrWhiteSpace(operation.ProviderKey) || !providers.TryGet(operation.ProviderKey, out var target))
             {
                 return await CompleteFailureAsync(operation, "Target provider is not registered.", settings, now, cancellationToken);
@@ -669,6 +677,161 @@ public sealed class StorageOperationProcessor(
 
     private static bool IsVerifiedCopy(StorageOperation operation)
         => TryReadPayload(operation, out var payload, out _) && RequiresVerifiedCopy(operation, payload!);
+
+    private async Task<string> ProcessCaseFolderReplicaAsync(StorageOperation operation, StorageOrchestrationOptions settings, CancellationToken ct)
+    {
+        var plan = CaseFolderReplicaPlan.Parse(operation);
+        if (plan is null)
+            return await WaitForCaseFolderReplicaAsync(operation, true, "Bound replica plan cannot be verified.", ct);
+        if (!providers.TryGet("yandex-disk", out var provider) || provider is not YandexDiskStorageProvider yandex
+            || providerHealth?.CanAttempt("yandex-disk") == false)
+            return await WaitForCaseFolderReplicaAsync(operation, plan.MayHaveDispatched, "Bound replica provider is unavailable.", ct);
+
+        await using var renewal = contextFactory is null ? null
+            : new StorageOperationLeaseScope(contextFactory, operation, timeProvider,
+                TimeSpan.FromSeconds(Math.Clamp(settings.WorkerLeaseSeconds, 15, 3600)), ct);
+        var ioToken = renewal?.Token ?? ct;
+        var child = CaseFolderReplicaPlan.FileName(operation.Id);
+        try
+        {
+            if (!await HasCaseFolderCopyAuthorityAsync(operation, plan, pin: false, ioToken))
+                return await WaitForCaseFolderReplicaAsync(operation, plan.MayHaveDispatched, "Bound replica authority changed.", ct);
+
+            if (!plan.MayHaveDispatched)
+            {
+                if (!providers.TryGet("local", out var local))
+                    return await WaitForCaseFolderReplicaAsync(operation, false, "Original storage is unavailable.", ct);
+                await using var read = await local.OpenReadAsync(plan.SourceLocator, ioToken);
+                if (read.Status != StorageOperationStatus.Succeeded || read.Content is null)
+                    return await WaitForCaseFolderReplicaAsync(operation, false, "Original bytes cannot be read.", ct);
+                await using var staged = await VerifyRepairSourceAsync(read, operation.StorageObjectGeneration!, operation.Id, ioToken);
+                if (staged is null)
+                    return await WaitForCaseFolderReplicaAsync(operation, false, "Original bytes do not match the generation.", ct);
+
+                await yandex.PutCaseFolderReplicaAsync(plan.Location, child, staged, operation.StorageObject.ContentType, async token =>
+                {
+                    var dispatched = plan with { MayHaveDispatched = true };
+                    if (!await SealCaseFolderDispatchAsync(operation, plan, dispatched, token)) return false;
+                    plan = dispatched;
+                    return true;
+                }, ioToken);
+            }
+
+            // Once dispatch may have happened, only the exact scoped read can settle the copy.
+            if (await HasCaseFolderCopyAuthorityAsync(operation, plan, pin: false, ioToken)
+                && await yandex.VerifyCaseFolderReplicaAsync(plan.Location, child, plan.SizeBytes, plan.Sha256, ioToken))
+            {
+                if (renewal is not null) await renewal.StopAsync();
+                if (renewal?.LeaseLost == true) return StorageOperationStatuses.Running;
+                if (await CompleteCaseFolderReplicaAsync(operation, plan, ct)) return StorageOperationStatuses.Succeeded;
+            }
+            return await WaitForCaseFolderReplicaAsync(operation, true, "Bound replica has no current byte verification.", ct);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && renewal?.LeaseLost == true)
+        {
+            return StorageOperationStatuses.Running;
+        }
+        catch (Exception error) when (error is YandexDiskOperationException or HttpRequestException or IOException or JsonException
+            || error is OperationCanceledException && !ct.IsCancellationRequested)
+        {
+            return await WaitForCaseFolderReplicaAsync(operation, plan.MayHaveDispatched, "Bound replica could not be confirmed.", ct);
+        }
+    }
+
+    private async Task<bool> HasCaseFolderCopyAuthorityAsync(StorageOperation operation, CaseFolderReplicaPlan plan, bool pin, CancellationToken ct)
+    {
+        if (operation.StorageObjectGeneration is not { } generation || generation.SizeBytes != plan.SizeBytes || generation.Sha256 != plan.Sha256
+            || options.CurrentValue.ProviderConnections.GetValueOrDefault("yandex-disk")?.Trim() != plan.Location.ConnectionId)
+            return false;
+        var lease = RepairLeaseQuery(operation);
+        if (pin ? await lease.ExecuteUpdateAsync(s => s.SetProperty(o => o.LeaseOwner, o => o.LeaseOwner), ct) != 1 : !await lease.AnyAsync(ct))
+            return false;
+        if (!await CaseDocumentUploadAuthorization.CanPublishAsync(db, plan.ActorId, plan.CaseId, ct, pin)
+            || await CaseDocumentUploadRetirementService.IsRetiredAsync(db, plan.CaseId, plan.ActorId, plan.UploadKey, ct))
+            return false;
+
+        var target = plan.GetTarget();
+        var binding = target.CurrentBinding(db, plan.CaseId);
+        if (pin ? await binding.ExecuteUpdateAsync(s => s.SetProperty(b => b.Version, b => b.Version), ct) != 1 : !await binding.AnyAsync(ct))
+            return false;
+
+        var owner = $"upload:case:{plan.CaseId}:{plan.ActorId}:{plan.UploadKey:N}";
+        var catalog = db.StorageObjects.Where(item => item.Id == operation.StorageObjectId && item.DataClass == "case-document"
+            && item.OwnerType == "case-document" && item.OwnerId == owner && !item.IsDeleted && !item.Tombstones.Any()
+            && item.CurrentGeneration == generation.Generation && item.Generations.Any(g => g.Id == generation.Id
+                && g.SizeBytes == plan.SizeBytes && g.Sha256 == plan.Sha256 && g.CreatedByUserId == plan.ActorId
+                && g.Replicas.Any(r => r.ProviderKey == "local" && r.ConnectionId == null && r.Locator == plan.SourceLocator
+                    && r.Status == StorageReplicaStatuses.Available && r.SizeBytes == plan.SizeBytes && r.Sha256 == plan.Sha256)
+                && g.Replicas.Any(r => r.ProviderKey == "yandex-disk" && r.ConnectionId == plan.Location.ConnectionId
+                    && r.Locator == plan.TargetLocator && r.Status == StorageReplicaStatuses.Pending
+                    && r.SizeBytes == plan.SizeBytes && r.Sha256 == plan.Sha256)));
+        if (pin ? await catalog.ExecuteUpdateAsync(s => s.SetProperty(o => o.Version, o => o.Version), ct) != 1 : !await catalog.AnyAsync(ct))
+            return false;
+
+        var uploadKey = $"case-document:{plan.CaseId}:{plan.ActorId}:{plan.UploadKey:N}";
+        var reservationKey = StorageObjectService.GetCapacityReservationKey(uploadKey);
+        var resourceKey = StorageCapacityAdmission.ResourceKey("yandex-disk", plan.Location.ConnectionId);
+        var capacityGroup = YandexDiskStorageProvider.CapacityGroupId(plan.Location.AccountUid);
+        var capacityReceipt = db.StorageCapacityReservations.Where(r => r.IdempotencyKey == reservationKey
+            && r.ResourceKey == resourceKey && r.GroupId == capacityGroup && r.ObjectId == operation.StorageObjectId
+            && r.Status == StorageCapacityReservationStatuses.Released && r.ReleasedAt != null && r.Bytes == plan.SizeBytes);
+        if (pin ? await capacityReceipt.ExecuteUpdateAsync(s => s.SetProperty(r => r.GroupId, r => r.GroupId), ct) != 1
+                : !await capacityReceipt.AnyAsync(ct)) return false;
+
+        var commitKey = StorageObjectService.GetCommitOperationKey(uploadKey);
+        var commit = await db.StorageOperations.AsNoTracking().Where(o => o.IdempotencyKey == commitKey && o.OperationType == "commit"
+            && o.Status == StorageOperationStatuses.Succeeded && o.StorageObjectId == operation.StorageObjectId && o.StorageObjectGenerationId == generation.Id)
+            .Select(o => o.PayloadJson).SingleOrDefaultAsync(ct);
+        var intent = ManagedCaseDocumentUploadService.ParseIntent(commit);
+        return ManagedCaseDocumentUploadService.IsValidResumeIntent(intent) && intent is { DocumentId: null, Generation: null }
+            && intent.CaseId == plan.CaseId && intent.ActorId == plan.ActorId && intent.UploadKey == plan.UploadKey
+            && intent.SizeBytes == plan.SizeBytes && intent.Sha256 == plan.Sha256 && intent.CaseFolder == target;
+    }
+
+    private async Task<bool> SealCaseFolderDispatchAsync(StorageOperation operation, CaseFolderReplicaPlan current, CaseFolderReplicaPlan dispatched, CancellationToken ct)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        if (!await HasCaseFolderCopyAuthorityAsync(operation, current, pin: true, ct)) return false;
+        var json = JsonSerializer.Serialize(dispatched, JsonOptions);
+        if (await RepairLeaseQuery(operation).ExecuteUpdateAsync(s => s.SetProperty(o => o.PayloadJson, json), ct) != 1) return false;
+        await transaction.CommitAsync(ct);
+        operation.PayloadJson = json;
+        return true;
+    }
+
+    private async Task<bool> CompleteCaseFolderReplicaAsync(StorageOperation operation, CaseFolderReplicaPlan plan, CancellationToken ct)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        if (!plan.MayHaveDispatched || !await HasCaseFolderCopyAuthorityAsync(operation, plan, pin: true, ct)) return false;
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        if (await db.StorageReplicas.Where(r => r.StorageObjectGenerationId == operation.StorageObjectGenerationId
+            && r.ProviderKey == "yandex-disk" && r.ConnectionId == plan.Location.ConnectionId && r.Locator == plan.TargetLocator
+            && r.Status == StorageReplicaStatuses.Pending && r.SizeBytes == plan.SizeBytes && r.Sha256 == plan.Sha256)
+            .ExecuteUpdateAsync(s => s.SetProperty(r => r.Status, StorageReplicaStatuses.Available)
+                .SetProperty(r => r.LastVerifiedAt, now).SetProperty(r => r.LastError, (string?)null).SetProperty(r => r.UpdatedAt, now), ct) != 1)
+            return false;
+        if (await RepairLeaseQuery(operation).ExecuteUpdateAsync(s => s.SetProperty(o => o.Status, StorageOperationStatuses.Succeeded)
+            .SetProperty(o => o.AttemptCount, operation.AttemptCount).SetProperty(o => o.CompletedAt, now)
+            .SetProperty(o => o.LastError, (string?)null).SetProperty(o => o.NextAttemptAt, (DateTime?)null)
+            .SetProperty(o => o.LeaseOwner, (string?)null).SetProperty(o => o.LeaseExpiresAt, (DateTime?)null)
+            .SetProperty(o => o.UpdatedAt, now), ct) != 1) return false;
+        await StorageCapacityAdmission.AdvanceEpochAsync(db, ct);
+        await transaction.CommitAsync(ct);
+        return true;
+    }
+
+    private async Task<string> WaitForCaseFolderReplicaAsync(StorageOperation operation, bool mayHaveDispatched, string error, CancellationToken ct)
+    {
+        // Both waiting states keep the source and the outstanding capacity debt.
+        var status = mayHaveDispatched ? StorageOperationStatuses.Unknown : StorageOperationStatuses.Failed;
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var next = now.Add(ComputeRetryDelay(operation.Id, operation.AttemptCount));
+        var changed = await RepairLeaseQuery(operation).ExecuteUpdateAsync(s => s.SetProperty(o => o.Status, status)
+            .SetProperty(o => o.AttemptCount, operation.AttemptCount).SetProperty(o => o.LastError, error).SetProperty(o => o.NextAttemptAt, next)
+            .SetProperty(o => o.LeaseOwner, (string?)null).SetProperty(o => o.LeaseExpiresAt, (DateTime?)null)
+            .SetProperty(o => o.UpdatedAt, now), ct);
+        return changed == 1 ? status : StorageOperationStatuses.Running;
+    }
 
     private static async Task<bool> VerifyTargetBytesAsync(IStorageProvider target, string locator,
         StorageObjectGeneration generation, CancellationToken ct)

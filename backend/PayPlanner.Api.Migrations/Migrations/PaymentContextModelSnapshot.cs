@@ -1436,6 +1436,148 @@ namespace PayPlanner.Api.Migrations
                     b.ToTable("CaseDocumentUploadRetirements");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.CaseJournalEntry", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ClientCaseId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("CurrentVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("NumberKey")
+                        .HasMaxLength(80)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ClientCaseId", "Kind", "NumberKey")
+                        .IsUnique()
+                        .HasDatabaseName("UX_CaseJournalEntries_Case_Kind_Number");
+
+                    b.ToTable("CaseJournalEntries");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.CaseJournalRevision", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Action")
+                        .HasMaxLength(300)
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal?>("Amount")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("AuthorId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("AuthorName")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal?>("Balance")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Correspondent")
+                        .HasMaxLength(250)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Debtor")
+                        .HasMaxLength(250)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Department")
+                        .HasMaxLength(300)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Direction")
+                        .HasMaxLength(12)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("DocumentId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("EntryId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ItemType")
+                        .HasMaxLength(12)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(1000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("OccurredAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Officer")
+                        .HasMaxLength(250)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("OperationId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ProceedingNumber")
+                        .HasMaxLength(80)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RequestHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SearchText")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Subject")
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TrackingNumber")
+                        .HasMaxLength(14)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DocumentId");
+
+                    b.HasIndex("OperationId")
+                        .IsUnique();
+
+                    b.HasIndex("EntryId", "Version")
+                        .IsUnique();
+
+                    b.ToTable("CaseJournalRevisions");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.CasePositionTemplate", b =>
                 {
                     b.Property<int>("Id")
@@ -1488,6 +1630,35 @@ namespace PayPlanner.Api.Migrations
                     b.HasIndex("OwnerUserId", "IsArchived", "Title");
 
                     b.ToTable("CasePositionTemplates");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.CaseYandexFolderBinding", b =>
+                {
+                    b.Property<int>("ClientCaseId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("AccountUid")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ConnectionId")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("FolderPath")
+                        .IsRequired()
+                        .HasMaxLength(2048)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ClientCaseId");
+
+                    b.ToTable("CaseYandexFolderBindings");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.CashInventory", b =>
@@ -5675,6 +5846,53 @@ namespace PayPlanner.Api.Migrations
                         });
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationRefundDetailsRequest", b =>
+                {
+                    b.Property<Guid>("ProcessId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("ConfirmedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("ConfirmedByUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("ConfirmedDocumentId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("ConfirmedDocumentVersion")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("EscalationTaskId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("ReconciliationVersionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("RequestedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("TaskId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("ProcessId");
+
+                    b.HasIndex("ConfirmedDocumentId");
+
+                    b.HasIndex("EscalationTaskId")
+                        .IsUnique();
+
+                    b.HasIndex("ReconciliationVersionId");
+
+                    b.HasIndex("TaskId")
+                        .IsUnique();
+
+                    b.ToTable("ContractTerminationRefundDetailsRequests", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ContractTerminationRefundDetailsRequests_Confirmation", "(\"ConfirmedDocumentId\" IS NULL AND \"ConfirmedDocumentVersion\" IS NULL\n    AND \"ConfirmedAtUtc\" IS NULL AND \"ConfirmedByUserId\" IS NULL)\nOR (\"ConfirmedDocumentId\" IS NOT NULL AND \"ConfirmedDocumentVersion\" IS NOT NULL\n    AND \"ConfirmedDocumentVersion\" > 0 AND \"ConfirmedAtUtc\" IS NOT NULL AND \"ConfirmedByUserId\" IS NOT NULL)");
+                        });
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationRefundOrder", b =>
                 {
                     b.Property<Guid>("ProcessId")
@@ -7850,6 +8068,9 @@ namespace PayPlanner.Api.Migrations
                     b.Property<int?>("AuthorUserId")
                         .HasColumnType("INTEGER");
 
+                    b.Property<int?>("CaseIdAtPublication")
+                        .HasColumnType("INTEGER");
+
                     b.Property<Guid?>("ClientRequestId")
                         .HasColumnType("TEXT");
 
@@ -7919,6 +8140,10 @@ namespace PayPlanner.Api.Migrations
                     b.HasIndex("PinnedByUserId");
 
                     b.HasIndex("ReplyToMessageId");
+
+                    b.HasIndex("CaseIdAtPublication", "Id")
+                        .HasDatabaseName("IX_InternalChatMessages_CaseAtPublication_Id")
+                        .HasFilter("\"CaseIdAtPublication\" IS NOT NULL");
 
                     b.HasIndex("ThreadId", "Id")
                         .HasDatabaseName("IX_InternalChatMessages_Thread_Id");
@@ -12149,6 +12374,10 @@ namespace PayPlanner.Api.Migrations
                     b.Property<DateTime?>("ReleasedAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("SignatureSnapshotAttemptHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("StageFileReceiptJson")
                         .HasMaxLength(1024)
                         .HasColumnType("TEXT");
@@ -12177,6 +12406,11 @@ namespace PayPlanner.Api.Migrations
                     b.HasKey("IdempotencyKey", "ResourceKey");
 
                     b.HasIndex("ObjectId");
+
+                    b.HasIndex("SignatureSnapshotAttemptHash")
+                        .IsUnique()
+                        .HasDatabaseName("IX_StorageCapacityReservations_SignatureSnapshotAttempt")
+                        .HasFilter("\"SignatureSnapshotAttemptHash\" IS NOT NULL");
 
                     b.HasIndex("Status", "ResourceKey");
 
@@ -12532,6 +12766,68 @@ namespace PayPlanner.Api.Migrations
                         .HasDatabaseName("IX_SystemSettings_Key");
 
                     b.ToTable("SystemSettings");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.TaskDeletionSmsIntent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("BlockedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("CompletedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("EventKey")
+                        .IsRequired()
+                        .HasMaxLength(240)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("FailedAttempts")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("FailureCode")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("LeaseToken")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("LeaseUntil")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("NextAttemptAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("NextSender")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ProtectedMessage")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("RecipientUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("SalesRequestId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("SenderIdsJson")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("TaskId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CompletedAt", "BlockedAt", "NextAttemptAt", "Id")
+                        .HasDatabaseName("IX_TaskDeletionSmsIntents_Due");
+
+                    b.ToTable("TaskDeletionSmsIntents");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.TaskJournalComment", b =>
@@ -12979,14 +13275,14 @@ namespace PayPlanner.Api.Migrations
                         .HasMaxLength(300)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("OverdueEscalationCycleToken")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
                     b.Property<int>("PlannedDurationMinutes")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER")
                         .HasDefaultValue(60);
-
-                    b.Property<string>("OverdueEscalationCycleToken")
-                        .HasMaxLength(32)
-                        .HasColumnType("TEXT");
 
                     b.Property<string>("Priority")
                         .IsRequired()
@@ -14578,11 +14874,11 @@ namespace PayPlanner.Api.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("TEXT");
 
-                    b.Property<DateTime?>("ReadAt")
-                        .HasColumnType("TEXT");
-
                     b.Property<int?>("ObserverTaskId")
                         .HasColumnType("INTEGER");
+
+                    b.Property<DateTime?>("ReadAt")
+                        .HasColumnType("TEXT");
 
                     b.Property<int>("RecipientUserId")
                         .HasColumnType("INTEGER");
@@ -15428,6 +15724,33 @@ namespace PayPlanner.Api.Migrations
                     b.Navigation("UserNotification");
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.CaseJournalEntry", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ClientCase", null)
+                        .WithMany()
+                        .HasForeignKey("ClientCaseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.CaseJournalRevision", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ClientCaseDocument", "Document")
+                        .WithMany()
+                        .HasForeignKey("DocumentId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("PayPlanner.Api.Models.CaseJournalEntry", "Entry")
+                        .WithMany()
+                        .HasForeignKey("EntryId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Document");
+
+                    b.Navigation("Entry");
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.CasePositionTemplate", b =>
                 {
                     b.HasOne("PayPlanner.Api.Models.User", "OwnerUser")
@@ -15436,6 +15759,15 @@ namespace PayPlanner.Api.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("OwnerUser");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.CaseYandexFolderBinding", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ClientCase", null)
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.CaseYandexFolderBinding", "ClientCaseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.CashInventory", b =>
@@ -16522,6 +16854,45 @@ namespace PayPlanner.Api.Migrations
                     b.Navigation("FollowUpTask");
 
                     b.Navigation("RefundTask");
+                });
+
+            modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationRefundDetailsRequest", b =>
+                {
+                    b.HasOne("PayPlanner.Api.Models.ClientCaseDocument", null)
+                        .WithMany()
+                        .HasForeignKey("ConfirmedDocumentId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PayPlanner.Api.Models.TaskJournalItem", "EscalationTask")
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationRefundDetailsRequest", "EscalationTaskId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationProcess", "Process")
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationRefundDetailsRequest", "ProcessId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.ContractTerminationReconciliationVersion", "ReconciliationVersion")
+                        .WithMany()
+                        .HasForeignKey("ReconciliationVersionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PayPlanner.Api.Models.TaskJournalItem", "Task")
+                        .WithOne()
+                        .HasForeignKey("PayPlanner.Api.Models.ContractTerminationRefundDetailsRequest", "TaskId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("EscalationTask");
+
+                    b.Navigation("Process");
+
+                    b.Navigation("ReconciliationVersion");
+
+                    b.Navigation("Task");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.ContractTerminationRefundOrder", b =>
@@ -18036,13 +18407,11 @@ namespace PayPlanner.Api.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
-                    b.HasOne("PayPlanner.Api.Models.TerminationScheduleReplacement", "Replacement")
+                    b.HasOne("PayPlanner.Api.Models.TerminationScheduleReplacement", null)
                         .WithMany("RetiredInstallments")
                         .HasForeignKey("ProcessId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
-
-                    b.Navigation("Replacement");
                 });
 
             modelBuilder.Entity("PayPlanner.Api.Models.TerminationScheduleReplacement", b =>

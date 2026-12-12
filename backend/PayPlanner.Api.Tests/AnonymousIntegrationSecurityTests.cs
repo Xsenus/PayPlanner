@@ -85,7 +85,7 @@ public sealed class AnonymousIntegrationSecurityTests
     public void ActivityLogQuerySanitizerRemovesReusableSecretsAndBoundsStoredValue()
     {
         var sanitized = Assert.IsType<string>(UserActivityService.SanitizeQueryString(
-            $"?page=calendar&state=oauth-state&code=oauth-code&access_token=access-secret&customToken=custom-secret&filter={new string('a', 800)}"));
+            $"?page=calendar&state=oauth-state&code=oauth-code&access_token=access-secret&customToken=custom-secret&search=RA123456789RU&filter={new string('a', 800)}"));
 
         Assert.True(sanitized.Length <= 512);
         Assert.DoesNotContain("oauth-state", sanitized, StringComparison.Ordinal);
@@ -98,6 +98,8 @@ public sealed class AnonymousIntegrationSecurityTests
         Assert.Equal("[скрыто]", parsed["code"]);
         Assert.Equal("[скрыто]", parsed["access_token"]);
         Assert.Equal("[скрыто]", parsed["customToken"]);
+        Assert.Equal("[скрыто]", parsed["search"]);
+        Assert.DoesNotContain("RA123456789RU", sanitized, StringComparison.Ordinal);
     }
 
     private static MethodInfo AssertPolicy(Type controllerType, string methodName, string policyName)

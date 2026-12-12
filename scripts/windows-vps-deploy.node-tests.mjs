@@ -134,7 +134,8 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
     'deployment-baseline-unified.json', 'deployment-baseline-andrey-installed.json', 'deployment-baseline-crm-follow-up.json',
     'deployment-baseline-1.14.967-installed.json', 'deployment-baseline-1.14.968-installed.json',
     'deployment-baseline-1.14.969-installed.json', 'deployment-baseline-1.14.970-installed.json',
-    'deployment-baseline-1.14.971-installed.json']) {
+    'deployment-baseline-1.14.971-installed.json', 'deployment-baseline-1.14.972-installed.json',
+    'deployment-baseline-case-workflow.json', 'deploy-case-workflow-review.json', 'deploy-case-workflow-delta.json']) {
     assert.ok(preflightTransfer.args.some(arg => basename(arg) === name), name + ' is required by the Linux database proof tests');
     assert.ok(script.includes('  ' + name + '\n'), name + ' must be verified after transfer');
   }
@@ -157,6 +158,24 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
   assert.ok(existsSync(join(evidence, 'offsite-verified.json')));
   assert.ok(state.calls.some(call => call.args.at(-1).startsWith('rm -rf -- ') && state.calls.indexOf(call) < upload));
   assert.ok(!existsSync(state.directory()));
+});
+
+test('includes both installed and new schema evidence for the case workflow delivery', async t => {
+  const { config } = fixture(t);
+  const state = harness(config);
+  const prepare = state.options.prepare;
+  state.options.prepare = () => {
+    const prepared = prepare();
+    Object.assign(prepared.plan, JSON.parse(readFileSync(resolve('scripts/deployment-baseline-case-workflow.json'), 'utf8')));
+    return prepared;
+  };
+  await deploy(config, state.options);
+  const controls = state.calls.find(call => call.tool === 'scp.exe' && call.args.at(-1).includes('/tmp/payplanner-control-'));
+  for (const profile of ['andrey', 'case-workflow']) {
+    for (const part of ['review', 'delta']) {
+      assert.ok(controls.args.includes(join(state.directory(), `deploy-${profile}-${part}.json`)));
+    }
+  }
 });
 
 test('delivers the reviewed Andrey evidence to the Linux installer from the Windows snapshot', async t => {

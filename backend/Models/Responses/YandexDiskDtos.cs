@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace PayPlanner.Api.Models.Responses;
 
 public sealed class YandexDiskSettingsDto
@@ -14,6 +16,7 @@ public sealed class YandexDiskConnectionDto
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public bool IsEnabled { get; set; }
+    public bool IsReadOnly { get; set; }
     public bool IsConfigured { get; set; }
     public bool RequiresReconnect { get; set; }
     public string RootPath { get; set; } = string.Empty;
@@ -26,6 +29,8 @@ public sealed class YandexDiskConnectionsOverviewDto
     public IReadOnlyList<YandexDiskConnectionDto> Connections { get; set; } = Array.Empty<YandexDiskConnectionDto>();
     public string? OAuthCallbackUrl { get; set; }
 }
+
+public sealed record YandexDiskCapacityDto(long TotalBytes, long AvailableBytes, DateTimeOffset CheckedAt);
 
 public sealed class YandexDiskStartAuthResponseDto
 {
@@ -65,6 +70,28 @@ public sealed class YandexDiskListResponseDto
     public int Offset { get; set; }
     public int Total { get; set; }
 }
+
+public sealed record CaseYandexDiskBindingDto(Guid Version);
+
+public sealed record CaseYandexDiskConnectionOptionDto(string Id, string Name, string RootPath);
+
+public sealed record CaseYandexDiskBindingOptionsDto(
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] Guid? Version,
+    IReadOnlyList<CaseYandexDiskConnectionOptionDto> Connections);
+
+public sealed record CaseYandexDiskResourceDto(string Name, string Path, string Type, long? Size, DateTime? Modified);
+
+public sealed record CaseYandexDiskFolderPageDto(
+    string Path,
+    IReadOnlyList<CaseYandexDiskResourceDto> Items,
+    int Limit,
+    int Offset,
+    int Total)
+{
+    public bool IsReadOnly { get; init; }
+}
+
+public sealed record CaseYandexDiskListingDto(Guid BindingVersion, CaseYandexDiskFolderPageDto Page, DateTimeOffset CheckedAt);
 
 public sealed class YandexDiskTextFileDto
 {

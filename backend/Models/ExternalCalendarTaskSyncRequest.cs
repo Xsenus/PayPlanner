@@ -36,5 +36,8 @@ public sealed class ExternalCalendarTaskSyncRequest
 public static class ExternalCalendarTaskSyncRequestStatuses
 {
     public const string Queued = "queued";
+    public const string Claimed = "claimed";
+    public const string Dispatching = "dispatching";
     public const string Failed = "failed";
+    public const string UnknownOutcome = "unknown-outcome";
 }

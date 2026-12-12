@@ -49,7 +49,7 @@ public sealed class SmsProviderResilienceExecutorTests
     }
 
     [Fact]
-    public async Task SendAsync_ConvertsTimeoutToTransientFailureAndRetries()
+    public async Task SendAsync_DoesNotRetryAfterTimeoutWithUnknownOutcome()
     {
         var provider = new TimeoutSmsProvider();
         var executor = CreateExecutor(
@@ -61,8 +61,10 @@ public sealed class SmsProviderResilienceExecutorTests
 
         Assert.False(result.Accepted);
         Assert.True(result.IsTransient);
+        Assert.Equal(SmsProviderMessageStatuses.Unknown, result.Status);
         Assert.Equal("provider-timeout", result.ErrorCode);
-        Assert.Equal(2, provider.Attempts);
+        Assert.Equal(1, provider.Attempts);
+        Assert.Equal(1, executor.GetCircuitSnapshot().ConsecutiveTransientFailures);
     }
 
     [Fact]
@@ -71,13 +73,14 @@ public sealed class SmsProviderResilienceExecutorTests
         var provider = new NonCooperativeSmsProvider();
         var executor = CreateExecutor(
             provider,
-            maxAttempts: 1,
+            maxAttempts: 2,
             operationTimeout: TimeSpan.FromMilliseconds(20));
 
         var result = await executor.SendAsync(Request);
 
         Assert.Equal("provider-timeout", result.ErrorCode);
         Assert.True(result.IsTransient);
+        Assert.Equal(SmsProviderMessageStatuses.Unknown, result.Status);
         Assert.Equal(1, provider.Attempts);
     }
 
@@ -131,16 +134,21 @@ public sealed class SmsProviderResilienceExecutorTests
         Assert.Null(snapshot.OpenUntilUtc);
     }
 
-    [Fact]
-    public async Task SendAsync_TreatsHttpRequestFailureAsTransient()
+    [Theory]
+    [InlineData(false, "provider-http-error")]
+    [InlineData(true, "provider-timeout")]
+    public async Task SendAsync_DoesNotRetryWhenTheProviderResponseIsLost(bool providerTimedOut, string expectedErrorCode)
     {
-        var provider = new ThrowingSmsProvider(new HttpRequestException("Sensitive upstream detail"));
-        var executor = CreateExecutor(provider, maxAttempts: 1);
+        var provider = new ThrowingSmsProvider(providerTimedOut
+            ? new TaskCanceledException("Sensitive upstream detail")
+            : new HttpRequestException("Sensitive upstream detail"));
+        var executor = CreateExecutor(provider, maxAttempts: 2);
 
         var result = await executor.SendAsync(Request);
 
         Assert.True(result.IsTransient);
-        Assert.Equal("provider-http-error", result.ErrorCode);
+        Assert.Equal(SmsProviderMessageStatuses.Unknown, result.Status);
+        Assert.Equal(expectedErrorCode, result.ErrorCode);
         Assert.DoesNotContain("Sensitive", result.ErrorMessage, StringComparison.Ordinal);
         Assert.Equal(1, provider.Attempts);
     }

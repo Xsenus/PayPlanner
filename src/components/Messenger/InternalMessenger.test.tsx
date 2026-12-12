@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { InternalMessenger, TaskChatPanel } from './InternalMessenger';
 import { localChatDayKey } from '../../utils/chatDateTime';
+import { ApiHttpFailure } from '../../services/api';
 
 const chatApiMock = vi.hoisted(() => ({
   getThreads: vi.fn(),
@@ -127,6 +128,102 @@ describe('InternalMessenger', () => {
     else expect(chatApiMock.sendMessage.mock.calls[0][5]).not.toBe(key);
   });
 
+  it('retries a timed-out image preview without using late content', async () => {
+    const attachment = { id: 81, fileName: 'Снимок.png', contentType: 'image/png', size: 16 };
+    chatApiMock.getMessages.mockResolvedValue({ items: [{ ...message, attachments: [attachment] }], hasMore: false });
+    let finishOld!: (blob: Blob) => void;
+    chatApiMock.getAttachmentBlob
+      .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
+      .mockResolvedValueOnce(new Blob(['новый']));
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:chat-fixture');
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    onTestFinished(() => { createUrl.mockRestore(); revokeUrl.mockRestore(); vi.useRealTimers(); });
+    vi.useFakeTimers();
+    const view = render(<InternalMessenger />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(chatApiMock.getAttachmentBlob).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(screen.getByRole('alert').textContent).toContain('Предпросмотр изображения занял слишком много времени');
+    expect((chatApiMock.getAttachmentBlob.mock.calls[0][1] as AbortSignal).aborted).toBe(true);
+    await act(async () => { finishOld(new Blob(['старый'])); });
+    expect(createUrl).not.toHaveBeenCalled();
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Повторить предпросмотр' })); });
+    expect(chatApiMock.getAttachmentBlob).toHaveBeenLastCalledWith(attachment.id, expect.any(AbortSignal));
+    expect(chatApiMock.getAttachmentBlob).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('img', { name: attachment.fileName }).getAttribute('src')).toBe('blob:chat-fixture');
+    expect(chatApiMock.downloadAttachment).not.toHaveBeenCalled();
+    view.unmount();
+    expect(revokeUrl).toHaveBeenCalledWith('blob:chat-fixture');
+  });
+
+  it('allows downloading the same attachment after timeout and aborts on leaving the chat', async () => {
+    const attachment = { id: 82, fileName: 'Вложение.txt', contentType: 'text/plain', size: 16 };
+    chatApiMock.getMessages.mockResolvedValue({ items: [{ ...message, attachments: [attachment] }], hasMore: false });
+    chatApiMock.downloadAttachment.mockImplementation(() => new Promise(() => {}));
+    const view = render(<InternalMessenger />);
+    const button = await screen.findByRole<HTMLButtonElement>('button', { name: /Вложение\.txt/ });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    fireEvent.click(button);
+    expect(button.disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(screen.getByRole('alert').textContent).toContain('Скачивание файла заняло слишком много времени');
+    expect(button.disabled).toBe(false);
+    const first = chatApiMock.downloadAttachment.mock.calls[0][1] as AbortSignal;
+    expect(first.aborted).toBe(true);
+    fireEvent.click(button);
+    expect(chatApiMock.downloadAttachment).toHaveBeenCalledTimes(2);
+    expect(chatApiMock.downloadAttachment).toHaveBeenLastCalledWith(attachment, expect.any(AbortSignal));
+    const second = chatApiMock.downloadAttachment.mock.calls[1][1] as AbortSignal;
+    expect(second.aborted).toBe(false);
+    view.unmount();
+    expect(second.aborted).toBe(true);
+  });
+
+  it.each([
+    { preview: true, status: 401 },
+    { preview: false, status: 403 },
+  ])('hides the conversation after an attachment request is denied (preview: $preview)', async ({ preview, status }) => {
+    const attachment = { id: 82, fileName: 'Файл чата', contentType: preview ? 'image/png' : 'text/plain', size: 16 };
+    const restoredMessage = { ...message, text: 'Переписка после проверки доступа' };
+    chatApiMock.getMessages
+      .mockResolvedValueOnce({ items: [{ ...message, attachments: [attachment] }], hasMore: false })
+      .mockResolvedValueOnce({ items: [restoredMessage], hasMore: false });
+    const request = preview ? chatApiMock.getAttachmentBlob : chatApiMock.downloadAttachment;
+    let rejectAttachment!: (error: ApiHttpFailure) => void;
+    request.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectAttachment = reject; }));
+
+    render(<InternalMessenger />);
+    const file = await screen.findByRole('button', { name: /Файл чата/ });
+    const draft = 'Черновик после отказа';
+    fireEvent.change(screen.getByPlaceholderText('Напишите сообщение…'), { target: { value: draft } });
+    if (!preview) fireEvent.click(file);
+    await waitFor(() => expect(request).toHaveBeenCalledOnce());
+    await act(async () => { rejectAttachment(new ApiHttpFailure(status, 'Доступ запрещён')); });
+
+    expect(screen.getByText('Доступ к чату закрыт.')).toBeTruthy();
+    expect(screen.queryByText('документ')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Файл чата/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить доступ' }));
+    await screen.findByText(restoredMessage.text);
+    expect(screen.getByPlaceholderText<HTMLTextAreaElement>('Напишите сообщение…').value).toBe(draft);
+    expect(request).toHaveBeenCalledOnce();
+    expect(chatApiMock.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('keeps the conversation visible if only the attachment is missing', async () => {
+    const attachment = { id: 82, fileName: 'Вложение.txt', contentType: 'text/plain', size: 16 };
+    chatApiMock.getMessages.mockResolvedValue({ items: [{ ...message, attachments: [attachment] }], hasMore: false });
+    chatApiMock.downloadAttachment.mockRejectedValueOnce(new ApiHttpFailure(404, 'Не удалось загрузить файл.'));
+    render(<InternalMessenger />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Вложение\.txt/ }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Не удалось загрузить файл.');
+    expect(screen.getByText('документ')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Проверить доступ' })).toBeNull();
+  });
+
   it('does not promote another pending key when an old status response arrives', async () => {
     const key = '9914bb8f-e85a-4cc8-a4a1-b6d8eef2cc1c';
     const replacement = '6edb5c44-84dc-41aa-bde8-e14bdc1c7238';
@@ -227,7 +324,7 @@ describe('InternalMessenger', () => {
     fireEvent.change(screen.getByPlaceholderText('Напишите сообщение…'), { target: { value: 'Готово' } });
     fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
 
-    await waitFor(() => expect(chatApiMock.sendMessage).toHaveBeenCalledWith(12, 'Готово', [], null, [], expect.any(String)));
+    await waitFor(() => expect(chatApiMock.sendMessage).toHaveBeenCalledWith(12, 'Готово', [], null, [], expect.any(String), expect.any(AbortSignal)));
     expect(await screen.findByText('Готово')).toBeTruthy();
   });
 
@@ -384,7 +481,7 @@ describe('InternalMessenger', () => {
     await screen.findByText('История скрыта только у вас. Её можно восстановить.');
     fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
     await waitFor(() => expect(chatApiMock.sendMessage).toHaveBeenCalledWith(12,
-      'Ответ, ожидающий подтверждения', [], 22, [], key));
+      'Ответ, ожидающий подтверждения', [], 22, [], key, expect.any(AbortSignal)));
   });
 
   it.each([
@@ -539,7 +636,7 @@ describe('InternalMessenger', () => {
     expect(sessionStorage.getItem(`payplanner.chatDraft.v1.7.${threadId}`)).toBe(draft);
 
     fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter' });
-    await waitFor(() => expect(chatApiMock.sendMessage).toHaveBeenCalledWith(threadId, draft, [], null, [], expect.any(String)));
+    await waitFor(() => expect(chatApiMock.sendMessage).toHaveBeenCalledWith(threadId, draft, [], null, [], expect.any(String), expect.any(AbortSignal)));
     expect(chatApiMock.sendMessage).toHaveBeenCalledTimes(1);
     await waitFor(() => expect((editor as HTMLTextAreaElement).value).toBe(''));
     expect(sessionStorage.getItem(`payplanner.chatDraft.v1.7.${threadId}`)).toBeNull();
@@ -830,6 +927,53 @@ describe('InternalMessenger', () => {
     expect(sessionStorage.getItem('payplanner.chatSend.v1.7.12')).toBeNull();
   });
 
+  it.each([false, true])('checks the original send after a stalled request with attachments=%s', async (withAttachment) => {
+    const created = { ...message, id: 23, authorUserId: 7, text: 'Отправленное сообщение' };
+    let finishLate!: (value: unknown) => void;
+    chatApiMock.sendMessage.mockImplementationOnce(() => new Promise(resolve => { finishLate = resolve; }));
+    const { container } = render(<InternalMessenger />);
+    await screen.findByText('документ');
+    const editor = screen.getByPlaceholderText<HTMLTextAreaElement>('Напишите сообщение…');
+    const send = screen.getByRole<HTMLButtonElement>('button', { name: 'Отправить' });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    fireEvent.change(editor, { target: { value: created.text } });
+    if (withAttachment) {
+      const file = new File([new Uint8Array(128 * 1024)], 'proof.txt', { type: 'text/plain' });
+      fireEvent.change(container.querySelector('input[type=file]')!, { target: { files: [file] } });
+    }
+    fireEvent.click(send);
+    const [, , , , , key, signal] = chatApiMock.sendMessage.mock.calls[0] as [number, string, File[], null, number[], string, AbortSignal];
+    if (withAttachment) {
+      chatApiMock.getSendStatus.mockResolvedValue({ clientRequestId: key, status: 'published', automaticRecovery: false,
+        description: 'Сообщение отправлено.', message: created });
+    } else {
+      chatApiMock.getSendStatus.mockRejectedValue(new ApiHttpFailure(404, 'Отправка не найдена.'));
+    }
+    chatApiMock.getMessages.mockResolvedValue({ items: [message, created], hasMore: false });
+    fireEvent.change(editor, { target: { value: 'Следующий черновик' } });
+
+    await act(async () => { await vi.advanceTimersByTimeAsync((withAttachment ? 121_000 : 30_000) - 1); });
+    expect(send.disabled).toBe(true);
+    expect(chatApiMock.getSendStatus).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+
+    expect(signal.aborted).toBe(true);
+    expect(chatApiMock.getSendStatus).toHaveBeenCalledExactlyOnceWith(12, key, expect.any(AbortSignal));
+    expect(chatApiMock.sendMessage).toHaveBeenCalledOnce();
+    expect(send.disabled).toBe(false);
+    expect(editor.value).toBe('Следующий черновик');
+    expect(sessionStorage.getItem('payplanner.chatDraft.v1.7.12')).toBe('Следующий черновик');
+    const marker = sessionStorage.getItem('payplanner.chatSend.v1.7.12');
+    if (withAttachment) expect(marker).toBeNull();
+    else expect(JSON.parse(marker!).id).toBe(key);
+    expect(within(screen.getByLabelText('Сообщения чата')).getByText(created.text)).toBeTruthy();
+
+    await act(async () => { finishLate({ ...created, text: 'Запоздавший ответ' }); });
+    expect(screen.queryByText('Запоздавший ответ')).toBeNull();
+    expect(editor.value).toBe('Следующий черновик');
+  });
+
   it('keeps an edited-back draft after reopening a pending send', async () => {
     const key = '9914bb8f-e85a-4cc8-a4a1-b6d8eef2cc1c';
     sessionStorage.setItem('payplanner.chatDraft.v1.7.12', 'Текст сообщения');
@@ -894,6 +1038,26 @@ describe('InternalMessenger', () => {
     expect(chatApiMock.resumeSend).toHaveBeenCalledWith(12, key, expect.any(AbortSignal));
   });
 
+  it('recovers a lost continuation in the same chat while preserving newer text', async () => {
+    const key = '9914bb8f-e85a-4cc8-a4a1-b6d8eef2cc1c';
+    sessionStorage.setItem('payplanner.chatDraft.v1.7.12', 'Новый черновик');
+    sessionStorage.setItem('payplanner.chatSend.v1.7.12', JSON.stringify({ id: key, text: 'Прежнее сообщение',
+      replyToId: null, files: [{ name: 'proof.txt', size: 8, lastModified: 1 }], managed: true }));
+    chatApiMock.getSendStatus.mockResolvedValueOnce({ clientRequestId: key, status: 'paused', automaticRecovery: false,
+      description: 'Отправка приостановлена.' }).mockResolvedValueOnce({ clientRequestId: key, status: 'published',
+      automaticRecovery: false, message: { ...message, id: 23, authorUserId: 7, text: 'Прежнее сообщение' }, description: 'Отправлено.' });
+    chatApiMock.resumeSend.mockRejectedValueOnce(new TypeError('Connection closed'));
+    render(<InternalMessenger />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Продолжить отправку' }));
+    await waitFor(() => expect(sessionStorage.getItem('payplanner.chatSend.v1.7.12')).toBeNull());
+    expect(screen.getByDisplayValue('Новый черновик')).toBeTruthy();
+    expect(chatApiMock.getSendStatus).toHaveBeenCalledTimes(2);
+    expect(chatApiMock.getSendStatus).toHaveBeenLastCalledWith(12, key, expect.any(AbortSignal));
+    expect(chatApiMock.resumeSend).toHaveBeenCalledTimes(1);
+    expect(chatApiMock.sendMessage).not.toHaveBeenCalled();
+  });
+
   it('preserves a changed draft when a saved send publishes during recovery', async () => {
     const key = '9914bb8f-e85a-4cc8-a4a1-b6d8eef2cc1c';
     sessionStorage.setItem('payplanner.chatDraft.v1.7.12', 'Новый текст');
@@ -920,7 +1084,7 @@ describe('InternalMessenger', () => {
     await screen.findByText('Нужны исходные файлы.');
     fireEvent.change(container.querySelector('input[type=file]')!, { target: { files: [new File(['original'], 'proof.txt', { lastModified: 2 })] } });
     fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
-    await waitFor(() => expect(chatApiMock.sendMessage).toHaveBeenCalledWith(12, 'Сохранённый ответ', expect.any(Array), 15, [], key));
+    await waitFor(() => expect(chatApiMock.sendMessage).toHaveBeenCalledWith(12, 'Сохранённый ответ', expect.any(Array), 15, [], key, expect.any(AbortSignal)));
   });
 
   it('reuses the same send key after a failed response and starts a new key for another draft', async () => {
@@ -959,6 +1123,27 @@ describe('InternalMessenger', () => {
 
     expect((await screen.findAllByText('Судебная команда')).length).toBeGreaterThan(0);
     expect(chatApiMock.getThreads.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('finishes the active chat refresh and coalesces further publication events without missing a message', async () => {
+    render(<InternalMessenger />);
+    await screen.findByText('документ');
+    const handlers = connectionMock.on.mock.calls.filter(([name]) => name === 'taskJournalChanged').map(([, handler]) => handler);
+    let finish!: (value: unknown) => void;
+    const refreshed = { ...message, id: 23, text: 'Последнее сообщение' };
+    chatApiMock.getMessages.mockClear();
+    chatApiMock.getMessages.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    chatApiMock.getMessages.mockResolvedValue({ items: [message, refreshed], hasMore: false });
+
+    await act(async () => { handlers.forEach(handler => handler()); });
+    const signal = chatApiMock.getMessages.mock.calls[0][1].signal;
+    await act(async () => { handlers.forEach(handler => { handler(); handler(); }); });
+    expect(signal.aborted).toBe(false);
+    expect(chatApiMock.getMessages).toHaveBeenCalledTimes(1);
+
+    await act(async () => { finish({ items: [message], hasMore: false }); });
+    expect(await within(screen.getByLabelText('Сообщения чата')).findByText('Последнее сообщение')).toBeTruthy();
+    expect(chatApiMock.getMessages).toHaveBeenCalledTimes(2);
   });
 
   it('does not duplicate a sent message when realtime loads it before the send request returns', async () => {
@@ -1225,7 +1410,7 @@ describe('InternalMessenger', () => {
     chatApiMock.openTask.mockResolvedValue({ ...thread, id: 44, kind: 'task', taskJournalItemId: 101, name: 'Задача №101' });
     render(<TaskChatPanel taskId={101} />);
 
-    await waitFor(() => expect(chatApiMock.markRead).toHaveBeenCalledWith(44, 22));
+    await waitFor(() => expect(chatApiMock.markRead).toHaveBeenCalledWith(44, 22, expect.any(AbortSignal)));
     chatApiMock.markRead.mockClear();
     chatApiMock.getMessages.mockClear();
     fireEvent.click(screen.getByRole('button', { name: 'Поиск' }));
@@ -1241,6 +1426,38 @@ describe('InternalMessenger', () => {
     expect(screen.queryByPlaceholderText('Текст сообщения')).toBeNull();
   });
 
+  it.each(['messenger', 'task'] as const)('retries a timed-out read marker on the next scroll: %s', async (host) => {
+    let finish!: () => void;
+    chatApiMock.markRead.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    chatApiMock.openTask.mockResolvedValue({ ...thread, id: 44, kind: 'task', taskJournalItemId: 101, name: 'Задача №101' });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    render(host === 'task' ? <TaskChatPanel taskId={101} /> : <InternalMessenger />);
+    await act(async () => {});
+    expect(chatApiMock.markRead).toHaveBeenCalledOnce();
+    const firstSignal = chatApiMock.markRead.mock.calls[0][2] as AbortSignal;
+    const messages = screen.getByLabelText('Сообщения чата');
+    fireEvent.scroll(messages);
+    expect(chatApiMock.markRead).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(firstSignal.aborted).toBe(true);
+    expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining('Не удалось подтвердить отметку'));
+    await act(async () => { fireEvent.scroll(messages); });
+    expect(chatApiMock.markRead).toHaveBeenCalledTimes(2);
+    expect(chatApiMock.markRead).toHaveBeenLastCalledWith(host === 'task' ? 44 : 12, 22, expect.any(AbortSignal));
+    await act(async () => { finish(); });
+    expect(chatApiMock.markRead).toHaveBeenCalledTimes(2);
+  });
+
+  it('hides the open conversation when the mark-read request loses access', async () => {
+    chatApiMock.markRead.mockRejectedValueOnce(new ApiHttpFailure(403, 'Доступ закрыт'));
+    render(<InternalMessenger />);
+    expect(await screen.findByRole('button', { name: 'Проверить доступ' })).toBeTruthy();
+    expect(screen.queryByText('документ')).toBeNull();
+    fireEvent(window, new Event('online'));
+    expect(chatApiMock.markRead).toHaveBeenCalledOnce();
+  });
+
   it.each(['messenger', 'task'] as const)('retries a failed read marker on the next scroll: %s', async (host) => {
     chatApiMock.markRead.mockRejectedValueOnce(new Error('Сеть недоступна'));
     chatApiMock.openTask.mockResolvedValue({ ...thread, id: 44, kind: 'task', taskJournalItemId: 101, name: 'Задача №101' });
@@ -1249,7 +1466,7 @@ describe('InternalMessenger', () => {
     await waitFor(() => expect(toastMock.error).toHaveBeenCalled());
     fireEvent.scroll(screen.getByLabelText('Сообщения чата'));
     await waitFor(() => expect(chatApiMock.markRead).toHaveBeenCalledTimes(2));
-    expect(chatApiMock.markRead).toHaveBeenLastCalledWith(host === 'task' ? 44 : 12, 22);
+    expect(chatApiMock.markRead).toHaveBeenLastCalledWith(host === 'task' ? 44 : 12, 22, expect.any(AbortSignal));
   });
 
   it.each(['messenger', 'task'] as const)('retries a failed read marker when network returns: %s', async (host) => {
@@ -1259,7 +1476,7 @@ describe('InternalMessenger', () => {
     await waitFor(() => expect(toastMock.error).toHaveBeenCalled());
     fireEvent(window, new Event('online'));
     await waitFor(() => expect(chatApiMock.markRead).toHaveBeenCalledTimes(2));
-    expect(chatApiMock.markRead).toHaveBeenLastCalledWith(host === 'task' ? 44 : 12, 22);
+    expect(chatApiMock.markRead).toHaveBeenLastCalledWith(host === 'task' ? 44 : 12, 22, expect.any(AbortSignal));
   });
 
   it('does not retry a read marker on reconnect while viewing older messages', async () => {
@@ -1301,7 +1518,7 @@ describe('InternalMessenger', () => {
       expect(chatApiMock.markRead).not.toHaveBeenCalled();
       visibility.mockReturnValue('visible');
       fireEvent(document, new Event('visibilitychange'));
-      await waitFor(() => expect(chatApiMock.markRead).toHaveBeenCalledWith(host === 'task' ? 44 : 12, 22));
+      await waitFor(() => expect(chatApiMock.markRead).toHaveBeenCalledWith(host === 'task' ? 44 : 12, 22, expect.any(AbortSignal)));
     } finally {
       visibility.mockRestore();
     }
@@ -1309,7 +1526,7 @@ describe('InternalMessenger', () => {
 
   it('keeps a new message unread when realtime refresh occurs in a hidden tab', async () => {
     render(<InternalMessenger />);
-    await waitFor(() => expect(chatApiMock.markRead).toHaveBeenCalledWith(12, 22));
+    await waitFor(() => expect(chatApiMock.markRead).toHaveBeenCalledWith(12, 22, expect.any(AbortSignal)));
     const visibility = vi.spyOn(document, 'visibilityState', 'get');
     try {
       visibility.mockReturnValue('hidden');
@@ -1320,7 +1537,7 @@ describe('InternalMessenger', () => {
       expect(chatApiMock.markRead).toHaveBeenCalledTimes(1);
       visibility.mockReturnValue('visible');
       fireEvent(document, new Event('visibilitychange'));
-      await waitFor(() => expect(chatApiMock.markRead).toHaveBeenLastCalledWith(12, 23));
+      await waitFor(() => expect(chatApiMock.markRead).toHaveBeenLastCalledWith(12, 23, expect.any(AbortSignal)));
     } finally {
       visibility.mockRestore();
     }
@@ -1345,7 +1562,7 @@ describe('InternalMessenger', () => {
       await act(async () => notify([{ target: observed.at(-1)!, isIntersecting: false, intersectionRatio: 0 } as IntersectionObserverEntry], {} as IntersectionObserver));
       expect(chatApiMock.markRead).not.toHaveBeenCalled();
       await act(async () => notify([{ target: observed.at(-1)!, isIntersecting: true, intersectionRatio: 1 } as IntersectionObserverEntry], {} as IntersectionObserver));
-      await waitFor(() => expect(chatApiMock.markRead).toHaveBeenCalledWith(host === 'task' ? 44 : 12, 22));
+      await waitFor(() => expect(chatApiMock.markRead).toHaveBeenCalledWith(host === 'task' ? 44 : 12, 22, expect.any(AbortSignal)));
     } finally {
       vi.unstubAllGlobals();
     }
@@ -1374,7 +1591,7 @@ describe('InternalMessenger', () => {
     expect(chatApiMock.markRead).not.toHaveBeenCalled();
     fireEvent.change(screen.getByPlaceholderText('Напишите сообщение…'), { target: { value: 'Ответ из середины истории' } });
     fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
-    await waitFor(() => expect(chatApiMock.sendMessage).toHaveBeenCalledWith(12, 'Ответ из середины истории', [], null, [], expect.any(String)));
+    await waitFor(() => expect(chatApiMock.sendMessage).toHaveBeenCalledWith(12, 'Ответ из середины истории', [], null, [], expect.any(String), expect.any(AbortSignal)));
     expect(screen.queryByText('Готово')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Показать более новые' }));
     await waitFor(() => expect(chatApiMock.getMessages).toHaveBeenCalledWith(12, expect.objectContaining({ afterId: 5 })));
@@ -1435,8 +1652,91 @@ describe('InternalMessenger', () => {
     fireEvent.change(screen.getByPlaceholderText('Текст сообщения'), { target: { value: 'Найдено' } });
     fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
     expect(await screen.findByText('Найдено')).toBeTruthy();
+    expect(chatApiMock.getMessages.mock.calls[0][1].signal.aborted).toBe(true);
     await act(async () => { resolveInitial({ items: [{ ...message, text: 'Старое' }], hasMore: false, nextBeforeId: 22 }); });
     expect(screen.queryByText('Старое')).toBeNull();
     expect(chatApiMock.markRead).not.toHaveBeenCalled();
+  });
+
+  it('retries the same earlier page after a timeout and keeps the open history', async () => {
+    const older = { ...message, id: 21, text: 'Предыдущее сообщение' };
+    let finishPrevious!: (value: unknown) => void;
+    chatApiMock.getMessages.mockResolvedValueOnce({ items: [message], hasMore: true });
+    chatApiMock.getMessages.mockImplementationOnce(() => new Promise(resolve => { finishPrevious = resolve; }));
+    chatApiMock.getMessages.mockResolvedValueOnce({ items: [older], hasMore: false });
+    render(<InternalMessenger />);
+    await screen.findByText('документ');
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Показать более ранние' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(9_999); });
+    expect(screen.queryByRole('button', { name: 'Повторить загрузку сообщений' })).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const [threadId, previous] = chatApiMock.getMessages.mock.calls[1];
+    expect(previous.signal.aborted).toBe(true);
+    expect(screen.getByText('Чат долго не отвечает.')).toBeTruthy();
+    expect(screen.getByText('документ')).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку сообщений' })); });
+    expect(chatApiMock.getMessages).toHaveBeenLastCalledWith(threadId, { ...previous, signal: expect.any(AbortSignal) });
+    expect(chatApiMock.getMessages.mock.calls[2][1].signal).not.toBe(previous.signal);
+    expect(screen.getByText(older.text)).toBeTruthy();
+    expect(screen.getByText('документ')).toBeTruthy();
+
+    await act(async () => { finishPrevious({ items: [{ ...older, text: 'Запоздавшая история' }], hasMore: false }); });
+    expect(screen.queryByText('Запоздавшая история')).toBeNull();
+  });
+
+  it('aborts a pending history read when opening a different chat', async () => {
+    const next = { ...thread, id: 13, name: 'Другой канал' };
+    chatApiMock.getThreads.mockResolvedValue([thread, next]);
+    let finishPrevious!: (value: unknown) => void;
+    chatApiMock.getMessages.mockImplementationOnce(() => new Promise(resolve => { finishPrevious = resolve; }));
+    chatApiMock.getMessages.mockResolvedValue({ items: [{ ...message, threadId: 13, text: 'Другой разговор' }], hasMore: false });
+    render(<InternalMessenger />);
+    await waitFor(() => expect(chatApiMock.getMessages).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole('button', { name: /^Другой канал/ }));
+    await screen.findByText('Другой разговор');
+    expect(chatApiMock.getMessages.mock.calls[0][1].signal.aborted).toBe(true);
+    await act(async () => { finishPrevious({ items: [message], hasMore: false }); });
+    expect(screen.queryByText('документ')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Повторить загрузку сообщений' })).toBeNull();
+  });
+
+  it.each([401, 403])('hides the open conversation after HTTP %s and restores the draft when allowed again', async (status) => {
+    const attachment = { id: 81, fileName: 'Снимок.png', contentType: 'image/png', size: 16 };
+    const restored = { ...message, text: 'Актуальная переписка' };
+    let finishOlder!: (value: unknown) => void;
+    chatApiMock.getAttachmentBlob.mockImplementation(() => new Promise(() => {}));
+    chatApiMock.getMessages
+      .mockResolvedValueOnce({ items: [{ ...message, attachments: [attachment] }], hasMore: true })
+      .mockImplementationOnce(() => new Promise(resolve => { finishOlder = resolve; }))
+      .mockRejectedValueOnce(new ApiHttpFailure(status, 'Доступ запрещён'))
+      .mockResolvedValueOnce({ items: [restored], hasMore: false });
+    render(<InternalMessenger />);
+    await screen.findByText('документ');
+    const draft = 'Мой черновик';
+    fireEvent.change(screen.getByPlaceholderText('Напишите сообщение…'), { target: { value: draft } });
+    fireEvent.click(screen.getByRole('button', { name: 'Показать более ранние' }));
+    const earlier = chatApiMock.getMessages.mock.calls[1][1].signal as AbortSignal;
+    const image = chatApiMock.getAttachmentBlob.mock.calls[0][1] as AbortSignal;
+
+    const historyRefresh = connectionMock.on.mock.calls
+      .filter(([name]) => name === 'taskJournalChanged').map(([, handler]) => handler);
+    await act(async () => { historyRefresh.forEach(handler => handler()); });
+    expect(screen.getByText('Доступ к чату закрыт.')).toBeTruthy();
+    expect(earlier.aborted).toBe(true);
+    expect(image.aborted).toBe(true);
+    expect(screen.queryByText('документ')).toBeNull();
+    expect(screen.queryByPlaceholderText('Напишите сообщение…')).toBeNull();
+    expect(sessionStorage.getItem('payplanner.chatDraft.v1.7.12')).toBe(draft);
+
+    await act(async () => { finishOlder({ items: [{ ...message, text: 'Запоздавшая переписка' }], hasMore: false }); });
+    expect(screen.queryByText('Запоздавшая переписка')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить доступ' }));
+    await screen.findByText(restored.text);
+    expect(screen.getByPlaceholderText<HTMLTextAreaElement>('Напишите сообщение…').value).toBe(draft);
+    expect(screen.queryByText('Снимок.png')).toBeNull();
+    expect(chatApiMock.sendMessage).not.toHaveBeenCalled();
   });
 });

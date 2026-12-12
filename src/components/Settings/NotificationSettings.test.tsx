@@ -6,6 +6,7 @@ import {
   notificationDeliveryChannelLabel,
   DeliveryLogPanel,
   SenderTable,
+  SmsDeliveryQueueSummary,
   SMS_TEST_DELIVERY_GRID_CLASS,
 } from './NotificationSettings';
 
@@ -60,6 +61,29 @@ describe('адаптивная раскладка уведомлений', () =>
   });
 });
 
+describe('сводка SMS', () => {
+  it('разделяет очередь CRM и принятые шлюзом сообщения при наличии отдельных счётчиков', () => {
+    const diagnostics = { pendingCount: 10, failedCount: 4 };
+    const { rerender } = render(<SmsDeliveryQueueSummary diagnostics={diagnostics} />);
+
+    expect(screen.getByText('10')).not.toBeNull();
+    expect(screen.getByText('ожидают отправки или подтверждения')).not.toBeNull();
+    expect(screen.queryByText('Принято шлюзом')).toBeNull();
+
+    rerender(<SmsDeliveryQueueSummary diagnostics={{ ...diagnostics, queuedCount: 0, acceptedCount: 3 }} />);
+
+    expect(screen.getByText('В очереди CRM').nextElementSibling?.textContent).toBe('0');
+    expect(screen.getByText('Принято шлюзом').nextElementSibling?.textContent).toBe('3');
+    expect(screen.getByText('Статус уточняется').nextElementSibling?.textContent).toBe('7');
+    expect(screen.getByText('ошибок за 30 дней: 4')).not.toBeNull();
+    expect(screen.queryByText('10')).toBeNull();
+    expect(screen.queryByText('ожидают отправки или подтверждения')).toBeNull();
+
+    rerender(<SmsDeliveryQueueSummary diagnostics={{ pendingCount: 3, failedCount: 0, queuedCount: 0, acceptedCount: 3 }} />);
+    expect(screen.queryByText('Статус уточняется')).toBeNull();
+  });
+});
+
 describe('сценарии отправителей', () => {
   const purposes: NotificationPurposeDto[] = [
     { key: 'telegramAuth', label: 'Вход через Telegram', description: 'Авторизация', channels: ['telegram'] },
@@ -99,6 +123,96 @@ describe('сценарии отправителей', () => {
 });
 
 describe('журнал доставки', () => {
+  it.each([
+    ['sms', 'sent', 'accepted', 'Принято шлюзом', 'text-slate-700'],
+    ['sms', 'sent', 'delivered', 'Доставлено', 'text-emerald-700'],
+    ['sms', 'sent', 'failed', 'Не доставлено', 'text-rose-700'],
+    ['sms', 'sent', 'expired', 'Срок доставки истёк', 'text-rose-700'],
+    ['sms', 'sent', 'rejected', 'Отклонено шлюзом', 'text-rose-700'],
+    ['sms', 'queued', null, 'В очереди', 'text-slate-700'],
+    ['sms', 'sent', 'unrecognized', 'Отправлено', 'text-emerald-700'],
+    ['email', 'sent', 'accepted', 'Отправлено', 'text-emerald-700'],
+  ])('показывает в строке %s со статусами %s и %s метку «%s»', (channel, status, providerStatus, label, color) => {
+    render(
+      <DeliveryLogPanel
+        items={[{
+          id: 10,
+          eventKey: 'notice:test',
+          channel,
+          senderName: 'Тестовый шлюз',
+          recipientAddress: 'Тестовый получатель',
+          subject: 'Проверка',
+          status,
+          providerStatus,
+          providerStatusCheckedAt: '2026-12-05T00:01:00Z',
+          createdAt: '2026-12-05T00:00:00Z',
+        }]}
+        total={1}
+        status="all"
+        page={1}
+        pageSize={20}
+        loading={false}
+        retryingId={null}
+        canEdit
+        onStatusChange={vi.fn()}
+        onPageChange={vi.fn()}
+        onPageSizeChange={vi.fn()}
+        onRefresh={vi.fn()}
+        onRetry={vi.fn()}
+      />,
+    );
+
+    const badge = screen.getByText(label, { exact: true });
+    expect(badge.classList.contains(color)).toBe(true);
+    if (label !== 'Отправлено') {
+      expect(screen.queryByText('Отправлено', { exact: true })).toBeNull();
+    }
+    if (channel === 'sms' && providerStatus) {
+      const checkedStatus = providerStatus === 'unrecognized' ? screen.getByText(providerStatus) : badge;
+      expect(checkedStatus.getAttribute('title')).toMatch(/^Проверено: /);
+    }
+    expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();
+  });
+
+  it('показывает неопределённый статус SMS без кнопки повтора', () => {
+    const onStatusChange = vi.fn();
+
+    render(
+      <DeliveryLogPanel
+        items={[{
+          id: 9,
+          eventKey: 'sms:test',
+          channel: 'sms',
+          senderName: 'Тестовый шлюз',
+          recipientAddress: 'SMS-номер •••• 4567',
+          subject: 'Проверка',
+          status: 'failed',
+          providerStatus: 'unknown',
+          createdAt: '2026-12-05T00:00:00Z',
+        }]}
+        total={1}
+        status="all"
+        page={1}
+        pageSize={20}
+        loading={false}
+        retryingId={null}
+        canEdit
+        onStatusChange={onStatusChange}
+        onPageChange={vi.fn()}
+        onPageSizeChange={vi.fn()}
+        onRefresh={vi.fn()}
+        onRetry={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Статус уточняется')).not.toBeNull();
+    expect(screen.queryByText('Ошибка')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();
+    fireEvent.click(screen.getByRole('combobox', { name: /Статус доставки/ }));
+    fireEvent.click(screen.getByRole('option', { name: 'Статус SMS уточняется' }));
+    expect(onStatusChange).toHaveBeenCalledWith('unknown');
+  });
+
   it('не подписывает неизвестный или Web Push канал как Email', () => {
     expect(notificationDeliveryChannelLabel('webPush')).toBe('Web Push');
     expect(notificationDeliveryChannelLabel('max')).toBe('MAX');

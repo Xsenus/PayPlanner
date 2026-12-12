@@ -1,4 +1,17 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace PayPlanner.Api.Models.Requests;
+
+public sealed class BindCaseYandexDiskFolderRequest
+{
+    [Required, StringLength(80)]
+    public string ConnectionId { get; set; } = string.Empty;
+
+    [Required(AllowEmptyStrings = true), StringLength(2048)]
+    public string? FolderPath { get; set; }
+
+    public Guid? ExpectedVersion { get; set; }
+}
 
 public sealed class UpdateYandexDiskSettingsRequest
 {
@@ -15,6 +28,7 @@ public sealed class UpsertYandexDiskConnectionRequest
     public bool ClearToken { get; set; }
     public string? RootPath { get; set; }
     public bool IsEnabled { get; set; } = true;
+    public bool? IsReadOnly { get; set; }
 }
 
 public sealed class StartYandexDiskAuthRequest
@@ -23,6 +37,7 @@ public sealed class StartYandexDiskAuthRequest
     public string? Name { get; set; }
     public string? RootPath { get; set; }
     public bool IsEnabled { get; set; } = true;
+    public bool? IsReadOnly { get; set; }
     public string? ReturnUrl { get; set; }
 }
 

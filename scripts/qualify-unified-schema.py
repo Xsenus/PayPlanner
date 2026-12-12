@@ -1,0 +1,130 @@
+import contextlib
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
+
+evidence_dir = Path(sys.argv[1])
+scripts = Path(__file__).resolve().parent
+proof_path = scripts / "deploy-db-proof.py"
+proof_spec = importlib.util.spec_from_file_location("deploy_db_proof", proof_path)
+proof = importlib.util.module_from_spec(proof_spec)
+proof_spec.loader.exec_module(proof)
+baseline = json.loads((scripts / "deployment-baseline-1.14.972-installed.json").read_text(encoding="utf-8"))
+
+psql = [
+    "docker", "exec", "-i", os.environ["SCHEMA_POSTGRES_CONTAINER"], "psql",
+    "-U", "postgres", "-d", "payplanner", "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1",
+]
+
+
+def query(sql):
+    result = subprocess.run(psql, input=sql, text=True, capture_output=True, check=True)
+    return [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+
+
+def apply(root):
+    connection = os.environ['PAYPLANNER_PG_MIGRATIONS_CONNECTION']
+    assert connection.startswith('Host=127.0.0.1;Port=') and ';Database=payplanner;' in connection
+    subprocess.run([
+        "dotnet", "ef", "database", "update", "--context", "PostgreSqlPaymentContext",
+        "--project", "backend/PayPlanner.Api.Migrations/PayPlanner.Api.Migrations.csproj",
+        "--startup-project", "backend/PayPlanner.Api.csproj", "--no-build", "--configuration", "Release",
+    ], check=True, cwd=root)
+
+
+def measure(name, prior=None):
+    # Exercise the same read-only projections as the installer. Route only
+    # the fixed psql invocation to the isolated PostgreSQL service.
+    def run(command, **options):
+        assert command[:5] == ["sudo", "-n", "-u", "postgres", "psql"]
+        assert command[-2:] == ["-d", "payplanner"]
+        assert options["input"].startswith("BEGIN READ ONLY;")
+        return subprocess.run(psql, **options)
+
+    path = evidence_dir / (name + ".private.json")
+    args = [str(proof_path), str(path)]
+    if prior:
+        args.append(str(evidence_dir / (prior + ".private.json")))
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(patch.object(proof, "subprocess", SimpleNamespace(run=run)))
+        stack.enter_context(patch.object(sys, "argv", args))
+        stack.enter_context(patch.dict(os.environ, PAYPLANNER_DEPLOY_SOURCE_REVISION=baseline["previousRevision"]))
+        proof.main()
+    result = proof.read_json(path)
+    assert set(result["projectionColumns"]) == set(baseline["expectedProtectedTables"])
+    assert set(result["schemaObjects"]) == {
+        "relations", "constraints", "indexes", "triggers", "routines", "sequences", "policies", "types",
+    }
+    return result
+
+
+server_version = query("SELECT to_json(current_setting('server_version_num'));")[0]
+assert server_version == "180006"
+apply(Path(os.environ["SCHEMA_INSTALLED"]))
+before = measure("before")
+assert [row["MigrationId"] for row in before["migrationRows"]] == baseline["expectedBaselineMigrations"]
+assert len(before["migrationRows"]) == 267
+apply(scripts.parent)
+after = measure("after", "before")
+assert len(after["migrationRows"]) == 273
+apply(scripts.parent)
+repeated = measure("repeated", "before")
+assert {k: v for k, v in repeated.items() if k != "utc"} == {
+    k: v for k, v in after.items() if k != "utc"
+}, "Repeated migration must be a no-op"
+delta = {
+    "columns": proof.exact_delta(before["schemaColumns"], after["schemaColumns"]),
+    "migrations": proof.exact_delta(before["migrationRows"], after["migrationRows"]),
+}
+for category in before["schemaObjects"]:
+    delta[category] = proof.exact_delta(before["schemaObjects"][category], after["schemaObjects"][category])
+owners = [x["owner"] for x in before["schemaObjects"]["relations"] if x["name"] == "__EFMigrationsHistory"]
+assert len(owners) == 1
+for category, change in delta.items():
+    if category == "triggers":
+        change["added"] = [proof.stable_added_trigger(row) for row in change["added"]]
+    for row in change["added"]:
+        if "owner" in row:
+            assert row["owner"] == owners[0]
+            row["owner"] = "__migration_owner__"
+    change["added"].sort(key=proof.canonical)
+assert not delta["migrations"]["removed"]
+migration_ids = [row["MigrationId"] for row in delta["migrations"]["added"]]
+assert migration_ids == [
+    "20261202093137_AddSignatureSnapshotAttemptIndexPostgreSql",
+    "20261202173010_AddTaskDeletionSmsIntentsPostgreSql",
+    "20261202174510_AddCaseYandexFolderBindingsPostgreSql",
+    "20261212024300_AddManualCaseJournalsPostgreSql",
+    "20261212093228_AddTerminationRefundDetailsRequestsPostgreSql",
+    "20261212095432_AddChatMessageCaseAtPublicationPostgreSql",
+]
+assert all(not change["removed"] for change in delta.values()), "Upgrade must be additive"
+delta_sha = hashlib.sha256(proof.canonical(delta).encode()).hexdigest()
+plan = proof.read_json(scripts / "deployment-baseline-case-workflow.json")
+assert proof.validate_candidate_plan(plan) == migration_ids
+review = proof.reviewed_unified(plan["expectedMigration"])
+assert review["schemaDeltaSha256"] == delta_sha
+proof.compare_payment_attempt_schema(before, after, review["schemaDeltaSha256"])
+proof.compare_unified_rows(before, after, delta, True)
+for key in ("fingerprints", "chatFingerprints", "supplementalFingerprints", "releaseRows", "releaseItems", "releaseSeen"):
+    assert before[key] == after[key], "Unexpected mutation in " + key
+summary = {
+    "postgresVersion": server_version,
+    "revision": os.environ["GITHUB_SHA"],
+    "previousRevision": baseline["previousRevision"],
+    "migrationVersions": delta["migrations"]["added"],
+    "beforeMigrationCount": len(before["migrationRows"]),
+    "afterMigrationCount": len(after["migrationRows"]),
+    "deltaSha256": delta_sha,
+    "migrationIds": migration_ids,
+    "changes": {key: {operation: len(rows) for operation, rows in change.items()} for key, change in delta.items()},
+}
+(evidence_dir / "schema-delta.json").write_text(json.dumps(delta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+(evidence_dir / "qualification.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+print(json.dumps(summary, indent=2))

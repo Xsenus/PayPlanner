@@ -18,7 +18,7 @@ namespace PayPlanner.Api.Controllers;
 public sealed class YandexCalendarController : ControllerBase
 {
     public sealed record YandexCalendarChangeDecision(
-        [property: Required] bool? Accept, [property: Required] DateTime? CrmVersion);
+        [Required] bool? Accept, [Required] DateTime? CrmVersion);
 
     private readonly IYandexCalendarSyncService _yandexCalendarSyncService;
 

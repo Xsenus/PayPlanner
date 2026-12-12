@@ -818,6 +818,7 @@ export interface ClientCase {
   legalEntityId?: number | null;
   client?: Client | null;
   legalEntity?: LegalEntitySummary | null;
+  registryContractNumbers?: string[];
   caseNumber?: string | null;
   caseType?: string | null;
   stage?: string | null;
@@ -1413,6 +1414,32 @@ export interface ClientCaseConversationAttachment {
   uploadedAt?: string | null;
 }
 
+export interface CaseTaskConversationPage {
+  items: CaseTaskConversationMessage[];
+  nextBeforeId?: number | null;
+}
+
+export interface CaseConversationFeedPage {
+  items: {
+    id: number;
+    occurredAt?: string | null;
+    caseMessage?: ClientCaseConversationEntry | null;
+    taskMessage?: CaseTaskConversationMessage | null;
+  }[];
+  nextBefore?: string | null;
+}
+
+export interface CaseTaskConversationMessage {
+  id: number;
+  taskId: number;
+  taskTitle: string;
+  createdAt: string;
+  authorName?: string | null;
+  text: string;
+  mentions?: { userId: number; name: string }[];
+  attachments: { id: number; fileName: string; contentType: string; size: number }[];
+}
+
 export interface ClientCaseSummary {
   id: number;
   taskSummaryVisibility?: 'full' | 'partial' | 'none';
@@ -1658,6 +1685,27 @@ export interface ExternalWorkOrderApprovalStatus {
   decisionAt?: string | null;
 }
 
+export interface ExternalWorkOrderApprovalInput {
+  recipientName: string;
+  recipientEmail: string;
+  recipientType: 'client' | 'representative';
+  documentIds?: number[];
+  deliveryChannel?: 'email' | 'email_and_max';
+}
+
+export interface ExternalWorkOrderApprovalPreview {
+  recipientName: string;
+  recipientEmail: string;
+  recipientType: string;
+  snapshot: ExternalWorkOrderSnapshot;
+  previewKey: string;
+}
+
+export interface ExternalWorkOrderApprovalHistory {
+  items: ExternalWorkOrderApprovalStatus[];
+  nextBeforeVersion: number | null;
+}
+
 export interface ExternalWorkOrderSnapshotItem {
   serviceName: string;
   description?: string | null;
@@ -1697,6 +1745,8 @@ export interface PublicWorkOrderApproval {
   decisionComment?: string | null;
   decisionAt?: string | null;
 }
+
+export type WorkOrderApprovalDecision = 'approved' | 'revision_requested' | 'rejected';
 
 export interface PublicWorkOrderApprovalDecision {
   status: string;
@@ -4250,7 +4300,20 @@ export interface ContractTerminationRefundReceipt {
   paymentOrder?: ContractTerminationRefundOrder | null;
 }
 
+export interface ContractTerminationRefundDetails {
+  taskId: number;
+  caseId: number;
+  assignee: string;
+  dueAtUtc: string;
+  requestedAtUtc: string;
+  letter: string;
+  confirmation?: ContractTerminationConfirmation | null;
+  canConfirm: boolean;
+  suggestBalanceCredit: boolean;
+}
+
 export interface ContractTerminationRefund {
+  detailsRequest?: ContractTerminationRefundDetails | null;
   offer?: { amount: number; reconciliationVersionId: string; signatureExceptionId?: string | null; earliestDueDate: string;
     bankAccounts: ContractTerminationRefundOption[]; accountants: ContractTerminationRefundOption[]; version: string;
     hasBalanceCredit?: boolean; offsetTargets?: ContractTerminationOffsetTarget[]; hasMoreTargets?: boolean } | null;

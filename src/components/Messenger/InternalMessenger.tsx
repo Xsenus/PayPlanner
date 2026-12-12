@@ -1,3 +1,5 @@
+import { AuthSessionChangedError } from '../../services/authService';
+import { ApiHttpFailure } from '../../services/api';
 import { createClientRequestId } from '../../utils/clientRequestId';
 import { restoredPhotoUrl } from '../../services/restoredRealtime';
 import {
@@ -56,6 +58,7 @@ import {
   stopNotificationsHubConnection,
 } from '../../services/realtimeNotifications';
 import { localChatDayKey } from '../../utils/chatDateTime';
+import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
 import { PendingChatSends } from './PendingChatSends';
 
 const REACTIONS = ['👍', '❤️', '👏', '✅', '👀'];
@@ -66,6 +69,10 @@ function validHistoryState(value: InternalChatHistoryState): boolean {
   return Boolean(value) && Number.isSafeInteger(value.revision) && value.revision >= 0
     && Number.isSafeInteger(value.latestMessageId) && value.latestMessageId >= 0
     && (value.hiddenThroughMessageId === null || Number.isSafeInteger(value.hiddenThroughMessageId) && value.hiddenThroughMessageId >= 0);
+}
+
+function isHistoryAccessDenied(error: unknown): boolean {
+  return error instanceof ApiHttpFailure && (error.status === 401 || error.status === 403);
 }
 
 type PendingChatSend = {
@@ -213,22 +220,112 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'Не удалось выполнить действие.';
 }
 
-function SecureImageAttachment({ attachment, onError }: { attachment: InternalChatMessage['attachments'][number]; onError: (error: unknown) => void }) {
+const chatAttachmentPreviewTimeoutMs = 30_000;
+const chatAttachmentDownloadTimeoutMs = 120_000;
+const chatTextSendTimeoutMs = 30_000;
+const chatAttachmentSendBaseTimeoutMs = 120_000;
+const chatAttachmentSendBytesPerSecond = 128 * 1024;
+const chatHistoryReadTimeoutMs = 10_000;
+
+function ChatAttachment({ attachment, mine, onAccessDenied }: {
+  attachment: InternalChatMessage['attachments'][number];
+  mine: boolean;
+  onAccessDenied: () => void;
+}) {
+  const isImage = attachment.contentType.startsWith('image/');
   const [url, setUrl] = useState<string | null>(null);
+  const [previewAttempt, setPreviewAttempt] = useState(0);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
+  const downloadInFlight = useRef<AbortController | null>(null);
+
   useEffect(() => {
+    if (!isImage) return;
+    const controller = new AbortController();
     let active = true;
     let objectUrl: string | null = null;
-    void internalChatApi.getAttachmentBlob(attachment.id)
-      .then((blob) => {
-        if (!active) return;
-        objectUrl = URL.createObjectURL(blob);
-        setUrl(objectUrl);
-      })
-      .catch(onError);
-    return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [attachment.id, onError]);
-  if (!url) return <div className="flex h-28 items-center justify-center rounded-lg bg-slate-100 text-xs text-slate-500"><Loader2 className="mr-2 h-4 w-4 animate-spin" />Загрузка изображения</div>;
-  return <button type="button" onClick={() => void internalChatApi.downloadAttachment(attachment).catch(onError)} className="block w-full overflow-hidden rounded-lg"><img src={url} alt={attachment.fileName} className="max-h-72 w-full object-contain" /></button>;
+    setUrl(null);
+    setPreviewError(null);
+    void awaitAbortableRequest(
+      controller,
+      signal => internalChatApi.getAttachmentBlob(attachment.id, signal),
+      chatAttachmentPreviewTimeoutMs,
+      'Предпросмотр изображения занял слишком много времени.',
+    ).then(blob => {
+      if (!active) return;
+      objectUrl = URL.createObjectURL(blob);
+      setUrl(objectUrl);
+    }).catch(error => {
+      if (!active || error instanceof AuthSessionChangedError) return;
+      if (isHistoryAccessDenied(error)) onAccessDenied();
+      else setPreviewError(errorMessage(error));
+    });
+    return () => {
+      active = false;
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [attachment.id, isImage, onAccessDenied, previewAttempt]);
+
+  useEffect(() => () => {
+    downloadInFlight.current?.abort();
+    downloadInFlight.current = null;
+  }, []);
+
+  const download = async () => {
+    if (downloadInFlight.current) return;
+    const controller = new AbortController();
+    downloadInFlight.current = controller;
+    setDownloadError(null);
+    setDownloading(true);
+    try {
+      await awaitAbortableRequest(
+        controller,
+        signal => internalChatApi.downloadAttachment(attachment, signal),
+        chatAttachmentDownloadTimeoutMs,
+        'Скачивание файла заняло слишком много времени. Нажмите на файл ещё раз.',
+      );
+    } catch (error) {
+      if (downloadInFlight.current !== controller || error instanceof AuthSessionChangedError) return;
+      if (isHistoryAccessDenied(error)) onAccessDenied();
+      else setDownloadError(errorMessage(error));
+    } finally {
+      if (downloadInFlight.current === controller) {
+        downloadInFlight.current = null;
+        setDownloading(false);
+      }
+    }
+  };
+
+  return (
+    <div>
+      {isImage && !url && (previewError
+        ? <div className="mb-1 text-xs">
+            <p role="alert">{previewError}</p>
+            <button type="button" className="mt-1 underline" onClick={() => setPreviewAttempt(attempt => attempt + 1)}>
+              Повторить предпросмотр
+            </button>
+          </div>
+        : <div role="status" className="mb-1 flex h-28 items-center justify-center rounded-lg bg-slate-100 text-xs text-slate-500">
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />Загрузка изображения
+          </div>)}
+      <button
+        type="button"
+        onClick={() => void download()}
+        disabled={downloading}
+        aria-busy={downloading}
+        className={url ? 'block w-full overflow-hidden rounded-lg disabled:opacity-60'
+          : `flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs disabled:opacity-60 ${mine ? 'bg-blue-500/60 text-white' : 'bg-slate-100 text-slate-700'}`}>
+        {url ? <img src={url} alt={attachment.fileName} className="max-h-72 w-full object-contain" /> : <>
+          <Paperclip className="h-4 w-4" /><span className="min-w-0 flex-1 truncate">{attachment.fileName}</span>
+          <span>{formatFileSize(attachment.size)}</span>
+          {downloading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+        </>}
+      </button>
+      {downloadError ? <p role="alert" className="mt-1 text-xs">{downloadError}</p> : null}
+    </div>
+  );
 }
 
 interface ConversationProps {
@@ -242,6 +339,14 @@ interface ConversationProps {
   onOpenTask?: (taskId: number) => void;
 }
 
+type MessagePageRequest = [
+  beforeId?: number,
+  appendEarlier?: boolean,
+  afterId?: number,
+  replaceWithUnread?: boolean,
+  forceBottom?: boolean,
+];
+
 function ChatConversation({ thread, people, currentUserId, compact = false, onBack, onThreadChanged, onMembershipChanged, onOpenTask }: ConversationProps) {
   const { user, isAdmin } = useAuth();
   const permissions = useRolePermissions(user?.role?.id);
@@ -252,6 +357,8 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   const [loading, setLoading] = useState(true);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [loadingNewer, setLoadingNewer] = useState(false);
+  const [messagePageError, setMessagePageError] = useState<{ text: string; page: MessagePageRequest } | null>(null);
+  const [historyAccessDenied, setHistoryAccessDenied] = useState(false);
   const [hasMore, setHasMore] = useState(false);
   const [hasNewer, setHasNewer] = useState(false);
   const [unreadOutsidePage, setUnreadOutsidePage] = useState(false);
@@ -296,6 +403,12 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   const scrollIntentRef = useRef<{ mode: 'bottom' | 'preserve' | 'prepend' | 'unread'; height: number; top: number; unreadId?: number } | null>(null);
   const hasLoadedMessagesRef = useRef(false);
   const lastReadMessageIdRef = useRef(thread.lastReadMessageId ?? 0);
+  const readMarkerRequest = useRef<{ controller: AbortController; messageId: number; newerMessageVisible: boolean } | null>(null);
+  const [readMarkerRevision, setReadMarkerRevision] = useState(0);
+  const cancelReadMarker = useCallback(() => {
+    readMarkerRequest.current?.controller.abort();
+    readMarkerRequest.current = null;
+  }, []);
   const initialUnreadCountRef = useRef(thread.unreadCount);
   const firstUnreadMessageIdRef = useRef(thread.firstUnreadMessageId);
   const draftBeforeEditRef = useRef('');
@@ -314,6 +427,8 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   const [initialSendKey, setInitialSendKey] = useState(() => readPendingChatSend(currentUserId, thread.id)?.id ?? null);
   const [sendStatusRevision, setSendStatusRevision] = useState(0);
   const loadRequestId = useRef(0);
+  const messagePageRequest = useRef<AbortController | null>(null);
+  const historyAccessDeniedRef = useRef(false);
   const threadMemberIdsKey = `${(thread.memberUserIds ?? []).join(',')}|${(thread.guestUserIds ?? []).join(',')}`;
   const peopleById = useMemo(() => new Map(people.map((person) => [person.id, person])), [people]);
   const otherMemberNames = (thread.memberUserIds ?? [])
@@ -326,8 +441,13 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   useLayoutEffect(() => {
     editScopeRef.current = user?.id === currentUserId && currentUserId > 0
       ? { actorId: currentUserId, threadId: thread.id } : null;
-    return () => { editScopeRef.current = null; };
-  }, [currentUserId, thread.id, user?.id]);
+    return () => {
+      editScopeRef.current = null;
+      cancelReadMarker();
+      messagePageRequest.current?.abort();
+      messagePageRequest.current = null;
+    };
+  }, [cancelReadMarker, currentUserId, thread.id, user?.id]);
 
   useEffect(() => {
     lastReadMessageIdRef.current = Math.max(lastReadMessageIdRef.current, thread.lastReadMessageId ?? 0);
@@ -382,33 +502,97 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     return () => { active = false; observer.disconnect(); };
   }, [currentUserId, loading, messages, thread.id]);
 
+  const resetHistoryView = useCallback(() => {
+    cancelReadMarker();
+    loadRequestId.current += 1;
+    messagePageRequest.current?.abort();
+    setMessagePageError(null);
+    editRevisionRef.current += 1;
+    setReplyTo(null); setRestoredReplyId(readPendingChatSend(currentUserId, thread.id)?.replyToId ?? null); setActionsFor(null); setMessages([]);
+    hasLoadedMessagesRef.current = false;
+    initialUnreadCountRef.current = 0; firstUnreadMessageIdRef.current = undefined;
+    setHasNewer(false); setUnreadOutsidePage(false);
+    setHistoryReloadSerial(value => value + 1);
+  }, [cancelReadMarker, currentUserId, thread.id]);
+
+  const hideUnavailableHistory = useCallback(() => {
+    cancelReadMarker();
+    historyAccessDeniedRef.current = true;
+    setHistoryAccessDenied(true);
+    const scope = editScopeRef.current;
+    if (scope) editScopeRef.current = { ...scope };
+    loadRequestId.current += 1;
+    messagePageRequest.current?.abort();
+    messagePageRequest.current = null;
+    setMessages([]);
+    setHasMore(false);
+    setHasNewer(false);
+    setUnreadOutsidePage(false);
+    setVisibleLastMessage(null);
+    hasLoadedMessagesRef.current = false;
+    historyRevisionRef.current = null;
+    setHistoryState(null);
+    setHistoryPending(null);
+    historyBusyRef.current = false;
+    setHistoryBusy(false);
+    setActionsFor(null);
+    setReplyTo(null);
+    setRestoredReplyId(null);
+    setProfilePerson(null);
+    setTaskSource(null);
+    setMembersOpen(false);
+    setManagedSendState(null);
+    editRevisionRef.current += 1;
+    if (editingRef.current) setText(draftBeforeEditRef.current);
+    setEditing(null);
+    setSending(false);
+    setLoading(false);
+    setLoadingEarlier(false);
+    setLoadingNewer(false);
+    setMessagePageError(null);
+  }, [cancelReadMarker]);
+
   const markLatestReadIfAtBottom = useCallback(() => {
     const container = messagesContainerRef.current;
-    if (document.visibilityState !== 'visible') return;
+    if (historyAccessDeniedRef.current || document.visibilityState !== 'visible') return;
     if (!container || unreadOutsidePage || hasNewer || appliedSearch || authorUserId || dateFrom || dateTo || mentionedMe) return;
     if (container.scrollHeight - container.scrollTop - container.clientHeight > 96) return;
     const latestId = messages.at(-1)?.id;
     if (!latestId || latestId <= lastReadMessageIdRef.current) return;
     if (typeof IntersectionObserver !== 'undefined' && (visibleLastMessage?.userId !== currentUserId
       || visibleLastMessage.threadId !== thread.id || visibleLastMessage.messageId !== latestId)) return;
-    const previousReadId = lastReadMessageIdRef.current;
     const scope = editScopeRef.current;
     if (!scope) return;
-    lastReadMessageIdRef.current = latestId;
-    void internalChatApi.markRead(thread.id, latestId)
+    const pending = readMarkerRequest.current;
+    if (pending) {
+      if (latestId > pending.messageId) pending.newerMessageVisible = true;
+      return;
+    }
+
+    const controller = new AbortController();
+    const request = { controller, messageId: latestId, newerMessageVisible: false };
+    readMarkerRequest.current = request;
+    const isCurrent = () => editScopeRef.current === scope && readMarkerRequest.current === request;
+    void awaitAbortableRequest(controller, signal => internalChatApi.markRead(thread.id, latestId, signal),
+      chatHistoryReadTimeoutMs, 'Не удалось подтвердить отметку «прочитано». Прокрутите чат вниз, чтобы повторить.')
       .then(() => {
-        if (editScopeRef.current !== scope) return;
+        if (!isCurrent()) return;
+        lastReadMessageIdRef.current = Math.max(lastReadMessageIdRef.current, latestId);
+        if (request.newerMessageVisible) setReadMarkerRevision(value => value + 1);
         emitUserNotificationsChanged({ source: 'inbox', reason: 'chat-read' });
         onThreadChanged?.();
       })
       .catch((error: unknown) => {
-        if (editScopeRef.current !== scope) return;
-        if (lastReadMessageIdRef.current === latestId) lastReadMessageIdRef.current = previousReadId;
-        showError(error);
+        if (!isCurrent()) return;
+        if (isHistoryAccessDenied(error)) hideUnavailableHistory();
+        else showError(error);
+      })
+      .finally(() => {
+        if (readMarkerRequest.current === request) readMarkerRequest.current = null;
       });
-  }, [appliedSearch, authorUserId, currentUserId, dateFrom, dateTo, hasNewer, mentionedMe, messages, onThreadChanged, showError, thread.id, unreadOutsidePage, visibleLastMessage]);
+  }, [appliedSearch, authorUserId, currentUserId, dateFrom, dateTo, hasNewer, hideUnavailableHistory, mentionedMe, messages, onThreadChanged, showError, thread.id, unreadOutsidePage, visibleLastMessage]);
 
-  useEffect(() => { markLatestReadIfAtBottom(); }, [markLatestReadIfAtBottom]);
+  useEffect(() => { markLatestReadIfAtBottom(); }, [markLatestReadIfAtBottom, readMarkerRevision]);
 
   useEffect(() => {
     const retryAfterReconnect = () => {
@@ -422,24 +606,20 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     };
   }, [markLatestReadIfAtBottom]);
 
-  const resetHistoryView = useCallback(() => {
-    loadRequestId.current += 1;
-    editRevisionRef.current += 1;
-    setReplyTo(null); setRestoredReplyId(readPendingChatSend(currentUserId, thread.id)?.replyToId ?? null); setActionsFor(null); setMessages([]);
-    hasLoadedMessagesRef.current = false;
-    initialUnreadCountRef.current = 0; firstUnreadMessageIdRef.current = undefined;
-    setHasNewer(false); setUnreadOutsidePage(false);
-    setHistoryReloadSerial(value => value + 1);
-  }, [currentUserId, thread.id]);
-
-  const loadMessages = useCallback(async (beforeId?: number, appendEarlier = false, afterId?: number, replaceWithUnread = false, forceBottom = false) => {
+  const loadMessages = useCallback(async (...pageRequest: MessagePageRequest) => {
+    if (!editScopeRef.current) return;
+    const [beforeId, appendEarlier = false, afterId, replaceWithUnread = false, forceBottom = false] = pageRequest;
     const requestId = ++loadRequestId.current;
+    messagePageRequest.current?.abort();
+    const controller = new AbortController();
+    messagePageRequest.current = controller;
     const container = messagesContainerRef.current;
+    setMessagePageError(null);
     if (appendEarlier) setLoadingEarlier(true);
     else if (afterId !== undefined) setLoadingNewer(true);
     else if (!hasLoadedMessagesRef.current) setLoading(true);
     try {
-      const page = await internalChatApi.getMessages(thread.id, {
+      const page = await awaitAbortableRequest(controller, signal => internalChatApi.getMessages(thread.id, {
         beforeId,
         afterId,
         search: appliedSearch || undefined,
@@ -447,8 +627,11 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
         from: dateFrom ? new Date(`${dateFrom}T00:00:00`).toISOString() : undefined,
         to: dateTo ? new Date(`${dateTo}T23:59:59.999`).toISOString() : undefined,
         mentionedMe,
-      });
+        signal,
+      }), chatHistoryReadTimeoutMs, 'Чат долго не отвечает.');
       if (requestId !== loadRequestId.current) return;
+      historyAccessDeniedRef.current = false;
+      setHistoryAccessDenied(false);
       const revision = page.historyVisibilityRevision;
       const cutoff = page.historyHiddenThroughMessageId ?? null;
       const validRevision = Number.isSafeInteger(revision) && (revision ?? -1) >= 0
@@ -507,15 +690,19 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       else if (afterId !== undefined) setHasNewer(Boolean(page.hasNewer));
       else if (!appendEarlier && (isFiltered || forceBottom)) setHasNewer(false);
     } catch (error) {
-      if (requestId === loadRequestId.current) toast.error(errorMessage(error));
+      if (messagePageRequest.current === controller && requestId === loadRequestId.current) {
+        if (isHistoryAccessDenied(error)) hideUnavailableHistory();
+        else setMessagePageError({ text: errorMessage(error), page: pageRequest });
+      }
     } finally {
-      if (requestId === loadRequestId.current) {
+      if (messagePageRequest.current === controller && requestId === loadRequestId.current) {
+        messagePageRequest.current = null;
         setLoading(false);
         setLoadingEarlier(false);
         setLoadingNewer(false);
       }
     }
-  }, [appliedSearch, authorUserId, currentUserId, dateFrom, dateTo, mentionedMe, resetHistoryView, thread.id, toast]);
+  }, [appliedSearch, authorUserId, currentUserId, dateFrom, dateTo, hideUnavailableHistory, mentionedMe, resetHistoryView, thread.id]);
 
   useEffect(() => {
     setMemberUserIds(threadMemberIdsKey.split('|')[0].split(',').filter(Boolean).map(Number));
@@ -526,6 +713,36 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       void loadMessages(undefined, false, firstUnreadMessageIdRef.current - 1, true);
     } else void loadMessages();
   }, [historyReloadSerial, loadMessages]);
+
+  // The publication is broadcast before /resume returns. Both notifications
+  // can request the same page. Let the first read finish, then read once more
+  // for events that arrived in flight. Direct navigation still takes priority.
+  const liveRefresh = useRef<{ requestId: number; repeat: boolean; done: Promise<void> } | null>(null);
+  const refreshLatestMessages = useCallback(() => {
+    const scope = editScopeRef.current;
+    if (!scope) return Promise.resolve();
+    const active = liveRefresh.current;
+    if (active && active.requestId === loadRequestId.current) {
+      active.repeat = true;
+      return active.done;
+    }
+    const refresh = { requestId: -1, repeat: false, done: Promise.resolve() };
+    liveRefresh.current = refresh;
+    const run = async () => {
+      try {
+        do {
+          refresh.repeat = false;
+          const result = loadMessages();
+          refresh.requestId = loadRequestId.current;
+          await result;
+        } while (refresh.repeat && scope === editScopeRef.current && refresh.requestId === loadRequestId.current);
+      } finally {
+        if (liveRefresh.current === refresh) liveRefresh.current = null;
+      }
+    };
+    refresh.done = run();
+    return refresh.done;
+  }, [loadMessages]);
 
   const syncHistoryWhileBrowsing = useCallback(async () => {
     if (historySyncRef.current || historyBusyRef.current) return;
@@ -540,19 +757,21 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       historyRevisionRef.current = next.revision;
       setHistoryState(next);
       if (changed) resetHistoryView();
-    } catch { /* Existing conversation remains available; next refresh can retry. */ }
+    } catch (error) {
+      if (editScopeRef.current === scope && isHistoryAccessDenied(error)) hideUnavailableHistory();
+    }
     finally { historySyncRef.current = false; }
-  }, [resetHistoryView, thread.id]);
+  }, [hideUnavailableHistory, resetHistoryView, thread.id]);
 
   useEffect(() => {
     const connection = createNotificationsHubConnection();
     connection.on(REALTIME_TASK_JOURNAL_CHANGED_EVENT, () => {
-      if (!hasNewer) void loadMessages(); else void syncHistoryWhileBrowsing();
+      if (!hasNewer) void refreshLatestMessages(); else void syncHistoryWhileBrowsing();
     });
     connection.on(REALTIME_USER_NOTIFICATION_CREATED_EVENT, () => undefined);
     void connection.start().catch(() => undefined);
     return () => { void stopNotificationsHubConnection(connection); };
-  }, [hasNewer, loadMessages, syncHistoryWhileBrowsing]);
+  }, [hasNewer, refreshLatestMessages, syncHistoryWhileBrowsing]);
 
   const prepareHistoryAction = async () => {
     if (historyBusyRef.current || sending || editInFlightRef.current
@@ -734,8 +953,10 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       }
       return;
     }
-    if (!text.trim() && files.length === 0) return;
+    const scope = editScopeRef.current;
+    if (sending || !scope || (!text.trim() && files.length === 0)) return;
     setSending(true);
+    const request = new AbortController();
     let clientRequestId: string | null = null;
     try {
       const replyToId = replyTo?.id ?? restoredReplyId;
@@ -749,17 +970,31 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
         files: files.map((file) => ({ name: file.name, size: file.size, lastModified: file.lastModified })) };
       pendingSendRef.current = { threadId: thread.id, ...nextPending };
       savePendingChatSend(currentUserId, thread.id, nextPending);
-      const response = await internalChatApi.sendMessage(thread.id, text, files, replyToId, [], clientRequestId);
+      const attachmentBytes = files.reduce((total, file) => total + file.size, 0);
+      const timeoutMs = files.length
+        ? chatAttachmentSendBaseTimeoutMs + Math.ceil(attachmentBytes * 1000 / chatAttachmentSendBytesPerSecond)
+        : chatTextSendTimeoutMs;
+      const response = await awaitAbortableRequest(
+        request,
+        signal => internalChatApi.sendMessage(thread.id, text, files, replyToId, [], nextPending.id, signal),
+        timeoutMs,
+        'Сервер долго не отвечает. Чат проверяет состояние отправки.',
+      );
       let created: InternalChatMessage;
       if ('status' in response) {
         if (response.clientRequestId.toLowerCase() !== clientRequestId.toLowerCase()) throw new Error('Не удалось подтвердить идентификатор отправки. Обновите её состояние.');
         if (response.status === 'published' && response.message) created = response.message;
         else {
-          const draftChanged = pendingSendRef.current?.id === clientRequestId && pendingSendRef.current.draftChanged;
+          const stored = readPendingChatSend(currentUserId, thread.id);
+          const draftChanged = pendingSendRef.current?.id === clientRequestId && pendingSendRef.current.draftChanged
+            || stored?.id === clientRequestId && stored.draftChanged;
           const durablePending = { ...nextPending, managed: true, ...(draftChanged ? { draftChanged: true } : {}) };
-          pendingSendRef.current = { threadId: thread.id, ...durablePending };
-          savePendingChatSend(currentUserId, thread.id, durablePending);
-          setManagedSendState(response);
+          const stillOpen = editScopeRef.current === scope;
+          if (stored?.id === clientRequestId || (stillOpen && !stored)) savePendingChatSend(currentUserId, thread.id, durablePending);
+          if (stillOpen) {
+            pendingSendRef.current = { threadId: thread.id, ...durablePending };
+            setManagedSendState(response);
+          }
           return;
         }
       } else created = response;
@@ -768,6 +1003,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
         || storedPending?.id === clientRequestId && storedPending.draftChanged === true;
       if (pendingSendRef.current?.id === clientRequestId && pendingSendRef.current.threadId === thread.id) pendingSendRef.current = null;
       if (readPendingChatSend(currentUserId, thread.id)?.id === clientRequestId) savePendingChatSend(currentUserId, thread.id, null);
+      if (editScopeRef.current !== scope) return;
       setManagedSendState((current) => current?.clientRequestId === clientRequestId ? null : current);
       if (hasNewer) {
         toast.success('Сообщение отправлено. Оно появится при переходе к новым сообщениям.');
@@ -781,17 +1017,20 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       setRestoredReplyId((current) => current === replyToId ? null : current);
       onThreadChanged?.();
     } catch (error) {
+      if (editScopeRef.current !== scope) return;
       toast.error(errorMessage(error));
+      // Text sends may be visible in history without a managed receipt.
+      if (request.signal.aborted && !files.length) void loadMessages();
       if (clientRequestId && readPendingChatSend(currentUserId, thread.id)?.id === clientRequestId) {
         setInitialSendKey(clientRequestId);
         setSendStatusRevision((current) => current + 1);
       }
     }
-    finally { setSending(false); }
+    finally { if (editScopeRef.current === scope) setSending(false); }
   };
 
   const refreshMessage = async () => {
-    await loadMessages();
+    await refreshLatestMessages();
     onThreadChanged?.();
   };
 
@@ -833,7 +1072,8 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   };
 
   const submitTask = async () => {
-    if (!taskSource || !taskTitle.trim() || !taskDueAt) return;
+    const scope = editScopeRef.current;
+    if (!scope || !taskSource || !taskTitle.trim() || !taskDueAt) return;
     setTaskSaving(true);
     try {
       const created = await internalChatApi.createTask(taskSource.id, {
@@ -842,6 +1082,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
         dueAt: new Date(taskDueAt).toISOString(),
         assigneeUserId: taskAssigneeId ? Number(taskAssigneeId) : null,
       });
+      if (editScopeRef.current !== scope) return;
       setMessages((current) => mergeChatMessages(current, [created]));
       setTaskSource(null);
       setTaskTitle('');
@@ -849,7 +1090,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       setTaskDueAt('');
       setTaskAssigneeId('');
       toast.success('Задача создана и связана с сообщением.');
-    } catch (error) { toast.error(errorMessage(error)); }
+    } catch (error) { if (editScopeRef.current === scope) toast.error(errorMessage(error)); }
     finally { setTaskSaving(false); }
   };
 
@@ -865,6 +1106,17 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     } catch (error) { toast.error(errorMessage(error)); }
     finally { setMembersSaving(false); }
   };
+
+  if (historyAccessDenied) return (
+    <section className="min-w-0 flex-1 p-3">
+      <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+        Доступ к чату закрыт.
+        <button type="button" disabled={loading} onClick={() => void loadMessages()} className="font-semibold underline disabled:opacity-50">Проверить доступ</button>
+        {messagePageError ? <span>{messagePageError.text}</span> : null}
+        {onBack ? <button type="button" onClick={onBack} className="font-semibold underline lg:hidden">К списку чатов</button> : null}
+      </div>
+    </section>
+  );
 
   return (
     <section className={`flex min-h-0 flex-1 flex-col overflow-hidden bg-white ${compact ? 'rounded-xl border border-slate-200' : ''}`}>
@@ -922,11 +1174,17 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
         </div>
       ) : null}
 
+      {messagePageError ? (
+        <div role="alert" className="shrink-0 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          {messagePageError.text}{' '}
+          <button type="button" onClick={() => void loadMessages(...messagePageError.page)} className="font-semibold underline">Повторить загрузку сообщений</button>
+        </div>
+      ) : null}
       <div className="relative min-h-0 flex-1">
       <div ref={messagesContainerRef} onScroll={handleMessagesScroll} aria-label="Сообщения чата" className={`h-full min-h-0 overflow-y-auto bg-slate-50/60 p-3 ${compact ? 'max-h-[420px]' : ''}`}>
         {unreadOutsidePage ? <button type="button" onClick={() => void loadMessages(undefined, false, lastReadMessageIdRef.current, true)} className="mx-auto mb-3 block rounded-full border border-blue-200 bg-blue-50 px-4 py-1.5 text-xs font-semibold text-blue-700">К первому непрочитанному</button> : null}
         {hasMore ? <button type="button" disabled={loadingEarlier} onClick={() => void loadMessages(messages[0]?.id, true)} className="mx-auto mb-3 block rounded-full border border-slate-200 bg-white px-4 py-1.5 text-xs font-semibold text-slate-600">{loadingEarlier ? 'Загрузка...' : 'Показать более ранние'}</button> : null}
-        {loading ? <div className="flex h-full items-center justify-center text-sm text-slate-500"><Loader2 className="mr-2 h-4 w-4 animate-spin" />Загружаем сообщения</div> : messages.length === 0 ? <div className="flex h-full min-h-48 items-center justify-center text-sm text-slate-500">Сообщений пока нет. Начните обсуждение.</div> : groupedMessages.map((group) => (
+        {loading ? <div className="flex h-full items-center justify-center text-sm text-slate-500"><Loader2 className="mr-2 h-4 w-4 animate-spin" />Загружаем сообщения</div> : messages.length === 0 && !messagePageError ? <div className="flex h-full min-h-48 items-center justify-center text-sm text-slate-500">Сообщений пока нет. Начните обсуждение.</div> : groupedMessages.map((group) => (
           <div key={group.day}>
             <div className="sticky top-0 z-10 mx-auto my-3 w-fit rounded-full bg-white/95 px-3 py-1 text-[11px] font-semibold text-slate-500 shadow-sm ring-1 ring-slate-200">{formatDay(group.items[0].createdAt)}</div>
             <div className="space-y-2">
@@ -941,7 +1199,13 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
                       {!mine && !deleted ? <div className="mb-1 text-xs font-semibold text-slate-900">{message.authorName}</div> : null}
                       {message.replyToMessageId ? <div className={`mb-2 rounded-lg border-l-2 px-2 py-1 text-xs ${mine ? 'border-blue-200 bg-blue-500/40 text-blue-50' : 'border-slate-300 bg-slate-50 text-slate-500'}`} title="Ответ виден всем участникам этого чата"><strong>{message.replyAuthorName}</strong><div className="truncate">{message.replyPreview}</div></div> : null}
                       {deleted ? <span>Сообщение удалено</span> : <div className="whitespace-pre-wrap break-words">{renderFormattedText(message.text, peopleById, onOpenTask, setProfilePerson)}</div>}
-                      {!deleted && message.attachments.length ? <div className="mt-2 space-y-1.5">{message.attachments.map((attachment) => attachment.contentType.startsWith('image/') ? <SecureImageAttachment key={attachment.id} attachment={attachment} onError={showError} /> : <button key={attachment.id} type="button" onClick={() => void internalChatApi.downloadAttachment(attachment).catch(showError)} className={`flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs ${mine ? 'bg-blue-500/60 text-white' : 'bg-slate-100 text-slate-700'}`}><Paperclip className="h-4 w-4" /><span className="min-w-0 flex-1 truncate">{attachment.fileName}</span><span>{formatFileSize(attachment.size)}</span><Download className="h-3.5 w-3.5" /></button>)}</div> : null}
+                      {!deleted && message.attachments.length ? (
+                        <div className="mt-2 space-y-1.5">
+                          {message.attachments.map(attachment => (
+                            <ChatAttachment key={attachment.id} attachment={attachment} mine={mine} onAccessDenied={hideUnavailableHistory} />
+                          ))}
+                        </div>
+                      ) : null}
                       {message.createdTaskJournalItemId ? <button type="button" onClick={() => onOpenTask?.(message.createdTaskJournalItemId!)} className="mt-2 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white">Открыть задачу #{message.createdTaskJournalItemId}</button> : null}
                       {!deleted && message.reactions.length ? <div className="mt-2 flex flex-wrap gap-1">{message.reactions.map((reaction) => <button key={reaction.emoji} type="button" onClick={() => void internalChatApi.toggleReaction(message.id, reaction.emoji).then(refreshMessage).catch((error) => toast.error(errorMessage(error)))} className={`rounded-full px-2 py-0.5 text-xs ring-1 ${reaction.userIds.includes(currentUserId) ? 'bg-amber-100 text-amber-900 ring-amber-300' : 'bg-white text-slate-700 ring-slate-200'}`}>{reaction.emoji} {reaction.count}</button>)}</div> : null}
                       <div className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${mine && !deleted ? 'text-blue-100' : 'text-slate-400'}`} title={mine && message.readByUserIds?.length ? `Прочитали: ${message.readByUserIds.map((id) => peopleById.get(id)?.name || `Участник #${id}`).join(', ')}` : undefined}>{message.editedAt ? 'изменено · ' : ''}{formatMessageTime(message.createdAt)}{mine && (message.readByUserIds?.length ?? 0) > 0 ? ` · прочитано: ${message.readByUserIds.length}` : ''}</div>

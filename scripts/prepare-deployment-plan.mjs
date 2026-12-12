@@ -21,6 +21,10 @@ export const release968InstalledRevision = '6ed290fc0bb5e6ab98a8b09caaa41bee0f56
 export const release969InstalledRevision = 'b1861a89252e4d9fb0826315cea4b9ba4c0ecaf0';
 export const release970InstalledRevision = '794d3cd30f3a598ed5fd08b5663b19e14a8f39dd';
 export const release971InstalledRevision = '36e1e3ef543f0794cd9eafb7a65efb2d39aa9492';
+export const release972InstalledRevision = 'dd15272c5011c3febeccaefe231ec457a24df665';
+const caseWorkflowReviewSha = '70b67460b9d9e785eb3742a4b557b7b1ec9e57c9b1089d74c1e3a3ae4fe3fd48';
+const caseWorkflowCatalogSha = '53f054ebf27e11be5734b090ebc32c46cdc8524c4352ce0fbb86f56bbc071abe';
+export const caseWorkflowFirstMigration = '20261202093137_AddSignatureSnapshotAttemptIndexPostgreSql';
 const andreyInstalledBaselines = new Map([
   [andreyInstalledRevision, { file: 'deployment-baseline-andrey-installed.json', sha256: 'ef4a954f0ada717df78a0fe5d3548134e70079774fd125a02601eff97476c949' }],
   [crmFollowUpInstalledRevision, { file: 'deployment-baseline-crm-follow-up.json', sha256: 'd9a721693cc5a2defdcff74059e5a4f042a90feb55ee53c9e00cf221a569abfd' }],
@@ -29,6 +33,7 @@ const andreyInstalledBaselines = new Map([
   [release969InstalledRevision, { file: 'deployment-baseline-1.14.969-installed.json', sha256: '0b16536592749d5eeec2ee1a193d4d3cf93881b20fbfffbffe472c47e240775f' }],
   [release970InstalledRevision, { file: 'deployment-baseline-1.14.970-installed.json', sha256: 'a4b80e72bfc7726b1b5011e700343f2d9da904b03522f3e1ccc728f6ebee5e08' }],
   [release971InstalledRevision, { file: 'deployment-baseline-1.14.971-installed.json', sha256: 'f64caf3ce8f361cf96b45a02784ec2324f6b330c04d419d6f668edd6bb5b96db' }],
+  [release972InstalledRevision, { file: 'deployment-baseline-1.14.972-installed.json', sha256: '7d7010addc082ccaae70d964f02a8741cacefbff7f373da794c0231933de1362' }],
 ]);
 
 export function isAndreyInstalledRevision(revision) {
@@ -82,21 +87,23 @@ export function reviewedActAnnual(root) {
 
 export function validateReviewedBaseline(baseline, root) {
   const reviewedInstalled = andreyInstalledBaselines.get(baseline.previousRevision);
-  if (reviewedInstalled) {
+  const caseWorkflow = baseline.previousRevision === release972InstalledRevision
+    && baseline.expectedMigration?.startsWith(caseWorkflowFirstMigration + '+');
+  if (reviewedInstalled && !caseWorkflow) {
     assert.equal(canonicalHash(baseline), reviewedInstalled.sha256, 'Reviewed installed Andrey baseline differs');
     assert.equal(baseline.expectedMigration, null, 'Installed Andrey baseline requires a release without new migrations');
     return;
   }
-  if (baseline.expectedMigration?.startsWith(unifiedFirstMigration + '+')) {
+  if (caseWorkflow || baseline.expectedMigration?.startsWith(unifiedFirstMigration + '+')) {
     const andrey = baseline.expectedMigration.endsWith('+' + andreyLastMigration);
-    const profile = andrey ? 'andrey' : 'unified';
+    const profile = caseWorkflow ? 'case-workflow' : andrey ? 'andrey' : 'unified';
     const reviewPath = join(root, `scripts/deploy-${profile}-review.json`);
     const reviewBytes = readFileSync(reviewPath);
     assert.equal(sha256(reviewBytes), fileHash(reviewPath), 'Reviewed unified admission changed while reading');
     const review = JSON.parse(reviewBytes.toString('utf8'));
-    assert.equal(canonicalHash(review), andrey ? andreyReviewSha : unifiedReviewSha, 'Reviewed unified admission changed');
+    assert.equal(canonicalHash(review), caseWorkflow ? caseWorkflowReviewSha : andrey ? andreyReviewSha : unifiedReviewSha, 'Reviewed unified admission changed');
     assert.equal(review.schemaVersion, 1);
-    assert.equal(review.migrationIds.length, andrey ? 39 : 37);
+    assert.equal(review.migrationIds.length, caseWorkflow ? 6 : andrey ? 39 : 37);
     assert.equal(baseline.expectedMigration, review.migrationIds.join('+'), 'Exact reviewed unified migration set required');
     assert.equal(canonicalHash(baseline), review.baselineUtf8CanonicalSha256, 'Reviewed unified baseline differs');
     const deltaPath = join(root, `scripts/deploy-${profile}-delta.json`);
@@ -198,7 +205,9 @@ export function createPlan({ root, archive, revision, operator, env = process.en
   let baseline;
   const installed = andreyInstalledBaselines.get(operator.expectedPreviousRevision);
   if (installed) {
-    const path = join(root, 'scripts', installed.file);
+    const useWorkflow = operator.expectedPreviousRevision === release972InstalledRevision
+      && existsSync(candidateCatalog) && fileHash(candidateCatalog) === caseWorkflowCatalogSha;
+    const path = join(root, 'scripts', useWorkflow ? 'deployment-baseline-case-workflow.json' : installed.file);
     baseline = JSON.parse(readFileSync(path, 'utf8'));
     assert.equal(baseline.previousRevision, operator.expectedPreviousRevision, 'Reviewed installed revision differs');
   } else {

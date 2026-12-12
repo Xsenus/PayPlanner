@@ -1275,7 +1275,7 @@ export function PaymentModal({
           systemNotes: p.systemNotes ?? '',
           rescheduleCount: p.rescheduleCount ?? 0,
         });
-        setSyncDateWithPayment(Boolean(p.hasPartialPayment && p.lastPaymentDate));
+        setSyncDateWithPayment(shouldSyncPaymentDatesOnOpen(p));
         setClientPickerOpen(false);
         setInvoicePickerOpen(false);
         setInvoiceSearch('');
@@ -1653,12 +1653,12 @@ export function PaymentModal({
 
   useEffect(() => {
     if (!isOpen || !syncDateWithPayment) return;
-    setFormData((prev) => {
-      if (!prev.lastPaymentDate) return prev;
-      if (prev.date === prev.lastPaymentDate) return prev;
-      return { ...prev, date: prev.lastPaymentDate, plannedDate: prev.lastPaymentDate };
-    });
-  }, [formData.lastPaymentDate, syncDateWithPayment, isOpen]);
+    setFormData((prev) => syncScheduleToReceipt(
+      prev,
+      payment?.documentKind,
+      payment?.invoiceId,
+    ));
+  }, [formData.lastPaymentDate, syncDateWithPayment, isOpen, payment?.documentKind, payment?.invoiceId]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -4704,4 +4704,32 @@ export function PaymentModal({
       {createPortal(createInvoiceModal, document.body)}
     </>
   );
+}
+
+function isLinkedInvoiceRow(kind: Payment['documentKind'], invoiceId: Payment['invoiceId']): boolean {
+  return kind === 'Invoice' && Boolean(invoiceId);
+}
+
+function shouldSyncPaymentDatesOnOpen(payment: Payment): boolean {
+  if (!payment.hasPartialPayment || !payment.lastPaymentDate) return false;
+  if (!isLinkedInvoiceRow(payment.documentKind, payment.invoiceId)) return true;
+
+  // Historical installments can carry three different dates. Changing only the
+  // contract must not silently turn a prior receipt into a scheduled payment.
+  const actual = toDateInputValue(payment.lastPaymentDate);
+  const due = toDateInputValue(payment.date);
+  const planned = toDateInputValue(payment.plannedDate) || due;
+  return actual === due && actual === planned;
+}
+
+function syncScheduleToReceipt<T extends { date: string; plannedDate: string; lastPaymentDate: string }>(
+  form: T,
+  kind: Payment['documentKind'],
+  invoiceId: Payment['invoiceId'],
+): T {
+  const actual = form.lastPaymentDate;
+  if (!actual) return form;
+  const needsPlanSync = isLinkedInvoiceRow(kind, invoiceId) && form.plannedDate !== actual;
+  if (form.date === actual && !needsPlanSync) return form;
+  return { ...form, date: actual, plannedDate: actual };
 }

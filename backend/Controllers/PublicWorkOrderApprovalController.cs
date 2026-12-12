@@ -101,7 +101,15 @@ public sealed class PublicWorkOrderApprovalController : ControllerBase
                 attachmentPublicId,
                 request?.GrantToken?.Trim() ?? string.Empty,
                 ct);
-            return PhysicalFile(file.Path, file.ContentType, file.FileName, enableRangeProcessing: false);
+            try
+            {
+                return File(file.Content, file.ContentType, file.FileName, enableRangeProcessing: false);
+            }
+            catch
+            {
+                await file.Content.DisposeAsync();
+                throw;
+            }
         }
         catch (ExternalWorkOrderApprovalException ex)
         {

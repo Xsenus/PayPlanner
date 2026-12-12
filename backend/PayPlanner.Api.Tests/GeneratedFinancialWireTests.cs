@@ -91,7 +91,7 @@ public sealed partial class ManagedCaseDocumentWireTests
             var reportBytes = await File.ReadAllBytesAsync(Path.Combine(runtime.Root, "invoice-print-validation.json"));
             Assert.InRange(reportBytes.Length, 1, 1024 * 1024);
             using var report = JsonDocument.Parse(reportBytes);
-            Assert.Equal(1, report.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.Equal(2, report.RootElement.GetProperty("schemaVersion").GetInt32());
             var browserProofs = report.RootElement.GetProperty("browser").EnumerateArray().ToArray();
             Assert.Equal(2, browserProofs.Length);
             Assert.False(browserProofs[0].GetProperty("signed").GetBoolean());
@@ -99,21 +99,29 @@ public sealed partial class ManagedCaseDocumentWireTests
             foreach (var browserProof in browserProofs)
             {
                 Assert.Equal(1, browserProof.GetProperty("nativePrintCalls").GetInt32());
-                foreach (var assertion in new[] { "markupEqual", "printStylesEqual", "imageResourcesEqual" })
-                    Assert.True(browserProof.GetProperty(assertion).GetBoolean());
-                var appearance = browserProof.GetProperty("appearance");
-                foreach (var section in new[] { "css", "styles", "images" })
-                    Assert.True(appearance.GetProperty(section).GetArrayLength() > 0);
+                // The popup now prints the server PDF directly. Match the response
+                // digest to the bytes captured from the very same native print URL.
+                var file = browserProof.GetProperty("signed").GetBoolean() ? "invoice-print-signed.pdf" : "invoice-print-plain.pdf";
+                Assert.Equal(printedFiles[file], browserProof.GetProperty("sha256").GetString());
             }
             var pdfReport = report.RootElement.GetProperty("pdf");
             Assert.True(pdfReport.GetProperty("qualified").GetBoolean());
             var pdfFiles = pdfReport.GetProperty("files").EnumerateArray().ToArray();
-            Assert.Equal(3, pdfFiles.Length);
+            Assert.Equal(new[] { "invoice-print-plain.pdf", "invoice-print-signed.pdf", "invoice-download-pdf.pdf" },
+                pdfFiles.Select(item => item.GetProperty("file").GetString()));
+            Assert.NotEqual(printedFiles["invoice-print-plain.pdf"], printedFiles["invoice-print-signed.pdf"]);
+            Assert.Equal(pdfFiles[0].GetProperty("pages").GetInt32(), pdfFiles[1].GetProperty("pages").GetInt32());
+            Assert.True(pdfFiles[1].GetProperty("imageOccurrences").GetInt32() >= pdfFiles[0].GetProperty("imageOccurrences").GetInt32() + 2);
             foreach (var pdfFile in pdfFiles)
             {
                 var name = pdfFile.GetProperty("file").GetString()!;
                 Assert.True(printedFiles.TryGetValue(name, out var expectedHash));
                 Assert.Equal(expectedHash, pdfFile.GetProperty("sha256").GetString());
+                Assert.InRange(pdfFile.GetProperty("pages").GetInt32(), 1, 3);
+                Assert.NotEmpty(pdfFile.GetProperty("fonts").EnumerateArray());
+                var images = pdfFile.GetProperty("images").GetArrayLength();
+                Assert.True(images > 0);
+                Assert.Equal(images, pdfFile.GetProperty("imageOccurrences").GetInt32());
                 foreach (var assertion in new[] { "textKeysVerified", "amountVerified", "a4AndClippingVerified" })
                     Assert.True(pdfFile.GetProperty(assertion).GetBoolean());
             }
@@ -245,11 +253,36 @@ public sealed partial class ManagedCaseDocumentWireTests
     [InlineData("invoice", "unknown-quota")]
     [InlineData("act", "unknown-quota")]
     [InlineData("contract", "unknown-quota")]
-    public async Task RealHttpFinancialYandexCopiesPublishOneFrozenFinancialResultAcrossRestart(string kind, string failure)
+    [InlineData("invoice", "process-kill", false)]
+    [InlineData("invoice", "process-kill", true)]
+    [InlineData("invoice", "before-commit", false)]
+    [InlineData("invoice", "before-commit", true)]
+    [InlineData("invoice", "after-commit", false)]
+    [InlineData("invoice", "after-commit", true)]
+    [InlineData("act", "process-kill", false)]
+    [InlineData("act", "process-kill", true)]
+    [InlineData("act", "before-commit", false)]
+    [InlineData("act", "before-commit", true)]
+    [InlineData("act", "after-commit", false)]
+    [InlineData("act", "after-commit", true)]
+    [InlineData("contract", "process-kill", false)]
+    [InlineData("contract", "process-kill", true)]
+    [InlineData("contract", "before-commit", false)]
+    [InlineData("contract", "before-commit", true)]
+    [InlineData("contract", "after-commit", false)]
+    [InlineData("contract", "after-commit", true)]
+    [InlineData("invoice", BeforeCommitReadOnlyLongPath, false)]
+    [InlineData("invoice", BeforeCommitReadOnlyLongPath, true)]
+    [InlineData("act", BeforeCommitReadOnlyLongPath, false)]
+    [InlineData("act", BeforeCommitReadOnlyLongPath, true)]
+    [InlineData("contract", BeforeCommitReadOnlyLongPath, false)]
+    [InlineData("contract", BeforeCommitReadOnlyLongPath, true)]
+    public async Task RealHttpFinancialYandexCopiesPublishOneFrozenFinancialResultAcrossRestart(string kind, string failure, bool postgres = false)
     {
         await using var endpoint = await LoopbackYandexDiskEndpoint.StartAsync();
-        await using var runtime = await SyntheticWritableBackendProcess.StartAsync(template: sqliteTemplate, workerEnabled: true,
-            uploadCapacityChecks: true, yandexCopy: endpoint);
+        await using var runtime = await SyntheticWritableBackendProcess.StartAsync(template: postgres ? null : sqliteTemplate,
+            postgresTemplate: postgres ? postgresTemplate : null, workerEnabled: true,
+            uploadCapacityChecks: true, yandexCopy: endpoint, longCaseFilePath: failure == BeforeCommitReadOnlyLongPath);
         var caseId = await LoginAndCreateCaseAsync(runtime);
         await using (var seed = runtime.OpenDatabase())
         {
@@ -309,16 +342,20 @@ public sealed partial class ManagedCaseDocumentWireTests
             Assert.True(failed.Retried + failed.Unknown > 0); await AssertNoFinancialPublicationAsync();
             endpoint.FailUploadLink = false;
         }
-        await runtime.RestartAsync(TimeSpan.Zero);
+        if (failure == "process-kill") await RestartAfterGeneratedSecondCopyCommitAsync(runtime, endpoint);
+        else if (StopsDuringGeneratedPublication(failure))
+            await RestartDuringGeneratedPublicationAsync(runtime, endpoint, failure, caseId);
+        else await runtime.RestartAsync(TimeSpan.Zero);
         for (var retry = 0; retry < 5; retry++)
         {
             await using (var db = runtime.OpenDatabase())
             {
-                var due = DateTime.SpecifyKind(DateTime.UtcNow.AddSeconds(-1), DateTimeKind.Unspecified);
+                var due = DateTime.UtcNow.AddSeconds(-1);
+                var recoveryDue = DateTime.SpecifyKind(due, DateTimeKind.Unspecified);
                 await db.GeneratedFinancialDocumentAttempts.Where(a => a.PublishedDocumentId == null && a.RecoveryLeaseToken == null)
-                    .ExecuteUpdateAsync(s => s.SetProperty(a => a.RecoveryNextAttemptAt, due));
+                    .ExecuteUpdateAsync(s => s.SetProperty(a => a.RecoveryNextAttemptAt, recoveryDue));
                 await db.StorageOperations.Where(o => o.Status != StorageOperationStatuses.Succeeded && o.Status != StorageOperationStatuses.DeadLetter)
-                    .ExecuteUpdateAsync(s => s.SetProperty(o => o.NextAttemptAt, DateTime.UtcNow.AddSeconds(-1)));
+                    .ExecuteUpdateAsync(s => s.SetProperty(o => o.NextAttemptAt, due));
             }
             Assert.Equal(0, (await runtime.RunOwnedYandexWorkerAsync()).DeadLettered);
             await using var proof = runtime.OpenDatabase();

@@ -11,12 +11,25 @@ import { StrictMode, useState } from 'react';
 function detailViewStateKey(caseId: number) {
   return `pp.case-detail.${caseId}.view.v2.${encodeURIComponent(captureAuthSessionIdentity().actor!)}`;
 }
-import { apiService, type ContactDirectoryItemDto } from '../../services/api';
-import type { ClientCase, ClientCaseRelatedParty, ClientCaseCourtEvent, ClientCaseDocument, ClientCaseWorkOrder, ClientCaseCourtComplaint } from '../../types';
+import { ApiHttpFailure, apiService, type CaseYandexDiskListingDto, type ContactDirectoryItemDto } from '../../services/api';
+import type { ClientCase, ClientCaseRelatedParty, ClientCaseCourtEvent, ClientCaseDocument, ClientCaseWorkOrder, ClientCaseCourtComplaint, ExternalWorkOrderApprovalPreview, ExternalWorkOrderApprovalStatus } from '../../types';
 import type { TaskJournalItem } from '../../utils/taskJournalStore';
 import { CaseDetailPage, CourtSourceProvenance, type CaseDetailNavigation } from './CaseDetailPage';
 const detailAuth = vi.hoisted(() => ({ user: { id: 7, role: { id: 10 } } }));
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => detailAuth }));
+
+function mockWorkOrderPrintTab() {
+  const tab = {
+    opener: window as Window | null,
+    document: document.implementation.createHTMLDocument(),
+    location: { replace: vi.fn() },
+    close: vi.fn(),
+    closed: false,
+  };
+  const open = vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window);
+  onTestFinished(() => open.mockRestore());
+  return { tab, open };
+}
 
 function createJournalEvent(overrides: Partial<ClientCaseCourtEvent> = {}): ClientCaseCourtEvent {
   return { id: 80, clientCaseId: 15, eventType: 'hearing', eventTypeLabel: 'Заседание', title: 'Заседание',
@@ -70,7 +83,8 @@ const dialogMock = vi.hoisted(() => ({
   prompt: vi.fn(),
 }));
 
-vi.mock('../../services/api', () => ({
+vi.mock('../../services/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../services/api')>()),
   getAuthToken: () => 'owned-form-session',
   apiService: {
     getCaseV2: vi.fn(),
@@ -96,6 +110,13 @@ vi.mock('../../services/api', () => ({
     getLegalEntityDirectoryPage: vi.fn(),
     getContacts: vi.fn(),
     getCaseDocuments: vi.fn(),
+    getCaseJournal: vi.fn(),
+    saveCaseJournal: vi.fn(),
+    getCaseYandexDiskFolder: vi.fn(),
+    getCaseYandexDiskBindingOptions: vi.fn(),
+    bindCaseYandexDiskFolder: vi.fn(),
+    listCaseYandexDiskFolder: vi.fn(),
+    downloadCaseYandexDiskFile: vi.fn(),
     getPendingCaseDocumentUploads: vi.fn(),
     retireCaseDocumentUpload: vi.fn(),
     getCaseDocumentUploadStates: vi.fn(),
@@ -117,6 +138,8 @@ vi.mock('../../services/api', () => ({
     deleteCaseDocument: vi.fn(),
     addCaseHistoryEntry: vi.fn(),
     getCaseConversation: vi.fn(),
+    getCaseConversationFeed: vi.fn(),
+    getCaseTaskConversation: vi.fn(),
     addCaseConversationEntry: vi.fn(),
     runCaseCourtSync: vi.fn(),
     searchCaseCourtSyncCases: vi.fn(),
@@ -151,6 +174,8 @@ vi.mock('../../services/api', () => ({
     getCaseWorkOrder: vi.fn(),
     getFeatureFlags: vi.fn(),
     getExternalWorkOrderApproval: vi.fn(),
+    previewExternalWorkOrderApproval: vi.fn(),
+    getExternalWorkOrderApprovalHistory: vi.fn(),
     createExternalWorkOrderApproval: vi.fn(),
     revokeExternalWorkOrderApproval: vi.fn(),
     createCaseWorkOrder: vi.fn(),
@@ -580,10 +605,218 @@ describe('CaseDetailPage', () => {
     expect(document.body.textContent).not.toContain('Private previous court response');
   });
 
+  it('refreshes court documents and the check log after an uncertain sync without resetting the instance draft', async () => {
+    await openCourtCommands();
+    const source = screen.getByRole<HTMLInputElement>('textbox', { name: 'Номер дела в суде' });
+    fireEvent.change(source, { target: { value: 'Черновик номера' } });
+    const sync = screen.getByRole<HTMLButtonElement>('button', { name: /Проверить источник/u });
+    const request = vi.mocked(apiService.runCaseCourtSync);
+    const documents = vi.mocked(apiService.getCaseDocuments);
+    const logs = vi.mocked(apiService.getCaseCourtSyncLogs);
+    const getCase = vi.mocked(apiService.getCaseV2);
+    const documentReads = documents.mock.calls.length;
+    const logReads = logs.mock.calls.length;
+    const caseReads = getCase.mock.calls.length;
+    const result = {
+      clientCaseId: 15, status: 'external-sync-completed', hasCourtBinding: true,
+      checkedAt: '2026-05-18T10:00:00Z', message: 'Запоздалый результат судебной проверки',
+    };
+    let finish!: (value: typeof result) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    fireEvent.click(sync);
+    expect(sync.disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(request.mock.calls[0][2]?.aborted).toBe(true);
+    expect(sync.disabled).toBe(false);
+    expect(source.value).toBe('Черновик номера');
+    expect(screen.getByText(/Проверка судебного источника не подтвердилась/u)).toBeTruthy();
+    expect(documents).toHaveBeenCalledTimes(documentReads + 1);
+    expect(logs).toHaveBeenCalledTimes(logReads + 1);
+    expect(getCase).toHaveBeenCalledTimes(caseReads);
+
+    await act(async () => { finish(result); });
+    expect(screen.queryByText(result.message)).toBeNull();
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it('releases the source check when the user switches tabs', async () => {
+    await openCourtCommands();
+    const request = vi.mocked(apiService.runCaseCourtSync);
+    request.mockImplementationOnce(() => new Promise(() => {}));
+    fireEvent.click(screen.getByRole('button', { name: /Проверить источник/u }));
+    expect(request.mock.calls[0][2]?.aborted).toBe(false);
+
+    const tabs = screen.getByRole('navigation', { name: 'Разделы дела' });
+    await act(async () => { fireEvent.click(within(tabs).getByRole('button', { name: 'Документы' })); });
+    expect(request.mock.calls[0][2]?.aborted).toBe(true);
+    expect(screen.queryByText(/Проверка судебного источника не подтвердилась/u)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Проверить суд по делу' }).matches(':disabled')).toBe(false);
+  });
+
 
   function publicationWorkOrder(): ClientCaseWorkOrder {
     return { id: 31, clientCaseId: 15, title: 'Publication order', status: 'approved', statusLabel: 'Согласован', currency: 'RUB', notes: null, totalAmount: 35, items: [] };
   }
+
+  it('times out loading the existing work order and retries without offering to create another one', async () => {
+    const read = vi.mocked(apiService.getCaseWorkOrder);
+    let resolveLate!: (order: ClientCaseWorkOrder) => void;
+    read.mockImplementationOnce(() => new Promise(resolve => { resolveLate = resolve; }))
+      .mockResolvedValueOnce(publicationWorkOrder());
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Заказ-наряд' }));
+    expect(screen.getByText('Загрузка заказ-наряда...')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Создать' })).toBeNull();
+    const signal = read.mock.calls[0][1];
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(signal?.aborted).toBe(true);
+    expect(screen.getByText('Сервер не успел загрузить заказ-наряд.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Создать' })).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку заказ-наряда' }));
+    });
+    expect(read.mock.calls.map(([id]) => id)).toEqual([15, 15]);
+    expect(screen.getByDisplayValue('Publication order')).toBeTruthy();
+    await act(async () => { resolveLate({ ...publicationWorkOrder(), title: 'Запоздавший наряд' }); });
+    expect(screen.queryByDisplayValue('Запоздавший наряд')).toBeNull();
+    expect(apiService.createCaseWorkOrder).not.toHaveBeenCalled();
+  });
+
+  it('offers to create a work order only after receiving an empty order for the current case', async () => {
+    const read = vi.mocked(apiService.getCaseWorkOrder);
+    read.mockResolvedValueOnce({ ...publicationWorkOrder(), clientCaseId: 16, title: 'Чужой наряд' })
+      .mockResolvedValueOnce({ ...publicationWorkOrder(), id: 0, title: '', status: 'draft', totalAmount: 0 });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Заказ-наряд' }));
+
+    const retry = await screen.findByRole('button', { name: 'Повторить загрузку заказ-наряда' });
+    expect(screen.queryByDisplayValue('Чужой наряд')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Создать' })).toBeNull();
+    fireEvent.click(retry);
+    expect(await screen.findByRole('button', { name: 'Создать' })).toBeTruthy();
+    expect(apiService.createCaseWorkOrder).not.toHaveBeenCalled();
+  });
+
+  it('releases work order generation after a timeout without applying a late document', async () => {
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue(publicationWorkOrder());
+    window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'workOrder' }));
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+    const generate = await screen.findByRole<HTMLButtonElement>('button', { name: 'В документы' });
+    const request = vi.mocked(apiService.generateCaseWorkOrderDocument);
+    const saved = createCaseDocument({ id: 92, originalFileName: 'Повторно подтверждённый наряд.html' });
+    let finish!: (document: ClientCaseDocument) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce(saved);
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    fireEvent.click(generate);
+    const signal = request.mock.calls[0][1];
+    expect(generate.disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(signal?.aborted).toBe(true);
+    expect(generate.disabled).toBe(false);
+    expect(screen.getByText(/Подготовка заказ-наряда не подтвердилась/)).toBeTruthy();
+    await act(async () => { finish(createCaseDocument({ originalFileName: 'Прежний результат.html' })); });
+    expect(screen.queryByText(/Прежний результат.html/)).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+
+    await act(async () => { fireEvent.click(generate); });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenLastCalledWith(15, expect.any(AbortSignal));
+    expect(screen.getByText(/Заказ-наряд сохранен в документы дела/).textContent).toContain(saved.originalFileName);
+  });
+
+  it('aborts a work order generation and discards its result when access changes', async () => {
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue(publicationWorkOrder());
+    window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'workOrder' }));
+    const props = { caseId: 15, onBack: vi.fn() };
+    const view = render(<CaseDetailPage {...props} canEdit />);
+    const generate = await screen.findByRole('button', { name: 'В документы' });
+    const request = vi.mocked(apiService.generateCaseWorkOrderDocument);
+    let finish!: (document: ClientCaseDocument) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    fireEvent.click(generate);
+    const signal = request.mock.calls[0][1];
+
+    view.rerender(<CaseDetailPage {...props} canEdit={false} />);
+    expect(signal?.aborted).toBe(true);
+    await act(async () => { finish(createCaseDocument({ originalFileName: 'Прежний документ.html' })); });
+    expect(screen.queryByRole('button', { name: 'В документы' })).toBeNull();
+    expect(screen.queryByText(/Прежний документ.html/)).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  const financialActions = [
+    ['Создать счет', 'createCaseWorkOrderInvoice'],
+    ['Создать акт', 'createCaseWorkOrderAct'],
+    ['Создать договор', 'createCaseWorkOrderContract'],
+  ] as const;
+
+  function renderFinancialWorkOrder() {
+    const workOrder: ClientCaseWorkOrder = {
+      ...publicationWorkOrder(),
+      items: [{ id: 41, clientCaseWorkOrderId: 31, serviceName: 'Тестовая услуга',
+        quantity: 1, unitPrice: 35, totalAmount: 35, sortOrder: 1 }],
+    };
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue(workOrder);
+    window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'workOrder' }));
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+    return workOrder;
+  }
+
+  it.each(financialActions)('allows a manual retry of %s after its deadline', async (buttonName, method) => {
+    const workOrder = renderFinancialWorkOrder();
+    const create = await screen.findByRole<HTMLButtonElement>('button', { name: buttonName });
+    const comment = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Комментарий к согласованию' });
+    fireEvent.change(comment, { target: { value: 'Несохранённый комментарий' } });
+    const result = {
+      workOrder, number: 'ПОДТВЕРЖДЁННЫЙ-42', date: '2026-10-01', dueDate: '2026-10-01', startDate: '2026-10-01',
+      amount: 35, documentId: 92, paymentId: 1, invoiceEntityId: 2, actId: 3, lineItemCount: 1, contractId: 4,
+    };
+    const request = vi.mocked(apiService[method]);
+    let finish!: (value: typeof result) => void;
+    request.mockImplementationOnce(() => new Promise<typeof result>(resolve => { finish = resolve; })).mockResolvedValueOnce(result);
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    fireEvent.click(create);
+    const signal = request.mock.calls[0][2];
+    expect(create.disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(signal?.aborted).toBe(true);
+    expect(create.disabled).toBe(false);
+    expect(comment.value).toBe('Несохранённый комментарий');
+    expect(screen.getByText(/Создание финансового документа не подтвердилось/)).toBeTruthy();
+    await act(async () => { finish({ ...result, number: 'ПРЕЖНИЙ-41' }); });
+    expect(screen.queryByText(/ПРЕЖНИЙ-41/)).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+
+    await act(async () => { fireEvent.click(create); });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1][2]).not.toBe(signal);
+    expect(screen.getByText(/ПОДТВЕРЖДЁННЫЙ-42/)).toBeTruthy();
+  });
+
+  it.each(financialActions)('blocks stale %s after the session changes before render', async (buttonName, method) => {
+    const session = documentCopyTestSession(); onTestFinished(() => session.restore());
+    renderFinancialWorkOrder();
+    const create = await screen.findByRole('button', { name: buttonName });
+    expect((create as HTMLButtonElement).disabled).toBe(false);
+
+    session.replace('actor');
+    fireEvent.click(create);
+    await act(async () => {});
+    expect(apiService[method]).not.toHaveBeenCalled();
+  });
 
   async function capturePublicationBridge(form: 'edit' | 'documents') {
     let publish!: (signal: AbortSignal) => Promise<void>;
@@ -620,6 +853,79 @@ describe('CaseDetailPage', () => {
     await act(async () => { try { await publish(new AbortController().signal); } catch (cause) { failure = cause; } });
     expect(failure).toBeInstanceOf(Error);
     expect(document.body.textContent).not.toContain('Foreign private document');
+  });
+
+  it('shows the refreshed documents when the original list read fails after publication', async () => {
+    let publish!: (signal: AbortSignal) => Promise<void>;
+    const spy = vi.spyOn(uploadStatusPanel, 'CaseDocumentUploadStatusPanel').mockImplementation(({ onPublished }) => {
+      publish = onPublished;
+      return null;
+    });
+    onTestFinished(() => spy.mockRestore());
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    const request = vi.mocked(apiService.getCaseDocuments);
+    let failOriginal!: (cause: Error) => void;
+    request.mockImplementationOnce(() => new Promise((_, reject) => { failOriginal = reject; }))
+      .mockResolvedValueOnce([createCaseDocument({ originalFileName: 'Подтверждённый файл.pdf' })]);
+    fireEvent.click(screen.getByRole('button', { name: 'Документы' }));
+    await waitFor(() => expect(failOriginal).toBeTypeOf('function'));
+
+    await act(async () => { await publish(new AbortController().signal); });
+    expect(screen.getByText('Подтверждённый файл.pdf')).toBeTruthy();
+    await act(async () => { failOriginal(new Error('Запоздавший отказ')); });
+    expect(screen.getByText('Подтверждённый файл.pdf')).toBeTruthy();
+    expect(screen.queryByText('Не удалось загрузить документы дела.')).toBeNull();
+  });
+
+  it.each([401, 403, 404])('clears the displayed list after HTTP %i during a publication read', async status => {
+    const { publish } = await capturePublicationBridge('documents');
+    await screen.findByText('Заявление.docx');
+    const failure = new Error(`HTTP ${status}: Доступ к документам ограничен`);
+    vi.mocked(apiService.getCaseDocuments).mockRejectedValueOnce(failure);
+
+    await act(async () => { await expect(publish(new AbortController().signal)).rejects.toBe(failure); });
+
+    expect(screen.queryByText('Заявление.docx')).toBeNull();
+    expect(screen.getByText('Не удалось загрузить документы дела.')).toBeTruthy();
+  });
+
+  it('ignores a pending preview after the refreshed list denies access', async () => {
+    const { publish } = await capturePublicationBridge('documents');
+    await openDocumentDetails();
+    let finishPreview!: (value: { blob: Blob; fileName: string }) => void;
+    const download = vi.mocked(apiService.downloadCaseDocument).mockReturnValueOnce(new Promise(resolve => { finishPreview = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Предпросмотр документа Заявление.docx' }));
+    const previewSignal = download.mock.lastCall?.[2]?.signal;
+    const failure = new Error('HTTP 403 Forbidden');
+    vi.mocked(apiService.getCaseDocuments).mockRejectedValueOnce(failure);
+
+    await act(async () => { await expect(publish(new AbortController().signal)).rejects.toBe(failure); });
+    expect(previewSignal?.aborted).toBe(true);
+    await act(async () => { finishPreview({ blob: new Blob(['file'], { type: 'application/pdf' }), fileName: 'Запоздалый файл.pdf' }); });
+    expect(screen.queryByText('Запоздалый файл.pdf')).toBeNull();
+    expect(screen.queryByText('Предпросмотр документа')).toBeNull();
+  });
+
+  it('ignores an earlier file list that resolves after access is denied', async () => {
+    const { publish } = await capturePublicationBridge('documents');
+    await screen.findByText('Заявление.docx');
+    const request = vi.mocked(apiService.getCaseDocuments);
+    let finishOriginal!: (rows: ClientCaseDocument[]) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { finishOriginal = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Документы' }));
+    await waitFor(() => expect(finishOriginal).toBeTypeOf('function'));
+    const failure = new Error('HTTP 404 Not Found');
+    request.mockRejectedValueOnce(failure);
+
+    await act(async () => { await expect(publish(new AbortController().signal)).rejects.toBe(failure); });
+    await act(async () => { finishOriginal([createCaseDocument({ originalFileName: 'Запоздалый файл.pdf' })]); });
+
+    expect(screen.queryByText('Запоздалый файл.pdf')).toBeNull();
+    expect(screen.getByText('Не удалось загрузить документы дела.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку документов' }));
+    expect(await screen.findByText('Заявление.docx')).toBeTruthy();
   });
 
   it('publication bridge baseline: a foreign work order cannot start the next document read', async () => {
@@ -671,6 +977,29 @@ describe('CaseDetailPage', () => {
     if (boundary === 'close edit') expect(screen.getByDisplayValue('Publication order')).toBeTruthy();
   });
 
+  it('discards a late work order after the publication read times out', async () => {
+    const { publish } = await capturePublicationBridge('edit');
+    const timeout = new AbortController();
+    let finish!: (order: ClientCaseWorkOrder) => void;
+    vi.mocked(apiService.getCaseWorkOrder).mockImplementationOnce(
+      () => new Promise(resolve => { finish = resolve; }),
+    );
+    const reads = vi.mocked(apiService.getCaseDocuments).mock.calls.length;
+    let publication!: Promise<unknown>;
+    await act(async () => { publication = publish(timeout.signal).catch(cause => cause); });
+    const requestSignal = vi.mocked(apiService.getCaseWorkOrder).mock.calls.at(-1)?.[1];
+    expect(requestSignal?.aborted).toBe(false);
+
+    await act(async () => { timeout.abort(new DOMException('Publication read timed out', 'TimeoutError')); });
+    expect(requestSignal?.aborted).toBe(true);
+    await act(async () => { finish({ ...publicationWorkOrder(), title: 'Late work order' }); });
+    expect(await publication).toBeInstanceOf(Error);
+    expect(apiService.getCaseDocuments).toHaveBeenCalledTimes(reads);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Отмена' })[0]);
+    expect(screen.getByDisplayValue('Publication order')).toBeTruthy();
+    expect(screen.queryByDisplayValue('Late work order')).toBeNull();
+  });
+
   it.each(['documents', 'edit'] as const)('publication bridge current: %s accepts current documents and preserves unsaved fields', async form => {
     const { publish } = await capturePublicationBridge(form);
     if (form === 'edit') fireEvent.change(screen.getByLabelText('Стратегия и план действий'), { target: { value: 'Current unsaved strategy' } });
@@ -684,6 +1013,18 @@ describe('CaseDetailPage', () => {
     expect(await screen.findByText('Current published.pdf')).toBeTruthy();
     expect(apiService.updateCaseV2).not.toHaveBeenCalled();
     expect(apiService.createCaseWorkOrderInvoice).not.toHaveBeenCalled();
+    expect(apiService.uploadCaseDocument).not.toHaveBeenCalled();
+  });
+
+  it('shows the published documents after the initial list request failed', async () => {
+    const request = vi.mocked(apiService.getCaseDocuments);
+    request.mockRejectedValue(new Error('HTTP 503'));
+    const { publish } = await capturePublicationBridge('documents');
+    expect(await screen.findByText('Не удалось загрузить документы дела.')).toBeTruthy();
+    request.mockResolvedValue([createCaseDocument({ originalFileName: 'Recovered document.pdf' })]);
+    await act(async () => { await publish(new AbortController().signal); });
+    expect(await screen.findByText('Recovered document.pdf')).toBeTruthy();
+    expect(screen.queryByText('Не удалось загрузить документы дела.')).toBeNull();
     expect(apiService.uploadCaseDocument).not.toHaveBeenCalled();
   });
 
@@ -753,6 +1094,15 @@ describe('CaseDetailPage', () => {
       const initial = new Promise<ClientCaseWorkOrder>((resolve) => { finishInitial = resolve; });
       const refresh = new Promise<ClientCaseWorkOrder>((resolve) => { finishRefresh = resolve; });
       const proof = new Promise<Awaited<ReturnType<typeof apiService.getPendingCaseDocumentUploads>>>((resolve) => { finishProof = resolve; });
+      let panelSignal: AbortSignal | undefined;
+      const UploadStatusPanel = uploadStatusPanel.CaseDocumentUploadStatusPanel;
+      const panel = vi.spyOn(uploadStatusPanel, 'CaseDocumentUploadStatusPanel').mockImplementation((props) => (
+        <UploadStatusPanel {...props} onPublished={(signal) => {
+          panelSignal = signal;
+          return props.onPublished(signal);
+        }} />
+      ));
+      onTestFinished(() => panel.mockRestore());
       let refreshSignal: AbortSignal | undefined;
       let orderReadCount = 0;
       vi.mocked(apiService.getCaseWorkOrder).mockImplementation(async (caseId, signal) => {
@@ -768,7 +1118,6 @@ describe('CaseDetailPage', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Редактировать дело' }));
       fireEvent.change(screen.getByLabelText('Стратегия и план действий'), { target: { value: 'Сохранить мой черновик' } });
       await waitFor(() => expect(apiService.getPendingCaseDocumentUploads).toHaveBeenCalled());
-      const panelSignal = vi.mocked(apiService.getPendingCaseDocumentUploads).mock.calls[0][2]!;
       let finishDocuments: ((items: ClientCaseDocument[]) => void) | undefined;
       if (boundary === 'close edit before documents') {
         vi.mocked(apiService.getCaseDocuments).mockImplementationOnce(() => new Promise((resolve) => { finishDocuments = resolve; }));
@@ -777,7 +1126,7 @@ describe('CaseDetailPage', () => {
       if (boundary === 'close edit before documents') {
         expect((screen.getByLabelText('Стратегия и план действий') as HTMLTextAreaElement).value).toBe('Сохранить мой черновик');
         fireEvent.click(screen.getAllByRole('button', { name: 'Отмена' })[0]);
-        expect(panelSignal.aborted).toBe(true);
+        expect(panelSignal?.aborted).toBe(true);
         await act(async () => { finishDocuments?.([]); });
       }
       await waitFor(() => expect(refreshSignal).toBeDefined());
@@ -799,7 +1148,7 @@ describe('CaseDetailPage', () => {
       } else {
         if (boundary === 'close edit') {
           fireEvent.click(screen.getAllByRole('button', { name: 'Отмена' })[0]);
-          expect(panelSignal.aborted).toBe(true);
+          expect(panelSignal?.aborted).toBe(true);
           expect(refreshSignal!.aborted).toBe(false);
         }
         await act(async () => { finishRefresh(updated); });
@@ -895,6 +1244,8 @@ describe('CaseDetailPage', () => {
     window.sessionStorage.clear();
     vi.mocked(apiService.getCaseV2).mockReset();
     vi.mocked(apiService.getCaseV2).mockResolvedValue(createCase());
+    vi.mocked(apiService.getCaseJournal).mockReset().mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 });
+    vi.mocked(apiService.saveCaseJournal).mockReset();
     vi.mocked(apiService.getFeatureFlags).mockReset();
     vi.mocked(apiService.getFeatureFlags).mockResolvedValue({
       legal: {
@@ -909,6 +1260,10 @@ describe('CaseDetailPage', () => {
     });
     vi.mocked(apiService.getExternalWorkOrderApproval).mockReset();
     vi.mocked(apiService.getExternalWorkOrderApproval).mockResolvedValue(undefined);
+    vi.mocked(apiService.revokeExternalWorkOrderApproval).mockReset();
+    vi.mocked(apiService.previewExternalWorkOrderApproval).mockReset();
+    vi.mocked(apiService.getExternalWorkOrderApprovalHistory).mockReset();
+    vi.mocked(apiService.createExternalWorkOrderApproval).mockReset();
     vi.mocked(apiService.getUserSetting).mockReset();
     vi.mocked(apiService.getUserSetting).mockResolvedValue(null);
     vi.mocked(apiService.updateCaseV2).mockReset();
@@ -1409,6 +1764,8 @@ describe('CaseDetailPage', () => {
       eventHistory: 'Комментарий по делу: Проверить срок. Автор: Кожеваткин Андрей Владимирович.',
     });
     vi.mocked(apiService.getCaseConversation).mockReset();
+    vi.mocked(apiService.getCaseConversationFeed).mockReset().mockResolvedValue({ items: [] });
+    vi.mocked(apiService.getCaseTaskConversation).mockReset().mockResolvedValue({ items: [] });
     vi.mocked(apiService.getCaseConversation).mockResolvedValue([
       {
         id: 1,
@@ -1947,6 +2304,79 @@ describe('CaseDetailPage', () => {
     expect(screen.getByText('Сторона текущего дела')).toBeTruthy();
   });
 
+  it('PAY-25 journal read status does not present unreceived events as a confirmed zero', async () => {
+    type Events = Awaited<ReturnType<typeof apiService.getCaseCourtEvents>>;
+    let finish!: (events: Events) => void;
+    const pending = new Promise<Events>(resolve => { finish = resolve; });
+    vi.mocked(apiService.getCaseCourtEvents).mockImplementation(() => pending);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit={false} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'События' }));
+    const journal = within(await screen.findByLabelText('Журнал событий дела'));
+    expect(journal.getByText('Загрузка событий дела...')).toBeTruthy();
+    expect(journal.queryByRole('heading', { name: 'Судебные события (0)' })).toBeNull();
+    expect(journal.queryByText(/Показано 0 из 0/)).toBeNull();
+    expect(journal.queryByText('По делу пока нет событий.')).toBeNull();
+    await act(async () => { finish([]); });
+    expect(await journal.findByText('По делу пока нет событий.')).toBeTruthy();
+    expect(journal.getByRole('heading', { name: 'Судебные события (0)' })).toBeTruthy();
+    expect(journal.getByText(/Показано 0 из 0/)).toBeTruthy();
+    expect(apiService.getCaseCourtEvents).toHaveBeenCalledTimes(1);
+  });
+
+  it('PAY-25 journal read status retries only the event stream for this case and preserves the filter', async () => {
+    let reads = 0;
+    vi.mocked(apiService.getCaseCourtEvents).mockImplementation(async () => {
+      if (++reads === 1) throw new Error('Учебный сбой чтения ленты.');
+      return [createJournalEvent({ title: 'Учебное заседание' }), createJournalEvent({ id: 81, title: 'Учебный отчёт' })];
+    });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit={false} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'События' }));
+    const journal = within(await screen.findByLabelText('Журнал событий дела'));
+    expect(await journal.findByText('Учебный сбой чтения ленты.')).toBeTruthy();
+    expect({
+      count: Boolean(journal.queryByText(/Показано 0 из 0/)),
+      empty: Boolean(journal.queryByText('По делу пока нет событий.')),
+      retry: Boolean(journal.queryByRole('button', { name: 'Повторить загрузку событий' })),
+    }).toEqual({ count: false, empty: false, retry: true });
+    fireEvent.change(journal.getByRole('searchbox', { name: 'Поиск событий' }), { target: { value: 'отчёт' } });
+    const otherReads = {
+      case: vi.mocked(apiService.getCaseV2).mock.calls.length,
+      deadlines: vi.mocked(apiService.getCaseProceduralDeadlines).mock.calls.length,
+      parties: vi.mocked(apiService.getCaseCourtParties).mock.calls.length,
+    };
+    fireEvent.click(journal.getByRole('button', { name: 'Повторить загрузку событий' }));
+    expect(await journal.findByText('Учебный отчёт')).toBeTruthy();
+    expect(journal.queryByText('Учебное заседание')).toBeNull();
+    expect(journal.getByRole('status').textContent).toContain('Показано 1 из 2');
+    expect(journal.queryByRole('button', { name: /Добавить событие/ })).toBeNull();
+    expect(apiService.getCaseCourtEvents).toHaveBeenCalledTimes(2);
+    for (const call of vi.mocked(apiService.getCaseCourtEvents).mock.calls) {
+      expect(call).toEqual([15, expect.objectContaining({ signal: expect.any(AbortSignal) })]);
+    }
+    expect(apiService.getCaseV2).toHaveBeenCalledTimes(otherReads.case);
+    expect(apiService.getCaseProceduralDeadlines).toHaveBeenCalledTimes(otherReads.deadlines);
+    expect(apiService.getCaseCourtParties).toHaveBeenCalledTimes(otherReads.parties);
+    expect(apiService.updateCaseV2).not.toHaveBeenCalled();
+  });
+
+  it('PAY-25 journal 53 rows are represented in the count and can all be filtered', async () => {
+    const events = Array.from({ length: 53 }, (_, index) => createJournalEvent({
+      id: index + 100, title: `Учебное событие ID-${String(index + 1).padStart(3, '0')}`,
+    }));
+    vi.mocked(apiService.getCaseCourtEvents).mockResolvedValue(events);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit={false} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'События' }));
+    const journal = within(await screen.findByLabelText('Журнал событий дела'));
+    expect(await journal.findByText('Учебное событие ID-001')).toBeTruthy();
+    expect(journal.getByRole('heading', { name: 'Судебные события (53)' })).toBeTruthy();
+    expect(journal.getAllByRole('listitem')).toHaveLength(53);
+    expect(journal.getAllByRole('listitem')[0].textContent).toContain('ID-053');
+    fireEvent.change(journal.getByRole('searchbox', { name: 'Поиск событий' }), { target: { value: 'ID-001' } });
+    expect(journal.getAllByRole('listitem')).toHaveLength(1);
+    expect(journal.getByRole('status').textContent).toContain('Показано 1 из 53');
+    expect(apiService.getCaseCourtEvents).toHaveBeenCalledTimes(1);
+  });
+
   it('PAY-25 review: ignores delayed court events after switching cases', async () => {
     type Events = Awaited<ReturnType<typeof apiService.getCaseCourtEvents>>;
     let finishOld!: (events: Events) => void;
@@ -2172,6 +2602,568 @@ describe('CaseDetailPage', () => {
     await act(async () => { reject(new Error('Late failure')); });
     expect(screen.getByText('Заявление.docx')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('retries a timed-out document list without adopting the original response', async () => {
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    const request = vi.mocked(apiService.getCaseDocuments);
+    let finish!: (items: ClientCaseDocument[]) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Документы' }));
+    const original = request.mock.lastCall?.[1];
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(original?.aborted).toBe(true);
+    const retry = screen.getByRole('button', { name: 'Повторить загрузку документов' });
+    await act(async () => { fireEvent.click(retry); });
+    expect(screen.getByText('Заявление.docx')).toBeTruthy();
+    await act(async () => { finish([createCaseDocument({ originalFileName: 'Запоздалый файл.pdf' })]); });
+    expect(screen.queryByText('Запоздалый файл.pdf')).toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  describe('bound Yandex folder', () => {
+    const version = 'e2f3bf04-8481-4f6c-8968-882ca2a1937c';
+    const folderName = 'Папка дела на Яндекс.Диске';
+    const checkedLabel = 'Папка проверена';
+    const firstCheck = '2026-12-01T08:01:00+00:00';
+    const nextCheck = '2026-12-01T08:02:00+00:00';
+    const listing = (path: string, items: CaseYandexDiskListingDto['page']['items'], offset = 0, total = items.length): CaseYandexDiskListingDto =>
+      ({ bindingVersion: version, page: { path, items, offset, total, limit: 100 } });
+
+    beforeEach(() => {
+      vi.mocked(apiService.getCaseYandexDiskFolder).mockReset().mockResolvedValue({ version });
+      vi.mocked(apiService.listCaseYandexDiskFolder).mockReset();
+      vi.mocked(apiService.downloadCaseYandexDiskFile).mockReset();
+    });
+
+    async function openDocuments() {
+      await screen.findByText('ЗЕМЦОВ - банкротство');
+      fireEvent.click(screen.getByRole('button', { name: 'Документы' }));
+      return within(await screen.findByRole('region', { name: folderName }));
+    }
+
+    it('allows reading an existing archive folder without offering to upload', async () => {
+      const archive = listing('', [{ name: 'архив.txt', path: 'архив.txt', type: 'file' }]);
+      vi.mocked(apiService.listCaseYandexDiskFolder).mockResolvedValueOnce({
+        ...archive, page: { ...archive.page, isReadOnly: true },
+      });
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+      const panel = await openDocuments();
+      fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+      expect(await panel.findByText('Архивная папка доступна только для чтения.')).toBeTruthy();
+      expect(panel.getByRole('button', { name: 'Скачать файл архив.txt' })).toBeTruthy();
+      expect(panel.queryByLabelText('Файл для папки дела')).toBeNull();
+      expect(apiService.uploadCaseDocument).not.toHaveBeenCalled();
+    });
+
+    it('keeps the selected file and exact folder version through a retried upload', async () => {
+      vi.mocked(apiService.listCaseYandexDiskFolder)
+        .mockResolvedValueOnce(listing('', []))
+        .mockResolvedValueOnce({
+          ...listing('', [{ name: 'копия.txt', path: 'копия.txt', type: 'file' }]),
+          checkedAt: nextCheck,
+        });
+      vi.mocked(apiService.uploadCaseDocument).mockRejectedValueOnce(new Error('HTTP 503 Service Unavailable - {"message":"Подтверждаем копию."}'));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+      const panel = await openDocuments();
+      expect(panel.queryByLabelText('Файл для папки дела')).toBeNull();
+      fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+      const input = await panel.findByLabelText('Файл для папки дела');
+      const file = new File(['test document'], 'копия.txt', { type: 'text/plain' });
+      fireEvent.change(input, { target: { files: [file] } });
+      fireEvent.click(panel.getByRole('button', { name: 'Загрузить в папку дела' }));
+      expect((await panel.findByRole('alert')).textContent).toContain('Подтверждаем копию');
+      expect(apiService.listCaseYandexDiskFolder).toHaveBeenCalledTimes(1);
+      const reads = vi.mocked(apiService.getCaseDocuments).mock.calls.length;
+      fireEvent.click(panel.getByRole('button', { name: 'Загрузить в папку дела' }));
+      expect(await panel.findByText('Документ добавлен в дело.')).toBeTruthy();
+      expect(await panel.findByRole('button', { name: 'Скачать файл копия.txt' })).toBeTruthy();
+      expect(apiService.listCaseYandexDiskFolder).toHaveBeenCalledTimes(2);
+      expect(apiService.listCaseYandexDiskFolder).toHaveBeenLastCalledWith(15, '', 100, 0, expect.any(AbortSignal));
+      expect(apiService.uploadCaseDocument).toHaveBeenCalledTimes(2);
+      expect(apiService.uploadCaseDocument).toHaveBeenNthCalledWith(1, 15, file, { caseFolderBindingVersion: version });
+      expect(apiService.uploadCaseDocument).toHaveBeenNthCalledWith(2, 15, file, { caseFolderBindingVersion: version });
+      await waitFor(() => expect(vi.mocked(apiService.getCaseDocuments).mock.calls.length).toBeGreaterThan(reads));
+    });
+
+    it.each(['timeout', 'temporary failure', 'access denied', 'binding changed'] as const)(
+      'handles a folder refresh %s after a confirmed upload',
+      async (outcome) => {
+        const read = vi.mocked(apiService.listCaseYandexDiskFolder);
+        const file = new File(['test document'], 'Загруженный файл.txt', { type: 'text/plain' });
+        const updated = listing('', [{ name: file.name, path: file.name, type: 'file' }]);
+        read.mockResolvedValueOnce(listing('', []));
+        if (outcome === 'timeout') read.mockImplementationOnce(() => new Promise(() => {}));
+        else if (outcome === 'temporary failure') read.mockRejectedValueOnce(new Error('HTTP 503 Service Unavailable'));
+        else if (outcome === 'access denied') read.mockRejectedValueOnce(new Error('HTTP 403 Forbidden'));
+        else read.mockResolvedValueOnce({ ...updated, bindingVersion: 'another-version' });
+        read.mockResolvedValueOnce(updated);
+
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+        const panel = await openDocuments();
+        fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+        fireEvent.change(await panel.findByLabelText('Файл для папки дела'), { target: { files: [file] } });
+        const submit = panel.getByRole('button', { name: 'Загрузить в папку дела' });
+        vi.useFakeTimers();
+        onTestFinished(() => { vi.useRealTimers(); });
+        await act(async () => { fireEvent.click(submit); });
+        if (outcome === 'timeout') {
+          await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+          expect(read.mock.calls[1][4].aborted).toBe(true);
+        }
+        const keepsConfirmation = outcome === 'timeout' || outcome === 'temporary failure';
+        const notice = 'Документ добавлен в дело.';
+        expect(Boolean(panel.queryByText(notice))).toBe(keepsConfirmation);
+        expect(panel.getByRole('alert')).toBeTruthy();
+        expect(panel.queryByLabelText('Файл для папки дела')).toBeNull();
+        if (keepsConfirmation) {
+          await act(async () => { fireEvent.click(panel.getByRole('button', { name: 'Обновить список файлов папки' })); });
+          expect(panel.getByText(notice)).toBeTruthy();
+          expect(panel.getByRole('button', { name: `Скачать файл ${file.name}` })).toBeTruthy();
+          expect(read).toHaveBeenLastCalledWith(15, '', 100, 0, expect.any(AbortSignal));
+          expect(apiService.getCaseYandexDiskFolder).toHaveBeenCalledTimes(1);
+        } else {
+          expect(panel.queryByRole('button', { name: 'Обновить список файлов папки' })).toBeNull();
+          expect(panel.queryByRole('button', { name: `Скачать файл ${file.name}` })).toBeNull();
+        }
+        expect(apiService.uploadCaseDocument).toHaveBeenCalledExactlyOnceWith(15, file, { caseFolderBindingVersion: version });
+      },
+    );
+
+    it('browses only direct relative folders and bounded pages for a read-only case viewer', async () => {
+      const path = 'Документы';
+      const subfolder = 'عقود ١';
+      const subpath = `${path}/${subfolder}`;
+      const root = {
+        ...listing('', [
+          { name: path, path, type: 'dir' },
+          { name: 'Копия.pdf', path: 'Копия.pdf', type: 'file' },
+          { name: 'Чужая папка', path: '../Чужая папка', type: 'dir' },
+        ], 0, 101),
+        checkedAt: firstCheck,
+      };
+      vi.mocked(apiService.listCaseYandexDiskFolder)
+        .mockResolvedValueOnce(root)
+        .mockResolvedValueOnce(listing(path, [{ name: subfolder, path: subpath, type: 'dir' }]))
+        .mockResolvedValueOnce(listing(subpath, [{ name: 'عقد.pdf', path: `${subpath}/عقد.pdf`, type: 'file' }]))
+        .mockResolvedValueOnce(listing(path, [{ name: subfolder, path: subpath, type: 'dir' }]))
+        .mockResolvedValueOnce(root)
+        .mockResolvedValueOnce({
+          ...listing('', [{ name: 'Последний.pdf', path: 'Последний.pdf', type: 'file' }], 100, 101),
+          checkedAt: nextCheck,
+        })
+        .mockResolvedValueOnce(root);
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit={false} canSendToYandexDisk={false} />);
+      const panel = await openDocuments();
+      expect(apiService.getCaseYandexDiskFolder).not.toHaveBeenCalled();
+      expect(apiService.listCaseYandexDiskFolder).not.toHaveBeenCalled();
+      fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+      await panel.findByText('Копия.pdf');
+      expect(panel.queryByLabelText('Файл для папки дела')).toBeNull();
+      expect(panel.getByText(checkedLabel).querySelector('time')?.dateTime).toBe(firstCheck);
+      expect(panel.getByRole('button', { name: 'Скачать файл Копия.pdf' })).toBeTruthy();
+      expect(panel.queryByRole('button', { name: 'Чужая папка' })).toBeNull();
+      fireEvent.click(panel.getByRole('button', { name: path }));
+      const openSubfolder = await panel.findByRole('button', { name: subfolder });
+      expect(panel.queryByText(checkedLabel)).toBeNull();
+      fireEvent.click(openSubfolder);
+      await panel.findByText('عقد.pdf');
+      fireEvent.click(panel.getByRole('button', { name: 'На уровень выше' }));
+      await panel.findByRole('button', { name: subfolder });
+      fireEvent.click(panel.getByRole('button', { name: 'На уровень выше' }));
+      fireEvent.click(await panel.findByRole('button', { name: 'Следующая страница' }));
+      await panel.findByText('Последний.pdf');
+      expect(panel.getByText(checkedLabel).querySelector('time')?.dateTime).toBe(nextCheck);
+      expect(panel.getByRole('button', { name: 'Следующая страница' })).toHaveProperty('disabled', true);
+      fireEvent.click(panel.getByRole('button', { name: 'Предыдущая страница' }));
+      await panel.findByText('Копия.pdf');
+      expect(apiService.getCaseYandexDiskFolder).toHaveBeenCalledExactlyOnceWith(15, expect.any(AbortSignal));
+      expect(vi.mocked(apiService.listCaseYandexDiskFolder).mock.calls.map(call => call.slice(0, 4))).toEqual([
+        [15, '', 100, 0], [15, path, 100, 0], [15, subpath, 100, 0], [15, path, 100, 0],
+        [15, '', 100, 0], [15, '', 100, 100], [15, '', 100, 0],
+      ]);
+    });
+
+    it.each(['binding', 'listing'] as const)('allows another folder read after a stalled %s request', async phase => {
+      const readBinding = vi.mocked(apiService.getCaseYandexDiskFolder);
+      const readListing = vi.mocked(apiService.listCaseYandexDiskFolder);
+      let reply!: () => void;
+      if (phase === 'binding') {
+        readBinding.mockImplementationOnce(() => new Promise(resolve => { reply = () => resolve({ version }); }));
+      } else {
+        readListing.mockImplementationOnce(() => new Promise(resolve => {
+          reply = () => resolve(listing('', [{ name: 'Запоздалый.pdf', path: 'Запоздалый.pdf', type: 'file' }]));
+        }));
+      }
+      readListing.mockResolvedValue(listing('', [{ name: 'Проверенный.pdf', path: 'Проверенный.pdf', type: 'file' }]));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      const panel = await openDocuments();
+      vi.useFakeTimers();
+      onTestFinished(() => { vi.useRealTimers(); });
+      fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect((phase === 'binding' ? readBinding.mock.calls[0][1] : readListing.mock.calls[0][4])?.aborted).toBe(true);
+      expect(panel.getByRole('alert').textContent).toContain('Яндекс.Диск не ответил');
+      await act(async () => { reply(); });
+      expect(panel.queryByText('Запоздалый.pdf')).toBeNull();
+      expect(readListing).toHaveBeenCalledTimes(phase === 'binding' ? 0 : 1);
+      await act(async () => { fireEvent.click(panel.getByRole('button', { name: 'Открыть заново' })); });
+      expect(panel.getByText('Проверенный.pdf')).toBeTruthy();
+      expect(readBinding).toHaveBeenCalledTimes(2);
+    });
+
+    it('retries the same page after a timeout inside the folder', async () => {
+      const path = 'Вложения';
+      const readListing = vi.mocked(apiService.listCaseYandexDiskFolder);
+      readListing.mockResolvedValueOnce(listing('', [{ name: path, path, type: 'dir' }]))
+        .mockResolvedValueOnce(listing(path, [{ name: 'Первая.pdf', path: `${path}/Первая.pdf`, type: 'file' }], 0, 101))
+        .mockImplementationOnce(() => new Promise(() => {}))
+        .mockResolvedValueOnce(listing(path, [{ name: 'Вторая.pdf', path: `${path}/Вторая.pdf`, type: 'file' }], 100, 101));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      const panel = await openDocuments();
+      fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+      fireEvent.click(await panel.findByRole('button', { name: path }));
+      const nextPage = await panel.findByRole('button', { name: 'Следующая страница' });
+      vi.useFakeTimers();
+      onTestFinished(() => { vi.useRealTimers(); });
+      fireEvent.click(nextPage);
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(readListing.mock.calls[2][4]?.aborted).toBe(true);
+      await act(async () => { fireEvent.click(panel.getByRole('button', { name: 'Открыть заново' })); });
+      expect(readListing).toHaveBeenLastCalledWith(15, path, 100, 100, expect.any(AbortSignal));
+      expect(panel.getByText('Вторая.pdf')).toBeTruthy();
+    });
+
+    it.each(['success', 'close', 'binding', 'timeout'])('keeps a download tied to the current case page and file on %s', async outcome => {
+      const name = 'Акт #1.pdf';
+      const blob = new Blob(['synthetic file bytes'], { type: 'application/octet-stream' });
+      const root = listing('', [
+        { name, path: name, type: 'file' },
+        { name: 'Чужой.pdf', path: '../Чужой.pdf', type: 'file' },
+      ]);
+      vi.mocked(apiService.listCaseYandexDiskFolder).mockResolvedValueOnce(root);
+      const createUrl = vi.fn<(file: Blob) => string>(() => 'blob:case-folder-test');
+      const old = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
+      Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createUrl });
+      const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+      onTestFinished(() => {
+        click.mockRestore();
+        if (old) Object.defineProperty(URL, 'createObjectURL', old);
+        else Reflect.deleteProperty(URL, 'createObjectURL');
+      });
+      const fetchFile = vi.mocked(apiService.downloadCaseYandexDiskFile);
+      let finish!: (file: { blob: Blob; fileName: string }) => void;
+      fetchFile.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      if (outcome === 'binding') fetchFile.mockRejectedValueOnce(new Error('HTTP 409 Conflict'));
+      if (outcome === 'timeout') fetchFile.mockResolvedValueOnce({ blob, fileName: name });
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit={false} canSendToYandexDisk={false} />);
+      const panel = await openDocuments();
+      fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+      const button = await panel.findByRole('button', { name: `Скачать файл ${name}` });
+      if (outcome === 'timeout') {
+        vi.useFakeTimers();
+        onTestFinished(() => { vi.useRealTimers(); });
+      }
+      expect(panel.queryByRole('button', { name: 'Скачать файл Чужой.pdf' })).toBeNull();
+      fireEvent.click(button);
+      expect(fetchFile).toHaveBeenCalledExactlyOnceWith(15, version, name, expect.any(AbortSignal));
+      expect(button).toHaveProperty('disabled', true);
+      if (outcome === 'close') {
+        fireEvent.click(panel.getByRole('button', { name: 'Закрыть папку' }));
+        expect(fetchFile.mock.calls[0][3].aborted).toBe(true);
+      }
+      if (outcome === 'timeout') {
+        await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+        expect(fetchFile.mock.calls[0][3].aborted).toBe(true);
+        expect(button).toHaveProperty('disabled', false);
+        expect(panel.getByRole('alert').textContent).toContain('Повторите скачивание');
+      }
+      await act(async () => { finish({ blob, fileName: name }); });
+      if (outcome === 'close') {
+        expect(createUrl).not.toHaveBeenCalled();
+        expect(click).not.toHaveBeenCalled();
+        return;
+      }
+      if (outcome === 'timeout') {
+        expect(createUrl.mock.calls.some(([value]) => value === blob)).toBe(false);
+        expect(click).not.toHaveBeenCalled();
+        expect(fetchFile).toHaveBeenCalledOnce();
+        await act(async () => { fireEvent.click(button); });
+        expect(fetchFile).toHaveBeenCalledTimes(2);
+      }
+      expect(createUrl).toHaveBeenCalledExactlyOnceWith(blob);
+      expect(click).toHaveBeenCalledOnce();
+      if (outcome === 'binding') {
+        fireEvent.click(button);
+        expect((await panel.findByRole('alert')).textContent).toContain('Привязка папки дела изменилась');
+        expect(panel.queryByText(name)).toBeNull();
+        expect(click).toHaveBeenCalledOnce();
+      }
+    });
+
+    it('shows a safe empty binding state without requesting resources', async () => {
+      vi.mocked(apiService.getCaseYandexDiskFolder).mockRejectedValueOnce(new Error('HTTP 404 Not Found'));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      const panel = await openDocuments();
+      fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+      expect((await panel.findByRole('alert')).textContent).toContain('не привязана или недоступна');
+      expect(apiService.listCaseYandexDiskFolder).not.toHaveBeenCalled();
+    });
+
+    it('does not list resources when access changes during the binding read', async () => {
+      let finish!: (value: { version: string }) => void;
+      vi.mocked(apiService.getCaseYandexDiskFolder).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      const panel = await openDocuments();
+      fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+      const signal = vi.mocked(apiService.getCaseYandexDiskFolder).mock.calls[0][1];
+      vi.mocked(apiService.getCaseV2).mockRejectedValue(new Error('HTTP 403 Forbidden'));
+      fireEvent(window, new CustomEvent(USER_NOTIFICATIONS_EVENT, {
+        detail: { source: 'realtime', reason: 'role-permissions-changed' },
+      }));
+      expect(signal.aborted).toBe(true);
+      expect(screen.queryByRole('region', { name: folderName })).toBeNull();
+      await act(async () => { finish({ version }); });
+      expect(apiService.listCaseYandexDiskFolder).not.toHaveBeenCalled();
+    });
+
+    it.each([403, 409, 200])('discards the previous page on HTTP %s or a mismatched binding', async status => {
+      vi.mocked(apiService.listCaseYandexDiskFolder).mockResolvedValueOnce({
+        ...listing('', [{ name: 'Исходный.pdf', path: 'Исходный.pdf', type: 'file' }], 0, 101),
+        checkedAt: firstCheck,
+      });
+      if (status === 200) {
+        vi.mocked(apiService.listCaseYandexDiskFolder).mockResolvedValueOnce({
+          ...listing('', [{ name: 'Другая привязка.pdf', path: 'Другая привязка.pdf', type: 'file' }], 100, 101),
+          bindingVersion: '56e6b813-8bda-433e-828e-08dcfbdd98b6',
+          checkedAt: nextCheck,
+        });
+      } else {
+        vi.mocked(apiService.listCaseYandexDiskFolder).mockRejectedValueOnce(new Error(`HTTP ${status} Changed`));
+      }
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      const panel = await openDocuments();
+      fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+      await panel.findByText('Исходный.pdf');
+      expect(panel.getByText(checkedLabel)).toBeTruthy();
+      fireEvent.click(panel.getByRole('button', { name: 'Следующая страница' }));
+      expect(panel.queryByText('Исходный.pdf')).toBeNull();
+      expect(panel.queryByText(checkedLabel)).toBeNull();
+      expect((await panel.findByRole('alert')).textContent).toContain(status === 403 ? 'Нет доступа' : 'Привязка папки дела изменилась');
+      expect(panel.queryByText('Другая привязка.pdf')).toBeNull();
+      expect(panel.queryByText(checkedLabel)).toBeNull();
+    });
+
+    it.each(['case', 'access', 'session', 'close'])('aborts a pending page and ignores its contents after %s changes', async boundary => {
+      const session = documentCopyTestSession(); onTestFinished(() => session.restore());
+      let finish!: (value: CaseYandexDiskListingDto) => void;
+      vi.mocked(apiService.listCaseYandexDiskFolder)
+        .mockResolvedValueOnce({
+          ...listing('', [{ name: 'Исходный.pdf', path: 'Исходный.pdf', type: 'file' }], 0, 101),
+          checkedAt: firstCheck,
+        })
+        .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const props = { caseId: 15, onBack: vi.fn(), caseAccessKey: 'old' };
+      const view = render(<CaseDetailPage {...props} />);
+      const panel = await openDocuments();
+      fireEvent.click(panel.getByRole('button', { name: 'Открыть папку' }));
+      await panel.findByText('Исходный.pdf');
+      expect(panel.getByText(checkedLabel)).toBeTruthy();
+      fireEvent.click(panel.getByRole('button', { name: 'Следующая страница' }));
+      expect(panel.queryByText('Исходный.pdf')).toBeNull();
+      expect(panel.queryByText(checkedLabel)).toBeNull();
+      const signal = vi.mocked(apiService.listCaseYandexDiskFolder).mock.calls[1][4];
+      if (boundary === 'close') fireEvent.click(panel.getByRole('button', { name: 'Закрыть папку' }));
+      else if (boundary === 'case') {
+        vi.mocked(apiService.getCaseV2).mockResolvedValue(createCase({ id: 16, title: 'Другое дело' }));
+        view.rerender(<CaseDetailPage {...props} caseId={16} />);
+      } else if (boundary === 'access') {
+        vi.mocked(apiService.getCaseV2).mockRejectedValue(new Error('HTTP 403 Forbidden'));
+        view.rerender(<CaseDetailPage {...props} caseAccessKey="revoked" />);
+      } else {
+        session.replace('logout');
+        view.rerender(<CaseDetailPage {...props} />);
+      }
+      expect(signal.aborted).toBe(true);
+      await act(async () => {
+        finish({
+          ...listing('', [{ name: 'Чужой ответ.pdf', path: 'Чужой ответ.pdf', type: 'file' }], 100, 101),
+          checkedAt: nextCheck,
+        });
+      });
+      expect(screen.queryByText('Исходный.pdf')).toBeNull();
+      expect(screen.queryByText('Чужой ответ.pdf')).toBeNull();
+      expect(screen.queryByText(checkedLabel)).toBeNull();
+      expect(apiService.listCaseYandexDiskFolder).toHaveBeenCalledTimes(2);
+    });
+
+    describe('binding form', () => {
+      const connections = [{ id: 'fixture-disk', name: 'Тестовый диск', rootPath: 'disk:/Клиенты' }];
+      const freshVersion = '56e6b813-8bda-433e-828e-08dcfbdd98b6';
+      const path = 'Клиент/عقود + #/  ';
+
+      beforeEach(() => {
+        vi.mocked(apiService.getCaseYandexDiskBindingOptions).mockReset();
+        vi.mocked(apiService.bindCaseYandexDiskFolder).mockReset();
+      });
+
+      async function openBinding(panel: ReturnType<typeof within>) {
+        fireEvent.click(panel.getByRole('button', { name: 'Настроить привязку папки' }));
+        const form = within(await panel.findByRole('form', { name: 'Привязка папки Яндекс.Диска' }));
+        await form.findByLabelText('Путь к существующей папке');
+        return form;
+      }
+
+      function chooseFolder(form: ReturnType<typeof within>, selectedPath: string) {
+        fireEvent.change(form.getByLabelText('Подключение Яндекс.Диска'), { target: { value: 'fixture-disk' } });
+        fireEvent.change(form.getByLabelText('Путь к существующей папке'), { target: { value: selectedPath } });
+      }
+
+      it('retries binding options after a timeout and discards the late response', async () => {
+        let finish!: (value: { version: string; connections: typeof connections }) => void;
+        const read = vi.mocked(apiService.getCaseYandexDiskBindingOptions);
+        read.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+          .mockResolvedValueOnce({ version: null, connections });
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit canBindYandexDiskFolder />);
+        const panel = await openDocuments();
+        vi.useFakeTimers();
+        try {
+          fireEvent.click(panel.getByRole('button', { name: 'Настроить привязку папки' }));
+          const form = within(panel.getByRole('form', { name: 'Привязка папки Яндекс.Диска' }));
+          const signal = read.mock.calls[0][1];
+          await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+          expect(signal.aborted).toBe(true);
+          expect(form.getByRole('alert').textContent).toContain('Сведения о привязке папки не успели загрузиться');
+          await act(async () => {
+            fireEvent.click(form.getByRole('button', { name: 'Обновить сведения о привязке' }));
+          });
+          expect(form.getByRole('button', { name: 'Привязать папку' })).toBeTruthy();
+          await act(async () => { finish({ version: freshVersion, connections: [] }); });
+          expect(form.getByRole('button', { name: 'Привязать папку' })).toBeTruthy();
+          expect(read).toHaveBeenCalledTimes(2);
+          expect(apiService.bindCaseYandexDiskFolder).not.toHaveBeenCalled();
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('checks the current binding after a save timeout before allowing another change', async () => {
+        let finish!: (value: { version: string }) => void;
+        const read = vi.mocked(apiService.getCaseYandexDiskBindingOptions);
+        read.mockResolvedValueOnce({ version: null, connections })
+          .mockResolvedValueOnce({ version: freshVersion, connections });
+        const save = vi.mocked(apiService.bindCaseYandexDiskFolder);
+        save.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+          .mockResolvedValueOnce({ version });
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit canBindYandexDiskFolder />);
+        const panel = await openDocuments();
+        const form = await openBinding(panel);
+        chooseFolder(form, path);
+        vi.useFakeTimers();
+        try {
+          fireEvent.click(form.getByRole('button', { name: 'Привязать папку' }));
+          await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+          expect(save.mock.calls[0][2].aborted).toBe(true);
+          expect(form.getByRole('alert').textContent).toContain('Сохранение привязки не подтвердилось');
+          expect(save).toHaveBeenCalledOnce();
+          expect(read).toHaveBeenCalledOnce();
+          await act(async () => {
+            fireEvent.click(form.getByRole('button', { name: 'Обновить сведения о привязке' }));
+          });
+          expect(form.getByRole('button', { name: 'Заменить привязку' })).toHaveProperty('disabled', true);
+          expect(form.getByLabelText('Путь к существующей папке')).toHaveProperty('value', '');
+          await act(async () => { finish({ version: freshVersion }); });
+          expect(panel.queryByText('Папка привязана.')).toBeNull();
+          expect(save).toHaveBeenCalledOnce();
+          chooseFolder(form, 'Клиент/Новая папка');
+          await act(async () => {
+            fireEvent.click(form.getByRole('button', { name: 'Заменить привязку' }));
+          });
+          expect(save).toHaveBeenNthCalledWith(2, 15, {
+            connectionId: 'fixture-disk', folderPath: 'Клиент/Новая папка', expectedVersion: freshVersion,
+          }, expect.any(AbortSignal));
+          expect(panel.getByText('Папка привязана.')).toBeTruthy();
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it.each([
+        { failure: new Error('HTTP 409 Conflict'), message: 'подтвердите выбор заново' },
+        { failure: new TypeError('Failed to fetch'), message: 'Не удалось подтвердить изменение' },
+      ])('keeps the selected folder explicit and refreshes version only after $message', async ({ failure, message }) => {
+        vi.mocked(apiService.getCaseYandexDiskBindingOptions)
+          .mockResolvedValueOnce({ version: null, connections })
+          .mockResolvedValueOnce({ version: freshVersion, connections });
+        vi.mocked(apiService.bindCaseYandexDiskFolder)
+          .mockRejectedValueOnce(failure)
+          .mockResolvedValueOnce({ version });
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit canBindYandexDiskFolder />);
+        const panel = await openDocuments();
+        expect(apiService.getCaseYandexDiskBindingOptions).not.toHaveBeenCalled();
+        const form = await openBinding(panel);
+        expect(form.getByLabelText('Подключение Яндекс.Диска')).toHaveProperty('value', '');
+        expect(form.getByLabelText('Путь к существующей папке')).toHaveProperty('value', '');
+        const submit = form.getByRole('button', { name: 'Привязать папку' });
+        expect(submit).toHaveProperty('disabled', true);
+        chooseFolder(form, '../Соседнее дело');
+        expect(submit).toHaveProperty('disabled', true);
+        expect(apiService.bindCaseYandexDiskFolder).not.toHaveBeenCalled();
+        chooseFolder(form, path);
+        fireEvent.click(submit);
+        expect((await form.findByRole('alert')).textContent).toContain(message);
+        expect(apiService.bindCaseYandexDiskFolder).toHaveBeenCalledExactlyOnceWith(15, {
+          connectionId: 'fixture-disk', folderPath: path, expectedVersion: null,
+        }, expect.any(AbortSignal));
+        expect(apiService.getCaseYandexDiskBindingOptions).toHaveBeenCalledTimes(1);
+        expect(form.queryByRole('button', { name: 'Заменить привязку' })).toBeNull();
+
+        fireEvent.click(form.getByRole('button', { name: 'Обновить сведения о привязке' }));
+        const replace = await form.findByRole('button', { name: 'Заменить привязку' });
+        expect(replace).toHaveProperty('disabled', true);
+        expect(form.getByLabelText('Подключение Яндекс.Диска')).toHaveProperty('value', '');
+        expect(form.getByLabelText('Путь к существующей папке')).toHaveProperty('value', '');
+        chooseFolder(form, path);
+        fireEvent.click(replace);
+        expect(await panel.findByText('Папка привязана.')).toBeTruthy();
+        expect(apiService.bindCaseYandexDiskFolder).toHaveBeenNthCalledWith(2, 15, {
+          connectionId: 'fixture-disk', folderPath: path, expectedVersion: freshVersion,
+        }, expect.any(AbortSignal));
+        expect(apiService.listCaseYandexDiskFolder).not.toHaveBeenCalled();
+      });
+
+      it('withholds editing without both permissions and ignores a save after revocation', async () => {
+        vi.mocked(apiService.getCaseYandexDiskBindingOptions).mockResolvedValue({ version: null, connections });
+        let finish!: (value: { version: string }) => void;
+        vi.mocked(apiService.bindCaseYandexDiskFolder).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+        const props = { caseId: 15, onBack: vi.fn() };
+        const view = render(<CaseDetailPage {...props} canEdit={false} canBindYandexDiskFolder />);
+        let panel = await openDocuments();
+        expect(panel.queryByRole('button', { name: 'Настроить привязку папки' })).toBeNull();
+        view.rerender(<CaseDetailPage {...props} canEdit canBindYandexDiskFolder={false} />);
+        panel = await openDocuments();
+        expect(panel.queryByRole('button', { name: 'Настроить привязку папки' })).toBeNull();
+        expect(apiService.getCaseYandexDiskBindingOptions).not.toHaveBeenCalled();
+
+        view.rerender(<CaseDetailPage {...props} canEdit canBindYandexDiskFolder />);
+        panel = await openDocuments();
+        const form = await openBinding(panel);
+        chooseFolder(form, path);
+        fireEvent.click(form.getByRole('button', { name: 'Привязать папку' }));
+        expect(apiService.bindCaseYandexDiskFolder).toHaveBeenCalledTimes(1);
+        const signal = vi.mocked(apiService.bindCaseYandexDiskFolder).mock.calls[0][2];
+        view.rerender(<CaseDetailPage {...props} canEdit canBindYandexDiskFolder={false} />);
+        expect(signal.aborted).toBe(true);
+        expect(screen.queryByRole('form', { name: 'Привязка папки Яндекс.Диска' })).toBeNull();
+        await act(async () => { finish({ version }); });
+        expect(screen.queryByText('Папка привязана.')).toBeNull();
+        expect(apiService.listCaseYandexDiskFolder).not.toHaveBeenCalled();
+      });
+    });
   });
 
   it('finds canonically equivalent document names without changing their stored names', async () => {
@@ -2563,7 +3555,8 @@ describe('CaseDetailPage', () => {
 
     const menu = screen.getByRole('navigation', { name: 'Быстрый доступ к разделам дела' });
     const registryLink = within(menu).getByRole('link', { name: /ЕФРСБ/u });
-    const postalLink = within(menu).getByRole('link', { name: /Почта РФ/u });
+    fireEvent.click(within(menu).getByRole('button', { name: 'Быстрый доступ: Почта РФ' }));
+    const postalLink = within(await screen.findByLabelText('Журнал Почта РФ')).getByRole('link', { name: /Отследить отправление/u });
     expect(registryLink.getAttribute('href')).toBe('https://bankrot.fedresurs.ru/');
     expect(postalLink.getAttribute('href')).toBe('https://www.pochta.ru/tracking');
     for (const link of [registryLink, postalLink]) {
@@ -2577,11 +3570,57 @@ describe('CaseDetailPage', () => {
     expect(within(menu).getByRole('button', { name: 'Быстрый доступ: История' }).getAttribute('aria-current')).toBeNull();
   });
 
+  it('PAY-26/27: journals load on demand and finance revocation hides proceedings even on restore', async () => {
+    const view = render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    expect(apiService.getCaseJournal).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Быстрый доступ: ФССП' }));
+    expect(await screen.findByLabelText('Журнал ФССП')).toBeTruthy();
+    await waitFor(() => expect(apiService.getCaseJournal).toHaveBeenCalledWith(
+      15, 'enforcement', expect.objectContaining({ page: 1 }), expect.any(AbortSignal),
+    ));
+    const reads = vi.mocked(apiService.getCaseJournal).mock.calls.length;
+    view.rerender(<CaseDetailPage caseId={15} canViewFinance={false} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    expect(screen.queryByLabelText('Журнал ФССП')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Быстрый доступ: ФССП' })).toBeNull();
+    expect(apiService.getCaseJournal).toHaveBeenCalledTimes(reads);
+    fireEvent.click(screen.getByRole('button', { name: 'Быстрый доступ: Почта РФ' }));
+    expect(await screen.findByLabelText('Журнал Почта РФ')).toBeTruthy();
+    await waitFor(() => expect(apiService.getCaseJournal).toHaveBeenLastCalledWith(
+      15, 'postal', expect.objectContaining({ page: 1 }), expect.any(AbortSignal),
+    ));
+  });
+
+  it('PAY-27: an interrupted creation survives a reconnect only within the same access scope', async () => {
+    const props = { caseId: 15, onBack: vi.fn(), canEdit: true };
+    const view = render(<CaseDetailPage {...props} caseRefreshKey={0} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Быстрый доступ: Почта РФ' }));
+    const add = await screen.findByRole('button', { name: 'Добавить отправление' });
+    await waitFor(() => expect(add).toHaveProperty('disabled', false));
+    fireEvent.click(add);
+    fireEvent.change(screen.getByLabelText('Отправитель'), { target: { value: 'Отдел контроля' } });
+    fireEvent.change(screen.getByLabelText('Тема или содержание'), { target: { value: 'Письмо без трека' } });
+    vi.mocked(apiService.saveCaseJournal).mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить отправление' }));
+    expect(await screen.findByText(/Сохранение не подтверждено/)).toBeTruthy();
+    view.rerender(<CaseDetailPage {...props} caseRefreshKey={1} />);
+    expect(await screen.findByRole('button', { name: 'Повторить сохранение' })).toBeTruthy();
+    expect(apiService.saveCaseJournal).toHaveBeenCalledTimes(1);
+    view.rerender(<CaseDetailPage {...props} caseRefreshKey={2} canEdit={false} />);
+    expect(await screen.findByLabelText('Журнал Почта РФ')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Повторить сохранение' })).toBeNull();
+    view.rerender(<CaseDetailPage {...props} caseRefreshKey={3} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Добавить отправление' })).toHaveProperty('disabled', false));
+    expect(screen.queryByRole('button', { name: 'Повторить сохранение' })).toBeNull();
+    expect(apiService.saveCaseJournal).toHaveBeenCalledTimes(1);
+  });
+
   it('PAY-21: every available quick link selects the matching case section', async () => {
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
     await screen.findByText('ЗЕМЦОВ - банкротство');
     const menu = screen.getByRole('navigation', { name: 'Быстрый доступ к разделам дела' });
-    const sections = ['Участники', 'Задачи', 'Суд', 'События', 'Финансы', 'Заказ-наряд', 'Документы', 'Переписка', 'История'];
+    const sections = ['Участники', 'Задачи', 'Суд', 'События', 'ФССП', 'Почта РФ', 'Финансы', 'Заказ-наряд', 'Документы', 'Переписка', 'История'];
     for (const section of sections) {
       const link = within(menu).getByRole('button', { name: `Быстрый доступ: ${section}` });
       fireEvent.click(link);
@@ -3395,6 +4434,151 @@ describe('CaseDetailPage', () => {
     expect(onCreatePayment).not.toHaveBeenCalled();
   });
 
+  const externalPreview: ExternalWorkOrderApprovalPreview = {
+    recipientName: 'Представитель', recipientEmail: 'representative@example.test', recipientType: 'representative',
+    previewKey: 'synthetic-preview-key',
+    snapshot: {
+      version: 2, organizationName: 'Организация', clientName: 'Клиент', caseTitle: 'Дело', caseNumber: '1',
+      title: 'Заказ-наряд на проверку', currency: 'RUB', totalAmount: 24000,
+      items: [{ serviceName: 'Подготовка заявления', quantity: 2, unitPrice: 12000, totalAmount: 24000 }],
+      attachments: [{ publicId: 'public-file', fileName: 'Согласованный документ.pdf', contentType: 'application/pdf', sizeBytes: 256 }],
+    },
+  };
+  const externalStatus: ExternalWorkOrderApprovalStatus = {
+    publicId: 'version-2', version: 2, status: 'pending', recipientName: externalPreview.recipientName,
+    recipientEmail: externalPreview.recipientEmail, recipientType: externalPreview.recipientType,
+    createdAt: '2026-11-20T10:00:00Z', expiresAt: '2026-11-23T10:00:00Z',
+  };
+
+  async function openExternalApprovalPanel(canEdit = true, workOrderCaseId = 15) {
+    vi.mocked(apiService.getFeatureFlags).mockResolvedValue({ legal: {
+      externalCourtSync: false, externalCalendarSync: false, courtEvents: false, documentTemplateLibrary: false,
+      externalWorkOrderApproval: true, clientPortal: false, offlineCalendarReadOnly: false,
+    } });
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue({
+      id: 31, clientCaseId: workOrderCaseId, title: 'Наряд', status: 'draft', statusLabel: 'Черновик', currency: 'RUB', totalAmount: 24000,
+      items: [{ ...externalPreview.snapshot.items[0], id: 41, clientCaseWorkOrderId: 31, sortOrder: 1 }],
+    });
+    const view = render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit={canEdit} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Заказ-наряд' }));
+    if (workOrderCaseId === 15) {
+      await screen.findByDisplayValue('Наряд');
+      await screen.findByText('Внешнее согласование с клиентом');
+    } else {
+      await screen.findByRole('button', { name: 'Повторить загрузку заказ-наряда' });
+      expect(screen.queryByDisplayValue('Наряд')).toBeNull();
+    }
+    return view;
+  }
+
+  function selectExternalApprovalRecipient() {
+    fireEvent.change(screen.getByLabelText('Тип получателя согласования'), { target: { value: 'representative' } });
+    fireEvent.change(screen.getByPlaceholderText('ФИО получателя'), { target: { value: externalPreview.recipientName } });
+    fireEvent.change(screen.getByPlaceholderText('Email получателя'), { target: { value: externalPreview.recipientEmail } });
+  }
+
+  it('external approval requires a fresh preview and sends its exact confirmation key', async () => {
+    vi.mocked(apiService.previewExternalWorkOrderApproval).mockResolvedValue(externalPreview);
+    vi.mocked(apiService.createExternalWorkOrderApproval).mockResolvedValue(externalStatus);
+    await openExternalApprovalPanel();
+    selectExternalApprovalRecipient();
+    expect(screen.getByRole('button', { name: /^Отправить$/ }).matches(':disabled')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Предпросмотр' }));
+    const preview = await screen.findByRole('region', { name: 'Предпросмотр отправляемой версии' });
+    expect(within(preview).getByText(/Версия 2 · Заказ-наряд на проверку/)).toBeTruthy();
+    expect(within(preview).getByText(/representative@example.test/)).toBeTruthy();
+    expect(within(preview).getByText(/Согласованный документ.pdf/)).toBeTruthy();
+
+    fireEvent.change(screen.getByPlaceholderText('Email получателя'), { target: { value: 'changed@example.test' } });
+    expect(screen.queryByRole('region', { name: 'Предпросмотр отправляемой версии' })).toBeNull();
+    expect(screen.getByRole('button', { name: /^Отправить$/ }).matches(':disabled')).toBe(true);
+    vi.mocked(apiService.previewExternalWorkOrderApproval).mockResolvedValue({ ...externalPreview,
+      recipientEmail: 'changed@example.test', previewKey: 'updated-synthetic-key' });
+    fireEvent.click(screen.getByRole('button', { name: 'Предпросмотр' }));
+    expect(await screen.findByText(/Получатель: Представитель · changed@example.test/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^Отправить$/ }));
+    await waitFor(() => expect(apiService.createExternalWorkOrderApproval).toHaveBeenCalledWith(15, {
+      recipientName: 'Представитель', recipientEmail: 'changed@example.test', recipientType: 'representative',
+      deliveryChannel: 'email', documentIds: [], expectedPreviewKey: 'updated-synthetic-key',
+    }));
+    expect(dialogMock.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'Отправить версию 2?' }));
+  });
+
+  it('external approval preserves confirmed sending while retrying the work order read', async () => {
+    const read = vi.mocked(apiService.getCaseWorkOrder);
+    const send = vi.mocked(apiService.createExternalWorkOrderApproval);
+    vi.mocked(apiService.previewExternalWorkOrderApproval).mockResolvedValue(externalPreview);
+    send.mockResolvedValue(externalStatus);
+    await openExternalApprovalPanel();
+    const initialOrder = await read.mock.results[0].value;
+    let finishLate!: (order: ClientCaseWorkOrder) => void;
+    read.mockImplementationOnce(() => new Promise(resolve => { finishLate = resolve; }))
+      .mockResolvedValueOnce({ ...initialOrder, title: 'Наряд после отправки', status: 'pending_approval' });
+    selectExternalApprovalRecipient();
+    fireEvent.click(screen.getByRole('button', { name: 'Предпросмотр' }));
+    await screen.findByRole('region', { name: 'Предпросмотр отправляемой версии' });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Отправить$/ })); });
+    const sentText = `Версия 2 отправлена на ${externalStatus.recipientEmail}.`;
+    expect(screen.getByText(sentText)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Отправляем…' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Создать' })).toBeNull();
+    const signal = read.mock.calls[1][1];
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(signal?.aborted).toBe(true);
+    expect(screen.getByText(sentText)).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку заказ-наряда' })); });
+    expect(screen.getByDisplayValue('Наряд после отправки')).toBeTruthy();
+    expect(screen.getByPlaceholderText('Email получателя')).toHaveProperty('value', externalPreview.recipientEmail);
+    await act(async () => { finishLate({ ...initialOrder, title: 'Запоздавший наряд' }); });
+    expect(screen.queryByDisplayValue('Запоздавший наряд')).toBeNull();
+    expect(read.mock.calls.map(([id]) => id)).toEqual([15, 15, 15]);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('external approval discards a late preview after the recipient changes', async () => {
+    let resolve!: (value: ExternalWorkOrderApprovalPreview) => void;
+    vi.mocked(apiService.previewExternalWorkOrderApproval).mockReturnValue(new Promise(done => { resolve = done; }));
+    await openExternalApprovalPanel();
+    selectExternalApprovalRecipient();
+    fireEvent.click(screen.getByRole('button', { name: 'Предпросмотр' }));
+    const signal = vi.mocked(apiService.previewExternalWorkOrderApproval).mock.calls[0]?.[2];
+    fireEvent.change(screen.getByPlaceholderText('Email получателя'), { target: { value: 'changed@example.test' } });
+    expect(signal?.aborted).toBe(true);
+    await act(async () => { resolve(externalPreview); });
+    expect(screen.queryByRole('region', { name: 'Предпросмотр отправляемой версии' })).toBeNull();
+    expect(screen.getByRole('button', { name: /^Отправить$/ }).matches(':disabled')).toBe(true);
+  });
+
+  it('external approval history is read-only and loads previous versions on demand', async () => {
+    vi.mocked(apiService.getExternalWorkOrderApprovalHistory)
+      .mockResolvedValueOnce({ items: [externalStatus], nextBeforeVersion: 2 })
+      .mockResolvedValueOnce({ items: [{ ...externalStatus, publicId: 'version-1', version: 1,
+        status: 'rejected', decisionAt: '2026-11-21T10:00:00Z', decisionComment: 'Нужна другая услуга.' }], nextBeforeVersion: null });
+    await openExternalApprovalPanel(false);
+    expect(screen.queryByRole('button', { name: 'Предпросмотр' })).toBeNull();
+    expect(apiService.getExternalWorkOrderApprovalHistory).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'История версий' }));
+    expect(await screen.findByText(/Версия 2 · Отправлено/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Ещё версии' }));
+    expect(await screen.findByText(/Версия 1 · Отклонено клиентом/)).toBeTruthy();
+    expect(screen.getByText('Нужна другая услуга.')).toBeTruthy();
+    expect(screen.getByText(/Версия 2 · Отправлено/)).toBeTruthy();
+    expect(apiService.getExternalWorkOrderApprovalHistory).toHaveBeenNthCalledWith(2, 15, 2, expect.any(AbortSignal));
+  });
+
+  it('external approval will not preview or open history for an unrelated work order response', async () => {
+    await openExternalApprovalPanel(true, 16);
+    await waitFor(() => expect(apiService.getExternalWorkOrderApproval).toHaveBeenCalledWith(15, expect.any(Object)));
+    expect(screen.queryByRole('button', { name: 'Предпросмотр' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'История версий' })).toBeNull();
+    expect(apiService.previewExternalWorkOrderApproval).not.toHaveBeenCalled();
+    expect(apiService.getExternalWorkOrderApprovalHistory).not.toHaveBeenCalled();
+  });
+
   it('hides work order document creation actions without finance permission', async () => {
     vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue({
       id: 31,
@@ -3476,7 +4660,7 @@ describe('CaseDetailPage', () => {
     ]);
     const createObjectUrl = vi.fn(() => 'blob:case-work-order');
     const revokeObjectUrl = vi.fn();
-    const openSpy = vi.spyOn(window, 'open').mockReturnValue(window);
+    const { tab, open } = mockWorkOrderPrintTab();
     Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectUrl });
     Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeObjectUrl });
 
@@ -3493,10 +4677,87 @@ describe('CaseDetailPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Печать' }));
 
     await waitFor(() => {
-      expect(apiService.getCaseWorkOrderPrintHtml).toHaveBeenCalledWith(15);
+      expect(apiService.getCaseWorkOrderPrintHtml).toHaveBeenCalledWith(15, expect.any(AbortSignal));
       expect(createObjectUrl).toHaveBeenCalledTimes(1);
-      expect(openSpy).toHaveBeenCalledWith('blob:case-work-order', '_blank', 'noopener,noreferrer');
+      expect(open).toHaveBeenCalledWith('', '_blank');
+      expect(open.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(apiService.getCaseWorkOrderPrintHtml).mock.invocationCallOrder[0]);
+      expect(tab.opener).toBeNull();
+      expect(tab.location.replace).toHaveBeenCalledWith('blob:case-work-order');
+      expect(tab.close).not.toHaveBeenCalled();
     });
+  });
+
+  it.each(['timeout', 'closed tab', 'access change', 'leave tab'] as const)(
+    'discards a pending work order print on %s and can print again',
+    async (boundary) => {
+      vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue({
+        id: 31, clientCaseId: 15, title: 'Предварительный расчет', status: 'draft',
+        statusLabel: 'Черновик', currency: 'RUB', totalAmount: 0, items: [],
+      });
+      let finishFirst!: (html: string) => void;
+      vi.mocked(apiService.getCaseWorkOrderPrintHtml)
+        .mockReturnValueOnce(new Promise(resolve => { finishFirst = resolve; }));
+      const first = mockWorkOrderPrintTab();
+      const props = { caseId: 15, onBack: vi.fn(), caseAccessKey: 'first' };
+      window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'workOrder' }));
+      const view = render(<CaseDetailPage {...props} />);
+      const print = await screen.findByRole('button', { name: 'Печать' });
+      vi.useFakeTimers();
+      try {
+        fireEvent.click(print);
+        fireEvent.click(print);
+        expect(vi.mocked(apiService.getCaseWorkOrderPrintHtml)).toHaveBeenCalledOnce();
+        const signal = vi.mocked(apiService.getCaseWorkOrderPrintHtml).mock.calls[0][1];
+        expect(signal?.aborted).toBe(false);
+        if (boundary === 'timeout') {
+          await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+          expect(screen.getByText(/Заказ-наряд не успел подготовиться к печати/)).toBeTruthy();
+        } else if (boundary === 'closed tab') {
+          first.tab.closed = true;
+          await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+        } else if (boundary === 'access change') {
+          view.rerender(<CaseDetailPage {...props} caseAccessKey="second" />);
+        } else {
+          fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
+        }
+        expect(signal?.aborted).toBe(true);
+        await act(async () => { finishFirst('<p>Просроченная форма</p>'); });
+        expect(first.tab.location.replace).not.toHaveBeenCalled();
+        expect(first.tab.close).toHaveBeenCalledTimes(boundary === 'closed tab' ? 0 : 1);
+      } finally {
+        vi.useRealTimers();
+      }
+      first.open.mockRestore();
+      const retry = mockWorkOrderPrintTab();
+      if (boundary === 'leave tab') fireEvent.click(screen.getByRole('button', { name: 'Заказ-наряд' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Печать' }));
+      await waitFor(() => expect(retry.tab.location.replace).toHaveBeenCalledOnce());
+      expect(apiService.getCaseWorkOrderPrintHtml).toHaveBeenCalledTimes(2);
+      expect(apiService.generateCaseWorkOrderDocument).not.toHaveBeenCalled();
+    },
+  );
+
+  it('downloads the work order print form when the browser blocks its tab', async () => {
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue({
+      id: 31, clientCaseId: 15, title: 'Предварительный расчет', status: 'draft',
+      statusLabel: 'Черновик', currency: 'RUB', totalAmount: 0, items: [],
+    });
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    const downloads: Array<{ name: string; url: string }> = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      downloads.push({ name: this.download, url: this.href });
+    });
+    const objectUrl = vi.fn(() => 'blob:work-order-fallback');
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: objectUrl });
+    onTestFinished(() => { open.mockRestore(); click.mockRestore(); });
+    window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'workOrder' }));
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Печать' }));
+    await waitFor(() => expect(downloads).toEqual([{ name: 'case-15-work-order.html', url: 'blob:work-order-fallback' }]));
+    expect(objectUrl).toHaveBeenCalledOnce();
+    expect(apiService.getCaseWorkOrderPrintHtml).toHaveBeenCalledOnce();
+    expect(apiService.generateCaseWorkOrderDocument).not.toHaveBeenCalled();
   });
 
   it('locks work order editing after approval', async () => {
@@ -4254,6 +5515,199 @@ describe('CaseDetailPage', () => {
     expect(screen.queryByText('Будущая задача')).toBeNull();
   });
 
+  it('shows a single chronological feed without merging messages that share a numeric ID', async () => {
+    const taskMessage = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Ответ по задаче', createdAt: '2026-05-18T11:00:00Z', attachments: [] };
+    const caseMessage = { id: 17, clientCaseId: 15, text: 'Решение по делу', occurredAt: '2026-05-18T10:00:00Z', kind: 'message' };
+    vi.mocked(apiService.getCaseConversationFeed)
+      .mockResolvedValueOnce({ items: [{ id: 17, taskMessage }, { id: 17, caseMessage }], nextBefore: 'older' })
+      .mockResolvedValueOnce({ items: [{ id: 2, caseMessage: { ...caseMessage, id: 2, text: 'Раннее сообщение' } }], nextBefore: 'oldest' })
+      .mockRejectedValueOnce(new ApiHttpFailure(409, 'Переписка изменилась'))
+      .mockResolvedValueOnce({ items: [{ id: 17, caseMessage }] });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
+    await screen.findByText(taskMessage.text);
+    const feed = screen.getByRole('region', { name: 'Вся переписка' });
+    expect(Array.from(feed.querySelectorAll('[data-conversation-body]')).map((row) => row.textContent)).toEqual([taskMessage.text, caseMessage.text]);
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить более ранние сообщения' }));
+    await screen.findByText('Раннее сообщение');
+    expect(apiService.getCaseConversationFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: 'older' }));
+    expect(screen.getByText(caseMessage.text)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить более ранние сообщения' }));
+    await screen.findByText('Переписка изменилась. Загрузите её с начала.');
+    expect(screen.queryByText(taskMessage.text)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку' }));
+    await screen.findByText(caseMessage.text);
+    expect(apiService.getCaseConversationFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: undefined }));
+  });
+
+  it('retries the same older page after a transient conversation error and clears the feed on denied access', async () => {
+    const newest = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Последний ответ', createdAt: '2026-05-18T11:00:00Z', attachments: [] };
+    const earlier = { ...newest, id: 15, text: 'Ответ на предыдущей странице' };
+    const load = vi.mocked(apiService.getCaseConversationFeed);
+    load.mockResolvedValueOnce({ items: [{ id: newest.id, taskMessage: newest }], nextBefore: 'older' })
+      .mockRejectedValueOnce(new ApiHttpFailure(503, 'Сервис временно недоступен'))
+      .mockResolvedValueOnce({ items: [{ id: earlier.id, taskMessage: earlier }], nextBefore: 'oldest' })
+      .mockRejectedValueOnce(new ApiHttpFailure(403, 'Доступ закрыт'));
+
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
+    const initialMessage = await screen.findByText(newest.text);
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить более ранние сообщения' }));
+    await screen.findByText('Не удалось загрузить более ранние сообщения.');
+    expect(screen.getByText(newest.text)).toBe(initialMessage);
+    expect(screen.queryByText(earlier.text)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку' }));
+    await screen.findByText(earlier.text);
+    expect(load).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: 'older' }));
+    expect(screen.getByText(newest.text)).toBe(initialMessage);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить более ранние сообщения' }));
+    await screen.findByText('Не удалось загрузить переписку.');
+    expect(load).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: 'oldest' }));
+    expect(screen.queryByText(newest.text)).toBeNull();
+    expect(screen.queryByText(earlier.text)).toBeNull();
+  });
+
+  it('finds task conversations by title from the common feed and narrows them to one task', async () => {
+    const taskMessage = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Согласен, можно отправлять', createdAt: '2026-05-18T11:00:00Z', attachments: [] };
+    vi.mocked(apiService.getCaseConversationFeed).mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce({ items: [{ id: 17, taskMessage }] });
+    vi.mocked(apiService.getCaseTaskConversation).mockResolvedValueOnce({ items: [taskMessage] });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
+    await screen.findByText('Пока нет доступных сообщений.');
+    fireEvent.change(screen.getByRole('searchbox', { name: /название задачи/ }), { target: { value: ' Проверить акт ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+    await screen.findByText(taskMessage.text);
+    expect(apiService.getCaseConversationFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({
+      search: 'Проверить акт', before: undefined,
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Только сообщения задачи «Проверить акт»' }));
+    await screen.findByText(taskMessage.text);
+    expect(apiService.getCaseTaskConversation).toHaveBeenLastCalledWith(15, expect.objectContaining({
+      search: 'Проверить акт', taskId: 42, beforeId: undefined,
+    }));
+    const numberField = screen.getByRole('textbox', { name: 'Номер задачи' });
+    expect(numberField).toHaveProperty('value', '42');
+    const taskFeed = vi.mocked(apiService.getCaseTaskConversation);
+    fireEvent.change(numberField, { target: { value: '2147483648' } });
+    expect(screen.getByRole('button', { name: 'Найти' })).toHaveProperty('disabled', true);
+    expect(taskFeed).toHaveBeenCalledTimes(1);
+
+    const secondTaskMessage = { ...taskMessage, id: 18, taskId: 84, taskTitle: 'Проверить акт повторно', text: 'Сообщение другой задачи' };
+    taskFeed.mockResolvedValueOnce({ items: [secondTaskMessage] });
+    fireEvent.change(numberField, { target: { value: '84' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+    expect(await screen.findByText(secondTaskMessage.text)).toBeTruthy();
+    expect(screen.queryByText(taskMessage.text)).toBeNull();
+    expect(taskFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ search: 'Проверить акт', taskId: 84, beforeId: undefined }));
+
+    taskFeed.mockResolvedValueOnce({ items: [secondTaskMessage] });
+    fireEvent.click(screen.getByRole('button', { name: 'По задачам' }));
+    expect(await screen.findByText(secondTaskMessage.text)).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'Номер задачи' })).toHaveProperty('value', '84');
+    expect(screen.getByRole('searchbox')).toHaveProperty('value', ' Проверить акт ');
+    expect(taskFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ search: 'Проверить акт', taskId: 84, beforeId: undefined }));
+    taskFeed.mockResolvedValueOnce({ items: [secondTaskMessage] });
+    fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
+    expect(await screen.findByText(secondTaskMessage.text)).toBeTruthy();
+
+    vi.mocked(apiService.getCaseConversationFeed).mockResolvedValueOnce({ items: [{ id: 17, taskMessage }] });
+    fireEvent.click(screen.getByRole('button', { name: 'Показать всю переписку' }));
+    expect(await screen.findByText(taskMessage.text)).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'Номер задачи' })).toHaveProperty('value', '');
+  });
+
+  it('validates the conversation period and keeps it when opening the older page', async () => {
+    const feed = vi.mocked(apiService.getCaseConversationFeed);
+    feed.mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce({ items: [], nextBefore: 'older-in-period' })
+      .mockResolvedValueOnce({ items: [] });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
+    await screen.findByText('Пока нет доступных сообщений.');
+    fireEvent.change(screen.getByLabelText('С даты'), { target: { value: '2026-05-20' } });
+    fireEvent.change(screen.getByLabelText('По дату'), { target: { value: '2026-05-19' } });
+    expect(screen.getByRole('button', { name: 'Найти' })).toHaveProperty('disabled', true);
+    expect(feed).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByLabelText('По дату'), { target: { value: '2026-05-20' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Загрузить более ранние сообщения' }));
+    await waitFor(() => expect(feed).toHaveBeenLastCalledWith(15, expect.objectContaining({
+      fromDate: '2026-05-20', toDate: '2026-05-20', before: 'older-in-period',
+    })));
+  });
+
+  it('discards a pending task conversation after the case tab closes', async () => {
+    let resolvePage!: (page: Awaited<ReturnType<typeof apiService.getCaseTaskConversation>>) => void;
+    vi.mocked(apiService.getCaseTaskConversation).mockReturnValueOnce(new Promise((resolve) => { resolvePage = resolve; }));
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'По задачам' }));
+    await waitFor(() => expect(apiService.getCaseTaskConversation).toHaveBeenCalledOnce());
+    const signal = vi.mocked(apiService.getCaseTaskConversation).mock.calls[0][1]?.signal;
+    fireEvent.click(screen.getByRole('button', { name: 'По делу' }));
+    expect(signal?.aborted).toBe(true);
+    await act(async () => resolvePage({ items: [{ id: 55, taskId: 17, taskTitle: 'Старая задача', createdAt: '2026-05-18T11:00:00Z', text: 'Запоздалое сообщение', attachments: [] }] }));
+    expect(screen.queryByText('Запоздалое сообщение')).toBeNull();
+  });
+
+  it('sends a case message from the combined feed and refreshes from the first page', async () => {
+    const entry = { id: 19, clientCaseId: 15, text: 'Общий ответ по делу', occurredAt: '2026-05-18T11:00:00Z', kind: 'message' };
+    vi.mocked(apiService.getCaseConversationFeed)
+      .mockResolvedValueOnce({ items: [], nextBefore: 'older' })
+      .mockResolvedValueOnce({ items: [{ id: 4, caseMessage: { ...entry, id: 4, text: 'Прежняя страница' } }] })
+      .mockResolvedValueOnce({ items: [{ id: entry.id, caseMessage: entry }] });
+    vi.mocked(apiService.addCaseConversationEntry).mockResolvedValueOnce([entry]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    const draft = screen.getByLabelText('Сообщение во внутреннюю переписку дела');
+    fireEvent.change(draft, { target: { value: entry.text } });
+    fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
+    expect(screen.getByLabelText('Сообщение во внутреннюю переписку дела')).toBe(draft);
+    fireEvent.click(await screen.findByRole('button', { name: 'Загрузить более ранние сообщения' }));
+    await screen.findByText('Прежняя страница');
+
+    const file = new File(['акт'], 'Акт.txt');
+    fireEvent.change(screen.getByLabelText('Файлы к сообщению'), { target: { files: [file] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
+
+    const feed = screen.getByRole('region', { name: 'Вся переписка' });
+    expect(await within(feed).findByText(entry.text)).toBeTruthy();
+    expect(within(feed).queryByText('Прежняя страница')).toBeNull();
+    expect(apiService.addCaseConversationEntry).toHaveBeenCalledExactlyOnceWith(15, { text: entry.text, files: [file] });
+    expect(apiService.getCaseConversationFeed).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: undefined }));
+    expect(draft).toHaveProperty('value', '');
+  });
+
+  it('keeps a sent message when an older case conversation read finishes later', async () => {
+    let finishRead!: (entries: Awaited<ReturnType<typeof apiService.getCaseConversation>>) => void;
+    vi.mocked(apiService.getCaseConversation).mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; }));
+    vi.mocked(apiService.addCaseConversationEntry).mockResolvedValueOnce([
+      { id: 2, clientCaseId: 15, text: 'Новое сообщение.', kind: 'message' },
+    ]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    await waitFor(() => expect(apiService.getCaseConversation).toHaveBeenCalledOnce());
+    fireEvent.change(screen.getByLabelText('Сообщение во внутреннюю переписку дела'), { target: { value: 'Новое сообщение.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
+    expect(await screen.findByText('Новое сообщение.')).toBeTruthy();
+    await act(async () => finishRead([{ id: 1, clientCaseId: 15, text: 'Устаревший ответ.', kind: 'message' }]));
+    expect(screen.getByText('Новое сообщение.')).toBeTruthy();
+    expect(screen.queryByText('Устаревший ответ.')).toBeNull();
+  });
+
   it('shows and adds internal case conversation messages', async () => {
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
 
@@ -4436,7 +5890,7 @@ describe('CaseDetailPage', () => {
         templateKey: 'case-summary',
         documentType: 'Карточка дела',
         status: 'Подготовлен',
-      });
+      }, expect.any(AbortSignal));
       expect(apiService.getCaseDocuments).toHaveBeenCalledTimes(1);
     });
   });
@@ -4454,9 +5908,37 @@ describe('CaseDetailPage', () => {
         templateKey: 'claim',
         documentType: 'Иск',
         status: 'Подготовлен',
-      });
+      }, expect.any(AbortSignal));
     });
     expect(await screen.findByText('Документ по шаблону «Исковое заявление» сформирован.')).toBeTruthy();
+  });
+
+  it('releases template generation after a timeout and applies only an explicit retry', async () => {
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Документы' }));
+    const generate = await screen.findByRole<HTMLButtonElement>('button', { name: /^Сформировать$/u });
+    await waitFor(() => expect(generate.disabled).toBe(false));
+    fireEvent.change(screen.getByLabelText('Шаблон документа дела'), { target: { value: 'claim' } });
+    const request = vi.mocked(apiService.generateCaseDocumentTemplate);
+    let finish!: (result: ClientCaseDocument) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    fireEvent.click(generate);
+    expect(generate.disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(request.mock.calls[0][2]?.aborted).toBe(true);
+    expect(generate.disabled).toBe(false);
+    expect(screen.getByText(/Формирование документа не подтвердилось/)).toBeTruthy();
+    expect(screen.getByLabelText('Шаблон документа дела')).toHaveProperty('value', 'claim');
+    await act(async () => { finish(createCaseDocument()); });
+    expect(screen.queryByText(/Исковое заявление» сформирован/)).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+
+    await act(async () => { fireEvent.click(generate); });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Документ по шаблону «Исковое заявление» сформирован.')).toBeTruthy();
   });
 
   it('filters case documents by search, type, status and latest version', async () => {
@@ -4639,6 +6121,55 @@ describe('CaseDetailPage', () => {
     expect(revokeObjectUrl).not.toHaveBeenCalled();
     expect(window.document.querySelector('a[download]')).toBeNull();
     await waitFor(() => expect(revokeObjectUrl).toHaveBeenCalledWith('blob:case-document'), { timeout: 2000 });
+  });
+
+  it.each([
+    { tab: 'Документы', label: 'Скачать документ Заявление.docx', preview: false },
+    { tab: 'Документы', label: 'Предпросмотр документа Заявление.docx', preview: true },
+    { tab: 'Переписка', label: 'Скачать вложение scan.pdf', preview: false },
+  ])('releases $label after a stalled read', async ({ tab, label, preview }) => {
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:current-document');
+    onTestFinished(() => { click.mockRestore(); createUrl.mockRestore(); vi.useRealTimers(); });
+    const request = vi.mocked(apiService.downloadCaseDocument);
+    const lateBlob = new Blob(['old']);
+    const currentBlob = new Blob(['current'], { type: 'application/pdf' });
+    request.mockResolvedValue({ blob: currentBlob, fileName: 'Исковое заявление.pdf' });
+    let resolveLate!: (result: Awaited<ReturnType<typeof apiService.downloadCaseDocument>>) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { resolveLate = resolve; }));
+    vi.mocked(apiService.getCaseConversation).mockResolvedValue([{
+      id: 71, clientCaseId: 15, kind: 'message', text: 'Сообщение с вложением', occurredAt: '2026-11-04T00:00:00Z',
+      attachments: [{ documentId: 7, fileName: 'scan.pdf', contentType: 'application/pdf', sizeBytes: 12 }],
+    }]);
+
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: tab }));
+    if (tab === 'Документы') await openDocumentDetails();
+    const button = await screen.findByRole<HTMLButtonElement>('button', { name: label });
+    vi.useFakeTimers();
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(request).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(request.mock.calls[0][2]?.signal?.aborted).toBe(true);
+    expect(screen.getByText(/Не удалось дождаться.*Повторите попытку/)).toBeTruthy();
+    expect(button.disabled).toBe(false);
+
+    await act(async () => {
+      resolveLate({ blob: lateBlob, fileName: 'old.pdf' });
+    });
+    expect(createUrl.mock.calls.some(([blob]) => blob === lateBlob || blob === currentBlob)).toBe(false);
+    const fileDownloads = () => click.mock.contexts.filter(anchor =>
+      anchor instanceof HTMLAnchorElement && ['old.pdf', 'Исковое заявление.pdf'].includes(anchor.download),
+    );
+    expect(fileDownloads()).toHaveLength(0);
+    expect(request).toHaveBeenCalledOnce();
+
+    await act(async () => { fireEvent.click(button); });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(createUrl.mock.calls.filter(([blob]) => blob === currentBlob)).toHaveLength(1);
+    if (preview) expect(screen.getByTitle('Предпросмотр Исковое заявление.pdf')).toBeTruthy();
+    else expect(fileDownloads()).toHaveLength(1);
   });
 
   it('opens a case document preview from the documents tab', async () => {
@@ -4939,7 +6470,7 @@ describe('CaseDetailPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Проверить суд по делу' }));
 
     await waitFor(() => {
-      expect(apiService.runCaseCourtSync).toHaveBeenCalledWith(15);
+      expect(apiService.runCaseCourtSync).toHaveBeenCalledWith(15, undefined, expect.any(AbortSignal));
       expect(apiService.getCaseV2).toHaveBeenCalledTimes(2);
     });
     expect(screen.getByText('Ручная проверка судебного источника зафиксирована.')).toBeTruthy();
@@ -5014,7 +6545,7 @@ describe('CaseDetailPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Проверить источник/u }));
     await waitFor(() => {
-      expect(apiService.runCaseCourtSync).toHaveBeenCalledWith(15);
+      expect(apiService.runCaseCourtSync).toHaveBeenCalledWith(15, undefined, expect.any(AbortSignal));
     });
   });
 
@@ -5453,7 +6984,7 @@ describe('CaseDetailPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Проверить источник/u }));
 
     await waitFor(() => {
-      expect(apiService.runCaseCourtSync).toHaveBeenCalledWith(15);
+      expect(apiService.runCaseCourtSync).toHaveBeenCalledWith(15, undefined, expect.any(AbortSignal));
       expect(screen.getByText('Судебный источник временно недоступен.')).toBeTruthy();
     });
   });
@@ -6003,6 +7534,126 @@ describe('CaseDetailPage', () => {
     const calls = vi.mocked(apiService.getCaseV2).mock.calls;
     expect(calls.at(-1)?.[1]?.signal?.aborted).toBe(false);
     expect(calls.slice(0, -1).every(call => call[1]?.signal?.aborted)).toBe(true);
+  });
+
+  it.each(['same session', 'new login'] as const)('revokes only the confirmed version in a %s', async (boundary) => {
+    const session = documentCopyTestSession(); onTestFinished(() => session.restore());
+    const status = {
+      publicId: 'e1bad13a-009c-4513-8a78-aae2808f92af', version: 2, status: 'pending',
+      recipientName: 'Тестовый получатель', recipientEmail: 'client@example.test', recipientType: 'client',
+      createdAt: '2026-12-05T10:00:00Z', expiresAt: '2026-12-08T10:00:00Z',
+    };
+    const flags = await apiService.getFeatureFlags();
+    vi.mocked(apiService.getFeatureFlags).mockResolvedValue({ ...flags, legal: { ...flags.legal, externalWorkOrderApproval: true } });
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue(publicationWorkOrder());
+    vi.mocked(apiService.getExternalWorkOrderApproval).mockResolvedValue(status);
+    vi.mocked(apiService.revokeExternalWorkOrderApproval).mockResolvedValue(undefined);
+    let approve!: (value: boolean) => void;
+    dialogMock.confirm.mockReturnValueOnce(new Promise(resolve => { approve = resolve; }));
+
+    window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'workOrder' }));
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Отозвать ссылку' }));
+    expect(dialogMock.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'Отозвать ссылку на версию 2?' }));
+    if (boundary === 'new login') session.replace();
+    await act(async () => approve(true));
+
+    if (boundary === 'new login') {
+      expect(apiService.revokeExternalWorkOrderApproval).not.toHaveBeenCalled();
+    } else {
+      expect(apiService.revokeExternalWorkOrderApproval).toHaveBeenCalledExactlyOnceWith(15, status.publicId, expect.any(AbortSignal));
+      expect(await screen.findByText('Внешняя ссылка отозвана.')).toBeTruthy();
+    }
+  });
+
+  it('checks the selected revocation after a timeout and keeps the replacement link active', async () => {
+    const session = documentCopyTestSession(); onTestFinished(() => session.restore());
+    const selected = {
+      publicId: 'e1bad13a-009c-4513-8a78-aae2808f92af', version: 2, status: 'pending',
+      recipientName: 'Прежний получатель', recipientEmail: 'previous@example.test', recipientType: 'client',
+      createdAt: '2026-12-05T10:00:00Z', expiresAt: '2026-12-08T10:00:00Z',
+    };
+    const latest = {
+      ...selected, publicId: 'e1bad13a-009c-4513-8a78-aae2808f92b0', version: 3,
+      recipientName: 'Новый получатель', recipientEmail: 'current@example.test',
+    };
+    const flags = await apiService.getFeatureFlags();
+    vi.mocked(apiService.getFeatureFlags).mockResolvedValue({ ...flags, legal: { ...flags.legal, externalWorkOrderApproval: true } });
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue(publicationWorkOrder());
+    vi.mocked(apiService.getExternalWorkOrderApproval).mockResolvedValueOnce(selected).mockResolvedValue(latest);
+    vi.mocked(apiService.getExternalWorkOrderApprovalHistory)
+      .mockRejectedValueOnce(new Error('История недоступна'))
+      .mockResolvedValue({ items: [{ ...selected, status: 'revoked' }], nextBeforeVersion: null });
+    let finish!: () => void;
+    vi.mocked(apiService.revokeExternalWorkOrderApproval).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'workOrder' }));
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+    const revoke = await screen.findByRole('button', { name: 'Отозвать ссылку' });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    await act(async () => { fireEvent.click(revoke); });
+    const command = vi.mocked(apiService.revokeExternalWorkOrderApproval).mock.calls[0][2];
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(command?.aborted).toBe(true);
+    expect(apiService.getExternalWorkOrderApprovalHistory).toHaveBeenCalledExactlyOnceWith(15, 3, expect.any(AbortSignal));
+    expect(screen.getByText('Не удалось проверить отзыв ссылки. Повторите проверку состояния.')).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Проверить отзыв ссылки' })); });
+    expect(apiService.getExternalWorkOrderApprovalHistory).toHaveBeenCalledTimes(2);
+    expect(apiService.revokeExternalWorkOrderApproval).toHaveBeenCalledOnce();
+    expect(screen.getByText('Внешняя ссылка отозвана.')).toBeTruthy();
+    expect(screen.getByText(/Новый получатель · current@example.test/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Отозвать ссылку' })).toBeTruthy();
+    await act(async () => { finish(); });
+    expect(screen.getByText(/Новый получатель · current@example.test/)).toBeTruthy();
+  });
+
+  it('retries the current external approval status without reloading the work order or losing the recipient', async () => {
+    const flags = await apiService.getFeatureFlags();
+    vi.mocked(apiService.getFeatureFlags).mockResolvedValue({ ...flags, legal: { ...flags.legal, externalWorkOrderApproval: true } });
+    vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue({
+      ...publicationWorkOrder(),
+      items: [{ id: 41, clientCaseWorkOrderId: 31, serviceName: 'Тестовая услуга', description: null,
+        executorUserId: null, executorName: null, dueDate: null, quantity: 1, unitPrice: 35, totalAmount: 35, sortOrder: 1 }],
+    });
+    const stale = {
+      publicId: 'e1bad13a-009c-4513-8a78-aae2808f92af', version: 2, status: 'pending',
+      recipientName: 'Прежний получатель', recipientEmail: 'previous@example.test', recipientType: 'client',
+      createdAt: '2026-12-05T10:00:00Z', expiresAt: '2026-12-08T10:00:00Z',
+    };
+    const current = { ...stale, publicId: 'e1bad13a-009c-4513-8a78-aae2808f92b0', version: 3, recipientName: 'Новый получатель' };
+    let finish!: (value: typeof stale) => void;
+    const read = vi.mocked(apiService.getExternalWorkOrderApproval);
+    read.mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce(current);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+    const tab = await screen.findByRole('button', { name: 'Заказ-наряд' });
+    vi.useFakeTimers();
+    try {
+      await act(async () => { fireEvent.click(tab); });
+      const recipient = screen.getByPlaceholderText('Email получателя');
+      fireEvent.change(screen.getByPlaceholderText('ФИО получателя'), { target: { value: 'Тестовое имя' } });
+      fireEvent.change(recipient, { target: { value: 'draft@example.test' } });
+      const signal = read.mock.calls[0][1]?.signal;
+      const workOrderReads = vi.mocked(apiService.getCaseWorkOrder).mock.calls.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(signal?.aborted).toBe(true);
+      expect(screen.getByText('Сведения о внешнем согласовании не успели загрузиться.')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Предпросмотр' })).toHaveProperty('disabled', true);
+      expect(screen.queryByRole('button', { name: 'Отозвать ссылку' })).toBeNull();
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Обновить сведения о согласовании' }));
+      });
+      expect(screen.getByText('Версия 3')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Предпросмотр' })).toHaveProperty('disabled', false);
+      expect(recipient).toHaveProperty('value', 'draft@example.test');
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(apiService.getCaseWorkOrder).toHaveBeenCalledTimes(workOrderReads);
+      await act(async () => { finish(stale); });
+      expect(screen.queryByText('Версия 2')).toBeNull();
+      expect(apiService.createExternalWorkOrderApproval).not.toHaveBeenCalled();
+      expect(apiService.revokeExternalWorkOrderApproval).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('page read owner: does not continue external-approval reads after a new login before React renders', async () => {

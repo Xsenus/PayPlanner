@@ -28,17 +28,29 @@ public sealed class ExternalWorkOrderApprovalNotifier(
         ClientCaseWorkOrder workOrder,
         CancellationToken ct = default)
     {
-        var approved = string.Equals(request.Decision, "approved", StringComparison.Ordinal);
+        var (title, body, tone) = request.Decision switch
+        {
+            "approved" => (
+                "Клиент согласовал заказ-наряд",
+                $"По делу «{workOrder.ClientCase.Title}» согласована версия {request.Version} заказ-наряда «{workOrder.Title}».",
+                "emerald"),
+            "rejected" => (
+                "Клиент отклонил заказ-наряд",
+                $"По делу «{workOrder.ClientCase.Title}» клиент отклонил версию {request.Version} заказ-наряда «{workOrder.Title}».",
+                "orange"),
+            _ => (
+                "Заказ-наряд возвращён с замечаниями",
+                $"По делу «{workOrder.ClientCase.Title}» клиент вернул версию {request.Version} заказ-наряда «{workOrder.Title}» с замечаниями.",
+                "orange"),
+        };
         return NotifyRecipientsAsync(
             request,
             workOrder,
             UserNotificationTypes.ExternalWorkOrderDecision,
             $"external-work-order:{request.Id}:decision:{request.Decision}",
-            approved ? "Клиент согласовал заказ-наряд" : "Заказ-наряд возвращён с замечаниями",
-            approved
-                ? $"По делу «{workOrder.ClientCase.Title}» согласована версия {request.Version} заказ-наряда «{workOrder.Title}»."
-                : $"По делу «{workOrder.ClientCase.Title}» клиент вернул версию {request.Version} заказ-наряда «{workOrder.Title}» с замечаниями.",
-            approved ? "emerald" : "orange",
+            title,
+            body,
+            tone,
             ct);
     }
 
@@ -156,31 +168,50 @@ public sealed class ExternalWorkOrderApprovalExpirationService(
         var notifier = scope.ServiceProvider.GetRequiredService<IExternalWorkOrderApprovalNotifier>();
         var now = DateTime.UtcNow;
         var requests = await db.ExternalWorkOrderApprovalRequests
-            .Include(item => item.WorkOrder)
-                .ThenInclude(item => item.ClientCase)
+            .AsNoTracking()
             .Where(item => item.ExpiresAt <= now
                 && ((item.Status == "pending" || item.Status == "opened")
                     || (item.Status == "expired" && item.ExpirationNotificationProcessedAt == null)))
             .OrderBy(item => item.ExpiresAt)
             .ThenBy(item => item.Id)
             .Take(BatchSize)
+            .Select(item => new { item.Id, item.ClientCaseWorkOrderId })
             .ToListAsync(ct);
 
         var processed = 0;
-        foreach (var request in requests)
+        foreach (var candidate in requests)
         {
-            if (request.Status is "pending" or "opened")
+            ExternalWorkOrderApprovalRequest? request;
+            try
             {
-                request.Status = "expired";
-                await db.SaveChangesAsync(ct);
+                await using var transaction = await ExternalWorkOrderApprovalTransaction.BeginForOrderAsync(
+                    db, candidate.ClientCaseWorkOrderId, ct);
+                request = await db.ExternalWorkOrderApprovalRequests
+                    .Include(item => item.WorkOrder)
+                        .ThenInclude(item => item.ClientCase)
+                    .SingleOrDefaultAsync(item => item.Id == candidate.Id && item.ExpiresAt <= now
+                        && ((item.Status == "pending" || item.Status == "opened")
+                            || (item.Status == "expired" && item.ExpirationNotificationProcessedAt == null)), ct);
+                if (request is null) continue;
+                if (request.Status is "pending" or "opened")
+                {
+                    request.Status = "expired";
+                    await db.SaveChangesAsync(ct);
+                }
+                await transaction.CommitAsync(ct);
+            }
+            catch (ExternalWorkOrderApprovalException ex) when (ex.Code == "approval_busy")
+            {
+                continue;
             }
 
             try
             {
                 await notifier.NotifyExpiredAsync(request, request.WorkOrder, ct);
-                request.ExpirationNotificationProcessedAt = DateTime.UtcNow;
-                await db.SaveChangesAsync(ct);
-                processed++;
+                var processedAt = DateTime.UtcNow;
+                processed += await db.ExternalWorkOrderApprovalRequests
+                    .Where(item => item.Id == request.Id && item.ExpirationNotificationProcessedAt == null)
+                    .ExecuteUpdateAsync(set => set.SetProperty(item => item.ExpirationNotificationProcessedAt, processedAt), ct);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {

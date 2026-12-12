@@ -173,7 +173,7 @@ public sealed class VerifiedSignatureSnapshotTests
         string? fileIdentity, CancellationToken ct = default)
     {
         var task = (Task)SnapshotType.GetMethod("MoveAsync", BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null,
-            [root.Source, root.Root, rootIdentity, fileIdentity, root.Bytes.LongLength, root.Sha256, name, ct])!;
+            [root.Source, root.Root, rootIdentity, fileIdentity, root.Bytes.LongLength, root.Sha256, name, ct, null])!;
         await task;
         var value = task.GetType().GetProperty("Result")!.GetValue(task);
         return value is null ? null : new SnapshotLease(value);

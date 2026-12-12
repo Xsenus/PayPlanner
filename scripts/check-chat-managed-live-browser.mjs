@@ -103,7 +103,7 @@ try {
     const apiReads = (${createChatReadLifecycle.toString()})(page, request =>
       request.method() === 'GET' && new URL(request.url()).origin === settings.api, 20000);
     page.__ownedChatApiReads = apiReads;
-    const drainNavigationReads = () => (${drainChatNavigationReads.toString()})(reads, apiReads);
+    const drainNavigationReads = () => (${drainChatNavigationReads.toString()})(reads, apiReads, page);
     page.__ownedChatPostTimings = [];
     const recordFirstPost = (${createChatPostRecorder.toString()})(apiReads, page.__ownedChatPostTimings);
     const readPhases = [];
@@ -214,7 +214,7 @@ try {
     await page.screenshot({ path: settings.screenshots + '/chat-managed-' + settings.suffix + '-pending-mobile.png' });
     await page.setViewportSize({ width: 1440, height: 900 });
     check(outside.length === 0 && errors.length === 0 && sends === (settings.lostAcknowledgement ? 2 : 1) && resumes === 0, 'Pending browser traffic or console errors');
-    await reads.drain(); recordReads('pending');
+    await drainNavigationReads(); recordReads('pending');
     check(reads.snapshot().failed === 0, 'An owned chat status read failed before continuation.');
     await page.evaluate(proof => { window.__ownedChatProof = proof; }, { api: settings.api, ui: settings.ui,
       key, sends, threadId: settings.threadId, screenshots: settings.screenshots, suffix: settings.suffix });
@@ -240,6 +240,8 @@ try {
         resumes++; check(url.pathname === '/api/internal-chat/threads/' + settings.threadId + '/sends/' + settings.key + '/resume', 'Continuation changed identity');
       }
     });
+    const settleReads = () => (${drainChatNavigationReads.toString()})(page.__ownedChatReads, page.__ownedChatApiReads, page);
+    await settleReads();
     const resumed = page.waitForResponse(response => response.url().endsWith('/resume') && response.status() === 200);
     await page.getByRole('button', { name: 'Продолжить отправку', exact: true }).click(); await resumed;
     await page.getByRole('status').waitFor({ state: 'hidden' });
@@ -249,12 +251,12 @@ try {
     check([1, 2].includes(settings.sends) && sends === 0 && resumes === 1, 'Recovery submitted another message');
     check(outside.length === 0 && errors.length === 0, 'Browser network or console errors: ' + errors.join('; '));
     await page.screenshot({ path: settings.screenshots + '/chat-managed-' + settings.suffix + '-published.png' });
-    await page.__ownedChatReads.drain();
+    await settleReads();
     check(page.__ownedChatReads.snapshot().failed === 0, 'An owned chat status read failed after continuation.');
     return 'CASE_RETIREMENT_BROWSER_OK ' + JSON.stringify({ sends: settings.sends, resumes, key: settings.key })
       + '\nPP_CHAT_BROWSER_READS phase=published ' + page.__ownedChatReads.describe();
   }`);
-  assert.ok(completed.includes('CASE_RETIREMENT_BROWSER_OK'), completed); console.log(completed);
+  assert.ok(completed.includes('CASE_RETIREMENT_BROWSER_OK'), completed); console.log('CASE_RETIREMENT_BROWSER_OK');
 } catch (cause) {
   scenarioFailed = true;
   if (opened) { console.error(safe(await cli('snapshot'))); console.error(safe(await cli('console', 'error'))); }
@@ -269,7 +271,7 @@ try {
           if (!page.__ownedChatReads) return 'CHAT_READ_OBSERVER_NOT_STARTED';
           const postTimings = (page.__ownedChatPostTimings ?? []).join('\n');
           try {
-            await (${drainChatNavigationReads.toString()})(page.__ownedChatReads, page.__ownedChatApiReads);
+            await (${drainChatNavigationReads.toString()})(page.__ownedChatReads, page.__ownedChatApiReads, page);
             if (page.__ownedChatReads.snapshot().failed !== 0) throw new Error('An owned chat read failed before browser close.');
             return 'PP_CHAT_BROWSER_READS phase=before-close ' + page.__ownedChatReads.describe()
               + '\n' + postTimings;

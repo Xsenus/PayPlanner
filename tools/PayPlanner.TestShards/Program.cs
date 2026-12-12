@@ -88,8 +88,12 @@ internal static class Program
 
     private static async Task<int> DiscoverAsync(Dictionary<string, string> options)
     {
-        var execution = options.Remove("execution-profile", out var executionName) ? executionName == "bounded"
-            ? ExecutionProfile.Bounded() : throw new InvalidDataException("Unsupported execution profile.") : null;
+        var execution = options.Remove("execution-profile", out var executionName) ? executionName switch
+        {
+            "bounded" => ExecutionProfile.Bounded(),
+            "lane-balanced" => ExecutionProfile.Bounded() with { SchemaVersion = ExecutionProfile.LaneBalancedVersion },
+            _ => throw new InvalidDataException("Unsupported execution profile.")
+        } : null;
         var weightExclusiveLoad = options.Remove("planning", out var planning);
         ShardPlan.Require(!weightExclusiveLoad || planning == "exclusive-load", "Unsupported shard planning mode.");
         var cachedTimings = Environment.GetEnvironmentVariable("PAYPLANNER_TEST_TIMINGS");
@@ -134,7 +138,7 @@ internal static class Program
             MethodCount = plan.Cases.Select(row => row.FullyQualifiedName).Distinct(StringComparer.Ordinal).Count(),
             TimedMethods = plan.Timings?.Length ?? 0,
             VstestConsolePath = Path.Combine(sdk, "vstest.console.dll"),
-            ExecutionProfile = execution is null ? "legacy" : "bounded",
+            ExecutionProfile = execution is null ? "legacy" : executionName,
             LaneCounts = execution is null ? null : Enumerable.Range(0, plan.ShardCount).SelectMany(shard => ExecutionScheduling.Batches(plan, shard))
                 .GroupBy(batch => batch.Lane, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.Sum(batch => batch.Cases.Length)),
             ShardCounts = Enumerable.Range(0, plan.ShardCount).Select(index => plan.Cases.Count(row => row.Shard == index)).ToArray(),

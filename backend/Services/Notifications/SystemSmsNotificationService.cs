@@ -293,7 +293,9 @@ public sealed class SystemSmsNotificationService : ISmsNotificationService
                 : new SmsSendResult(
                     false,
                     NotificationDeliveryStatus.Failed,
-                    BuildSafeProviderError(result.ErrorCode),
+                    result.Status == SmsProviderMessageStatuses.Unknown
+                        ? "SMS-провайдер не подтвердил отправку. Статус доставки пока неизвестен."
+                        : BuildSafeProviderError(result.ErrorCode),
                     ErrorIsSafe: true,
                     ProviderKey: settings.ProviderKey,
                     ProviderMessageId: result.ProviderMessageId,
@@ -426,6 +428,7 @@ public sealed class SystemSmsNotificationService : ISmsNotificationService
             "provider-timeout" => "SMS-провайдер не ответил за отведенное время.",
             "provider-http-error" => "Не удалось связаться с SMS-провайдером.",
             "credentials-missing" => "Не заполнены учетные данные SMS-провайдера.",
+            SmsProviderFailureCodes.InsufficientBalance => "Недостаточно средств на балансе SMS-провайдера.",
             _ => "SMS-провайдер отклонил сообщение или вернул некорректный ответ.",
         };
 
@@ -528,33 +531,56 @@ public sealed class SystemSmsNotificationService : ISmsNotificationService
         var deliveryStats = await _context.NotificationDeliveries
             .AsNoTracking()
             .Where(item => item.Channel == NotificationChannels.Sms)
+            .Select(item => new
+            {
+                item.Status,
+                item.CreatedAt,
+                item.SentAt,
+                item.ProviderStatusCheckedAt,
+                item.ProviderStatus,
+                item.ProviderKey,
+                item.ProviderMessageId,
+                item.Error,
+                Unconfirmed = item.ProviderStatus == SmsProviderMessageStatuses.Unknown
+                    || (item.ProviderStatus == SmsProviderMessageStatuses.Accepted
+                        && (string.IsNullOrWhiteSpace(item.ProviderKey) || string.IsNullOrWhiteSpace(item.ProviderMessageId)))
+            })
             .GroupBy(_ => 1)
             .Select(group => new
             {
                 PendingCount = group.Count(item =>
                     item.Status == NotificationDeliveryStatus.Pending
+                    || item.Unconfirmed
                     || (item.Status == NotificationDeliveryStatus.Sent
                         && item.ProviderKey != null
                         && item.ProviderStatus != SmsProviderMessageStatuses.Delivered)),
+                QueuedCount = group.Count(item => item.Status == NotificationDeliveryStatus.Pending),
+                AcceptedCount = group.Count(item =>
+                    item.Status == NotificationDeliveryStatus.Sent
+                    && item.ProviderStatus == SmsProviderMessageStatuses.Accepted
+                    && !string.IsNullOrWhiteSpace(item.ProviderKey)
+                    && !string.IsNullOrWhiteSpace(item.ProviderMessageId)),
                 FailedCount = group.Count(item =>
                     item.CreatedAt >= deliveredRateFrom
-                    && item.Status == NotificationDeliveryStatus.Failed),
+                    && item.Status == NotificationDeliveryStatus.Failed && !item.Unconfirmed),
                 DeliveredCount = group.Count(item =>
                     item.CreatedAt >= deliveredRateFrom
                     && item.Status == NotificationDeliveryStatus.Sent
+                    && !item.Unconfirmed
                     && (item.ProviderKey == null
                         || item.ProviderStatus == SmsProviderMessageStatuses.Delivered)),
                 LastSuccessfulDeliveryAt = group
                     .Where(item =>
                         item.Status == NotificationDeliveryStatus.Sent
+                        && !item.Unconfirmed
                         && (item.ProviderKey == null
                             || item.ProviderStatus == SmsProviderMessageStatuses.Delivered))
-                    .Max(item => item.ProviderStatusCheckedAt ?? item.SentAt ?? item.CreatedAt),
+                    .Max(item => (DateTime?)(item.ProviderStatusCheckedAt ?? item.SentAt ?? item.CreatedAt)),
                 LastFailedDeliveryAt = group
-                    .Where(item => item.Status == NotificationDeliveryStatus.Failed)
+                    .Where(item => item.Status == NotificationDeliveryStatus.Failed && !item.Unconfirmed)
                     .Max(item => (DateTime?)item.CreatedAt),
                 LastDeliveryError = group
-                    .Where(item => item.Status == NotificationDeliveryStatus.Failed)
+                    .Where(item => item.Status == NotificationDeliveryStatus.Failed && !item.Unconfirmed)
                     .OrderByDescending(item => item.CreatedAt)
                     .Select(item => item.Error)
                     .FirstOrDefault()
@@ -574,6 +600,8 @@ public sealed class SystemSmsNotificationService : ISmsNotificationService
             LastFailedDeliveryAt = deliveryStats?.LastFailedDeliveryAt,
             LastDeliveryError = NormalizeDiagnosticError(deliveryStats?.LastDeliveryError),
             PendingCount = deliveryStats?.PendingCount ?? 0,
+            QueuedCount = deliveryStats?.QueuedCount ?? 0,
+            AcceptedCount = deliveryStats?.AcceptedCount ?? 0,
             FailedCount = deliveryStats?.FailedCount ?? 0,
             DeliveredCount = deliveryStats?.DeliveredCount ?? 0,
             DeliverySampleSize = sampleSize,

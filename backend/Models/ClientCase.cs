@@ -338,6 +338,10 @@ namespace PayPlanner.Api.Models
         internal decimal IncomeAccrualReduction { get; set; }
 
         [NotMapped]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string[]? RegistryContractNumbers { get; set; }
+
+        [NotMapped]
         public int IncomeCount { get; set; }
 
         [NotMapped]

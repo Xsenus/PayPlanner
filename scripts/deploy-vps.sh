@@ -69,10 +69,13 @@ if current_baseline:
         '6ed290fc0bb5e6ab98a8b09caaa41bee0f56f58c':'f51a7b98b820c6fb3c8b327d70ca7e7bcabeae9fe9b70cd356d74427131e2e97',
         'b1861a89252e4d9fb0826315cea4b9ba4c0ecaf0':'f4ad38ccb06e242523786f69a0c742ac5e8803572d0d8293e80953bc320cfd4c',
         '794d3cd30f3a598ed5fd08b5663b19e14a8f39dd':'ada1ca921e0152012df4d7811ddd5aff95d44d27ec9c76b33059e1ac3cb73585',
-        '36e1e3ef543f0794cd9eafb7a65efb2d39aa9492':'e215b2b3a5786b1e0df285185def5b8b17fdcb5c7d31960e680a8fe982ccc5f8'}
+        '36e1e3ef543f0794cd9eafb7a65efb2d39aa9492':'e215b2b3a5786b1e0df285185def5b8b17fdcb5c7d31960e680a8fe982ccc5f8',
+        'dd15272c5011c3febeccaefe231ec457a24df665':'7f5b3c29e322924b52af40f964b7f40481117ad1f57584a601cbdcf5a87efaae'}
     if isinstance(c['expectedMigration'],str) and c['expectedMigration'].startswith('20261130180407_AddContractTerminationProcessesPostgreSql+'):
         baseline_hash='df5a49296dcd7c017a2993d1b55f9d6e502ba68e7c7bc3781291328005858b85' if c['expectedMigration'].endswith('+20261203153001_AddTaskObserverSubscriptionsPostgres') else '61f67ba93a32e57debe9dd873c0ca78ccb744f09c2e3687642981f060db14951'
         accepted_baselines={'0132ebfd3a296dce168756cf5735f2a25a500d3c':baseline_hash}
+    if isinstance(c['expectedMigration'],str) and c['expectedMigration'].startswith('20261202093137_AddSignatureSnapshotAttemptIndexPostgreSql+'):
+        accepted_baselines={'dd15272c5011c3febeccaefe231ec457a24df665':'5571b37c5c3a6444790407c5c06c4eda0a23568a4432f66926bd567ddac91d65'}
     need(old in accepted_baselines and hashlib.sha256(baseline_bytes).hexdigest()==accepted_baselines[old],
         'Reassess changed production baseline')
 need(re.fullmatch('[0-9]{8}T[0-9]{6}Z',c['backupUtc'] or ''),'Explicit backup identity required')
@@ -413,6 +416,9 @@ if [[ "$PHASE" == backup ]]; then
   fi
   if [[ -f "$HERE/deploy-andrey-review.json" ]]; then
     cp -a "$HERE/deploy-andrey-review.json" "$HERE/deploy-andrey-delta.json" "$BACKUP/"
+  fi
+  if [[ -f "$HERE/deploy-case-workflow-review.json" ]]; then
+    cp -a "$HERE/deploy-case-workflow-review.json" "$HERE/deploy-case-workflow-delta.json" "$BACKUP/"
   fi
   CHECKPOINT=systemd-inputs
   systemctl show "$SERVICE" -p FragmentPath -p DropInPaths -p EnvironmentFiles > "$BACKUP/unit-inputs.private.txt"

@@ -1,9 +1,17 @@
 using System.Net;
+using System.Net.Http.Json;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
+using PayPlanner.Api.Controllers;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using Xunit;
 
@@ -11,6 +19,54 @@ namespace PayPlanner.Api.Tests;
 
 public partial class YandexCalendarSyncServiceTests
 {
+    [Theory]
+    [InlineData("20261208", "235900", false)]
+    [InlineData("20261209", "000000", true)]
+    public async Task Inbound_ConfiguredFirstDayStartsAtLocalMidnight(string eventDay, string startTime, bool shouldImport)
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateUserAsync(db, "calendar-first-day@example.test", "admin");
+        await SetUserTimeZoneAsync(db, user.Id, "Asia/Novosibirsk");
+        var connection = await CreateConnectionAsync(db, user.Id, new DateTime(2026, 12, 9, 0, 0, 0, DateTimeKind.Utc));
+        var calendar = await CreateCalendarAsync(db, connection.Id, "first-day", "Тестовый календарь");
+        var report = BuildYandexReportResponse(calendar.CalendarUrl, "native-uid", $"""
+BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:native-uid
+DTSTART;TZID=Asia/Novosibirsk:{eventDay}T{startTime}
+DURATION:PT30M
+SUMMARY:Первый день синхронизации
+END:VEVENT
+END:VCALENDAR
+""");
+        var handler = new RecordingYandexHandler(reportResponse: report);
+        var service = CreateService(db, new FakeHttpClientFactory(handler));
+
+        var first = await service.SyncDueConnectionsAsync(1);
+        Assert.Equal(0, first.ErrorCount);
+        Assert.Equal(shouldImport ? 1 : 0, first.ImportedEvents);
+        await MakeYandexConnectionDueAsync(db, connection.Id);
+        var repeat = await service.SyncDueConnectionsAsync(1);
+        Assert.Equal(0, repeat.ErrorCount);
+        Assert.Equal(0, repeat.ImportedEvents);
+
+        if (shouldImport)
+        {
+            var task = await db.TaskJournalItems.AsNoTracking().SingleAsync();
+            Assert.Equal(new DateTime(2026, 12, 8, 17, 0, 0, DateTimeKind.Utc), task.DueAt);
+            Assert.Equal(task.Id, (await db.YandexCalendarTaskLinks.AsNoTracking().SingleAsync()).TaskJournalItemId);
+            await service.SyncTaskForConnectedUsersAsync(task.Id, CancellationToken.None);
+            Assert.Equal("active", (await db.YandexCalendarTaskLinks.AsNoTracking().SingleAsync()).SyncStatus);
+        }
+        else
+        {
+            Assert.False(await db.TaskJournalItems.AnyAsync());
+            Assert.False(await db.YandexCalendarTaskLinks.AnyAsync());
+        }
+        Assert.DoesNotContain(handler.Requests, request => request.Method == HttpMethod.Put || request.Method == HttpMethod.Delete);
+    }
+
     [Fact]
     public async Task Inbound_NewEventCreatesOneInternalTaskAndAConfirmedEditUpdatesIt()
     {
@@ -77,6 +133,63 @@ public partial class YandexCalendarSyncServiceTests
         Assert.Equal(new DateTime(2026, 12, 9, 3, 30, 0, DateTimeKind.Utc), editedTask.DueAt);
         Assert.Equal(30, editedTask.PlannedDurationMinutes);
         Assert.Equal(link.Id, (await db.YandexCalendarTaskLinks.AsNoTracking().SingleAsync()).Id);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Inbound_ChangeDecisionHttpValidatesTheRequestAndPersistsTheChoice(bool accept)
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateUserAsync(db, "yandex-decision-http@example.local", "admin");
+        var connection = await CreateConnectionAsync(db, user.Id);
+        var calendar = await CreateCalendarAsync(db, connection.Id, "decision-cal", "Календарь сроков");
+        var handler = new RecordingYandexHandler(reportResponse: NativeYandexReport(calendar, "Встреча", "", "090000"));
+        var service = CreateService(db, new FakeHttpClientFactory(handler));
+        Assert.Equal(1, (await service.SyncDueConnectionsAsync(1)).ImportedEvents);
+        var task = await db.TaskJournalItems.AsNoTracking().SingleAsync();
+
+        handler.ReportResponse = NativeYandexReport(calendar, "Встреча", "", "103000");
+        await MakeYandexConnectionDueAsync(db, connection.Id);
+        Assert.Equal(0, (await service.SyncDueConnectionsAsync(1)).ErrorCount);
+        var proposal = Assert.Single((await service.GetStatusAsync(user.Id, CreateHttpRequest(user.Id))).PendingChanges);
+
+        using var server = new TestServer(new WebHostBuilder().UseEnvironment("Testing")
+            .ConfigureServices(services =>
+            {
+                services.AddSingleton(db);
+                services.AddSingleton<IYandexCalendarSyncService>(service);
+                services.AddAuthorization();
+                services.AddControllers().AddApplicationPart(typeof(YandexCalendarController).Assembly);
+            }).Configure(app =>
+            {
+                app.UseApiErrorContract(app.ApplicationServices.GetRequiredService<IWebHostEnvironment>());
+                app.UseRouting();
+                app.Use(next => context =>
+                {
+                    context.User = new ClaimsPrincipal(new ClaimsIdentity(
+                        [new Claim(ClaimTypes.NameIdentifier, user.Id.ToString())], "calendar-fixture"));
+                    return next(context);
+                });
+                app.UseAuthorization();
+                app.UseEndpoints(endpoints => endpoints.MapControllers());
+            }));
+        using var client = server.CreateClient();
+        var decisionPath = $"/api/yandex-calendar/changes/{proposal.Id}/decision";
+        using var missingVersion = await client.PostAsJsonAsync(decisionPath, new { accept });
+        using var missingDecision = await client.PostAsJsonAsync(decisionPath, new { proposal.CrmVersion });
+        Assert.Equal(HttpStatusCode.BadRequest, missingVersion.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, missingDecision.StatusCode);
+        Assert.Equal("pending", (await db.YandexCalendarSyncLogs.AsNoTracking().SingleAsync(item => item.Id == proposal.Id)).Status);
+
+        using var decided = await client.PostAsJsonAsync(decisionPath, new { accept, proposal.CrmVersion });
+        Assert.Equal(HttpStatusCode.OK, decided.StatusCode);
+        var status = Assert.IsType<YandexCalendarStatusDto>(await decided.Content.ReadFromJsonAsync<YandexCalendarStatusDto>());
+        Assert.Empty(status.PendingChanges);
+        Assert.Equal(accept ? "accepted" : "rejected",
+            (await db.YandexCalendarSyncLogs.AsNoTracking().SingleAsync(item => item.Id == proposal.Id)).Status);
+        Assert.Equal(accept ? task.DueAt.AddMinutes(90) : task.DueAt,
+            (await db.TaskJournalItems.AsNoTracking().SingleAsync()).DueAt);
     }
 
     [Theory]

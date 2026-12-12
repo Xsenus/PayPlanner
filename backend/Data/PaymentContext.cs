@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Http;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -266,6 +267,12 @@ public class PaymentContext : DbContext
                 relational.WithMigrationsAssembly(MigrationsAssembly.Value));
         }
 
+        if (relational?.Connection is SqliteConnection sqliteConnection)
+        {
+            CaseSearchText.RegisterSqliteFunction(sqliteConnection);
+        }
+        optionsBuilder.AddInterceptors(CaseSearchText.ConnectionInterceptor);
+
         base.OnConfiguring(optionsBuilder);
     }
 
@@ -302,6 +309,10 @@ public class PaymentContext : DbContext
     /// </summary>
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.HasDbFunction(() => CaseSearchText.Lower(default))
+            .HasName(Database.IsSqlite() ? CaseSearchText.SqliteFunctionName : "lower")
+            .IsBuiltIn();
+
         var postgresDateTimeConverter = new ValueConverter<DateTime, DateTime>(
             value => NormalizePostgreSqlTimestamp(value),
             value => NormalizePostgreSqlTimestamp(value));
@@ -782,6 +793,30 @@ public class PaymentContext : DbContext
             entity.HasOne(item => item.Task).WithOne().HasForeignKey<ContractTerminationRefundOrder>(item => item.TaskId)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(item => item.EscalationTask).WithOne().HasForeignKey<ContractTerminationRefundOrder>(item => item.EscalationTaskId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ContractTerminationRefundDetailsRequest>(entity =>
+        {
+            entity.ToTable("ContractTerminationRefundDetailsRequests", table => table.HasCheckConstraint(
+                "CK_ContractTerminationRefundDetailsRequests_Confirmation",
+                """
+                ("ConfirmedDocumentId" IS NULL AND "ConfirmedDocumentVersion" IS NULL
+                    AND "ConfirmedAtUtc" IS NULL AND "ConfirmedByUserId" IS NULL)
+                OR ("ConfirmedDocumentId" IS NOT NULL AND "ConfirmedDocumentVersion" IS NOT NULL
+                    AND "ConfirmedDocumentVersion" > 0 AND "ConfirmedAtUtc" IS NOT NULL AND "ConfirmedByUserId" IS NOT NULL)
+                """));
+            entity.HasKey(item => item.ProcessId);
+            entity.Property(item => item.ProcessId).ValueGeneratedNever();
+            entity.HasOne(item => item.Process).WithOne().HasForeignKey<ContractTerminationRefundDetailsRequest>(item => item.ProcessId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.ReconciliationVersion).WithMany().HasForeignKey(item => item.ReconciliationVersionId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.Task).WithOne().HasForeignKey<ContractTerminationRefundDetailsRequest>(item => item.TaskId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.EscalationTask).WithOne().HasForeignKey<ContractTerminationRefundDetailsRequest>(item => item.EscalationTaskId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ClientCaseDocument>().WithMany().HasForeignKey(item => item.ConfirmedDocumentId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
@@ -2142,6 +2177,18 @@ public class PaymentContext : DbContext
             entity.HasIndex(e => e.BirthDate).HasDatabaseName("IX_Clients_BirthDate");
         });
 
+        modelBuilder.Entity<CaseYandexFolderBinding>(entity =>
+        {
+            entity.HasKey(binding => binding.ClientCaseId);
+            entity.Property(binding => binding.ClientCaseId).ValueGeneratedNever();
+            entity.Property(binding => binding.ConnectionId).HasMaxLength(80).IsRequired();
+            entity.Property(binding => binding.AccountUid).HasMaxLength(128).IsRequired();
+            entity.Property(binding => binding.FolderPath).HasMaxLength(2048).IsRequired();
+            entity.Property(binding => binding.Version).IsConcurrencyToken();
+            entity.HasOne<ClientCase>().WithOne().HasForeignKey<CaseYandexFolderBinding>(binding => binding.ClientCaseId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         // ------------------ ClientCase ------------------
         modelBuilder.Entity<ClientCase>(entity =>
         {
@@ -2244,6 +2291,26 @@ public class PaymentContext : DbContext
         });
 
         // ------------------ ClientCaseDocument ------------------
+        modelBuilder.Entity<CaseJournalEntry>(entity =>
+        {
+            entity.HasOne<ClientCase>().WithMany().HasForeignKey(item => item.ClientCaseId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(item => new { item.ClientCaseId, item.Kind, item.NumberKey })
+                .IsUnique().HasDatabaseName("UX_CaseJournalEntries_Case_Kind_Number");
+        });
+
+        modelBuilder.Entity<CaseJournalRevision>(entity =>
+        {
+            entity.HasOne(item => item.Entry).WithMany().HasForeignKey(item => item.EntryId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(item => item.Document).WithMany().HasForeignKey(item => item.DocumentId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.Property(item => item.Amount).HasPrecision(14, 2);
+            entity.Property(item => item.Balance).HasPrecision(14, 2);
+            entity.HasIndex(item => new { item.EntryId, item.Version }).IsUnique();
+            entity.HasIndex(item => item.OperationId).IsUnique();
+        });
+
         modelBuilder.Entity<ClientCaseDocument>(entity =>
         {
             entity.HasKey(e => e.Id);
@@ -4116,6 +4183,9 @@ public class PaymentContext : DbContext
             entity.HasOne(item => item.CreatedTaskJournalItem).WithMany().HasForeignKey(item => item.CreatedTaskJournalItemId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne(item => item.PinnedByUser).WithMany().HasForeignKey(item => item.PinnedByUserId).OnDelete(DeleteBehavior.SetNull);
             entity.HasIndex(item => new { item.ThreadId, item.Id }).HasDatabaseName("IX_InternalChatMessages_Thread_Id");
+            entity.HasIndex(item => new { item.CaseIdAtPublication, item.Id })
+                .HasFilter("\"CaseIdAtPublication\" IS NOT NULL")
+                .HasDatabaseName("IX_InternalChatMessages_CaseAtPublication_Id");
             entity.HasIndex(item => new { item.ThreadId, item.AuthorUserId, item.ClientRequestId }).IsUnique()
                 .HasDatabaseName("IX_InternalChatMessages_SendRequest");
             entity.HasIndex(item => new { item.NotificationDispatchPending, item.LastNotificationDispatchAttemptAt, item.Id })
@@ -4411,6 +4481,17 @@ public class PaymentContext : DbContext
             entity.HasIndex(item => new { item.CompletedAt, item.BlockedAt, item.NextAttemptAt, item.LeaseUntil, item.Id })
                 .HasDatabaseName("IX_CaseCourtNotifications_Due");
             entity.HasIndex(item => new { item.ClientCaseId, item.Kind, item.SourceId, item.Id }).HasDatabaseName("IX_CaseCourtNotifications_Source");
+        });
+
+        modelBuilder.Entity<TaskDeletionSmsIntent>(entity =>
+        {
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Id).ValueGeneratedNever();
+            entity.Property(item => item.EventKey).HasMaxLength(240).IsRequired();
+            entity.Property(item => item.LeaseToken).HasMaxLength(32);
+            entity.Property(item => item.FailureCode).HasMaxLength(32);
+            entity.HasIndex(item => new { item.CompletedAt, item.BlockedAt, item.NextAttemptAt, item.Id })
+                .HasDatabaseName("IX_TaskDeletionSmsIntents_Due");
         });
 
         modelBuilder.Entity<TaskStatusNotificationOutbox>(entity =>
@@ -4835,6 +4916,8 @@ public class PaymentContext : DbContext
             .HasQueryFilter(item => ClientCaseDocuments.Any(parent => parent.Id == item.SignedDocumentId));
         modelBuilder.Entity<ContractTerminationRefund>()
             .HasQueryFilter(item => TaskJournalItems.Any(parent => parent.Id == item.RefundTaskId));
+        modelBuilder.Entity<ContractTerminationRefundDetailsRequest>()
+            .HasQueryFilter(item => TaskJournalItems.Any(parent => parent.Id == item.TaskId));
         modelBuilder.Entity<ContractTerminationRefundOrder>()
             .HasQueryFilter(item => TaskJournalItems.Any(parent => parent.Id == item.TaskId));
         modelBuilder.Entity<TerminationRemainderInvoice>()
@@ -4860,6 +4943,10 @@ public class PaymentContext : DbContext
         modelBuilder.Entity<ClientCaseHearingPreparationDocument>()
             .HasQueryFilter(item => ClientCaseHearingPreparations.Any(parent => parent.Id == item.ClientCaseHearingPreparationId)
                 && ClientCaseDocuments.Any(parent => parent.Id == item.ClientCaseDocumentId));
+        modelBuilder.Entity<CaseJournalEntry>()
+            .HasQueryFilter(item => ClientCases.Any(parent => parent.Id == item.ClientCaseId));
+        modelBuilder.Entity<CaseJournalRevision>()
+            .HasQueryFilter(item => CaseJournalEntries.Any(parent => parent.Id == item.EntryId));
         modelBuilder.Entity<ClientCaseDocument>()
             .HasQueryFilter(item => ClientCases.Any(parent => parent.Id == item.ClientCaseId));
         modelBuilder.Entity<ClientCaseRelatedParty>()
@@ -4968,6 +5055,9 @@ public class PaymentContext : DbContext
             }
             entity.HasIndex(item => new { item.Status, item.ResourceKey });
             entity.HasIndex(item => item.ObjectId);
+            entity.HasIndex(item => item.SignatureSnapshotAttemptHash).IsUnique()
+                .HasDatabaseName("IX_StorageCapacityReservations_SignatureSnapshotAttempt")
+                .HasFilter("\"SignatureSnapshotAttemptHash\" IS NOT NULL");
             entity.ToTable(table =>
             {
                 table.HasCheckConstraint("CK_StorageCapacityReservations_Bytes", "\"Bytes\" >= 0");
@@ -5834,10 +5924,14 @@ public class PaymentContext : DbContext
     /// </summary>
     public DbSet<ClientCase> ClientCases { get; set; }
 
+    public DbSet<CaseYandexFolderBinding> CaseYandexFolderBindings { get; set; }
+
     public DbSet<ClientCaseCourtRecoveryPayment> ClientCaseCourtRecoveryPayments { get; set; }
 
     public DbSet<ClientCaseContract> ClientCaseContracts { get; set; }
 
+    public DbSet<CaseJournalEntry> CaseJournalEntries => Set<CaseJournalEntry>();
+    public DbSet<CaseJournalRevision> CaseJournalRevisions => Set<CaseJournalRevision>();
     public DbSet<ClientCaseDocument> ClientCaseDocuments { get; set; }
 
     public DbSet<ClientCaseRelatedParty> ClientCaseRelatedParties { get; set; }
@@ -5908,6 +6002,8 @@ public class PaymentContext : DbContext
     public DbSet<TerminationScheduleReplacement> TerminationScheduleReplacements => Set<TerminationScheduleReplacement>();
     public DbSet<ContractTerminationRefund> ContractTerminationRefunds => Set<ContractTerminationRefund>();
     public DbSet<ContractTerminationRefundOrder> ContractTerminationRefundOrders => Set<ContractTerminationRefundOrder>();
+    public DbSet<ContractTerminationRefundDetailsRequest> ContractTerminationRefundDetailsRequests
+        => Set<ContractTerminationRefundDetailsRequest>();
     public DbSet<ContractTerminationBalanceCredit> ContractTerminationBalanceCredits => Set<ContractTerminationBalanceCredit>();
     public DbSet<TerminationRetiredInstallment> TerminationRetiredInstallments => Set<TerminationRetiredInstallment>();
     public DbSet<InvoiceAccrualReversalLine> InvoiceAccrualReversalLines => Set<InvoiceAccrualReversalLine>();
@@ -6035,6 +6131,7 @@ public class PaymentContext : DbContext
     public DbSet<MaxOutboxMessage> MaxOutboxMessages { get; set; }
     public DbSet<TaskJournalDeadlineChangeRequest> TaskJournalDeadlineChangeRequests { get; set; }
     public DbSet<TaskStatusNotificationOutbox> TaskStatusNotificationOutboxes { get; set; }
+    public DbSet<TaskDeletionSmsIntent> TaskDeletionSmsIntents { get; set; }
     public DbSet<CaseCourtNotificationOutbox> CaseCourtNotificationOutboxes { get; set; }
     public DbSet<PaymentOverdueNotificationOutbox> PaymentOverdueNotificationOutboxes { get; set; }
     public DbSet<TaskJournalFile> TaskJournalFiles { get; set; }

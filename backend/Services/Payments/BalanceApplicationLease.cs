@@ -40,11 +40,13 @@ internal sealed class BalanceApplicationLease : IAsyncDisposable
     // Banking owns a longer-lived context with unchanged account/user references.
     // Keep those identities, still reject pending writes and refresh payment graphs
     // explicitly under this lease before allocating money.
+    // For concurrent SQLite imports, allow up to five seconds to acquire the
+    // writer before any financial writes. Never replay an import or its commit.
     public static Task<BalanceApplicationLease> BeginWithTrackedReadsAsync(PaymentContext db, int? actorId, CancellationToken ct)
-        => BeginCoreAsync(db, actorId, ct, clearTracker: false);
+        => BeginCoreAsync(db, actorId, ct, clearTracker: false, sqliteWriterWaitSeconds: 5);
 
     private static async Task<BalanceApplicationLease> BeginCoreAsync(PaymentContext db, int? actorId, CancellationToken ct, bool clearTracker = true, bool pinSettings = false,
-        bool pinCourtDeletionReferences = false)
+        bool pinCourtDeletionReferences = false, int sqliteWriterWaitSeconds = 1)
     {
         if (db.Database.CurrentTransaction is not null || db.ChangeTracker.HasChanges())
             throw new BalanceApplicationConflictException();
@@ -74,7 +76,9 @@ internal sealed class BalanceApplicationLease : IAsyncDisposable
                 try
                 {
                     ct.ThrowIfCancellationRequested();
-                    connection.DefaultTimeout = 1;
+                    // SQLite treats zero as unlimited. Cap that case too and
+                    // preserve any stricter timeout supplied by the connection.
+                    connection.DefaultTimeout = timeout > 0 ? Math.Min(timeout, sqliteWriterWaitSeconds) : sqliteWriterWaitSeconds;
                     native = connection.BeginTransaction(IsolationLevel.Serializable, deferred: false);
                     var transaction = await db.Database.UseTransactionAsync(native, ct)
                         ?? throw new InvalidOperationException("Balance application transaction was not enlisted.");

@@ -4,7 +4,24 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { runInNewContext } from 'node:vm';
 import { describe, it } from 'vitest';
-import { closeCaseBrowserSession, completeCaseUploadResponse, createCaseReadLifecycle, createCaseRetirementProofTrace, createCaseStartupReadTrace, isCaseBoundaryRead, observeCaseRetirementOperation, waitForCaseRestartResolution } from './case-retirement-browser-lifecycle.mjs';
+import { closeCaseBrowserSession, completeCaseUploadResponse, createCaseReadLifecycle, createCaseRetirementProofTrace, createCaseStartupReadTrace, isCaseBoundaryRead, isNativePdfViewerAsset, observeCaseRetirementOperation, waitForCaseRestartResolution } from './case-retirement-browser-lifecycle.mjs';
+
+describe('native invoice print viewer', () => {
+  it('only allows packaged viewer assets while printing', () => {
+    const resource = (url, type = 'stylesheet', method = 'GET') =>
+      ({ url: () => url, resourceType: () => type, method: () => method });
+    const viewer = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai';
+    assert.equal(isNativePdfViewerAsset(resource('chrome://resources/css/text_defaults.css'), true), true);
+    assert.equal(isNativePdfViewerAsset(resource(viewer + '/viewer.js', 'script'), true), true);
+    assert.equal(isNativePdfViewerAsset(resource(viewer + '/viewer.js', 'script'), false), false);
+    assert.equal(isNativePdfViewerAsset(resource(viewer + '/viewer.js', 'fetch'), true), false);
+    assert.equal(isNativePdfViewerAsset(resource(viewer + '/viewer.js', 'script', 'POST'), true), false);
+    for (const url of ['https://resources/style.css', 'chrome://settings/page.css', 'chrome-extension://other/viewer.js',
+      viewer + '.invalid/viewer.js', 'https://mhjfbmdgcfjbbpaeojofohoefgiehjai/viewer.js', 'data:text/css,body{}']) {
+      assert.equal(isNativePdfViewerAsset(resource(url), true), false);
+    }
+  });
+});
 
 describe('owned financial browser shutdown', () => {
   it('retries a premature CLI close acknowledgement while its daemon is alive', async () => {

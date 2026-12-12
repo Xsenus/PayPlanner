@@ -29,6 +29,7 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
     private int _lastReconciliationEscalationTaskId;
     private Guid? _lastTerminationSignatureVersionId;
     private int _lastTerminationRefundTaskId;
+    private int _lastTerminationDetailsTaskId;
     private int _lastTerminationFinalActTaskId;
     private int _lastTerminationFinalActSendControlTaskId;
     private DateTime? _lastReminderDueAt;
@@ -125,6 +126,10 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
                     context, nowUtc, _lastTerminationSignatureVersionId, cancellationToken);
                 taskJournalChanged |= termination.Changed;
                 _lastTerminationSignatureVersionId = termination.LastVersionId;
+                var details = await TerminationRefundControl.SyncDetailsAsync(
+                    context, nowUtc, _lastTerminationDetailsTaskId, cancellationToken);
+                taskJournalChanged |= details.Changed;
+                _lastTerminationDetailsTaskId = details.LastTaskId;
                 var refunds = await TerminationRefundControl.SyncAsync(
                     context, nowUtc, _lastTerminationRefundTaskId, cancellationToken);
                 taskJournalChanged |= refunds.Changed;
@@ -420,7 +425,8 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
             "before1d" => IsInsideReminderWindow(nowUtc, dueAt, TimeSpan.FromDays(1)),
             "before1h" => IsInsideReminderWindow(nowUtc, dueAt, TimeSpan.FromHours(1)),
             "before15m" => IsInsideReminderWindow(nowUtc, dueAt, TimeSpan.FromMinutes(15)),
-            "atDue" or TerminationRefundControl.EscalationReminder or TerminationRefundControl.OrderEscalationReminder
+            "atDue" or TerminationRefundControl.DetailsDueReminder or TerminationRefundControl.DetailsEscalationReminder
+                or TerminationRefundControl.EscalationReminder or TerminationRefundControl.OrderEscalationReminder
                 or TerminationFinalActTasks.SendEscalationReminder => nowUtc >= dueAt,
             "dailyOverdue" => CalendarTimeZoneHelper.ToUserLocal(nowUtc, assigneeTimeZone).Date >
                               CalendarTimeZoneHelper.ToUserLocal(dueAt, assigneeTimeZone).Date,

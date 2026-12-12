@@ -17,7 +17,7 @@ class DeliveryAdmissionTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.scripts = Path(__file__).parent
-        self.sources = ['deploy-vps.sh', 'deploy-db-proof.py', 'deploy-history-source-proof.py', 'deploy-stopped-source-proof.py', 'deploy-roadmap-candidate-review.json', 'deploy-roadmap-candidate-delta.json', 'deploy-act-annual-review.json', 'deploy-act-annual-delta.json', 'deploy-unified-review.json', 'deploy-unified-delta.json', 'deploy-andrey-review.json', 'deploy-andrey-delta.json']
+        self.sources = ['deploy-vps.sh', 'deploy-db-proof.py', 'deploy-history-source-proof.py', 'deploy-stopped-source-proof.py', 'deploy-roadmap-candidate-review.json', 'deploy-roadmap-candidate-delta.json', 'deploy-act-annual-review.json', 'deploy-act-annual-delta.json', 'deploy-unified-review.json', 'deploy-unified-delta.json', 'deploy-andrey-review.json', 'deploy-andrey-delta.json', 'deploy-case-workflow-review.json', 'deploy-case-workflow-delta.json']
         for name in self.sources:
             (self.root/name).write_bytes((self.scripts/name).read_bytes())
         source = (self.scripts/'deploy-vps.sh').read_text()
@@ -262,6 +262,21 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
 
     def test_installed_971_admits_only_the_reviewed_972_catalog_and_seed(self):
         self.check_installed_admits_reviewed_catalog('1.14.971', '1.14.972', 4)
+
+    def test_case_workflow_admits_only_qualified_upgrade_from_installed_972(self):
+        self.use_payment_reconciliation_baseline('deployment-baseline-case-workflow.json')
+        self.assertEqual(len(self.plan['expectedMigration'].split('+')), 6)
+        self.assertEqual(len(self.plan['expectedReleaseSeeds']), 4)
+        self.assertTrue(self.admission().stdout.startswith(self.revision+'|'+self.plan['previousRevision']+'|'))
+        original = copy.deepcopy(self.plan)
+        self.plan['expectedMigration'] += '+Unexpected'
+        self.assertIn('Reassess changed production baseline', self.admission(1).stderr)
+        self.plan = original
+        (self.root/'deploy-case-workflow-delta.json').write_text('{}')
+        self.assertIn('Reviewed unified schema fixture changed', self.admission(1).stderr)
+
+    def test_installed_972_admits_only_the_reviewed_973_catalog_and_seed(self):
+        self.check_installed_admits_reviewed_catalog('1.14.972', '1.14.973', 2)
 
     def check_installed_admits_reviewed_catalog(self, installed_version, version, item_count):
         self.use_payment_reconciliation_baseline(f'deployment-baseline-{installed_version}-installed.json')
