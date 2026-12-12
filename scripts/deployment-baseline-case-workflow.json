@@ -29,7 +29,7 @@
   "previousRevision": "dd15272c5011c3febeccaefe231ec457a24df665",
   "expectedPreviousApiSha256": "0466dc533e3b7cac7440a0be24619f552b12c426f0f6c81dd9e288b4e8819794",
   "expectedPreviousMigrationsSha256": "9a626c2e909637f6ce93f6216bd78c0caf5fa7a1831201c97bee211f8bbda1e0",
-  "expectedMigration": "20261202093137_AddSignatureSnapshotAttemptIndexPostgreSql+20261202173010_AddTaskDeletionSmsIntentsPostgreSql+20261202174510_AddCaseYandexFolderBindingsPostgreSql+20261212024300_AddManualCaseJournalsPostgreSql+20261212093228_AddTerminationRefundDetailsRequestsPostgreSql",
+  "expectedMigration": "20261202093137_AddSignatureSnapshotAttemptIndexPostgreSql+20261202173010_AddTaskDeletionSmsIntentsPostgreSql+20261202174510_AddCaseYandexFolderBindingsPostgreSql+20261212024300_AddManualCaseJournalsPostgreSql+20261212093228_AddTerminationRefundDetailsRequestsPostgreSql+20261212095432_AddChatMessageCaseAtPublicationPostgreSql",
   "expectedAddedProtectedTables": [],
   "expectedBaselineMigrations": [
     "20260401081905_InitialPostgreSqlBaseline",
@@ -1371,7 +1371,7 @@
     }
   ],
   "expectedBaselineMigrationIdsSha256": "03adb4fc95dd6f072ef001a74b4058b22c2a3d3b6573a39302364c5117ed2e94",
-  "expectedReleaseCatalogSha256": "2b575205aeeb3827032eda62d0fcaf79e4f749907f4fedaf815d2ed08c0b5676",
+  "expectedReleaseCatalogSha256": "53f054ebf27e11be5734b090ebc32c46cdc8524c4352ce0fbb86f56bbc071abe",
   "expectedReleaseSeeds": [
     {
       "releaseId": "2026-12-12-payplanner-workflow",
@@ -1382,6 +1382,14 @@
       "isActive": true,
       "source": "agent",
       "items": [
+        {
+          "type": "new",
+          "text": "В «Остатках и оборотах» можно открыть сводку по счетам и актам за выбранный период. В ней видны только доступные документы. Из каждой сводки можно перейти в журнал."
+        },
+        {
+          "type": "new",
+          "text": "В разделе «Переписка» можно искать по сообщениям дела и доступных чатов задач. В ленту попадут новые сообщения, привязанные к делу при отправке. При переносе задачи переписка остаётся в исходном деле."
+        },
         {
           "type": "new",
           "text": "При расторжении договора можно назначить задачу на получение реквизитов для возврата. Исполнитель подтверждает их документом из дела. Если через пять дней подтверждения нет, задача передаётся руководителю при наличии доступа."

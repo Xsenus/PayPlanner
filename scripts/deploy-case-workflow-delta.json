@@ -380,6 +380,28 @@
         "default": null,
         "generated": "",
         "identity": "",
+        "name": "CaseIdAtPublication",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_InternalChatMessages_CaseAtPublication_Id",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "CaseIdAtPublication",
+        "nullable": true,
+        "position": 18,
+        "table": "InternalChatMessages",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
         "name": "ClientCaseId",
         "nullable": false,
         "position": 1,
@@ -649,6 +671,17 @@
         "position": 1,
         "table": "PK_TaskDeletionSmsIntents",
         "type": "uuid"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Id",
+        "nullable": true,
+        "position": 2,
+        "table": "IX_InternalChatMessages_CaseAtPublication_Id",
+        "type": "integer"
       },
       {
         "collation": null,
@@ -993,6 +1026,10 @@
       {
         "MigrationId": "20261212093228_AddTerminationRefundDetailsRequestsPostgreSql",
         "ProductVersion": "9.0.9"
+      },
+      {
+        "MigrationId": "20261212095432_AddChatMessageCaseAtPublicationPostgreSql",
+        "ProductVersion": "9.0.9"
       }
     ],
     "removed": []
@@ -1091,6 +1128,17 @@
         "forceRowSecurity": false,
         "kind": "i",
         "name": "IX_ContractTerminationRefundDetailsRequests_TaskId",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_InternalChatMessages_CaseAtPublication_Id",
         "options": null,
         "owner": "__migration_owner__",
         "partition": null,
@@ -1649,6 +1697,14 @@
         "name": "IX_ContractTerminationRefundDetailsRequests_ReconciliationVers~",
         "ready": true,
         "table": "ContractTerminationRefundDetailsRequests",
+        "valid": true
+      },
+      {
+        "definition": "CREATE INDEX \"IX_InternalChatMessages_CaseAtPublication_Id\" ON public.\"InternalChatMessages\" USING btree (\"CaseIdAtPublication\", \"Id\") WHERE (\"CaseIdAtPublication\" IS NOT NULL)",
+        "live": true,
+        "name": "IX_InternalChatMessages_CaseAtPublication_Id",
+        "ready": true,
+        "table": "InternalChatMessages",
         "valid": true
       },
       {

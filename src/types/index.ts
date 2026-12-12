@@ -1414,6 +1414,32 @@ export interface ClientCaseConversationAttachment {
   uploadedAt?: string | null;
 }
 
+export interface CaseTaskConversationPage {
+  items: CaseTaskConversationMessage[];
+  nextBeforeId?: number | null;
+}
+
+export interface CaseConversationFeedPage {
+  items: {
+    id: number;
+    occurredAt?: string | null;
+    caseMessage?: ClientCaseConversationEntry | null;
+    taskMessage?: CaseTaskConversationMessage | null;
+  }[];
+  nextBefore?: string | null;
+}
+
+export interface CaseTaskConversationMessage {
+  id: number;
+  taskId: number;
+  taskTitle: string;
+  createdAt: string;
+  authorName?: string | null;
+  text: string;
+  mentions?: { userId: number; name: string }[];
+  attachments: { id: number; fileName: string; contentType: string; size: number }[];
+}
+
 export interface ClientCaseSummary {
   id: number;
   taskSummaryVisibility?: 'full' | 'partial' | 'none';

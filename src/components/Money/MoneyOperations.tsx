@@ -1,3 +1,4 @@
+import { AccountingOverview } from '../Accounts/AccountingOverview';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { SystemDateInput } from '../ui/SystemDateInput';
 import { SystemSelect } from '../ui/SystemSelect';
@@ -2559,7 +2560,9 @@ function MoneyOperationModal({
 export function MoneyOperations({
   source,
   onOpenInvoice,
+  onOpenJournal,
 }: {
+  onOpenJournal?: (journal: 'accountsIncome' | 'accountsExpense' | 'acts') => void;
   source: MoneyTab;
   onOpenInvoice?: (invoiceId: number, type?: 'Income' | 'Expense') => void;
 }) {
@@ -4999,6 +5002,11 @@ export function MoneyOperations({
               </table>
             </div>
           </div>
+          {scopedSummary && validBalancePeriod && canViewMoney && !summaryCompany && !summaryAccount && !summaryCurrencyFilter && (
+            <AccountingOverview from={from} to={to}
+              scope={JSON.stringify([summaryDirectoryOwner, permissions.accounts?.viewScope, permissions.acts?.viewScope])}
+              invoices={canOpenLinkedAccounts} acts={permissions.acts?.canView === true} onOpen={onOpenJournal} />
+          )}
           {totalTab === 'cashflow' && (
             <div className="rounded-xl border border-slate-200 bg-white">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">

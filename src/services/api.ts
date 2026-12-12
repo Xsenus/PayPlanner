@@ -8092,6 +8092,39 @@ export class ApiService {
     return this.request<ClientCaseTimelineEntry[]>(`/v2/cases/${caseId}/timeline`, { signal: options?.signal, cache: 'no-store' });
   }
 
+  async getCaseTaskConversation(caseId: number, options: {
+    beforeId?: number; taskId?: number; search?: string; fromDate?: string; toDate?: string; unreadOnly?: boolean; signal?: AbortSignal;
+  } = {}) {
+    options.signal?.throwIfAborted();
+    const params = new URLSearchParams();
+    if (options.beforeId) params.set('beforeId', String(options.beforeId));
+    if (options.taskId) params.set('taskId', String(options.taskId));
+    if (options.unreadOnly) params.set('unreadOnly', 'true');
+    if (options.search) params.set('search', options.search);
+    if (options.fromDate) params.set('fromDate', options.fromDate);
+    if (options.toDate) params.set('toDate', options.toDate);
+    const query = params.size ? `?${params}` : '';
+    return this.request<import('../types').CaseTaskConversationPage>(
+      `/v2/cases/${caseId}/conversation/tasks${query}`, { signal: options.signal, cache: 'no-store' },
+    );
+  }
+
+  async getCaseConversationFeed(caseId: number, options: {
+    before?: string; search?: string; fromDate?: string; toDate?: string; unreadOnly?: boolean; signal?: AbortSignal;
+  }) {
+    options.signal?.throwIfAborted();
+    const params = new URLSearchParams();
+    if (options.before) params.set('before', options.before);
+    if (options.unreadOnly) params.set('unreadOnly', 'true');
+    if (options.search) params.set('search', options.search);
+    if (options.fromDate) params.set('fromDate', options.fromDate);
+    if (options.toDate) params.set('toDate', options.toDate);
+    return this.request<import('../types').CaseConversationFeedPage>(
+      `/v2/cases/${caseId}/conversation/feed${params.size ? `?${params}` : ''}`,
+      { signal: options.signal, cache: 'no-store' },
+    );
+  }
+
   async getCaseConversation(caseId: number, options?: { signal?: AbortSignal }) {
     options?.signal?.throwIfAborted();
     return this.request<ClientCaseConversationEntry[]>(`/v2/cases/${caseId}/conversation`, { signal: options?.signal, cache: 'no-store' });

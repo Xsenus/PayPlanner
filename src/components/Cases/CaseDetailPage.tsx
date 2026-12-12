@@ -1,3 +1,4 @@
+import { CaseTaskConversation, type CaseConversationFilters, type CaseConversationSearchDraft } from './CaseTaskConversation';
 import { captureCaseEditSource, caseDateInput, caseHearingInput, caseNullableTextInput, caseTextInput, caseWritSubmissionInput } from '../../utils/caseEditInput';
 import { buildCaseUpdatePayload } from '../../utils/caseEditPayload';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
@@ -1766,6 +1767,16 @@ function CaseDetailScreen({
   const [courtSyncLogsError, setCourtSyncLogsError] = useState<string | null>(null);
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [conversationLoading, setConversationLoading] = useState(false);
+  const [conversationView, setConversationView] = useState<{ caseId: number; source: 'case' | 'tasks' | 'all' }>();
+  const conversationSource = canViewTasks && conversationView?.caseId === caseId ? conversationView.source : 'case';
+  const conversationFilters = useMemo<{ scope: string; filters?: CaseConversationFilters; draft?: CaseConversationSearchDraft }>(
+    () => ({ scope: JSON.stringify([caseId, taskAccessKey, canViewTasks]) }), [caseId, taskAccessKey, canViewTasks],
+  );
+  const [conversationAttempt, setConversationAttempt] = useState(0);
+  const [conversationPublication, setConversationPublication] = useState(0);
+  const conversationReadVersion = useRef(0);
+  const sendingConversation = useRef(false);
+  const [conversationError, setConversationError] = useState(false);
   const [financeLoading, setFinanceLoading] = useState(false);
   const [workOrderLoading, setWorkOrderLoading] = useState(true);
   const [workOrderReadError, setWorkOrderReadError] = useState<string | null>(null);
@@ -2854,19 +2865,21 @@ function CaseDetailScreen({
   }, [captureScreen, activeTab, caseId, caseItem?.eventHistory, reloadToken, headerReloadToken]);
 
   useEffect(() => {
-    if (activeTab !== 'conversation') return;
+    if (activeTab !== 'conversation' || conversationSource !== 'case') return;
 
     const owner = captureScreen();
     if (!owner) return;
     const readController = new AbortController();
-    const isReadCurrent = () => !readController.signal.aborted && owner.isCurrent();
+    const version = ++conversationReadVersion.current;
+    const isReadCurrent = () => !readController.signal.aborted && owner.isCurrent() && conversationReadVersion.current === version;
+    setConversationError(false);
     setConversationLoading(true);
     apiService.getCaseConversation(caseId, { signal: readController.signal })
       .then((items) => {
         if (isReadCurrent()) setConversation(items ?? []);
       })
       .catch(() => {
-        if (isReadCurrent()) setConversation([]);
+        if (isReadCurrent()) { setConversation([]); setConversationError(true); }
       })
       .finally(() => {
         if (isReadCurrent()) setConversationLoading(false);
@@ -2875,7 +2888,7 @@ function CaseDetailScreen({
     return () => {
       readController.abort();
     };
-  }, [captureScreen, activeTab, caseId, reloadToken, headerReloadToken]);
+  }, [captureScreen, activeTab, caseId, reloadToken, headerReloadToken, conversationSource, conversationAttempt]);
 
   useEffect(() => {
     if (!caseItem) return;
@@ -3445,19 +3458,28 @@ function CaseDetailScreen({
       return;
     }
 
+    const owner = captureScreen();
+    if (!owner || sendingConversation.current || !caseReadConfirmed.current) return;
+    sendingConversation.current = true;
     setAddingConversationEntry(true);
     setError(null);
     setNotice(null);
     try {
       const items = await apiService.addCaseConversationEntry(caseItem.id, conversationFiles.length > 0 ? { text, files: conversationFiles } : { text });
+      if (!owner.isCurrent()) return;
+      conversationReadVersion.current += 1;
+      setConversationLoading(false);
+      setConversationError(false);
+      setConversationPublication(value => value + 1);
       setConversation(items ?? []);
       setConversationDraft('');
       setConversationFiles([]);
       setNotice('Сообщение добавлено в переписку по делу.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось добавить сообщение в переписку по делу.');
+      if (owner.isCurrent()) setError(err instanceof Error ? err.message : 'Не удалось добавить сообщение в переписку по делу.');
     } finally {
-      setAddingConversationEntry(false);
+      sendingConversation.current = false;
+      if (owner.isCurrent()) setAddingConversationEntry(false);
     }
   };
 
@@ -5619,7 +5641,19 @@ function CaseDetailScreen({
 
           {activeTab === 'conversation' ? (
             <div className="space-y-4">
-              {canEdit ? (
+              {canViewTasks && (
+                <div role="group" aria-label="Источник переписки" className="flex flex-wrap gap-2">
+                  {(['case', 'tasks', 'all'] as const).map(source => (
+                    <button key={source} type="button" aria-pressed={conversationSource === source}
+                      onClick={() => setConversationView({ caseId, source })}
+                      className={`rounded-lg border px-3 py-2 text-sm font-medium ${conversationSource === source
+                        ? 'border-blue-600 bg-blue-50 text-blue-800' : 'border-slate-200 text-slate-700 hover:bg-slate-50'}`}>
+                      {{ case: 'По делу', tasks: 'По задачам', all: 'Все сообщения' }[source]}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {conversationSource !== 'tasks' && (canEdit ? (
                 <section className="rounded-xl border border-slate-200 p-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
@@ -5627,11 +5661,11 @@ function CaseDetailScreen({
                       <p className="mt-1 text-sm text-slate-500">Сообщения видны в контексте этого дела и не смешиваются с общим центром уведомлений.</p>
                     </div>
                     <span className="inline-flex items-center gap-2 rounded-full bg-slate-100 px-3 py-1 text-sm font-medium text-slate-600">
-                      <MessageSquare className="h-4 w-4" /> {conversation.length}
+                      <MessageSquare className="h-4 w-4" /> {conversationSource === 'all' ? 'Сообщение по делу' : conversation.length}
                     </span>
                   </div>
                   <textarea
-                    aria-label="Сообщение во внутреннюю переписку дела"
+                    disabled={addingConversationEntry} aria-label="Сообщение во внутреннюю переписку дела"
                     value={conversationDraft}
                     onChange={(event) => setConversationDraft(event.target.value)}
                     maxLength={2000}
@@ -5653,7 +5687,7 @@ function CaseDetailScreen({
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     <input
                       id="case-conversation-files"
-                      aria-label="Файлы к сообщению"
+                      disabled={addingConversationEntry} aria-label="Файлы к сообщению"
                       type="file"
                       multiple
                       className="sr-only"
@@ -5667,7 +5701,7 @@ function CaseDetailScreen({
                     {conversationFiles.length > 0 ? (
                       <button
                         type="button"
-                        onClick={() => setConversationFiles([])}
+                        disabled={addingConversationEntry} onClick={() => setConversationFiles([])}
                         className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-500 hover:bg-slate-50">
                         <X className="h-4 w-4" /> Очистить
                       </button>
@@ -5686,9 +5720,24 @@ function CaseDetailScreen({
                 </section>
               ) : (
                 <div className="rounded-lg border border-dashed border-slate-200 p-4 text-sm text-slate-500">Переписка доступна только для просмотра.</div>
-              )}
-              {conversationLoading ? (
+              ))}
+              {conversationSource !== 'case' ? (
+                <CaseTaskConversation key={conversationFilters.scope + ':' + conversationSource} caseId={caseId}
+                  initialFilters={conversationFilters.filters} initialSearchDraft={conversationFilters.draft}
+                  onFiltersApplied={filters => { if (captureScreen()) conversationFilters.filters = filters; }}
+                  onSearchDraftChange={draft => { if (captureScreen()) conversationFilters.draft = draft; }}
+                  includeCaseMessages={conversationSource === 'all'} timeZoneId={caseTimeZoneId}
+                  publication={conversationSource === 'all' ? conversationPublication : undefined}
+                  onOpenTask={onOpenTask} onDownloadCaseFile={file => void downloadConversationAttachment(file)} />
+              ) : conversationLoading ? (
                 <LoadingBlock label="Загрузка переписки по делу..." />
+              ) : conversationError ? (
+                <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                  <p>Не удалось загрузить переписку по делу.</p>
+                  <button type="button" className="mt-2 font-semibold underline" onClick={() => setConversationAttempt(attempt => attempt + 1)}>
+                    Повторить загрузку переписки
+                  </button>
+                </div>
               ) : conversation.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-slate-200 p-4 text-sm text-slate-500">Внутренней переписки по делу пока нет.</div>
               ) : (

@@ -75,7 +75,7 @@ if current_baseline:
         baseline_hash='df5a49296dcd7c017a2993d1b55f9d6e502ba68e7c7bc3781291328005858b85' if c['expectedMigration'].endswith('+20261203153001_AddTaskObserverSubscriptionsPostgres') else '61f67ba93a32e57debe9dd873c0ca78ccb744f09c2e3687642981f060db14951'
         accepted_baselines={'0132ebfd3a296dce168756cf5735f2a25a500d3c':baseline_hash}
     if isinstance(c['expectedMigration'],str) and c['expectedMigration'].startswith('20261202093137_AddSignatureSnapshotAttemptIndexPostgreSql+'):
-        accepted_baselines={'dd15272c5011c3febeccaefe231ec457a24df665':'fd6992770bf71675e45eedabc9635a850e8bc582e2ba8d1b7b6b625c5e01b2cb'}
+        accepted_baselines={'dd15272c5011c3febeccaefe231ec457a24df665':'5571b37c5c3a6444790407c5c06c4eda0a23568a4432f66926bd567ddac91d65'}
     need(old in accepted_baselines and hashlib.sha256(baseline_bytes).hexdigest()==accepted_baselines[old],
         'Reassess changed production baseline')
 need(re.fullmatch('[0-9]{8}T[0-9]{6}Z',c['backupUtc'] or ''),'Explicit backup identity required')

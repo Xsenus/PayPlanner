@@ -52,3 +52,9 @@ export function emitUserNotificationsChanged(detail: UserNotificationsChangedDet
 
   window.dispatchEvent(new CustomEvent<UserNotificationsChangedDetail>(USER_NOTIFICATIONS_EVENT, { detail }));
 }
+
+export function isCaseConversationRealtimeChange(detail: UserNotificationsChangedDetail | undefined, caseId: number): boolean {
+  return detail?.source === 'realtime'
+    && detail.notificationType === 'caseConversation'
+    && detail.clientCaseId === caseId;
+}

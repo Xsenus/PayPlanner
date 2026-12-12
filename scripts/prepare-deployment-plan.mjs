@@ -22,8 +22,8 @@ export const release969InstalledRevision = 'b1861a89252e4d9fb0826315cea4b9ba4c0e
 export const release970InstalledRevision = '794d3cd30f3a598ed5fd08b5663b19e14a8f39dd';
 export const release971InstalledRevision = '36e1e3ef543f0794cd9eafb7a65efb2d39aa9492';
 export const release972InstalledRevision = 'dd15272c5011c3febeccaefe231ec457a24df665';
-const caseWorkflowReviewSha = 'af32224e725214447f75f1f35dc9e0afe00bc40d9d35be7243004816f5fadcac';
-const caseWorkflowCatalogSha = '2b575205aeeb3827032eda62d0fcaf79e4f749907f4fedaf815d2ed08c0b5676';
+const caseWorkflowReviewSha = 'a97f2524fb31dce2994ec6c4132dcc3cd0ec70b971be57d41129b0f1b95d2e70';
+const caseWorkflowCatalogSha = '53f054ebf27e11be5734b090ebc32c46cdc8524c4352ce0fbb86f56bbc071abe';
 export const caseWorkflowFirstMigration = '20261202093137_AddSignatureSnapshotAttemptIndexPostgreSql';
 const andreyInstalledBaselines = new Map([
   [andreyInstalledRevision, { file: 'deployment-baseline-andrey-installed.json', sha256: 'ef4a954f0ada717df78a0fe5d3548134e70079774fd125a02601eff97476c949' }],
@@ -103,7 +103,7 @@ export function validateReviewedBaseline(baseline, root) {
     const review = JSON.parse(reviewBytes.toString('utf8'));
     assert.equal(canonicalHash(review), caseWorkflow ? caseWorkflowReviewSha : andrey ? andreyReviewSha : unifiedReviewSha, 'Reviewed unified admission changed');
     assert.equal(review.schemaVersion, 1);
-    assert.equal(review.migrationIds.length, caseWorkflow ? 5 : andrey ? 39 : 37);
+    assert.equal(review.migrationIds.length, caseWorkflow ? 6 : andrey ? 39 : 37);
     assert.equal(baseline.expectedMigration, review.migrationIds.join('+'), 'Exact reviewed unified migration set required');
     assert.equal(canonicalHash(baseline), review.baselineUtf8CanonicalSha256, 'Reviewed unified baseline differs');
     const deltaPath = join(root, `scripts/deploy-${profile}-delta.json`);

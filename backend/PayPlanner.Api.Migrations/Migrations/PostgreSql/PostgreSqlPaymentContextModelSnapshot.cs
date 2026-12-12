@@ -8219,6 +8219,9 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.Property<int?>("AuthorUserId")
                         .HasColumnType("integer");
 
+                    b.Property<int?>("CaseIdAtPublication")
+                        .HasColumnType("integer");
+
                     b.Property<Guid?>("ClientRequestId")
                         .HasColumnType("uuid");
 
@@ -8288,6 +8291,10 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.HasIndex("PinnedByUserId");
 
                     b.HasIndex("ReplyToMessageId");
+
+                    b.HasIndex("CaseIdAtPublication", "Id")
+                        .HasDatabaseName("IX_InternalChatMessages_CaseAtPublication_Id")
+                        .HasFilter("\"CaseIdAtPublication\" IS NOT NULL");
 
                     b.HasIndex("ThreadId", "Id")
                         .HasDatabaseName("IX_InternalChatMessages_Thread_Id");

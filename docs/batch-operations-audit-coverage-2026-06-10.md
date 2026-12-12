@@ -1,3 +1,18 @@
+## Сверка объединённой ветки от 12 декабря 2026 года
+
+Проверены 230 массовых операций. Ниже перечислены новые операции и изменившиеся позиции. Ссылки предыдущих сверок сохранены для истории.
+
+- `backend/Services/Storage/InternalChatSendPublication.cs:112`, `backend/Services/Storage/InternalChatSendPublication.cs:120`, `backend/Services/Storage/InternalChatSendPublication.cs:124`, `backend/Services/Storage/InternalChatSendPublication.cs:132` — Сверяют поколение файла и состояние публикации, привязывают вложения и фиксируют сообщение для принятой попытки. При конфликте транзакция откатывается.
+- `backend/Services/ExternalCalendarTaskSyncOutboxService.cs:176`, `backend/Services/ExternalCalendarTaskSyncOutboxService.cs:238` — Переводят прерванную отправку в состояние с неизвестным результатом. Очередь сохраняет время и причину остановки для проверки до повторной отправки.
+- `backend/Services/ExternalCalendarTaskSyncOutboxService.cs:205`, `backend/Services/ExternalCalendarTaskSyncOutboxService.cs:214`, `backend/Services/ExternalCalendarTaskSyncOutboxService.cs:223` — Отмечают исчерпание попыток, захват заявки и начало отправки. Условия проверяют прежнее состояние и номер попытки. Изменяется служебная очередь календаря.
+- `backend/Services/ExternalCalendarTaskSyncOutboxService.cs:247`, `backend/Services/ExternalCalendarTaskSyncOutboxService.cs:285` — Удаляют обработанную заявку и вытесненные записи группы. Сведения о неудачных отправках по провайдерам записываются в той же транзакции. Сами задачи сохраняются.
+- `backend/Controllers/InternalChatController.cs:785` — Удерживает строку сообщения без замены текста при проверке прав на операцию.
+- `backend/Services/InternalChatThreadLock.cs:15` — Удерживает ветку чата без изменения времени её обновления.
+- `backend/Data/PaymentContext.cs:5383`, `backend/Data/PaymentContext.cs:5386`, `backend/Data/PaymentContext.cs:5394` — Синхронизируют удаление пользователя и остановку открытых таймеров при закрытии задачи или отзыве доступа. Начало интервала сохраняется, время остановки ограничено снизу началом.
+- `backend/Services/Clients/TerminationReconciliationSignatureTasks.cs:294` — Обновляет статус и результат связанных задач сверки при изменении состояния подписания.
+- `backend/Services/Clients/TerminationRefundControl.cs:79`, `backend/Services/Clients/TerminationRefundControl.cs:252`, `backend/Services/Clients/TerminationRefundControl.cs:299` — Закрепляют единственную задачу руководителя для запроса реквизитов, возврата или поручения. Связь и событие аудита записываются в одной транзакции.
+- `backend/Services/Clients/TerminationRefundControl.cs:325` — Завершает или отменяет только незакрытые задачи возврата, сохраняя результат, время и идентификатор перехода.
+
 ## Публикация сформированных документов
 
 - `backend/Services/Storage/ManagedCaseDocumentUploadService.cs:606`, `backend/Services/Storage/ManagedCaseDocumentUploadService.cs:627` — удерживают дело и текущую привязку папки на время проверки и публикации.

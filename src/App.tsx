@@ -2093,6 +2093,7 @@ function AppContent() {
           ? (
               <MoneyOperations
                 source="Total"
+                onOpenJournal={handleTabChange}
                 onOpenInvoice={(id, type) =>
                   openInvoicePage(id, { ...(type ? { type } : {}), returnTo: { tab: 'moneyTotal' } })
                 }

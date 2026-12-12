@@ -8068,6 +8068,9 @@ namespace PayPlanner.Api.Migrations
                     b.Property<int?>("AuthorUserId")
                         .HasColumnType("INTEGER");
 
+                    b.Property<int?>("CaseIdAtPublication")
+                        .HasColumnType("INTEGER");
+
                     b.Property<Guid?>("ClientRequestId")
                         .HasColumnType("TEXT");
 
@@ -8137,6 +8140,10 @@ namespace PayPlanner.Api.Migrations
                     b.HasIndex("PinnedByUserId");
 
                     b.HasIndex("ReplyToMessageId");
+
+                    b.HasIndex("CaseIdAtPublication", "Id")
+                        .HasDatabaseName("IX_InternalChatMessages_CaseAtPublication_Id")
+                        .HasFilter("\"CaseIdAtPublication\" IS NOT NULL");
 
                     b.HasIndex("ThreadId", "Id")
                         .HasDatabaseName("IX_InternalChatMessages_Thread_Id");

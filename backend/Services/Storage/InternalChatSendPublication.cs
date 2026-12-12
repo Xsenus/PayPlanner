@@ -76,6 +76,7 @@ public sealed partial class InternalChatOriginalWriter
             var message = new InternalChatMessage
             {
                 ThreadId = snapshot.ThreadId,
+                CaseIdAtPublication = await InternalChatThreadLock.ReadCaseForPublicationAsync(db, snapshot.ThreadId, ct),
                 AuthorUserId = snapshot.ActorId,
                 Text = snapshot.Text,
                 ClientRequestId = snapshot.ClientRequestId,

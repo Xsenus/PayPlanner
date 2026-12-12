@@ -35,6 +35,248 @@ namespace PayPlanner.Api.Tests;
 
 public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplate) : IClassFixture<PostgreSqlModelTemplate>
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TaskConversation_RequiresMembershipAndKeepsOnlyVisibleMessagesInTheOriginalCase(bool postgres)
+    {
+        await using var lease = postgres ? await modelTemplate.CreateDatabaseAsync() : null;
+        await using PaymentContext db = lease is null
+            ? await CreateContextAsync()
+            : new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(lease.ConnectionString).Options);
+        var owner = await CreateUserAsync(db, "case-chat-owner@example.test", "Владелец", DataVisibilityScope.All);
+        var outsider = await CreateUserAsync(db, "case-chat-outsider@example.test", "Коллега", DataVisibilityScope.All);
+        var disabledUser = await CreateUserAsync(db, "case-chat-disabled@example.test", "Отключённый сотрудник", DataVisibilityScope.All);
+        disabledUser.IsActive = false;
+        await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Tasks);
+        await GrantSectionPermissionAsync(db, outsider, RolePermissionCatalog.Tasks);
+        var original = new ClientCase { Title = "Исходное дело", Client = new Client { Name = "Клиент" } };
+        var target = new ClientCase { Title = "Новое дело", Client = original.Client };
+        var task = new TaskJournalItem { Title = "Перенесённая задача", ClientCase = target, AuthorUserId = owner.Id };
+        var thread = new InternalChatThread { Kind = InternalChatThreadKinds.Task, TaskJournalItem = task };
+        db.AddRange(original, thread);
+        await db.SaveChangesAsync();
+        var hidden = new InternalChatMessage { ThreadId = thread.Id, CaseIdAtPublication = original.Id, Text = "Скрытая история" };
+        db.InternalChatMessages.Add(hidden);
+        await db.SaveChangesAsync();
+        var member = new InternalChatMember { ThreadId = thread.Id, UserId = owner.Id, HistoryHiddenThroughMessageId = hidden.Id };
+        db.InternalChatMembers.Add(member);
+        db.InternalChatMessages.AddRange(
+            new InternalChatMessage { ThreadId = thread.Id, Text = "Сообщение без известного дела" },
+            new InternalChatMessage { ThreadId = thread.Id, CaseIdAtPublication = target.Id, Text = "Сообщение нового дела" },
+            new InternalChatMessage { ThreadId = thread.Id, CaseIdAtPublication = original.Id, Text = "Удалено", DeletedAt = DateTime.UtcNow });
+        db.InternalChatMessages.AddRange(Enumerable.Range(1, 51).Select(index => new InternalChatMessage
+        {
+            ThreadId = thread.Id,
+            CaseIdAtPublication = original.Id,
+            Text = index == 51 ? $"Сообщение {index} @[{owner.Id}] @[{disabledUser.Id}] @[{outsider.Id}]" : $"Сообщение {index}",
+            Mentions = index == 51
+                ? [new InternalChatMention { UserId = owner.Id }, new InternalChatMention { UserId = disabledUser.Id }]
+                : [],
+            AuthorUserId = index == 1 ? owner.Id : null,
+        }));
+        await db.SaveChangesAsync();
+
+        async Task<CasesV2Controller.CaseTaskConversationPage> Read(
+            User actor, int? beforeId = null, int? taskId = null, string? search = null, bool unreadOnly = false)
+        {
+            var result = await CreateController(db, actor).GetTaskConversation(original.Id, beforeId, taskId, search, default, unreadOnly: unreadOnly);
+            return Assert.IsType<CasesV2Controller.CaseTaskConversationPage>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        }
+
+        var firstPage = await Read(owner, taskId: task.Id);
+        Assert.Equal(50, firstPage.Items.Count);
+        Assert.All(firstPage.Items, item => Assert.Equal(task.Id, item.TaskId));
+        Assert.NotNull(firstPage.NextBeforeId);
+        var namedMention = new CasesV2Controller.CaseTaskConversationMention(owner.Id, owner.FullName);
+        Assert.Equal(namedMention, Assert.Single(firstPage.Items[0].Mentions));
+        Assert.All(firstPage.Items.Skip(1), item => Assert.Empty(item.Mentions));
+        var searched = await Read(owner, search: "СООБЩЕНИЕ 51");
+        Assert.Equal(namedMention, Assert.Single(Assert.Single(searched.Items).Mentions));
+        var mentionSearch = Assert.Single((await Read(owner, search: "@ВЛАДЕЛЕЦ")).Items);
+        Assert.Equal(firstPage.Items[0].Id, mentionSearch.Id);
+        Assert.Equal(namedMention, Assert.Single(mentionSearch.Mentions));
+        Assert.Contains((await Read(owner, search: "Владелец")).Items, item => item.Id == mentionSearch.Id);
+        Assert.Empty((await Read(owner, search: "@Отключённый сотрудник")).Items);
+        Assert.Empty((await Read(owner, search: "@Коллега")).Items);
+        Assert.Empty((await Read(outsider, search: "@Владелец")).Items);
+        var commonFeedResult = await CreateController(db, owner).GetConversationFeed(original.Id, null, "@ВЛАДЕЛЕЦ", default);
+        var commonFeed = Assert.IsType<CasesV2Controller.CaseConversationFeedPage>(Assert.IsType<OkObjectResult>(commonFeedResult.Result).Value);
+        var commonMessage = Assert.Single(commonFeed.Items);
+        Assert.Equal(mentionSearch.Id, commonMessage.TaskMessage?.Id);
+        Assert.Equal(namedMention, Assert.Single(commonMessage.TaskMessage!.Mentions));
+        var older = await Read(owner, beforeId: firstPage.NextBeforeId);
+        Assert.Equal("Сообщение 1", Assert.Single(older.Items).Text);
+        Assert.Null(older.NextBeforeId);
+        Assert.Empty((await Read(outsider)).Items);
+        var unreadPage = await Read(owner, taskId: task.Id, unreadOnly: true);
+        Assert.Equal(50, unreadPage.Items.Count);
+        Assert.Null(unreadPage.NextBeforeId);
+        Assert.DoesNotContain(unreadPage.Items, item => item.Id == older.Items[0].Id);
+        member.LastReadMessageId = unreadPage.Items[1].Id;
+        await db.SaveChangesAsync();
+        var unread = await Read(owner, taskId: task.Id, search: "СООБЩЕНИЕ", unreadOnly: true);
+        Assert.Equal(unreadPage.Items[0].Id, Assert.Single(unread.Items).Id);
+        Assert.Empty((await Read(outsider, unreadOnly: true)).Items);
+        var matchingMessage = await db.InternalChatMessages.SingleAsync(message => message.Id == older.Items[0].Id);
+        matchingMessage.Attachments.Add(new InternalChatAttachment
+        {
+            FileName = "Акт_100%.pdf",
+            StoredFileName = "act.pdf",
+            UploadedByUserId = owner.Id,
+        });
+        db.InternalChatMessages.AddRange(Enumerable.Range(1, 60).Select(index => new InternalChatMessage
+        {
+            ThreadId = thread.Id,
+            CaseIdAtPublication = original.Id,
+            Text = $"Комментарий {index}",
+        }));
+        await db.SaveChangesAsync();
+        var byName = await Read(owner, search: " ВЛАДЕЛЕЦ ");
+        Assert.Equal(new[] { mentionSearch.Id, matchingMessage.Id }, byName.Items.Select(item => item.Id));
+        Assert.Equal(matchingMessage.Id, Assert.Single((await Read(owner, taskId: task.Id, search: "АКТ_100%")).Items).Id);
+        var byTitle = await Read(owner, search: "ПЕРЕНЕСЁННАЯ ЗАДАЧА");
+        Assert.Equal(50, byTitle.Items.Count);
+        Assert.All(byTitle.Items, item => Assert.Equal(task.Id, item.TaskId));
+        Assert.NotNull(byTitle.NextBeforeId);
+        Assert.Empty((await Read(outsider, search: "перенесённая задача")).Items);
+        Assert.Equal(50, (await Read(owner, search: "сообщение")).Items.Count);
+        Assert.Empty((await Read(owner, search: "скрытая")).Items);
+        Assert.Empty((await Read(owner, search: "нового дела")).Items);
+        Assert.Empty((await Read(outsider, search: "100%")).Items);
+        member.IsActive = false;
+        await db.SaveChangesAsync();
+        Assert.Empty((await Read(owner, search: "100%")).Items);
+        Assert.Empty((await Read(owner, search: "перенесённая задача")).Items);
+    }
+
+    [Fact]
+    public async Task ConversationFeed_MergesSourcesAtTheCursorAndRespectsMembershipAndCaseSnapshot()
+    {
+        await using var db = await CreateContextAsync();
+        var owner = await CreateUserAsync(db, "feed-owner@example.test", "Владелец", DataVisibilityScope.All);
+        var outsider = await CreateUserAsync(db, "feed-outsider@example.test", "Коллега", DataVisibilityScope.All);
+        await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Tasks);
+        await GrantSectionPermissionAsync(db, outsider, RolePermissionCatalog.Tasks);
+        var clientCase = new ClientCase
+        {
+            Client = new Client { Name = "Клиент" },
+            Title = "Переписка",
+            EventHistory = "18.05.2026 10:00: Внутреннее сообщение: Акт по делу. Автор: Владелец.",
+        };
+        var task = new TaskJournalItem { Title = "Подготовить акт", ClientCase = clientCase, AuthorUserId = owner.Id };
+        var thread = new InternalChatThread { Kind = InternalChatThreadKinds.Task, TaskJournalItem = task };
+        db.Add(thread);
+        await db.SaveChangesAsync();
+        db.InternalChatMembers.Add(new InternalChatMember { ThreadId = thread.Id, UserId = owner.Id });
+        var controller = CreateController(db, owner);
+        var caseConversation = Assert.IsAssignableFrom<IReadOnlyList<CasesV2Controller.ClientCaseConversationEntryDto>>(
+            Assert.IsType<OkObjectResult>((await controller.GetConversation(clientCase.Id, default)).Result).Value);
+        var timestamp = Assert.Single(caseConversation).OccurredAt!.Value;
+        db.InternalChatMessages.AddRange(Enumerable.Range(1, 51).Select(index => new InternalChatMessage
+        {
+            ThreadId = thread.Id,
+            CaseIdAtPublication = clientCase.Id,
+            Text = $"Акт по задаче {index}",
+            CreatedAt = timestamp,
+        }));
+        db.InternalChatMessages.Add(new InternalChatMessage
+        {
+            ThreadId = thread.Id,
+            CaseIdAtPublication = clientCase.Id,
+            Text = "Более ранний акт",
+            CreatedAt = timestamp.AddMinutes(-1),
+        });
+        await db.SaveChangesAsync();
+
+        async Task<CasesV2Controller.CaseConversationFeedPage> Read(User actor, string? before = null)
+        {
+            var result = await CreateController(db, actor).GetConversationFeed(clientCase.Id, before, "АКТ", default);
+            return Assert.IsType<CasesV2Controller.CaseConversationFeedPage>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        }
+
+        var first = await Read(owner);
+        Assert.Equal(50, first.Items.Count);
+        Assert.All(first.Items, item => Assert.Equal(DateTimeKind.Utc, Assert.IsType<CasesV2Controller.CaseTaskConversationMessage>(item.TaskMessage).CreatedAt.Kind));
+        Assert.NotNull(first.NextBefore);
+        var second = await Read(owner, first.NextBefore);
+        Assert.Collection(second.Items,
+            item => Assert.Equal("Акт по задаче 1", item.TaskMessage?.Text),
+            item => Assert.Equal("Акт по делу", item.CaseMessage?.Text),
+            item => Assert.Equal("Более ранний акт", item.TaskMessage?.Text));
+        Assert.Null(second.NextBefore);
+        Assert.NotNull(Assert.Single((await Read(outsider)).Items).CaseMessage);
+        var unread = await controller.GetConversationFeed(clientCase.Id, null, "АКТ", default, unreadOnly: true);
+        var unreadPage = Assert.IsType<CasesV2Controller.CaseConversationFeedPage>(Assert.IsType<OkObjectResult>(unread.Result).Value);
+        Assert.All(unreadPage.Items, item => Assert.NotNull(item.TaskMessage));
+        Assert.NotNull(unreadPage.NextBefore);
+        var unreadOlder = await controller.GetConversationFeed(clientCase.Id, unreadPage.NextBefore, "АКТ", default, unreadOnly: true);
+        var unreadOlderPage = Assert.IsType<CasesV2Controller.CaseConversationFeedPage>(Assert.IsType<OkObjectResult>(unreadOlder.Result).Value);
+        Assert.Collection(unreadOlderPage.Items,
+            item => Assert.Equal("Акт по задаче 1", item.TaskMessage?.Text),
+            item => Assert.Equal("Более ранний акт", item.TaskMessage?.Text));
+        Assert.IsType<ConflictObjectResult>((await controller.GetConversationFeed(clientCase.Id, first.NextBefore, "АКТ", default, unreadOnly: true)).Result);
+
+        var byTitle = await controller.GetConversationFeed(clientCase.Id, null, "ПОДГОТОВИТЬ АКТ", default);
+        var titlePage = Assert.IsType<CasesV2Controller.CaseConversationFeedPage>(Assert.IsType<OkObjectResult>(byTitle.Result).Value);
+        Assert.Equal(50, titlePage.Items.Count);
+        Assert.All(titlePage.Items, item => Assert.Equal(task.Id, Assert.IsType<CasesV2Controller.CaseTaskConversationMessage>(item.TaskMessage).TaskId));
+        Assert.NotNull(titlePage.NextBefore);
+        var titleOlder = await controller.GetConversationFeed(clientCase.Id, titlePage.NextBefore, "ПОДГОТОВИТЬ АКТ", default);
+        var titleOlderPage = Assert.IsType<CasesV2Controller.CaseConversationFeedPage>(Assert.IsType<OkObjectResult>(titleOlder.Result).Value);
+        Assert.Equal(2, titleOlderPage.Items.Count);
+        Assert.All(titleOlderPage.Items, item => Assert.Equal(task.Id, Assert.IsType<CasesV2Controller.CaseTaskConversationMessage>(item.TaskMessage).TaskId));
+
+        var day = new DateOnly(2026, 5, 18);
+        var start = CalendarTimeZoneHelper.FromUserLocalToUtc(day.ToDateTime(TimeOnly.MinValue), CalendarTimeZoneHelper.ResolveTimeZone(null));
+        db.InternalChatMessages.AddRange(new[] { start.AddMinutes(-1), start, start.AddDays(1).AddMinutes(-1), start.AddDays(1) }
+            .Select((createdAt, index) => new InternalChatMessage
+            {
+                ThreadId = thread.Id,
+                CaseIdAtPublication = clientCase.Id,
+                CreatedAt = createdAt,
+                Text = $"Граница {index}",
+            }));
+        await db.SaveChangesAsync();
+        var bounded = await controller.GetConversationFeed(clientCase.Id, null, "Граница", default, day, day);
+        var boundedPage = Assert.IsType<CasesV2Controller.CaseConversationFeedPage>(Assert.IsType<OkObjectResult>(bounded.Result).Value);
+        Assert.Equal(new[] { "Граница 2", "Граница 1" }, boundedPage.Items.Select(item => item.TaskMessage?.Text));
+        var taskBounded = await controller.GetTaskConversation(clientCase.Id, null, task.Id, "Граница", default, day, day);
+        var taskPage = Assert.IsType<CasesV2Controller.CaseTaskConversationPage>(Assert.IsType<OkObjectResult>(taskBounded.Result).Value);
+        Assert.Equal(new[] { "Граница 2", "Граница 1" }, taskPage.Items.Select(item => item.Text));
+        Assert.IsType<BadRequestObjectResult>((await controller.GetConversationFeed(clientCase.Id, null, null, default, day, day.AddDays(-1))).Result);
+        Assert.IsType<ConflictObjectResult>((await controller.GetConversationFeed(clientCase.Id, first.NextBefore, "АКТ", default, day, day)).Result);
+
+        clientCase.EventHistory = "19.05.2026 10:00: Внутреннее сообщение: Исправлен акт. Автор: Владелец.";
+        await db.SaveChangesAsync();
+        Assert.IsType<ConflictObjectResult>((await controller.GetConversationFeed(clientCase.Id, first.NextBefore, "АКТ", default)).Result);
+    }
+
+    [Fact]
+    public async Task ConversationFeed_DoesNotReadAttachmentMetadataFromAnotherCase()
+    {
+        await using var db = await CreateContextAsync();
+        var owner = await CreateUserAsync(db, "feed-file@example.test", "Владелец", DataVisibilityScope.All);
+        var client = new Client { Name = "Клиент" };
+        var current = new ClientCase { Title = "Открытое дело", Client = client };
+        var foreign = new ClientCaseDocument
+        {
+            ClientCase = new ClientCase { Title = "Другое дело", Client = client },
+            OriginalFileName = "Конфиденциальный документ.pdf",
+        };
+        db.AddRange(current, foreign);
+        await db.SaveChangesAsync();
+        current.EventHistory = $"18.05.2026 10:00: Внутреннее сообщение: Материалы. Вложения: {foreign.Id}. Автор: Владелец.";
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, owner);
+
+        var result = await controller.GetConversationFeed(current.Id, null, null, default);
+        var page = Assert.IsType<CasesV2Controller.CaseConversationFeedPage>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Empty(Assert.Single(Assert.Single(page.Items).CaseMessage!.Attachments).FileName);
+        var search = await controller.GetConversationFeed(current.Id, null, "Конфиденциальный", default);
+        Assert.Empty(Assert.IsType<CasesV2Controller.CaseConversationFeedPage>(Assert.IsType<OkObjectResult>(search.Result).Value).Items);
+    }
+
     [Fact]
     public async Task ResolveCaseNotificationRecipientIdsAsync_UsesFixedQueryCountForSeveralRecipients()
     {

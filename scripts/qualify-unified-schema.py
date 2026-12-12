@@ -72,7 +72,7 @@ assert [row["MigrationId"] for row in before["migrationRows"]] == baseline["expe
 assert len(before["migrationRows"]) == 267
 apply(scripts.parent)
 after = measure("after", "before")
-assert len(after["migrationRows"]) == 272
+assert len(after["migrationRows"]) == 273
 apply(scripts.parent)
 repeated = measure("repeated", "before")
 assert {k: v for k, v in repeated.items() if k != "utc"} == {
@@ -102,6 +102,7 @@ assert migration_ids == [
     "20261202174510_AddCaseYandexFolderBindingsPostgreSql",
     "20261212024300_AddManualCaseJournalsPostgreSql",
     "20261212093228_AddTerminationRefundDetailsRequestsPostgreSql",
+    "20261212095432_AddChatMessageCaseAtPublicationPostgreSql",
 ]
 assert all(not change["removed"] for change in delta.values()), "Upgrade must be additive"
 delta_sha = hashlib.sha256(proof.canonical(delta).encode()).hexdigest()
