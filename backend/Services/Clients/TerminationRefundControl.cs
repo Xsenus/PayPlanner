@@ -9,6 +9,8 @@ namespace PayPlanner.Api.Services.Clients;
 
 public static class TerminationRefundControl
 {
+    public const string DetailsDueReminder = "termination-refund-details-due";
+    public const string DetailsEscalationReminder = "termination-refund-details-review";
     public const string RepeatReminder = "termination-refund-3d";
     public const string EscalationReminder = "termination-refund-escalated";
     public const string OrderEscalationReminder = "termination-refund-order-review";
@@ -23,7 +25,83 @@ public static class TerminationRefundControl
             && db.ContractTerminationProcesses.Any(process => process.Id == refund.ProcessId
                 && db.Contracts.Any(contract => contract.Id == process.ContractId && contract.Status != ContractStatus.Cancelled)));
 
-    internal static bool IsManagedReminder(string key) => key is RepeatReminder or EscalationReminder or OrderEscalationReminder;
+    private static IQueryable<ContractTerminationRefundDetailsRequest> WaitingDetails(PaymentContext db)
+        => db.ContractTerminationRefundDetailsRequests.Where(item => item.ConfirmedAtUtc == null
+            && item.Task.ClientCaseId.HasValue && item.Task.AssigneeUserId.HasValue
+            && item.Task.Status != "done" && item.Task.Status != "cancelled"
+            && item.Process.CompletedAtUtc == null && item.ReconciliationVersion.ProcessId == item.ProcessId
+            && db.Contracts.Any(contract => contract.Id == item.Process.ContractId && contract.Status != ContractStatus.Cancelled)
+            && !db.ContractTerminationRefunds.Any(refund => refund.ProcessId == item.ProcessId)
+            && !db.ContractTerminationBalanceCredits.Any(credit => credit.ProcessId == item.ProcessId));
+
+    internal static Task<int> FinishDetailsTasksAsync(PaymentContext db, ContractTerminationRefundDetailsRequest row,
+        DateTime now, bool confirmed, CancellationToken ct)
+        => CloseTasksAsync(db.TaskJournalItems.Where(task => task.Id == row.TaskId || task.Id == row.EscalationTaskId),
+            confirmed ? "done" : "cancelled", confirmed ? "Реквизиты подтверждены документом дела." : "Запрос реквизитов больше не актуален.", now, ct);
+
+    public static async Task<(bool Changed, int LastTaskId)> SyncDetailsAsync(PaymentContext db, DateTime now,
+        int lastTaskId, CancellationToken ct)
+    {
+        var cutoff = now.AddDays(-5);
+        var waiting = WaitingDetails(db);
+        var batch = await db.ContractTerminationRefundDetailsRequests.AsNoTracking()
+            .Where(item => item.TaskId > lastTaskId && item.ConfirmedAtUtc == null
+                && ((item.RequestedAtUtc <= cutoff && item.EscalationTaskId == null && waiting.Any(r => r.ProcessId == item.ProcessId))
+                    || ((item.Task.Status != "done" && item.Task.Status != "cancelled"
+                        || item.EscalationTask != null && item.EscalationTask.Status != "done" && item.EscalationTask.Status != "cancelled")
+                        && !waiting.Any(r => r.ProcessId == item.ProcessId))))
+            .OrderBy(item => item.TaskId).Take(BatchSize)
+            .Select(item => new { item.ProcessId, item.TaskId, item.Process.ContractId }).ToArrayAsync(ct);
+        var changed = false;
+        foreach (var item in batch)
+        {
+            var result = await FinancialSourceLease.RunAsync<bool>(db, async lease =>
+            {
+                await lease.AcquireContractTerminationAsync(item.ContractId, null, ct);
+                await lease.AcquireTerminationWorkTasksAsync([item.TaskId], ct);
+                var current = await db.ContractTerminationRefundDetailsRequests.AsNoTracking().Include(row => row.Task)
+                    .SingleOrDefaultAsync(row => row.ProcessId == item.ProcessId && row.TaskId == item.TaskId, ct);
+                var updated = false;
+                if (current is { ConfirmedAtUtc: null })
+                {
+                    if (!await waiting.AnyAsync(r => r.ProcessId == item.ProcessId, ct))
+                        updated = await FinishDetailsTasksAsync(db, current, now, false, ct) != 0;
+                    else if (current.RequestedAtUtc <= cutoff && current.EscalationTaskId == null
+                        && current.Task.ClientCaseId is int caseId && current.Task.AssigneeUserId is int ownerId
+                        && await TerminationReconciliationSignatureTasks.CreateRefundDetailsEscalationTaskAsync(db,
+                            current.ReconciliationVersionId, caseId, ownerId, current.TaskId, now, ct) is { } escalation)
+                    {
+                        db.TaskJournalItems.Add(escalation);
+                        await db.SaveChangesAsync(ct);
+                        var linked = await db.ContractTerminationRefundDetailsRequests
+                            .Where(row => row.ProcessId == current.ProcessId && row.TaskId == current.TaskId
+                                && row.ConfirmedAtUtc == null && row.EscalationTaskId == null)
+                            .ExecuteUpdateAsync(set => set.SetProperty(row => row.EscalationTaskId, escalation.Id), ct);
+                        if (linked != 1) throw new DbUpdateConcurrencyException();
+                        db.ObjectAuditEvents.Add(new ObjectAuditEvent
+                        {
+                            ObjectType = "contract",
+                            ObjectId = item.ContractId,
+                            Action = "TERM_REFUND_DETAILS_ESCALATED",
+                            Description = "Ожидание реквизитов для возврата передано руководителю.",
+                            ActorUserName = "Система",
+                            CreatedAt = now,
+                            MetadataJson = JsonSerializer.Serialize(new { current.TaskId, EscalationTaskId = escalation.Id }),
+                        });
+                        await db.SaveChangesAsync(ct);
+                        updated = true;
+                    }
+                }
+                await lease.CommitAsync(ct);
+                return new OkObjectResult(updated);
+            }, ct);
+            changed |= result.Result is OkObjectResult { Value: true };
+        }
+        return (changed, batch.Length == BatchSize ? batch[^1].TaskId : 0);
+    }
+
+    internal static bool IsManagedReminder(string key)
+        => key is RepeatReminder or EscalationReminder or OrderEscalationReminder or DetailsDueReminder or DetailsEscalationReminder;
 
     internal static string? ReadReminderKey(string eventKey)
     {
@@ -35,6 +113,21 @@ public static class TerminationRefundControl
     public static async Task<bool> CanNotifyAsync(PaymentContext db, int taskId, int userId, string reminder,
         string eventKey, DateTime now, CancellationToken ct)
     {
+        if (reminder is DetailsDueReminder or DetailsEscalationReminder)
+        {
+            var source = await WaitingDetails(db).AsNoTracking().Include(row => row.Task).Include(row => row.EscalationTask)
+                .SingleOrDefaultAsync(row => reminder == DetailsDueReminder ? row.TaskId == taskId : row.EscalationTaskId == taskId, ct);
+            if (source?.Task.ClientCaseId is not int caseId || source.Task.AssigneeUserId is not int ownerId) return false;
+            var task = reminder == DetailsDueReminder ? source.Task : source.EscalationTask;
+            if (task is null || task.AssigneeUserId != userId || task.Status is "done" or "cancelled" || task.DueAt > now
+                || !MatchesEvent(taskId, reminder, eventKey, task.DueAt)) return false;
+            if (reminder == DetailsDueReminder)
+                return await TerminationReconciliationSignatureTasks.CanReceiveRefundDetailsReminderAsync(
+                    db, source.ReconciliationVersionId, caseId, userId, ct);
+            return source.RequestedAtUtc <= now.AddDays(-5)
+                && await TerminationReconciliationSignatureTasks.CanReceiveSettlementEscalationAsync(
+                    db, source.ReconciliationVersionId, ownerId, userId, ct, caseId);
+        }
         var waiting = Waiting(db).AsNoTracking();
         if (reminder == RepeatReminder)
         {

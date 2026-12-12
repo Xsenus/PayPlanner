@@ -16,12 +16,13 @@ ANDREY_LAST_MIGRATION='20261203153001_AddTaskObserverSubscriptionsPostgres'
 ANDREY_POSTGRES18_DELTA_SHA256='f9a33d0fc8e7036e86420a6f7342d21620581d9d3e642044db559c81725461c7'
 ANDREY_INSTALLED_REVISION='0ebcb3ca06ef55dcc81df6cf7d9b1d8701c15c60'
 CASE_WORKFLOW_REVISION='dd15272c5011c3febeccaefe231ec457a24df665'
-CASE_WORKFLOW_REVIEW_SHA256='f2334722d535c79115e0ba55d1a44c14768474752ee5f5e0174223a7c8e8f9b7'
+CASE_WORKFLOW_REVIEW_SHA256='af32224e725214447f75f1f35dc9e0afe00bc40d9d35be7243004816f5fadcac'
 CASE_WORKFLOW_MIGRATIONS='+'.join([
  '20261202093137_AddSignatureSnapshotAttemptIndexPostgreSql',
  '20261202173010_AddTaskDeletionSmsIntentsPostgreSql',
  '20261202174510_AddCaseYandexFolderBindingsPostgreSql',
- '20261212024300_AddManualCaseJournalsPostgreSql'])
+ '20261212024300_AddManualCaseJournalsPostgreSql',
+ '20261212093228_AddTerminationRefundDetailsRequestsPostgreSql'])
 ANDREY_INSTALLED_BASELINE_SHA256={
  ANDREY_INSTALLED_REVISION:'86f9fa9d19c39a372a45a608fe1ed8493189b95e5adccf0d1d4742c5536d3c0d',
  'cb0acfda16708b0077b5d7bb0b0ab3dbe3f4dc66':'a5175e1b0ead3e9b829fc66a1055a3516d4a2840acae583cc244af40e13a9c2e',
@@ -259,7 +260,8 @@ def unified_existing_tables(delta):
   installed=reviewed_unified_delta(reviewed_unified('+'+ANDREY_LAST_MIGRATION))
   # Preserve every previously protected row, including the 1.14.965 additions.
   return sorted(set(unified_existing_tables(installed)+unified_new_tables(installed)+
-                    ['StorageCapacityReservations','ClientCases','ClientCaseDocuments']))
+                    ['StorageCapacityReservations','ClientCases','ClientCaseDocuments','TaskJournalItems',
+                     'ContractTerminationProcesses','ContractTerminationReconciliationVersions']))
  andrey=any(row['MigrationId']==ANDREY_LAST_MIGRATION for row in delta.get('migrations',{}).get('added',[]))
  return UNIFIED_EXISTING_TABLES+ANDREY_EXTRA_TABLES if andrey else UNIFIED_EXISTING_TABLES
 

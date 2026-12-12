@@ -29,6 +29,10 @@ namespace PayPlanner.Api.Tests;
 public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate template) : IClassFixture<PostgreSqlModelTemplate>
 {
     [Theory]
+    [InlineData(false, "details")]
+    [InlineData(true, "details")]
+    [InlineData(false, "cancel-details")]
+    [InlineData(true, "cancel-details")]
     [InlineData(false, "refund")]
     [InlineData(true, "refund")]
     [InlineData(false, "balance")]
@@ -159,6 +163,88 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
         };
         var request = new RequestTerminationRefund(draft.Id, version, choice.ReconciliationVersionId,
             choice.SignatureExceptionId, choice.Version, bank.Id, actor, details.Id, details.Version, client.Name, recipientAccount, null);
+        if (disposition is "details" or "cancel-details")
+        {
+            var manager = await ConfigureManagerAsync();
+            Assert.IsType<ConflictObjectResult>((await controller.RequestRefundDetails(contract.Id, new("invalid"), default)).Result);
+            var asked = Value(await controller.RequestRefundDetails(contract.Id, new(choice.Version), default));
+            Assert.True(asked.CanConfirm);
+            Assert.Null(asked.Confirmation);
+            Assert.True(asked.DueAtUtc > asked.RequestedAtUtc);
+            Assert.DoesNotContain(recipientAccount, asked.Letter);
+            db.ChangeTracker.Clear();
+            var repeated = Value(await controller.RequestRefundDetails(contract.Id, new(choice.Version), default));
+            Assert.Equal(asked.TaskId, repeated.TaskId);
+            var task = await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == asked.TaskId);
+            Assert.Equal(actor, task.AssigneeUserId);
+            Assert.DoesNotContain(recipientAccount, task.Description);
+            Assert.IsType<ConflictObjectResult>((await controller.RequestRefundOnTermination(contract.Id, request, default)).Result);
+            var detailsInput = new ConfirmTerminationRefundDetails(choice.Version, asked.TaskId, details.Id, details.Version);
+            Assert.IsType<ConflictObjectResult>((await controller.ConfirmRefundDetails(contract.Id, detailsInput, default)).Result);
+            await db.ClientCaseDocuments.Where(item => item.Id == details.Id)
+                .ExecuteUpdateAsync(set => set.SetProperty(item => item.ClientCaseId, task.ClientCaseId!.Value));
+            Assert.IsType<ConflictObjectResult>((await controller.ConfirmRefundDetails(contract.Id,
+                detailsInput with { DocumentVersion = detailsInput.DocumentVersion + 1 }, default)).Result);
+            Assert.IsType<ForbidResult>((await controller.ConfirmRefundDetails(contract.Id,
+                detailsInput with { TaskId = detailsInput.TaskId + 1 }, default)).Result);
+            db.ChangeTracker.Clear();
+            var due = asked.RequestedAtUtc.AddDays(5);
+            Assert.False((await TerminationRefundControl.SyncDetailsAsync(db, due.AddMinutes(-1), 0, default)).Changed);
+            Assert.True((await TerminationRefundControl.SyncDetailsAsync(db, due, 0, default)).Changed);
+            Assert.False((await TerminationRefundControl.SyncDetailsAsync(db, due.AddHours(1), 0, default)).Changed);
+            var detailsEscalationId = (await db.ContractTerminationRefundDetailsRequests.AsNoTracking().SingleAsync()).EscalationTaskId;
+            var reviewTask = await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == detailsEscalationId);
+            Assert.Equal(manager, reviewTask.AssigneeUserId);
+            Task<bool> CanRemindAsync(TaskJournalItem item, int recipientId, string reminder)
+                => TerminationRefundControl.CanNotifyAsync(db, item.Id, recipientId, reminder,
+                    FormattableString.Invariant($"task:{item.Id}:reminder:{reminder}:{item.DueAt:yyyyMMddHHmmss}"),
+                    due.AddDays(14), default);
+            Assert.True(await CanRemindAsync(task, actor, TerminationRefundControl.DetailsDueReminder));
+            Assert.False(await CanRemindAsync(task, manager, TerminationRefundControl.DetailsDueReminder));
+            Assert.True(await CanRemindAsync(reviewTask, manager, TerminationRefundControl.DetailsEscalationReminder));
+            if (disposition == "cancel-details")
+            {
+                await db.TaskJournalItems.Where(item => item.Id == asked.TaskId)
+                    .ExecuteUpdateAsync(set => set.SetProperty(item => item.Status, "cancelled"));
+                db.ChangeTracker.Clear();
+                Assert.IsType<ForbidResult>((await controller.ConfirmRefundDetails(contract.Id, detailsInput, default)).Result);
+                Assert.Null(Value(await controller.GetTerminationRefund(contract.Id, default)).DetailsRequest);
+                Assert.False(await CanRemindAsync(task, actor, TerminationRefundControl.DetailsDueReminder));
+                Assert.False(await CanRemindAsync(reviewTask, manager, TerminationRefundControl.DetailsEscalationReminder));
+                Assert.True((await TerminationRefundControl.SyncDetailsAsync(db, due.AddDays(1), 0, default)).Changed);
+                Assert.Equal("cancelled", await db.TaskJournalItems.Where(item => item.Id == reviewTask.Id)
+                    .Select(item => item.Status).SingleAsync());
+                var replacement = Value(await controller.RequestRefundDetails(contract.Id, new(choice.Version), default));
+                Assert.NotEqual(asked.TaskId, replacement.TaskId);
+                Assert.False(await db.ContractTerminationRefunds.AnyAsync());
+                return;
+            }
+            db.ChangeTracker.Clear();
+            var confirmed = Value(await controller.ConfirmRefundDetails(contract.Id, detailsInput, default));
+            Assert.Equal(details.Id, confirmed.Confirmation?.Id);
+            Assert.False(confirmed.CanConfirm);
+            Assert.False(await CanRemindAsync(task, actor, TerminationRefundControl.DetailsDueReminder));
+            Assert.False(await CanRemindAsync(reviewTask, manager, TerminationRefundControl.DetailsEscalationReminder));
+            db.ChangeTracker.Clear();
+            Assert.Equal(confirmed, Value(await controller.ConfirmRefundDetails(contract.Id, detailsInput, default)));
+            Assert.Equal(confirmed, Value(await controller.GetTerminationRefund(contract.Id, default)).DetailsRequest);
+            Assert.Equal(2, await db.TaskJournalItems.CountAsync(item =>
+                (item.Id == asked.TaskId || item.Id == detailsEscalationId) && item.Status == "done"));
+            Assert.Equal(1, await db.ObjectAuditEvents.CountAsync(item => item.Action == "TERM_REFUND_DETAILS_REQUESTED"));
+            Assert.Equal(1, await db.ObjectAuditEvents.CountAsync(item => item.Action == "TERM_REFUND_DETAILS_CONFIRMED"));
+            Assert.False(await db.ContractTerminationRefunds.AnyAsync());
+            Assert.False(await db.ContractTerminationBalanceCredits.AnyAsync());
+            await db.ClientCaseDocuments.Where(item => item.Id == details.Id)
+                .ExecuteUpdateAsync(set => set.SetProperty(item => item.Version, item => item.Version + 1));
+            db.ChangeTracker.Clear();
+            var expired = Value(await controller.GetTerminationRefund(contract.Id, default)).DetailsRequest;
+            Assert.NotNull(expired);
+            Assert.Null(expired.Confirmation);
+            Assert.True(expired.CanConfirm);
+            Assert.IsType<ConflictObjectResult>((await controller.RequestRefundOnTermination(contract.Id,
+                request with { DetailsDocumentVersion = details.Version + 1 }, default)).Result);
+            return;
+        }
         if (disposition is "split-balance" or "split-offset")
         {
             await SplitAndClose(disposition == "split-offset");

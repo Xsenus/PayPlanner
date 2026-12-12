@@ -796,6 +796,30 @@ public class PaymentContext : DbContext
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
+        modelBuilder.Entity<ContractTerminationRefundDetailsRequest>(entity =>
+        {
+            entity.ToTable("ContractTerminationRefundDetailsRequests", table => table.HasCheckConstraint(
+                "CK_ContractTerminationRefundDetailsRequests_Confirmation",
+                """
+                ("ConfirmedDocumentId" IS NULL AND "ConfirmedDocumentVersion" IS NULL
+                    AND "ConfirmedAtUtc" IS NULL AND "ConfirmedByUserId" IS NULL)
+                OR ("ConfirmedDocumentId" IS NOT NULL AND "ConfirmedDocumentVersion" IS NOT NULL
+                    AND "ConfirmedDocumentVersion" > 0 AND "ConfirmedAtUtc" IS NOT NULL AND "ConfirmedByUserId" IS NOT NULL)
+                """));
+            entity.HasKey(item => item.ProcessId);
+            entity.Property(item => item.ProcessId).ValueGeneratedNever();
+            entity.HasOne(item => item.Process).WithOne().HasForeignKey<ContractTerminationRefundDetailsRequest>(item => item.ProcessId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.ReconciliationVersion).WithMany().HasForeignKey(item => item.ReconciliationVersionId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.Task).WithOne().HasForeignKey<ContractTerminationRefundDetailsRequest>(item => item.TaskId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(item => item.EscalationTask).WithOne().HasForeignKey<ContractTerminationRefundDetailsRequest>(item => item.EscalationTaskId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ClientCaseDocument>().WithMany().HasForeignKey(item => item.ConfirmedDocumentId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
         modelBuilder.Entity<ContractTerminationBalanceCredit>(entity =>
         {
             entity.ToTable("ContractTerminationBalanceCredits", table =>
@@ -4889,6 +4913,8 @@ public class PaymentContext : DbContext
             .HasQueryFilter(item => ClientCaseDocuments.Any(parent => parent.Id == item.SignedDocumentId));
         modelBuilder.Entity<ContractTerminationRefund>()
             .HasQueryFilter(item => TaskJournalItems.Any(parent => parent.Id == item.RefundTaskId));
+        modelBuilder.Entity<ContractTerminationRefundDetailsRequest>()
+            .HasQueryFilter(item => TaskJournalItems.Any(parent => parent.Id == item.TaskId));
         modelBuilder.Entity<ContractTerminationRefundOrder>()
             .HasQueryFilter(item => TaskJournalItems.Any(parent => parent.Id == item.TaskId));
         modelBuilder.Entity<TerminationRemainderInvoice>()
@@ -5973,6 +5999,8 @@ public class PaymentContext : DbContext
     public DbSet<TerminationScheduleReplacement> TerminationScheduleReplacements => Set<TerminationScheduleReplacement>();
     public DbSet<ContractTerminationRefund> ContractTerminationRefunds => Set<ContractTerminationRefund>();
     public DbSet<ContractTerminationRefundOrder> ContractTerminationRefundOrders => Set<ContractTerminationRefundOrder>();
+    public DbSet<ContractTerminationRefundDetailsRequest> ContractTerminationRefundDetailsRequests
+        => Set<ContractTerminationRefundDetailsRequest>();
     public DbSet<ContractTerminationBalanceCredit> ContractTerminationBalanceCredits => Set<ContractTerminationBalanceCredit>();
     public DbSet<TerminationRetiredInstallment> TerminationRetiredInstallments => Set<TerminationRetiredInstallment>();
     public DbSet<InvoiceAccrualReversalLine> InvoiceAccrualReversalLines => Set<InvoiceAccrualReversalLine>();

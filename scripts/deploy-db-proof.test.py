@@ -1008,7 +1008,10 @@ class InstalledAndreyTests(unittest.TestCase):
         self.before['unifiedNewColumnCounts'] = {'StorageCapacityReservations.SignatureSnapshotAttemptHash': None}
         self.before['unifiedNewTableCounts'] = dict.fromkeys(proof.unified_new_tables(delta))
         self.assertEqual(set(self.before['unifiedNewTableCounts']),
-                         {'CaseJournalEntries', 'CaseJournalRevisions', 'CaseYandexFolderBindings', 'TaskDeletionSmsIntents'})
+                         {'CaseJournalEntries', 'CaseJournalRevisions', 'CaseYandexFolderBindings', 'TaskDeletionSmsIntents',
+                          'ContractTerminationRefundDetailsRequests'})
+        self.assertTrue({'TaskJournalItems', 'ContractTerminationProcesses',
+                         'ContractTerminationReconciliationVersions', 'ClientCaseDocuments'}.issubset(tables))
         for name in delta.keys() - {'columns', 'migrations'}:
             self.before['schemaObjects'].setdefault(name, [])
         schema = [self.before['schemaColumns'], self.before['schemaObjects']]

@@ -6,9 +6,9 @@
 ## Сводка
 
 - Разделов frontend: 56.
-- Backend-контроллеров: 163.
-- HTTP endpoints: 1075; с прямой тестовой связью: 788.
-- HTTP endpoints с точной ссылкой из документации: 290; критичных без такой ссылки: 586.
+- Backend-контроллеров: 164.
+- HTTP endpoints: 1077; с прямой тестовой связью: 790.
+- HTTP endpoints с точной ссылкой из документации: 290; критичных без такой ссылки: 588.
 - Критичных endpoints без прямой тестовой связи: 238.
 - Реальных HTML-форм: 28; с найденной тестовой связью: 21.
 - Фоновых сервисов: 37; с найденной тестовой связью: 29.
@@ -79,7 +79,7 @@
 
 | Компонент | Файл | Строка | Тест найден | Документация |
 | --- | --- | --- | --- | --- |
-| InvoiceModal | src/components/Accounts/InvoiceModal.tsx | 4748 | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/company-automatic-read-ownership-checkpoint-2026-10-31.md, docs/company-images-remaining-audit-2026-10-30.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/company-related-read-ownership-checkpoint-2026-10-31.md, docs/company-related-write-ownership-checkpoint-2026-10-31.md, docs/date-time-inventory.md, docs/development-performance-audit-2026-10-23.md, docs/development-test-acceleration-2026-10-21.md, docs/final-acceptance-2026-06-10.md, docs/financial-invoice-cancellation-current-state-2026-07-08.md, docs/full-project-audit-2026-06-10.md, docs/invoice-case-ownership-checkpoint-2026-10-31.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-company-roadmap-2026-10-14.md, docs/payplanner-financial-documents-roadmap-2026-10-14.md, docs/payplanner-work-order-2026-10-21.md |
+| InvoiceModal | src/components/Accounts/InvoiceModal.tsx | 4768 | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/company-automatic-read-ownership-checkpoint-2026-10-31.md, docs/company-images-remaining-audit-2026-10-30.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/company-related-read-ownership-checkpoint-2026-10-31.md, docs/company-related-write-ownership-checkpoint-2026-10-31.md, docs/date-time-inventory.md, docs/development-performance-audit-2026-10-23.md, docs/development-test-acceleration-2026-10-21.md, docs/final-acceptance-2026-06-10.md, docs/financial-invoice-cancellation-current-state-2026-07-08.md, docs/full-project-audit-2026-06-10.md, docs/invoice-case-ownership-checkpoint-2026-10-31.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-company-roadmap-2026-10-14.md, docs/payplanner-financial-documents-roadmap-2026-10-14.md, docs/payplanner-work-order-2026-10-21.md |
 | ActModal | src/components/Acts/ActModal.tsx | 1650 | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/company-related-write-ownership-checkpoint-2026-10-31.md, docs/date-time-inventory.md, docs/full-project-audit-2026-06-10.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-company-roadmap-2026-10-14.md, docs/payplanner-financial-documents-roadmap-2026-10-14.md |
 | Login | src/components/Auth/Login.tsx | 73 | да | docs/external-authentication-security-and-performance.md, docs/field-encryption-candidates.generated.md, docs/field-encryption-data-inventory-2026-07-30.md, docs/full-project-audit-2026-06-10.md |
 | Register | src/components/Auth/Register.tsx | 94 | да | docs/batch-operations-audit-coverage-2026-06-10.md, docs/company-finance-ownership-checkpoint-2026-10-31.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/date-time-inventory.md, docs/field-encryption-candidates.generated.md, docs/pay-33-36-implementation-log-2026-10-09.md, docs/payplanner-tax-roadmap-2026-10-14.md, docs/storage-resilience-runbook.md, docs/storage-s3-backup-audit-2026-09-22.md |
@@ -234,6 +234,7 @@
 | ContractsController | backend/Controllers/ContractsController.TerminationReconciliationSignatureException.cs | 2 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs | 4 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationRefund.cs | 2 | не задано | да |
+| ContractsController | backend/Controllers/ContractsController.TerminationRefundDetails.cs | 2 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationRefundOrder.cs | 1 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationRefundReconciliation.cs | 1 | не задано | да |
 | ContractsController | backend/Controllers/ContractsController.TerminationRemainderInvoice.cs | 1 | не задано | да |
@@ -856,7 +857,9 @@
 | GET | {id:int}/termination-reconciliation/versions/{versionId:guid}/pdf | ContractsController | DownloadTerminationReconciliationVersion | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs:174 | не задано | да | нет |
 | GET | {id:int}/termination-reconciliation/versions/{versionId:guid}/snapshot | ContractsController | GetTerminationReconciliationVersionSnapshot | backend/Controllers/ContractsController.TerminationReconciliationVersions.cs:185 | не задано | да | нет |
 | GET | {id:int}/termination-refund | ContractsController | GetTerminationRefund | backend/Controllers/ContractsController.TerminationRefund.cs:26 | не задано | да | нет |
-| POST | {id:int}/termination-refund | ContractsController | RequestRefundOnTermination | backend/Controllers/ContractsController.TerminationRefund.cs:81 | не задано | да | нет |
+| POST | {id:int}/termination-refund | ContractsController | RequestRefundOnTermination | backend/Controllers/ContractsController.TerminationRefund.cs:84 | не задано | да | нет |
+| POST | {id:int}/termination-refund/details | ContractsController | RequestRefundDetails | backend/Controllers/ContractsController.TerminationRefundDetails.cs:18 | не задано | да | нет |
+| POST | {id:int}/termination-refund/details/confirm | ContractsController | ConfirmRefundDetails | backend/Controllers/ContractsController.TerminationRefundDetails.cs:23 | не задано | да | нет |
 | POST | {id:int}/termination-refund/payment-order | ContractsController | RecordTerminationRefundPaymentOrder | backend/Controllers/ContractsController.TerminationRefundOrder.cs:17 | не задано | да | нет |
 | GET | {id:int}/termination-refund/reconciliation.pdf | ContractsController | DownloadTerminationRefundReconciliation | backend/Controllers/ContractsController.TerminationRefundReconciliation.cs:17 | не задано | да | нет |
 | POST | {id:int}/termination-debt/remainder-invoice | ContractsController | CreateTerminationRemainderInvoice | backend/Controllers/ContractsController.TerminationRemainderInvoice.cs:21 | не задано | да | нет |
@@ -1076,8 +1079,8 @@
 | GET | api/[controller]/{id:int}/image-print-defaults | InvoicesController | GetImagePrintDefaults | backend/Controllers/InvoicesController.cs:3475 | [Authorize] | да | нет |
 | GET | api/[controller]/{id:int}/document | InvoicesController | GetDocument | backend/Controllers/InvoicesController.cs:3501 | [Authorize] | да | нет |
 | POST | api/[controller]/{id:int}/print | InvoicesController | PreparePrintDocument | backend/Controllers/InvoicesController.cs:3513 | [Authorize] | да | docs/payplanner-company-roadmap-2026-10-14.md |
-| POST | api/[controller]/{id:int}/yandex-disk | InvoicesController | UploadDocumentToYandexDisk | backend/Controllers/InvoicesController.cs:3583 | [Authorize] | да | нет |
-| POST | api/[controller]/{id:int}/send-email | InvoicesController | SendInvoiceEmail | backend/Controllers/InvoicesController.cs:3735 | [Authorize] | да | нет |
+| POST | api/[controller]/{id:int}/yandex-disk | InvoicesController | UploadDocumentToYandexDisk | backend/Controllers/InvoicesController.cs:3585 | [Authorize] | да | нет |
+| POST | api/[controller]/{id:int}/send-email | InvoicesController | SendInvoiceEmail | backend/Controllers/InvoicesController.cs:3737 | [Authorize] | да | нет |
 | POST | api/storage/legacy-replicas | LegacyStorageMigrationController | Run | backend/Controllers/LegacyStorageMigrationController.cs:12 | [Authorize(Policy = "Admin")] | нет | docs/storage-resilience-runbook.md |
 | POST | api/legal-entities/clean/address | LegalEntitiesController | CleanAddress | backend/Controllers/LegalEntitiesController.cs:909 | [Authorize] | да | нет |
 | POST | api/legal-entities/clean/email | LegalEntitiesController | CleanEmail | backend/Controllers/LegalEntitiesController.cs:943 | [Authorize] | да | нет |

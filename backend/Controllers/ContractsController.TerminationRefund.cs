@@ -71,10 +71,13 @@ public partial class ContractsController
             var offer = new ContractTerminationRefundOfferDto(plan.Amount, plan.Act.VersionId,
                 plan.Act.SignatureExceptionId, earliest, accounts, accountants,
                 TerminationWorkProtector().Protect(TerminationRefundToken(draft, plan)), hasBalanceCredit, targets.Targets, targets.HasMore);
+            var request = await _db.ContractTerminationRefundDetailsRequests.AsNoTracking().Include(item => item.Task)
+                .SingleOrDefaultAsync(item => item.ProcessId == draft.Id, ct);
+            var detailsRequest = await ReadRefundDetailsAsync(id, request, plan, ct);
             await lease.CommitAsync(ct);
             return Ok(new ContractTerminationRefundDto(offer, null, accounts.Length == 0 || accountants.Length == 0
                 ? "Для возврата нужен доступный банковский счёт компании и бухгалтер с доступом к делу и платежам."
-                : "Подтвердите реквизиты получателя и назначьте возврат бухгалтеру."));
+                : "Подтвердите реквизиты получателя и назначьте возврат бухгалтеру.", detailsRequest));
         }, ct);
     }
 
@@ -169,6 +172,12 @@ public partial class ContractsController
                 || plan.Act.VersionId != request.ReconciliationVersionId || plan.Act.SignatureExceptionId != request.SignatureExceptionId)
                 return Conflict(new { message = RefundProofChanged });
             var financial = plan.Act.Financial;
+            var requestedDetails = await _db.ContractTerminationRefundDetailsRequests.AsNoTracking()
+                .Where(item => item.ProcessId == draft.Id && item.ReconciliationVersionId == plan.Act.VersionId
+                    && item.Task.Status != "cancelled").SingleOrDefaultAsync(ct);
+            if (requestedDetails is not null && (requestedDetails.ConfirmedDocumentId != details.Id
+                || requestedDetails.ConfirmedDocumentVersion != details.Version || details.CaseId != plan.Proof.CaseId))
+                return Conflict(new { message = RefundDetailsRequired });
             var detailsCase = await ReadWorkDisputeCaseAsync(contract, draft, details.CaseId, financial.ClientId, financial.LegalEntityId, ct);
             if (detailsCase is null) return Conflict(new { message = RefundDetailsRequired });
             if (!await RefundBankAccounts(money, financial.CompanyId).AnyAsync(item => item.Id == request.MoneyAccountId, ct))

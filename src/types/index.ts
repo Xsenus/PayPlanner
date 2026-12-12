@@ -4274,7 +4274,20 @@ export interface ContractTerminationRefundReceipt {
   paymentOrder?: ContractTerminationRefundOrder | null;
 }
 
+export interface ContractTerminationRefundDetails {
+  taskId: number;
+  caseId: number;
+  assignee: string;
+  dueAtUtc: string;
+  requestedAtUtc: string;
+  letter: string;
+  confirmation?: ContractTerminationConfirmation | null;
+  canConfirm: boolean;
+  suggestBalanceCredit: boolean;
+}
+
 export interface ContractTerminationRefund {
+  detailsRequest?: ContractTerminationRefundDetails | null;
   offer?: { amount: number; reconciliationVersionId: string; signatureExceptionId?: string | null; earliestDueDate: string;
     bankAccounts: ContractTerminationRefundOption[]; accountants: ContractTerminationRefundOption[]; version: string;
     hasBalanceCredit?: boolean; offsetTargets?: ContractTerminationOffsetTarget[]; hasMoreTargets?: boolean } | null;

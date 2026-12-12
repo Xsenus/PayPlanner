@@ -4267,6 +4267,18 @@ export class ApiService {
     });
   }
 
+  async requestRefundDetails(id: number, version: string, signal: AbortSignal) {
+    return this.request<import('../types').ContractTerminationRefundDetails>('/contracts/' + id + '/termination-refund/details', {
+      method: 'POST', body: JSON.stringify({ version }), signal, cache: 'no-store',
+    });
+  }
+
+  async confirmRefundDetails(id: number, input: { version: string; taskId: number; documentId: number; documentVersion: number }, signal: AbortSignal) {
+    return this.request<import('../types').ContractTerminationRefundDetails>('/contracts/' + id + '/termination-refund/details/confirm', {
+      method: 'POST', body: JSON.stringify(input), signal, cache: 'no-store',
+    });
+  }
+
   async requestContractTerminationRefund(id: number, input: import('../types').RequestContractTerminationRefund, signal: AbortSignal) {
     return this.request<import('../types').ContractTerminationRefundReceipt>('/contracts/' + id + '/termination-refund', {
       method: 'POST', body: JSON.stringify(input), signal, cache: 'no-store',

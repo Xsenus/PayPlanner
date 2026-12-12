@@ -20,3 +20,11 @@ public sealed record RecordTerminationRefundOrder(
     [property: Range(1, int.MaxValue)] int TaskId,
     [property: Required, MaxLength(32)] string Number,
     DateOnly OrderDate);
+
+public sealed record RequestTerminationRefundDetails([Required, MaxLength(1024)] string Version);
+
+public sealed record ConfirmTerminationRefundDetails(
+    [Required, MaxLength(1024)] string Version,
+    [Range(1, int.MaxValue)] int TaskId,
+    [Range(1, int.MaxValue)] int DocumentId,
+    [Range(1, int.MaxValue)] int DocumentVersion);

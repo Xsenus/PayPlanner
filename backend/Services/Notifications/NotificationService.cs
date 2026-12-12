@@ -6625,6 +6625,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         {
             "dailyOverdue" => $"Просрочена задача: {task.Title}",
             "atDue" => $"Наступил срок задачи: {task.Title}",
+            TerminationRefundControl.DetailsDueReminder => "Подтвердите реквизиты для возврата",
+            TerminationRefundControl.DetailsEscalationReminder => "Реквизиты для возврата ожидаются пять дней",
             TerminationRefundControl.RepeatReminder => "Повторное напоминание о просроченном возврате",
             TerminationRefundControl.EscalationReminder => "Просроченный возврат требует проверки руководителя",
             TerminationRefundControl.OrderEscalationReminder => "Просрочена подготовка платёжного поручения на возврат",
@@ -6657,6 +6659,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             "termination-act-signature-3d" => "Прошло 3 дня с отправки акта сверки при расторжении. Проверьте, ответил ли клиент.",
             "termination-act-signature-5d" => "Прошло 5 дней с отправки акта сверки при расторжении. Приложите полученный акт или запишите разногласия.",
             "termination-act-signature-7d" => "Прошло 7 дней с отправки акта сверки при расторжении. Уточните, получена ли подпись клиента.",
+            TerminationRefundControl.DetailsDueReminder => "Сохраните подтверждение в деле и выберите документ в карточке договора.",
+            TerminationRefundControl.DetailsEscalationReminder => "Проверьте запрос реквизитов клиента и уточните срок получения подтверждения.",
             TerminationRefundControl.RepeatReminder => "По истечении трёх дней после срока возврата списание не подтверждено. Проверьте платёж и банковскую выписку.",
             TerminationRefundControl.EscalationReminder => "Списание по возврату не подтверждено через семь дней после срока. Есть риск претензий клиента.",
             TerminationRefundControl.OrderEscalationReminder => "Поручение на возврат не зарегистрировано спустя два дня после срока. Проверьте задачу подготовки поручения.",

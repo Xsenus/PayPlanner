@@ -265,7 +265,7 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
 
     def test_case_workflow_admits_only_qualified_upgrade_from_installed_972(self):
         self.use_payment_reconciliation_baseline('deployment-baseline-case-workflow.json')
-        self.assertEqual(len(self.plan['expectedMigration'].split('+')), 4)
+        self.assertEqual(len(self.plan['expectedMigration'].split('+')), 5)
         self.assertEqual(len(self.plan['expectedReleaseSeeds']), 4)
         self.assertTrue(self.admission().stdout.startswith(self.revision+'|'+self.plan['previousRevision']+'|'))
         original = copy.deepcopy(self.plan)

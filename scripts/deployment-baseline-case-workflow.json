@@ -29,7 +29,7 @@
   "previousRevision": "dd15272c5011c3febeccaefe231ec457a24df665",
   "expectedPreviousApiSha256": "0466dc533e3b7cac7440a0be24619f552b12c426f0f6c81dd9e288b4e8819794",
   "expectedPreviousMigrationsSha256": "9a626c2e909637f6ce93f6216bd78c0caf5fa7a1831201c97bee211f8bbda1e0",
-  "expectedMigration": "20261202093137_AddSignatureSnapshotAttemptIndexPostgreSql+20261202173010_AddTaskDeletionSmsIntentsPostgreSql+20261202174510_AddCaseYandexFolderBindingsPostgreSql+20261212024300_AddManualCaseJournalsPostgreSql",
+  "expectedMigration": "20261202093137_AddSignatureSnapshotAttemptIndexPostgreSql+20261202173010_AddTaskDeletionSmsIntentsPostgreSql+20261202174510_AddCaseYandexFolderBindingsPostgreSql+20261212024300_AddManualCaseJournalsPostgreSql+20261212093228_AddTerminationRefundDetailsRequestsPostgreSql",
   "expectedAddedProtectedTables": [],
   "expectedBaselineMigrations": [
     "20260401081905_InitialPostgreSqlBaseline",
@@ -1371,7 +1371,7 @@
     }
   ],
   "expectedBaselineMigrationIdsSha256": "03adb4fc95dd6f072ef001a74b4058b22c2a3d3b6573a39302364c5117ed2e94",
-  "expectedReleaseCatalogSha256": "7ccc1bc65ce5c58ef014eba6488e021c287d2bf5e99bfc33586525bf8b731dc5",
+  "expectedReleaseCatalogSha256": "2b575205aeeb3827032eda62d0fcaf79e4f749907f4fedaf815d2ed08c0b5676",
   "expectedReleaseSeeds": [
     {
       "releaseId": "2026-12-12-payplanner-workflow",
@@ -1382,6 +1382,14 @@
       "isActive": true,
       "source": "agent",
       "items": [
+        {
+          "type": "new",
+          "text": "При расторжении договора можно назначить задачу на получение реквизитов для возврата. Исполнитель подтверждает их документом из дела. Если через пять дней подтверждения нет, задача передаётся руководителю при наличии доступа."
+        },
+        {
+          "type": "fixed",
+          "text": "При печати счёта открывается его PDF с тем же оформлением, что и при скачивании."
+        },
         {
           "type": "new",
           "text": "В карточке дела можно привязать папку Яндекс.Диска. Сотрудникам с доступом к делу доступны документы из этой папки. На архивном диске они открываются только для чтения."
