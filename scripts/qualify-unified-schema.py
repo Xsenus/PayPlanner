@@ -1,4 +1,4 @@
-import ast
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
+from unittest.mock import patch
 
 evidence_dir = Path(sys.argv[1])
 scripts = Path(__file__).resolve().parent
@@ -36,37 +38,46 @@ def apply(root):
     ], check=True, cwd=root)
 
 
-def measure():
-    # Reuse the production schema queries without accessing production.
-    program = ast.parse(proof_path.read_text(encoding="utf-8"))
-    main = next(node for node in program.body if isinstance(node, ast.FunctionDef) and node.name == "main")
-    results = {"schemaObjects": {}}
-    for statement in main.body:
-        if not isinstance(statement, ast.Assign) or len(statement.targets) != 1:
-            continue
-        target = statement.targets[0]
-        if isinstance(target, ast.Name) and target.id in ("schema_columns", "migration_rows"):
-            key = {"schema_columns": "schemaColumns", "migration_rows": "migrationRows"}[target.id]
-            results[key] = query(ast.literal_eval(statement.value.args[0]))
-        elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) and target.value.id == "schema_objects":
-            results["schemaObjects"][ast.literal_eval(target.slice)] = query(ast.literal_eval(statement.value.args[0]))
-    assert set(results["schemaObjects"]) == {
+def measure(name, prior=None):
+    # Exercise the same read-only projections as the installer. Route only
+    # the fixed psql invocation to the isolated PostgreSQL service.
+    def run(command, **options):
+        assert command[:5] == ["sudo", "-n", "-u", "postgres", "psql"]
+        assert command[-2:] == ["-d", "payplanner"]
+        assert options["input"].startswith("BEGIN READ ONLY;")
+        return subprocess.run(psql, **options)
+
+    path = evidence_dir / (name + ".private.json")
+    args = [str(proof_path), str(path)]
+    if prior:
+        args.append(str(evidence_dir / (prior + ".private.json")))
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(patch.object(proof, "subprocess", SimpleNamespace(run=run)))
+        stack.enter_context(patch.object(sys, "argv", args))
+        stack.enter_context(patch.dict(os.environ, PAYPLANNER_DEPLOY_SOURCE_REVISION=baseline["previousRevision"]))
+        proof.main()
+    result = proof.read_json(path)
+    assert set(result["projectionColumns"]) == set(baseline["expectedProtectedTables"])
+    assert set(result["schemaObjects"]) == {
         "relations", "constraints", "indexes", "triggers", "routines", "sequences", "policies", "types",
     }
-    return results
+    return result
 
 
 server_version = query("SELECT to_json(current_setting('server_version_num'));")[0]
 assert server_version == "180006"
 apply(Path(os.environ["SCHEMA_INSTALLED"]))
-before = measure()
+before = measure("before")
 assert [row["MigrationId"] for row in before["migrationRows"]] == baseline["expectedBaselineMigrations"]
 assert len(before["migrationRows"]) == 267
 apply(scripts.parent)
-after = measure()
+after = measure("after", "before")
 assert len(after["migrationRows"]) == 271
 apply(scripts.parent)
-assert measure() == after, "Repeated migration must be a no-op"
+repeated = measure("repeated", "before")
+assert {k: v for k, v in repeated.items() if k != "utc"} == {
+    k: v for k, v in after.items() if k != "utc"
+}, "Repeated migration must be a no-op"
 delta = {
     "columns": proof.exact_delta(before["schemaColumns"], after["schemaColumns"]),
     "migrations": proof.exact_delta(before["migrationRows"], after["migrationRows"]),
@@ -93,7 +104,14 @@ assert migration_ids == [
 ]
 assert all(not change["removed"] for change in delta.values()), "Upgrade must be additive"
 delta_sha = hashlib.sha256(proof.canonical(delta).encode()).hexdigest()
-proof.compare_payment_attempt_schema(before, after, delta_sha)
+plan = proof.read_json(scripts / "deployment-baseline-case-workflow.json")
+assert proof.validate_candidate_plan(plan) == migration_ids
+review = proof.reviewed_unified(plan["expectedMigration"])
+assert review["schemaDeltaSha256"] == delta_sha
+proof.compare_payment_attempt_schema(before, after, review["schemaDeltaSha256"])
+proof.compare_unified_rows(before, after, delta, True)
+for key in ("fingerprints", "chatFingerprints", "supplementalFingerprints", "releaseRows", "releaseItems", "releaseSeen"):
+    assert before[key] == after[key], "Unexpected mutation in " + key
 summary = {
     "postgresVersion": server_version,
     "revision": os.environ["GITHUB_SHA"],

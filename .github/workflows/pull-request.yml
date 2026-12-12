@@ -18,10 +18,14 @@ jobs:
     name: Hosted release verification
     uses: ./.github/workflows/release-checks.yml
 
+  schema:
+    name: PostgreSQL upgrade
+    uses: ./.github/workflows/unified-schema-qualification.yml
+
   gate:
     name: PayPlanner PR Gate
     if: ${{ always() }}
-    needs: [hosted]
+    needs: [hosted, schema]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -29,9 +33,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HOSTED_RESULT: ${{ needs.hosted.result }}
+          SCHEMA_RESULT: ${{ needs.schema.result }}
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$SCHEMA_RESULT" != success ]]; then
+            echo "::error::Schema verification ended with $SCHEMA_RESULT"
+            exit 1
+          fi
           if [[ "$HOSTED_RESULT" != success ]]; then
             echo "::error::Hosted release verification ended with $HOSTED_RESULT"
             exit 1
@@ -51,6 +60,7 @@ jobs:
               *(f'Backend shard {n} / shard' for n in range(16)),
           ]
           required = Counter('Hosted release verification / ' + name for name in names)
+          required['PostgreSQL upgrade / review-schema'] = 1
           with open(sys.argv[1], encoding='utf-8') as stream:
               jobs = [job for page in json.load(stream) for job in page['jobs']
                       if job['name'] != 'PayPlanner PR Gate']

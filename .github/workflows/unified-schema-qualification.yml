@@ -3,6 +3,7 @@ on:
   push:
     branches: [codex/payplanner-schema-20261212]
   workflow_dispatch: {}
+  workflow_call: {}
 permissions:
   contents: read
 jobs:
