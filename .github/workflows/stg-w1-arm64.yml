@@ -2,7 +2,7 @@ name: STG-W1 Linux ARM64
 
 on:
   push:
-    branches: [feature/ci-stg-w1-document-list-timeout]
+    branches: [feature/ci-stg-w1-document-list-timeout, feature/ci-stg-w1-published-document-list]
     paths:
       - '.github/workflows/stg-w1-arm64.yml'
       - 'backend/**'
