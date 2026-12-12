@@ -56,6 +56,38 @@ public sealed class ExternalCalendarSyncCoordinator : IExternalCalendarSyncCoord
         }
     }
 
+    public async Task<IReadOnlyList<CalendarTaskDispatchFailure>> DispatchTaskForConnectedUsersAsync(
+        int taskId, string sourceProvider, CancellationToken cancellationToken = default)
+    {
+        var failures = new List<CalendarTaskDispatchFailure>(2);
+        if (!string.Equals(sourceProvider, GoogleProvider, StringComparison.Ordinal)
+            && _serviceProvider.GetService<IGoogleCalendarSyncService>() is { } google)
+        {
+            await DispatchAsync(GoogleProvider, () => google.DispatchTaskForConnectedUsersAsync(taskId, cancellationToken));
+        }
+        if (!string.Equals(sourceProvider, YandexProvider, StringComparison.Ordinal)
+            && _serviceProvider.GetService<IYandexCalendarSyncService>() is { } yandex)
+        {
+            await DispatchAsync(YandexProvider, () => yandex.DispatchTaskForConnectedUsersAsync(taskId, cancellationToken));
+        }
+        return failures;
+
+        async Task DispatchAsync(string provider, Func<Task<CalendarTaskDispatchFailureKind?>> action)
+        {
+            CalendarTaskDispatchFailureKind? kind;
+            try
+            {
+                kind = await action();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                kind = ex is OperationCanceledException ? CalendarTaskDispatchFailureKind.Temporary : CalendarTaskDispatchFailure.Classify(ex);
+                _logger.LogWarning(ex, "{ProviderName} task propagation failed for task {TaskId}", provider, taskId);
+            }
+            if (kind.HasValue) failures.Add(new(provider, kind.Value));
+        }
+    }
+
     public async Task DeleteTaskForConnectedUsersAsync(int taskId, string sourceProvider = CrmProvider, CancellationToken cancellationToken = default)
     {
         var failures = new List<string>();
