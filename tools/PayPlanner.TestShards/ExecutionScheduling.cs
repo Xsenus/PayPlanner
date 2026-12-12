@@ -6,6 +6,8 @@ namespace PayPlanner.TestShards;
 public sealed record ExecutionProfile(int SchemaVersion, long FastThresholdTicks, int BatchCount,
     string[] ExclusiveClasses, string[] ExclusiveMethods, string[] ReviewedMethods)
 {
+    public const int LaneBalancedVersion = 2;
+
     public static ExecutionProfile Bounded() => new(1, TimeSpan.TicksPerSecond, 4,
         Names("DatabaseBackupPostgreSqlCancellationTests", "DatabaseBackupSnapshotSessionTests",
             "DatabaseRestoreDrillEndToEndPostgreSqlTests", "DatabaseRestoreManagedReplicasTests",
@@ -70,7 +72,7 @@ public static class ExecutionScheduling
 
     public static void Validate(ExecutionProfile profile)
     {
-        ShardPlan.Require(profile.SchemaVersion == 1 && profile.FastThresholdTicks == TimeSpan.TicksPerSecond
+        ShardPlan.Require(profile.SchemaVersion is 1 or ExecutionProfile.LaneBalancedVersion && profile.FastThresholdTicks == TimeSpan.TicksPerSecond
             && profile.BatchCount == 4, "Unsupported bounded execution profile.");
         foreach (var names in new[] { profile.ExclusiveClasses, profile.ExclusiveMethods, profile.ReviewedMethods })
             ShardPlan.Require(names is not null && names.SequenceEqual(names.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
@@ -81,12 +83,7 @@ public static class ExecutionScheduling
     public static string Lane(TestPlan plan, string method)
     {
         var profile = plan.Execution ?? throw new InvalidDataException("A bounded execution profile is required.");
-        var className = method[..method.LastIndexOf('.')];
-        if (!profile.ReviewedMethods.Contains(method, StringComparer.Ordinal)
-            || profile.ExclusiveClasses.Contains(className, StringComparer.Ordinal)
-            || profile.ExclusiveMethods.Contains(method, StringComparer.Ordinal)) return "exclusive";
-        var timing = plan.Timings?.FirstOrDefault(row => row.FullyQualifiedName == method);
-        return timing is not null && timing.AverageTicks < profile.FastThresholdTicks ? "fast" : "heavy";
+        return CreateLaneSelector(profile, TimingEstimates(plan))(method);
     }
 
     internal static Func<string, bool> CreateExclusiveClassifier(ExecutionProfile profile)
@@ -97,6 +94,17 @@ public static class ExecutionScheduling
         return method => !reviewed.Contains(method) || classes.Contains(method[..method.LastIndexOf('.')]) || methods.Contains(method);
     }
 
+    internal static Func<string, string> CreateLaneSelector(ExecutionProfile profile, IReadOnlyDictionary<string, long> estimates)
+    {
+        var isExclusive = CreateExclusiveClassifier(profile);
+        return method => isExclusive(method) ? "exclusive"
+            : estimates.TryGetValue(method, out var duration) && duration < profile.FastThresholdTicks ? "fast" : "heavy";
+    }
+
+    private static Dictionary<string, long> TimingEstimates(TestPlan plan) =>
+        plan.Timings?.ToDictionary(row => row.FullyQualifiedName, row => row.AverageTicks, StringComparer.Ordinal)
+        ?? new(StringComparer.Ordinal);
+
     public static ExecutionBatch[] Batches(TestPlan plan, int shard, string suite = "all", int? batchCount = null)
     {
         ShardPlan.Require(shard >= 0 && shard < plan.ShardCount, "Invalid shard index.");
@@ -105,14 +113,11 @@ public static class ExecutionScheduling
         Validate(profile);
         var partitions = batchCount ?? profile.BatchCount;
         ShardPlan.Require(partitions is 1 or 2 or 4 && partitions <= profile.BatchCount, "Unsupported execution partition count.");
-        var estimates = plan.Timings?.ToDictionary(row => row.FullyQualifiedName, row => row.AverageTicks, StringComparer.Ordinal)
-            ?? new Dictionary<string, long>(StringComparer.Ordinal);
+        var estimates = TimingEstimates(plan);
         var fallback = estimates.Count == 0 ? TimeSpan.TicksPerSecond : estimates.Values.Order().ElementAt(estimates.Count / 2);
-        var isExclusive = CreateExclusiveClassifier(profile);
-        string GroupLane(string method) => isExclusive(method) ? "exclusive"
-            : estimates.TryGetValue(method, out var duration) && duration < profile.FastThresholdTicks ? "fast" : "heavy";
+        var groupLane = CreateLaneSelector(profile, estimates);
         var groups = plan.Cases.Where(row => row.Shard == shard).GroupBy(row => row.FullyQualifiedName, StringComparer.Ordinal)
-            .SelectMany(group => group.Key == SplitBankScopeTheory && GroupLane(group.Key) != "exclusive"
+            .SelectMany(group => group.Key == SplitBankScopeTheory && groupLane(group.Key) != "exclusive"
                 ? group.GroupBy(row => row.DisplayName, StringComparer.OrdinalIgnoreCase)
                     .Select(part => (Method: group.Key, Identity: part.Key, Cases: part.ToArray()))
                 : new[] { (Method: group.Key, Identity: "", Cases: group.ToArray()) }).ToArray();
@@ -121,7 +126,7 @@ public static class ExecutionScheduling
         {
             if (suite == "fast" && lane != "fast" || suite == "heavy" && lane == "fast") continue;
             decimal Weight((string Method, string Identity, PlannedCase[] Cases) group) => (decimal)estimates.GetValueOrDefault(group.Method, fallback) * group.Cases.Length;
-            var selected = groups.Where(group => GroupLane(group.Method) == lane).OrderByDescending(Weight)
+            var selected = groups.Where(group => groupLane(group.Method) == lane).OrderByDescending(Weight)
                 .ThenBy(group => group.Method, StringComparer.Ordinal).ThenBy(group => group.Identity, StringComparer.Ordinal).ToArray();
             // Partition exclusive work even on a one-worker host. Each part
             // keeps its own native result; the scheduler still admits only one
