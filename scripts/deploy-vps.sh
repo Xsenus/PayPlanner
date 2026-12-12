@@ -74,6 +74,8 @@ if current_baseline:
     if isinstance(c['expectedMigration'],str) and c['expectedMigration'].startswith('20261130180407_AddContractTerminationProcessesPostgreSql+'):
         baseline_hash='df5a49296dcd7c017a2993d1b55f9d6e502ba68e7c7bc3781291328005858b85' if c['expectedMigration'].endswith('+20261203153001_AddTaskObserverSubscriptionsPostgres') else '61f67ba93a32e57debe9dd873c0ca78ccb744f09c2e3687642981f060db14951'
         accepted_baselines={'0132ebfd3a296dce168756cf5735f2a25a500d3c':baseline_hash}
+    if isinstance(c['expectedMigration'],str) and c['expectedMigration'].startswith('20261202093137_AddSignatureSnapshotAttemptIndexPostgreSql+'):
+        accepted_baselines={'dd15272c5011c3febeccaefe231ec457a24df665':'26bad31dca87e7b8493fedb73f8f1511f6301019a5418fb3fc25766f4920082c'}
     need(old in accepted_baselines and hashlib.sha256(baseline_bytes).hexdigest()==accepted_baselines[old],
         'Reassess changed production baseline')
 need(re.fullmatch('[0-9]{8}T[0-9]{6}Z',c['backupUtc'] or ''),'Explicit backup identity required')
@@ -414,6 +416,9 @@ if [[ "$PHASE" == backup ]]; then
   fi
   if [[ -f "$HERE/deploy-andrey-review.json" ]]; then
     cp -a "$HERE/deploy-andrey-review.json" "$HERE/deploy-andrey-delta.json" "$BACKUP/"
+  fi
+  if [[ -f "$HERE/deploy-case-workflow-review.json" ]]; then
+    cp -a "$HERE/deploy-case-workflow-review.json" "$HERE/deploy-case-workflow-delta.json" "$BACKUP/"
   fi
   CHECKPOINT=systemd-inputs
   systemctl show "$SERVICE" -p FragmentPath -p DropInPaths -p EnvironmentFiles > "$BACKUP/unit-inputs.private.txt"

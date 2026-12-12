@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "migrationIds": [
+    "20261202093137_AddSignatureSnapshotAttemptIndexPostgreSql",
+    "20261202173010_AddTaskDeletionSmsIntentsPostgreSql",
+    "20261202174510_AddCaseYandexFolderBindingsPostgreSql",
+    "20261212024300_AddManualCaseJournalsPostgreSql"
+  ],
+  "schemaDeltaSha256": "d3fa3bc57e4514c06942cb898676038cc9a611680e1e742a8eaa1f070531a819",
+  "schemaDeltaFileSha256": "80d040e5b00ac009c438d73b7ff61cd73117f81627c08f55835ca01405659ec5",
+  "baselineCanonicalSha256": "26bad31dca87e7b8493fedb73f8f1511f6301019a5418fb3fc25766f4920082c",
+  "baselineUtf8CanonicalSha256": "b92123a2fbeb6a443c52f59cca37350ce1952ad50dc336dec16f0d12368a1b70",
+  "migrationSourceFiles": {
+    "backend/Data/PaymentContext.cs": "18dd6ebe75e061037c368dd3df6c30bb9b3909d684376e6946ac2940a824d295",
+    "backend/Models/CaseJournalEntry.cs": "012c87c553762330768a614e8f57f19af303aa6945367c8e25b43c80632d6104",
+    "backend/Models/CaseYandexFolderBinding.cs": "cc7dd049c5e6db6509a9f0699f8dbe3bd0879ff6f34924c6b77510f096eddd8a",
+    "backend/Models/ClientCase.cs": "0ae639db9a7b66ba3a8cc302950297dfbd866fcf01c82eab7244a8f599e5dbd0",
+    "backend/Models/StorageCatalogModels.cs": "7a9d932b381582f4aacef9afea1e752feef627aaee6dfc9b95b5c0acfbbc2c6d",
+    "backend/Models/TaskDeletionSmsIntent.cs": "ef4e7708056a88730f998b11870cb150105b8d1948425dcdc3d6c25432d27136",
+    "backend/PayPlanner.Api.Migrations/Migrations/20261202093129_AddSignatureSnapshotAttemptIndex.cs": "248b2970d6598ea8fbce5ba208c830896b3034e4220a26d7e4a4686a6565384c",
+    "backend/PayPlanner.Api.Migrations/Migrations/20261202173000_AddTaskDeletionSmsIntents.cs": "de36dc58f547af344fd77140e84bf02f0cc925b41505d3cdfb91eb345ad8aaae",
+    "backend/PayPlanner.Api.Migrations/Migrations/20261202174500_AddCaseYandexFolderBindings.cs": "d1c5f902ddcdc2127bb85572b91643ea2691614f302b2c172bc58fc6a5ff6114",
+    "backend/PayPlanner.Api.Migrations/Migrations/20261212024253_AddManualCaseJournals.cs": "eb5df79702dcc71d6369c3855825d4e292bff32cd9eb105b0bd709d6b3d1e8f3",
+    "backend/PayPlanner.Api.Migrations/Migrations/PaymentContextModelSnapshot.cs": "0e674341e742c76ff780e95ec9cd93f9cc289eb764db1097efd03fa97f8f3333",
+    "backend/PayPlanner.Api.Migrations/Migrations/PostgreSql/20261202093137_AddSignatureSnapshotAttemptIndexPostgreSql.cs": "5d43c2cd105bad621998564f226f895e63ec3c8b154d991ced960b4c5c8594c4",
+    "backend/PayPlanner.Api.Migrations/Migrations/PostgreSql/20261202173010_AddTaskDeletionSmsIntentsPostgreSql.cs": "eae00d7f02fc5df3fe5f553b8fb19a97c4540cad723233d3ed6800b5d0664ae5",
+    "backend/PayPlanner.Api.Migrations/Migrations/PostgreSql/20261202174510_AddCaseYandexFolderBindingsPostgreSql.cs": "90e0523cbfbead85401e8c57b8d101f33285967bf566a20b46d506564421f13d",
+    "backend/PayPlanner.Api.Migrations/Migrations/PostgreSql/20261212024300_AddManualCaseJournalsPostgreSql.cs": "fc379b4a94b190846ba006246ae415a3607582005219898cc7962692a7117880",
+    "backend/PayPlanner.Api.Migrations/Migrations/PostgreSql/PostgreSqlPaymentContextModelSnapshot.cs": "5e1139b22428e0b06a5b8e1c07b324229ba1dc49468954f3b3bbcd6b9e95921c"
+  },
+  "qualificationRun": 48954112170,
+  "qualificationRevision": "1754bc3b1865722b8db51f3f612d073477c697cf",
+  "postgresVersion": "180006"
+}

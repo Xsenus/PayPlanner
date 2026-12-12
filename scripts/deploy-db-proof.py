@@ -15,6 +15,13 @@ ANDREY_REVIEW_SHA256='53a0947304176aebb049b8b87f200d5425635a4a435357d246747c3ca9
 ANDREY_LAST_MIGRATION='20261203153001_AddTaskObserverSubscriptionsPostgres'
 ANDREY_POSTGRES18_DELTA_SHA256='f9a33d0fc8e7036e86420a6f7342d21620581d9d3e642044db559c81725461c7'
 ANDREY_INSTALLED_REVISION='0ebcb3ca06ef55dcc81df6cf7d9b1d8701c15c60'
+CASE_WORKFLOW_REVISION='dd15272c5011c3febeccaefe231ec457a24df665'
+CASE_WORKFLOW_REVIEW_SHA256='f2334722d535c79115e0ba55d1a44c14768474752ee5f5e0174223a7c8e8f9b7'
+CASE_WORKFLOW_MIGRATIONS='+'.join([
+ '20261202093137_AddSignatureSnapshotAttemptIndexPostgreSql',
+ '20261202173010_AddTaskDeletionSmsIntentsPostgreSql',
+ '20261202174510_AddCaseYandexFolderBindingsPostgreSql',
+ '20261212024300_AddManualCaseJournalsPostgreSql'])
 ANDREY_INSTALLED_BASELINE_SHA256={
  ANDREY_INSTALLED_REVISION:'86f9fa9d19c39a372a45a608fe1ed8493189b95e5adccf0d1d4742c5536d3c0d',
  'cb0acfda16708b0077b5d7bb0b0ab3dbe3f4dc66':'a5175e1b0ead3e9b829fc66a1055a3516d4a2840acae583cc244af40e13a9c2e',
@@ -75,24 +82,29 @@ def reviewed_act_annual():
  return review
 
 def is_unified_migration_list(value):
- return isinstance(value,str) and value.startswith(UNIFIED_FIRST_MIGRATION+'+')
+ return value==CASE_WORKFLOW_MIGRATIONS or (isinstance(value,str) and value.startswith(UNIFIED_FIRST_MIGRATION+'+'))
 
 def is_andrey_review(value):
  return isinstance(value,str) and value.endswith('+'+ANDREY_LAST_MIGRATION)
 
 def reviewed_unified(value=None):
  andrey=is_andrey_review(value)
- profile='andrey' if andrey else 'unified'
+ workflow=value==CASE_WORKFLOW_MIGRATIONS
+ profile='case-workflow' if workflow else 'andrey' if andrey else 'unified'
  review=read_json(pathlib.Path(__file__).with_name(f'deploy-{profile}-review.json'))
- pinned=ANDREY_REVIEW_SHA256 if andrey else UNIFIED_REVIEW_SHA256
+ pinned=CASE_WORKFLOW_REVIEW_SHA256 if workflow else ANDREY_REVIEW_SHA256 if andrey else UNIFIED_REVIEW_SHA256
  need(hashlib.sha256(canonical(review).encode()).hexdigest()==pinned,'Reviewed unified admission changed')
  ids=review['migrationIds']
- need(review['schemaVersion']==1 and ids==sorted(set(ids)) and len(ids)==(39 if andrey else 37)
-      and ids[0]==UNIFIED_FIRST_MIGRATION,'Exact reviewed unified migration set required')
+ need(review['schemaVersion']==1 and ids==sorted(set(ids)),'Exact reviewed unified migration set required')
+ if workflow:
+  need('+'.join(ids)==CASE_WORKFLOW_MIGRATIONS,'Exact case workflow migrations required')
+ else:
+  need(len(ids)==(39 if andrey else 37) and ids[0]==UNIFIED_FIRST_MIGRATION,'Exact reviewed unified migration set required')
  return review
 
 def reviewed_unified_delta(review):
  profile='andrey' if review['migrationIds'][-1]==ANDREY_LAST_MIGRATION else 'unified'
+ if '+'.join(review['migrationIds'])==CASE_WORKFLOW_MIGRATIONS:profile='case-workflow'
  delta=read_json(pathlib.Path(__file__).with_name(f'deploy-{profile}-delta.json'))
  need(hashlib.sha256(canonical(delta).encode()).hexdigest()==review['schemaDeltaSha256'],'Reviewed unified schema fixture changed')
  return delta
@@ -111,7 +123,7 @@ def reviewed_migration_ids(value):
  return ids
 
 def validate_candidate_plan(plan):
- if plan.get('previousRevision') in ANDREY_INSTALLED_BASELINE_SHA256:
+ if plan.get('previousRevision') in ANDREY_INSTALLED_BASELINE_SHA256 and plan['expectedMigration']!=CASE_WORKFLOW_MIGRATIONS:
   baseline={key:plan[key] for key in BASELINE_KEYS}
   need(hashlib.sha256(canonical(baseline).encode()).hexdigest()==ANDREY_INSTALLED_BASELINE_SHA256[plan['previousRevision']],
        'Reviewed installed Andrey baseline differs')
@@ -121,6 +133,9 @@ def validate_candidate_plan(plan):
  ids=reviewed_migration_ids(plan['expectedMigration'])
  if is_unified_migration_list(plan['expectedMigration']):
   review=reviewed_unified(plan['expectedMigration'])
+  if plan['expectedMigration']==CASE_WORKFLOW_MIGRATIONS:
+   need(plan.get('previousRevision')==CASE_WORKFLOW_REVISION,'Unexpected case workflow source revision')
+   reviewed_unified_delta(reviewed_unified('+'+ANDREY_LAST_MIGRATION))
   baseline={key:plan[key] for key in BASELINE_KEYS}
   need(hashlib.sha256(canonical(baseline).encode()).hexdigest()==review['baselineCanonicalSha256'],
        'Reviewed unified baseline differs')
@@ -240,6 +255,11 @@ def unified_new_tables(delta):
                and row['name'] not in {old['name'] for old in delta['relations']['removed']})
 
 def unified_existing_tables(delta):
+ if [row['MigrationId'] for row in delta.get('migrations',{}).get('added',[])]==CASE_WORKFLOW_MIGRATIONS.split('+'):
+  installed=reviewed_unified_delta(reviewed_unified('+'+ANDREY_LAST_MIGRATION))
+  # Preserve every previously protected row, including the 1.14.965 additions.
+  return sorted(set(unified_existing_tables(installed)+unified_new_tables(installed)+
+                    ['StorageCapacityReservations','ClientCases','ClientCaseDocuments']))
  andrey=any(row['MigrationId']==ANDREY_LAST_MIGRATION for row in delta.get('migrations',{}).get('added',[]))
  return UNIFIED_EXISTING_TABLES+ANDREY_EXTRA_TABLES if andrey else UNIFIED_EXISTING_TABLES
 
@@ -351,8 +371,9 @@ def compare(plan_path,a_path,b_path,phase):
  need(a.get('serverVersionNum')==b.get('serverVersionNum'),'PostgreSQL version changed during delivery')
  if andrey_installed:
   validate_installed_andrey_source(a)
-  delta=reviewed_unified_delta(reviewed_unified('+'+ANDREY_LAST_MIGRATION))
-  compare_unified_fingerprints(a,b,sorted(set(unified_existing_tables(delta)+unified_new_tables(delta))))
+  if plan['expectedMigration']!=CASE_WORKFLOW_MIGRATIONS:
+   delta=reviewed_unified_delta(reviewed_unified('+'+ANDREY_LAST_MIGRATION))
+   compare_unified_fingerprints(a,b,sorted(set(unified_existing_tables(delta)+unified_new_tables(delta))))
  need(a['fingerprints']==b['fingerprints'],'Protected rows/counts/all-column contents changed')
  need(a['projectionColumns']==b['projectionColumns'],'Pinned all-column projection changed')
  migrated=phase=='startup' and bool(admitted_ids)
@@ -442,13 +463,16 @@ def main():
  unified_columns,unified_counts,unified_table_counts={},{},{}
  if andrey_installed or pathlib.Path(__file__).with_name('deploy-unified-review.json').is_file():
   profile='+'+ANDREY_LAST_MIGRATION if pathlib.Path(__file__).with_name('deploy-andrey-review.json').is_file() else None
-  delta=reviewed_unified_delta(reviewed_unified(profile))
+  workflow=(os.environ.get('PAYPLANNER_DEPLOY_SOURCE_REVISION')==CASE_WORKFLOW_REVISION
+            and pathlib.Path(__file__).with_name('deploy-case-workflow-review.json').is_file())
+  installed_delta=reviewed_unified_delta(reviewed_unified(profile))
+  delta=reviewed_unified_delta(reviewed_unified(CASE_WORKFLOW_MIGRATIONS)) if workflow else installed_delta
   # The original 16-table scope stays exact. The newly linked task tables
   # have their own complete empty-data proof at the startup boundary.
   known_new_tables=unified_new_tables(delta)
-  tables=sorted(set(tables)-set(known_new_tables))
+  tables=sorted(set(tables)-set(known_new_tables)-set(unified_new_tables(installed_delta)))
   unified_tables=unified_existing_tables(delta)
-  if andrey_installed:unified_tables=sorted(set(unified_tables+known_new_tables))
+  if andrey_installed and not workflow:unified_tables=sorted(set(unified_tables+known_new_tables))
   for table in unified_tables:
    observed=[column['name'] for column in schema_columns if column['table']==table]
    unified_columns[table]=observed if baseline is None else baseline['unifiedProjectionColumns'][table]

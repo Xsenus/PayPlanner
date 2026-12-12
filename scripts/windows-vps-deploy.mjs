@@ -7,7 +7,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { createGunzip } from 'node:zlib';
-import { createPlan, fileHash, isAndreyInstalledRevision, qualifiedContext } from './prepare-deployment-plan.mjs';
+import { caseWorkflowFirstMigration, createPlan, fileHash, isAndreyInstalledRevision, qualifiedContext } from './prepare-deployment-plan.mjs';
 import { contextFromEnvironment, validateInspection, windowsAdapter } from './xsenus-artifact-store.mjs';
 
 export const linuxFiles = Object.freeze([
@@ -25,6 +25,7 @@ export const linuxFiles = Object.freeze([
   'deployment-baseline-1.14.969-installed.json',
   'deployment-baseline-1.14.970-installed.json', 'deployment-baseline-1.14.971-installed.json', 'deployment-baseline-1.14.972-installed.json',
   'deploy-andrey-review.json', 'deploy-andrey-delta.json',
+  'deployment-baseline-case-workflow.json', 'deploy-case-workflow-review.json', 'deploy-case-workflow-delta.json',
   'deploy-stopped-archive.py', 'deploy-stopped-archive.test.py',
   'deploy-history-source-proof.py', 'deploy-stopped-source-proof.py',
   'deploy-vps.sh', 'deploy-vps-admission.test.py',
@@ -297,6 +298,9 @@ export async function deploy(config, options = {}) {
       if (isAndreyInstalledRevision(prepared.plan.previousRevision) ||
           prepared.plan.expectedMigration?.endsWith('+20261203153001_AddTaskObserverSubscriptionsPostgres')) {
         controlFiles.push('deploy-andrey-review.json', 'deploy-andrey-delta.json');
+      }
+      if (prepared.plan.expectedMigration?.startsWith(caseWorkflowFirstMigration + '+')) {
+        controlFiles.push('deploy-case-workflow-review.json', 'deploy-case-workflow-delta.json');
       }
       for (const name of controlFiles) writeFileSync(join(directory, name), content.get(join(config.root, 'scripts', name)), { flag: 'wx' });
       for (const [name, bytes] of [['ci-qualification.json', prepared.qualificationRaw], ['history-manifest.json', prepared.historyManifestRaw], ['history-offsite-verified.json', prepared.historyRaw]]) {

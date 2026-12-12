@@ -991,6 +991,69 @@ class InstalledAndreyTests(unittest.TestCase):
     def test_release_972_preserves_the_installed_971_scope_and_allows_only_its_seed(self):
         self.check_reviewed_release_seed('1.14.971', '2026-12-07-invoice-installment-task-actions', '1.14.972', 4)
 
+    def test_case_workflow_checks_full_upgrade_and_rejects_data_or_schema_drift(self):
+        self.plan = proof.read_json(Path(__file__).with_name('deployment-baseline-case-workflow.json'))
+        ids = proof.validate_candidate_plan(self.plan)
+        self.assertEqual(ids, proof.CASE_WORKFLOW_MIGRATIONS.split('+'))
+        delta = proof.reviewed_unified_delta(proof.reviewed_unified(self.plan['expectedMigration']))
+        self.assertFalse(any(change['removed'] for change in delta.values()))
+        tables = proof.unified_existing_tables(delta)
+        self.assertTrue(set(self.before['unifiedProjectionColumns']).issubset(tables))
+        for table in set(tables) - set(self.before['unifiedProjectionColumns']):
+            self.before['unifiedProjectionColumns'][table] = ['Id']
+            self.before['unifiedFingerprints'].append(dict(table=table, count=1, hash='e'*32))
+            self.before['schemaColumns'].append(dict(table=table, name='Id'))
+        self.assertEqual(proof.unified_added_columns(delta),
+                         [('StorageCapacityReservations', 'SignatureSnapshotAttemptHash')])
+        self.before['unifiedNewColumnCounts'] = {'StorageCapacityReservations.SignatureSnapshotAttemptHash': None}
+        self.before['unifiedNewTableCounts'] = dict.fromkeys(proof.unified_new_tables(delta))
+        self.assertEqual(set(self.before['unifiedNewTableCounts']),
+                         {'CaseJournalEntries', 'CaseJournalRevisions', 'CaseYandexFolderBindings', 'TaskDeletionSmsIntents'})
+        for name in delta.keys() - {'columns', 'migrations'}:
+            self.before['schemaObjects'].setdefault(name, [])
+        schema = [self.before['schemaColumns'], self.before['schemaObjects']]
+        with patch.object(proof, 'ANDREY_INSTALLED_SCHEMA_SHA256', hashlib.sha256(proof.canonical(schema).encode()).hexdigest()):
+            self.refresh_proof_pair()
+            self.assertEqual(self.compare('unchanged')['migrationBaselineCount'], 267)
+            self.after['schemaColumns'].extend(delta['columns']['added'])
+            self.after['migrationRows'].extend(delta['migrations']['added'])
+            self.after['migrationRows'].sort(key=lambda row: row['MigrationId'])
+            self.after['controls']['migrations'] = sorted(self.plan['expectedBaselineMigrations']+ids)
+            for key in ('unifiedNewTableCounts', 'unifiedNewColumnCounts'):
+                self.after[key] = dict.fromkeys(self.before[key], 0)
+            for name in self.after['schemaObjects']:
+                for index, row in enumerate(delta[name]['added'], start=1):
+                    item = dict(row)
+                    if 'owner' in item:
+                        item['owner'] = 'test_role'
+                    if name == 'triggers' and item['name'].startswith('__internal_fk_trigger_'):
+                        trigger = 'RI_ConstraintTrigger_' + item['name'][-3] + '_' + str(index)
+                        item['definition'] = item['definition'].replace(item['name'], trigger)
+                        item['name'] = trigger
+                    self.after['schemaObjects'][name].append(item)
+            seeds = self.plan['expectedReleaseSeeds']
+            for release_id, seed in enumerate(seeds, start=2):
+                start = len(self.after['releaseItems'])
+                self.add_seed(seed)
+                self.after['releaseRows'][-1]['Id'] = release_id
+                for index, item in enumerate(self.after['releaseItems'][start:], start=start+1):
+                    item.update(Id=index, AppReleaseId=release_id)
+            self.plan['expectedReleaseSeeds'] = seeds
+            self.assertEqual(self.compare('startup')['reviewedReleaseSeeds'], 4)
+            original = copy.deepcopy(self.after)
+            for mutate, error in [
+                (lambda p: p['unifiedFingerprints'][-1].update(hash='0'*32), 'Existing client balances'),
+                (lambda p: p['unifiedNewTableCounts'].update(CaseJournalEntries=1), 'Unexpected data'),
+                (lambda p: p['unifiedNewColumnCounts'].update({'StorageCapacityReservations.SignatureSnapshotAttemptHash': 1}), 'Unexpected data'),
+                (lambda p: p['schemaObjects']['indexes'].pop(), 'Unexpected migration schema'),
+                (lambda p: p['migrationRows'][-1].update(ProductVersion='0.0.0'), 'Unexpected migration schema'),
+                (lambda p: p['releaseRows'][-1].update(Title='changed'), 'Unexpected new release'),
+            ]:
+                self.after = copy.deepcopy(original)
+                mutate(self.after)
+                with self.assertRaisesRegex(AssertionError, error):
+                    self.compare('startup')
+
     def test_release_973_preserves_the_installed_972_scope_and_allows_only_its_seed(self):
         self.check_reviewed_release_seed('1.14.972', '2026-12-08-client-payment-links-yandex', '1.14.973', 2)
 

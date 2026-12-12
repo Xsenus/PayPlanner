@@ -30,6 +30,31 @@ const env = { COMPUTERNAME: 'XSENUS', GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY:
     backend: { result: 'success', outputs: { 'backend-artifact-id': 'xsenus-local-v1:' + 'c'.repeat(64), 'manifest-sha': 'd'.repeat(64) } },
   }) };
 
+test('selects only the reviewed 1.14.972 upgrade with its measured schema and complete release catalog', t => {
+  const catalog = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const input = fixture(t, false, false, catalog);
+  input.operator.expectedPreviousRevision = release972InstalledRevision;
+  const review = JSON.parse(readFileSync(resolve('scripts/deploy-case-workflow-review.json')));
+  const files = ['scripts/deployment-baseline-case-workflow.json', 'scripts/deploy-case-workflow-delta.json',
+    'scripts/deploy-case-workflow-review.json', ...Object.keys(review.migrationSourceFiles)];
+  for (const file of files) {
+    const dest = join(input.root, file);
+    mkdirSync(dirname(dest), { recursive: true });
+    copyFileSync(resolve(file), dest);
+  }
+  const { plan } = createPlan(input);
+  assert.equal(plan.expectedBaselineMigrationRows.length, 267);
+  assert.deepEqual(plan.expectedMigration.split('+'), review.migrationIds);
+  assert.deepEqual(plan.expectedReleaseSeeds, JSON.parse(catalog).slice(0, 4));
+  assert.equal(plan.expectedProtectedTables.length, 16);
+  const source = Object.keys(review.migrationSourceFiles).find(file => file.includes('AddManualCaseJournalsPostgreSql.cs'));
+  writeFileSync(join(input.root, source), '// unreviewed change');
+  assert.throws(() => createPlan(input), /Reviewed unified migration source changed/u);
+  copyFileSync(resolve(source), join(input.root, source));
+  writeFileSync(join(input.root, files[1]), '{}');
+  assert.throws(() => createPlan(input), /Reviewed unified schema fixture changed/u);
+});
+
 function fixture(t, candidate = false, annual = false, initialCatalog = Buffer.from('[{"releaseId":"published"}]')) {
   const root = mkdtempSync(join(tmpdir(), 'pp-ci-plan-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
