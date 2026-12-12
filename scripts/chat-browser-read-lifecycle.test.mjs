@@ -52,6 +52,35 @@ test('the exact injected chat status abort remains explicit in both navigation o
   chat.dispose(); api.dispose();
 });
 
+test('navigation waits for a follow-up read started by rendering the previous response', async () => {
+  const page = new EventEmitter();
+  const chat = createChatReadLifecycle(page, request => request.chat, 20000);
+  const api = createChatReadLifecycle(page, request => request.api, 20000);
+  const notification = { api: true };
+  let rendered = 0;
+  const browser = { evaluate: async () => { if (++rendered === 1) page.emit('request', notification); } };
+  const navigation = drainChatNavigationReads(chat, api, browser);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(api.snapshot().pending, 1);
+  page.emit('requestfinished', notification);
+  await navigation;
+  assert.equal(rendered, 2);
+  chat.dispose(); api.dispose();
+});
+
+test('a late background failure is fatal even if it already finished during rendering', async () => {
+  const page = new EventEmitter();
+  const chat = createChatReadLifecycle(page, request => request.chat, 20000);
+  const api = createChatReadLifecycle(page, request => request.api, 20000);
+  const browser = { evaluate: async () => {
+    const late = { api: true };
+    page.emit('request', late);
+    page.emit('requestfailed', late);
+  } };
+  await assert.rejects(drainChatNavigationReads(chat, api, browser), /owned API read failed/);
+  chat.dispose(); api.dispose();
+});
+
 afterEach(() => vi.useRealTimers());
 
 test('drain waits for full request completion and includes reads started while waiting', async () => {
