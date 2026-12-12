@@ -2300,6 +2300,79 @@ describe('CaseDetailPage', () => {
     expect(screen.getByText('Сторона текущего дела')).toBeTruthy();
   });
 
+  it('PAY-25 journal read status does not present unreceived events as a confirmed zero', async () => {
+    type Events = Awaited<ReturnType<typeof apiService.getCaseCourtEvents>>;
+    let finish!: (events: Events) => void;
+    const pending = new Promise<Events>(resolve => { finish = resolve; });
+    vi.mocked(apiService.getCaseCourtEvents).mockImplementation(() => pending);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit={false} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'События' }));
+    const journal = within(await screen.findByLabelText('Журнал событий дела'));
+    expect(journal.getByText('Загрузка событий дела...')).toBeTruthy();
+    expect(journal.queryByRole('heading', { name: 'Судебные события (0)' })).toBeNull();
+    expect(journal.queryByText(/Показано 0 из 0/)).toBeNull();
+    expect(journal.queryByText('По делу пока нет событий.')).toBeNull();
+    await act(async () => { finish([]); });
+    expect(await journal.findByText('По делу пока нет событий.')).toBeTruthy();
+    expect(journal.getByRole('heading', { name: 'Судебные события (0)' })).toBeTruthy();
+    expect(journal.getByText(/Показано 0 из 0/)).toBeTruthy();
+    expect(apiService.getCaseCourtEvents).toHaveBeenCalledTimes(1);
+  });
+
+  it('PAY-25 journal read status retries only the event stream for this case and preserves the filter', async () => {
+    let reads = 0;
+    vi.mocked(apiService.getCaseCourtEvents).mockImplementation(async () => {
+      if (++reads === 1) throw new Error('Учебный сбой чтения ленты.');
+      return [createJournalEvent({ title: 'Учебное заседание' }), createJournalEvent({ id: 81, title: 'Учебный отчёт' })];
+    });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit={false} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'События' }));
+    const journal = within(await screen.findByLabelText('Журнал событий дела'));
+    expect(await journal.findByText('Учебный сбой чтения ленты.')).toBeTruthy();
+    expect({
+      count: Boolean(journal.queryByText(/Показано 0 из 0/)),
+      empty: Boolean(journal.queryByText('По делу пока нет событий.')),
+      retry: Boolean(journal.queryByRole('button', { name: 'Повторить загрузку событий' })),
+    }).toEqual({ count: false, empty: false, retry: true });
+    fireEvent.change(journal.getByRole('searchbox', { name: 'Поиск событий' }), { target: { value: 'отчёт' } });
+    const otherReads = {
+      case: vi.mocked(apiService.getCaseV2).mock.calls.length,
+      deadlines: vi.mocked(apiService.getCaseProceduralDeadlines).mock.calls.length,
+      parties: vi.mocked(apiService.getCaseCourtParties).mock.calls.length,
+    };
+    fireEvent.click(journal.getByRole('button', { name: 'Повторить загрузку событий' }));
+    expect(await journal.findByText('Учебный отчёт')).toBeTruthy();
+    expect(journal.queryByText('Учебное заседание')).toBeNull();
+    expect(journal.getByRole('status').textContent).toContain('Показано 1 из 2');
+    expect(journal.queryByRole('button', { name: /Добавить событие/ })).toBeNull();
+    expect(apiService.getCaseCourtEvents).toHaveBeenCalledTimes(2);
+    for (const call of vi.mocked(apiService.getCaseCourtEvents).mock.calls) {
+      expect(call).toEqual([15, expect.objectContaining({ signal: expect.any(AbortSignal) })]);
+    }
+    expect(apiService.getCaseV2).toHaveBeenCalledTimes(otherReads.case);
+    expect(apiService.getCaseProceduralDeadlines).toHaveBeenCalledTimes(otherReads.deadlines);
+    expect(apiService.getCaseCourtParties).toHaveBeenCalledTimes(otherReads.parties);
+    expect(apiService.updateCaseV2).not.toHaveBeenCalled();
+  });
+
+  it('PAY-25 journal 53 rows are represented in the count and can all be filtered', async () => {
+    const events = Array.from({ length: 53 }, (_, index) => createJournalEvent({
+      id: index + 100, title: `Учебное событие ID-${String(index + 1).padStart(3, '0')}`,
+    }));
+    vi.mocked(apiService.getCaseCourtEvents).mockResolvedValue(events);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit={false} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'События' }));
+    const journal = within(await screen.findByLabelText('Журнал событий дела'));
+    expect(await journal.findByText('Учебное событие ID-001')).toBeTruthy();
+    expect(journal.getByRole('heading', { name: 'Судебные события (53)' })).toBeTruthy();
+    expect(journal.getAllByRole('listitem')).toHaveLength(53);
+    expect(journal.getAllByRole('listitem')[0].textContent).toContain('ID-053');
+    fireEvent.change(journal.getByRole('searchbox', { name: 'Поиск событий' }), { target: { value: 'ID-001' } });
+    expect(journal.getAllByRole('listitem')).toHaveLength(1);
+    expect(journal.getByRole('status').textContent).toContain('Показано 1 из 53');
+    expect(apiService.getCaseCourtEvents).toHaveBeenCalledTimes(1);
+  });
+
   it('PAY-25 review: ignores delayed court events after switching cases', async () => {
     type Events = Awaited<ReturnType<typeof apiService.getCaseCourtEvents>>;
     let finishOld!: (events: Events) => void;
