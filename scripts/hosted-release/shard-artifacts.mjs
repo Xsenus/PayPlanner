@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { appendFileSync, lstatSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -6,6 +7,23 @@ import { pathToFileURL } from 'node:url';
 const artifactName = /^backend-shard-(0|[1-9][0-9]*)-([1-9][0-9]*)$/;
 const revisionPattern = /^[a-f0-9]{40}$/;
 const selectionPath = 'backend-shard-artifacts.json';
+
+// On pull_request GitHub tests a temporary merge, but identifies the
+// workflow's artifacts by the contributor's head. Bind both to the actual
+// checkout before accepting a single artifact. Push runs have one revision.
+export function artifactRevision(env, readEvent, readCheckout) {
+  const { GITHUB_SHA: revision, GITHUB_EVENT_NAME: eventName, GITHUB_REF: ref } = env;
+  assert.match(revision ?? '', revisionPattern);
+  if (eventName !== 'pull_request') return revision;
+  const { number, pull_request: pr } = readEvent();
+  assert.ok(Number.isSafeInteger(number) && number > 0, 'Missing pull request number');
+  assert.equal(ref, `refs/pull/${number}/merge`, 'Unexpected pull request merge ref');
+  assert.match(pr?.base?.sha ?? '', revisionPattern);
+  assert.match(pr?.head?.sha ?? '', revisionPattern);
+  assert.deepEqual(readCheckout(), [revision, pr.base.sha, pr.head.sha],
+    'Tested merge must contain the exact base and pull request head in order');
+  return pr.head.sha;
+}
 
 export function selectShardArtifacts(artifacts, { width, runId, attempt, revision }) {
   assert.ok([4, 8, 12, 16].includes(width), 'Unsupported shard count');
@@ -81,7 +99,10 @@ async function main() {
   const plan = JSON.parse(readFileSync('test-plan.json', 'utf8'));
   assert.equal(plan.Revision, revision);
   const artifacts = await listRunArtifacts(runId, process.env.GH_TOKEN);
-  const selected = selectShardArtifacts(artifacts, { width: plan.ShardCount, runId, attempt, revision });
+  const expectedHead = artifactRevision(process.env,
+    () => JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')),
+    () => execFileSync('git', ['rev-list', '--parents', '-n', '1', 'HEAD'], { encoding: 'utf8' }).trim().split(/\s+/));
+  const selected = selectShardArtifacts(artifacts, { width: plan.ShardCount, runId, attempt, revision: expectedHead });
   writeFileSync(selectionPath, JSON.stringify(selected), { flag: 'wx' });
   appendFileSync(process.env.GITHUB_OUTPUT, `artifact-ids=${selected.map(artifact => artifact.id).join(',')}\n`);
 }
