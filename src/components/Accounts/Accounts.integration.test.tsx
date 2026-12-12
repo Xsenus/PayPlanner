@@ -25,6 +25,8 @@ const {
   changeInvoicesResponsibleMock,
   updateInvoiceManagedPaymentMock,
   updatePaymentMock,
+  rollbackRemainderMock,
+  adjustRemainderMock,
   getDocumentStatusesMock,
   getClientBalanceMock,
   applyClientBalanceMock,
@@ -49,6 +51,8 @@ const {
   changeInvoicesResponsibleMock: vi.fn(),
   updateInvoiceManagedPaymentMock: vi.fn(),
   updatePaymentMock: vi.fn(),
+  rollbackRemainderMock: vi.fn(),
+  adjustRemainderMock: vi.fn(),
   getDocumentStatusesMock: vi.fn(),
   getClientBalanceMock: vi.fn(),
   applyClientBalanceMock: vi.fn(),
@@ -262,14 +266,12 @@ vi.mock('../../hooks/useDebouncedValue', () => ({
   useDebouncedValue: (value: string) => value,
 }));
 
-vi.mock('../../hooks/useToast', () => ({
-  useToast: () => ({
-    success: vi.fn(),
-    error: toastErrorMock,
-    info: vi.fn(),
-    warning: vi.fn(),
-  }),
-}));
+vi.mock('../../hooks/useToast', () => {
+  // Like the provider, keep the context stable across renders. Changing the
+  // mock object starts unrelated invoice GETs and hides ordering bugs.
+  const toast = { success: vi.fn(), error: toastErrorMock, info: vi.fn(), warning: vi.fn() };
+  return { useToast: () => toast };
+});
 
 vi.mock('../../hooks/usePersistedTableSettings', () => ({
   usePersistedTableSettings: ({
@@ -327,6 +329,8 @@ vi.mock('../../services/api', () => ({
     changeInvoicesResponsible: changeInvoicesResponsibleMock,
     updateInvoiceManagedPayment: updateInvoiceManagedPaymentMock,
     updatePayment: updatePaymentMock,
+    rollbackPaymentRemainderTransfer: rollbackRemainderMock,
+    adjustPaymentRemainderTransfer: adjustRemainderMock,
     getDocumentStatuses: getDocumentStatusesMock,
     getClientBalance: getClientBalanceMock,
     applyClientBalance: applyClientBalanceMock,
@@ -610,6 +614,8 @@ describe('Accounts integration', () => {
     changeInvoicesResponsibleMock.mockReset();
     updateInvoiceManagedPaymentMock.mockReset();
     updatePaymentMock.mockReset();
+    rollbackRemainderMock.mockReset().mockResolvedValue(undefined);
+    adjustRemainderMock.mockReset().mockResolvedValue(undefined);
     getDocumentStatusesMock.mockReset();
     getClientBalanceMock.mockReset();
     applyClientBalanceMock.mockReset();
@@ -1700,7 +1706,8 @@ describe('Accounts integration', () => {
       amount: 8400,
       description: 'Старый взнос',
     });
-    const freshPayment = { ...payment, date: '2026-10-23', plannedDate: '2026-10-23', paidAmount: 3600, contractId: 318 };
+    const freshPayment = { ...payment, amount: 9200, paidAmount: 3600, contractId: 318,
+      date: '2026-10-23', plannedDate: '2026-10-27', paidDate: '2026-10-24', lastPaymentDate: '2026-10-25' };
     getAccountsRegistryResultMock.mockReturnValue({
       ...getAccountsRegistryResultMock(),
       items: [createAccountRow({ payments: [createRepresentativePayment(), payment] })],
@@ -1730,6 +1737,113 @@ describe('Accounts integration', () => {
     expect(getPaymentMock.mock.calls[0][1].aborted).toBe(true);
     await act(async () => finishFirstRead(createSiblingPayment()));
     expect(screen.getByText('payment-id:528')).toBeTruthy();
+  });
+
+  it.each(['read', 'write'] as const)('does not reopen the previous invoice when the payment %s finishes after navigation', async (pending) => {
+    const first = createInvoice();
+    const second = createInvoice({ id: 844, invoiceEntityId: 55, number: '55' });
+    // Cover both endpoints: a normal payment and an invoice-managed installment.
+    const write = pending === 'write' ? updateInvoiceManagedPaymentMock : updatePaymentMock;
+    if (pending === 'write') {
+      const registry = getAccountsRegistryResultMock();
+      const installment = createSiblingPayment({ systemNotes: '[pp:installment-payment] 3' });
+      getAccountsRegistryResultMock.mockReturnValue({ ...registry, items: [createAccountRow({ payments: [installment] })] });
+    }
+    const view = render(<Accounts routeInvoiceId={first.id} />);
+    fireEvent.click(await screen.findByTestId('invoice-related-payment-link-529'));
+    await screen.findByTestId('payment-modal');
+
+    let release!: () => void;
+    const gate = new Promise<void>((done) => { release = done; });
+    getInvoiceMock.mockImplementation(async (id: number) => {
+      if (id === second.id) return second;
+      if (pending === 'read') await gate;
+      return first;
+    });
+    if (pending === 'write') write.mockImplementationOnce(async () => {
+      await gate;
+      return createSiblingPayment();
+    });
+    // Keep the saved mutation separate from the pending follow-up GET.
+    fireEvent.click(screen.getByRole('button', { name: 'submit-payment' }));
+    await waitFor(() => expect(write).toHaveBeenCalledOnce());
+    if (pending === 'read') await waitFor(() => expect(getInvoiceMock).toHaveBeenCalledTimes(2));
+
+    view.rerender(<Accounts routeInvoiceId={second.id} />);
+    await waitFor(() => expect(invoiceModalPropsSpy.mock.lastCall?.[0].invoice?.id).toBe(second.id));
+    await act(async () => { release(); await gate; });
+    expect(invoiceModalPropsSpy.mock.lastCall?.[0].invoice?.id).toBe(second.id);
+    expect(getInvoiceMock.mock.calls.filter(([id]) => id === first.id)).toHaveLength(pending === 'read' ? 2 : 1);
+    expect(write).toHaveBeenCalledOnce();
+    expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+
+  it('refreshes the current invoice after a confirmed payment without repeating the write', async () => {
+    const first = createInvoice();
+    const fresh = { ...first, amount: 19001, contractId: 87 };
+    render(<Accounts routeInvoiceId={first.id} />);
+    fireEvent.click(await screen.findByTestId('invoice-related-payment-link-529'));
+    await screen.findByTestId('payment-modal');
+    getInvoiceMock.mockResolvedValueOnce(fresh);
+    fireEvent.click(screen.getByRole('button', { name: 'submit-payment' }));
+    await waitFor(() => expect(invoiceModalPropsSpy.mock.lastCall?.[0].invoice).toMatchObject(fresh));
+    expect(updatePaymentMock).toHaveBeenCalledOnce();
+    expect(refreshAccountsMock).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the newest confirmed invoice snapshot when two refreshes of the same page complete out of order', async () => {
+    const first = createInvoice();
+    const older = { ...first, amount: 17000 };
+    const newer = { ...first, amount: 18200 };
+    render(<Accounts routeInvoiceId={first.id} />);
+    fireEvent.click(await screen.findByTestId('invoice-related-payment-link-529'));
+    await screen.findByTestId('payment-modal');
+    let release!: (invoice: Invoice) => void;
+    getInvoiceMock.mockReturnValueOnce(new Promise<Invoice>((done) => { release = done; })).mockResolvedValueOnce(newer);
+    const submit = screen.getByRole('button', { name: 'submit-payment' });
+    fireEvent.click(submit);
+    await waitFor(() => expect(getInvoiceMock).toHaveBeenCalledTimes(2));
+    fireEvent.click(submit);
+    await waitFor(() => expect(invoiceModalPropsSpy.mock.lastCall?.[0].invoice?.amount).toBe(newer.amount));
+    await act(async () => { release(older); });
+    expect(invoiceModalPropsSpy.mock.lastCall?.[0].invoice?.amount).toBe(newer.amount);
+    expect(updatePaymentMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['rollback', 'adjust'] as const)('does not close a newer payment when an older remainder %s finishes', async (kind) => {
+    const first = createInvoice();
+    const second = createInvoice({ id: 844, invoiceEntityId: 55, number: '55' });
+    const nextPayment = createSiblingPayment({ id: 901, invoiceId: 55 });
+    const registry = getAccountsRegistryResultMock();
+    getAccountsRegistryResultMock.mockReturnValue({ ...registry, total: 2, items: [
+      createAccountRow(), { ...createAccountRow({ invoice: second, payments: [nextPayment] }), groupKey: 'invoice-55', accountNumber: '55' },
+    ] });
+    const view = render(<Accounts routeInvoiceId={first.id} />);
+    fireEvent.click(await screen.findByTestId('invoice-related-payment-link-529'));
+    await screen.findByTestId('payment-modal');
+    const modal = paymentModalPropsSpy.mock.lastCall?.[0] as {
+      onRollbackRemainderTransfer: (id: number) => Promise<void>;
+      onAdjustRemainderTransfer: (id: number, amount: number, date: string) => Promise<void>;
+    };
+    let release!: () => void;
+    const gate = new Promise<void>((done) => { release = done; });
+    getInvoiceMock.mockImplementation(async (id: number) => {
+      if (id === second.id) return second;
+      await gate;
+      return first;
+    });
+    const done = kind === 'rollback' ? modal.onRollbackRemainderTransfer(529)
+      : modal.onAdjustRemainderTransfer(529, 3500, '2026-12-11');
+    await waitFor(() => expect(getInvoiceMock).toHaveBeenCalledTimes(2));
+    view.rerender(<Accounts routeInvoiceId={second.id} />);
+    fireEvent.click(await screen.findByTestId('invoice-related-payment-link-901'));
+    await waitFor(() => expect(paymentModalPropsSpy.mock.lastCall?.[0].payment?.id).toBe(901));
+    await act(async () => { release(); await done; });
+    expect(paymentModalPropsSpy.mock.lastCall?.[0]).toMatchObject({ isOpen: true, payment: { id: 901 } });
+    expect(invoiceModalPropsSpy.mock.lastCall?.[0].invoice?.id).toBe(second.id);
+    expect(rollbackRemainderMock).toHaveBeenCalledTimes(kind === 'rollback' ? 1 : 0);
+    expect(adjustRemainderMock).toHaveBeenCalledTimes(kind === 'adjust' ? 1 : 0);
+    expect(toastErrorMock).not.toHaveBeenCalled();
   });
 
   it('saves invoice-managed payments through the dedicated invoice-managed endpoint', async () => {

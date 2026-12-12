@@ -7,9 +7,9 @@ const mocks = vi.hoisted(() => ({ confirm: vi.fn(), bulk: vi.fn(), preview: vi.f
 vi.mock('../../hooks/useDialog', () => ({ useDialog: () => ({ confirm: mocks.confirm }) }));
 vi.mock('../../services/api', () => ({ apiService: { bulkUpdateTaskJournalItems: mocks.bulk, previewTaskBilling: mocks.preview, getTaskJournalItem: mocks.get, getInvoice: mocks.invoice, getTaskJournalSettings: mocks.settings } }));
 const rows = [1, 2].map((id) => ({ id, title: `Выбранная ${id}`, status: 'new', updatedAt: id === 1 ? '2026-10-24T01:02:03.1234567Z' : null })) as TaskJournalItem[];
-function Harness({ tasks = rows, scope = 'company1:page1', actor = '7', canEdit = true, canViewInvoices = false, loading = false }) {
+function Harness({ tasks = rows, scope = 'company1:page1', actor = '7', canEdit = true, canViewInvoices = false, loading = false, requirePreview = false }) {
   const action = useTaskBulkBilling({ tasks, scopeKey: scope, scopeLabel: scope, identityKey: actor, canEdit,
-    invoiceAccessKey: canViewInvoices ? actor : null, loading, onApplied: mocks.applied });
+    invoiceAccessKey: canViewInvoices ? actor : null, loading, requirePreview, onApplied: mocks.applied });
   return <><button onClick={action.begin}>Открыть учёт</button><span>{action.busy ? 'busy' : 'idle'}</span>{action.dialog}{action.error ? <p role="alert">{action.error}</p> : null}</>;
 }
 const open = async () => {
@@ -33,6 +33,38 @@ beforeEach(() => {
 });
 
 describe('shared safe bulk billing dialog', () => {
+  it('keeps the inspected selection after the visible list changes and writes neither invoiced nor paid rows', async () => {
+    const billable = { ...rows[0], id: 31 };
+    const invoiced = { ...rows[0], id: 32, billingInvoiceId: 700 };
+    const paid = { ...rows[0], id: 33, contractorPaymentId: 801 };
+    const newlyVisible = { ...rows[0], id: 34 };
+    const view = render(<Harness tasks={[billable, invoiced, paid]} requirePreview />);
+    mocks.preview.mockResolvedValueOnce({ requested: 3, items: [
+      { id: paid.id, outcome: 'skipped', reason: 'paid' },
+      { id: billable.id, outcome: 'eligible' },
+      { id: invoiced.id, outcome: 'skipped', reason: 'invoiced' },
+    ] });
+    mocks.bulk.mockResolvedValueOnce(result([billable.id]));
+    const button = (name: string) => screen.getByRole('button', { name });
+    fireEvent.click(button('Открыть учёт'));
+    await waitFor(() => expect(button('Проверить без изменения')).toHaveProperty('disabled', false));
+    expect(button('Изменить учёт')).toHaveProperty('disabled', true);
+    fireEvent.click(button('Проверить без изменения'));
+    await waitFor(() => expect(button('Изменить учёт')).toHaveProperty('disabled', false));
+    expect(mocks.preview).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ids: [31, 32, 33] }), expect.any(AbortSignal));
+    expect(mocks.bulk).not.toHaveBeenCalled();
+
+    // The table is refreshed in the same authorized scope while the operator
+    // reads the result. Its new rows must not expand the confirmed selection.
+    view.rerender(<Harness tasks={[newlyVisible]} requirePreview />);
+    fireEvent.click(button('Изменить учёт'));
+    await waitFor(() => expect(mocks.bulk).toHaveBeenCalledExactlyOnceWith({
+      ids: [31], billingClassification: 'internal', includeCompleted: false,
+      expectedUpdatedAtById: { '31': billable.updatedAt },
+    }));
+    await waitFor(() => expect(mocks.applied).toHaveBeenCalledOnce());
+  });
+
   it('explains fresh server restrictions before applying and clears the preview when parameters change', async () => {
     mocks.settings.mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' });
     mocks.preview.mockResolvedValue({ requested: 2, items: [
