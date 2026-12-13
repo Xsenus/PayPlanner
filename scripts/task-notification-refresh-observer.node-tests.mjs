@@ -25,10 +25,25 @@ function browser(fetchImpl = async () => new Response(summaryBody)) {
   return {
     window, calls,
     notify: () => listeners.get('payplanner:user-notifications-changed')(),
+    journalChanged: () => listeners.get('payplanner:task-journal-realtime-changed')(),
     refreshStarted: () => window.__taskUploadUnreadSummaryStartedRevision >= window.__taskUploadNotificationRevision,
     refreshed: () => window.__taskUploadUnreadSummaryRefreshRevision >= window.__taskUploadNotificationRevision,
   };
 }
+
+test('a journal change during the notification read still needs a subsequent completed summary', async () => {
+  const b = browser();
+  b.notify();
+  const earlier = b.window.fetch(summaryUrl);
+  b.journalChanged();
+  await earlier;
+  assert.equal(b.refreshStarted(), false);
+  assert.equal(b.refreshed(), false);
+  await b.window.fetch(summaryUrl);
+  assert.equal(b.refreshStarted(), true);
+  assert.equal(b.refreshed(), true);
+  assert.equal(b.calls.length, 2);
+});
 
 test('observes a real successful read after the event and preserves fetch arguments and response', async () => {
   const response = new Response(summaryBody);

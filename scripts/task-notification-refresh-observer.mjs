@@ -3,9 +3,12 @@ export function installTaskNotificationRefreshObserver(apiOrigin) {
   window.__taskUploadNotificationRevision = 0;
   window.__taskUploadUnreadSummaryStartedRevision = 0;
   window.__taskUploadUnreadSummaryRefreshRevision = 0;
-  window.addEventListener('payplanner:user-notifications-changed', () => {
+  // Both events schedule the same menu read in useMenuUnreadSummary.
+  const expectRefresh = () => {
     window.__taskUploadNotificationRevision++;
-  });
+  };
+  window.addEventListener('payplanner:user-notifications-changed', expectRefresh);
+  window.addEventListener('payplanner:task-journal-realtime-changed', expectRefresh);
   const originalFetch = window.fetch.bind(window);
   window.fetch = async (...args) => {
     const revision = window.__taskUploadNotificationRevision;
