@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { preparePackage, sha256 } from './prepare-deployment-package.mjs';
-import { andreyInstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext, reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision, release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
+import { andreyInstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext, reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision, release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
 import { parseWorkflow } from './validate-deploy-workflow.mjs';
 import { canonicalBytes, safeRelativePath } from './xsenus-artifact-store.mjs';
 
@@ -29,6 +29,35 @@ const env = { COMPUTERNAME: 'XSENUS', GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY:
     'backend-format': { result: 'success', outputs: {} },
     backend: { result: 'success', outputs: { 'backend-artifact-id': 'xsenus-local-v1:' + 'c'.repeat(64), 'manifest-sha': 'd'.repeat(64) } },
   }) };
+
+test('redeploys the exact installed 1.14.976 catalog without replaying the six migrations or release seeds', t => {
+  const catalog = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const input = fixture(t, false, false, catalog);
+  const file = 'scripts/deployment-baseline-1.14.976-installed.json';
+  const baseline = JSON.parse(readFileSync(resolve(file)));
+  copyFileSync(resolve(file), join(input.root, file));
+  input.operator.expectedPreviousRevision = release976InstalledRevision;
+  const { plan, qualificationRaw } = createPlan(input);
+  assert.equal(plan.previousRevision, release976InstalledRevision);
+  assert.equal(plan.expectedMigration, null);
+  assert.deepEqual(plan.expectedReleaseSeeds, []);
+  assert.deepEqual(JSON.parse(qualificationRaw).expectedReleaseSeeds, []);
+  const source = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-case-workflow.json')));
+  const delta = JSON.parse(readFileSync(resolve('scripts/deploy-case-workflow-delta.json')));
+  const expectedRows = [...source.expectedBaselineMigrationRows, ...delta.migrations.added]
+    .sort((a, b) => a.MigrationId < b.MigrationId ? -1 : a.MigrationId > b.MigrationId ? 1 : 0);
+  assert.equal(expectedRows.length, 273);
+  assert.deepEqual(plan.expectedBaselineMigrationRows, expectedRows);
+  assert.deepEqual(plan.expectedBaselineMigrations, expectedRows.map(row => row.MigrationId));
+  for (const change of [
+    { expectedMigration: source.expectedMigration }, { expectedReleaseSeeds: source.expectedReleaseSeeds },
+    { expectedPreviousApiSha256: 'f'.repeat(64) }, { expectedPreviousMigrationsSha256: 'f'.repeat(64) },
+    { expectedBaselineMigrationRows: source.expectedBaselineMigrationRows },
+  ]) {
+    writeFileSync(join(input.root, file), JSON.stringify({ ...baseline, ...change }));
+    assert.throws(() => createPlan(input), /Reviewed installed Andrey baseline differs/);
+  }
+});
 
 test('selects only the reviewed 1.14.972 upgrade with its measured schema and complete release catalog', t => {
   const catalog = readFileSync(resolve('backend/AppReleases/releases.json'));
@@ -115,6 +144,43 @@ function fixture(t, candidate = false, annual = false, initialCatalog = Buffer.f
     operator: { authoriseAutomaticMainDelivery: true, historyReceiptPath, historyReceiptSha256: sha256(readFileSync(historyReceiptPath)),
       historyManifestPath, historyManifestSha256 } };
 }
+
+test('incremental recovery rechecks all three TARs and binds the accepted previous receipt', t => {
+  const input = fixture(t);
+  const { operator, root } = input;
+  const prior = { ...JSON.parse(readFileSync(operator.historyReceiptPath, 'utf8')),
+    fullDiskReadbackVerifiedInClosedClient: true, currentManifestSha256: 'a'.repeat(64),
+    baseManifestSha256: 'b'.repeat(64), coverageSha256: 'c'.repeat(64), coverage: { old: 0, file: 1 } };
+  const path = join(root, 'prior.json');
+  writeFileSync(path, JSON.stringify(prior));
+  const third = join(root, 'extra.tar');
+  writeFileSync(third, 'new');
+  const history = { ...prior, status: 'verified-complete-base-plus-two-deltas-history',
+    previousRecoveryReceipt: { path, sha256: sha256(readFileSync(path)) },
+    currentManifestSha256: operator.historyManifestSha256, previousManifestSha256: prior.currentManifestSha256,
+    qualifiedReleaseSha: revision, authorisedCandidate: revision, previousCoverageSha256: prior.coverageSha256,
+    coverage: { old: 0, file: 1, '.': 2 }, archiveReferences: [...prior.archiveReferences,
+      { path: third, sha256: sha256(readFileSync(third)), bytes: 3 }] };
+  function update() {
+    writeFileSync(operator.historyReceiptPath, JSON.stringify(history));
+    operator.historyReceiptSha256 = sha256(readFileSync(operator.historyReceiptPath));
+  }
+  update();
+  createPlan(input);
+  for (const ref of history.archiveReferences) {
+    const raw = readFileSync(ref.path);
+    writeFileSync(ref.path, Buffer.alloc(raw.length));
+    assert.throws(() => createPlan(input), /archive content differs/);
+    writeFileSync(ref.path, raw);
+  }
+  history.coverage.file = 0;
+  update();
+  assert.throws(() => createPlan(input), /Reused history coverage differs/);
+  history.coverage.file = 1;
+  update();
+  writeFileSync(path, '{}');
+  assert.throws(() => createPlan(input), /Previous recovery receipt changed/);
+});
 
 test('binds qualified needs, exact package maps, current history, source pins and stopped phase', t => {
   const input = fixture(t);

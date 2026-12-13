@@ -71,6 +71,14 @@ function classifyPath(path, prose) {
   const lower = path.toLowerCase();
   if (testedPaths.has(lower)) return { area: 'documentation', reason: 'Document is read by regression tests; run its guards early.', checks: [...testedPaths.get(lower)] };
   if (lower === 'agents.md' || prose.has(lower)) return { area: 'documentation', reason: 'Explicitly reviewed prose; encoding and documentation checks still apply.', checks: ['roadmap-progress'] };
+  if (/^src\/(?:approuting\.|components\/(?:auth|roles)\/)/.test(lower)
+    || /^src\/(?:contexts|hooks|utils|components)\/.*(?:auth|permission|access|role)/.test(lower)) {
+    return {
+      area: 'shared',
+      reason: 'Authorization changes require both client and server permission cases.',
+      checks: ['frontend-integration', 'security-regressions'],
+    };
+  }
   if (/^src\/(?:services|types|config)\//.test(lower) || /^src\/types\.tsx?$/.test(lower)
     || /^backend\/(?:controllers|models|data|hubs|filters|payplanner\.api\.migrations)\//.test(lower)
     || /^backend\/(?:program|startup)\.cs$/.test(lower)) {
@@ -115,7 +123,14 @@ export function planVerificationScope(changes, { untestedDocs = [] } = {}) {
     if (!change || typeof change !== 'object' || !change.path) throw new Error('Each change needs a path');
     return [normalizeChangedPath(change.path), ...(change.oldPath ? [normalizeChangedPath(change.oldPath)] : [])];
   }))].sort();
-  const classified = paths.map(path => ({ path, ...classifyPath(path, prose) }));
+  const classified = paths.map(path => {
+    const entry = classifyPath(path, prose);
+    // The surface inventory indexes README and top-level Markdown, even reviewed prose.
+    if (/^(?:README|docs\/[^/]+)\.md$/i.test(path) && !entry.checks.includes('surface-audit')) {
+      entry.checks.push('surface-audit');
+    }
+    return { path, ...entry };
+  });
   const areas = new Set(classified.map(entry => entry.area));
   const both = areas.has('unknown') || areas.has('shared') || (areas.has('frontend') && areas.has('backend'));
   const scope = !paths.length ? 'none' : both ? 'both' : areas.has('frontend') ? 'frontend' : areas.has('backend') ? 'backend' : 'documentation';
@@ -141,6 +156,19 @@ export function planVerificationScope(changes, { untestedDocs = [] } = {}) {
   };
 }
 
+// Keep the detailed format stable for existing clients. A summary is a view of
+// the same plan, never a second classifier or a way to authorize skipping checks.
+export function summarizeVerificationScope(plan) {
+  return {
+    scope: plan.scope,
+    paths: plan.changedPaths.map(({ path, area }) => [path, area]),
+    development: [...plan.development.requiredChecks],
+    release: [...plan.release.requiredChecks],
+    ciSkippingAllowed: plan.release.ciSkippingAllowed,
+    execution: plan.execution,
+  };
+}
+
 export function parseNameStatus(output) {
   const tokens = output.split('\0');
   if (tokens.at(-1) === '') tokens.pop();
@@ -163,10 +191,11 @@ export function discoverChangedPaths(root = process.cwd(), base) {
   root = resolve(root);
   const git = args => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, maxBuffer: 32 * 1024 * 1024 });
   if (base !== undefined && !/^[a-f0-9]{7,40}$/i.test(base)) throw new Error('--base must be a commit SHA');
-  const baseRevision = git(['rev-parse', '--verify', `${base ?? 'HEAD'}^{commit}`]).trim();
   const revision = git(['rev-parse', '--verify', 'HEAD^{commit}']).trim();
+  const baseRevision = base === undefined ? revision : git(['rev-parse', '--verify', `${base}^{commit}`]).trim();
   const options = ['--name-status', '-z', '--find-renames', '--no-ext-diff'];
-  const committed = parseNameStatus(git(['diff', ...options, baseRevision, revision, '--']));
+  const committed = baseRevision === revision ? []
+    : parseNameStatus(git(['diff', ...options, baseRevision, revision, '--']));
   const staged = parseNameStatus(git(['diff', '--cached', ...options, '--']));
   const unstaged = parseNameStatus(git(['diff', ...options, '--']));
   const untracked = git(['ls-files', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean)
@@ -177,17 +206,19 @@ export function discoverChangedPaths(root = process.cwd(), base) {
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
     let base;
+    let brief = false;
     const untestedDocs = [];
     const paths = [];
     for (let index = 2; index < process.argv.length; index++) {
       const arg = process.argv[index];
+      if (arg === '--brief') { brief = true; continue; }
       if (arg === '--base' || arg === '--untested-doc') {
         const value = process.argv[++index];
         if (!value || value.startsWith('--')) throw new Error('Missing value for ' + arg);
         if (arg === '--base') { if (base) throw new Error('Only one --base is allowed'); base = value; }
         else untestedDocs.push(value);
       } else if (arg === '--help') {
-        console.log('Usage: node scripts/verification-scope.mjs [--base COMMIT_SHA] [--untested-doc EXACT_PATH] [changed/path ...]\nWith no paths, inspect committed, staged, unstaged and untracked Git changes. This prints a plan; it does not run checks, qualify evidence or skip CI.');
+        console.log('Usage: node scripts/verification-scope.mjs [--brief] [--base COMMIT_SHA] [--untested-doc EXACT_PATH] [changed/path ...]\n--brief lists affected paths and all required check IDs. Omit it for commands and instructions.\nWith no paths, inspect committed, staged, unstaged and untracked Git changes. This prints a plan; it does not run checks, qualify evidence or skip CI.');
         process.exit(0);
       } else if (arg.startsWith('-')) throw new Error('Unknown option: ' + arg);
       else paths.push(arg);
@@ -195,7 +226,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     if (base && paths.length) throw new Error('Use --base for Git discovery or explicit paths, not both');
     const source = paths.length ? { changes: paths } : discoverChangedPaths(process.cwd(), base);
     const { changes, ...git } = source;
-    console.log(JSON.stringify({ ...planVerificationScope(changes, { untestedDocs }), git }, null, 2));
+    const plan = planVerificationScope(changes, { untestedDocs });
+    if (brief) {
+      console.log(JSON.stringify({ ...summarizeVerificationScope(plan), base: git.baseRevision, head: git.revision }));
+    } else {
+      console.log(JSON.stringify({ ...plan, git }, null, 2));
+    }
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

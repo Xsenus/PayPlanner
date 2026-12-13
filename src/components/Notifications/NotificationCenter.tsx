@@ -54,6 +54,9 @@ import {
   toggleUserNotificationTypePreference,
   type UserNotificationPreferenceChannel,
   type UserNotificationTypePreferences,
+  groupNotificationTypesByDomain,
+  notificationPriorityBadgeClass,
+  notificationPriorityLabel,
 } from '../../utils/userNotificationPreferences';
 import {
   DEFAULT_USER_NOTIFICATION_DO_NOT_DISTURB,
@@ -119,49 +122,6 @@ const CHANNEL_OPTIONS: Array<{ value: UserNotificationPreferenceChannel; label: 
   { value: 'telegram', label: 'Telegram', Icon: Send },
   { value: 'sms', label: 'SMS', Icon: MessageSquare },
 ];
-
-const TYPE_DOMAIN_ORDER = ['task', 'calendar', 'note', 'payment', 'invoice', 'act', 'contract', 'case', 'court', 'system'];
-
-function groupNotificationTypesByDomain(types: UserNotificationTypeDto[]) {
-  const order = new Map(TYPE_DOMAIN_ORDER.map((key, index) => [key, index]));
-  const groups = new Map<string, { key: string; label: string; items: UserNotificationTypeDto[] }>();
-
-  for (const item of types) {
-    const key = item.domain || 'system';
-    const group = groups.get(key) ?? { key, label: item.domainLabel || 'Система', items: [] };
-    group.items.push(item);
-    groups.set(key, group);
-  }
-
-  return Array.from(groups.values())
-    .sort((left, right) => (order.get(left.key) ?? 999) - (order.get(right.key) ?? 999));
-}
-
-function notificationPriorityLabel(priority?: string) {
-  switch ((priority ?? '').toLowerCase()) {
-    case 'critical':
-      return 'Критичный приоритет';
-    case 'high':
-      return 'Высокий приоритет';
-    case 'silent':
-      return 'Тихое уведомление';
-    default:
-      return 'Обычный приоритет';
-  }
-}
-
-function notificationPriorityBadgeClass(priority?: string) {
-  switch ((priority ?? '').toLowerCase()) {
-    case 'critical':
-      return 'bg-rose-50 text-rose-700';
-    case 'high':
-      return 'bg-amber-50 text-amber-700';
-    case 'silent':
-      return 'bg-slate-100 text-slate-500';
-    default:
-      return 'bg-blue-50 text-blue-700';
-  }
-}
 
 function getPaymentTypeFromNotification(metadataJson?: string | null): PaymentKind | undefined {
   const metadata = parseUserNotificationMetadata(metadataJson);

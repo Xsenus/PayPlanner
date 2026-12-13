@@ -27,7 +27,7 @@ Use the existing entry structure:
 
 Write for end users, not for developers. Describe what is now available, improved, or fixed, where users can see it, and how it affects their work. Avoid internal file names, deployment steps, commit hashes, test names, and vague phrases such as "minor fixes" when the visible result can be described.
 
-If one task contains several visible changes, publish one combined note when they belong to one user story. Use separate notes when different user groups or product areas need separate explanations.
+For several visible changes, ask the user how to group them unless they have already specified the grouping for this release. Suggest one combined note for a single story or separate notes for distinct audiences. Keep previous entries and the existing version sequence.
 
 ## Workflow
 

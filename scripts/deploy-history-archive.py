@@ -192,6 +192,42 @@ def verify_complete_history(base_raw, current_raw, after_raw, base_archive, delt
     }
 
 
+def verify_incremental_history(base_raw, previous_raw, previous_after, current_raw, after_raw,
+                               base_archive, previous_archive, delta_archive,
+                               expected_base_sha, expected_previous_sha, expected_delta_sha,
+                               reviewed_previous, reviewed_changes):
+    """Extend one fully reverified two-archive recovery point by one native TAR."""
+    require(current_raw == after_raw, 'Source history changed during transfer')
+    plan = plan_history(previous_raw, current_raw)
+    require(reviewed_changes == plan['currentManifestSha256'], 'Exact current manifest review required')
+    require(reviewed_previous == plan['baseManifestSha256'], 'Exact previous manifest review required')
+    prior = verify_complete_history(base_raw, previous_raw, previous_after, base_archive, previous_archive,
+                                    expected_base_sha, expected_previous_sha, reviewed_previous)
+    current = parse_manifest(current_raw)
+    delta = verify_archive(delta_archive, {name: current[name] for name in plan['deltaPaths']})
+    require(delta['sha256'] == expected_delta_sha, 'Native delta archive hash differs')
+    archives = [*prior['archives'], delta]
+    require(len({row['sha256'] for row in archives}) == 3, 'Distinct archives required')
+    # plan_history reuses only unchanged regular files. Every directory and
+    # every file with changed bytes, ACLs, xattrs or timestamps comes from TAR 2.
+    coverage = {name: prior['coverage'][name] for name in plan['reusedPaths']}
+    for name in plan['deltaPaths']:
+        require(name not in coverage, 'Overlapping history coverage')
+        coverage[name] = 2
+    require(set(coverage) == set(current) and set(coverage.values()) == {0, 1, 2},
+            'Incomplete incremental coverage or redundant archive')
+    return {
+        **prior, 'status': 'verified-complete-base-plus-two-deltas-history',
+        'previousManifestSha256': prior['currentManifestSha256'],
+        'previousCoverageSha256': prior['coverageSha256'],
+        'currentManifestSha256': plan['currentManifestSha256'],
+        'archives': archives, 'coverage': coverage,
+        'coverageSha256': hashlib.sha256(canonical(coverage)).hexdigest(),
+        'sourceEntryCount': plan['currentEntryCount'], 'sourceFileCount': plan['currentFileCount'],
+        'removedPathsRetainedInPreviousPoint': plan['removedPathsRetainedInBaseArchive'],
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='mode', required=True)
@@ -207,11 +243,26 @@ def main():
             command.add_argument('--base-sha256', required=True)
             command.add_argument('--delta-sha256', required=True)
             command.add_argument('--reviewed-changes')
+            command.add_argument('--previous-manifest', type=Path)
+            command.add_argument('--previous-after-manifest', type=Path)
+            command.add_argument('--previous-delta-archive', type=Path)
+            command.add_argument('--previous-delta-sha256')
+            command.add_argument('--previous-reviewed-changes')
     options = parser.parse_args()
     base_raw = ordinary(options.base_manifest)[0].read_bytes()
     current_raw = ordinary(options.current_manifest)[0].read_bytes()
     if options.mode == 'plan':
         result = plan_history(base_raw, current_raw)
+    elif any(value is not None for key, value in vars(options).items() if key.startswith('previous_')):
+        if not all(value for key, value in vars(options).items() if key.startswith('previous_')):
+            parser.error('All previous recovery inputs are required together')
+        result = verify_incremental_history(
+            base_raw, ordinary(options.previous_manifest)[0].read_bytes(),
+            ordinary(options.previous_after_manifest)[0].read_bytes(), current_raw,
+            ordinary(options.after_manifest)[0].read_bytes(), options.base_archive,
+            options.previous_delta_archive, options.delta_archive, options.base_sha256,
+            options.previous_delta_sha256, options.delta_sha256, options.previous_reviewed_changes,
+            options.reviewed_changes)
     else:
         result = verify_complete_history(base_raw, current_raw, ordinary(options.after_manifest)[0].read_bytes(),
                                          options.base_archive, options.delta_archive,

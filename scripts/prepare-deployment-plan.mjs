@@ -22,6 +22,7 @@ export const release969InstalledRevision = 'b1861a89252e4d9fb0826315cea4b9ba4c0e
 export const release970InstalledRevision = '794d3cd30f3a598ed5fd08b5663b19e14a8f39dd';
 export const release971InstalledRevision = '36e1e3ef543f0794cd9eafb7a65efb2d39aa9492';
 export const release972InstalledRevision = 'dd15272c5011c3febeccaefe231ec457a24df665';
+export const release976InstalledRevision = '5d1520e802ff5c02b0b249ef342e82a0898b16ab';
 const caseWorkflowReviewSha = '70b67460b9d9e785eb3742a4b557b7b1ec9e57c9b1089d74c1e3a3ae4fe3fd48';
 const caseWorkflowCatalogSha = '53f054ebf27e11be5734b090ebc32c46cdc8524c4352ce0fbb86f56bbc071abe';
 export const caseWorkflowFirstMigration = '20261202093137_AddSignatureSnapshotAttemptIndexPostgreSql';
@@ -33,6 +34,7 @@ const andreyInstalledBaselines = new Map([
   [release969InstalledRevision, { file: 'deployment-baseline-1.14.969-installed.json', sha256: '0b16536592749d5eeec2ee1a193d4d3cf93881b20fbfffbffe472c47e240775f' }],
   [release970InstalledRevision, { file: 'deployment-baseline-1.14.970-installed.json', sha256: 'a4b80e72bfc7726b1b5011e700343f2d9da904b03522f3e1ccc728f6ebee5e08' }],
   [release971InstalledRevision, { file: 'deployment-baseline-1.14.971-installed.json', sha256: 'f64caf3ce8f361cf96b45a02784ec2324f6b330c04d419d6f668edd6bb5b96db' }],
+  [release976InstalledRevision, { file: 'deployment-baseline-1.14.976-installed.json', sha256: '565393b799a8b2700e247b420e641d0632d6afb57625fa8634d48ec0c20e2cf1' }],
   [release972InstalledRevision, { file: 'deployment-baseline-1.14.972-installed.json', sha256: '7d7010addc082ccaae70d964f02a8741cacefbff7f373da794c0231933de1362' }],
 ]);
 
@@ -249,6 +251,24 @@ export function createPlan({ root, archive, revision, operator, env = process.en
   const history = JSON.parse(historyRaw);
   assert.ok(history.schemaVersion === 2 && history.rootAccepted === true && history.verifiedOutsideVps === true);
   assert.equal(history.currentManifestSha256, operator.historyManifestSha256);
+  const incremental = history.status === 'verified-complete-base-plus-two-deltas-history';
+  assert.equal(history.archiveReferences.length, incremental ? 3 : 2, 'Wrong recovery archive count');
+  if (incremental) {
+    assert.equal(history.qualifiedReleaseSha, revision);
+    assert.equal(history.authorisedCandidate, revision);
+    const previousRaw = readFileSync(history.previousRecoveryReceipt.path);
+    assert.equal(sha256(previousRaw), history.previousRecoveryReceipt.sha256, 'Previous recovery receipt changed');
+    const previous = JSON.parse(previousRaw);
+    assert.ok(previous.schemaVersion === 2 && previous.rootAccepted === true && previous.verifiedOutsideVps === true);
+    assert.equal(previous.fullDiskReadbackVerifiedInClosedClient, true);
+    assert.equal(previous.currentManifestSha256, history.previousManifestSha256);
+    assert.equal(previous.baseManifestSha256, history.baseManifestSha256);
+    assert.equal(previous.coverageSha256, history.previousCoverageSha256);
+    assert.deepEqual(previous.archiveReferences, history.archiveReferences.slice(0, 2), 'Previous archives differ');
+    for (const [name, index] of Object.entries(history.coverage)) {
+      if (index !== 2) assert.equal(previous.coverage[name], index, 'Reused history coverage differs');
+    }
+  }
   // The retained recovery archives are checked for availability and exact bytes
   // before stopping the service. This is recovery evidence, not an application test.
   for (const reference of history.archiveReferences) {

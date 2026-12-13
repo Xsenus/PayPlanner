@@ -92,6 +92,42 @@ class HistoryArchiveTests(unittest.TestCase):
         self.assertFalse(result['sourceAndArchiveNlinkEquivalent'])
         self.assertEqual(result['sourceHardlinkRecords'], [{'path': proof.KNOWN_HARDLINK, 'nlink': 3}])
 
+    def incremental(self, **overrides):
+        contents = self.current_contents | {'third.backup': b'latest'}
+        latest = self.manifest(contents)
+        latest['.']['mtimeNs'] += 2
+        latest['same.backup']['mode'] = 0o640
+        raw = self.raw(latest)
+        plan = proof.plan_history(self.current_raw, raw)
+        third = self.root/'third.tar'
+        self.archive(third, {k: latest[k] for k in plan['deltaPaths']}, contents)
+        def digest(path):
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+        args = dict(base_raw=self.base_raw, previous_raw=self.current_raw, previous_after=self.current_raw,
+                    current_raw=raw, after_raw=raw, base_archive=self.base_path, previous_archive=self.delta_path,
+                    delta_archive=third, expected_base_sha=digest(self.base_path),
+                    expected_previous_sha=digest(self.delta_path), expected_delta_sha=digest(third),
+                    reviewed_previous=self.plan['currentManifestSha256'], reviewed_changes=plan['currentManifestSha256'])
+        return proof.verify_incremental_history(**(args | overrides))
+
+    def test_incremental_verifies_both_existing_tars_and_refreshes_changed_metadata(self):
+        previous = self.verify()
+        verified = self.incremental()
+        self.assertEqual(verified['archives'][:2], previous['archives'])
+        self.assertEqual(verified['previousCoverageSha256'], previous['coverageSha256'])
+        self.assertEqual(verified['previousManifestSha256'], previous['currentManifestSha256'])
+        self.assertEqual(verified['coverage'][proof.KNOWN_HARDLINK], 0)
+        self.assertEqual(verified['coverage']['new.backup'], 1)
+        for name in ['.', 'third.backup', 'same.backup']:
+            self.assertEqual(verified['coverage'][name], 2)
+        self.assertFalse(verified['rootAccepted'] or verified['verifiedOutsideVps'] or verified['qualifiesCI'])
+
+    def test_incremental_rejects_any_archive_or_review_mismatch_or_source_drift(self):
+        for key in ['expected_base_sha', 'expected_previous_sha', 'expected_delta_sha',
+                    'reviewed_previous', 'reviewed_changes', 'previous_after', 'after_raw']:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.incremental(**{key: self.base_raw if 'after' in key else 'a'*64})
+
     def test_only_identical_file_bytes_and_metadata_are_reused(self):
         for key, value in [('mtimeNs', 1700000000123456790), ('mode', 0o640), ('uid', 124), ('gid', 457),
                            ('xattrs', {'user.note': base64.b64encode(b'changed').decode()})]:

@@ -1,3 +1,5 @@
+import type { UserNotificationTypeDto } from '../services/api';
+
 export const USER_NOTIFICATION_TYPE_PREFERENCES_SETTING_KEY = 'notifications.typePreferences.v1';
 
 export type UserNotificationTypePreferences = {
@@ -148,4 +150,48 @@ export function toggleUserNotificationChannelPreference(
     ...preferences,
     disabledChannels,
   };
+}
+
+const TYPE_DOMAIN_ORDER = ['task', 'calendar', 'note', 'payment', 'invoice', 'act', 'contract', 'case', 'court', 'system'];
+
+const domainOrder = new Map(TYPE_DOMAIN_ORDER.map((key, index) => [key, index]));
+
+export function groupNotificationTypesByDomain(types: UserNotificationTypeDto[]) {
+  const groups = new Map<string, { key: string; label: string; items: UserNotificationTypeDto[] }>();
+
+  for (const item of types) {
+    const key = item.domain || 'system';
+    const group = groups.get(key) ?? { key, label: item.domainLabel || 'Система', items: [] };
+    group.items.push(item);
+    groups.set(key, group);
+  }
+
+  return Array.from(groups.values())
+    .sort((left, right) => (domainOrder.get(left.key) ?? 999) - (domainOrder.get(right.key) ?? 999));
+}
+
+export function notificationPriorityLabel(priority?: string) {
+  switch ((priority ?? '').toLowerCase()) {
+    case 'critical':
+      return 'Критичный приоритет';
+    case 'high':
+      return 'Высокий приоритет';
+    case 'silent':
+      return 'Тихое уведомление';
+    default:
+      return 'Обычный приоритет';
+  }
+}
+
+export function notificationPriorityBadgeClass(priority?: string) {
+  switch ((priority ?? '').toLowerCase()) {
+    case 'critical':
+      return 'bg-rose-50 text-rose-700';
+    case 'high':
+      return 'bg-amber-50 text-amber-700';
+    case 'silent':
+      return 'bg-slate-100 text-slate-500';
+    default:
+      return 'bg-blue-50 text-blue-700';
+  }
 }
