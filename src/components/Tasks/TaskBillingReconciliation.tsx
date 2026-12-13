@@ -7,6 +7,7 @@ import { useDialog } from '../../hooks/useDialog';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { SystemSelect } from '../ui/SystemSelect';
 import { useTaskBulkBilling } from './useTaskBulkBilling';
+import { getBillingPreviewReason, hasTaskBillingContract } from './taskBulkBilling';
 
 const taskPageSize = 100;
 const invoicePageSize = 25;
@@ -270,6 +271,9 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
                   <ul className="divide-y">
                     {group.map(task => {
                       const restriction = taskLinkBlock(task);
+                      const reviewReason = getBillingPreviewReason(task, 'internal', true);
+                      const canReview = canEdit && (!caseId || task.type === 'control') && canEditTask(task)
+                        && (!reviewReason || reviewReason === 'contractual');
                       return <li key={task.id}>
                         <label className="flex items-start gap-2 py-2 text-sm">
                           <input type="checkbox" checked={selectedIds.has(task.id)} disabled={busy} onChange={event => setTaskSelection([task.id], event.target.checked)} />
@@ -281,6 +285,14 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
                           {fixedSelection ? <a className="ml-1 font-medium underline" href={`/tasks/${task.id}`}
                             target="_blank" rel="noopener noreferrer">Открыть задачу</a> : null}
                         </p> : null}
+                        {canReview ? <div className="mb-2 ml-5 text-xs text-slate-600">
+                          <button type="button" className="mr-1 font-semibold text-blue-800 underline disabled:opacity-50"
+                            aria-label={`Не выставлять счёт за задачу №${task.id}`}
+                            disabled={busy} onClick={() => bulk.beginSingle(task)}>Не выставлять счёт</button>
+                          {hasTaskBillingContract(task)
+                            ? 'Проверьте, можно ли сделать эту задачу неоплачиваемой по договору.'
+                            : 'Проверьте перевод этой задачи во внутренние. Дело не требуется.'}
+                        </div> : null}
                         {task.description || task.result ? <details className="mb-2 ml-5 text-xs text-slate-700">
                           <summary className="cursor-pointer">Описание и результат</summary>
                           {task.description ? <p className="mt-1 whitespace-pre-wrap">{task.description}</p> : null}

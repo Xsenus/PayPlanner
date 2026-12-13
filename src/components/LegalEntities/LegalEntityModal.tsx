@@ -63,6 +63,7 @@ import { useClientCases } from "../../hooks/useClientCases";
 import { useClientStatuses } from "../../hooks/useClientStatuses";
 import { useDialog } from "../../hooks/useDialog";
 import { useDictionaries } from "../../hooks/useDictionaries";
+import { useDictionarySnapshot } from "../../hooks/useDictionarySnapshot";
 import { useFormRequirements } from "../../hooks/useFormRequirements";
 import { useInvoices } from "../../hooks/useInvoices";
 import { useLegalEntities } from "../../hooks/useLegalEntities";
@@ -276,6 +277,8 @@ type LegalEntityCaseStatusFilter = "all" | "open" | "hold" | "closed" | "lost";
 const BACKEND_IMAGE_DATA_URL_MAX_LENGTH = 350_000;
 const IMAGE_PROCESSING_SAVE_MESSAGE = "Дождитесь окончания обработки изображений перед сохранением.";
 const LEGAL_ENTITY_REQUEST_BODY_MAX_LENGTH = 900_000;
+
+const EMPTY_INVOICE_PAYMENTS: Payment[] = [];
 
 const EMPTY_PERSON_DOC: PersonDocInfo = {
   position: "",
@@ -1060,8 +1063,10 @@ export function LegalEntityModal({
   const paymentReadAttempt = useRef<{ id: number; isCurrent: () => boolean } | null>(null);
   const relatedCaseOwner = useDocumentDeliveryOwner(JSON.stringify([classificationScope, caseModalOpen, caseMode, editingCase?.id,
     canMutateRelated('cases', caseMode === 'edit' ? 'canEdit' : 'canCreate'), canMutateRelated('cases', 'canDelete'), canViewPayments, relatedRecordPermissions?.cases?.viewScope]));
+  const invoicePaymentAccess = canViewPayments && (relatedRecordPermissions === undefined || relatedRecordPermissions.payments?.canView === true);
   const relatedInvoiceOwner = useDocumentDeliveryOwner(JSON.stringify([classificationScope, invoiceModalOpen, invoiceModalMode, selectedInvoice?.id,
-    selectedLegalEntityCaseId, canMutateRelated('accounts', invoiceModalMode === 'edit' ? 'canEdit' : 'canCreate'), canViewPayments, canViewActs, relatedRecordPermissions?.accounts?.viewScope]));
+    selectedLegalEntityCaseId, canMutateRelated('accounts', invoiceModalMode === 'edit' ? 'canEdit' : 'canCreate'), canViewPayments, canViewActs,
+    relatedRecordPermissions?.accounts?.viewScope, invoicePaymentAccess, relatedRecordPermissions?.payments?.viewScope]));
   const relatedActOwner = useDocumentDeliveryOwner(JSON.stringify([classificationScope, actModalOpen, actModalMode, selectedAct?.id,
     selectedLegalEntityCaseId, canMutateRelated('acts', actModalMode === 'edit' ? 'canEdit' : 'canCreate'), canViewAccounts, relatedRecordPermissions?.acts?.viewScope]));
   const relatedPaymentOwner = useDocumentDeliveryOwner(JSON.stringify([classificationScope, paymentModalOpen, paymentModalMode, selectedPayment?.id,
@@ -1194,6 +1199,31 @@ export function LegalEntityModal({
     sortDir: "desc",
     enabled: deleteSession.authenticated && canViewPayments && isOpen && Boolean(currentLegalEntityId),
   }, paymentsReadOwner);
+
+  // The five recent payments on the company card are not the invoice's payment group.
+  const invoiceId = selectedInvoice?.id;
+  const invoiceEntityId = selectedInvoice?.invoiceEntityId;
+  const canReadInvoicePayments = deleteSession.authenticated && isOpen && invoiceModalOpen && invoiceModalMode === 'edit'
+    && invoicePaymentAccess && canMutateRelated('accounts', 'canEdit') && Boolean(currentLegalEntityId && invoiceId)
+    && (selectedInvoice?.legalEntityId === currentLegalEntityId || selectedInvoice?.expenseLegalEntityId === currentLegalEntityId);
+  const readInvoicePayments = useCallback(async (signal: AbortSignal) => {
+    if (!invoiceId) return EMPTY_INVOICE_PAYMENTS;
+    const result = await apiService.getAccountsRegistry({ invoiceId, page: 1, pageSize: 1 }, { signal });
+    const row = result?.items?.[0];
+    const invoice = row?.invoice;
+    if (!invoice || result.total !== 1 || result.items.length !== 1
+      || (invoiceEntityId ? invoice.invoiceEntityId !== invoiceEntityId : invoice.id !== invoiceId)
+      || (invoice.legalEntityId !== currentLegalEntityId && invoice.expenseLegalEntityId !== currentLegalEntityId)
+      || !Array.isArray(row.payments) || row.payments.some(payment => !payment || !Number.isSafeInteger(payment.id) || payment.id <= 0
+        || (payment.invoiceId && payment.invoiceId !== (invoiceEntityId ?? invoice.invoiceEntityId)))) {
+      throw new Error('Не удалось подтвердить платежи по счёту. Повторите загрузку.');
+    }
+    return row.payments;
+  }, [invoiceId, invoiceEntityId, currentLegalEntityId]);
+  const invoicePayments = useDictionarySnapshot(readInvoicePayments, EMPTY_INVOICE_PAYMENTS, {
+    enabled: canReadInvoicePayments,
+    ownerScope: JSON.stringify([relatedInvoiceOwner.scope, invoiceEntityId]),
+  }, false);
 
   useEffect(() => {
     if (!isOpen || currentLegalEntityId === null || typeof initial?.isOwnCompany === 'boolean') return;
@@ -2604,6 +2634,18 @@ export function LegalEntityModal({
     setInvoiceModalOpen(false);
     setSelectedInvoice(null);
     setInvoiceModalError(null);
+  };
+
+  const refreshInvoiceAfterWrite = async () => {
+    const owner = relatedInvoiceOwner.capture();
+    if (!owner) throw new StaleUiOperationError();
+    await Promise.all([
+      invoicePayments.refresh(),
+      legalEntityInvoicesResult.refreshOwned(owner.isCurrent),
+      invoicePaymentAccess && legalEntityPaymentsResult.refreshOwned(owner.isCurrent),
+    ]);
+    if (!owner.isCurrent()) throw new StaleUiOperationError();
+    setCaseFinanceReloadToken((value) => value + 1);
   };
 
   const submitInvoice = async (payload: InvoiceInput) => {
@@ -5362,6 +5404,12 @@ export function LegalEntityModal({
           mode={invoiceModalMode}
           open={invoiceModalOpen}
           invoice={selectedInvoice}
+          relatedPayments={invoicePayments.loading || invoicePayments.error ? EMPTY_INVOICE_PAYMENTS : invoicePayments.value}
+          paymentsLoading={invoicePayments.loading}
+          paymentsError={invoiceModalMode === 'edit' && !canReadInvoicePayments
+            ? 'Недостаточно прав для просмотра платежей.' : invoicePayments.error}
+          onRetryPayments={canReadInvoicePayments ? invoicePayments.refresh : undefined}
+          onRefreshRequested={refreshInvoiceAfterWrite}
           onClose={closeInvoiceModal}
           onSubmit={submitInvoice}
           submitting={relatedInvoiceOwner.busy}

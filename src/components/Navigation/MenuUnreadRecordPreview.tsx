@@ -13,6 +13,8 @@ interface Props {
   section: MenuUnreadPreviewSection;
   id: number;
   onOpen: () => void;
+  onMarkRead?: () => void;
+  markingRead?: boolean;
   disabled: boolean;
 }
 
@@ -80,7 +82,7 @@ async function loadPreview(section: MenuUnreadPreviewSection, id: number, signal
   return { section, record };
 }
 
-export function MenuUnreadRecordPreview({ section, id, onOpen, disabled }: Props) {
+export function MenuUnreadRecordPreview({ section, id, onOpen, onMarkRead, markingRead, disabled }: Props) {
   const [result, setResult] = useState<Result | null>(null);
 
   useEffect(() => {
@@ -104,12 +106,26 @@ export function MenuUnreadRecordPreview({ section, id, onOpen, disabled }: Props
       <h3 className="text-sm font-semibold text-slate-700">Предпросмотр</h3>
       {!result ? <p role="status" className="mt-2 text-sm text-slate-600">Загрузка предпросмотра…</p> : null}
       {result && 'error' in result ? <p role="alert" className="mt-2 text-sm text-rose-700">{result.error}</p> : null}
-      {result && 'preview' in result ? <PreviewContent preview={result.preview} onOpen={onOpen} disabled={disabled} /> : null}
+      {result && 'preview' in result ? <>
+        <PreviewContent preview={result.preview} />
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button type="button" onClick={onOpen} disabled={disabled}
+            className="rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50">
+            Открыть карточку
+          </button>
+          {section === 'tasks' && onMarkRead ? (
+            <button type="button" onClick={onMarkRead} disabled={disabled}
+              className="rounded-md border border-blue-600 px-3 py-1.5 text-sm font-medium text-blue-800 hover:bg-blue-50 disabled:opacity-50">
+              {markingRead ? 'Отмечаем…' : 'Прочитано'}
+            </button>
+          ) : null}
+        </div>
+      </> : null}
     </section>
   );
 }
 
-function PreviewContent({ preview, onOpen, disabled }: { preview: Preview; onOpen: () => void; disabled: boolean }) {
+function PreviewContent({ preview }: { preview: Preview }) {
   const { title, description, fields } = getPreviewContent(preview);
   return (
     <>
@@ -123,10 +139,6 @@ function PreviewContent({ preview, onOpen, disabled }: { preview: Preview; onOpe
         ) : null)}
       </dl>
       {description ? <p className="mt-3 max-h-36 overflow-y-auto whitespace-pre-wrap break-words text-sm text-slate-700">{description}</p> : null}
-      <button type="button" onClick={onOpen} disabled={disabled}
-        className="mt-4 rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50">
-        Открыть карточку
-      </button>
     </>
   );
 }

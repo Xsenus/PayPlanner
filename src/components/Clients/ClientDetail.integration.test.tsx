@@ -3424,6 +3424,18 @@ describe('ClientDetail integration', () => {
     await act(async () => answer(true)); expect(apiService.deleteClientPowerOfAttorney).not.toHaveBeenCalled();
   });
 
+  it.each(['202612-01-12', '2023-02-29'])('flags an invalid saved passport date before writing the client profile (%s)', async issueDate => {
+    const user = userEvent.setup();
+    vi.mocked(apiService.getClient).mockResolvedValue(createClient({
+      passportEntries: [{ series: '45 01', number: '123456', issueDate }],
+    }));
+    await renderLoadedClientProfile(<ClientDetail clientId={1} onBack={vi.fn()} initialSection="profile" />);
+    await user.click(await screen.findByRole('button', { name: 'Редактировать' }));
+    await user.click(screen.getByRole('button', { name: 'Сохранить' }));
+    expect(toastErrorMock).toHaveBeenCalledWith(expect.stringContaining('дату выдачи паспорта №1'), 'Проверка данных');
+    expect(apiService.updateClient).not.toHaveBeenCalled();
+  });
+
   it('clears hidden passport validity dates before saving the client card', async () => {
     const user = userEvent.setup();
 

@@ -838,6 +838,68 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(dialog.queryByText(first.title)).toBeNull());
   });
 
+  it('reviews one unselected control task without a case and leaves checked work and protected payouts alone', async () => {
+    const work = createTask({ id: 710, title: 'Работа по заказу', billingStatus: 'unbilled', clientBillingClassification: 'billable' });
+    const control = createTask({ ...work, id: 711, title: 'Проверить движение по делу', type: 'control',
+      clientCaseId: null, clientCaseTitle: undefined, status: 'done', tags: ['автоконтроль'] });
+    const paid = { ...control, id: 712, title: 'Контроль с выплатой', contractorPaymentId: 85 };
+    const tasks = [work, control, paid];
+    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    apiMock.previewTaskBilling.mockResolvedValue({ requested: 1, items: [{ id: control.id, outcome: 'eligible' }] });
+    apiMock.bulkUpdateTaskJournalItems.mockImplementationOnce(async () => {
+      const updatedAt = '2026-12-11T10:00:00Z';
+      tasks[1] = { ...control, updatedAt, billingStatus: 'internal', clientBillingClassification: 'internal' };
+      return { requested: 1, updated: 1, unchanged: 0, skipped: 0, conflicted: 0, items: [{ id: control.id, outcome: 'updated', updatedAt }] };
+    });
+    await renderJournal(tasks, { billingAnalysisMode: true, initialBillingFilter: 'unbilled' });
+    fireEvent.click(await screen.findByRole('checkbox', { name: `Выбрать задачу ${work.title}` }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    const review = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    const one = await review.findByRole('button', { name: 'Не выставлять счёт за задачу №711' });
+    expect(review.getByText(paid.title)).toBeTruthy();
+    expect(review.queryByRole('button', { name: /Не выставлять счёт за задачу №712/ })).toBeNull();
+    expect(review.getByRole('checkbox', { name: /Проверить движение/ })).toHaveProperty('checked', false);
+    fireEvent.click(one);
+    const wizard = within(await screen.findByRole('dialog', { name: 'Массовая смена учёта задач' }));
+    expect(wizard.queryByText(work.title)).toBeNull();
+    expect(wizard.getByRole('button', { name: 'Новый выбор с текущей страницы' })).toHaveProperty('disabled', true);
+    expect(wizard.getByRole('button', { name: 'Изменить учёт' })).toHaveProperty('disabled', true);
+    fireEvent.click(await wizard.findByRole('button', { name: 'Проверить без изменения' }));
+    await wizard.findByText('Можно перевести → «Внутренняя».');
+    const expected = { ids: [control.id], billingClassification: 'internal', includeCompleted: true,
+      expectedUpdatedAtById: { [control.id]: control.updatedAt } };
+    expect(apiMock.previewTaskBilling).toHaveBeenCalledExactlyOnceWith(expected, expect.anything());
+    expect(apiMock.bulkUpdateTaskJournalItems).not.toHaveBeenCalled();
+    fireEvent.click(wizard.getByRole('button', { name: 'Изменить учёт' }));
+    await wizard.findByText('Учёт изменён → «Внутренняя».');
+    expect(dialogMock.confirm).toHaveBeenCalledTimes(1);
+    expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledExactlyOnceWith(expected);
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+    fireEvent.click(wizard.getByRole('button', { name: 'Закрыть' }));
+    const returned = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    expect(await returned.findByRole('checkbox', { name: /Работа по заказу/ })).toHaveProperty('checked', true);
+    expect(returned.queryByText(control.title)).toBeNull();
+  });
+
+  it('does not offer to reclassify a control task without edit rights', async () => {
+    authState.isAdmin = false;
+    permissionsState.taskCanEdit = false;
+    permissionsState.taskCanEditOthers = false;
+    permissionsState.taskViewScope = 'all';
+    const task = createTask({ id: 715, title: 'Контроль без прав на изменение', type: 'control',
+      clientCaseId: null, clientCaseTitle: undefined, billingStatus: 'unbilled', clientBillingClassification: 'billable' });
+    apiMock.getInvoices.mockResolvedValue({ items: [], total: 0 });
+    await renderJournal([task], { billingAnalysisMode: true, initialBillingFilter: 'unbilled', onCreateInvoiceDraft: vi.fn() });
+    fireEvent.click(await screen.findByRole('checkbox', { name: `Выбрать задачу ${task.title}` }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    const review = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    await review.findByText('Недостаточно прав на изменение этой задачи.');
+    expect(review.queryByRole('button', { name: /Не выставлять счёт/ })).toBeNull();
+    expect(review.queryByRole('button', { name: 'Изменить учёт выбранных задач' })).toBeNull();
+    expect(apiMock.previewTaskBilling).not.toHaveBeenCalled();
+    expect(apiMock.bulkUpdateTaskJournalItems).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('changes only the selected task without a case from client reconciliation (contract: %s)', async (contractual) => {
     const task = createTask({ id: 611, title: 'Выбранная работа без дела', clientCaseId: undefined, clientCaseTitle: undefined,
       billingStatus: 'unbilled', clientBillingClassification: 'billable', ...(contractual ? { billingContractId: 51, billingMode: 'Actual' } : {}),

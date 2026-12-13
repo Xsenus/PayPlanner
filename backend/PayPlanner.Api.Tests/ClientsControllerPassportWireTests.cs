@@ -8,6 +8,37 @@ namespace PayPlanner.Api.Tests;
 public partial class ClientsControllerTests
 {
     [Theory]
+    [InlineData("202612-01-01", "2020-02-29")]
+    [InlineData("", "2023-02-29")]
+    [InlineData(null, "202612-01-01")]
+    public async Task PassportWire_RejectsInvalidIssueDateWithoutChangingStoredDocument(string? topLevel, string issueDate)
+    {
+        await using var db = await PassportWireTestSupport.ContextAsync(true);
+        var actor = await CreateUserAsync(db, "admin");
+        var controller = CreateController(db, actor);
+        Client Input(string? root, string date) => new()
+        {
+            Name = "Синтетический профиль",
+            Notes = "__PP_CLIENT_PROFILE_V2__:" + System.Text.Json.JsonSerializer.Serialize(new
+            {
+                passportIssueDate = root,
+                passportEntries = new[] { new { series = "4511", number = "123456", issueDate = date, validFrom = "", validTo = "" } },
+                addressEntries = new[] { new { type = "registration", fullAddress = "Тестовый адрес" } },
+            }),
+        };
+        Assert.IsType<BadRequestObjectResult>(await controller.Create(Input(topLevel, issueDate), default));
+        Assert.Empty(await db.Clients.ToListAsync());
+        var original = Input("", "2020-02-29");
+        var result = Assert.IsType<CreatedResult>(await controller.Create(original, default));
+        var id = Assert.IsType<Client>(result.Value).Id;
+        Assert.IsType<BadRequestObjectResult>(await controller.Update(id, Input(topLevel, issueDate), default));
+        db.ChangeTracker.Clear();
+        Assert.Equal(original.Notes, (await db.Clients.SingleAsync()).Notes);
+        Assert.Equal(new DateTime(2020, 2, 29), (await db.ClientPassports.SingleAsync()).IssuedAt);
+        Assert.Equal("Тестовый адрес", (await db.AddressRecords.SingleAsync()).Value);
+    }
+
+    [Theory]
     [InlineData("create")]
     [InlineData("detail")]
     [InlineData("update")]

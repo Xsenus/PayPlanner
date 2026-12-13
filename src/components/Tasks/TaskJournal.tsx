@@ -9001,6 +9001,11 @@ function TaskBulkActionsPanel({
 
   return (
     <section className="mb-4 rounded-2xl border border-blue-100 bg-blue-50/70 px-4 py-3 shadow-sm" data-testid="task-bulk-actions">
+      {assigneeUserId && (
+        <p role="status" className="mb-2 text-sm text-amber-900">
+          Выбранный сотрудник заменит всех исполнителей в изменённых задачах. Ответственные по клиентам и делам останутся прежними.
+        </p>
+      )}
       <div className="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
         <div className="grid flex-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
           <div>
@@ -11796,11 +11801,12 @@ function TaskBillingCreateWizard({
   };
 
   const contractMode = selectedContract?.billingMode;
+  const fromCaseControl = mode === 'create' && autoLoadBilling && initialDefaults.type === 'control';
   const warningTitle = contractMode === 'Actual'
     ? 'Договор с оплатой по факту'
     : contractMode === 'Fixed'
       ? 'Договор с фиксированной оплатой'
-      : 'По делу нет договора — задача платная';
+      : fromCaseControl ? 'По делу нет договора' : 'По делу нет договора — задача платная';
   const warningText = contractMode === 'Actual'
     ? 'Клиент оплачивает фактически выполненные задачи. Клиентская задача получит яркую метку и будет ожидать включения в счёт.'
     : contractMode === 'Fixed'
@@ -11939,7 +11945,10 @@ function TaskBillingCreateWizard({
             <div data-testid="task-billing-notice" className={`pp-task-billing-notice pp-task-billing-notice-${billingNoticeTone} rounded-xl border p-4`}>
               <div className="font-bold">{warningTitle}</div>
               {selectedContract ? <div className="mt-1 text-sm font-semibold">Договор №{selectedContract.number}{selectedContract.title ? ` · ${selectedContract.title}` : ''}</div> : null}
-              <p className="mt-2 text-sm leading-6">{warningText}</p>
+              {fromCaseControl ? <p className="mt-2 text-sm leading-6">
+                Для проверки движения по делу выберите «Внутренняя задача». Клиент и дело сохранятся, задача не попадёт в список для выставления счёта.
+              </p> : null}
+              {contractMode || !fromCaseControl ? <p className="mt-2 text-sm leading-6">{warningText}</p> : null}
             </div>
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               <button type="button" onClick={() => complete('billable')} disabled={!canCompleteBinding || !canReadBilling} className={`pp-task-billing-choice pp-task-billing-choice-${billingNoticeTone} min-h-32 rounded-2xl border-2 p-4 text-left transition`}>

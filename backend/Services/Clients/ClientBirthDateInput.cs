@@ -27,6 +27,7 @@ internal static class ClientBirthDateInput
                 {
                     foreach (var property in document.RootElement.EnumerateObject())
                     {
+                        if (!ValidPassportDates(property)) return InvalidDocumentDate();
                         if (!property.Name.Equals("birthDate", StringComparison.OrdinalIgnoreCase)) continue;
                         if (!TryReadDate(property.Value, out var date)) return Invalid();
                         if (specified && date != profileDate) return Conflict();
@@ -44,6 +45,36 @@ internal static class ClientBirthDateInput
         else if (suppliedDate.HasValue) resolved = suppliedDate;
         return null;
     }
+
+    private static bool ValidPassportDates(JsonProperty property)
+    {
+        if (property.Name.Equals("passportIssueDate", StringComparison.OrdinalIgnoreCase))
+            return IsOptionalDocumentDate(property.Value);
+        if (!property.Name.Equals("passportEntries", StringComparison.OrdinalIgnoreCase)
+            || property.Value.ValueKind == JsonValueKind.Null) return true;
+        if (property.Value.ValueKind != JsonValueKind.Array) return false;
+        foreach (var entry in property.Value.EnumerateArray())
+        {
+            if (entry.ValueKind != JsonValueKind.Object) return false;
+            foreach (var field in entry.EnumerateObject())
+            {
+                if ((field.Name.Equals("issueDate", StringComparison.OrdinalIgnoreCase)
+                    || field.Name.Equals("validFrom", StringComparison.OrdinalIgnoreCase)
+                    || field.Name.Equals("validTo", StringComparison.OrdinalIgnoreCase))
+                    && !IsOptionalDocumentDate(field.Value)) return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool IsOptionalDocumentDate(JsonElement element) =>
+        element.ValueKind == JsonValueKind.Null || (element.ValueKind == JsonValueKind.String
+            && (string.IsNullOrWhiteSpace(element.GetString()) || element.TryGetDateTime(out _)));
+
+    private static IActionResult InvalidDocumentDate() => new BadRequestObjectResult(new
+    {
+        message = "Проверьте дату выдачи и срок действия паспорта в карточке клиента."
+    });
 
     private static bool TryReadDate(JsonElement element, out DateTime? date)
     {

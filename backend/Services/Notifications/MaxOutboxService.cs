@@ -714,7 +714,7 @@ public sealed class MaxOutboxProcessor(
                                 ? await db.TaskJournalItems.AsNoTracking().Where(task => task.Id == taskId)
                                     .ApplyTaskVisibility(access.Visibility, db)
                                     .Select(task => new MaxTaskNotificationPresentation.TaskData(task.Id, task.Title, task.DueAt,
-                                        task.Status, task.Priority, task.AssigneeName)).SingleOrDefaultAsync(ct) : null;
+                                        task.Status, task.Priority, task.AssigneeName, task.ClientId)).SingleOrDefaultAsync(ct) : null;
                             if (currentTask is null)
                             {
                                 await CancelAsync(message, "task-access-revoked", ct);
@@ -748,10 +748,20 @@ public sealed class MaxOutboxProcessor(
                                 await CancelAsync(message, "final-act-reminder-no-longer-current", ct);
                                 continue;
                             }
+                            // An assignment can remain visible after access to its client is revoked.
+                            string? visibleClientName = null;
+                            if (currentTask.ClientId is int clientId)
+                            {
+                                var clientAccess = await db.ResolveSectionAccessAsync(principal, RolePermissionCatalog.Clients, ct, requireApprovedUser: true);
+                                if (clientAccess?.Permission?.CanView == true)
+                                    visibleClientName = await db.Clients.AsNoTracking().ApplyClientVisibility(clientAccess.Visibility)
+                                        .Where(client => client.Id == clientId && client.LegalEntityId == null && client.Company == "")
+                                        .Select(client => client.Name).SingleOrDefaultAsync(ct);
+                            }
                             var metadata = taskNotificationMetadata.GetValueOrDefault((message.RecipientUserId.Value, message.EventKey));
                             text = MaxTaskNotificationPresentation.Render(currentTask, notificationType, actionUrl!,
                                 taskRecipientTimeZones[message.RecipientUserId.Value], metadata.TaskId == taskId ? metadata.Json : null,
-                                message.ActionText, refundReminder ?? finalSendReminder, finalSignatureDays);
+                                message.ActionText, refundReminder ?? finalSendReminder, finalSignatureDays, visibleClientName);
                         }
                         else
                         {

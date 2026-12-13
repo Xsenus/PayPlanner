@@ -592,11 +592,11 @@ public sealed partial class MaxOutboxServiceTests
             DailyLimitPerRecipient = dailyLimit,
         });
 
-        public static async Task<Fixture> CreateAsync(bool linked = true)
+        public static async Task<Fixture> CreateAsync(bool linked = true, bool useObjectAuditModel = false)
         {
             var connection = new SqliteConnection("Data Source=:memory:");
             await connection.OpenAsync();
-            var db = new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(connection).Options, useObjectAuditModel: false);
+            var db = new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(connection).Options, useObjectAuditModel: useObjectAuditModel);
             await db.Database.EnsureCreatedAsync();
             var role = new Role { Name = "employee", Description = "Сотрудник" };
             var user = new User { Email = "max@example.test", FullName = "MAX", PasswordHash = "hash", Role = role, IsActive = true, IsApproved = true };

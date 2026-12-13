@@ -2207,6 +2207,11 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
               ) : null}
               {canBulkEditCases ? (
                 <>
+                  {bulkResponsibleUserId && (
+                    <p role="status" className="text-sm text-amber-900 xl:basis-full">
+                      Ответственный сменится в выбранных делах. Проверьте исполнителей задач, доверенности и согласования отдельно.
+                    </p>
+                  )}
                   <SystemSelect
                     value={bulkStatus}
                     onChange={(event) => setBulkStatus(event.target.value)}

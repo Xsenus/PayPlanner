@@ -1320,6 +1320,7 @@ describe('CasesRegistry', () => {
     fireEvent.change(screen.getByDisplayValue('Не менять ответственного'), {
       target: { value: '8' },
     });
+    expect(screen.getByText(/Проверьте исполнителей задач, доверенности и согласования отдельно/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Массово сменить стадию'), {
       target: { value: 'Судебное производство' },
     });

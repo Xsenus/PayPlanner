@@ -401,6 +401,9 @@ public class AccountsController : ControllerBase
                     && editor.Type == group.Type)
                 {
                     group.EditorPaymentId = editor.Id;
+                    // A search may have matched only a sibling payment. Acts point
+                    // to the visible document's Payment.Id, never its InvoiceId.
+                    group.InvoicePaymentIds.Add(editor.Id);
                 }
             }
         }
@@ -439,11 +442,10 @@ public class AccountsController : ControllerBase
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
+        var displayActs = await _db.InvoiceActsForDisplayAsync(User, candidateIdsForActs, ct);
         var acts = candidateIdsForActs.Count == 0 && accountNumbers.Count == 0
             ? new List<ActDto>()
-            : await _db.Acts
-                .AsNoTracking()
-                .ApplyInvoiceActOwnership(_db.Payments)
+            : await displayActs
                 .Where(act =>
                     (act.InvoiceId.HasValue && candidateIdsForActs.Contains(act.InvoiceId.Value))
                     || (!act.InvoiceId.HasValue && act.InvoiceNumber != null && accountNumbers.Contains(act.InvoiceNumber)))

@@ -339,7 +339,7 @@ public sealed partial class MaxOutboxServiceTests
 
     [Theory]
     [InlineData(UserNotificationTypes.TaskAssigned, " — ВЫСОКИЙ", "Задача назначена исполнителю.", "Ознакомиться с задачей и сроком выполнения")]
-    [InlineData(UserNotificationTypes.TaskReminder, " — СРОЧНО", "Напоминание о выполнении задачи.", "Проверить выполнение задачи и действующий срок")]
+    [InlineData(UserNotificationTypes.TaskReminder, " — СРОЧНО", "", "Проверить выполнение задачи и действующий срок")]
     [InlineData(UserNotificationTypes.TaskChanged, "", "Изменены данные задачи.", "Проверить изменения в карточке задачи")]
     [InlineData(UserNotificationTypes.TaskComment, "", "В задаче появился новый комментарий.", "Прочитать комментарий в карточке задачи")]
     [InlineData(UserNotificationTypes.TaskCompleted, "", "Работа по задаче завершена.", "Ознакомиться с результатом в карточке задачи")]
@@ -365,18 +365,58 @@ public sealed partial class MaxOutboxServiceTests
 
         var sent = Assert.Single(api.Messages);
         var label = UserNotificationTypes.Find(type)!.Label;
-        Assert.Equal(string.Join('\n',
-            $"[{label.ToUpperInvariant()}] {label}{prioritySuffix}",
-            $"Объект: задача №{task.Id}, Актуальное название",
-            $"Суть: {summary}",
-            "Данные: срок 01.08.2026 19:00 (Europe/Moscow), статус Новая, приоритет Обычный, исполнитель не назначен",
-            $"Действие: {action}",
-            $"Контекст: https://crm.example.test/tasks/{task.Id}",
-            "Кнопки: Открыть задачу"), sent.Text);
+        var body = type == UserNotificationTypes.TaskReminder
+            ? $"Действие: {action}\nСрок: 01.08.2026 19:00 (Europe/Moscow)\nИсполнитель: не назначен\nСтатус: Новая · Приоритет: Обычный"
+            : $"Суть: {summary}\nДействие: {action}\nСрок: 01.08.2026 19:00 (Europe/Moscow) · Статус: Новая · Приоритет: Обычный\nИсполнитель: не назначен";
+        Assert.Equal(string.Join('\n', label + prioritySuffix,
+            $"Задача №{task.Id} — Актуальное название", body,
+            $"https://crm.example.test/tasks/{task.Id}"), sent.Text);
         Assert.Equal(7, sent.Text.Split('\n').Length);
         Assert.Equal($"https://crm.example.test/tasks/{task.Id}", sent.Url!.AbsoluteUri);
         Assert.DoesNotContain("PRIVATE", sent.Text);
         Assert.Equal(MaxOutboxStatuses.Sent, message.Status);
+    }
+
+    [Theory]
+    [InlineData("visible")]
+    [InlineData("noPermission")]
+    [InlineData("outOfScope")]
+    [InlineData("deleted")]
+    [InlineData("contacts")]
+    [InlineData("company")]
+    public async Task TaskReminder_ClientInitialsRequireCurrentClientAccess(string state)
+    {
+        await using var fixture = await Fixture.CreateAsync(useObjectAuditModel: true);
+        var task = await AddMaxTaskAsync(fixture);
+        var user = await fixture.Db.Users.SingleAsync(item => item.Id == fixture.UserId);
+        var permission = new RolePermission
+        {
+            RoleId = user.RoleId,
+            Section = RolePermissionCatalog.Clients,
+            CanView = true,
+            ViewScope = DataVisibilityScope.Own,
+        };
+        var client = new Client { Name = "Синтетический Павел Львович", ResponsibleUserId = user.Id };
+        fixture.Db.AddRange(permission, client);
+        await fixture.Db.SaveChangesAsync();
+        task.ClientId = client.Id;
+        await fixture.Db.SaveChangesAsync();
+        var queued = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, UserNotificationTypes.TaskReminder), default);
+        Assert.DoesNotContain("Синтетический", fixture.ReadPayload(queued));
+        if (state == "noPermission") permission.CanView = false;
+        if (state == "outOfScope") client.ResponsibleUserId = null;
+        if (state == "deleted") fixture.Db.Entry(client).Property<bool>("IsDeleted").CurrentValue = true;
+        if (state == "contacts") client.Name += " private@example.test";
+        if (state == "company") client.Company = "Компания";
+        await fixture.Db.SaveChangesAsync();
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+        var text = Assert.Single(api.Messages).Text;
+        var prefix = state == "visible" ? "Клиент: Синтетический П.Л. · " : "";
+        Assert.Equal(prefix + $"Задача №{task.Id} — {task.Title}", text.Split('\n')[1]);
+        Assert.DoesNotContain("Павел", text);
+        Assert.DoesNotContain("@", text);
+        if (state != "visible") Assert.DoesNotContain("Синтетический", text);
     }
 
     [Theory]
@@ -467,7 +507,7 @@ public sealed partial class MaxOutboxServiceTests
         var text = Assert.Single(api.Messages).Text;
         var lines = text.Split('\n');
         Assert.Equal(7, lines.Length);
-        Assert.StartsWith($"Объект: задача №{task.Id}, Договор готов 👩‍💻", lines[1]);
+        Assert.StartsWith($"Задача №{task.Id} — Договор готов 👩‍💻", lines[1]);
         Assert.EndsWith("👩‍💻…", lines[1]);
         Assert.DoesNotContain('\u202E', text);
         Assert.DoesNotContain('\r', text);

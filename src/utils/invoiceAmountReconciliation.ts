@@ -1,6 +1,6 @@
 import type { Payment } from '../types';
 import { getStatusSourcePaymentsForInvoice } from './invoicePayments';
-import { parseInstallmentPaymentMetadata } from './installmentPlan';
+import { currentInstallmentItem, parseInstallmentPaymentMetadata } from './installmentPlan';
 
 export type InvoiceAmountMismatchDirection = 'increase' | 'decrease';
 
@@ -67,7 +67,7 @@ function resolvePlannedAmount(payment: Payment): number {
 
 function resolveInstallmentPrincipal(payment: Payment): number {
   const metadata = parseInstallmentPaymentMetadata(payment.systemNotes);
-  return normalizeMoney(metadata?.item?.principal);
+  return metadata ? normalizeMoney(currentInstallmentItem(payment, metadata).principal) : 0;
 }
 
 export function buildInvoiceAmountReconciliation(

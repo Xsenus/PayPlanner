@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { preparePackage, sha256 } from './prepare-deployment-package.mjs';
-import { andreyInstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext, reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision, release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
+import { andreyInstalledRevision, audit976InstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext, reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision, release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
 import { parseWorkflow } from './validate-deploy-workflow.mjs';
 import { canonicalBytes, safeRelativePath } from './xsenus-artifact-store.mjs';
 
@@ -30,8 +30,15 @@ const env = { COMPUTERNAME: 'XSENUS', GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY:
     backend: { result: 'success', outputs: { 'backend-artifact-id': 'xsenus-local-v1:' + 'c'.repeat(64), 'manifest-sha': 'd'.repeat(64) } },
   }) };
 
+function catalogStartingAt(releaseId) {
+  const current = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const releaseStart = current.indexOf(Buffer.from(`\n  {\n    "releaseId": "${releaseId}",`));
+  assert.ok(releaseStart > 0);
+  return Buffer.concat([Buffer.from('['), current.subarray(releaseStart)]);
+}
+
 test('redeploys the exact installed 1.14.976 catalog without replaying the six migrations or release seeds', t => {
-  const catalog = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const catalog = catalogStartingAt('2026-12-12-payplanner-workflow');
   const input = fixture(t, false, false, catalog);
   const file = 'scripts/deployment-baseline-1.14.976-installed.json';
   const baseline = JSON.parse(readFileSync(resolve(file)));
@@ -60,7 +67,7 @@ test('redeploys the exact installed 1.14.976 catalog without replaying the six m
 });
 
 test('selects only the reviewed 1.14.972 upgrade with its measured schema and complete release catalog', t => {
-  const catalog = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const catalog = catalogStartingAt('2026-12-12-payplanner-workflow');
   const input = fixture(t, false, false, catalog);
   input.operator.expectedPreviousRevision = release972InstalledRevision;
   const review = JSON.parse(readFileSync(resolve('scripts/deploy-case-workflow-review.json')));
@@ -602,18 +609,16 @@ test('selects the verified CRM follow-up revision and its exact next release', t
   assert.throws(() => createPlan(input), /Reviewed installed Andrey baseline differs/u);
 });
 
-for (const [installedVersion, installedRevision, version, releaseId, itemCount] of [
+for (const [installedVersion, installedRevision, version, releaseId, itemCount, migrationCount = 267] of [
   ['1.14.967', release967InstalledRevision, '1.14.968', '2026-12-05-task-billing-review-resume', 1],
   ['1.14.968', release968InstalledRevision, '1.14.969', '2026-12-05-task-review-counters-login', 3],
   ['1.14.969', release969InstalledRevision, '1.14.970', '2026-12-06-task-billing-wizard', 3],
   ['1.14.970', release970InstalledRevision, '1.14.971', '2026-12-07-task-header-max-overdue', 2],
   ['1.14.971', release971InstalledRevision, '1.14.972', '2026-12-07-invoice-installment-task-actions', 4],
   ['1.14.972', release972InstalledRevision, '1.14.973', '2026-12-08-client-payment-links-yandex', 2],
+  ['1.14.976-2546aa67f', audit976InstalledRevision, '1.14.977', '2026-12-13-payplanner-crm-feedback', 8, 273],
 ]) test(`selects the reviewed ${installedVersion} source and binds the exact ${version} release`, t => {
-  const current = readFileSync(resolve('backend/AppReleases/releases.json'));
-  const releaseStart = current.indexOf(Buffer.from(`\n  {\n    "releaseId": "${releaseId}",`));
-  assert.ok(releaseStart > 0);
-  const catalog = Buffer.concat([Buffer.from('['), current.subarray(releaseStart)]);
+  const catalog = catalogStartingAt(releaseId);
   const input = fixture(t, false, false, catalog);
   const file = `scripts/deployment-baseline-${installedVersion}-installed.json`;
   const baseline = JSON.parse(readFileSync(resolve(file)));
@@ -625,7 +630,7 @@ for (const [installedVersion, installedRevision, version, releaseId, itemCount] 
   const seed = JSON.parse(catalog)[0];
   assert.equal(plan.previousRevision, installedRevision);
   assert.equal(plan.expectedMigration, null);
-  assert.equal(plan.expectedBaselineMigrationRows.length, 267);
+  assert.equal(plan.expectedBaselineMigrationRows.length, migrationCount);
   assert.equal(plan.expectedProtectedTables.length, 16);
   assert.equal(seed.version, version);
   assert.equal(seed.items.length, itemCount);
@@ -650,4 +655,16 @@ for (const [installedVersion, installedRevision, version, releaseId, itemCount] 
   writeFileSync(join(changedCatalog.root, file), JSON.stringify(baseline));
   changedCatalog.operator.expectedPreviousRevision = installedRevision;
   assert.throws(() => createPlan(changedCatalog), /Review all release catalog changes/u);
+});
+
+test('the active package has exactly one new reviewed entry over the audited 1.14.976 release', () => {
+  const baseline = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.976-2546aa67f-installed.json')));
+  validateReviewedBaseline(baseline, resolve('.'));
+  const current = readFileSync(resolve('backend/AppReleases/releases.json'));
+  assert.equal(sha256(current), baseline.expectedReleaseCatalogSha256);
+  const installed = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.976-installed.json')));
+  const previous = catalogStartingAt('2026-12-12-payplanner-workflow');
+  assert.equal(sha256(previous), installed.expectedReleaseCatalogSha256);
+  assert.deepEqual(JSON.parse(current), [...baseline.expectedReleaseSeeds, ...JSON.parse(previous)]);
+  assert.deepEqual(baseline.expectedBaselineMigrationRows, installed.expectedBaselineMigrationRows);
 });

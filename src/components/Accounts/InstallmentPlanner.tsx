@@ -13,9 +13,12 @@ import type {
   InstallmentResponse,
   InstallmentRoundingMode,
 } from '../../types';
-import { formatLocalYMD, toDateInputValue } from '../../utils/dateUtils';
+import { formatLocalYMD, toDateInputValue, toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
-import { buildManualInstallmentPlan, cloneInstallmentPlan, createInstallmentPlanInput, MAX_INSTALLMENT_PAYMENTS } from '../../utils/installmentPlan';
+import {
+  buildManualInstallmentPlan, buildTwiceMonthlyInstallmentPlan, cloneInstallmentPlan, createInstallmentPlanInput,
+  installmentScheduleTotal, MAX_INSTALLMENT_PAYMENTS,
+} from '../../utils/installmentPlan';
 import { CounterpartyPickerModal, type CounterpartyKind, type CounterpartySelection } from '../ui/CounterpartyPickerModal';
 
 type BasePlannerProps = {
@@ -185,8 +188,14 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
   const canSelectCase = props.mode === 'calculator' ? (props.canSelectCase ?? true) : false;
   const canSavePayments = props.mode === 'calculator' ? (props.canSavePayments ?? true) : true;
   const [requestForm, setRequestForm] = useState<RequestFormState>(() => createFormState(props));
-  const [manual, setManual] = useState(isInvoiceMode && props.initialPlan?.isManual === true);
-  const [manualRows, setManualRows] = useState(() => props.initialPlan?.isManual
+  const [scheduleMode, setScheduleMode] = useState(props.initialPlan?.isManual ? 'manual' : 'automatic');
+  const manual = scheduleMode === 'manual';
+  const automatic = scheduleMode === 'automatic';
+  const [terms, setTerms] = useState({
+    startDate: requestForm.startDate, firstDay: '15', secondDay: '30', firstAmount: '', secondAmount: '',
+  });
+  const [manualRows, setManualRows] = useState(() => props.initialPlan && !props.initialPlan.downPayment
+    && !props.initialPlan.annualRate && props.initialPlan.items.every(item => item.interest === 0)
     ? props.initialPlan.items.map((item, index) => ({ id: index + 1, date: item.date, amount: formatFixedAmount(item.payment) }))
     : [
         { id: 1, date: requestForm.startDate, amount: '' },
@@ -258,21 +267,20 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
   const currentTotal = (isInvoiceMode ? props.initialTotal : undefined) ?? parseMoneyInput(requestForm.total);
   const invoiceTotal = isInvoiceMode ? formatFixedAmount(currentTotal) : requestForm.total;
   const manualCalculation = manual ? buildManualInstallmentPlan(invoiceTotal, manualRows) : null;
-  const activePlan = manual ? manualCalculation?.plan : planDraft;
+  const recurring = scheduleMode === 'twiceMonthly' ? buildTwiceMonthlyInstallmentPlan(invoiceTotal, terms) : null;
+  const activePlan = automatic ? planDraft : manual ? manualCalculation?.plan : recurring?.plan;
+  const scheduledTotal = planDraft ? installmentScheduleTotal(planDraft) : 0;
+  const inconsistentSchedule = planDraft && (scheduledTotal !== planDraft.toPay
+    || planDraft.items.some(item => item.payment < item.interest));
   const needsRecalculation = calculationDirty || (isInvoiceMode && planDraft !== null && planDraft.total !== currentTotal);
   const currentDownPayment = parseMoneyInput(requestForm.downPayment);
   const currentLoanAmount = Math.max(currentTotal - currentDownPayment, 0);
-  const currentMonthlyPayment =
-    planDraft?.roundedMonthlyPayment
-    ?? planDraft?.baseMonthlyPayment
-    ?? planDraft?.items[0]?.payment
-    ?? 0;
 
   const saveDisabled =
     !activePlan
     || calculating
     || submitting
-    || (!manual && needsRecalculation)
+    || (automatic && (needsRecalculation || Boolean(inconsistentSchedule)))
     || (!isInvoiceMode && !canSavePayments)
     || (!isInvoiceMode && !canSelectCounterparty)
     || (!isInvoiceMode && !selectedClientId && !selectedLegalEntityId);
@@ -307,12 +315,12 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
       },
       {
         key: 'monthly',
-        label: 'Ежемесячный платеж',
-        value: currentMonthlyPayment,
+        label: 'Первый платёж',
+        value: planDraft?.items[0]?.payment ?? 0,
         className: summaryAmountCardClass('monthly'),
       },
     ],
-    [currentLoanAmount, currentMonthlyPayment, planDraft?.overpay, planDraft?.toPay],
+    [currentLoanAmount, planDraft],
   );
 
   const showInstallmentError = (message: string, title = 'Рассрочка') => {
@@ -577,6 +585,20 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
     }
   };
 
+  const editRecurringRows = async () => {
+    if (!recurring?.plan) return;
+    if (manualRows.some(row => row.amount) && !await confirm({
+      title: 'Заменить ручной график в форме?',
+      description: 'Строки ручного графика заменятся расчётом на два платежа в месяц. Сохранённый счёт пока не изменится.',
+      confirmLabel: 'Заменить',
+      cancelLabel: 'Отмена',
+    })) return;
+    setManualRows(recurring.plan.items.map(item => ({
+      id: nextManualRowId.current++, date: item.date, amount: formatFixedAmount(item.payment),
+    })));
+    setScheduleMode('manual');
+  };
+
   const handleSave = async () => {
     if (!activePlan) {
       showInstallmentError(manual
@@ -585,7 +607,7 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
       return;
     }
 
-    if (!manual && needsRecalculation) {
+    if (automatic && (needsRecalculation || inconsistentSchedule)) {
       showInstallmentError('Параметры изменились. Пересчитайте график перед сохранением.');
       return;
     }
@@ -604,8 +626,7 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
       isInvoiceMode
         ? {
             title: 'Сохранить график рассрочки',
-            description:
-              'График будет сохранен в счете. После этого сохраните сам счет, чтобы создать или обновить будущие платежи.',
+            description: `Платежей в графике: ${activePlan.items.length}. В существующем счёте график обновится сразу. Для нового счёта сохраните сам счёт.`,
             confirmLabel: 'Сохранить',
             cancelLabel: 'Отмена',
           }
@@ -686,82 +707,6 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
         </div>
       </div>
 
-      {isInvoiceMode && (
-        <label className="flex max-w-xs flex-col">
-          <span className={fieldLabelClass}>Способ расчёта</span>
-          <SystemSelect
-            aria-label="Способ расчёта"
-            value={manual ? 'manual' : 'automatic'}
-            onChange={(event) => setManual(event.target.value === 'manual')}
-            disabled={calculating || submitting}
-            className={fieldSelectClass}
-          >
-            <option value="automatic">Автоматически</option>
-            <option value="manual">Вручную</option>
-          </SystemSelect>
-        </label>
-      )}
-      {manual && manualCalculation ? (
-        <section className="rounded-2xl border border-slate-200 bg-white p-4">
-          <h3 className="font-semibold text-slate-900">График платежей</h3>
-          <p className="mt-1 text-sm text-slate-600">
-            Сумма счёта {invoiceTotal}. В графике {formatFixedAmount(manualCalculation.enteredAmount)}.
-          </p>
-          <div className="mt-3 space-y-2">
-            {manualRows.map((row, index) => (
-              <div key={row.id} className="grid grid-cols-[1fr_1fr_auto] items-end gap-2">
-                <label className="flex min-w-0 flex-col">
-                  <span className={fieldLabelClass}>Дата платежа {index + 1}</span>
-                  <SystemDateInput
-                    type="date"
-                    aria-label={`Дата платежа ${index + 1}`}
-                    value={row.date}
-                    onChange={(event) => changeManualRow(row.id, 'date', event.target.value)}
-                    className={fieldDateClass}
-                    disabled={submitting}
-                  />
-                </label>
-                <label className="flex min-w-0 flex-col">
-                  <span className={fieldLabelClass}>Сумма платежа {index + 1}</span>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={row.amount}
-                    onChange={(event) => changeManualRow(row.id, 'amount', event.target.value)}
-                    className={fieldMoneyInputClass}
-                    disabled={submitting}
-                  />
-                </label>
-                <button
-                  type="button"
-                  aria-label={`Удалить платёж ${index + 1}`}
-                  disabled={submitting || manualRows.length <= 1}
-                  onClick={() => setManualRows((rows) => rows.filter((item) => item.id !== row.id))}
-                  className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-300 text-slate-600 hover:bg-slate-50 disabled:opacity-50"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              </div>
-            ))}
-          </div>
-          <button
-            type="button"
-            disabled={submitting || manualRows.length >= MAX_INSTALLMENT_PAYMENTS}
-            onClick={() => {
-              const id = nextManualRowId.current++;
-              setManualRows((rows) => [...rows, { id, date: '', amount: '' }]);
-            }}
-            className="mt-3 rounded-xl border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          >
-            Добавить платёж
-          </button>
-          {!manualCalculation.plan && (
-            <p className="mt-2 text-sm text-slate-600">
-              Укажите дату и сумму больше нуля для каждого платежа. Итог должен совпадать с суммой счёта до копейки.
-            </p>
-          )}
-        </section>
-      ) : (
       <div className="grid gap-5 xl:grid-cols-[240px_minmax(0,1fr)]">
         <section className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
@@ -772,6 +717,20 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
           </div>
 
           <div className="mt-4 space-y-3.5">
+            <label className="flex flex-col text-sm">
+              <span className={fieldLabelClass}>Способ расчёта</span>
+              <SystemSelect
+                aria-label="Способ расчёта"
+                value={scheduleMode}
+                onChange={(event) => setScheduleMode(event.target.value)}
+                disabled={calculating || submitting}
+                className={fieldSelectClass}
+              >
+                <option value="automatic">Автоматически</option>
+                <option value="twiceMonthly">Дважды в месяц</option>
+                <option value="manual">Вручную</option>
+              </SystemSelect>
+            </label>
             {props.mode === 'calculator' ? (
               <>
                 <div className="flex flex-col text-sm">
@@ -831,6 +790,53 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
                   placeholder="0,00"
                 />
               </label>
+            </div>
+
+            {recurring && (
+              <fieldset className="min-w-0 space-y-3" disabled={submitting}>
+                <label className="flex flex-col text-sm">
+                  <span className={fieldLabelClass}>Начать не раньше</span>
+                  <SystemDateInput
+                    type="date"
+                    aria-label="Начать не раньше"
+                    value={terms.startDate}
+                    onChange={event => setTerms({ ...terms, startDate: event.target.value })}
+                    className={fieldDateClass}
+                  />
+                </label>
+                {(['first', 'second'] as const).map((slot, index) => (
+                  <div key={slot} className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-2">
+                    <label className="flex min-w-0 flex-col text-sm">
+                      <span className={fieldLabelClass}>Число</span>
+                      <input
+                        aria-label={`Число месяца для платежа ${index + 1}`}
+                        inputMode="numeric"
+                        maxLength={2}
+                        value={terms[`${slot}Day`]}
+                        onChange={event => setTerms({ ...terms, [`${slot}Day`]: event.target.value })}
+                        className={fieldMoneyInputClass}
+                      />
+                    </label>
+                    <label className="flex min-w-0 flex-col text-sm">
+                      <span className={fieldLabelClass}>Сумма {index + 1}</span>
+                      <input
+                        inputMode="decimal"
+                        placeholder="0,00"
+                        value={terms[`${slot}Amount`]}
+                        onChange={event => setTerms({ ...terms, [`${slot}Amount`]: event.target.value })}
+                        className={fieldMoneyInputClass}
+                      />
+                    </label>
+                  </div>
+                ))}
+                <p className="text-sm text-slate-600">
+                  Без аванса и процентов. Если числа нет в месяце, платёж будет в последний день месяца.
+                  Последний платёж равен остатку.
+                </p>
+              </fieldset>
+            )}
+            {automatic && <>
+            <div className="grid grid-cols-1 gap-3.5">
 
               <label className="flex flex-col text-sm">
                 <span className={fieldLabelClass}>Аванс</span>
@@ -927,10 +933,109 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
               {calculating ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
               {calculateButtonLabel}
             </button>
+            </>}
           </div>
         </section>
 
-        <section className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm">
+        {manualCalculation ? (
+          <section className="rounded-2xl border border-slate-200 bg-white p-4">
+            <h3 className="font-semibold text-slate-900">График платежей</h3>
+            <p className="mt-1 text-sm text-slate-600">
+              Сумма счёта {invoiceTotal}. В графике {formatFixedAmount(manualCalculation.enteredAmount)}.
+            </p>
+            <div className="mt-3 space-y-2">
+              {manualRows.map((row, index) => (
+                <div key={row.id} className="grid grid-cols-[1fr_1fr_auto] items-end gap-2">
+                  <label className="flex min-w-0 flex-col">
+                    <span className={fieldLabelClass}>Дата платежа {index + 1}</span>
+                    <SystemDateInput
+                      type="date"
+                      aria-label={`Дата платежа ${index + 1}`}
+                      value={row.date}
+                      onChange={(event) => changeManualRow(row.id, 'date', event.target.value)}
+                      className={fieldDateClass}
+                      disabled={submitting}
+                    />
+                  </label>
+                  <label className="flex min-w-0 flex-col">
+                    <span className={fieldLabelClass}>Сумма платежа {index + 1}</span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={row.amount}
+                      onChange={(event) => changeManualRow(row.id, 'amount', event.target.value)}
+                      className={fieldMoneyInputClass}
+                      disabled={submitting}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    aria-label={`Удалить платёж ${index + 1}`}
+                    disabled={submitting || manualRows.length <= 1}
+                    onClick={() => setManualRows((rows) => rows.filter((item) => item.id !== row.id))}
+                    className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-300 text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+            <button
+              type="button"
+              disabled={submitting || manualRows.length >= MAX_INSTALLMENT_PAYMENTS}
+              onClick={() => {
+                const id = nextManualRowId.current++;
+                setManualRows((rows) => [...rows, { id, date: '', amount: '' }]);
+              }}
+              className="mt-3 rounded-xl border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              Добавить платёж
+            </button>
+            {!manualCalculation.plan && (
+              <p className="mt-2 text-sm text-slate-600">
+                Укажите дату и сумму больше нуля для каждого платежа. Итог должен совпадать с суммой счёта до копейки.
+              </p>
+            )}
+          </section>
+        ) : recurring ? (
+          <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4">
+            <h3 className="font-semibold text-slate-900">График платежей</h3>
+            {recurring.plan ? (
+              <>
+                <div className="my-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+                  <p aria-live="polite">Платежей в графике: {recurring.plan.items.length}. Итого {invoiceTotal}.</p>
+                  <button type="button" disabled={submitting} onClick={() => void editRecurringRows()}
+                    className="rounded-xl border border-slate-300 px-3 py-2 text-slate-700 hover:bg-slate-50">
+                    Изменить отдельные платежи
+                  </button>
+                </div>
+                <div className="max-h-[52vh] overflow-auto">
+                  <table className="w-full text-right text-sm tabular-nums">
+                    <thead className="sticky top-0 bg-slate-50">
+                      <tr>
+                        <th className="p-2 text-left">Дата</th>
+                        <th className="p-2">Платёж</th>
+                        <th className="p-2">Остаток</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {recurring.plan.items.map(item => (
+                        <tr key={item.sequence}>
+                          <td className="p-2 text-left">{toRuDate(item.date)}</td>
+                          <td className="whitespace-nowrap p-2 font-semibold">{formatFixedAmount(item.payment)}</td>
+                          <td className="whitespace-nowrap p-2">{formatFixedAmount(item.balance)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            ) : (
+              <p className="mt-2 text-sm text-slate-600" role="status">{recurring.error}</p>
+            )}
+          </section>
+        ) : (
+        <section className="min-w-0 rounded-3xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
             {summaryCards.map((card) => (
               <div
@@ -958,7 +1063,12 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
                 </p>
               </div>
 
-              {needsRecalculation && planDraft ? (
+              {inconsistentSchedule && planDraft ? (
+                <p role="alert" className="max-w-sm rounded-xl bg-amber-50 p-2 text-sm text-amber-800">
+                  По графику {formatFixedAmount(scheduledTotal)}, по условиям рассрочки {formatFixedAmount(planDraft.toPay)}.
+                  Проверьте суммы в календаре или пересчитайте график перед сохранением.
+                </p>
+              ) : needsRecalculation && planDraft ? (
                 <div className="max-w-sm rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-right text-xs font-medium text-amber-700">
                   Параметры изменились. Пересчитайте график.
                 </div>
@@ -1016,8 +1126,8 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
             )}
           </div>
         </section>
+        )}
       </div>
-      )}
 
       <div className="flex flex-wrap items-center justify-end gap-3">
         {isInvoiceMode || canSavePayments ? (

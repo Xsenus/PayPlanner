@@ -10,6 +10,7 @@ const {
   createInvoiceMock,
   getActResponsiblesMock,
   getAccountsRegistryResultMock,
+  getInvoiceRegistryMock,
   getPayablesDashboardResultMock,
   getClientsMock,
   getLegalEntitiesMock,
@@ -36,6 +37,7 @@ const {
   createInvoiceMock: vi.fn(),
   getActResponsiblesMock: vi.fn(),
   getAccountsRegistryResultMock: vi.fn(),
+  getInvoiceRegistryMock: vi.fn(),
   getPayablesDashboardResultMock: vi.fn(),
   getClientsMock: vi.fn(),
   getLegalEntitiesMock: vi.fn(),
@@ -320,6 +322,7 @@ vi.mock('../../services/api', () => ({
     createInvoice: createInvoiceMock,
     createPayment: createPaymentMock,
     getInvoice: getInvoiceMock,
+    getAccountsRegistry: getInvoiceRegistryMock,
     getPayment: getPaymentMock,
     getClients: getClientsMock,
     getLegalEntities: getLegalEntitiesMock,
@@ -347,6 +350,8 @@ vi.mock('./InvoiceModal', () => ({
     open: boolean;
     relatedPayments?: Payment[];
     paymentsLoading?: boolean;
+    paymentsError?: string | null;
+    onRetryPayments?: () => void;
     onBack?: () => void;
     onClose?: () => void;
     onEditRelatedPayment?: (payment: Payment) => void;
@@ -363,6 +368,7 @@ vi.mock('./InvoiceModal', () => ({
 
     return (
       <div data-testid="invoice-modal">
+        {props.paymentsError && <button type="button" onClick={props.onRetryPayments}>{props.paymentsError}</button>}
         <div>{`payments-loading:${String(props.paymentsLoading)}`}</div>
         <button type="button" onClick={props.onBack}>invoice-back</button>
         <button type="button" onClick={props.onClose}>invoice-close</button>
@@ -599,6 +605,11 @@ describe('Accounts integration', () => {
     Object.assign(rolePermissionsResult.payments, { canView: true, canCreate: true, canEdit: true, canDelete: false });
     getActResponsiblesMock.mockReset();
     getAccountsRegistryResultMock.mockReset();
+    getInvoiceRegistryMock.mockReset().mockImplementation(async ({ invoiceId }: { invoiceId: number }) => {
+      const rows = getAccountsRegistryResultMock().items as AccountRegistryRow[];
+      const items = rows.filter(row => row.invoice?.id === invoiceId);
+      return { items, total: items.length };
+    });
     getPayablesDashboardResultMock.mockReset();
     getClientsMock.mockReset();
     getLegalEntitiesMock.mockReset();
@@ -1126,6 +1137,48 @@ describe('Accounts integration', () => {
     expect(screen.getByText('payments-loading:false')).toBeTruthy();
   });
 
+  it('reads the complete group by document id outside the current page, even when invoice numbers match', async () => {
+    const invoice = createInvoice({ id: 870, invoiceEntityId: 418 });
+    const payments = Array.from({ length: 31 }, (_, i) => createSiblingPayment({
+      id: 8000 + i, invoiceId: invoice.invoiceEntityId, description: `Off-page payment ${i + 1}`,
+    }));
+    getInvoiceMock.mockResolvedValue(invoice);
+    getInvoiceRegistryMock.mockResolvedValue({ items: [createAccountRow({ invoice, payments })], total: 1 });
+    render(<Accounts routeInvoiceId={invoice.id} />);
+
+    expect(await screen.findByText('Off-page payment 31')).toBeTruthy();
+    expect(screen.getAllByText(/^Off-page payment/)).toHaveLength(31);
+    expect(getInvoiceRegistryMock).toHaveBeenCalledWith(
+      { invoiceId: invoice.id, page: 1, pageSize: 1 }, { signal: expect.any(AbortSignal) },
+    );
+    expect(screen.queryByText('Sibling payment for invoice 24')).toBeNull();
+  });
+
+  it('rejects a conflicting group, shows a retry and never treats an unconfirmed read as zero payments', async () => {
+    const wrong = createAccountRow({ invoice: createInvoice({ invoiceEntityId: 999 }) });
+    getInvoiceRegistryMock.mockResolvedValueOnce({ items: [wrong], total: 1 });
+    render(<Accounts routeInvoiceId={528} />);
+    const retry = await screen.findByRole('button', { name: /не удалось подтвердить платежи/i });
+    expect(screen.queryByText('Sibling payment for invoice 24')).toBeNull();
+    fireEvent.click(retry);
+    expect(await screen.findByText('Sibling payment for invoice 24')).toBeTruthy();
+    expect(getInvoiceRegistryMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels payment reads on access loss and ignores late results', async () => {
+    let resolve!: (value: unknown) => void;
+    getInvoiceRegistryMock.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    const view = render(<Accounts routeInvoiceId={528} />);
+    await screen.findByText('payments-loading:true');
+    const signal = getInvoiceRegistryMock.mock.calls[0][1].signal as AbortSignal;
+    rolePermissionsResult.payments.canView = false;
+    view.rerender(<Accounts routeInvoiceId={528} />);
+    expect(signal.aborted).toBe(true);
+    await act(async () => resolve({ items: [createAccountRow()], total: 1 }));
+    expect(screen.queryByText('Sibling payment for invoice 24')).toBeNull();
+    expect(getInvoiceRegistryMock).toHaveBeenCalledOnce();
+  });
+
   it.each([0, 1])('keeps equal invoice numbers independent when expanding and opening row %s', async (index) => {
     const invoices = [
       createInvoice({ id: 901, invoiceEntityId: 101, number: 'SAME-109', date: '2025-06-07' }),
@@ -1176,6 +1229,7 @@ describe('Accounts integration', () => {
     };
 
     expect(props.relatedPayments).toEqual([]);
+    expect(getInvoiceRegistryMock).not.toHaveBeenCalled();
     expect(props.onAddRelatedPayment).toBeUndefined();
     expect(props.onEditRelatedPayment).toBeUndefined();
     expect(props.onDeleteRelatedPayment).toBeUndefined();
@@ -1331,6 +1385,7 @@ describe('Accounts integration', () => {
 
   it('keeps grouped payments when the fetched invoice has another row id but the same invoice entity id', async () => {
     getInvoiceMock.mockResolvedValue(createInvoice({ id: 777 }));
+    getInvoiceRegistryMock.mockResolvedValue({ items: [createAccountRow()], total: 1 });
 
     render(<Accounts routeInvoiceId={777} />);
 

@@ -145,15 +145,19 @@ async function waitForCardReadsBeforeLeaving() {
     message: 'Actual task, case and inbox reads must finish before this test leaves the card.',
   }).toEqual([]);
 }
-async function waitForNotificationRefreshBeforeClosing() {
+async function waitForReadsBeforeDocumentExit() {
   // The shared menu summary debounces realtime refreshes by 800 ms. An empty request map
   // does not mean that this scheduled real GET has started or completed yet.
   // Check dispatch with the usual short poll. Let the dispatched read complete
   // within the page's response budget before closing the browser.
   await expect.poll(() => page.evaluate(() =>
     window.__taskUploadUnreadSummaryStartedRevision >= window.__taskUploadNotificationRevision), {
-    message: 'The real unread summary refresh after the latest notification must start before browser close.',
+    message: 'The real unread summary refresh after the latest notification or task event must start before leaving the page.',
   }).toBe(true);
+  await page.waitForFunction(() =>
+    window.__taskUploadUnreadSummaryRefreshRevision >= window.__taskUploadNotificationRevision, undefined, { polling: 100 });
+  await waitForCardReadsBeforeLeaving();
+  // A realtime event may have arrived while the other requests were draining.
   await page.waitForFunction(() =>
     window.__taskUploadUnreadSummaryRefreshRevision >= window.__taskUploadNotificationRevision, undefined, { polling: 100 });
 }
@@ -527,7 +531,7 @@ try {
     assert.equal(taskCreateCount, 1);
     assert.equal(postCount, 1);
     await completeOwnedQueue();
-    await waitForCardReadsBeforeLeaving();
+    await waitForReadsBeforeDocumentExit();
     await Promise.all([
       waitForInitialTaskCardData(),
       page.goto(`${ui}/tasks/${taskId}`, { waitUntil: 'domcontentloaded' }).then(() => {
@@ -640,7 +644,7 @@ try {
     recordTaskReadBoundary('completion-spa-card-ready');
     // Keep the original hard reload and verification of its published attachment.
     recordTaskReadBoundary('completion-reopen');
-    await waitForCardReadsBeforeLeaving();
+    await waitForReadsBeforeDocumentExit();
     recordTaskReadBoundary('completion-reopen-after-drain');
     await Promise.all([
       waitForInitialTaskCardData(),
@@ -673,7 +677,7 @@ try {
       // Live flow must deliver through the actual hub without a reload or fabricated event.
       if (!liveFlow) {
         // This deliberate reload is outside the file publication being exercised.
-        await waitForCardReadsBeforeLeaving();
+        await waitForReadsBeforeDocumentExit();
         recordTaskReadBoundary('before-replay-reload');
         await Promise.all([
           page.waitForResponse(async response => {
@@ -767,8 +771,7 @@ try {
   assert.equal(separateIconRequests, 0, 'The UI must not load the full icon export graph as separate browser requests.');
   if (delayCardSettings) assert.equal(delayedSettingsChecked, true, 'The actual settings response must have been held and checked.');
   recordTaskReadBoundary('before-teardown');
-  await waitForNotificationRefreshBeforeClosing();
-  await waitForCardReadsBeforeLeaving();
+  await waitForReadsBeforeDocumentExit();
   recordTaskReadBoundary('teardown-after-drain');
   console.log('TASK_UPLOAD_BROWSER_OK');
 } catch (error) {

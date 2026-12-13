@@ -2566,11 +2566,13 @@ describe('ContractDetailPage integration', () => {
     fireEvent.click(await form.findByText('Счета и графики оплаты'));
     fireEvent.click(form.getByRole('button', { name: 'Приостановить график' }));
     expect(await form.findByText('График приостановлен')).toBeTruthy();
+    expect(form.getByText('Возобновите приостановленные графики рассрочки.')).toBeTruthy();
     expect(apiService.changeContractTerminationInstallmentSuspension).toHaveBeenNthCalledWith(
       1, 77, 72, expect.objectContaining({ suspended: true, draftId: 'draft-pause', reviewedVersion: 'schedule-review' }), expect.any(AbortSignal),
     );
     fireEvent.click(form.getByRole('button', { name: 'Возобновить сотрудничество' }));
     await waitFor(() => expect(form.queryByText('График приостановлен')).toBeNull());
+    expect(form.queryByText('Возобновите приостановленные графики рассрочки.')).toBeNull();
     expect(apiService.changeContractTerminationInstallmentSuspension).toHaveBeenNthCalledWith(
       2, 77, 72, expect.objectContaining({ suspended: false, suspensionId: 'pause-id' }), expect.any(AbortSignal),
     );
@@ -2655,6 +2657,14 @@ describe('ContractDetailPage integration', () => {
     expect(form.queryByText(/Остаток:/)).toBeNull();
     fireEvent.change(form.getByLabelText('Дата расторжения'), { target: { value: '2026-05-22' } });
     fireEvent.change(form.getByLabelText('Условия расторжения'), { target: { value: 'Сохранённые условия' } });
+    const finish = form.getByRole<HTMLButtonElement>('button', { name: 'Оформить расторжение' });
+    expect(finish.disabled).toBe(true);
+    const instructions = document.getElementById(finish.getAttribute('aria-describedby')!);
+    expect(instructions?.textContent).toContain('Укажите финансовые условия.');
+    expect(instructions?.textContent).toContain('Нажмите «Сохранить черновик»');
+    expect(instructions?.textContent).toContain('письменное подтверждение клиента');
+    expect(instructions?.textContent).toContain('подписанный акт сверки');
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
     fireEvent.click(form.getByRole('button', { name: 'Сохранить черновик' }));
     expect(await screen.findByRole('button', { name: 'Продолжить расторжение' })).toBeTruthy();
     expect(apiService.saveContractTerminationDraft).toHaveBeenCalledWith(77, {

@@ -81,6 +81,7 @@ export function ContractTerminationDialog({
 }: Props) {
   const { confirm } = useDialog();
   const headingId = useId();
+  const finishHelpId = useId();
   const container = useRef<HTMLDivElement>(null);
   const submission = useRef<AbortController | null>(null);
   const initialRead = useRef(false);
@@ -131,8 +132,13 @@ export function ContractTerminationDialog({
   }, [canViewInvoices, checkAttempt, contractId, owner]);
   useEffect(() => () => submission.current?.abort(), []);
 
-  const validDraft = draft.date && draft.terms.trim() && (!requiresReason || draft.reason.trim())
-    && (!summary?.hasUnpaidInvoices || draft.financialTerms.trim());
+  const missingFields = [
+    !draft.date && 'дату',
+    !draft.terms.trim() && 'условия расторжения',
+    requiresReason && !draft.reason.trim() && 'причину',
+    summary?.hasUnpaidInvoices && !draft.financialTerms.trim() && 'финансовые условия',
+  ].filter(Boolean);
+  const validDraft = missingFields.length === 0;
   const draftChanged = Boolean(summary && (summary.draft?.id !== baseDraft?.id || summary.draft?.version !== baseDraft?.version));
   const savedDateMatches = baseDraft && draft.date === toDateInputValue(baseDraft.terminationDate);
   const savedDraftId = baseDraft?.id;
@@ -168,6 +174,16 @@ export function ContractTerminationDialog({
   const delivery = summary?.draft?.confirmationRequest;
   const hasOpenInstallments = summary?.invoices?.some(hasOpenTerminationInstallments) ?? false;
   const hasSuspendedInstallments = summary?.invoices?.some(invoice => invoice.installmentSuspension?.canResume) ?? false;
+  const finishSteps = [
+    !validDraft && `Укажите ${missingFields.join(', ')}.`,
+    !savedDateMatches && 'Нажмите «Сохранить черновик» с выбранной датой и продолжите расторжение.',
+    !confirmation && 'Выберите письменное подтверждение клиента или запросите его.',
+    workDisputed && 'Разрешите спор по объёму работ.',
+    hasSuspendedInstallments && 'Возобновите приостановленные графики рассрочки.',
+    hasOpenInstallments && 'Завершите сверку взносов в разделе «Счета».',
+    !reconciliationVersionId && !workDisputed && !readinessKey && 'Приложите подписанный акт сверки.',
+  ].filter((step): step is string => typeof step === 'string');
+  const finishBlocked = finishSteps.length > 0 || !reconciliationVersionId;
   const reversalBasisSaved = Boolean(baseDraft && confirmation && !draftChanged && !choosingConfirmation && !askingConfirmation
     && draft.date === toDateInputValue(baseDraft.terminationDate)
     && confirmation.id === baseDraft.confirmation?.id && confirmation.version === baseDraft.confirmation?.version);
@@ -196,8 +212,7 @@ export function ContractTerminationDialog({
 
   const submit = async (action: 'save' | 'finish') => {
     if (submission.current || workPending || !owner.isCurrent() || !summary || draftChanged || choosingConfirmation || askingConfirmation) return;
-    if (action === 'finish' && (!validDraft || !confirmation || !baseDraft || !reconciliationVersionId
-      || hasOpenInstallments || hasSuspendedInstallments)) return;
+    if (action === 'finish' && (finishBlocked || !confirmation || !baseDraft || !reconciliationVersionId)) return;
     const controller = new AbortController();
     submission.current = controller;
     const isCurrent = () => !controller.signal.aborted && owner.isCurrent();
@@ -519,13 +534,20 @@ export function ContractTerminationDialog({
           ) : null}
           {submitError ? <p role="alert" className="text-sm text-red-700">{submitError}</p> : null}
           {summary && !draftChanged ? (
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-              <p role="status" className={reconciliationVersionId ? 'text-emerald-700' : 'text-slate-700'}>
+            <div id={finishHelpId} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+              {finishSteps.length > 0 && (
+                <div className="w-full rounded-lg bg-amber-50 px-3 py-2 text-amber-900" role="status">
+                  <strong>Что осталось для расторжения</strong>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                    {finishSteps.map(step => <li key={step}>{step}</li>)}
+                  </ul>
+                </div>
+              )}
+              {readinessKey && <p role="status" className={reconciliationVersionId ? 'text-emerald-700' : 'text-slate-700'}>
                 {signatureExceptionId ? 'Руководитель разрешил закрытие по переписке.'
                   : reconciliationVersionId ? 'Подписанный акт соответствует текущему расчёту.'
-                    : readinessKey ? currentReadiness?.message ?? 'Проверяем акт сверки…'
-                      : 'Сохраните черновик с выбранной датой и приложите подписанный акт для закрытия.'}
-              </p>
+                    : currentReadiness?.message ?? 'Проверяем акт сверки…'}
+              </p>}
               {readinessKey && currentReadiness ? (
                 <button type="button" className="font-medium text-blue-700 underline"
                   disabled={busy !== null} onClick={refreshReadiness}>Проверить акт заново</button>
@@ -546,8 +568,9 @@ export function ContractTerminationDialog({
               className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">
               {busy === 'save' ? 'Сохраняем черновик…' : 'Сохранить черновик'}
             </button>
-            <button type="submit" disabled={busy !== null || workPending || !summary || draftChanged || choosingConfirmation || askingConfirmation || !validDraft || !confirmation || !reconciliationVersionId
-              || hasOpenInstallments || hasSuspendedInstallments} className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+            <button type="submit" aria-describedby={summary && !draftChanged ? finishHelpId : undefined}
+              disabled={busy !== null || workPending || !summary || draftChanged || choosingConfirmation || askingConfirmation || finishBlocked}
+              className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
               {busy === 'finish' ? 'Проверяем расторжение…' : 'Оформить расторжение'}
             </button>
           </div>

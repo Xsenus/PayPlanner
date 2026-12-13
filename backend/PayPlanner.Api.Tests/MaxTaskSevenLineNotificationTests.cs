@@ -50,7 +50,7 @@ public sealed partial class MaxOutboxServiceTests
 
         var sent = Assert.Single(api.Messages);
         Assert.Equal(7, sent.Text.Split('\n').Length);
-        Assert.Contains($"Объект: задача №{task.Id}, {task.Title}", sent.Text);
+        Assert.Contains($"Задача №{task.Id} — {task.Title}", sent.Text);
         Assert.Contains("Суть: Изменены данные задачи.", sent.Text);
         Assert.DoesNotContain("PRIVATE", sent.Text);
         Assert.Equal($"https://crm.example.test/tasks/{task.Id}", sent.Url!.AbsoluteUri);
@@ -167,7 +167,8 @@ public sealed partial class MaxOutboxServiceTests
         var lines = Assert.Single(api.Messages).Text.Split('\n');
         Assert.Equal(7, lines.Length);
         Assert.EndsWith(" — ВЫСОКИЙ", lines[0]);
-        Assert.Equal("Данные: срок 05.11.2026 02:00 (Asia/Kamchatka), статус В работе, приоритет Срочно, исполнитель Иван Петров", lines[3]);
+        Assert.Equal("Срок: 05.11.2026 02:00 (Asia/Kamchatka) · Статус: В работе · Приоритет: Срочно", lines[4]);
+        Assert.Equal("Исполнитель: Иван Петров", lines[5]);
         Assert.DoesNotContain('\u202E', string.Join('\n', lines));
     }
 
@@ -302,7 +303,7 @@ public sealed partial class MaxOutboxServiceTests
         var text = Assert.Single(api.Messages).Text;
         var lines = text.Split('\n');
         Assert.Equal(7, lines.Length);
-        Assert.Equal($"Объект: задача №{task.Id}, Без названия", lines[1]);
+        Assert.Equal($"Задача №{task.Id} — Без названия", lines[1]);
         Assert.Equal("Суть: Изменены данные задачи.", lines[2]);
         Assert.DoesNotContain('\u0301', text);
         Assert.True(text.Length < MaxApiClient.MaxTextLength);
@@ -335,10 +336,10 @@ public sealed partial class MaxOutboxServiceTests
 
         var sent = Assert.Single(api.Messages);
         Assert.Equal(7, sent.Text.Split('\n').Length);
-        Assert.Equal("Контекст: " + taskUri.AbsoluteUri, sent.Text.Split('\n')[5]);
+        Assert.Equal(taskUri.AbsoluteUri, sent.Text.Split('\n')[6]);
         Assert.Equal(taskUri.AbsoluteUri, sent.Url!.AbsoluteUri);
         Assert.True(sent.Text.Length <= MaxApiClient.MaxTextLength);
-        Assert.DoesNotContain('…', sent.Text.Split('\n')[5]);
+        Assert.DoesNotContain('…', sent.Text.Split('\n')[6]);
     }
 
     [Theory]

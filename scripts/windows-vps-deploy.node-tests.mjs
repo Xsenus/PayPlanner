@@ -135,7 +135,7 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
     'deployment-baseline-1.14.967-installed.json', 'deployment-baseline-1.14.968-installed.json',
     'deployment-baseline-1.14.969-installed.json', 'deployment-baseline-1.14.970-installed.json',
     'deployment-baseline-1.14.971-installed.json', 'deployment-baseline-1.14.972-installed.json',
-    'deployment-baseline-1.14.976-installed.json',
+    'deployment-baseline-1.14.976-installed.json', 'deployment-baseline-1.14.976-2546aa67f-installed.json',
     'deployment-baseline-case-workflow.json', 'deploy-case-workflow-review.json', 'deploy-case-workflow-delta.json']) {
     assert.ok(preflightTransfer.args.some(arg => basename(arg) === name), name + ' is required by the Linux database proof tests');
     assert.ok(script.includes('  ' + name + '\n'), name + ' must be verified after transfer');
@@ -161,7 +161,7 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
   assert.ok(!existsSync(state.directory()));
 });
 
-for (const baseline of ['case-workflow', '1.14.976-installed']) {
+for (const baseline of ['case-workflow', '1.14.976-installed', '1.14.976-2546aa67f-installed']) {
   test(`includes both installed and new schema evidence for ${baseline}`, async t => {
     const { config } = fixture(t);
     const state = harness(config);

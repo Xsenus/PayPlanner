@@ -298,7 +298,9 @@ describe('TaskJournal', () => {
 
     expect(screen.getByTestId('task-bulk-actions')).toBeTruthy();
 
+    expect(screen.queryByText(/заменит всех исполнителей/)).toBeNull();
     fireEvent.change(screen.getByLabelText('Массово назначить исполнителя'), { target: { value: '9' } });
+    expect(screen.getByText(/заменит всех исполнителей/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Массово изменить приоритет'), { target: { value: 'urgent' } });
     fireEvent.click(screen.getByRole('button', { name: 'Применить' }));
 

@@ -6460,8 +6460,10 @@ public partial class TasksControllerTests : IDisposable
         Assert.Equal("Проверить движение по делу", dto.Title);
         Assert.Equal(author.Id, dto.AssigneeUserId);
         Assert.Contains("автоконтроль", dto.Tags);
+        Assert.Equal("internal", dto.BillingStatus);
 
         var task = await db.TaskJournalItems.SingleAsync(item => item.Id == dto.Id);
+        Assert.Equal(TaskClientBillingClassification.Internal, task.ClientBillingClassification);
         Assert.Equal(1, task.InactivityControlCycleNumber);
         Assert.Equal(task.CreatedAt.AddDays(2), task.InactivityControlNextCheckAt);
 
@@ -6814,6 +6816,7 @@ public partial class TasksControllerTests : IDisposable
         Assert.Contains(dto.CreatedTasks, item => item.ClientCaseId == firstCase.Id);
         Assert.Contains(dto.CreatedTasks, item => item.ClientCaseId == secondCase.Id);
         Assert.DoesNotContain(dto.CreatedTasks, item => item.ClientCaseId == activeCase.Id);
+        Assert.All(dto.CreatedTasks, item => Assert.Equal("internal", item.BillingStatus));
         Assert.Equal(3, await db.TaskJournalItems.CountAsync());
 
         var secondResult = await controller.CreateAutomationTasksForCandidates(limit: 10, ct: CancellationToken.None);
@@ -6827,6 +6830,7 @@ public partial class TasksControllerTests : IDisposable
             .ToListAsync();
         Assert.All(automaticTasks, task =>
         {
+            Assert.Equal(TaskClientBillingClassification.Internal, task.ClientBillingClassification);
             Assert.Equal(1, task.InactivityControlCycleNumber);
             Assert.Equal(task.CreatedAt.AddDays(2), task.InactivityControlNextCheckAt);
         });
