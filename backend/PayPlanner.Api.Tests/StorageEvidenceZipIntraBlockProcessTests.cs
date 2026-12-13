@@ -111,8 +111,7 @@ public sealed partial class StorageStageCapacityServiceTests
             }
             await StopOwnedAsync();
             var marker = Path.Combine(f.Root, "objects", ".stage-writer-fences-v1", ticket.ObjectId.ToString("N") + ".lock");
-            await using (var file = await OpenStoppedStageFileAsync(marker, ticket.AbsolutePath))
-                Assert.Equal(proof.FileIdentity, StorageStageFileIdentity.Observe(file.SafeFileHandle));
+            await WaitForStoppedStageHandlesAsync(marker, ticket.AbsolutePath, proof.FileIdentity);
             var preview = await recovery.ReconcilePendingAsync(false, 10, TimeSpan.FromMinutes(10), default);
             Assert.Equal("incompleteFile", Assert.Single(preview.Items).Status);
             Assert.Equal(0, preview.Eligible);

@@ -44,6 +44,29 @@ public sealed partial class StorageStageCapacityServiceTests
             WaitForStoppedStageHandlesAsync(fixture.Marker, fixture.Stage, identity));
     }
 
+    [Fact]
+    public async Task StoppedSnapshotRequiresAnExistingReadableFile()
+    {
+        using var fixture = new StageHandleFixture();
+        await Assert.ThrowsAsync<FileNotFoundException>(() => OpenStoppedSnapshotAsync(fixture.Stage));
+        var bytes = new byte[] { 1, 2, 3, 4 };
+        await File.WriteAllBytesAsync(fixture.Stage, bytes);
+        await using var writer = new FileStream(fixture.Stage, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var identity = Assert.IsType<string>(StorageStageFileIdentity.Observe(writer.SafeFileHandle));
+        if (!OperatingSystem.IsWindows()) await writer.DisposeAsync();
+        var waiting = OpenStoppedSnapshotAsync(fixture.Stage);
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.False(waiting.IsCompleted);
+            await writer.DisposeAsync();
+        }
+        await using var reopened = await waiting;
+        Assert.Equal(identity, StorageStageFileIdentity.Observe(reopened.SafeFileHandle));
+        var actual = new byte[bytes.Length];
+        await reopened.ReadExactlyAsync(actual);
+        Assert.Equal(bytes, actual);
+    }
+
     private sealed class StageHandleFixture : IDisposable
     {
         private readonly string root = Path.Combine(Path.GetTempPath(), "pp-stage-handles-" + Guid.NewGuid().ToString("N"));
