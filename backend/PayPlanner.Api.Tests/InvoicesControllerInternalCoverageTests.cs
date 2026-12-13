@@ -2008,7 +2008,8 @@ public class InvoicesControllerInternalCoverageTests
             },
             null,
             null,
-            CancellationToken.None);
+            CancellationToken.None,
+            null);
 
         var missingError = Assert.IsType<BadRequestObjectResult>(GetTupleField(missingResult, "Item1"));
         Assert.Contains("88001", missingError.Value?.ToString() ?? string.Empty, StringComparison.Ordinal);
@@ -2024,7 +2025,8 @@ public class InvoicesControllerInternalCoverageTests
             },
             null,
             null,
-            CancellationToken.None);
+            CancellationToken.None,
+            null);
 
         var foreignError = Assert.IsType<BadRequestObjectResult>(GetTupleField(foreignResult, "Item1"));
         Assert.Contains(foreignAct.Id.ToString(), foreignError.Value?.ToString() ?? string.Empty, StringComparison.Ordinal);
@@ -2040,7 +2042,8 @@ public class InvoicesControllerInternalCoverageTests
             },
             null,
             null,
-            CancellationToken.None);
+            CancellationToken.None,
+            null);
 
         var linkedError = Assert.IsType<BadRequestObjectResult>(GetTupleField(linkedResult, "Item1"));
         Assert.Contains(linkedAct.Id.ToString(), linkedError.Value?.ToString() ?? string.Empty, StringComparison.Ordinal);
