@@ -11,6 +11,33 @@ namespace PayPlanner.Api.Tests;
 
 public sealed partial class StorageStageCapacityServiceTests
 {
+    private static async Task<FileStream> OpenStoppedStageFileAsync(string marker, string path)
+    {
+        var elapsed = Stopwatch.StartNew();
+        var limit = TimeSpan.FromSeconds(5);
+        while (true)
+        {
+            try
+            {
+                await using var exclusive = new FileStream(marker, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                break;
+            }
+            catch (IOException) when (elapsed.Elapsed < limit) { await Task.Delay(20); }
+        }
+
+        // Windows can release the writer's marker before its data handle. Use the
+        // remaining budget only for a sharing violation and keep the opened handle.
+        const int sharingViolation = unchecked((int)0x80070020);
+        while (true)
+        {
+            try { return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read); }
+            catch (IOException error) when (OperatingSystem.IsWindows() && error.HResult == sharingViolation && elapsed.Elapsed < limit)
+            {
+                await Task.Delay(20);
+            }
+        }
+    }
+
     [Theory]
     [InlineData(false, false, false)]
     [InlineData(true, false, false)]
@@ -114,13 +141,7 @@ public sealed partial class StorageStageCapacityServiceTests
             Console.WriteLine(string.Join('\n', (await output).Split('\n', StringSplitOptions.TrimEntries)
                 .Where(line => line.StartsWith("PP_CHECKPOINT_PROBE ", StringComparison.Ordinal)).Take(10)));
             var marker = Path.Combine(f.Root, "objects", ".stage-writer-fences-v1", ticket.ObjectId.ToString("N") + ".lock");
-            var quiescentDeadline = DateTime.UtcNow.AddSeconds(5);
-            while (true)
-            {
-                try { await using var exclusive = new FileStream(marker, FileMode.Open, FileAccess.ReadWrite, FileShare.None); break; }
-                catch (IOException) when (DateTime.UtcNow < quiescentDeadline) { await Task.Delay(20); }
-            }
-            await using (var file = new FileStream(ticket.AbsolutePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            await using (var file = await OpenStoppedStageFileAsync(marker, ticket.AbsolutePath))
                 Assert.Equal(proof.FileIdentity, StorageStageFileIdentity.Observe(file.SafeFileHandle));
             var preview = await recovery.ReconcilePendingAsync(false, 10, TimeSpan.FromMinutes(10), default);
             Assert.Equal("incompleteFile", Assert.Single(preview.Items).Status);
