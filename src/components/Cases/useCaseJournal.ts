@@ -93,7 +93,7 @@ export function useJournalPage<T extends { id: number }>(
   };
 }
 
-const initialFilters = { status: '', direction: '', order: 'desc' as 'asc' | 'desc', entryId: null as number | null };
+const initialFilters = { status: '', direction: '', order: 'desc' as 'asc' | 'desc', entryId: null as number | null, allEvents: false };
 
 export type JournalAttempt<K extends CaseJournalKind> = {
   current: { caseId: number; command: CaseJournalDraft<K> & { operationId: string } } | null;
@@ -105,7 +105,7 @@ export function useCaseJournal<K extends CaseJournalKind>(
   const owner = useDocumentDeliveryOwner(JSON.stringify([kind, caseId, canEdit]));
   const [filters, setFilters] = useState(initialFilters);
   const returnTo = useRef<{ filters: typeof initialFilters; search: string; page: number } | null>(null);
-  const { status, direction, order, entryId } = filters;
+  const { status, direction, order, entryId, allEvents } = filters;
   const load = useCallback(async (params: PageQuery, signal: AbortSignal) => {
     const result = await apiService.getCaseJournal(caseId, kind, {
       ...params,
@@ -113,13 +113,15 @@ export function useCaseJournal<K extends CaseJournalKind>(
       direction: kind === 'postal' && direction ? direction : undefined,
       order,
       entryId: entryId ?? undefined,
+      ...(allEvents && { allEvents: true }),
     }, signal);
-    if (result.items.some(row => !validRow(kind, row) ||
+    // Older servers ignore the new query parameter and return only current versions.
+    if ((result.allEvents ?? false) !== allEvents || result.items.some(row => !validRow(kind, row) ||
         (entryId !== null && row.entryId !== entryId))) {
       throw new Error('Не удалось подтвердить записи журнала.');
     }
     return result;
-  }, [caseId, kind, status, direction, order, entryId]);
+  }, [caseId, kind, status, direction, order, entryId, allEvents]);
   const list = useJournalPage<CaseJournalRow<K>>(JSON.stringify([owner.scope, filters]), 20, load);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [writeDenied, setWriteDenied] = useState(false);
@@ -213,6 +215,7 @@ export function useCaseJournal<K extends CaseJournalKind>(
       setSaveError(null);
     },
     setStatus: (value: string) => change({ status: value }),
+    setAllEvents: (value: boolean) => change({ allEvents: kind === 'enforcement' && value }),
     setDirection: (value: string) => change({ direction: value }),
     setOrder: (value: 'asc' | 'desc') => change({ order: value }),
   };

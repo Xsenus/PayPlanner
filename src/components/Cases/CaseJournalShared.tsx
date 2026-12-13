@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download, Paperclip, X } from 'lucide-react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { ChevronDown, ChevronLeft, ChevronRight, Download, Paperclip, X, type LucideIcon } from 'lucide-react';
 import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import { apiService } from '../../services/api';
 import { captureAuthSessionIdentity } from '../../services/authService';
@@ -7,6 +7,38 @@ import { downloadBlob } from '../../utils/downloadBlob';
 import { useJournalPage } from './useCaseJournal';
 
 const actionClass = 'inline-flex min-h-8 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-blue-800 hover:bg-blue-50 disabled:opacity-50';
+
+interface JournalPanelProps {
+  title: string;
+  icon: LucideIcon;
+  keepOpen: boolean;
+  actions: ReactNode;
+  children: ReactNode;
+}
+
+export function JournalPanel({ title, icon: Icon, keepOpen, actions, children }: JournalPanelProps) {
+  const bodyId = useId();
+  const [collapsed, setCollapsed] = useState(false);
+  const expanded = keepOpen || !collapsed;
+  return (
+    <section aria-label={title} className="min-w-0 space-y-3 rounded-xl border border-slate-200 bg-white p-3 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="mr-auto flex items-center gap-2 font-semibold text-slate-900">
+          <Icon aria-hidden="true" className="h-5 w-5 text-blue-800" />{title}
+        </h2>
+        {expanded && actions}
+        {!keepOpen && (
+          <button type="button" aria-controls={bodyId} aria-expanded={expanded}
+            aria-label={`${expanded ? 'Свернуть' : 'Развернуть'} раздел «${title}»`}
+            className={actionClass} onClick={() => setCollapsed(value => !value)}>
+            <ChevronDown aria-hidden="true" className={`h-4 w-4 ${expanded ? 'rotate-180' : ''}`} />
+          </button>
+        )}
+      </div>
+      <div id={bodyId} hidden={!expanded} className="space-y-3">{children}</div>
+    </section>
+  );
+}
 
 interface PaginationProps {
   page: number;

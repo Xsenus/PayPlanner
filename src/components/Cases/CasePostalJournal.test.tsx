@@ -150,6 +150,33 @@ describe('Журнал Почта РФ', () => {
     }), expect.any(AbortSignal));
   });
 
+  it('сохраняет вторую страницу при сворачивании и возврате из истории отправления', async () => {
+    api.getCaseJournal.mockImplementation(async (_caseId, _kind, query: CaseJournalQuery) => {
+      if (query.entryId) return page([packet]);
+      return page([query.page === 2 ? packet : letter], query.page, 21);
+    });
+    render(<CasePostalJournal {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Вперёд' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Исходящая бандероль/ }));
+    fireEvent.click(button('Свернуть раздел «Журнал Почта РФ»'));
+    expect(screen.queryByRole('button', { name: 'История отправления' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Добавить отправление' })).toBeNull();
+    fireEvent.click(button('Развернуть раздел «Журнал Почта РФ»'));
+    expect(api.getCaseJournal).toHaveBeenCalledTimes(2);
+    fireEvent.click(button('История отправления'));
+    await screen.findByText('Исходящая бандероль');
+    expect(api.getCaseJournal).toHaveBeenLastCalledWith(15, 'postal', expect.objectContaining({
+      entryId: packet.entryId, page: 1,
+    }), expect.any(AbortSignal));
+    fireEvent.click(button('К журналу'));
+    await screen.findByRole('button', { name: /Исходящая бандероль/ });
+    expect(api.getCaseJournal).toHaveBeenLastCalledWith(15, 'postal', expect.objectContaining({
+      page: 2, entryId: undefined,
+    }), expect.any(AbortSignal));
+    fireEvent.click(button('Добавить отправление'));
+    expect(screen.queryByRole('button', { name: /Свернуть раздел/ })).toBeNull();
+  });
+
   it('по запросу читает историю одного отправления и не позволяет править старую версию', async () => {
     const prior: Row = { ...letter, id: 41, version: 1, note: 'Ожидаем письмо', status: 'registered', documentId: null };
     api.getCaseJournal.mockResolvedValueOnce(page([letter])).mockResolvedValueOnce(page([letter, prior]));

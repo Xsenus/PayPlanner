@@ -1,9 +1,10 @@
 import { setupTaskJournalTests, apiMock, toastMock, authState, permissionsState, todayAt, dateKey, dateAt, getSameWeekDateOutsideTodayForTest, createDataTransfer, createTask, renderJournal } from './TaskJournal.test-support';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { fromTimeZoneDateTimeInput, getZonedParts, toTimeZoneDateKey } from '../../utils/timeZoneDate';
 import { loadAllTaskJournalItems } from './loadAllTaskJournalItems';
 import { TASK_JOURNAL_EVENT } from '../../utils/taskJournalStore';
+import { USER_NOTIFICATIONS_EVENT } from '../../utils/userNotifications';
 
 describe('TaskJournal', () => {
   setupTaskJournalTests();
@@ -652,6 +653,265 @@ describe('TaskJournal', () => {
       'Календарь задач',
     ));
     expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+  });
+
+  describe('calendar move availability', () => {
+    const instant = (value: string) => fromTimeZoneDateTimeInput(value, 'Asia/Novosibirsk');
+    const setupWeek = (policy: 'warn' | 'block', viewMode: 'calendar' | 'timeline' = 'calendar') => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.setSystemTime(new Date('2026-06-04T04:00:00.000Z'));
+      apiMock.getUserSetting.mockImplementation(async (key: string) => (
+        key === 'profile.timeZoneId' ? { key, value: 'Asia/Novosibirsk' } : null
+      ));
+      window.localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({
+        quickFilter: 'all', viewMode, periodMode: 'week', calendarConflictPolicy: policy,
+      }));
+    };
+    const waitForSlot = async (time: string, view: 'calendar' | 'timeline' = 'calendar') => {
+      await waitFor(() => {
+        const source = screen.getByTestId(`task-${view}-task-101`);
+        expect(source.draggable).toBe(true);
+        expect(view === 'calendar' ? source.title : source.textContent).toContain(time);
+      });
+    };
+    const drop = (day: string, view: 'calendar' | 'timeline' = 'calendar', clientY = 0) => {
+      const target = screen.getByTestId(`task-${view}-day-${day}`);
+      const dataTransfer = createDataTransfer();
+      fireEvent.dragStart(screen.getByTestId(`task-${view}-task-101`), { dataTransfer });
+      fireEvent.dragOver(target, { dataTransfer, clientY });
+      const event = createEvent.drop(target, { dataTransfer });
+      // jsdom's fallback drag event does not copy mouse coordinates.
+      Object.defineProperty(event, 'clientY', { value: clientY });
+      fireEvent(target, event);
+    };
+
+    it.each([
+      ['00:15', '2026-06-01', '2026-05-31T23:45'],
+      ['23:45', '2026-06-07', '2026-06-08T00:15'],
+    ])('blocks a %s move across the week edge for a shared additional executor outside the current filter', async (time, day, busyAt) => {
+      setupWeek('block');
+      const participants = [{ userId: 9, role: 'assignee' as const, displayName: 'Второй исполнитель' }];
+      await renderJournal([
+        createTask({ dueAt: instant(`2026-06-04T${time}`), participants, isUnderControl: true }),
+        createTask({ id: 102, title: 'Задача другого дела', dueAt: instant(busyAt), participants,
+          assigneeUserId: 8, assigneeName: 'Другой исполнитель', isUnderControl: false }),
+      ], { initialView: 'calendar', underControlOnly: true });
+      await waitForSlot(time);
+      drop(day);
+      await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(
+        'Перенос заблокирован: в это время исполнитель занят.', 'Календарь задач',
+      ));
+      const start = Date.parse(instant(`${day}T${time}`));
+      const reads = apiMock.getTaskJournalItems.mock.calls.map(([query]) => query).filter((query) => query.assigneeUserId);
+      expect(reads.map((query) => query.assigneeUserId)).toEqual([7, 9]);
+      expect(reads[1]).toMatchObject({
+        status: 'active', calendarView: true, from: new Date(start - 8 * 3600_000).toISOString(),
+        to: new Date(start + 3600_000 - 1).toISOString(),
+      });
+      expect(reads[1].underControl).toBeUndefined();
+      expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+    });
+
+    it('warns but saves exactly once for a primary executor with an overnight conflict', async () => {
+      setupWeek('warn');
+      await renderJournal([
+        createTask({ dueAt: instant('2026-06-04T00:15') }),
+        createTask({ id: 102, title: 'Ночная работа', dueAt: instant('2026-06-05T23:30') }),
+      ], { initialView: 'calendar' });
+      await waitForSlot('00:15');
+      drop('2026-06-06');
+      await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith(
+        'Задача перенесена, но пересекается с "Ночная работа".', 'Календарь задач',
+      ));
+      expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(1);
+      expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(101, expect.objectContaining({ dueAt: instant('2026-06-06T00:15') }));
+    });
+
+    it.each(['block', 'warn'] as const)('reports the first overlap across executors and pages in %s mode', async policy => {
+      setupWeek(policy);
+      const task = createTask({
+        dueAt: instant('2026-06-04T00:15'),
+        participants: [{ role: 'assignee', userId: 9, displayName: 'Второй исполнитель' }],
+      });
+      const late = createTask({ id: 102, title: 'Позднее пересечение', dueAt: instant('2026-06-05T01:00') });
+      const early = createTask({ id: 103, title: 'Ближайшее пересечение', dueAt: instant('2026-06-05T00:30'),
+        assigneeUserId: 9, assigneeName: 'Второй исполнитель' });
+      await renderJournal([task, late, early], { initialView: 'calendar' });
+      await waitForSlot('00:15');
+      apiMock.getTaskJournalItems.mockClear()
+        .mockResolvedValueOnce({ items: [late], total: 1 })
+        .mockResolvedValueOnce({ items: [{ ...early, id: 104, dueAt: instant('2026-06-04T22:00') }], total: 2 })
+        .mockResolvedValueOnce({ items: [early], total: 2 });
+      drop('2026-06-05');
+      await waitFor(() => expect(policy === 'block' ? toastMock.error : toastMock.success).toHaveBeenCalledWith(
+        expect.stringContaining('Ближайшее пересечение'), 'Календарь задач',
+      ));
+      expect(apiMock.getTaskJournalItems.mock.calls.slice(0, 3).map(([query]) => [query.assigneeUserId, query.page]))
+        .toEqual([[7, 1], [9, 1], [9, 2]]);
+      expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(policy === 'block' ? 0 : 1);
+    });
+
+    it('allows adjacent slots at midnight and ignores inactive tasks, unrelated employees and observers', async () => {
+      setupWeek('block');
+      await renderJournal([
+        createTask({ dueAt: instant('2026-06-04T00:00') }),
+        createTask({ id: 102, dueAt: instant('2026-06-02T23:00') }),
+        createTask({ id: 103, dueAt: instant('2026-06-03T01:00') }),
+        createTask({ id: 104, dueAt: instant('2026-06-03T00:00'), status: 'done' }),
+        createTask({ id: 105, dueAt: instant('2026-06-03T00:00'), status: 'cancelled' }),
+        createTask({ id: 106, dueAt: instant('2026-06-02T23:15'), assigneeUserId: 8,
+          participants: [{ userId: 7, role: 'observer', displayName: 'Наблюдатель' }] }),
+      ], { initialView: 'calendar' });
+      await waitForSlot('00:00');
+      drop('2026-06-03');
+      await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(101, expect.objectContaining({
+        dueAt: instant('2026-06-03T00:00'),
+      })));
+      expect(toastMock.error).not.toHaveBeenCalled();
+    });
+
+    it('marks both sides of a visible overnight overlap, but not a touching interval', async () => {
+      setupWeek('block');
+      await renderJournal([
+        createTask({ dueAt: instant('2026-06-04T23:45') }),
+        createTask({ id: 102, dueAt: instant('2026-06-05T00:15') }),
+        createTask({ id: 103, dueAt: instant('2026-06-05T01:15') }),
+      ], { initialView: 'calendar' });
+      expect(screen.getByTestId('task-calendar-task-101').title).toContain('Конфликт');
+      expect(screen.getByTestId('task-calendar-task-102').title).toContain('Конфликт');
+      expect(screen.getByTestId('task-calendar-task-103').title).not.toContain('Конфликт');
+    });
+
+    it('clips the daily workload on both sides of midnight for each shared executor', async () => {
+      setupWeek('block');
+      const participants = [{ role: 'assignee' as const, userId: 9, displayName: 'Второй исполнитель' }];
+      await renderJournal([
+        createTask({ dueAt: instant('2026-06-04T23:45'), participants }),
+        createTask({ id: 102, dueAt: instant('2026-06-05T00:15'), plannedDurationMinutes: 15,
+          assigneeUserId: 8, assigneeName: 'Другой исполнитель', participants }),
+        createTask({ id: 103, dueAt: instant('2026-06-05T00:30'), plannedDurationMinutes: 15,
+          assigneeUserId: 9, assigneeName: 'Второй исполнитель' }),
+        createTask({ id: 104, dueAt: instant('2026-06-05T00:45'), plannedDurationMinutes: 15, participants }),
+      ], { initialView: 'calendar' });
+      await waitForSlot('23:45');
+      const panel = within(screen.getByText('Загрузка за день').closest('aside')!);
+      expect(panel.getByText('Плановая загрузка: 15 мин')).toBeTruthy();
+      expect(panel.queryByText(/пересечений/u)).toBeNull();
+      expect(within(screen.getByTestId('task-calendar-mobile-strip')).getAllByText('Конфликт')).toHaveLength(1);
+      fireEvent.click(within(screen.getByTestId('task-calendar-day-2026-06-05')).getByText('5'));
+      expect(panel.getByText('Плановая загрузка: 1 ч 30 мин')).toBeTruthy();
+      expect(panel.getByText('Второй исполнитель: 4 · 1 ч 30 мин · пересечений 2')).toBeTruthy();
+      expect(panel.getByText('Администратор: 2 · 1 ч')).toBeTruthy();
+      expect(panel.getByText('Другой исполнитель: 1 · 15 мин')).toBeTruthy();
+      expect(screen.getAllByTestId('task-calendar-task-101')).toHaveLength(1);
+      fireEvent.click(screen.getByTestId('task-period-day'));
+      expect(panel.getByText('Плановая загрузка: 1 ч 30 мин')).toBeTruthy();
+    });
+
+    it.each([
+      ['2010-03-28', '2010-03-28T19:45:00Z'],
+      ['2010-10-31', '2010-10-31T20:45:00Z'],
+    ])('uses the actual length of the Moscow DST transition day %s at the week boundary', async (day, utcStart) => {
+      // These Sundays cover both clock changes in the supported Europe/Moscow profile.
+      setupWeek('block');
+      vi.setSystemTime(new Date(`${day}T09:00:00Z`));
+      apiMock.getUserSetting.mockImplementation(async (key: string) => (
+        key === 'profile.timeZoneId' ? { key, value: 'Europe/Moscow' } : null
+      ));
+      await renderJournal([createTask({ dueAt: utcStart })], { initialView: 'calendar', waitForTitle: null });
+      await waitForSlot('23:45');
+      expect(screen.getByText('Плановая загрузка: 15 мин')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Следующий период' }));
+      const monday = within(screen.getByTestId('task-calendar-mobile-strip')).getAllByRole('button')[0];
+      expect(monday.textContent).not.toContain('Свободно');
+      fireEvent.click(monday);
+      expect(screen.getByText('Плановая загрузка: 45 мин')).toBeTruthy();
+      expect(screen.getByText('Администратор: 1 · 45 мин')).toBeTruthy();
+    });
+
+    it('counts an overnight task once and clips the timeline workload at both week edges', async () => {
+      setupWeek('block', 'timeline');
+      await renderJournal([
+        createTask({ dueAt: instant('2026-06-04T23:45') }),
+        createTask({ id: 102, dueAt: instant('2026-05-31T23:45') }),
+        createTask({ id: 103, dueAt: instant('2026-06-07T23:45') }),
+        createTask({ id: 104, dueAt: instant('2026-05-31T23:00') }),
+      ], { initialView: 'timeline' });
+      await waitForSlot('23:45', 'timeline');
+      expect(screen.getByText('В недельной шкале задач: 3')).toBeTruthy();
+      expect(screen.getByText('Администратор: активных 3 · 2 ч')).toBeTruthy();
+      expect(screen.getAllByText('1 · 45 мин')).toHaveLength(2);
+      expect(screen.getAllByText('1 · 15 мин')).toHaveLength(2);
+      expect(screen.getAllByTestId('task-timeline-task-101')).toHaveLength(1);
+    });
+
+    it('blocks a long timeline drop before a busy slot on the next Monday', async () => {
+      setupWeek('block', 'timeline');
+      await renderJournal([
+        createTask({ dueAt: instant('2026-06-04T10:00'), plannedDurationMinutes: 480 }),
+        createTask({ id: 102, dueAt: instant('2026-06-08T00:00'), title: 'Раннее начало' }),
+      ], { initialView: 'timeline' });
+      await waitForSlot('10:00', 'timeline');
+      drop('2026-06-07', 'timeline', 12 * 64);
+      expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({
+        from: instant('2026-06-07T12:00'), to: new Date(Date.parse(instant('2026-06-08T04:00')) - 1).toISOString(),
+      }), expect.anything());
+      await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(
+        expect.stringContaining('Перенос заблокирован'), 'Календарь нагрузки',
+      ));
+      expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+    });
+
+    it('requires a complete availability check even in warning mode and allows retry', async () => {
+      setupWeek('warn');
+      await renderJournal([createTask({ dueAt: instant('2026-06-04T00:15') })], { initialView: 'calendar' });
+      await waitForSlot('00:15');
+      apiMock.getTaskJournalItems.mockRejectedValueOnce(new Error('403'));
+      drop('2026-06-01');
+      await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(
+        expect.stringContaining('Не удалось проверить занятость'), 'Календарь задач',
+      ));
+      expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+      drop('2026-06-01');
+      await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(1));
+    });
+
+    it('keeps the original deadline if the update fails after the availability check', async () => {
+      setupWeek('block');
+      const dueAt = instant('2026-06-04T00:15');
+      await renderJournal([createTask({ dueAt })], { initialView: 'calendar' });
+      await waitForSlot('00:15');
+      apiMock.updateTaskJournalItem.mockRejectedValueOnce(new Error('409'));
+      drop('2026-06-01');
+      await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(expect.any(String), 'Календарь задач'));
+      expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(101, expect.objectContaining({
+        expectedDueAt: dueAt, dueAt: instant('2026-06-01T00:15'),
+      }));
+      expect(within(screen.getByTestId('task-calendar-day-2026-06-04')).getByTestId('task-calendar-task-101')).toBeTruthy();
+      expect(toastMock.success).not.toHaveBeenCalled();
+    });
+
+    it.each(['unmount', 'role change'])('ignores a second drop and aborts a pending availability read on %s', async (action) => {
+      setupWeek('block');
+      const journal = await renderJournal([createTask({ dueAt: instant('2026-06-04T00:15') })], { initialView: 'calendar' });
+      await waitForSlot('00:15');
+      let resolveRead!: () => void;
+      apiMock.getTaskJournalItems.mockClear().mockImplementationOnce(() => new Promise((resolve) => {
+        resolveRead = () => resolve({ items: [], total: 0 });
+      }));
+      drop('2026-06-01');
+      drop('2026-06-02');
+      expect(apiMock.getTaskJournalItems).toHaveBeenCalledTimes(1);
+      const signal = apiMock.getTaskJournalItems.mock.calls[0][1].signal;
+      if (action === 'unmount') journal.unmount();
+      else fireEvent(window, new CustomEvent(USER_NOTIFICATIONS_EVENT, {
+        detail: { source: 'realtime', reason: 'user-role-changed' },
+      }));
+      expect(signal.aborted).toBe(true);
+      resolveRead();
+      await Promise.resolve();
+      expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+    });
   });
 
   it('saves and applies the selected calendar load warning mode', async () => {

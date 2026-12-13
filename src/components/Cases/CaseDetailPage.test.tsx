@@ -3570,6 +3570,40 @@ describe('CaseDetailPage', () => {
     expect(within(menu).getByRole('button', { name: 'Быстрый доступ: История' }).getAttribute('aria-current')).toBeNull();
   });
 
+  it.each(['ФССП', 'Почта РФ'])('PAY-26/27: %s uses the available card width for the sidebar, links and jump button together', async label => {
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    const menu = await screen.findByRole('navigation', { name: 'Быстрый доступ к разделам дела' });
+    const side = menu.closest('aside')!;
+    const layout = side.parentElement!;
+    const links = within(menu).getByRole('button', { name: `Быстрый доступ: ${label}` });
+    const registry = within(menu).getByRole('link', { name: /ЕФРСБ/u });
+    const jump = screen.getByRole('button', { name: 'Быстрый доступ' });
+    const tabs = within(screen.getByRole('navigation', { name: 'Разделы дела' }));
+    const query = '[@container_case-journal_(min-width:930px)]:';
+
+    fireEvent.click(links);
+    expect(await screen.findByLabelText(`Журнал ${label}`)).toBeTruthy();
+    expect(links.getAttribute('aria-current')).toBe('page');
+    expect(layout.parentElement?.className).toContain('[container-type:inline-size] [container-name:case-journal]');
+    expect(layout.className).toContain(`${query}grid-cols-[minmax(0,1fr)_clamp(256px,27%,280px)]`);
+    expect(layout.className).not.toContain('xl:grid-cols-');
+    expect(jump.className).toContain(`${query}hidden`);
+    expect(jump.className).not.toContain('xl:hidden');
+    for (const link of [links, registry]) {
+      expect(link.parentElement?.className).toContain('min-[480px]:grid-cols-2');
+      expect(link.parentElement?.className).toContain(`${query}grid-cols-1`);
+    }
+    fireEvent.click(jump);
+    expect(document.activeElement).toBe(side);
+
+    fireEvent.click(tabs.getByRole('button', { name: 'Обзор' }));
+    expect(layout.parentElement?.className).not.toContain('container-name:case-journal');
+    expect(layout.className).toContain('xl:grid-cols-[minmax(0,1fr)_256px]');
+    expect(links.parentElement?.className).toContain('xl:grid-cols-1');
+    expect(jump.className).toContain('xl:hidden');
+    expect(jump.className).not.toContain(query);
+  });
+
   it('PAY-26/27: journals load on demand and finance revocation hides proceedings even on restore', async () => {
     const view = render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
     await screen.findByText('ЗЕМЦОВ - банкротство');
@@ -4318,6 +4352,212 @@ describe('CaseDetailPage', () => {
     expect(apiService.getCaseCourtSyncLogs).not.toHaveBeenCalled();
   });
 
+  describe('PAY-28: case finance reads', () => {
+    const read = vi.mocked(apiService.getCaseFinance);
+    const panel = () => within(screen.getByRole('region', { name: 'Финансы дела' }));
+    const retry = 'Повторить загрузку финансов';
+    const totals = { feeAmount: 0, incomeTotal: 0, incomePaid: 0, incomeOutstanding: 0, incomeCount: 0,
+      expenseTotal: 0, expensePaid: 0, expenseOutstanding: 0, expenseCount: 0, paidMargin: 0, plannedMargin: 0, outstandingBalance: 0 };
+    const expectUnconfirmed = () => {
+      expect(panel().queryByText(/Гонорар|Расходы|Оплачено|Долг|Маржа|План оплат|Календарь оплат/u)).toBeNull();
+      expect(panel().queryByText(/не найдены|пока нет|₽|шт\.|\d+ платежей/u)).toBeNull();
+      expect(panel().queryAllByRole('link')).toHaveLength(0);
+    };
+    beforeEach(() => {
+      window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'finance' }));
+    });
+
+    it('waits for confirmed totals and retries only the failed finance request', async () => {
+      let fail!: (error: Error) => void;
+      read.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      await screen.findByRole('region', { name: 'Финансы дела' });
+      expect(panel().getByRole('status').textContent).toContain('Загрузка финансов');
+      expectUnconfirmed();
+      await act(async () => { fail(new ApiHttpFailure(503, 'Private database response')); });
+      expect(panel().getByRole('alert').textContent).toContain('Не удалось загрузить финансы дела');
+      expect(panel().queryByText(/Private database/u)).toBeNull();
+      expectUnconfirmed();
+      fireEvent.click(panel().getByRole('button', { name: retry }));
+      expect(await panel().findByText('Счет №8')).toBeTruthy();
+      expect(panel().getByText('Календарь оплат')).toBeTruthy();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(apiService.getCaseV2).toHaveBeenCalledOnce();
+    });
+
+    it.each([401, 403, 404])('hides previous totals and offers no retry after HTTP %i', async status => {
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} onCreateInvoice={vi.fn()} onCreatePayment={vi.fn()} onOpenFinance={vi.fn()} />);
+      await screen.findByText('Счет №8');
+      const tabs = within(screen.getByRole('navigation', { name: 'Разделы дела' }));
+      fireEvent.click(tabs.getByRole('button', { name: 'Обзор' }));
+      read.mockRejectedValueOnce(status === 403 ? new ApiHttpFailure(status, 'Доступ закрыт') : new Error(`HTTP ${status} Forbidden`));
+      fireEvent.click(tabs.getByRole('button', { name: 'Финансы' }));
+      expectUnconfirmed();
+      expect((await panel().findByRole('alert')).textContent).toContain('Финансы этого дела недоступны');
+      expectUnconfirmed();
+      expect(panel().queryAllByRole('button')).toHaveLength(0);
+      fireEvent.click(tabs.getByRole('button', { name: 'Обзор' }));
+      expect(screen.queryByText('Оплачено / долг')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Счет' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Платеж' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Финансы дела' })).toBeNull();
+      expect(tabs.getByRole('button', { name: 'Финансы' })).toBeTruthy();
+    });
+
+    it('keeps denial across refresh and a failed recheck until the finance source confirms access', async () => {
+      const props = { caseId: 15, onBack: vi.fn(), onOpenFinance: vi.fn(), onCreatePayment: vi.fn() };
+      read.mockRejectedValueOnce(new ApiHttpFailure(403, 'Доступ закрыт'));
+      const view = render(<CaseDetailPage {...props} caseRefreshKey={1} />);
+      await screen.findByText(/Финансы этого дела недоступны/u);
+      const switchTab = (name: string) => fireEvent.click(within(screen.getByRole('navigation', { name: 'Разделы дела' })).getByRole('button', { name }));
+      switchTab('Обзор');
+      view.rerender(<CaseDetailPage {...props} caseRefreshKey={2} />);
+      await screen.findByText('Краткая информация');
+      expect(screen.queryByText('Оплачено / долг')).toBeNull();
+      read.mockRejectedValueOnce(new ApiHttpFailure(503, 'Ошибка'));
+      switchTab('Финансы');
+      const button = await screen.findByRole('button', { name: retry });
+      expect(screen.queryByRole('button', { name: 'Новый платеж' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Финансы дела' })).toBeNull();
+      fireEvent.click(button);
+      await screen.findByText('Счет №8');
+      expect(screen.getByRole('button', { name: 'Новый платеж' })).toBeTruthy();
+      switchTab('Обзор');
+      expect(screen.getByText('Оплачено / долг')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Финансы дела' })).toBeTruthy();
+    });
+
+    it('rejects incomplete or inconsistent calendar data but accepts a legacy null calendar', async () => {
+      const detail = await apiService.getCaseFinance(15);
+      const calendar = detail.calendar!;
+      read.mockClear()
+        .mockResolvedValueOnce({ ...detail, calendar: { ...calendar, planTotal: Number.POSITIVE_INFINITY } })
+        .mockResolvedValueOnce({ ...detail, calendar: { ...calendar, paymentCount: 2 } })
+        .mockResolvedValueOnce({ ...detail, calendar: { ...calendar, overdueCount: -1 } })
+        .mockResolvedValueOnce({ ...detail, calendar: { ...calendar, paidCount: 0, plannedCount: 1 } })
+        .mockResolvedValueOnce({ ...detail, payments: [] })
+        .mockResolvedValueOnce({ ...detail, calendar: null });
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const button = await screen.findByRole('button', { name: retry });
+        expectUnconfirmed();
+        fireEvent.click(button);
+      }
+      expect(await panel().findByText('Календарь оплат')).toBeTruthy();
+      expect(panel().getAllByText('Оплата по счету №8').length).toBeGreaterThan(0);
+    });
+
+    it.each(['denied', 'replaced'] as const)('blocks uploading to a pending or %s invoice source', async outcome => {
+      const detail = await apiService.getCaseFinance(15);
+      window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'documents' }));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+      const file = new File(['synthetic'], 'source.pdf', { type: 'application/pdf' });
+      fireEvent.change(await screen.findByLabelText('Файл документа'), { target: { files: [file] } });
+      const source = screen.getByLabelText('Источник документа') as HTMLSelectElement;
+      await waitFor(() => expect(source.querySelector<HTMLOptionElement>('option[value="invoice"]')?.disabled).toBe(false));
+      fireEvent.change(source, { target: { value: 'invoice' } });
+      fireEvent.change(screen.getByLabelText('Объект документа'), { target: { value: '8' } });
+      const upload = () => screen.getByRole('button', { name: 'Загрузить' }) as HTMLButtonElement;
+      expect(upload().disabled).toBe(false);
+      fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
+      let finish!: () => void;
+      read.mockReturnValueOnce(new Promise((resolve, reject) => {
+        finish = () => outcome === 'denied' ? reject(new ApiHttpFailure(403, 'Нет доступа'))
+          : resolve({ ...detail, invoices: [{ ...detail.invoices[0], id: 99, number: '99' }] });
+      }));
+      fireEvent.click(screen.getByRole('button', { name: 'Документы' }));
+      expect(upload().disabled).toBe(true);
+      fireEvent.click(upload());
+      await act(async () => { finish(); });
+      expect(upload().disabled).toBe(true);
+      expect((screen.getByLabelText('Объект документа') as HTMLSelectElement).value).toBe('');
+      fireEvent.click(upload());
+      expect(apiService.uploadCaseDocument).not.toHaveBeenCalled();
+      if (outcome === 'replaced') {
+        fireEvent.change(screen.getByLabelText('Объект документа'), { target: { value: '99' } });
+        fireEvent.click(upload());
+        await waitFor(() => expect(apiService.uploadCaseDocument).toHaveBeenCalledWith(15, file, expect.objectContaining({ documentKey: 'invoice-99' })));
+      }
+    });
+
+    it('blocks a work order source while reloading and after a mismatched response', async () => {
+      window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'documents' }));
+      vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue(publicationWorkOrder());
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+      const source = await screen.findByLabelText('Источник документа');
+      await waitFor(() => expect(source.querySelector<HTMLOptionElement>('option[value="workOrder"]')?.disabled).toBe(false));
+      fireEvent.change(source, { target: { value: 'workOrder' } });
+      fireEvent.change(screen.getByLabelText('Файл документа'), { target: { files: [new File(['synthetic'], 'order.pdf')] } });
+      const upload = () => screen.getByRole('button', { name: 'Загрузить' }) as HTMLButtonElement;
+      expect(upload().disabled).toBe(false);
+      fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
+      let finish!: (order: ClientCaseWorkOrder) => void;
+      vi.mocked(apiService.getCaseWorkOrder).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      fireEvent.click(screen.getByRole('button', { name: 'Документы' }));
+      expect(upload().disabled).toBe(true);
+      await act(async () => { finish({ ...publicationWorkOrder(), clientCaseId: 16 }); });
+      expect(upload().disabled).toBe(true);
+      fireEvent.click(upload());
+      expect(apiService.uploadCaseDocument).not.toHaveBeenCalled();
+    });
+
+    it('distinguishes another case or incomplete data from a confirmed empty result', async () => {
+      const detail = await apiService.getCaseFinance(15);
+      read.mockClear()
+        .mockResolvedValueOnce({ ...detail, caseId: 16 })
+        .mockResolvedValueOnce({ ...detail, totals: { ...totals, paidMargin: Number.NaN } })
+        .mockResolvedValueOnce({ ...detail, totals, payments: [], contracts: [], invoices: [], calendar: null });
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const button = await screen.findByRole('button', { name: retry });
+        expectUnconfirmed();
+        fireEvent.click(button);
+      }
+      expect(await panel().findByText('Счета по делу пока не найдены.')).toBeTruthy();
+      expect(panel().getByText('Платежи по делу пока не найдены.')).toBeTruthy();
+      expect(panel().getByText('Плановых дат оплат пока нет.')).toBeTruthy();
+      expect(panel().getAllByText(/0\s*₽/u).length).toBeGreaterThan(0);
+    });
+
+    it('limits empty-state claims to visible data when payment visibility is partial', async () => {
+      const detail = await apiService.getCaseFinance(15);
+      read.mockResolvedValue({ ...detail, totals, payments: [], contracts: [], invoices: [], calendar: null, hasCompletePaymentVisibility: false });
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      await screen.findByText(/Показаны только доступные вам платежи/u);
+      expect(panel().getByText('Нет доступных вам счетов по делу.')).toBeTruthy();
+      expect(panel().getByText('Нет доступных вам платежей по делу.')).toBeTruthy();
+      expect(panel().getByText('Нет плановых дат для доступных вам платежей.')).toBeTruthy();
+      expect(panel().queryByText(/пока не найдены|пока нет/u)).toBeNull();
+    });
+
+    it.each(['case', 'access', 'revoked'] as const)('discards a late success after a change of %s', async change => {
+      const previous = await apiService.getCaseFinance(15);
+      let finish!: (value: typeof previous) => void;
+      const nextCaseId = change === 'case' ? 16 : 15;
+      window.sessionStorage.setItem(detailViewStateKey(nextCaseId), JSON.stringify({ activeTab: 'finance' }));
+      vi.mocked(apiService.getCaseV2).mockImplementation(async id => createCase({ id, title: `Дело ${id}` }));
+      read.mockClear().mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+        .mockResolvedValue({ ...previous, caseId: nextCaseId, totals, invoices: [], payments: [], contracts: [], calendar: null });
+      const view = render(<CaseDetailPage caseId={15} onBack={vi.fn()} caseAccessKey="initial" />);
+      await waitFor(() => expect(read).toHaveBeenCalledOnce());
+      const signal = read.mock.calls[0][1]!.signal!;
+      view.rerender(<CaseDetailPage caseId={nextCaseId} onBack={vi.fn()} caseAccessKey={change === 'access' ? 'next' : 'initial'} canViewFinance={change !== 'revoked'} />);
+      expect(signal.aborted).toBe(true);
+      if (change === 'revoked') await screen.findByText('Дело 15');
+      else await screen.findByText('Счета по делу пока не найдены.');
+      await act(async () => { finish(previous); });
+      expect(screen.queryByText('Счет №8')).toBeNull();
+      expect(screen.queryByText('Договор №1-2026')).toBeNull();
+      if (change === 'revoked') {
+        expect(read).toHaveBeenCalledOnce();
+        expect(screen.queryByRole('region', { name: 'Финансы дела' })).toBeNull();
+      } else {
+        expect(read).toHaveBeenLastCalledWith(nextCaseId, { signal: expect.any(AbortSignal) });
+        expect(panel().getByText('Счета по делу пока не найдены.')).toBeTruthy();
+      }
+    });
+  });
+
   it('loads linked finance documents for the finance tab', async () => {
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
 
@@ -4361,6 +4601,7 @@ describe('CaseDetailPage', () => {
     const finance = await apiService.getCaseFinance(15);
     vi.mocked(apiService.getCaseFinance).mockResolvedValue({
       ...finance,
+      calendar: { ...finance.calendar!, paymentCount: finance.payments.length + 1 },
       invoices: finance.invoices.map(invoice => ({
         ...invoice, amount: 35000, outstandingAmount: 0, status: 'ClosedByTermination',
       })),
@@ -6792,6 +7033,101 @@ describe('CaseDetailPage', () => {
     expect(await screen.findByText('Сводка по судебному делу')).toBeTruthy();
     expect(screen.getByText('Решение апелляции зафиксировано')).toBeTruthy();
     expect(screen.getAllByText('Решение зафиксировано').length).toBeGreaterThan(0);
+  });
+
+  describe('PAY-22: court overview', () => {
+    const files = () => within(screen.getByRole('region', { name: 'Файлы' }));
+    const deadlines = () => within(screen.getByRole('region', { name: 'Процессуальные сроки' }));
+    const expectUnconfirmed = () => {
+      expect(files().queryByText(/^\d+$|Файлов пока нет|Заявление\.docx/u)).toBeNull();
+      expect(deadlines().queryByText(/^\d+$|Активных сроков нет|Апелляционная жалоба/u)).toBeNull();
+    };
+
+    beforeEach(() => {
+      window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'court', courtOverview: true }));
+    });
+
+    it('hides previous rows and counts during reload and retries each failed list separately for a reader', async () => {
+      const loadFiles = vi.mocked(apiService.getCaseDocuments);
+      const loadDeadlines = vi.mocked(apiService.getCaseProceduralDeadlines);
+      render(<CaseDetailPage caseId={15} canEdit={false} onBack={vi.fn()} />);
+      await screen.findByText('Сводка по судебному делу');
+      expect(await files().findByText('Заявление.docx')).toBeTruthy();
+      expect(await deadlines().findByText('Апелляционная жалоба')).toBeTruthy();
+      let rejectFiles!: (reason: Error) => void;
+      let rejectDeadlines!: (reason: Error) => void;
+      loadFiles.mockReturnValueOnce(new Promise((_, reject) => { rejectFiles = reject; }));
+      loadDeadlines.mockReturnValueOnce(new Promise((_, reject) => { rejectDeadlines = reject; }));
+      fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+      await waitFor(() => expect(files().getByRole('status')).toBeTruthy());
+      expect(deadlines().getByRole('status')).toBeTruthy();
+      expectUnconfirmed();
+      await act(async () => {
+        rejectFiles(new ApiHttpFailure(403, 'Нет доступа к документам'));
+        rejectDeadlines(new Error('Failed to fetch'));
+      });
+      expect(files().getByRole('alert')).toBeTruthy();
+      expect(deadlines().getByRole('alert')).toBeTruthy();
+      expectUnconfirmed();
+
+      const caseReads = vi.mocked(apiService.getCaseV2).mock.calls.length;
+      const fileReads = loadFiles.mock.calls.length;
+      const deadlineReads = loadDeadlines.mock.calls.length;
+      loadFiles.mockResolvedValueOnce([]);
+      fireEvent.click(files().getByRole('button', { name: 'Повторить' }));
+      expect(await files().findByText('Файлов пока нет.')).toBeTruthy();
+      expect(files().getByText('0')).toBeTruthy();
+      expect(loadDeadlines).toHaveBeenCalledTimes(deadlineReads);
+      expect(deadlines().getByRole('alert')).toBeTruthy();
+      fireEvent.click(deadlines().getByRole('button', { name: 'Повторить' }));
+      expect(await deadlines().findByText('Апелляционная жалоба')).toBeTruthy();
+      expect(deadlines().getByText('1')).toBeTruthy();
+      expect(loadDeadlines).toHaveBeenCalledTimes(deadlineReads + 1);
+      expect(loadFiles).toHaveBeenCalledTimes(fileReads + 1);
+      expect(apiService.getCaseV2).toHaveBeenCalledTimes(caseReads);
+      expect(screen.queryByRole('button', { name: 'Редактировать данные' })).toBeNull();
+    });
+
+    it('rejects rows from another case and ignores a late reply when access changes', async () => {
+      const loadFiles = vi.mocked(apiService.getCaseDocuments);
+      const loadDeadlines = vi.mocked(apiService.getCaseProceduralDeadlines);
+      let finish!: (items: ClientCaseDocument[]) => void;
+      loadFiles.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      const props = { caseId: 15, onBack: vi.fn() };
+      const view = render(<CaseDetailPage {...props} />);
+      await screen.findByText('Сводка по судебному делу');
+      expect(files().getByRole('status')).toBeTruthy();
+      loadFiles.mockResolvedValueOnce([createCaseDocument({ clientCaseId: 16, originalFileName: 'Недоступный файл' })]);
+      loadDeadlines.mockResolvedValueOnce([{
+        id: 40, clientCaseId: 16, deadlineType: 'motion', deadlineTypeLabel: 'Ходатайство', title: 'Недоступный срок',
+        dueAt: '2099-08-20', allDay: true, status: 'active', statusLabel: 'Активен', warningDaysBefore: 1,
+        sourceType: 'manual', createdAt: '2026-05-01T00:00:00Z', isOverdue: false, isWarning: false,
+      }]);
+      view.rerender(<CaseDetailPage {...props} canEdit={false} />);
+      await screen.findByText('Сводка по судебному делу');
+      expect(await files().findByRole('alert')).toBeTruthy();
+      expect(await deadlines().findByRole('alert')).toBeTruthy();
+      await act(async () => finish([createCaseDocument({ originalFileName: 'Прежний файл' })]));
+      expect(screen.queryByText(/Недоступный файл|Недоступный срок|Прежний файл/u)).toBeNull();
+      expectUnconfirmed();
+    });
+
+    it('keeps all four selectable instances without promoting empty stages to a proceeding', async () => {
+      render(<CaseDetailPage caseId={15} canEdit={false} onBack={vi.fn()} />);
+      const panel = within((await screen.findByText('Инстанции и судебные карточки')).closest('section')!);
+      expect(await panel.findByText('1 заполнено')).toBeTruthy();
+      expect(panel.getAllByRole('button')).toHaveLength(4);
+      expect(panel.getAllByText('Не заполнено')).toHaveLength(3);
+      for (const label of ['Апелляция', 'Кассация', 'Верховный суд']) {
+        const tab = panel.getByRole('button', { name: `${label} Не заполнено` });
+        fireEvent.click(tab);
+        expect(tab.getAttribute('aria-pressed')).toBe('true');
+        expect(panel.getByText('1 заполнено')).toBeTruthy();
+        expect(within(panel.getByText('Номер карточки').parentElement!).getByText('Не указан')).toBeTruthy();
+        expect(screen.queryByRole('link', { name: 'Открыть официальную карточку суда' })).toBeNull();
+      }
+      expect(apiService.updateCaseCourtInstance).not.toHaveBeenCalled();
+    });
   });
 
   it('does not show court conclusions while source data is still loading', async () => {

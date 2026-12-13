@@ -19,6 +19,19 @@ export function normalizeContactEmail(value: string): string | null {
   return email;
 }
 
+// Same check digits as RussianRequisitesValidator.IsValidInn. Only use values
+// already visible in the directory, including 12-digit entrepreneur IDs.
+function organizationInn(value: string | null | undefined): string | null {
+  const digits = value?.trim();
+  if (!digits || !/^\d{10}(?:\d{2})?$/.test(digits) || /^(\d)\1+$/.test(digits)) return null;
+  const check = (weights: number[]) =>
+    weights.reduce((sum, weight, index) => sum + weight * Number(digits[index]), 0) % 11 % 10 === Number(digits[weights.length]);
+  const valid = digits.length === 10
+    ? check([2, 4, 10, 3, 5, 9, 4, 6, 8])
+    : check([7, 2, 4, 10, 3, 5, 9, 4, 6, 8]) && check([3, 7, 2, 4, 10, 3, 5, 9, 4, 6, 8]);
+  return valid ? digits : null;
+}
+
 export function findContactDuplicateGroups(contacts: ContactDirectoryItemDto[]): ContactDuplicateGroup[] {
   const activeIds = new Set(contacts.filter((contact) => contact.isActive && !contact.auditIsDeleted)
     .map((contact) => `${contact.sourceType}:${contact.sourceId}`));
@@ -42,6 +55,8 @@ export function findContactDuplicateGroups(contacts: ContactDirectoryItemDto[]):
     const phones = contact.phones.length > 0 ? contact.phones : contact.phone ? [contact.phone] : [];
     const emails = contact.emails.length > 0 ? contact.emails : contact.email ? [contact.email] : [];
     const keys = new Set<string>();
+    const inn = kind === 'organization' && organizationInn(contact.inn);
+    if (inn) keys.add(`organization:inn:${inn}`);
     phones.forEach((phone) => {
       const normalized = normalizeContactPhone(phone);
       if (normalized) keys.add(`${kind}:телефон ${normalized}`);
@@ -73,7 +88,7 @@ export function findContactDuplicateGroups(contacts: ContactDirectoryItemDto[]):
   for (const [token, indexes] of tokens) {
     if (indexes.length < 2 || indexes.length > 20) continue;
     const group = grouped.get(find(indexes[0]));
-    if (group) group.matches.push(token.split(':').slice(1).join(':'));
+    if (group) group.matches.push(token.startsWith('organization:inn:') ? 'ИНН' : token.slice(token.indexOf(':') + 1));
   }
 
   return [...grouped.values()]

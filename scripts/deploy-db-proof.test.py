@@ -69,6 +69,32 @@ class DatabaseProofTests(unittest.TestCase):
         self.after['releaseItems'].extend(dict(Id=n+2, AppReleaseId=2, Type=item['type'], Text=item['text'], SortOrder=n)
                                           for n,item in enumerate(seed['items']))
 
+    def test_control_failure_reports_only_known_nonzero_counts(self):
+        controls = dict(self.before['controls'], legacyActive=2, invalidConstraints=1, extra='private')
+        with self.assertRaises(AssertionError) as error:
+            proof.require_clean_controls(controls)
+        self.assertEqual(str(error.exception), 'Unsafe database controls: legacyActive=2, invalidConstraints=1')
+
+    def test_all_four_controls_block_invalid_counts_even_with_unchanged_snapshots(self):
+        for key in ('legacyActive', 'pendingContractor', 'invalidIndexes', 'invalidConstraints'):
+            for value in (1, False, None, -1, 0.0, 'private'):
+                with self.subTest(key=key, value=value):
+                    controls = dict(self.before['controls'])
+                    controls[key] = value
+                    with self.assertRaisesRegex(AssertionError, key) as error:
+                        proof.require_clean_controls(controls)
+                    self.assertNotIn('private', str(error.exception))
+            controls = dict(self.before['controls'])
+            del controls[key]
+            with self.assertRaisesRegex(AssertionError, key):
+                proof.require_clean_controls(controls)
+        for snapshot in (self.before, self.after):
+            snapshot['controls']['legacyActive'] = 2
+        self.a_path.write_text(json.dumps(self.before))
+        self.after['baselineSha256'] = proof.digest(self.a_path)
+        with self.assertRaisesRegex(AssertionError, 'legacyActive=2'):
+            self.compare()
+
     def test_unchanged_complete_scope(self):
         result = self.compare()
         self.assertEqual(result['protectedTables'], 16)
@@ -1015,10 +1041,16 @@ class InstalledAndreyTests(unittest.TestCase):
         return patch.object(proof, 'CASE_INSTALLED_SCHEMA_SHA256', hashlib.sha256(proof.canonical(schema).encode()).hexdigest())
 
     def test_audited_976_accepts_only_the_977_seed_and_preserves_all_case_tables(self):
-        with self.configure_case_schema('deployment-baseline-1.14.976-2546aa67f-installed.json', proof.AUDIT_INSTALLED_REVISION):
+        self.check_case_catalog('1.14.976-2546aa67f', proof.AUDIT_INSTALLED_REVISION, '1.14.977', 8)
+
+    def test_installed_977_accepts_only_the_978_seed_and_preserves_all_case_tables(self):
+        self.check_case_catalog('1.14.977', proof.CRM_INSTALLED_REVISION, '1.14.978', 6)
+
+    def check_case_catalog(self, installed, revision, version, item_count):
+        with self.configure_case_schema(f'deployment-baseline-{installed}-installed.json', revision):
             self.assertEqual(self.compare('unchanged')['migrationBaselineCount'], 273)
             seed, = self.plan['expectedReleaseSeeds']
-            self.assertEqual((seed['version'], len(seed['items'])), ('1.14.977', 8))
+            self.assertEqual((seed['version'], len(seed['items'])), (version, item_count))
             with self.assertRaisesRegex(AssertionError, 'Unexpected release insertion/removal'):
                 self.compare('startup')
             self.add_seed(seed)

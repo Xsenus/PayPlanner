@@ -38,7 +38,7 @@ public partial class CasesV2Controller
         public string? DocumentName { get; init; }
     }
 
-    public sealed record JournalPage(IReadOnlyList<JournalRow> Items, int Total, int Page, int PageSize);
+    public sealed record JournalPage(IReadOnlyList<JournalRow> Items, int Total, int Page, int PageSize, bool AllEvents = false);
 
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     public sealed record JournalCommand : JournalFields

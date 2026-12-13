@@ -388,11 +388,27 @@ public partial class CasesV2ControllerTests
         Assert.Equal(closed, Assert.Single(ReadJournal(await controller.GetCaseJournal(id, "enforcement", status: "terminated")).Items));
         var history = ReadJournal(await controller.GetCaseJournal(id, "enforcement", entryId: opened.EntryId));
         Assert.Equal(new[] { closed, second, opened }, history.Items);
+        Assert.False(history.AllEvents);
+        Assert.False(current.AllEvents);
+        Assert.IsType<BadRequestObjectResult>((await controller.GetCaseJournal(id, "postal", allEvents: true)).Result);
+        Assert.IsType<BadRequestObjectResult>((await controller.GetCaseJournal(id, "enforcement", entryId: opened.EntryId, allEvents: true)).Result);
+        var events = ReadJournal(await controller.GetCaseJournal(id, "enforcement", pageSize: 2, allEvents: true));
+        Assert.True(events.AllEvents);
+        Assert.Equal(4, events.Total);
+        Assert.Equal(new[] { closed, second }, events.Items);
+        var earlier = ReadJournal(await controller.GetCaseJournal(id, "enforcement", page: 2, pageSize: 2, allEvents: true));
+        Assert.Equal(new[] { other, opened }, earlier.Items);
+        var oldest = ReadJournal(await controller.GetCaseJournal(id, "enforcement", order: "asc", pageSize: 1, allEvents: true));
+        Assert.Equal(opened, Assert.Single(oldest.Items));
+        var earlierMatch = ReadJournal(await controller.GetCaseJournal(id, "enforcement", search: "ЧастИчное", status: "partial", allEvents: true));
+        Assert.Equal(second, Assert.Single(earlierMatch.Items));
+        Assert.Empty(ReadJournal(await controller.GetCaseJournal(id, "enforcement", search: "ЧастИчное")).Items);
         Assert.Empty(await db.Payments.ToListAsync());
         Assert.Empty(await db.MoneyOperations.ToListAsync());
         await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Payments, canView: false, canEdit: false);
         Assert.IsType<ForbidResult>(await controller.SaveCaseJournal(id, "enforcement", partial));
         Assert.IsType<ForbidResult>((await controller.GetCaseJournal(id, "enforcement", entryId: opened.EntryId)).Result);
+        Assert.IsType<ForbidResult>((await controller.GetCaseJournal(id, "enforcement", allEvents: true)).Result);
     }
 
     [Fact]
@@ -410,6 +426,8 @@ public partial class CasesV2ControllerTests
         Assert.IsType<ForbidResult>(await readOnly.SaveCaseJournal(id, "postal", request));
         var hidden = CreateController(db, outsider);
         Assert.IsType<NotFoundResult>((await hidden.GetCaseJournal(id, "postal", entryId: row.EntryId)).Result);
+        await GrantSectionPermissionAsync(db, outsider, RolePermissionCatalog.Payments, canEdit: false);
+        Assert.IsType<NotFoundResult>((await hidden.GetCaseJournal(id, "enforcement", allEvents: true)).Result);
         Assert.IsType<NotFoundResult>(await hidden.SaveCaseJournal(id, "postal", request));
         var revoked = await db.Users.SingleAsync(user => user.Id == owner.Id);
         revoked.IsApproved = false;

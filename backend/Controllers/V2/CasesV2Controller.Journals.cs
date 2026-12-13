@@ -35,19 +35,22 @@ public partial class CasesV2Controller
     public async Task<ActionResult<JournalPage>> GetCaseJournal(
         int id, string kind, [FromQuery] int page = 1, [FromQuery] int pageSize = 20,
         [FromQuery] string? search = null, [FromQuery] string? status = null, [FromQuery] string? direction = null,
-        [FromQuery] int? entryId = null, [FromQuery] string order = "desc", CancellationToken ct = default)
+        [FromQuery] int? entryId = null, [FromQuery] string order = "desc",
+        [FromQuery] bool allEvents = false, CancellationToken ct = default)
     {
         if (await RequireJournalAccessAsync(id, kind, false, ct) is { } denied) return denied;
         if (pageSize is < 1 or > 50 || page < 1 || (long)page * pageSize > int.MaxValue
             || entryId is <= 0 || order is not ("asc" or "desc") || search is { Length: > 100 }
+            || (allEvents && (kind != "enforcement" || entryId.HasValue))
             || search?.Contains('\0') == true || (status != null && !IsJournalStatus(kind, status))
             || (direction != null && (kind != "postal" || direction is not ("incoming" or "outgoing"))))
             return BadRequest(new { message = "Проверьте параметры поиска и номер страницы журнала." });
 
         var query = JournalRows(id, kind);
-        query = entryId.HasValue
-            ? query.Where(row => row.EntryId == entryId)
-            : query.Where(row => row.Version == row.Entry.CurrentVersion);
+        if (entryId.HasValue)
+            query = query.Where(row => row.EntryId == entryId);
+        else if (!allEvents)
+            query = query.Where(row => row.Version == row.Entry.CurrentVersion);
         if (NormalizeOptional(search)?.ToUpperInvariant() is { } term)
         {
             var number = string.Concat(term.Where(ch => !char.IsWhiteSpace(ch)));
@@ -73,7 +76,7 @@ public partial class CasesV2Controller
             .ToListAsync(ct);
         // Между подсчётом и выборкой могла появиться ещё одна запись.
         if (items.Count > 0) total = Math.Max(total, offset + items.Count);
-        return Ok(new JournalPage(items, total, page, pageSize));
+        return Ok(new JournalPage(items, total, page, pageSize, allEvents));
     }
 
     [HttpPost("{id:int}/journals/{kind}")]

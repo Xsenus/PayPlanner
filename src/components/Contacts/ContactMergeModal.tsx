@@ -180,10 +180,10 @@ function ContactMergeScreen({ onClose, onMerged, ownerScope, readOwner, enabled 
         </div>
         <div className="space-y-3 overflow-y-auto p-3">
           {loading ? <p role="status" className="flex items-center gap-2 text-sm text-slate-600"><Loader2 className="h-4 w-4 animate-spin" /> Ищем возможные дубли…</p> : null}
-          {!loading ? (
+          {!loading && !readError ? (
             <section className="rounded-xl border border-slate-200 p-3">
               <h3 className="text-sm font-semibold">Возможные совпадения: {groups.length}</h3>
-              <p className="text-xs text-slate-500">Совпадения по телефону или email — подсказка, а не автоматическое объединение.</p>
+              <p className="text-xs text-slate-500">Сравниваем телефон, email и ИНН организаций. Перед объединением проверьте обе карточки.</p>
               <div className="mt-2 flex max-h-36 flex-wrap gap-2 overflow-y-auto">
                 {groups.length === 0 ? <span className="text-sm text-slate-500">Совпадений не найдено. Можно выбрать две карточки вручную.</span> : groups.map((group) => (
                   <button key={group.contacts.map(keyOf).join('|')} type="button" disabled={merging} onClick={() => chooseGroup(group)} className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-left text-xs text-blue-800 hover:bg-blue-100">

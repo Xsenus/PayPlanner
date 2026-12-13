@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { preparePackage, sha256 } from './prepare-deployment-package.mjs';
-import { andreyInstalledRevision, audit976InstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext, reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision, release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
+import { andreyInstalledRevision, audit976InstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext, reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision, release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision, release977InstalledRevision, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
 import { parseWorkflow } from './validate-deploy-workflow.mjs';
 import { canonicalBytes, safeRelativePath } from './xsenus-artifact-store.mjs';
 
@@ -617,6 +617,7 @@ for (const [installedVersion, installedRevision, version, releaseId, itemCount, 
   ['1.14.971', release971InstalledRevision, '1.14.972', '2026-12-07-invoice-installment-task-actions', 4],
   ['1.14.972', release972InstalledRevision, '1.14.973', '2026-12-08-client-payment-links-yandex', 2],
   ['1.14.976-2546aa67f', audit976InstalledRevision, '1.14.977', '2026-12-13-payplanner-crm-feedback', 8, 273],
+  ['1.14.977', release977InstalledRevision, '1.14.978', '2026-12-13-payplanner-case-calendar-contacts', 6, 273],
 ]) test(`selects the reviewed ${installedVersion} source and binds the exact ${version} release`, t => {
   const catalog = catalogStartingAt(releaseId);
   const input = fixture(t, false, false, catalog);
@@ -657,13 +658,25 @@ for (const [installedVersion, installedRevision, version, releaseId, itemCount, 
   assert.throws(() => createPlan(changedCatalog), /Review all release catalog changes/u);
 });
 
-test('the active package has exactly one new reviewed entry over the audited 1.14.976 release', () => {
+test('1.14.977 has exactly one reviewed entry over the audited 1.14.976 release', () => {
   const baseline = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.976-2546aa67f-installed.json')));
   validateReviewedBaseline(baseline, resolve('.'));
-  const current = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const current = catalogStartingAt('2026-12-13-payplanner-crm-feedback');
   assert.equal(sha256(current), baseline.expectedReleaseCatalogSha256);
   const installed = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.976-installed.json')));
   const previous = catalogStartingAt('2026-12-12-payplanner-workflow');
+  assert.equal(sha256(previous), installed.expectedReleaseCatalogSha256);
+  assert.deepEqual(JSON.parse(current), [...baseline.expectedReleaseSeeds, ...JSON.parse(previous)]);
+  assert.deepEqual(baseline.expectedBaselineMigrationRows, installed.expectedBaselineMigrationRows);
+});
+
+test('the active package has exactly one new reviewed entry over the installed 1.14.977 release', () => {
+  const baseline = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.977-installed.json')));
+  validateReviewedBaseline(baseline, resolve('.'));
+  const current = readFileSync(resolve('backend/AppReleases/releases.json'));
+  assert.equal(sha256(current), baseline.expectedReleaseCatalogSha256);
+  const installed = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.976-2546aa67f-installed.json')));
+  const previous = catalogStartingAt('2026-12-13-payplanner-crm-feedback');
   assert.equal(sha256(previous), installed.expectedReleaseCatalogSha256);
   assert.deepEqual(JSON.parse(current), [...baseline.expectedReleaseSeeds, ...JSON.parse(previous)]);
   assert.deepEqual(baseline.expectedBaselineMigrationRows, installed.expectedBaselineMigrationRows);

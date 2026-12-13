@@ -25,7 +25,7 @@ import { ExecutiveWritDocumentUpload } from './ExecutiveWritDocumentUpload';
 import { CaseDocumentUploadStatusPanel } from './CaseDocumentUploadStatusPanel';
 import { CaseYandexFolderPanel } from './CaseYandexFolderPanel';
 import { MessengerDocumentDeliveryModal } from './MessengerDocumentDeliveryModal';
-import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
   Archive,
   ArrowDown,
@@ -389,16 +389,36 @@ const CASE_EXTERNAL_LINKS = [
 
 const CASE_QUICK_LINK_CLASS = 'flex min-w-0 items-center gap-2.5 rounded-lg border border-transparent px-2 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
 
+function caseDetailLayout(tab: CaseDetailTab) {
+  if (tab === 'postal' || tab === 'enforcement') {
+    // Measure the card after the app menu and page padding. At 930px the journal
+    // retains 662px alongside the 256px shortcuts and the 12px gap.
+    return {
+      container: '[container-type:inline-size] [container-name:case-journal]',
+      columns: '[@container_case-journal_(min-width:930px)]:grid-cols-[minmax(0,1fr)_clamp(256px,27%,280px)]',
+      shortcuts: '[@container_case-journal_(min-width:930px)]:grid-cols-1',
+      jump: '[@container_case-journal_(min-width:930px)]:hidden',
+    };
+  }
+  return {
+    container: '',
+    columns: 'xl:grid-cols-[minmax(0,1fr)_256px] 2xl:grid-cols-[minmax(0,1fr)_280px]',
+    shortcuts: 'xl:grid-cols-1',
+    jump: 'xl:hidden',
+  };
+}
+
 function CaseQuickAccess({ tabs, activeTab, taskHint, onSelect }: {
   tabs: Array<{ key: CaseDetailTab; label: string }>;
   activeTab: CaseDetailTab;
   taskHint?: string;
   onSelect: (tab: CaseDetailTab) => void;
 }) {
+  const { shortcuts } = caseDetailLayout(activeTab);
   return (
     <nav aria-label="Быстрый доступ к разделам дела" className="rounded-xl border border-slate-200 bg-white p-3">
       <h2 className="mb-2 text-sm font-semibold text-slate-900">Быстрый доступ</h2>
-      <div className="grid gap-1 min-[480px]:grid-cols-2 xl:grid-cols-1">
+      <div className={`grid gap-1 min-[480px]:grid-cols-2 ${shortcuts}`}>
         {tabs.filter((tab) => tab.key !== 'overview').map((tab) => {
           const Icon = QUICK_ACCESS_ICONS[tab.key];
           return (
@@ -419,7 +439,7 @@ function CaseQuickAccess({ tabs, activeTab, taskHint, onSelect }: {
           );
         })}
       </div>
-      <div className="mt-2 grid gap-1 border-t border-slate-100 pt-2 min-[480px]:grid-cols-2 xl:grid-cols-1">
+      <div className={`mt-2 grid gap-1 border-t border-slate-100 pt-2 min-[480px]:grid-cols-2 ${shortcuts}`}>
         {CASE_EXTERNAL_LINKS.map(({ label, hint, href, Icon }) => (
           <a key={label} href={href} target="_blank" rel="noopener noreferrer" className={`${CASE_QUICK_LINK_CLASS} hover:bg-slate-50`} aria-label={`${label}, открывается в новой вкладке`}>
             <Icon aria-hidden="true" className="h-4 w-4 shrink-0 text-blue-700" />
@@ -774,6 +794,25 @@ function formatDocumentKind(value?: string | null) {
 }
 
 type CaseFinancePayment = ClientCaseFinanceDetail['payments'][number];
+type CaseFinanceRead =
+  | { status: 'ready'; detail: ClientCaseFinanceDetail }
+  | { status: 'denied' | 'error' };
+
+function isCaseFinanceDetail(detail: ClientCaseFinanceDetail, caseId: number) {
+  if (detail?.caseId !== caseId || !detail.totals || !Array.isArray(detail.invoices)
+    || !Array.isArray(detail.payments) || !Array.isArray(detail.contracts)) return false;
+  const { totals } = detail;
+  return [totals.feeAmount, totals.incomeTotal, totals.incomePaid, totals.incomeOutstanding, totals.incomeCount,
+    totals.expenseTotal, totals.expensePaid, totals.expenseOutstanding, totals.expenseCount,
+    totals.plannedMargin, totals.paidMargin, totals.outstandingBalance].every(Number.isFinite)
+    && detail.invoices.every(invoice => Number.isSafeInteger(invoice?.id) && invoice.id > 0
+      && [invoice.amount, invoice.paidAmount, invoice.outstandingAmount].every(Number.isFinite))
+    && detail.contracts.every(contract => Number.isSafeInteger(contract?.id) && contract.id > 0)
+    && detail.payments.every(payment => Number.isSafeInteger(payment?.id) && payment.id > 0
+      && [payment.amount, payment.paidAmount, payment.outstandingAmount].every(Number.isFinite))
+    && isCurrentFinanceCalendar(detail);
+}
+
 type PaymentCalendarState = 'paid' | 'planned' | 'overdue' | 'cancelled' | 'reversed';
 
 const PAYMENT_CALENDAR_LABELS: Record<PaymentCalendarState, string> = {
@@ -814,6 +853,18 @@ function getPaymentCalendarState(payment: CaseFinancePayment): PaymentCalendarSt
   }
 
   return 'planned';
+}
+
+function isCurrentFinanceCalendar({ payments, calendar }: ClientCaseFinanceDetail) {
+  if (calendar == null) return true;
+  if (calendar.paymentCount !== payments.length || ![calendar.planTotal, calendar.paidTotal,
+    calendar.outstandingTotal, calendar.overdueTotal].every(Number.isFinite)) return false;
+
+  // The API counts reversed installments in paymentCount only.
+  const counts = { planned: 0, paid: 0, overdue: 0, cancelled: 0, reversed: 0 };
+  for (const payment of payments) counts[getPaymentCalendarState(payment)]++;
+  return calendar.paidCount === counts.paid && calendar.plannedCount === counts.planned
+    && calendar.overdueCount === counts.overdue && calendar.cancelledCount === counts.cancelled;
 }
 
 function getPaymentCalendarMonthKey(payment: CaseFinancePayment) {
@@ -1613,10 +1664,15 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
   if (retainedEditor.current.scope !== accessScope)
     retainedEditor.current = retainedCaseState(accessScope);
   const owner = useDocumentDeliveryOwner(JSON.stringify([accessScope, props.caseRefreshKey]));
+  const [deniedFinanceScope, setDeniedFinanceScope] = useState<string | null>(null);
+  const onFinanceAccess = useCallback((allowed: boolean) => {
+    setDeniedFinanceScope(allowed ? null : accessScope);
+  }, [accessScope]);
   const guard = <Args extends unknown[],>(callback: ((...args: Args) => void) | undefined) => callback
     ? (...args: Args) => { if (owner.capture()) callback(...args); } : undefined;
   if (!captureAuthSessionIdentity().authenticated) return <p className="p-3 text-sm text-slate-600">Войдите в систему, чтобы открыть дело.</p>;
   return <CaseDetailScreen key={owner.scope} {...props} screenOwner={owner} retainedEditorDraft={retainedEditor.current.draft}
+    financeDenied={deniedFinanceScope === accessScope} onFinanceAccess={onFinanceAccess}
     retainedPostalAttempt={retainedEditor.current.postal} markedViewedCaseIdRef={markedViewedCaseIdRef}
     canPreviewClientPortal={user?.role?.name?.toLowerCase() === 'admin'}
     onBack={() => { if (owner.capture()) props.onBack(); }}
@@ -1627,6 +1683,8 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
 
 function CaseDetailScreen({
   screenOwner,
+  financeDenied,
+  onFinanceAccess,
   canPreviewClientPortal,
   retainedEditorDraft,
   retainedPostalAttempt,
@@ -1655,7 +1713,8 @@ function CaseDetailScreen({
   canSendMessenger = false,
   canSendToYandexDisk = false,
   canBindYandexDiskFolder = false,
-}: CaseDetailPageProps & { screenOwner: CaseOperationParent; canPreviewClientPortal: boolean; retainedEditorDraft: { current: CaseEditDraft | null }; retainedPostalAttempt: JournalAttempt<'postal'>; markedViewedCaseIdRef: { current: number | null } }) {
+}: CaseDetailPageProps & { screenOwner: CaseOperationParent; financeDenied: boolean; onFinanceAccess: (allowed: boolean) => void;
+  canPreviewClientPortal: boolean; retainedEditorDraft: { current: CaseEditDraft | null }; retainedPostalAttempt: JournalAttempt<'postal'>; markedViewedCaseIdRef: { current: number | null } }) {
   const { confirm, prompt } = useDialog();
   const { capture: captureScreen, begin: beginScreenOperation, busy: pageBusy } = screenOwner;
   const viewStateActor = useMemo(() => captureAuthSessionIdentity().actor, []);
@@ -1732,7 +1791,6 @@ function CaseDetailScreen({
   const [lastCourtSyncResult, setLastCourtSyncResult] = useState<ClientCaseCourtSyncRun | null>(null);
   const [timeline, setTimeline] = useState<ClientCaseTimelineEntry[]>([]);
   const [conversation, setConversation] = useState<ClientCaseConversationEntry[]>([]);
-  const [financeDetail, setFinanceDetail] = useState<ClientCaseFinanceDetail | null>(null);
   const [workOrder, setWorkOrder] = useState<ClientCaseWorkOrder | null>(null);
   const workOrderReadSequence = useRef(0);
   const workOrderPublicationRead = useRef<AbortController | null>(null);
@@ -1751,6 +1809,7 @@ function CaseDetailScreen({
   const [participantsLoading, setParticipantsLoading] = useState(false);
   const [documentsLoading, setDocumentsLoading] = useState(false);
   const [documentsLoadError, setDocumentsLoadError] = useState(false);
+  const [courtDocumentsRequested, setCourtDocumentsRequested] = useState(false);
   const [courtEventsLoading, setCourtEventsLoading] = useState(true);
   const [courtEventsError, setCourtEventsError] = useState<string | null>(null);
   const [courtEventsReadAttempt, setCourtEventsReadAttempt] = useState(0);
@@ -1763,6 +1822,7 @@ function CaseDetailScreen({
   const [courtPartiesReloadToken, setCourtPartiesReloadToken] = useState(0);
   const [proceduralDeadlinesLoading, setProceduralDeadlinesLoading] = useState(true);
   const [proceduralDeadlinesError, setProceduralDeadlinesError] = useState<string | null>(null);
+  const [proceduralDeadlinesReadAttempt, setProceduralDeadlinesReadAttempt] = useState(0);
   const [courtSyncLogsLoading, setCourtSyncLogsLoading] = useState(true);
   const [courtSyncLogsError, setCourtSyncLogsError] = useState<string | null>(null);
   const [timelineLoading, setTimelineLoading] = useState(false);
@@ -1777,15 +1837,31 @@ function CaseDetailScreen({
   const conversationReadVersion = useRef(0);
   const sendingConversation = useRef(false);
   const [conversationError, setConversationError] = useState(false);
-  const [financeLoading, setFinanceLoading] = useState(false);
+  const [financeReadAttempt, setFinanceReadAttempt] = useState(0);
   const [workOrderLoading, setWorkOrderLoading] = useState(true);
   const [workOrderReadError, setWorkOrderReadError] = useState<string | null>(null);
   const [workOrderReadAttempt, setWorkOrderReadAttempt] = useState(0);
-  const canUseWorkOrderAsSource = !workOrderLoading && !workOrderReadError && Boolean(workOrder?.id);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const [headerReloadToken, setHeaderReloadToken] = useState(0);
+  const workOrderSourceRequest = useMemo(() => activeTab === 'documents'
+    ? { caseId, reloadToken, headerReloadToken, workOrderReadAttempt } : null,
+  [activeTab, caseId, reloadToken, headerReloadToken, workOrderReadAttempt]);
+  const [workOrderSourceResult, setWorkOrderSourceResult] = useState<typeof workOrderSourceRequest>(null);
+  const canUseWorkOrderAsSource = workOrderSourceRequest !== null && workOrderSourceResult === workOrderSourceRequest
+    && !workOrderLoading && !workOrderReadError && workOrder?.clientCaseId === caseId
+    && Number.isSafeInteger(workOrder.id) && (workOrder.id ?? 0) > 0;
+  // Keep the finance tab reachable so a fresh successful read can restore access.
+  const canUseFinance = canViewFinance && !financeDenied;
+  const financeRequest = useMemo(() => canViewFinance && caseItem?.id === caseId
+    && (activeTab === 'finance' || activeTab === 'documents')
+    ? { caseId, activeTab, reloadToken, headerReloadToken, financeReadAttempt } : null,
+  [canViewFinance, caseItem?.id, caseId, activeTab, reloadToken, headerReloadToken, financeReadAttempt]);
+  const [financeResult, setFinanceResult] = useState<{ request: NonNullable<typeof financeRequest>; value: CaseFinanceRead } | null>(null);
+  // A previous tab's response must disappear before the next read effect runs.
+  const financeRead = financeResult && financeResult.request === financeRequest ? financeResult.value : null;
+  const financeDetail = financeRead?.status === 'ready' ? financeRead.detail : null;
   const [documentReloadToken, setDocumentReloadToken] = useState(0);
   const [courtSyncLogRevision, setCourtSyncLogRevision] = useState(0);
   const [creatingTask, setCreatingTask] = useState(false);
@@ -2003,11 +2079,14 @@ function CaseDetailScreen({
       documentSourceType,
       canViewTasks ? documentSourceTasks : [],
       courtEvents,
-      workOrder,
-      canViewFinance ? financeDetail : null,
+      canUseWorkOrderAsSource ? workOrder : null,
+      canUseFinance ? financeDetail : null,
     ),
-    [canViewFinance, canViewTasks, courtEvents, documentSourceType, financeDetail, documentSourceTasks, workOrder],
+    [canUseFinance, canUseWorkOrderAsSource, canViewTasks, courtEvents, documentSourceType, financeDetail, documentSourceTasks, workOrder],
   );
+  const documentSourceReady = documentSourceType === 'invoice'
+    ? canUseFinance && !!financeDetail && documentSourceOptions.some(option => option.value === documentSourceId)
+    : documentSourceType !== 'workOrder' || canUseWorkOrderAsSource;
   const documentTypeListId = useMemo(() => `case-document-types-${caseId}`, [caseId]);
 
   useEffect(() => {
@@ -2101,12 +2180,6 @@ function CaseDetailScreen({
     if ((!canViewFinance && needsFinanceAccess(activeTab)) || (!canViewTasks && activeTab === 'tasks')) {
       setActiveTab('overview');
     }
-
-    if (!canViewFinance && activeTab === 'finance') {
-      setFinanceDetail(null);
-      setFinanceLoading(false);
-    }
-
   }, [activeTab, canViewFinance, canViewTasks]);
 
   useEffect(() => {
@@ -2464,6 +2537,7 @@ function CaseDetailScreen({
   }, [captureParticipantDirectory, participantDirectoryEnabled, participantDirectoryScope, participantDirectoryPage, participantSourceType, participantSearch, debouncedParticipantSearch]);
 
   useEffect(() => {
+    setCourtDocumentsRequested(activeTab === 'court');
     if (activeTab !== 'documents'
       && activeTab !== 'court'
       && !(activeTab === 'workOrder' && externalApprovalAvailable)) return;
@@ -2479,6 +2553,8 @@ function CaseDetailScreen({
     awaitAbortableRequest(readController, (signal) => apiService.getCaseDocuments(caseId, signal),
       10_000, 'Не удалось загрузить документы дела.')
       .then((items) => {
+        if (!Array.isArray(items) || items.some(item => !item || item.clientCaseId !== caseId || !Number.isSafeInteger(item.id) || item.id <= 0))
+          throw new Error('Не удалось подтвердить документы текущего дела.');
         if (isReadCurrent()) setDocuments(items);
       })
       .catch(() => {
@@ -2645,7 +2721,9 @@ function CaseDetailScreen({
     setProceduralDeadlinesError(null);
     apiService.getCaseProceduralDeadlines(caseId, { signal: readController.signal })
       .then((items) => {
-        if (isReadCurrent()) setProceduralDeadlines(items ?? []);
+        if (!Array.isArray(items) || items.some(item => !item || item.clientCaseId !== caseId || !Number.isSafeInteger(item.id) || item.id <= 0))
+          throw new Error('Не удалось подтвердить сроки текущего дела.');
+        if (isReadCurrent()) setProceduralDeadlines(items);
       })
       .catch((err) => {
         if (isReadCurrent()) {
@@ -2660,7 +2738,7 @@ function CaseDetailScreen({
     return () => {
       readController.abort();
     };
-  }, [captureScreen, caseId, reloadToken, headerReloadToken]);
+  }, [captureScreen, caseId, reloadToken, headerReloadToken, proceduralDeadlinesReadAttempt]);
 
   const hasInstanceCourtBinding = caseItem?.id === caseId && (
     caseItem.hasStoredCourtInstanceBinding === true || hasStoredCourtInstanceBinding(courtInstances, caseId)
@@ -2713,33 +2791,29 @@ function CaseDetailScreen({
   ]);
 
   useEffect(() => {
-    if (!canViewFinance) {
-      setFinanceDetail(null);
-      setFinanceLoading(false);
-      return;
-    }
-    if (activeTab !== 'finance' && activeTab !== 'documents') return;
-
+    if (!financeRequest) return;
     const owner = captureScreen();
     if (!owner) return;
     const readController = new AbortController();
     const isReadCurrent = () => !readController.signal.aborted && owner.isCurrent();
-    setFinanceLoading(true);
-    apiService.getCaseFinance(caseId, { signal: readController.signal })
+    apiService.getCaseFinance(financeRequest.caseId, { signal: readController.signal })
       .then((detail) => {
-        if (isReadCurrent()) setFinanceDetail(detail);
+        if (!isReadCurrent()) return;
+        const valid = isCaseFinanceDetail(detail, financeRequest.caseId);
+        if (valid) onFinanceAccess(true);
+        setFinanceResult({ request: financeRequest, value: valid ? { status: 'ready', detail } : { status: 'error' } });
       })
-      .catch(() => {
-        if (isReadCurrent()) setFinanceDetail(null);
-      })
-      .finally(() => {
-        if (isReadCurrent()) setFinanceLoading(false);
+      .catch((err) => {
+        if (!isReadCurrent()) return;
+        const denied = [401, 403, 404].some(status => err instanceof ApiHttpFailure ? err.status === status : isHttpErrorStatus(err, status));
+        if (denied) onFinanceAccess(false);
+        setFinanceResult({ request: financeRequest, value: { status: denied ? 'denied' : 'error' } });
       });
 
     return () => {
       readController.abort();
     };
-  }, [captureScreen, activeTab, canViewFinance, caseId, reloadToken, headerReloadToken]);
+  }, [captureScreen, financeRequest, onFinanceAccess]);
 
   useEffect(() => () => { workOrderPublicationRead.current?.abort(); }, [caseId]);
 
@@ -2767,6 +2841,7 @@ function CaseDetailScreen({
           throw new Error('Не удалось подтвердить заказ-наряд текущего дела.');
         }
         setWorkOrder(loadedWorkOrder);
+        setWorkOrderSourceResult(workOrderSourceRequest);
         setWorkOrderDraft(buildWorkOrderHeaderDraft(loadedWorkOrder?.id ? loadedWorkOrder : null));
         setWorkOrderItemDrafts(Object.fromEntries(
           (loadedWorkOrder?.items ?? []).map((item) => [item.id, buildWorkOrderItemDraft(item)]),
@@ -2783,7 +2858,7 @@ function CaseDetailScreen({
       active = false;
       readController.abort();
     };
-  }, [captureScreen, activeTab, caseId, reloadToken, headerReloadToken, workOrderReadAttempt]);
+  }, [captureScreen, activeTab, caseId, reloadToken, headerReloadToken, workOrderReadAttempt, workOrderSourceRequest]);
 
   useEffect(() => {
     if (activeTab !== 'workOrder' && activeTab !== 'documents') return;
@@ -3186,7 +3261,7 @@ function CaseDetailScreen({
   const uploadDocument = async () => {
     if (!caseItem || !captureScreen()) return;
     if (!canManageDocuments) return;
-    if (documentSourceType === 'workOrder' && !canUseWorkOrderAsSource) return;
+    if (!documentSourceReady) return;
     if (!documentFile) {
       setError('Выберите файл документа для загрузки.');
       return;
@@ -4294,7 +4369,7 @@ function CaseDetailScreen({
   };
 
   const createFinancialDocumentFromWorkOrder = async (kind: 'invoice' | 'act' | 'contract') => {
-    if (!caseItem || workOrder?.clientCaseId !== caseItem.id || !workOrder.id || !canViewFinance) return;
+    if (!caseItem || workOrder?.clientCaseId !== caseItem.id || !workOrder.id || !canUseFinance) return;
     const operation = childCaseOwner.begin(`work-order:${kind}`);
     if (!operation) return;
 
@@ -4692,7 +4767,7 @@ function CaseDetailScreen({
         requiresRefresh={!caseReadConfirmed.current}
         onReload={requestCaseReload}
         error={error}
-        canViewFinance={canViewFinance}
+        canViewFinance={canUseFinance}
         onBack={closeCaseEditPage}
         onChange={setCaseEditDraft}
         onSave={() => void saveCaseFromPage()}
@@ -4749,10 +4824,11 @@ function CaseDetailScreen({
     : undefined;
 
   const caseHeaderActionClass = 'flex min-h-9 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50';
+  const layout = caseDetailLayout(activeTab);
 
   return (
-    <div className="min-h-screen bg-slate-50 p-3 lg:p-4">
-      <div className="grid items-start gap-3 xl:grid-cols-[minmax(0,1fr)_256px] 2xl:grid-cols-[minmax(0,1fr)_280px]">
+    <div className={`min-h-screen bg-slate-50 p-3 lg:p-4 ${layout.container}`}>
+      <div className={`grid items-start gap-3 ${layout.columns}`}>
         <div className="min-w-0 space-y-3">
           <header className="relative rounded-xl border border-slate-200 bg-white p-3 shadow-sm lg:p-4">
             <button type="button" onClick={onBack} disabled={caseTaskBulkBusy} className="mb-2 inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-sm font-medium text-slate-600 hover:bg-slate-50">
@@ -4824,7 +4900,7 @@ function CaseDetailScreen({
                     <button type="button" onClick={openOwner} className={caseHeaderActionClass}>
                       <UserRound className="h-4 w-4" /> Клиент
                     </button>
-                    {canViewFinance ? (
+                    {canUseFinance ? (
                       <button type="button" onClick={() => onOpenFinance?.(caseItem)} disabled={!onOpenFinance} className={caseHeaderActionClass}>
                         <WalletCards className="h-4 w-4" /> Финансы
                       </button>
@@ -4871,7 +4947,7 @@ function CaseDetailScreen({
                   {tab.label}
                 </button>
               ))}
-            <button type="button" onClick={() => caseShortcutsRef.current?.focus()} className="inline-flex items-center gap-1 border-b-2 border-transparent px-2 py-2 text-sm font-semibold text-blue-700 hover:text-blue-900 xl:hidden">
+            <button type="button" onClick={() => caseShortcutsRef.current?.focus()} className={`inline-flex items-center gap-1 border-b-2 border-transparent px-2 py-2 text-sm font-semibold text-blue-700 hover:text-blue-900 ${layout.jump}`}>
               Быстрый доступ <ArrowDown aria-hidden="true" className="h-3.5 w-3.5" />
             </button>
           </nav>
@@ -4909,14 +4985,14 @@ function CaseDetailScreen({
                   <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
                     <SummaryCard label="Ближайший срок" value={nearestCaseDateSummary.value} tone={nearestCaseDateSummary.tone} />
                     <SummaryCard label="Контроль сроков" value={riskSummary.value} tone={riskSummary.tone} />
-                    {canViewFinance ? (
+                    {canUseFinance ? (
                       <SummaryCard label="Оплачено / долг" value={`${formatMoney(caseItem.incomePaid)} / ${formatMoney(caseItem.incomeOutstanding)}`} />
                     ) : null}
                     <SummaryCard label="Автоконтроль" value={inactivitySummary.value} tone={inactivitySummary.tone} hint={inactivitySummary.hint} />
                     <SummaryCard label="Судебная проверка" value={courtSyncSummary.value} tone={courtSyncSummary.tone} />
                   </div>
 
-                  {canViewFinance && caseItem.hasCompletePaymentVisibility === false ? (
+                  {canUseFinance && caseItem.hasCompletePaymentVisibility === false ? (
                     <p className="text-xs text-amber-800" role="note">Финансовые суммы выше учитывают только доступные вам платежи и могут быть неполными.</p>
                   ) : null}
                   {openedDate || hearingDate ? (
@@ -4951,7 +5027,7 @@ function CaseDetailScreen({
                     ['Присуждено судом', caseItem.courtAwardedAmount == null ? '—' : formatCurrencySmart(caseItem.courtAwardedAmount).full],
                     ['Госпошлина', caseItem.courtStateFeeAmount == null ? '—' : formatCurrencySmart(caseItem.courtStateFeeAmount).full],
                   ]} />
-                  {canViewFinance ? <CourtRecoveryPanel actionOwner={childCaseOwner} caseItem={caseItem} canView={canViewFinance} caseId={caseItem.id} canEdit={canEdit} /> : null}
+                  {canUseFinance ? <CourtRecoveryPanel actionOwner={childCaseOwner} caseItem={caseItem} canView={canUseFinance} caseId={caseItem.id} canEdit={canEdit} /> : null}
                   <TextBlock title="Стратегия" value={caseItem.strategy || 'Стратегия по делу пока не заполнена.'} />
                   <section className="rounded-xl border border-slate-200 bg-white p-3">
                     <h2 className="text-sm font-semibold text-slate-900">Проверка позиции по делу</h2>
@@ -5277,6 +5353,10 @@ function CaseDetailScreen({
               courtEventsLoading={courtEventsLoading}
               courtEventsError={courtEventsError}
               documents={documents}
+              documentsLoading={!courtDocumentsRequested || documentsLoading}
+              documentsLoadError={documentsLoadError}
+              onReloadDocuments={() => setDocumentReloadToken(value => value + 1)}
+              onReloadDeadlines={() => setProceduralDeadlinesReadAttempt(value => value + 1)}
               courtParties={courtParties}
               courtPartiesLoading={courtPartiesLoading}
               courtPartiesError={courtPartiesError}
@@ -5371,11 +5451,11 @@ function CaseDetailScreen({
           {canViewFinance && activeTab === 'finance' ? (
             <FinancePanel
               caseItem={caseItem}
-              detail={financeDetail}
-              loading={financeLoading}
-              onOpenFinance={onOpenFinance}
-              onCreateInvoice={onCreateInvoice}
-              onCreatePayment={onCreatePayment}
+              read={financeRead}
+              onRetry={() => setFinanceReadAttempt(value => value + 1)}
+              onOpenFinance={canUseFinance ? onOpenFinance : undefined}
+              onCreateInvoice={canUseFinance ? onCreateInvoice : undefined}
+              onCreatePayment={canUseFinance ? onCreatePayment : undefined}
             />
           ) : null}
 
@@ -5443,9 +5523,9 @@ function CaseDetailScreen({
               onRevokeExternalApproval={() => void revokeExternalWorkOrderApproval()}
               onSaveHeader={() => void saveWorkOrderHeader()}
               onDeleteHeader={() => void deleteWorkOrder()}
-              onCreateInvoice={canViewFinance ? () => void createFinancialDocumentFromWorkOrder('invoice') : undefined}
-              onCreateAct={canViewFinance ? () => void createFinancialDocumentFromWorkOrder('act') : undefined}
-              onCreateContract={canViewFinance ? () => void createFinancialDocumentFromWorkOrder('contract') : undefined}
+              onCreateInvoice={canUseFinance ? () => void createFinancialDocumentFromWorkOrder('invoice') : undefined}
+              onCreateAct={canUseFinance ? () => void createFinancialDocumentFromWorkOrder('act') : undefined}
+              onCreateContract={canUseFinance ? () => void createFinancialDocumentFromWorkOrder('contract') : undefined}
               onPrint={() => void printWorkOrder()}
               onGenerateDocument={canEdit ? () => void generateWorkOrderDocument() : undefined}
               onSubmitApproval={() => void runWorkOrderApprovalAction('submit')}
@@ -5554,7 +5634,7 @@ function CaseDetailScreen({
                         {canViewTasks ? <option value="task">Задача</option> : null}
                         <option value="courtEvent">Судебное событие</option>
                         <option value="workOrder" disabled={!canUseWorkOrderAsSource}>Заказ-наряд</option>
-                        <option value="invoice">Счет</option>
+                        {canViewFinance ? <option value="invoice" disabled={!canUseFinance || !financeDetail?.invoices.length}>Счет</option> : null}
                         <option value="stage">Этап дела</option>
                       </SystemSelect>
                     </label>
@@ -5574,7 +5654,7 @@ function CaseDetailScreen({
                         <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Объект</span>
                         <SystemSelect
                           aria-label="Объект документа"
-                          value={documentSourceId}
+                          value={documentSourceReady ? documentSourceId : ''}
                           onChange={(event) => setDocumentSourceId(event.target.value)}
                           disabled={documentSourceType === 'case' || documentSourceType === 'workOrder' || documentSourceOptions.length === 0}
                           className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50 disabled:text-slate-400"
@@ -5589,7 +5669,7 @@ function CaseDetailScreen({
                     <button
                       type="button"
                       onClick={() => void uploadDocument()}
-                      disabled={uploadingDocument || (documentSourceType === 'workOrder' && !canUseWorkOrderAsSource)}
+                      disabled={uploadingDocument || !documentSourceReady}
                       className="inline-flex items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 md:self-end">
                       {uploadingDocument ? <Loader2 className="h-4 w-4 animate-spin" /> : <FilePlus2 className="h-4 w-4" />} Загрузить
                     </button>
@@ -5906,9 +5986,9 @@ function CaseDetailScreen({
             canRevealSensitive={canRevealCaseSensitiveData}
             onOpenClient={onOpenClient}
             onOpenLegalEntity={onOpenLegalEntity}
-            onOpenFinance={canViewFinance ? onOpenFinance : undefined}
-            onCreateInvoice={canViewFinance ? onCreateInvoice : undefined}
-            onCreatePayment={canViewFinance ? onCreatePayment : undefined}
+            onOpenFinance={canUseFinance ? onOpenFinance : undefined}
+            onCreateInvoice={canUseFinance ? onCreateInvoice : undefined}
+            onCreatePayment={canUseFinance ? onCreatePayment : undefined}
           />
         </aside>
       </div>
@@ -7104,61 +7184,27 @@ function WorkOrderTextInput({
 
 function FinancePanel({
   caseItem,
-  detail,
-  loading,
+  read,
+  onRetry,
   onOpenFinance,
   onCreateInvoice,
   onCreatePayment,
 }: {
   caseItem: ClientCase;
-  detail: ClientCaseFinanceDetail | null;
-  loading: boolean;
+  read: CaseFinanceRead | null;
+  onRetry: () => void;
   onOpenFinance?: (caseItem: ClientCase) => void;
   onCreateInvoice?: (caseItem: ClientCase) => void;
   onCreatePayment?: (caseItem: ClientCase) => void;
 }) {
-  const totals = detail?.totals ?? {
-    feeAmount: caseItem.feeAmount ?? 0,
-    incomeTotal: caseItem.incomeTotal ?? 0,
-    incomePaid: caseItem.incomePaid ?? 0,
-    incomeOutstanding: caseItem.incomeOutstanding ?? 0,
-    incomeCount: caseItem.incomeCount ?? 0,
-    expenseTotal: caseItem.expenseTotal ?? 0,
-    expensePaid: caseItem.expensePaid ?? 0,
-    expenseOutstanding: caseItem.expenseOutstanding ?? 0,
-    expenseCount: caseItem.expenseCount ?? 0,
-    plannedMargin: (caseItem.incomeTotal ?? 0) - (caseItem.expenseTotal ?? 0),
-    paidMargin: (caseItem.incomePaid ?? 0) - (caseItem.expensePaid ?? 0),
-    outstandingBalance: caseItem.incomeOutstanding ?? 0,
-  };
-  const invoices = detail?.invoices ?? [];
-  const payments = detail?.payments ?? [];
-  const contracts = detail?.contracts ?? [];
-  const calendarPayments = [...payments].sort((left, right) => {
-    const leftTime = Date.parse(left.plannedDate || left.date);
-    const rightTime = Date.parse(right.plannedDate || right.date);
-    return (Number.isFinite(leftTime) ? leftTime : 0) - (Number.isFinite(rightTime) ? rightTime : 0);
-  });
-  const paymentCalendarGroups = groupPaymentCalendar(calendarPayments);
-  const calendarSummary = detail?.calendar;
-  const paymentCalendarPlanTotal = calendarSummary?.planTotal ?? calendarPayments.reduce((sum, payment) => sum + payment.amount, 0);
-  const paymentCalendarPaidTotal = calendarSummary?.paidTotal ?? calendarPayments.reduce((sum, payment) => sum + payment.paidAmount, 0);
-  const paymentCalendarOutstandingTotal = calendarSummary?.outstandingTotal ?? calendarPayments.reduce((sum, payment) => sum + payment.outstandingAmount, 0);
-  const paymentCalendarOverdueTotal = calendarSummary?.overdueTotal ?? calendarPayments
-    .filter((payment) => getPaymentCalendarState(payment) === 'overdue')
-    .reduce((sum, payment) => sum + payment.outstandingAmount, 0);
-  const paymentCalendarNextDate = calendarSummary?.nextPaymentDate ?? calendarPayments
-    .find((payment) => getPaymentCalendarState(payment) === 'planned')
-    ?.plannedDate;
-
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 p-4">
+    <section aria-label="Финансы дела" className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3">
         <div>
-          <h2 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Финансы дела</h2>
-          <div className="mt-1 text-sm text-slate-500">Счета, платежи и договоры подтягиваются по связям текущего дела.</div>
+          <h2 className="text-base font-semibold text-slate-900">Финансы дела</h2>
+          <div className="mt-1 text-sm text-slate-500">Счета, платежи и договоры по этому делу.</div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        {read && read.status !== 'denied' ? <div className="flex flex-wrap items-center gap-2">
           {onCreateInvoice ? (
             <button
               type="button"
@@ -7183,16 +7229,58 @@ function FinancePanel({
               <WalletCards className="h-4 w-4" /> Открыть финансовый журнал
             </button>
           ) : null}
-        </div>
+        </div> : null}
       </div>
+      {!read ? (
+        <div role="status" className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-600">
+          <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> Загрузка финансов по делу...
+        </div>
+      ) : read.status === 'ready' ? (
+        <FinanceDetails detail={read.detail} />
+      ) : (
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+          {read.status === 'denied' ? 'Финансы этого дела недоступны. Если права изменились, откройте вкладку заново.' : (
+            <>
+              Не удалось загрузить финансы дела.
+              <button type="button" onClick={onRetry} className="rounded font-semibold underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+                Повторить загрузку финансов
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
 
-      {detail?.hasCompletePaymentVisibility === false ? (
+function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
+  const { totals, invoices, payments, contracts, calendar: calendarSummary } = detail;
+  const restricted = detail.hasCompletePaymentVisibility === false;
+  const calendarPayments = [...payments].sort((left, right) => {
+    const leftTime = Date.parse(left.plannedDate || left.date);
+    const rightTime = Date.parse(right.plannedDate || right.date);
+    return (Number.isFinite(leftTime) ? leftTime : 0) - (Number.isFinite(rightTime) ? rightTime : 0);
+  });
+  const paymentCalendarGroups = groupPaymentCalendar(calendarPayments);
+  const paymentCalendarPlanTotal = calendarSummary?.planTotal ?? calendarPayments.reduce((sum, payment) => sum + payment.amount, 0);
+  const paymentCalendarPaidTotal = calendarSummary?.paidTotal ?? calendarPayments.reduce((sum, payment) => sum + payment.paidAmount, 0);
+  const paymentCalendarOutstandingTotal = calendarSummary?.outstandingTotal ?? calendarPayments.reduce((sum, payment) => sum + payment.outstandingAmount, 0);
+  const paymentCalendarOverdueTotal = calendarSummary?.overdueTotal ?? calendarPayments
+    .filter((payment) => getPaymentCalendarState(payment) === 'overdue')
+    .reduce((sum, payment) => sum + payment.outstandingAmount, 0);
+  const paymentCalendarNextDate = calendarSummary?.nextPaymentDate ?? calendarPayments
+    .find((payment) => getPaymentCalendarState(payment) === 'planned')
+    ?.plannedDate;
+
+  return (
+    <>
+      {restricted ? (
         <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900" role="note">
           Показаны только доступные вам платежи. Итоги, долг и маржа по делу могут быть неполными.
         </div>
       ) : null}
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
         <SummaryCard label="Гонорар" value={formatMoney(totals.feeAmount)} />
         <SummaryCard label="Счета" value={`${formatMoney(totals.incomeTotal)} · ${totals.incomeCount} шт.`} />
         <SummaryCard label="Оплачено" value={formatMoney(totals.incomePaid)} tone="emerald" />
@@ -7203,15 +7291,8 @@ function FinancePanel({
         <SummaryCard label="Маржа" value={formatMoney(totals.paidMargin)} tone={totals.paidMargin >= 0 ? 'emerald' : 'rose'} />
       </div>
 
-      {loading ? <LoadingBlock label="Загрузка финансов по делу..." /> : null}
-      {!loading && !detail ? (
-        <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
-          Не удалось загрузить детальные связи. Агрегаты выше показаны из карточки дела.
-        </div>
-      ) : null}
-
-      <div className="grid gap-4 xl:grid-cols-2">
-        <section className="rounded-xl border border-slate-200 p-4">
+      <div className="grid gap-3 xl:grid-cols-2">
+        <section className="rounded-xl border border-slate-200 bg-white p-3">
           <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Связанные договоры</h3>
           {contracts.length === 0 ? <FinanceEmpty label="Доступные вам договоры по делу не найдены." /> : null}
           <div className="mt-3 space-y-2">
@@ -7230,9 +7311,9 @@ function FinancePanel({
           </div>
         </section>
 
-        <section className="rounded-xl border border-slate-200 p-4">
+        <section className="rounded-xl border border-slate-200 bg-white p-3">
           <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Счета</h3>
-          {invoices.length === 0 ? <FinanceEmpty label="Счета по делу пока не найдены." /> : null}
+          {invoices.length === 0 ? <FinanceEmpty label={restricted ? 'Нет доступных вам счетов по делу.' : 'Счета по делу пока не найдены.'} /> : null}
           <div className="mt-3 space-y-2">
             {invoices.map((invoice) => (
               <a key={`${invoice.id}-${invoice.number}`} href={`/invoices/${invoice.id}`} className="block rounded-lg border border-slate-100 bg-slate-50 p-3 hover:border-blue-200 hover:bg-blue-50">
@@ -7254,10 +7335,10 @@ function FinancePanel({
         </section>
       </div>
 
-      <div className="grid gap-4 xl:grid-cols-2">
-        <section className="rounded-xl border border-slate-200 p-4">
+      <div className="grid gap-3 xl:grid-cols-2">
+        <section className="rounded-xl border border-slate-200 bg-white p-3">
           <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Платежи и начисления</h3>
-          {payments.length === 0 ? <FinanceEmpty label="Платежи по делу пока не найдены." /> : null}
+          {payments.length === 0 ? <FinanceEmpty label={restricted ? 'Нет доступных вам платежей по делу.' : 'Платежи по делу пока не найдены.'} /> : null}
           <div className="mt-3 space-y-2">
             {payments.slice(0, 12).map((payment) => (
               <a key={payment.id} href={`/payments/${payment.id}`} className="block rounded-lg border border-slate-100 bg-slate-50 p-3 hover:border-blue-200 hover:bg-blue-50">
@@ -7278,7 +7359,7 @@ function FinancePanel({
           </div>
         </section>
 
-        <section className="rounded-xl border border-slate-200 p-4">
+        <section className="rounded-xl border border-slate-200 bg-white p-3">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Календарь оплат</h3>
@@ -7297,7 +7378,7 @@ function FinancePanel({
             <FinanceMiniStat label="Просроченные" value={`${calendarSummary?.overdueCount ?? calendarPayments.filter((payment) => getPaymentCalendarState(payment) === 'overdue').length}`} tone={paymentCalendarOverdueTotal > 0 ? 'rose' : 'emerald'} />
             <FinanceMiniStat label="Просрочка" value={formatMoney(paymentCalendarOverdueTotal)} tone={paymentCalendarOverdueTotal > 0 ? 'rose' : 'emerald'} />
           </div>
-          {calendarPayments.length === 0 ? <FinanceEmpty label="Плановых дат оплат пока нет." /> : null}
+          {calendarPayments.length === 0 ? <FinanceEmpty label={restricted ? 'Нет плановых дат для доступных вам платежей.' : 'Плановых дат оплат пока нет.'} /> : null}
           <div className="mt-3 space-y-3">
             {paymentCalendarGroups.slice(0, 8).map((group) => (
               <div key={group.key} className="overflow-hidden rounded-lg border border-slate-100">
@@ -7340,7 +7421,7 @@ function FinancePanel({
           </div>
         </section>
       </div>
-    </div>
+    </>
   );
 }
 
@@ -8213,6 +8294,39 @@ export function CourtSourceProvenance({
   );
 }
 
+function CourtOverviewList<T>({ title, items, loading, failed, empty, onRetry, renderItem }: {
+  title: string;
+  items: T[];
+  loading: boolean;
+  failed: boolean;
+  empty: string;
+  onRetry: () => void;
+  renderItem: (item: T) => ReactNode;
+}) {
+  return (
+    <section aria-label={title} className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+      <div className="flex items-center justify-between">
+        <h3 className="font-bold text-slate-900">{title}</h3>
+        {!loading && !failed && <span className="text-xs font-semibold text-slate-500">{items.length}</span>}
+      </div>
+      <div className="mt-2 space-y-2">
+        {loading ? (
+          <p role="status" className="flex items-center gap-2 text-sm text-slate-600">
+            <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> Загрузка…
+          </p>
+        ) : failed ? (
+          <div role="alert" className="space-y-1 text-sm text-amber-900">
+            <p>Не удалось загрузить данные.</p>
+            <button type="button" onClick={onRetry} className="font-semibold underline">Повторить</button>
+          </div>
+        ) : items.length ? items.slice(0, 5).map(renderItem) : (
+          <p className="text-sm text-slate-500">{empty}</p>
+        )}
+      </div>
+    </section>
+  );
+}
+
 function CourtPanel({
   initialOverview,
   onOverviewChange,
@@ -8236,6 +8350,10 @@ function CourtPanel({
   courtEventsLoading,
   courtEventsError,
   documents,
+  documentsLoading,
+  documentsLoadError,
+  onReloadDocuments,
+  onReloadDeadlines,
   courtParties,
   courtPartiesLoading,
   courtPartiesError,
@@ -8342,6 +8460,10 @@ function CourtPanel({
   courtEventsLoading: boolean;
   courtEventsError: string | null;
   documents: ClientCaseDocument[];
+  documentsLoading: boolean;
+  documentsLoadError: boolean;
+  onReloadDocuments: () => void;
+  onReloadDeadlines: () => void;
   courtParties: ClientCaseCourtParty[];
   courtPartiesLoading: boolean;
   courtPartiesError: string | null;
@@ -8599,12 +8721,9 @@ function CourtPanel({
         || courtEvents.some((event) => event.courtInstance === tab.value),
       );
     });
-    const lastPopulatedInstanceIndex = populatedInstances.length > 0
-      ? Math.max(...populatedInstances.map((tab) => COURT_INSTANCE_TABS.indexOf(tab)))
-      : -1;
-    const lastVisibleInstanceIndex = Math.max(lastPopulatedInstanceIndex, COURT_INSTANCE_TABS.indexOf(selectedCourtInstanceMeta));
-    const visibleInstances = COURT_INSTANCE_TABS.slice(0, lastVisibleInstanceIndex + 1);
-    const firstInstanceUnconfirmed = lastPopulatedInstanceIndex > 0
+    const instancesPending = courtInstancesLoading || courtEventsLoading;
+    const instancesUnavailable = !!(courtInstancesError || courtEventsError);
+    const firstInstanceUnconfirmed = !instancesPending && !instancesUnavailable && populatedInstances.length > 0
       && !populatedInstances.some((tab) => tab.value === 'first');
     const ownerName = caseItem.client?.name || caseItem.legalEntity?.shortName || caseItem.legalEntity?.fullName || 'Владелец не указан';
     const successfulSourceChecks = logs
@@ -8734,12 +8853,41 @@ function CourtPanel({
             </section>
 
             <section className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-bold text-slate-900">Инстанции и судебные карточки</h3><p className="mt-0.5 text-xs text-slate-500">Инстанции показаны по порядку. Выберите одну из них, чтобы увидеть её подтверждённые сведения и движение.</p></div><span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600">{populatedInstances.length} заполнено</span></div>
-              <div className="mt-3 flex gap-2 overflow-x-auto pb-1">{visibleInstances.map((tab) => {
-                const instanceData = courtInstances.find((item) => item.instance === tab.value);
-                const stage = buildCourtInstanceStage(courtEvents, tab.value);
-                return <button key={tab.value} type="button" disabled={busy} onClick={() => onActiveCourtInstanceChange(tab.value)} className={`min-w-[170px] rounded-lg border px-3 py-2 text-left ${activeCourtInstance === tab.value ? 'border-blue-400 bg-blue-50 text-blue-800' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}><div className="text-sm font-bold">{tab.label}</div><div className="mt-0.5 truncate text-xs opacity-75">{instanceData?.courtCaseNumber || 'Номер не указан'}</div><div className="mt-1 text-xs font-semibold">{stage.label}</div></button>;
-              })}</div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-bold text-slate-900">Инстанции и судебные карточки</h3>
+                  <p className="mt-0.5 text-xs text-slate-500">Выберите инстанцию, чтобы увидеть её подтверждённые сведения и движение.</p>
+                </div>
+                {!instancesPending && !instancesUnavailable && (
+                  <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600">{populatedInstances.length} заполнено</span>
+                )}
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
+                {COURT_INSTANCE_TABS.map(tab => {
+                  const selected = activeCourtInstance === tab.value;
+                  const populated = populatedInstances.includes(tab);
+                  const instanceData = courtInstances.find(item => item.instance === tab.value);
+                  return (
+                    <button key={tab.value} type="button" disabled={busy} aria-pressed={selected}
+                      onClick={() => onActiveCourtInstanceChange(tab.value)}
+                      className={`min-w-0 rounded-lg border px-2 py-2 text-left [overflow-wrap:anywhere] ${selected
+                        ? 'border-blue-400 bg-blue-50 text-blue-800'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}>
+                      <span className="block text-sm font-bold">{tab.label}</span>{' '}
+                      {instancesPending || instancesUnavailable || !populated ? (
+                        <span className="mt-1 block text-xs font-normal text-slate-500">
+                          {instancesPending ? 'Загрузка…' : instancesUnavailable ? 'Данные недоступны' : 'Не заполнено'}
+                        </span>
+                      ) : (
+                        <>
+                          <span className="mt-0.5 block text-xs opacity-75">{instanceData?.courtCaseNumber || 'Номер не указан'}</span>{' '}
+                          <span className="mt-1 block text-xs font-semibold">{buildCourtInstanceStage(courtEvents, tab.value).label}</span>
+                        </>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
               {firstInstanceUnconfirmed && activeCourtInstance === 'first' ? <p role="note" className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">Данные и результат первой инстанции пока не подтверждены. Если известна официальная карточка суда, добавьте её ссылку в редактировании инстанции; результат апелляции сюда не переносится.</p> : null}
               <div className="mt-3 grid gap-2 rounded-lg border border-slate-200 bg-slate-50/60 p-3 sm:grid-cols-2"><div><div className="text-[11px] uppercase tracking-[0.1em] text-slate-400">Суд</div><div className="mt-1 text-sm font-semibold text-slate-800">{overviewCourtName || 'Не указан'}</div></div><div><div className="text-[11px] uppercase tracking-[0.1em] text-slate-400">Номер карточки</div><div className="mt-1 text-sm font-semibold text-slate-800">{overviewCourtCaseNumber || 'Не указан'}</div></div><div><div className="text-[11px] uppercase tracking-[0.1em] text-slate-400">Судья</div><div className="mt-1 text-sm font-semibold text-slate-800">{overviewJudgeName || 'Не указан'}</div></div><div><div className="text-[11px] uppercase tracking-[0.1em] text-slate-400">Стадия по событиям</div><div className="mt-1 text-sm font-semibold text-slate-800">{selectedInstanceStage.label}</div><div className="mt-0.5 text-xs text-slate-500">{selectedInstanceStage.detail}</div></div></div>
             </section>
@@ -8799,8 +8947,26 @@ function CourtPanel({
 
           <aside className="min-w-0 space-y-3">
             <CourtPartiesSummary key={caseItem.id} parties={courtParties} loading={courtPartiesLoading} error={courtPartiesError} onRetry={onReloadCourtParties} />
-            <section className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm"><div className="flex items-center justify-between"><h3 className="font-bold text-slate-900">Файлы</h3><span className="text-xs font-semibold text-slate-500">{documents.length}</span></div><div className="mt-2 space-y-2">{documents.slice(0, 5).map((document) => <div key={document.id} className="flex items-start gap-2 rounded-lg bg-slate-50 px-2.5 py-2"><FileText className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" /><div className="min-w-0"><div className="truncate text-sm font-semibold text-slate-800">{document.originalFileName || 'Документ'}</div><div className="text-xs text-slate-500">{document.status || document.documentType || 'Файл дела'}</div></div></div>)}{documents.length === 0 ? <div className="text-sm text-slate-500">Файлов пока нет.</div> : null}</div></section>
-            <section className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm"><div className="flex items-center justify-between"><h3 className="font-bold text-slate-900">Процессуальные сроки</h3><span className="text-xs font-semibold text-slate-500">{activeProceduralDeadlines.length}</span></div>{proceduralDeadlinesLoading ? <Loader2 className="mt-3 h-4 w-4 animate-spin text-blue-600" /> : <div className="mt-2 space-y-2">{activeProceduralDeadlines.slice(0, 5).map((deadline) => <div key={deadline.id} className={`rounded-lg border px-2.5 py-2 ${deadline.isOverdue ? 'border-rose-200 bg-rose-50' : deadline.isWarning ? 'border-amber-200 bg-amber-50' : 'border-slate-200 bg-slate-50'}`}><div className="text-sm font-semibold text-slate-800">{deadline.title}</div><div className="mt-0.5 text-xs text-slate-500">до {formatCourtSchedule(deadline.dueAt, deadline.allDay) || '—'}</div></div>)}{activeProceduralDeadlines.length === 0 ? <div className="text-sm text-slate-500">Активных сроков нет.</div> : null}</div>}</section>
+            <CourtOverviewList title="Файлы" items={documents} loading={documentsLoading}
+              failed={documentsLoadError} onRetry={onReloadDocuments} empty="Файлов пока нет."
+              renderItem={document => (
+                <div key={document.id} className="flex items-start gap-2 rounded-lg bg-slate-50 px-2.5 py-2">
+                  <FileText aria-hidden="true" className="h-4 w-4 shrink-0 text-slate-500" />
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-semibold text-slate-800">{document.originalFileName || 'Документ'}</div>
+                    <div className="text-xs text-slate-500">{document.status || document.documentType || 'Файл дела'}</div>
+                  </div>
+                </div>
+              )} />
+            <CourtOverviewList title="Процессуальные сроки" items={activeProceduralDeadlines} loading={proceduralDeadlinesLoading}
+              failed={!!proceduralDeadlinesError} onRetry={onReloadDeadlines} empty="Активных сроков нет."
+              renderItem={deadline => (
+                <div key={deadline.id} className={`rounded-lg border px-2.5 py-2 ${deadline.isOverdue
+                  ? 'border-rose-200 bg-rose-50' : deadline.isWarning ? 'border-amber-200 bg-amber-50' : 'border-slate-200 bg-slate-50'}`}>
+                  <div className="text-sm font-semibold text-slate-800">{deadline.title}</div>
+                  <div className="mt-0.5 text-xs text-slate-500">до {formatCourtSchedule(deadline.dueAt, deadline.allDay) || '—'}</div>
+                </div>
+              )} />
             {canViewTasks && caseItem.taskSummaryVisibility !== 'none' ? <section className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm"><h3 className="font-bold text-slate-900">Работа по делу{caseItem.taskSummaryVisibility === 'partial' ? ' · доступные задачи' : ''}</h3><div className="mt-2 grid grid-cols-2 gap-2"><div className="rounded-lg bg-blue-50 p-2.5"><div className="text-[11px] text-blue-600">Активные задачи</div><div className="mt-1 text-xl font-bold text-blue-900">{caseItem.openTaskCount ?? 0}</div></div><div className="rounded-lg bg-rose-50 p-2.5"><div className="text-[11px] text-rose-600">Просрочено</div><div className="mt-1 text-xl font-bold text-rose-900">{caseItem.overdueTaskCount ?? 0}</div></div></div><p className="mt-2 text-xs text-slate-500">Файлы, задачи, участники, переписка и доступ клиента доступны в соседних вкладках карточки.</p></section> : null}
           </aside>
         </div>

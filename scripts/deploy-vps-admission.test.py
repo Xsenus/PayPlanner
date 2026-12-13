@@ -316,6 +316,9 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
     def test_audited_976_admits_only_the_reviewed_977_catalog_and_seed(self):
         self.check_installed_admits_reviewed_catalog('1.14.976-2546aa67f', '1.14.977', 8, migration_count=273)
 
+    def test_installed_977_admits_only_the_reviewed_978_catalog_and_seed(self):
+        self.check_installed_admits_reviewed_catalog('1.14.977', '1.14.978', 6, migration_count=273)
+
     def check_installed_admits_reviewed_catalog(self, installed_version, version, item_count, migration_count=267):
         self.use_payment_reconciliation_baseline(f'deployment-baseline-{installed_version}-installed.json')
         original = copy.deepcopy(self.plan)

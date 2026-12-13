@@ -58,6 +58,17 @@ describe('loadTaskWeekSchedule', () => {
     await expect(loadTaskWeekSchedule(request())).rejects.toThrow('Не удалось загрузить расписание полностью');
   });
 
+  it.each([
+    { items: [task(1)], total: 2 },
+    { items: [task(2)], total: 1 },
+    { items: [task(2), task(3)], total: 2 },
+  ])('rejects inconsistent availability across pages: %o', async (secondPage) => {
+    apiMock.getTaskJournalItems
+      .mockResolvedValueOnce({ items: [task(1)], total: 2 })
+      .mockResolvedValueOnce(secondPage);
+    await expect(loadTaskWeekSchedule(request())).rejects.toThrow('Расписание изменилось');
+  });
+
   it('stops paging when the user closes the dialog or switches weeks', async () => {
     const controller = new AbortController();
     apiMock.getTaskJournalItems.mockImplementationOnce(async () => {

@@ -238,6 +238,7 @@ export type CaseJournalRow<K extends CaseJournalKind> = JournalData<K> & {
 export interface CaseJournalQuery {
   page: number;
   pageSize: number;
+  allEvents?: boolean;
   search?: string;
   status?: string;
   direction?: string;
@@ -3532,7 +3533,7 @@ export class ApiService {
     if (params?.page) searchParams.set('page', params.page.toString());
     if (params?.pageSize) searchParams.set('pageSize', params.pageSize.toString());
     const query = searchParams.toString();
-    return this.request<CalendarSyncLogPageDto>(`/calendar-sync/logs${query ? `?${query}` : ''}`);
+    return this.request<CalendarSyncLogPageDto>(`/calendar-sync/logs${query ? `?${query}` : ''}`, { cache: 'no-store' });
   }
 
   async getGoogleCalendarStatus() {
@@ -8785,7 +8786,7 @@ export class ApiService {
   async getCaseJournal<K extends CaseJournalKind>(caseId: number, kind: K, query: CaseJournalQuery, signal?: AbortSignal) {
     signal?.throwIfAborted();
     const params = buildQuery({ ...query });
-    return this.request<PagedResult<CaseJournalRow<K>>>(`/v2/cases/${caseId}/journals/${kind}${params}`, {
+    return this.request<PagedResult<CaseJournalRow<K>> & { allEvents?: boolean }>(`/v2/cases/${caseId}/journals/${kind}${params}`, {
       signal, cache: 'no-store', expectedStatus: 200,
     });
   }

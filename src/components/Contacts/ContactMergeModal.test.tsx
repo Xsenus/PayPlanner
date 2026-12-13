@@ -28,6 +28,19 @@ describe('contact merge dialog', () => {
     confirm.mockResolvedValue(true);
   });
 
+  it('shows the company match reason without exposing its identifier or starting a merge', async () => {
+    const common = { contactType: 'Organization' as const, inn: '9900000120', phone: null, phones: [] };
+    vi.mocked(apiService.getContacts).mockResolvedValue([
+      { ...contact(1, 'legal'), ...common, fullName: 'Основная компания' },
+      { ...contact(2, 'external'), ...common, fullName: 'Быстрая запись' },
+    ]);
+    render(<ContactMergeModal onMerged={vi.fn()} onClose={vi.fn()} />);
+    const suggestion = await screen.findByRole('button', { name: /2 записи · ИНН/ });
+    expect(suggestion.textContent).not.toContain(common.inn);
+    expect(apiService.previewContactMerge).not.toHaveBeenCalled();
+    expect(apiService.mergeContacts).not.toHaveBeenCalled();
+  });
+
   it('requires a preview and explicit choice of the primary client before archiving the duplicate', async () => {
     vi.mocked(apiService.getContacts).mockResolvedValue([contact(1, 'client'), contact(2, 'client')]);
     vi.mocked(apiService.previewContactMerge).mockResolvedValue({
