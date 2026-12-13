@@ -991,10 +991,10 @@ class InstalledAndreyTests(unittest.TestCase):
     def test_release_972_preserves_the_installed_971_scope_and_allows_only_its_seed(self):
         self.check_reviewed_release_seed('1.14.971', '2026-12-07-invoice-installment-task-actions', '1.14.972', 4)
 
-    def test_installed_976_preserves_the_complete_workflow_and_rejects_replay(self):
-        self.plan = proof.read_json(Path(__file__).with_name('deployment-baseline-1.14.976-installed.json'))
+    def configure_case_schema(self, filename, revision):
+        self.plan = proof.read_json(Path(__file__).with_name(filename))
         self.assertEqual(proof.validate_candidate_plan(self.plan), [])
-        self.assertEqual(self.plan['previousRevision'], proof.CASE_INSTALLED_REVISION)
+        self.assertEqual(self.plan['previousRevision'], revision)
         self.before['migrationRows'] = self.plan['expectedBaselineMigrationRows']
         self.before['controls']['migrations'] = self.plan['expectedBaselineMigrations']
         delta = proof.reviewed_unified_delta(proof.reviewed_unified(proof.CASE_WORKFLOW_MIGRATIONS))
@@ -1012,7 +1012,26 @@ class InstalledAndreyTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'schema or ownership differs'):
             self.compare('startup')
         schema = [self.before['schemaColumns'], self.before['schemaObjects']]
-        with patch.object(proof, 'CASE_INSTALLED_SCHEMA_SHA256', hashlib.sha256(proof.canonical(schema).encode()).hexdigest()):
+        return patch.object(proof, 'CASE_INSTALLED_SCHEMA_SHA256', hashlib.sha256(proof.canonical(schema).encode()).hexdigest())
+
+    def test_audited_976_accepts_only_the_977_seed_and_preserves_all_case_tables(self):
+        with self.configure_case_schema('deployment-baseline-1.14.976-2546aa67f-installed.json', proof.AUDIT_INSTALLED_REVISION):
+            self.assertEqual(self.compare('unchanged')['migrationBaselineCount'], 273)
+            seed, = self.plan['expectedReleaseSeeds']
+            self.assertEqual((seed['version'], len(seed['items'])), ('1.14.977', 8))
+            with self.assertRaisesRegex(AssertionError, 'Unexpected release insertion/removal'):
+                self.compare('startup')
+            self.add_seed(seed)
+            self.assertEqual(self.compare('startup')['reviewedReleaseSeeds'], 1)
+            with self.assertRaisesRegex(AssertionError, 'Release catalog changed before startup'):
+                self.compare('unchanged')
+            next(r for r in self.after['unifiedFingerprints'] if r['table']=='CaseJournalEntries')['hash'] = 'b'*32
+            with self.assertRaisesRegex(AssertionError, 'outbox changed'):
+                self.compare('startup')
+
+    def test_installed_976_preserves_the_complete_workflow_and_rejects_replay(self):
+        with self.configure_case_schema('deployment-baseline-1.14.976-installed.json', proof.CASE_INSTALLED_REVISION):
+            delta = proof.reviewed_unified_delta(proof.reviewed_unified(proof.CASE_WORKFLOW_MIGRATIONS))
             self.assertEqual(self.compare('unchanged')['migrationBaselineCount'], 273)
             result = self.compare('startup')
             self.assertTrue(result['releaseCatalogUnchanged'])
