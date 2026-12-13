@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkRoadmapProgress, isActiveRoadmapName } from './check-active-roadmap-progress.mjs';
+import { checkRoadmapProgress, isActiveRoadmapName, roadmapRow } from './check-active-roadmap-progress.mjs';
 
 const name = 'payplanner-example-roadmap-2026-10-14.md';
 const source = '**Прогресс: 1/6 (16.7%)**: всего 6 пакетов, завершено 1, в работе 1, не начато 1, заблокировано 1, решений 1, отдельной приёмки 1.\n- [x] готово\n- [~] работа\n- [ ] новое\n- [!] блокер\n- [decision] решение\n- [acceptance] приёмка\n';
@@ -41,4 +41,11 @@ test('retains legacy summaries and optional zero status fields', () => {
 test('does not read missing counts from explanatory text outside the summary', () => {
   const invalid = source.replace(', решений 1', '') + '\nОбъяснение: решений 1.';
   assert.ok(checkRoadmapProgress(name, invalid).failures.some(value => value.includes('decision')));
+});
+
+test('lists all six statuses in header order using the validated block', () => {
+  const result = checkRoadmapProgress(name, source.replace('1/6 (16.7%)', '1/7 (14.3%)')
+    .replace('всего 6', 'всего 7').replace('в работе 1', 'в работе 2') + '- [~] ещё один\n');
+  assert.deepEqual(result.failures, []);
+  assert.equal(roadmapRow(name, result), ['docs/' + name, 7, 1, 2, 1, 1, 1, 1, '14.3%'].join('\t'));
 });

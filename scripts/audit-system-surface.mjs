@@ -179,7 +179,7 @@ async function buildInventory() {
   const frontendTests = (await Promise.all(frontendTestFiles.map(file => fs.readFile(file, 'utf8')))).join('\n');
   const documentationSources = await Promise.all(documentationFiles.map(async file => ({
     file: relative(file),
-    source: await fs.readFile(file, 'utf8').catch(() => ''),
+    source: await fs.readFile(file, 'utf8'),
   })));
 
   const controllers = [];
@@ -195,11 +195,12 @@ async function buildInventory() {
       });
     }
   }
+  const lookupDocumentation = createDocumentationLookup(documentationSources);
   const endpoints = controllers.flatMap(controller => controller.endpoints.map(endpoint => ({
     ...endpoint,
     file: controller.file,
     tested: controller.relatedTests.some(test => hasDirectMethodEvidence(test.source, controller.controller, endpoint.method)),
-    documentation: findEndpointDocumentation(documentationSources, controller.controller, endpoint),
+    documentation: lookupDocumentation(controller.controller, endpoint),
   })));
 
   const forms = [];
@@ -273,10 +274,25 @@ function hasDirectMethodEvidence(source, controller, method) {
  * Возвращает только точные ссылки на маршрут или на пару «контроллер.Метод».
  * Обычное упоминание контроллера не считается документацией конкретного API.
  */
+// Candidate lists live for one inventory build. Both forms of a constrained
+// route have the same literal prefix. Keep method evidence independent of it.
+function createDocumentationLookup(sources) {
+  const candidates = new Map();
+  return (controller, endpoint) => {
+    const prefix = endpoint.route.split('{', 1)[0].split('/', 2).join('/');
+    const key = JSON.stringify([controller, prefix]);
+    if (!candidates.has(key)) {
+      candidates.set(key, sources.filter(item =>
+        item.source.includes(`${controller}.`) || item.source.includes(prefix)));
+    }
+    return findEndpointDocumentation(candidates.get(key), controller, endpoint);
+  };
+}
+
 function findEndpointDocumentation(sources, controller, endpoint) {
   const methodMarker = `${controller}.${endpoint.method}`;
   const routeWithoutConstraints = endpoint.route.replace(/\{([^}:]+):[^}]+\}/g, '{$1}');
-  const routeMarkers = [endpoint.route, routeWithoutConstraints].filter(Boolean);
+  const routeMarkers = [...new Set([endpoint.route, routeWithoutConstraints])].filter(Boolean);
   return sources
     .filter(item => item.source.includes(methodMarker)
       || routeMarkers.some(marker => item.source.includes(marker)))
@@ -398,6 +414,19 @@ function selfTest() {
   if (hasDirectMethodEvidence('var controller = new SecureController();', 'SecureController', 'Put')) throw new Error('Упоминание контроллера ошибочно принято за тест endpoint.');
   const documentationSources = [{ file: 'docs/example.md', source: 'Документ без ссылки на API.' }];
   if (findEndpointDocumentation(documentationSources, 'ItemsController', { method: 'Get', route: '' }).length !== 0) throw new Error('Пустой маршрут ошибочно принят за ссылку из документации.');
+  documentationSources.push(
+    { file: 'method', source: 'ItemsController.Get' },
+    { file: 'route', source: 'api/items/{id}' },
+    { file: 'typed', source: 'api/items/{id:int}' },
+    { file: 'dynamic', source: '{key}/items' },
+    { file: 'unrelated', source: 'api/items/other' },
+  );
+  const lookup = createDocumentationLookup(documentationSources);
+  for (const route of ['', 'api/items/{id:int}', 'api/items/other', '{key:guid}/items', 'api/{version}/items']) {
+    const endpoint = { method: 'Get', route };
+    const expected = findEndpointDocumentation(documentationSources, 'ItemsController', endpoint);
+    if (lookup('ItemsController', endpoint).join() !== expected.join()) throw new Error(`Documentation mismatch for ${route}`);
+  }
   if (parseForms('a\n<form onSubmit={save}>', 'Editor.tsx')[0]?.line !== 2) throw new Error('Не удалось разобрать форму.');
   if (parseTabs('export const TAB_ACCESS_RULES = {\n clients: () => true,\n} satisfies Record<string, unknown>;').join() !== 'clients') throw new Error('Не удалось разобрать разделы.');
   const tabRules = parseTabAccessRules('export const TAB_ACCESS_RULES = {\n clients: (permissions) => permissions.clients.canView,\n} satisfies Record<string, unknown>;');

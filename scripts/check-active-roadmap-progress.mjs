@@ -57,7 +57,13 @@ export function checkRoadmapProgress(name, roadmap) {
   }
   return { failures, counts, total, percent };
 }
+export function roadmapRow(name, { counts, total, percent }) {
+  const statuses = Object.keys(markerPatterns).map(key => counts[key]);
+  return [`docs/${name}`, total, ...statuses, `${percent}%`].join('\t');
+}
+
 function run() {
+  const rows = [];
   const docs = join(resolve(import.meta.dirname, '..'), 'docs');
   const names = readdirSync(docs).filter(isActiveRoadmapName).sort();
   const failures = [];
@@ -67,6 +73,7 @@ function run() {
   for (const name of names) {
     const result = checkRoadmapProgress(name, readFileSync(join(docs, name), 'utf8'));
     failures.push(...result.failures);
+    if (process.argv.includes('--list')) rows.push(roadmapRow(name, result));
     total += result.total;
     completed += result.counts.completed;
   }
@@ -76,6 +83,10 @@ function run() {
     process.exitCode = 1;
   } else {
     const percent = total === 0 ? 0 : Number((completed / total * 100).toFixed(1));
+    if (rows.length) {
+      console.log(['Файл', 'Всего', ...Object.keys(markerPatterns), '%'].join('\t'));
+      console.log(rows.join('\n'));
+    }
     console.log(`Сводки актуальны: ${names.length} roadmap, выполнено ${completed} из ${total} (${percent}%).`);
   }
 }

@@ -1,3 +1,10 @@
+import {
+  contractorPaymentStatusClassName,
+  formatContractorPaymentDetails,
+  formatContractorPaymentStatus,
+  formatMissingContractorPaymentHint,
+  formatOptionalDate,
+} from '../../utils/contractorPaymentDisplay';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { restoredPhotoUrl } from '../../services/restoredRealtime';
 import { SystemSelect } from '../ui/SystemSelect';
@@ -136,82 +143,6 @@ function providerLabel(provider?: string | null) {
   if (provider === 'yandex') return 'Яндекс ID';
   if (provider === 'telegram') return 'Telegram';
   return 'Google';
-}
-
-function formatContractorPaymentStatus(status?: string | null) {
-  switch (status) {
-    case 'Completed':
-      return 'Оплачено';
-    case 'Pending':
-      return 'Ожидает оплаты';
-    case 'Overdue':
-      return 'Просрочено';
-    case 'Processing':
-      return 'В работе';
-    case 'Cancelled':
-      return 'Отменено';
-    case 'WaitingForResult':
-      return 'После завершения задачи';
-    default:
-      return status || 'Без статуса';
-  }
-}
-
-function contractorPaymentStatusClassName(status?: string | null) {
-  switch (status) {
-    case 'Completed':
-      return 'bg-emerald-100 text-emerald-700';
-    case 'Cancelled':
-      return 'bg-slate-200 text-slate-700';
-    case 'Overdue':
-      return 'bg-rose-100 text-rose-700';
-    case 'WaitingForResult':
-      return 'bg-violet-100 text-violet-700';
-    default:
-      return 'bg-amber-100 text-amber-700';
-  }
-}
-
-function formatOptionalDate(value?: string | null) {
-  if (!value) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  return new Intl.DateTimeFormat('ru-RU').format(date);
-}
-
-function formatMissingContractorPaymentHint(status?: string | null) {
-  return status === 'WaitingForResult'
-    ? 'Платеж появится в календаре после завершения задачи'
-    : 'Платеж еще не создан';
-}
-
-function formatContractorPaymentDetails(item: ContractorBalanceItem) {
-  const details: string[] = [];
-  const paymentDate = formatOptionalDate(item.paymentDate);
-  const accountDate = formatOptionalDate(item.paymentAccountDate);
-  const documentDate = formatOptionalDate(item.paymentDocumentDate);
-
-  if (paymentDate) {
-    details.push(`дата платежа ${paymentDate}`);
-  }
-
-  if (item.paymentSourceName?.trim()) {
-    details.push(`источник ${item.paymentSourceName.trim()}`);
-  }
-
-  if (item.paymentAccount?.trim()) {
-    details.push(`счет ${item.paymentAccount.trim()}${accountDate ? ` от ${accountDate}` : ''}`);
-  } else if (accountDate) {
-    details.push(`дата счета ${accountDate}`);
-  }
-
-  if (item.paymentOrderNumber?.trim()) {
-    details.push(`документ ${item.paymentOrderNumber.trim()}${documentDate ? ` от ${documentDate}` : ''}`);
-  } else if (documentDate) {
-    details.push(`дата документа ${documentDate}`);
-  }
-
-  return details;
 }
 
 const RELATED_LINK_CLASS = 'truncate font-semibold text-blue-700 hover:text-blue-900 hover:underline';

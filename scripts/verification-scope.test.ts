@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { discoverChangedPaths, normalizeChangedPath, parseNameStatus, planVerificationScope } from './verification-scope.mjs';
+import { discoverChangedPaths, normalizeChangedPath, parseNameStatus, planVerificationScope, summarizeVerificationScope } from './verification-scope.mjs';
 
 describe('fail-closed development verification scope', () => {
   it.each([
@@ -128,6 +128,47 @@ describe('fail-closed development verification scope', () => {
 
   it('normalizes native separators while preserving exact filenames', () => {
     expect(normalizeChangedPath('.\\src\\components\\File with spaces.tsx')).toBe('src/components/File with spaces.tsx');
+  });
+});
+
+describe('compact verification plans', () => {
+  it('projects both sides of renames and all gates without modifying the full plan', () => {
+    const full = planVerificationScope([{ status: 'R100', oldPath: 'README.md', path: 'docs/plan.md' }]);
+    const summary = summarizeVerificationScope(full);
+    expect(summary.paths).toEqual([['README.md', 'documentation'], ['docs/plan.md', 'unknown']]);
+    expect(summary.development).toEqual(full.development.requiredChecks);
+    expect(summary.release).toEqual(full.release.requiredChecks);
+    expect(summary.ciSkippingAllowed).toBe(false);
+    expect(summary.execution).toContain('Email__Enabled=false');
+    expect(full.checkDetails['surface-audit'].commands).toContain('npm run audit:surface');
+  });
+
+  it('retains the surface audit for reviewed documentation and both gates for auth', () => {
+    const doc = 'docs/example.md';
+    const plan = planVerificationScope([doc], { untestedDocs: [doc] });
+    expect(plan.development.requiredChecks).toContain('surface-audit');
+    for (const path of [
+      'src/contexts/AuthContext.tsx', 'src/hooks/useRolePermissions.ts', 'src/utils/caseDocumentAccess.ts',
+      'src/appRouting.ts', 'src/components/Roles/RoleModal.tsx', 'src/components/Auth/Login.tsx',
+      'src/components/Settings/AuthProviderSettings.tsx', 'src/components/Cases/ClientPortalAccessPanel.tsx',
+    ]) {
+      const auth = planVerificationScope([path]);
+      expect(auth.scope).toBe('both');
+      expect(auth.development.requiredChecks).toContain('security-regressions');
+    }
+  });
+
+  it('keeps the original CLI format by default and rejects mixed input even in brief mode', () => {
+    const run = (...args: string[]) => execFileSync(process.execPath,
+      [resolve('scripts/verification-scope.mjs'), ...args], { encoding: 'utf8', stdio: 'pipe' });
+    const full = JSON.parse(run('README.md'));
+    const brief = JSON.parse(run('--brief', 'README.md'));
+    expect(full.schema).toBe(1);
+    expect(brief).toEqual(summarizeVerificationScope(full));
+    expect(() => run('--brief', '--base', '0123456', 'README.md')).toThrow();
+    expect(() => run('--brief', '../README.md')).toThrow();
+    expect(() => run('--brief', '--base')).toThrow();
+    expect(() => run('--brief', '--skip')).toThrow();
   });
 });
 
