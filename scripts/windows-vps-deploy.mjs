@@ -119,6 +119,7 @@ export function prepareDelivery(config) {
   assert.equal(resolve(operator.offsiteRoot), resolve('D:/PayPlannerOffsiteBackups'));
   const history = JSON.parse(readFileSync(operator.historyReceiptPath, 'utf8'));
   const paths = [...new Set([operator.offsiteRoot, operator.historyReceiptPath, operator.historyManifestPath,
+    ...(history.archiveReferences.length === 3 ? [history.previousRecoveryReceipt.path] : []),
     ...history.archiveReferences.map(row => row.path)].flatMap(path => {
     const suffix = relative(resolve(operator.offsiteRoot), resolve(path));
     assert.ok(!isAbsolute(suffix) && suffix !== '..' && !suffix.startsWith('..\\'), 'Recovery evidence escapes its private root');

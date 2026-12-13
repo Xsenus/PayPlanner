@@ -145,6 +145,43 @@ function fixture(t, candidate = false, annual = false, initialCatalog = Buffer.f
       historyManifestPath, historyManifestSha256 } };
 }
 
+test('incremental recovery rechecks all three TARs and binds the accepted previous receipt', t => {
+  const input = fixture(t);
+  const { operator, root } = input;
+  const prior = { ...JSON.parse(readFileSync(operator.historyReceiptPath, 'utf8')),
+    fullDiskReadbackVerifiedInClosedClient: true, currentManifestSha256: 'a'.repeat(64),
+    baseManifestSha256: 'b'.repeat(64), coverageSha256: 'c'.repeat(64), coverage: { old: 0, file: 1 } };
+  const path = join(root, 'prior.json');
+  writeFileSync(path, JSON.stringify(prior));
+  const third = join(root, 'extra.tar');
+  writeFileSync(third, 'new');
+  const history = { ...prior, status: 'verified-complete-base-plus-two-deltas-history',
+    previousRecoveryReceipt: { path, sha256: sha256(readFileSync(path)) },
+    currentManifestSha256: operator.historyManifestSha256, previousManifestSha256: prior.currentManifestSha256,
+    qualifiedReleaseSha: revision, authorisedCandidate: revision, previousCoverageSha256: prior.coverageSha256,
+    coverage: { old: 0, file: 1, '.': 2 }, archiveReferences: [...prior.archiveReferences,
+      { path: third, sha256: sha256(readFileSync(third)), bytes: 3 }] };
+  function update() {
+    writeFileSync(operator.historyReceiptPath, JSON.stringify(history));
+    operator.historyReceiptSha256 = sha256(readFileSync(operator.historyReceiptPath));
+  }
+  update();
+  createPlan(input);
+  for (const ref of history.archiveReferences) {
+    const raw = readFileSync(ref.path);
+    writeFileSync(ref.path, Buffer.alloc(raw.length));
+    assert.throws(() => createPlan(input), /archive content differs/);
+    writeFileSync(ref.path, raw);
+  }
+  history.coverage.file = 0;
+  update();
+  assert.throws(() => createPlan(input), /Reused history coverage differs/);
+  history.coverage.file = 1;
+  update();
+  writeFileSync(path, '{}');
+  assert.throws(() => createPlan(input), /Previous recovery receipt changed/);
+});
+
 test('binds qualified needs, exact package maps, current history, source pins and stopped phase', t => {
   const input = fixture(t);
   const { plan, qualificationRaw } = createPlan(input);

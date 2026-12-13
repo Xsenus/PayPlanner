@@ -97,9 +97,17 @@ need(h['schemaVersion']==2 and h['rootAccepted'] is True and h['verifiedOutsideV
 need(h['currentManifestSha256']==c['historyManifest']['sha256'] and hm['schemaVersion']==1 and hm['root']=='/opt/payplanner/shared/backups','History manifest binding differs')
 need(all(h[n] is True for n in ['sourceBeforeAfterExact','allCurrentEntriesCovered','allFileHashesMatched','allEntryMetadataMatched','fullDiskReadbackVerifiedInClosedClient','retainedForRecovery','previousRecoveryPointRetained']),'Incomplete history-v2 proof')
 need(h['nativeDeltaTarExitCode']==0 and h['nativeDeltaTarAclXattrFlags'] is True and h['localEvidenceIsCI'] is False,'Native history delta not qualified')
-need(len(h['archiveReferences'])==2 and all(re.fullmatch('[a-f0-9]{64}',a['sha256']) and type(a['bytes']) is int and a['bytes']>0 for a in h['archiveReferences']),'Both full base/delta archives required')
+refs=h['archiveReferences']
+incremental=h.get('status')=='verified-complete-base-plus-two-deltas-history'
+need(len(refs)==(3 if incremental else 2) and all(re.fullmatch('[a-f0-9]{64}',a['sha256']) and type(a['bytes']) is int and a['bytes']>0 for a in refs),'Complete base/delta archives required')
 need(len(hm['entries'])==h['sourceEntryCount'] and sum(e['kind']=='file' for e in hm['entries'])==h['sourceFileCount'],'History source counts differ')
-need(set(h['coverage'])=={e['path'] for e in hm['entries']} and all(type(v) is int and v in [0,1] for v in h['coverage'].values()),'History coverage differs')
+need(set(h['coverage'])=={e['path'] for e in hm['entries']} and all(type(v) is int and 0<=v<len(refs) for v in h['coverage'].values()),'History coverage differs')
+if incremental:
+    need(h['qualifiedReleaseSha']==rev and h['authorisedCandidate']==rev,'Incremental recovery release differs')
+    need(len({a['sha256'] for a in refs})==3 and set(h['coverage'].values())=={0,1,2},'All three independent archives required')
+    need(all(h['coverage'][e['path']]==2 for e in hm['entries'] if e['kind']=='directory'),'Directory metadata must be refreshed')
+    need(all(re.fullmatch('[a-f0-9]{64}',v) for v in [h['baseManifestSha256'],h['previousManifestSha256'],h['previousCoverageSha256'],h['previousRecoveryReceipt']['sha256']]),'Missing previous recovery proof')
+    need(len(h['archives'])==3 and all(all(ref[k]==info[k] for k in ('sha256','bytes','entryCount')) for ref,info in zip(refs,h['archives'])),'Archive evidence differs')
 coverage=(json.dumps(h['coverage'],ensure_ascii=True,sort_keys=True,separators=(',',':'))+'\n').encode('ascii')
 need(hashlib.sha256(coverage).hexdigest()==h['coverageSha256'],'History coverage checksum differs')
 q=read(pin(c['qualificationReceipt']))

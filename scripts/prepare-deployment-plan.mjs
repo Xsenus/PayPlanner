@@ -251,6 +251,24 @@ export function createPlan({ root, archive, revision, operator, env = process.en
   const history = JSON.parse(historyRaw);
   assert.ok(history.schemaVersion === 2 && history.rootAccepted === true && history.verifiedOutsideVps === true);
   assert.equal(history.currentManifestSha256, operator.historyManifestSha256);
+  const incremental = history.status === 'verified-complete-base-plus-two-deltas-history';
+  assert.equal(history.archiveReferences.length, incremental ? 3 : 2, 'Wrong recovery archive count');
+  if (incremental) {
+    assert.equal(history.qualifiedReleaseSha, revision);
+    assert.equal(history.authorisedCandidate, revision);
+    const previousRaw = readFileSync(history.previousRecoveryReceipt.path);
+    assert.equal(sha256(previousRaw), history.previousRecoveryReceipt.sha256, 'Previous recovery receipt changed');
+    const previous = JSON.parse(previousRaw);
+    assert.ok(previous.schemaVersion === 2 && previous.rootAccepted === true && previous.verifiedOutsideVps === true);
+    assert.equal(previous.fullDiskReadbackVerifiedInClosedClient, true);
+    assert.equal(previous.currentManifestSha256, history.previousManifestSha256);
+    assert.equal(previous.baseManifestSha256, history.baseManifestSha256);
+    assert.equal(previous.coverageSha256, history.previousCoverageSha256);
+    assert.deepEqual(previous.archiveReferences, history.archiveReferences.slice(0, 2), 'Previous archives differ');
+    for (const [name, index] of Object.entries(history.coverage)) {
+      if (index !== 2) assert.equal(previous.coverage[name], index, 'Reused history coverage differs');
+    }
+  }
   // The retained recovery archives are checked for availability and exact bytes
   // before stopping the service. This is recovery evidence, not an application test.
   for (const reference of history.archiveReferences) {

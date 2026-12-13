@@ -240,6 +240,10 @@ Startup logs include start/success/failure messages and duration for these steps
 
 ## Backup And Rollback
 
+Before stopping the service, retain the previous recovery point and verify the current history outside the VPS. Use `scripts/deploy-history-archive.py plan` with the accepted manifest as the base. Only files with identical bytes and metadata may be reused. Transfer every directory and every changed or new file in a native TAR. Review removals and changes against the exact manifest digest. Compare snapshots before and after the transfer and close the transfer client before reading back the archives.
+
+If the accepted point already consists of a base and one delta, `verify` can reuse both and add one new delta. Supply the original base, the latest delta and the complete set of `--previous-*` arguments shown by `verify --help`. The verifier fully reads all three archives. Coverage indices 0, 1 and 2 refer to the original base, previous delta and new delta respectively. Keep the previous receipt and its hashes pinned. Bind the new receipt to the exact release SHA. To go beyond two deltas, prepare a fresh reviewed base or generate a single delta against the original base. Preserve older recovery points.
+
 The deploy workflow creates a pre-release backup directory under `/opt/payplanner/deploy-backups`, keeps shared database backups under `/opt/payplanner/shared/backups`, and stores uploaded task/case files under `/opt/payplanner/shared/files`.
 
 The uploaded-file directory must stay outside `/opt/payplanner/app/backend`, because backend artifacts are synchronized with `rsync --delete`. During the first deployment with persistent file storage enabled, the workflow copies surviving `App_Data` files from the current backend and previous deploy backups into the shared directory without overwriting files already restored.

@@ -76,6 +76,28 @@ class DeliveryAdmissionTests(unittest.TestCase):
     def test_actual_admission_body_accepts_a_complete_synthetic_ci_delivery(self):
         self.assertTrue(self.admission().stdout.startswith(self.revision+'|'))
 
+    def test_incremental_admission_binds_release_prior_receipt_and_all_three_archives(self):
+        self.history_manifest['entries'].append(dict(path='new.backup', kind='file'))
+        self.history['currentManifestSha256'] = self.write('history-manifest.json', self.history_manifest)
+        self.plan['historyManifest']['sha256'] = self.history['currentManifestSha256']
+        refs = [dict(sha256=str(i)*64, bytes=i, entryCount=i) for i in (1, 2, 3)]
+        coverage = {'.': 2, 'fixture.backup': 0, 'new.backup': 1}
+        self.history.update(status='verified-complete-base-plus-two-deltas-history', sourceFileCount=2,
+            qualifiedReleaseSha=self.revision, authorisedCandidate=self.revision,
+            previousRecoveryReceipt=dict(sha256='a'*64), baseManifestSha256='b'*64,
+            previousManifestSha256='c'*64, previousCoverageSha256='d'*64,
+            archives=refs, archiveReferences=refs, sourceEntryCount=3, coverage=coverage,
+            coverageSha256=hashlib.sha256((json.dumps(coverage, sort_keys=True, separators=(',', ':'))+'\n').encode()).hexdigest())
+        self.admission()
+        for field, value in [('status', ''), ('archiveReferences', refs[:2]), ('previousCoverageSha256', ''),
+                             ('qualifiedReleaseSha', 'b'*40), ('archives', refs[::-1]),
+                             ('archiveReferences', refs[:2]+refs[:1])]:
+            with self.subTest(field=field):
+                before = self.history[field]
+                self.history[field] = value
+                self.admission(1)
+                self.history[field] = before
+
     def exercise_backup_checkpoint(self, failure, phase='backup'):
         source = (self.scripts/'deploy-vps.sh').read_text(encoding='utf-8')
         start = source.index('on_failure() {')
