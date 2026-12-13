@@ -991,6 +991,46 @@ class InstalledAndreyTests(unittest.TestCase):
     def test_release_972_preserves_the_installed_971_scope_and_allows_only_its_seed(self):
         self.check_reviewed_release_seed('1.14.971', '2026-12-07-invoice-installment-task-actions', '1.14.972', 4)
 
+    def test_installed_976_preserves_the_complete_workflow_and_rejects_replay(self):
+        self.plan = proof.read_json(Path(__file__).with_name('deployment-baseline-1.14.976-installed.json'))
+        self.assertEqual(proof.validate_candidate_plan(self.plan), [])
+        self.assertEqual(self.plan['previousRevision'], proof.CASE_INSTALLED_REVISION)
+        self.before['migrationRows'] = self.plan['expectedBaselineMigrationRows']
+        self.before['controls']['migrations'] = self.plan['expectedBaselineMigrations']
+        delta = proof.reviewed_unified_delta(proof.reviewed_unified(proof.CASE_WORKFLOW_MIGRATIONS))
+        tables = proof.installed_unified_tables(delta)
+        self.assertTrue(set(self.before['unifiedProjectionColumns']).issubset(tables))
+        self.assertTrue({'TaskDeletionSmsIntents', 'ContractTerminationRefundDetailsRequests', 'CaseJournalEntries',
+                         'CaseJournalRevisions', 'CaseYandexFolderBindings', 'ClientCases'}.issubset(tables))
+        for table in set(tables) - set(self.before['unifiedProjectionColumns']):
+            columns = [c['name'] for c in self.before['schemaColumns'] if c['table'] == table]
+            if not columns:
+                self.before['schemaColumns'].append(dict(table=table, name='Id'))
+            self.before['unifiedProjectionColumns'][table] = columns or ['Id']
+            self.before['unifiedFingerprints'].append(dict(table=table, count=3, hash='e'*32))
+        self.refresh_proof_pair()
+        with self.assertRaisesRegex(AssertionError, 'schema or ownership differs'):
+            self.compare('startup')
+        schema = [self.before['schemaColumns'], self.before['schemaObjects']]
+        with patch.object(proof, 'CASE_INSTALLED_SCHEMA_SHA256', hashlib.sha256(proof.canonical(schema).encode()).hexdigest()):
+            self.assertEqual(self.compare('unchanged')['migrationBaselineCount'], 273)
+            result = self.compare('startup')
+            self.assertTrue(result['releaseCatalogUnchanged'])
+            self.assertEqual(result['reviewedReleaseSeeds'], 0)
+            for table in proof.unified_new_tables(delta):
+                self.refresh_proof_pair()
+                next(r for r in self.after['unifiedFingerprints'] if r['table']==table)['hash'] = 'b'*32
+                with self.assertRaisesRegex(AssertionError, 'outbox changed'):
+                    self.compare('startup')
+            self.refresh_proof_pair()
+            self.after['migrationRows'][-1]['ProductVersion'] = '0.0.1'
+            with self.assertRaisesRegex(AssertionError, 'Migration history'):
+                self.compare('startup')
+            self.refresh_proof_pair()
+            self.after['releaseRows'].append(dict(ReleaseId='replay'))
+            with self.assertRaisesRegex(AssertionError, 'Release catalog changed'):
+                self.compare('startup')
+
     def test_case_workflow_checks_full_upgrade_and_rejects_data_or_schema_drift(self):
         self.plan = proof.read_json(Path(__file__).with_name('deployment-baseline-case-workflow.json'))
         ids = proof.validate_candidate_plan(self.plan)

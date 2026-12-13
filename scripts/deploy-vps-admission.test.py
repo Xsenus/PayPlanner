@@ -263,6 +263,19 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
     def test_installed_971_admits_only_the_reviewed_972_catalog_and_seed(self):
         self.check_installed_admits_reviewed_catalog('1.14.971', '1.14.972', 4)
 
+    def test_installed_976_accepts_only_unchanged_schema_and_catalog(self):
+        self.use_payment_reconciliation_baseline('deployment-baseline-1.14.976-installed.json')
+        self.assertEqual(len(self.plan['expectedBaselineMigrationRows']), 273)
+        self.assertEqual(self.plan['expectedReleaseSeeds'], [])
+        self.assertIsNone(self.plan['expectedMigration'])
+        self.assertTrue(self.admission().stdout.startswith(self.revision+'|'+self.plan['previousRevision']+'|'))
+        original = copy.deepcopy(self.plan)
+        self.plan['expectedBaselineMigrationRows'][-1]['ProductVersion'] = '0.0.1'
+        self.assertIn('Reassess changed production baseline', self.admission(1).stderr)
+        self.plan = original
+        (self.root/'deploy-case-workflow-delta.json').write_text('{}')
+        self.assertIn('Reviewed unified schema fixture changed', self.admission(1).stderr)
+
     def test_case_workflow_admits_only_qualified_upgrade_from_installed_972(self):
         self.use_payment_reconciliation_baseline('deployment-baseline-case-workflow.json')
         self.assertEqual(len(self.plan['expectedMigration'].split('+')), 6)

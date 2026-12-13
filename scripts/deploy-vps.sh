@@ -70,6 +70,7 @@ if current_baseline:
         'b1861a89252e4d9fb0826315cea4b9ba4c0ecaf0':'f4ad38ccb06e242523786f69a0c742ac5e8803572d0d8293e80953bc320cfd4c',
         '794d3cd30f3a598ed5fd08b5663b19e14a8f39dd':'ada1ca921e0152012df4d7811ddd5aff95d44d27ec9c76b33059e1ac3cb73585',
         '36e1e3ef543f0794cd9eafb7a65efb2d39aa9492':'e215b2b3a5786b1e0df285185def5b8b17fdcb5c7d31960e680a8fe982ccc5f8',
+        '5d1520e802ff5c02b0b249ef342e82a0898b16ab':'565393b799a8b2700e247b420e641d0632d6afb57625fa8634d48ec0c20e2cf1',
         'dd15272c5011c3febeccaefe231ec457a24df665':'7f5b3c29e322924b52af40f964b7f40481117ad1f57584a601cbdcf5a87efaae'}
     if isinstance(c['expectedMigration'],str) and c['expectedMigration'].startswith('20261130180407_AddContractTerminationProcessesPostgreSql+'):
         baseline_hash='df5a49296dcd7c017a2993d1b55f9d6e502ba68e7c7bc3781291328005858b85' if c['expectedMigration'].endswith('+20261203153001_AddTaskObserverSubscriptionsPostgres') else '61f67ba93a32e57debe9dd873c0ca78ccb744f09c2e3687642981f060db14951'
@@ -172,7 +173,7 @@ if p['baselineSha256'] is None:
  spec=importlib.util.spec_from_file_location('database_proof',proof_path)
  proof=importlib.util.module_from_spec(spec);spec.loader.exec_module(proof)
  if c['previousRevision'] in proof.ANDREY_INSTALLED_BASELINE_SHA256:
-  proof.validate_installed_andrey_source(p)
+  proof.validate_installed_andrey_source(p,c['previousRevision'])
 assert all(p['controls'][n]==0 for n in ['legacyActive','pendingContractor','invalidIndexes','invalidConstraints'])
 PY
 }

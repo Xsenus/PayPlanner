@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { preparePackage, sha256 } from './prepare-deployment-package.mjs';
-import { andreyInstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext, reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision, release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
+import { andreyInstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext, reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision, release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
 import { parseWorkflow } from './validate-deploy-workflow.mjs';
 import { canonicalBytes, safeRelativePath } from './xsenus-artifact-store.mjs';
 
@@ -29,6 +29,35 @@ const env = { COMPUTERNAME: 'XSENUS', GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY:
     'backend-format': { result: 'success', outputs: {} },
     backend: { result: 'success', outputs: { 'backend-artifact-id': 'xsenus-local-v1:' + 'c'.repeat(64), 'manifest-sha': 'd'.repeat(64) } },
   }) };
+
+test('redeploys the exact installed 1.14.976 catalog without replaying the six migrations or release seeds', t => {
+  const catalog = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const input = fixture(t, false, false, catalog);
+  const file = 'scripts/deployment-baseline-1.14.976-installed.json';
+  const baseline = JSON.parse(readFileSync(resolve(file)));
+  copyFileSync(resolve(file), join(input.root, file));
+  input.operator.expectedPreviousRevision = release976InstalledRevision;
+  const { plan, qualificationRaw } = createPlan(input);
+  assert.equal(plan.previousRevision, release976InstalledRevision);
+  assert.equal(plan.expectedMigration, null);
+  assert.deepEqual(plan.expectedReleaseSeeds, []);
+  assert.deepEqual(JSON.parse(qualificationRaw).expectedReleaseSeeds, []);
+  const source = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-case-workflow.json')));
+  const delta = JSON.parse(readFileSync(resolve('scripts/deploy-case-workflow-delta.json')));
+  const expectedRows = [...source.expectedBaselineMigrationRows, ...delta.migrations.added]
+    .sort((a, b) => a.MigrationId < b.MigrationId ? -1 : a.MigrationId > b.MigrationId ? 1 : 0);
+  assert.equal(expectedRows.length, 273);
+  assert.deepEqual(plan.expectedBaselineMigrationRows, expectedRows);
+  assert.deepEqual(plan.expectedBaselineMigrations, expectedRows.map(row => row.MigrationId));
+  for (const change of [
+    { expectedMigration: source.expectedMigration }, { expectedReleaseSeeds: source.expectedReleaseSeeds },
+    { expectedPreviousApiSha256: 'f'.repeat(64) }, { expectedPreviousMigrationsSha256: 'f'.repeat(64) },
+    { expectedBaselineMigrationRows: source.expectedBaselineMigrationRows },
+  ]) {
+    writeFileSync(join(input.root, file), JSON.stringify({ ...baseline, ...change }));
+    assert.throws(() => createPlan(input), /Reviewed installed Andrey baseline differs/);
+  }
+});
 
 test('selects only the reviewed 1.14.972 upgrade with its measured schema and complete release catalog', t => {
   const catalog = readFileSync(resolve('backend/AppReleases/releases.json'));
