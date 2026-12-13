@@ -1939,6 +1939,13 @@ public partial class InvoicesController : ControllerBase
             await LockInvoiceDeletionPaymentsAsync([payment], ct);
         }
 
+        // Check the original rows under the aggregate lock, before a representative payment can be forked.
+        if (ShouldReplaceInstallmentPlan(request) && request.ExpectedInstallmentPayments is { } expectedPayments
+            && !await MatchesInstallmentSnapshotAsync(existingInvoiceEntityId, id, expectedPayments, ct))
+        {
+            return Conflict(new { message = "Платежи по счёту изменились. Обновите счёт и проверьте график рассрочки ещё раз." });
+        }
+
         var linkedTaskBindings = await _db.TaskJournalItems
             .AsNoTracking()
             .Where(task => task.BillingInvoiceId == payment.Id)
@@ -1961,8 +1968,7 @@ public partial class InvoicesController : ControllerBase
             ? clientCaseValidation.ClientCaseIds[0]
             : null;
 
-        int? preservedProtectedPaymentId = null;
-        if (await ShouldForkProtectedRepresentativeInvoicePaymentAsync(
+        var forkRepresentative = await ShouldForkProtectedRepresentativeInvoicePaymentAsync(
                 payment,
                 number,
                 invoiceDate,
@@ -1971,7 +1977,22 @@ public partial class InvoicesController : ControllerBase
                 resolvedExpenseClientId,
                 resolvedExpenseLegalEntityId,
                 resolvedClientCaseId,
-                ct))
+                ct);
+        // Even a client that omitted an inaccessible act must retain its direct
+        // link. Never move a frozen seller's act to a different invoice or owner.
+        var selectedActIds = actValidation.ActIds;
+        var legacyLinks = await _db.Acts.AsNoTracking().LegacyInvoiceSellerLinks()
+            .Where(act => act.InvoiceId == payment.Id || selectedActIds.Contains(act.Id))
+            .Select(act => new { act.Id, act.InvoiceId })
+            .ToListAsync(ct);
+        if (legacyLinks.Count > 0 && (legacyLinks.Any(act => act.InvoiceId != payment.Id)
+            || forkRepresentative || payment.Type != request.Type || payment.ClientId != request.ClientId
+            || payment.LegalEntityId != request.LegalEntityId
+            || Normalize(payment.Invoice?.Number ?? payment.Account) != number))
+            return Conflict(new { message = "Связь с ранее оформленным актом защищена. Изменение документа или контрагента недоступно." });
+        var preservedActIds = legacyLinks.Select(act => act.Id).ToHashSet();
+        int? preservedProtectedPaymentId = null;
+        if (forkRepresentative)
         {
             preservedProtectedPaymentId = payment.Id;
             payment = await ForkProtectedRepresentativeInvoicePaymentAsync(payment, ct);
@@ -2083,9 +2104,9 @@ public partial class InvoicesController : ControllerBase
 
         await SyncInvoiceLineItemsAsync(payment, request.LineItems, ct);
         await SyncInvoiceClientCasesAsync(payment, clientCaseValidation.ClientCaseIds, ct);
-        actValidation = await ValidateInvoiceActsAsync(request.ClientId, request.LegalEntityId, request, id, existingInvoiceEntityId, ct);
+        actValidation = await ValidateInvoiceActsAsync(request.ClientId, request.LegalEntityId, request, id, existingInvoiceEntityId, ct, preservedActIds);
         if (actValidation.Error is not null) return actValidation.Error;
-        await SyncInvoiceActsAsync(payment, actValidation.ActIds, number, ct, previousInvoiceNumber);
+        await SyncInvoiceActsAsync(payment, actValidation.ActIds, number, ct, previousInvoiceNumber, preservedActIds);
         await SyncLinkedPaymentBindingsAsync(payment, clientCaseValidation.ClientCaseIds, responsibleIds, preservedProtectedPaymentId, ct);
         var installmentSyncError = await SyncInstallmentPaymentsAsync(payment, request, responsibleIds, ct);
         if (installmentSyncError is not null)
@@ -4649,9 +4670,11 @@ public partial class InvoicesController : ControllerBase
         UpsertInvoiceRequest request,
         int? invoicePaymentId,
         int? invoiceEntityId,
-        CancellationToken ct)
+        CancellationToken ct,
+        IReadOnlySet<int>? preservedActIds = null)
     {
         var actIds = NormalizeInvoiceActIds(request);
+        if (preservedActIds is { Count: > 0 }) actIds = actIds.Union(preservedActIds).ToList();
         if (actIds.Count == 0)
         {
             return (null, actIds);
@@ -4682,6 +4705,9 @@ public partial class InvoicesController : ControllerBase
             var missingIds = actIds.Where(id => !existingIds.Contains(id));
             return (BadRequest($"Unknown actIds: {string.Join(", ", missingIds)}"), new List<int>());
         }
+
+        if (preservedActIds != null && acts.Any(act => preservedActIds.Contains(act.Id) && act.InvoiceId != invoicePaymentId))
+            return (Conflict(new { message = "Связь с актом изменилась. Обновите счёт." }), new List<int>());
 
         var allowedInvoicePaymentIds = await ResolveAllowedInvoiceActPaymentIdsAsync(invoicePaymentId, invoiceEntityId, ct);
 
@@ -5355,6 +5381,24 @@ public partial class InvoicesController : ControllerBase
                 group => group.Select(row => row.LineItem).ToList());
     }
 
+    private async Task<bool> MatchesInstallmentSnapshotAsync(
+        int? invoiceEntityId, int representativeId, IReadOnlyCollection<InvoiceInstallmentPaymentSnapshot> expected, CancellationToken ct)
+    {
+        if (invoiceEntityId is not > 0) return expected.Count == 0;
+        if (expected.Any(row => row is null)) return false;
+
+        var rows = await _db.Payments.AsNoTracking()
+            .Where(row => row.InvoiceId == invoiceEntityId && row.Id != representativeId)
+            .OrderBy(row => row.Id)
+            .Select(row => new InvoiceInstallmentPaymentSnapshot(
+                row.Id, DateOnly.FromDateTime(row.Date), DateOnly.FromDateTime(row.PlannedDate),
+                row.Amount, row.PaidAmount, row.IsPaid, row.Status,
+                row.PaidDate.HasValue ? DateOnly.FromDateTime(row.PaidDate.Value) : null,
+                row.LastPaymentDate.HasValue ? DateOnly.FromDateTime(row.LastPaymentDate.Value) : null))
+            .ToListAsync(ct);
+        return rows.SequenceEqual(expected.OrderBy(row => row.Id));
+    }
+
     private async Task<ActionResult?> SyncInstallmentPaymentsAsync(
         Payment invoicePayment,
         UpsertInvoiceRequest request,
@@ -5460,6 +5504,16 @@ public partial class InvoicesController : ControllerBase
             .ToDictionary(
                 group => group.Key,
                 group => group.OrderBy(item => item.Payment.Id).ToList());
+
+        if (request.InstallmentPlan.IsManual
+            && (legacyInstallmentCandidates.Count > 0
+                || existingBySequence.Count != existingInstallmentPayments.Count
+                || existingPaymentRows.Count(InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment) != existingInstallmentPayments.Count
+                || existingInstallmentPayments.Any(row => row.Payment.DocumentKind != DocumentKind.Payment
+                    || row.Payment.Status == PaymentStatus.Cancelled || row.Metadata!.Sequence <= 0)))
+        {
+            return BadRequest("Проверьте существующий график. Нельзя однозначно определить платежи для замены ручным графиком.");
+        }
 
         var retainedPaymentIds = new HashSet<int>();
         foreach (var item in normalizedItems)
@@ -5987,6 +6041,16 @@ public partial class InvoicesController : ControllerBase
         IReadOnlyCollection<int> responsibleIds,
         TimeZoneInfo invoiceTimeZone)
     {
+        if (HasProtectedInstallmentActivity(payment))
+        {
+            // The caller has matched the scheduled amounts and date. Never replay
+            // status rules or replace receipt details to update a different row.
+            var original = ExtractInstallmentPaymentMetadata(payment.SystemNotes);
+            payment.DocumentKind = DocumentKind.Payment;
+            payment.SystemNotes = MergeInstallmentMetadataIntoSystemNotes(payment.SystemNotes, plan, item, original);
+            return;
+        }
+
         var invoiceEntityId = invoicePayment.InvoiceId ?? invoicePayment.Invoice?.Id;
         payment.InvoiceId = invoiceEntityId;
         payment.Account = invoicePayment.Account;
@@ -6016,13 +6080,10 @@ public partial class InvoicesController : ControllerBase
         payment.SystemNotes = MergeInstallmentMetadataIntoSystemNotes(payment.SystemNotes, plan, item);
         SyncInvoiceClientCasesFromInvoice(payment, invoicePayment);
 
-        if (!HasProtectedInstallmentActivity(payment))
-        {
-            payment.PaidAmount = 0m;
-            payment.PaidDate = null;
-            payment.LastPaymentDate = null;
-            payment.IsPaid = false;
-        }
+        payment.PaidAmount = 0m;
+        payment.PaidDate = null;
+        payment.LastPaymentDate = null;
+        payment.IsPaid = false;
 
         SyncPaymentResponsibles(payment, responsibleIds);
         PaymentDomainService.Normalize(payment);
@@ -6106,15 +6167,24 @@ public partial class InvoicesController : ControllerBase
         UpsertInvoiceRequest request,
         Payment invoicePayment)
     {
-        var sameDate = payment.Date.Date == item.Date.Date;
-        var sameAmount = Math.Abs(payment.Amount - item.Payment) <= 0.01m;
+        var scheduledDate = payment.PlannedDate == default ? payment.Date : payment.PlannedDate;
+        if (scheduledDate.Date != item.Date.Date || payment.Amount != item.Payment) return false;
+
+        var original = ExtractInstallmentPaymentMetadata(payment.SystemNotes)?.Item;
+        var interest = original?.Interest ?? 0m;
+        // Older markers can omit principal. Calendar edits can also predate
+        // the receipt. Retain interest and use the actual scheduled amount.
+        var principal = original is { Principal: > 0m } && original.Payment == payment.Amount
+            ? original.Principal
+            : payment.Amount - interest;
+        if (item.Principal != principal || item.Interest != interest) return false;
         var sameClient = payment.ClientId == request.ClientId;
         var sameLegalEntity = payment.LegalEntityId == request.LegalEntityId;
         var sameExpenseClient = payment.ExpenseClientId == invoicePayment.ExpenseClientId;
         var sameExpenseLegalEntity = payment.ExpenseLegalEntityId == invoicePayment.ExpenseLegalEntityId;
         var sameCase = payment.ClientCaseId == invoicePayment.ClientCaseId;
         var sameContract = payment.ContractId == request.ContractId;
-        return sameDate && sameAmount && sameClient && sameLegalEntity && sameExpenseClient && sameExpenseLegalEntity && sameCase && sameContract;
+        return sameClient && sameLegalEntity && sameExpenseClient && sameExpenseLegalEntity && sameCase && sameContract;
     }
 
     private static string BuildInstallmentDescription(string? invoiceNumber, int sequence, int totalCount)
@@ -6144,7 +6214,8 @@ public partial class InvoicesController : ControllerBase
     private static string MergeInstallmentMetadataIntoSystemNotes(
         string? existingSystemNotes,
         InvoiceInstallmentPlanRequest plan,
-        InvoiceInstallmentPlanItemRequest item)
+        InvoiceInstallmentPlanItemRequest item,
+        InstallmentPaymentMetadataDto? protectedMetadata = null)
     {
         var baseLines = (existingSystemNotes ?? string.Empty)
             .Split('\n', StringSplitOptions.TrimEntries)
@@ -6167,7 +6238,7 @@ public partial class InvoicesController : ControllerBase
             LoanAmount = plan.LoanAmount,
             BaseMonthlyPayment = plan.BaseMonthlyPayment,
             RoundedMonthlyPayment = plan.RoundedMonthlyPayment,
-            Item = new InstallmentPaymentMetadataItemDto
+            Item = protectedMetadata?.Item ?? new InstallmentPaymentMetadataItemDto
             {
                 Sequence = item.Sequence,
                 Date = item.Date.Date,
@@ -6178,7 +6249,10 @@ public partial class InvoicesController : ControllerBase
             },
         };
 
-        baseLines.Insert(0, $"{InstallmentPaymentMarker} {JsonSerializer.Serialize(payload)}");
+        var serialized = JsonSerializer.Serialize(payload);
+        if (protectedMetadata is not null && JsonSerializer.Serialize(protectedMetadata) == serialized)
+            return existingSystemNotes ?? string.Empty;
+        baseLines.Insert(0, $"{InstallmentPaymentMarker} {serialized}");
         return string.Join("\n", baseLines);
     }
 
@@ -6281,9 +6355,8 @@ public partial class InvoicesController : ControllerBase
 
         var invoiceNumbers = invoiceIdsByNumber.Keys.ToList();
 
-        var rows = await _db.Acts
-            .AsNoTracking()
-            .ApplyInvoiceActOwnership(_db.Payments)
+        var displayActs = await _db.InvoiceActsForDisplayAsync(User, ids, ct);
+        var rows = await displayActs
             .Where(a => (a.InvoiceId.HasValue && ids.Contains(a.InvoiceId.Value))
                 || (!a.InvoiceId.HasValue && a.InvoiceNumber != null && invoiceNumbers.Contains(a.InvoiceNumber)))
             .OrderByDescending(a => a.Date)
@@ -6297,6 +6370,7 @@ public partial class InvoicesController : ControllerBase
                 Act = new InvoiceActDto
                 {
                     Id = a.Id,
+                    InvoiceLinkReadOnly = a.Invoice != null && !a.Invoice.SellerCompanyId.HasValue && a.SellerCompanyId.HasValue,
                     Number = a.Number,
                     Title = a.Title,
                     Date = a.Date,
@@ -6565,7 +6639,8 @@ public partial class InvoicesController : ControllerBase
         payment.SystemNotes = InvoiceLineItemStorage.RemoveFromSystemNotes(payment.SystemNotes);
     }
 
-    private async Task SyncInvoiceActsAsync(Payment payment, IReadOnlyCollection<int> actIds, string invoiceNumber, CancellationToken ct, string? previousInvoiceNumber = null)
+    private async Task SyncInvoiceActsAsync(Payment payment, IReadOnlyCollection<int> actIds, string invoiceNumber, CancellationToken ct,
+        string? previousInvoiceNumber = null, IReadOnlySet<int>? preservedActIds = null)
     {
         var normalizedCurrentNumber = Normalize(invoiceNumber);
         var invoiceNumbers = new[] { normalizedCurrentNumber, Normalize(previousInvoiceNumber) }
@@ -6601,6 +6676,7 @@ public partial class InvoicesController : ControllerBase
 
         foreach (var act in selectedActs)
         {
+            if (preservedActIds?.Contains(act.Id) == true) continue;
             act.InvoiceId = payment.Id;
             act.InvoiceNumber = normalizedCurrentNumber;
             act.ClientId = payment.ClientId;
@@ -7498,34 +7574,46 @@ public partial class InvoicesController : ControllerBase
             .Where(p =>
                 p.InvoiceId == invoiceId.Value
                 && !_db.TerminationRetiredInstallments.Any(item => item.PaymentId == p.Id))
-            .Select(p => new { p.Id, p.Date, p.PlannedDate, p.Amount, p.DocumentKind, p.SystemNotes })
+            .Select(p => new { p.Id, p.Date, p.PlannedDate, p.Amount, p.DocumentKind, p.Status, p.SystemNotes })
             .ToListAsync(ct);
 
         var generatedInstallments = invoicePayments
             .Where(item =>
                 item.Id != payment.Id
+                && item.DocumentKind == DocumentKind.Payment
                 && !string.IsNullOrWhiteSpace(item.SystemNotes)
                 && item.SystemNotes.Contains(InstallmentPaymentMarker, StringComparison.Ordinal))
             .ToList();
 
         var items = new List<InstallmentScheduleItem>();
+        decimal originalScheduleTotal = 0m;
         foreach (var installment in generatedInstallments)
         {
             var metadata = ExtractInstallmentPaymentMetadata(installment.SystemNotes);
             var metadataItem = metadata?.Item;
             var date = metadataItem is not null && metadataItem.Date != default ? metadataItem.Date : installment.Date;
             var amount = metadataItem is not null && metadataItem.Payment > 0m ? metadataItem.Payment : installment.Amount;
+            // Detect converted legacy invoices against the original terms. A calendar
+            // edit must never add the invoice itself as another installment.
+            originalScheduleTotal += amount;
+            if (metadata is { Total: > 0m, ToPay: > 0m } && metadataItem is not null
+                && metadataItem.Payment == metadataItem.Principal + metadataItem.Interest
+                && installment.Amount > 0m && installment.Status != PaymentStatus.Cancelled
+                && !installment.SystemNotes!.Contains(PaymentRemainderTransferRules.PartialRemainderSourceMarker, StringComparison.Ordinal))
+            {
+                amount = installment.Amount;
+                date = installment.PlannedDate == default ? installment.Date : installment.PlannedDate;
+            }
             var sequence = metadataItem?.Sequence ?? 0;
             items.Add(new InstallmentScheduleItem(sequence, date, amount, installment.Id));
         }
 
         decimal? inferredTotal = null;
-        var generatedInstallmentTotal = items.Sum(item => item.Amount);
         if (payment.DocumentKind == DocumentKind.Invoice
             && payment.Amount > 0m
             && IsConvertedLegacyInstallmentSchedule(
                 generatedInstallments.Select(item => item.SystemNotes),
-                generatedInstallmentTotal,
+                originalScheduleTotal,
                 payment.Amount))
         {
             var currentDate = payment.PlannedDate == default ? payment.Date : payment.PlannedDate;
@@ -7534,7 +7622,7 @@ public partial class InvoicesController : ControllerBase
                 .DefaultIfEmpty(0)
                 .Max() + 1;
             items.Add(new InstallmentScheduleItem(nextSequence, currentDate, payment.Amount, payment.Id));
-            inferredTotal = generatedInstallmentTotal + payment.Amount;
+            inferredTotal = originalScheduleTotal + payment.Amount;
         }
 
         return new InstallmentScheduleContext(items, inferredTotal);
@@ -7581,7 +7669,7 @@ public partial class InvoicesController : ControllerBase
         var index = 1;
         foreach (var item in orderedItems)
         {
-            var amountText = item.Amount.ToString("N0", RuCulture);
+            var amountText = item.Amount.ToString(decimal.IsInteger(item.Amount) ? "N0" : "N2", RuCulture);
             builder.Append($"<div class=\"installment-item\">{index}. {item.Date:dd.MM.yyyy} - {amountText} руб.</div>");
             index++;
         }

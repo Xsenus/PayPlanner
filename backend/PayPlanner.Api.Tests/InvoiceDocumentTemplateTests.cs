@@ -864,6 +864,67 @@ public partial class InvoiceDocumentTemplateTests
     }
 
     [Fact]
+    public async Task GetDocument_UsesCalendarAmountsWithoutChangingInvoiceOrInferringAnExtraPayment()
+    {
+        await using var db = await CreateContextAsync();
+        var paymentId = await CreateInvoiceDocumentFixtureAsync(db);
+        await CreateInstallmentScheduleFixtureAsync(db, paymentId);
+        var parent = await db.Payments.SingleAsync(row => row.Id == paymentId);
+        var rows = await db.Payments.Where(row => row.InvoiceId == parent.InvoiceId && row.Id != paymentId)
+            .OrderBy(row => row.Date).ToListAsync();
+        rows[0].Amount = 4_500.12m;
+        rows[0].PlannedDate = new DateTime(2026, 6, 30);
+        rows[0].SystemNotes = """
+            [pp:installment-payment] {"isManual":true,"sequence":1,"total":11000,"toPay":11000,"months":2,"item":{"sequence":1,"date":"2026-06-15","principal":4000,"interest":0,"payment":4000,"balance":7000}}
+            """;
+        rows[1].Amount = 6_750.50m;
+        rows[1].SystemNotes = """
+            [pp:installment-payment] {"IsManual":true,"Sequence":2,"Total":11000,"ToPay":11000,"Months":2,"Item":{"Sequence":2,"Date":"2026-07-15","Principal":7000,"Interest":0,"Payment":7000,"Balance":0}}
+            """;
+        db.Payments.Add(new Payment
+        {
+            Account = parent.Account,
+            AccountDate = parent.AccountDate,
+            ClientId = parent.ClientId,
+            Type = parent.Type,
+            DocumentKind = DocumentKind.Payment,
+            Date = parent.Date,
+            PlannedDate = parent.Date,
+            Amount = 9_999m,
+            SystemNotes = rows[0].SystemNotes,
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var controller = CreateController(db, isAdmin: true);
+
+        var result = await controller.GetDocument(paymentId, "html", null, null, CancellationToken.None);
+
+        var html = Assert.IsType<ContentResult>(result).Content!.Replace('\u00A0', ' ').Replace('\u202F', ' ');
+        Assert.Contains("30.06.2026 - 4 500,12 руб.", html);
+        Assert.Contains("15.07.2026 - 6 750,50 руб.", html);
+        Assert.Equal(2, Regex.Matches(html, "class=\"installment-item\"").Count);
+        Assert.Equal(11_000m, await db.Payments.Where(row => row.Id == paymentId).Select(row => row.Amount).SingleAsync());
+        Assert.Equal(11_000m, await db.InvoiceLineItems.Where(row => row.PaymentId == paymentId).Select(row => row.Price).SingleAsync());
+    }
+
+    [Fact]
+    public async Task GetDocument_PreservesOriginalInstallmentAfterPartialRemainderTransfer()
+    {
+        await using var db = await CreateContextAsync();
+        var paymentId = await CreateInvoiceDocumentFixtureAsync(db);
+        await CreateInstallmentScheduleFixtureAsync(db, paymentId);
+        var source = await db.Payments.SingleAsync(row => row.Amount == 4_000m);
+        source.Amount = 1_000m;
+        source.SystemNotes += "\n[pp:partial-remainder-source] {}";
+        await db.SaveChangesAsync();
+
+        var result = await CreateController(db, isAdmin: true).GetDocument(paymentId, "html", null, null, CancellationToken.None);
+
+        var html = Assert.IsType<ContentResult>(result).Content!.Replace('\u00A0', ' ').Replace('\u202F', ' ');
+        Assert.Contains("15.06.2026 - 4 000 руб.", html);
+    }
+
+    [Fact]
     public async Task GetDocument_IncludesConvertedLegacyRepresentative_InScheduleAndTotal()
     {
         await using var db = await CreateContextAsync();
@@ -1203,6 +1264,34 @@ public partial class InvoiceDocumentTemplateTests
 
         Assert.IsType<BadRequestObjectResult>(result.Result);
         Assert.Null((await db.Payments.AsNoTracking().SingleAsync(p => p.Id == paymentId)).SellerCompanyId);
+    }
+
+    [Theory]
+    [InlineData("202020-01-12")]
+    [InlineData("2024-02-31")]
+    [InlineData("")]
+    public async Task GetDocument_InvalidIssueDateDoesNotHideValidBuyerRequisites(string issueDate)
+    {
+        await using var db = await CreateContextAsync();
+        var paymentId = await CreateInvoiceDocumentFixtureAsync(db, createNormalizedPassport: false);
+        var client = await db.Payments.Where(item => item.Id == paymentId).Select(item => item.Client!).SingleAsync();
+        var original = client.Notes!.Replace("2020-01-12T00:00:00", issueDate, StringComparison.Ordinal);
+        Assert.NotEqual(client.Notes, original);
+        client.Notes = original;
+        await db.SaveChangesAsync();
+        var reader = await CreateAccountsUserAsync(db, "invoice-reader-with-legacy-profile", canExport: true);
+        await AddInvoicePassportPermissionAsync(db, reader, canView: true, viewScope: DataVisibilityScope.All);
+        var controller = CreateController(db, isAdmin: false, userId: reader.Id);
+
+        var result = await controller.GetDocument(paymentId, "html", null, null, CancellationToken.None);
+        var html = Assert.IsType<ContentResult>(result).Content;
+        Assert.Contains("СНИЛС: 123-456-789 00", html);
+        Assert.Contains("Паспорт: 1234 № 567890", html);
+        Assert.Contains("код подразделения 123-456", html);
+        Assert.DoesNotContain("01.01.0001", html);
+        if (issueDate.Length != 0) Assert.DoesNotContain(issueDate, html);
+        Assert.Equal(original, await db.Clients.AsNoTracking().Where(item => item.Id == client.Id)
+            .Select(item => item.Notes).SingleAsync());
     }
 
     [Fact]

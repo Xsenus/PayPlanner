@@ -92,6 +92,9 @@ public class UpsertInvoiceRequest
 
     public bool ReplaceInstallmentPlan { get; set; }
 
+    // Null keeps older callers compatible. An empty snapshot means that no linked payments were present.
+    public List<InvoiceInstallmentPaymentSnapshot>? ExpectedInstallmentPayments { get; set; }
+
     public InvoiceInstallmentPlanRequest? InstallmentPlan { get; set; }
 
     [MaxLength(500)]
@@ -99,6 +102,10 @@ public class UpsertInvoiceRequest
 }
 
 public sealed record InvoiceCreationCreditRequest(Guid RequestId, int SellerCompanyId, decimal Amount);
+
+public sealed record InvoiceInstallmentPaymentSnapshot(
+    int Id, DateOnly Date, DateOnly PlannedDate, decimal Amount, decimal PaidAmount, bool IsPaid,
+    PaymentStatus Status, DateOnly? PaidDate, DateOnly? LastPaymentDate);
 
 public class InvoiceLineItemRequest
 {

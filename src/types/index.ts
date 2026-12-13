@@ -4743,6 +4743,7 @@ export interface InvoiceResponsible {
 
 export interface InvoiceActLink {
   id: number;
+  invoiceLinkReadOnly?: boolean;
   number: string;
   title?: string | null;
   date: string;
@@ -4899,6 +4900,7 @@ export interface InvoiceInput extends DocumentSellerCreateSelection {
   lineItems?: InvoiceLineItem[];
   responsibleIds?: number[];
   replaceInstallmentPlan?: boolean;
+  expectedInstallmentPayments?: Array<Pick<Payment, 'id' | 'date' | 'plannedDate' | 'amount' | 'paidAmount' | 'isPaid' | 'status' | 'paidDate' | 'lastPaymentDate'>>;
   installmentPlan?: InstallmentPlanInput | null;
   actionReason?: string | null;
 }

@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, CheckCircle2, GripVerti
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useDialog } from '../../hooks/useDialog';
+import { useDictionarySnapshot } from '../../hooks/useDictionarySnapshot';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { useToast } from '../../hooks/useToast';
@@ -26,6 +27,7 @@ type SummaryCard = { key: 'total' | 'overdue' | 'paid'; title: string; amount: n
 interface AccountsProps { defaultType?: PaymentKind; lockType?: boolean }
 type FilterType = PaymentKind | 'All';
 const PAGE_SIZE_OPTIONS = [10, 15, 25, 50, 100];
+const EMPTY_PAYMENTS: Payment[] = [];
 const STATUS_ORDER: PaymentStatus[] = ['Pending', 'Overdue', 'Completed', 'Processing', 'Cancelled'];
 const INSTALLMENT_COLUMNS = [
   { key: 'date', label: 'Дата', defaultVisible: true, defaultWidth: 140, sortKey: 'date' as const },
@@ -116,8 +118,24 @@ export function Installments({ defaultType, lockType = false }: AccountsProps) {
   const [modalOpen, setModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<'create' | 'edit'>('create');
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
-  const [relatedPayments, setRelatedPayments] = useState<Payment[]>([]);
-  const [relatedPaymentsLoading, setRelatedPaymentsLoading] = useState(false);
+  const invoiceId = selectedInvoice?.id;
+  const invoiceEntityId = selectedInvoice?.invoiceEntityId;
+  const readRelatedPayments = useCallback(async (signal: AbortSignal) => {
+    if (!invoiceId) return EMPTY_PAYMENTS;
+    const registry = await apiService.getAccountsRegistry({ invoiceId, page: 1, pageSize: 1 }, { signal });
+    const account = registry.items[0];
+    if (registry.total !== 1 || registry.items.length !== 1 || account?.invoice?.id !== invoiceId
+      || !Array.isArray(account.payments)
+      || account.payments.some(row => !row || !Number.isSafeInteger(row.id) || row.id <= 0
+        || (row.invoiceId && row.invoiceId !== (invoiceEntityId ?? account.invoice?.invoiceEntityId)))) {
+      throw new Error('Не удалось подтвердить платежи по счёту. Повторите загрузку.');
+    }
+    return account.payments;
+  }, [invoiceId, invoiceEntityId]);
+  const payments = useDictionarySnapshot(readRelatedPayments, EMPTY_PAYMENTS, {
+    enabled: modalOpen && Boolean(invoiceId) && (user?.role?.name?.toLowerCase() === 'admin' || permissions.payments.canView),
+    ownerScope: JSON.stringify([user?.id, user?.role?.id, permissions.accounts, permissions.payments, invoiceId, invoiceEntityId]),
+  }, false);
   const [submitting, setSubmitting] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
@@ -195,25 +213,14 @@ export function Installments({ defaultType, lockType = false }: AccountsProps) {
   }, [actResponsibles.length, clients, lookupsError, modalOpen]);
 
   useEffect(() => { if (modalOpen) void ensureLookups(); }, [ensureLookups, modalOpen]);
-  const openCreateModal = () => { setModalMode('create'); setSelectedInvoice(null); setRelatedPayments([]); setModalError(null); setModalOpen(true); };
-  const openEditModal = async (invoice: Invoice) => {
+  const openCreateModal = () => { setModalMode('create'); setSelectedInvoice(null); setModalError(null); setModalOpen(true); };
+  const openEditModal = (invoice: Invoice) => {
     setModalMode('edit');
     setSelectedInvoice(invoice);
-    setRelatedPayments([]);
     setModalError(null);
     setModalOpen(true);
-    setRelatedPaymentsLoading(true);
-    try {
-      const registry = await apiService.getAccountsRegistry({ invoiceId: invoice.id, page: 1, pageSize: 1 });
-      const account = registry.items.find((item) => item.invoice?.id === invoice.id);
-      setRelatedPayments(account?.payments ?? []);
-    } catch (err) {
-      setModalError(extractDisplayErrorMessage(err, 'Не удалось загрузить график платежей по рассрочке.'));
-    } finally {
-      setRelatedPaymentsLoading(false);
-    }
   };
-  const closeModal = () => { setModalOpen(false); setSelectedInvoice(null); setRelatedPayments([]); setModalError(null); };
+  const closeModal = () => { setModalOpen(false); setSelectedInvoice(null); setModalError(null); };
 
   const submitInvoice = async (payload: InvoiceInput) => {
     setSubmitting(true);
@@ -511,7 +518,13 @@ export function Installments({ defaultType, lockType = false }: AccountsProps) {
           <TablePagination page={page} totalPages={totalPages} totalItems={pagination.total ?? 0} pageSize={pageSize} pageSizeOptions={PAGE_SIZE_OPTIONS} onPageChange={setPage} onPageSizeChange={setPageSize} recordsLabel={t('recordsFound') ?? 'Найдено записей'} pageSizeLabel={t('rowsPerPage') ?? 'Строк на странице'} previousLabel={t('previous') ?? 'Назад'} nextLabel={t('next') ?? 'Вперед'} />
         </div>
 
-        <InvoiceModal open={modalOpen} mode={modalMode} invoice={selectedInvoice} onClose={closeModal} onSubmit={submitInvoice} submitting={submitting} errorMessage={modalError} clients={clients} responsibles={actResponsibles} lookupsLoading={lookupsLoading} lookupsError={lookupsError} defaultClientId={undefined} defaultResponsibleId={user?.id} defaultType={typeFilter === 'All' ? undefined : typeFilter} lockType={lockType} relatedPayments={relatedPayments} paymentsLoading={relatedPaymentsLoading} />
+        <InvoiceModal open={modalOpen} mode={modalMode} invoice={selectedInvoice} onClose={closeModal} onSubmit={submitInvoice}
+          submitting={submitting} errorMessage={modalError} clients={clients} responsibles={actResponsibles}
+          lookupsLoading={lookupsLoading} lookupsError={lookupsError} defaultResponsibleId={user?.id}
+          defaultType={typeFilter === 'All' ? undefined : typeFilter} lockType={lockType}
+          relatedPayments={payments.loading || payments.error ? EMPTY_PAYMENTS : payments.value}
+          paymentsLoading={payments.loading} paymentsError={payments.error} onRetryPayments={payments.refresh}
+          onRefreshRequested={async () => { await Promise.all([refresh(), payments.refresh()]); }} />
       </div>
     </div>
   );

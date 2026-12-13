@@ -32,6 +32,7 @@ import { useAsyncOperationOwner } from '../../hooks/useAsyncOperationOwner';
 import { useToast } from '../../hooks/useToast';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
 import { useAccountsRegistry } from '../../hooks/useAccountsRegistry';
+import { useDictionarySnapshot } from '../../hooks/useDictionarySnapshot';
 import { usePayablesDashboard } from '../../hooks/usePayablesDashboard';
 import { useTableSelection } from '../../hooks/useTableSelection';
 import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
@@ -486,6 +487,8 @@ function accountKey(value?: string | null): string | null {
   return normalized;
 }
 
+const EMPTY_INVOICE_PAYMENTS: Payment[] = [];
+
 function invoiceEntityId(value?: Invoice | null): number | null {
   return typeof value?.invoiceEntityId === 'number' && value.invoiceEntityId > 0
     ? value.invoiceEntityId
@@ -712,7 +715,7 @@ export function Accounts({
     loading: isLoading,
     refreshing: isRefreshing,
     error,
-    refresh: refreshAccounts,
+    refresh: refreshRegistry,
   } = useAccountsRegistry({
     from: periodRange.from || undefined,
     to: periodRange.to || undefined,
@@ -729,6 +732,32 @@ export function Accounts({
     page,
     pageSize,
   });
+
+  // The visible registry page may be filtered by date, text or a single sibling
+  // payment. Read the whole group by the invoice document's payment id.
+  const invoicePaymentId = pageEditingInvoice?.id;
+  const entityId = invoiceEntityId(pageEditingInvoice);
+  const readInvoicePayments = useCallback(async (signal: AbortSignal) => {
+    if (!invoicePaymentId) return EMPTY_INVOICE_PAYMENTS;
+    const result = await apiService.getAccountsRegistry({ invoiceId: invoicePaymentId, page: 1, pageSize: 1 }, { signal });
+    const row = result?.items?.[0];
+    const rowEntityId = invoiceEntityId(row?.invoice);
+    const sameInvoice = entityId && rowEntityId ? rowEntityId === entityId : row?.invoice?.id === invoicePaymentId;
+    if (!sameInvoice || result.total !== 1 || result.items.length !== 1 || !Array.isArray(row.payments)
+      || row.payments.some(payment => !payment || !Number.isSafeInteger(payment.id) || payment.id <= 0
+        || (payment.invoiceId && payment.invoiceId !== (entityId ?? rowEntityId)))) {
+      throw new Error('Не удалось подтвердить платежи по счёту. Повторите загрузку.');
+    }
+    return row.payments;
+  }, [invoicePaymentId, entityId]);
+  const { value: invoicePayments, loading: invoicePaymentsLoading, error: invoicePaymentsError, refresh: refreshInvoicePayments } =
+    useDictionarySnapshot(readInvoicePayments, EMPTY_INVOICE_PAYMENTS, {
+      enabled: permissions.accounts.canView && canViewPayments && Boolean(invoicePaymentId),
+      ownerScope: JSON.stringify([user?.id, user?.role?.id, permissions.accounts, permissions.payments, invoicePaymentId, entityId]),
+    }, false);
+  const refreshAccounts = useCallback(async () => {
+    await Promise.all([refreshRegistry(), refreshInvoicePayments()]);
+  }, [refreshInvoicePayments, refreshRegistry]);
 
   const {
     data: payablesDashboard,
@@ -2491,16 +2520,6 @@ export function Accounts({
   };
 
   const currentPageInvoice = pageEditingInvoice;
-  const currentPageAccountRow = currentPageInvoice
-    ? accountRows.find((row) => {
-        const rowCanonicalId = invoiceEntityId(row.invoice);
-        const currentCanonicalId = invoiceEntityId(currentPageInvoice);
-        if (rowCanonicalId && currentCanonicalId) {
-          return rowCanonicalId === currentCanonicalId;
-        }
-        return row.invoice?.id === currentPageInvoice.id;
-      }) ?? null
-    : null;
 
   const responsibleOptions = useMemo(() => {
     const dictionaryItems = [...actResponsibles];
@@ -2671,8 +2690,10 @@ export function Accounts({
           defaultResponsibleId={user?.id}
           defaultType={typeFilter === 'All' ? undefined : typeFilter}
           lockType={lockType}
-          relatedPayments={canViewPayments ? currentPageAccountRow?.payments ?? [] : []}
-          paymentsLoading={canViewPayments && (isLoading || isRefreshing)}
+          relatedPayments={invoicePaymentsLoading || invoicePaymentsError ? EMPTY_INVOICE_PAYMENTS : invoicePayments}
+          paymentsLoading={invoicePaymentsLoading}
+          paymentsError={invoicePaymentsError}
+          onRetryPayments={canViewPayments ? refreshInvoicePayments : undefined}
           onRefreshRequested={refreshAccounts}
           onAddRelatedPayment={canCreatePayment ? () => openPaymentCreateModal(currentPageInvoice) : undefined}
           onEditRelatedPayment={canEditPayment ? (payment) => void openLinkedPaymentEditModal(payment, currentPageInvoice) : undefined}

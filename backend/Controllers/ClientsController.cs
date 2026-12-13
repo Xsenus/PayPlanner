@@ -26,7 +26,10 @@ public partial class ClientsController : ControllerBase
     private const string CLIENT_PROFILE_NOTES_PREFIX = "__PP_CLIENT_PROFILE_V2__:";
     private const int FullClientListRateLimitWindowSeconds = 60;
     private const int FullClientListRateLimitMaxRequests = 60;
-    private static readonly JsonSerializerOptions ClientProfileJsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions ClientProfileJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new ClientProfileDateConverter() },
+    };
     private static readonly ConcurrentDictionary<string, RateLimitWindow> FullClientListRateLimits = new();
     private static readonly HashSet<string> LegalQuickClientRequirementFields = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -1107,7 +1110,8 @@ public partial class ClientsController : ControllerBase
     private async Task SyncClientAddressesAsync(Client client, string? profilePayload)
     {
         var profile = DeserializeClientProfile<ClientAddressProfile>(profilePayload?.Trim());
-        if (profile is null) return;
+        if (profile is null || (profile.AddressEntries is null && profile.RegistrationAddress is null
+            && profile.ActualAddress is null && profile.ActualAddressMatchesRegistration is null)) return;
 
         var existing = await _db.AddressRecords.Where(x => x.ClientId == client.Id).ToListAsync();
 
@@ -1204,7 +1208,9 @@ public partial class ClientsController : ControllerBase
     private async Task SyncClientPassportAsync(Client client, string? profilePayload)
     {
         var profile = DeserializeClientProfile<ClientAddressProfile>(profilePayload?.Trim());
-        if (profile is null) return;
+        if (profile is null || (profile.PassportEntries is null && profile.PassportSeries is null
+            && profile.PassportNumber is null && profile.PassportIssueDate is null && profile.PassportIssuedBy is null
+            && profile.PassportDepartmentCode is null)) return;
 
         var existing = await _db.ClientPassports.Where(x => x.ClientId == client.Id).ToListAsync();
 

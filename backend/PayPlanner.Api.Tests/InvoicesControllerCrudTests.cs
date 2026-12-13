@@ -1055,6 +1055,237 @@ public class InvoicesControllerCrudTests
     }
 
     [Theory]
+    [InlineData(-2, false, "sibling")]
+    [InlineData(2, false, "sibling")]
+    [InlineData(-1, true, "sibling")]
+    [InlineData(1, true, "automatic")]
+    [InlineData(-2, false, "date")]
+    [InlineData(2, false, "date")]
+    [InlineData(1, true, "date")]
+    [InlineData(1, false, "cent")]
+    [InlineData(-1, true, "principal")]
+    [InlineData(1, true, "interest")]
+    [InlineData(2, false, "split")]
+    public async Task Update_InstallmentsKeepOriginalReceiptAndValidateScheduledDateAndAmounts(
+        int paymentOffset, bool partial, string change)
+    {
+        await using var db = await CreateContextAsync();
+        var actorUserId = await CreateUserAsync(db, "Schedule Admin", roleName: "admin");
+        var clientId = await CreateClientAsync(db, "Schedule Client");
+        var controller = CreateController(db, isAdmin: true, userId: actorUserId);
+        var date = new DateTime(2026, 11, 18);
+        var create = CreateRequest("INV-RECEIPT", clientId, date, 50_000m);
+        var plan = CreateManualInstallmentPlanRequest();
+        if (change is not ("sibling" or "date"))
+        {
+            plan.IsManual = false;
+            plan.Items[0].Interest = plan.Overpay = 100m;
+            plan.Items[0].Principal = 39_900m;
+            plan.Items[0].Balance = plan.Items[1].Payment = plan.Items[1].Principal = 10_100m;
+            plan.ToPay = 50_100m;
+        }
+        create.InstallmentPlan = plan;
+        var created = await controller.Create(create, CancellationToken.None);
+        var dto = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(created.Result).Value);
+        db.ChangeTracker.Clear();
+        var paid = await db.Payments.SingleAsync(row => row.Amount == 40_000m);
+        var unpaid = await db.Payments.SingleAsync(row => row.InvoiceId == paid.InvoiceId && row.Id != paid.Id && row.Id != dto.Id);
+        var scheduled = paid.PlannedDate;
+        var received = scheduled.AddDays(paymentOffset);
+        paid.PaidAmount = partial ? 12_000.37m : paid.Amount;
+        paid.LastPaymentDate = received;
+        paid.PaidDate = partial ? null : received;
+        paid.Date = partial ? scheduled : received;
+        paid.Status = partial ? PaymentStatus.Processing : PaymentStatus.Completed;
+        paid.IsPaid = !partial;
+        paid.Description = "Сохранённое описание взноса";
+        paid.Notes = "Сохранённые примечания";
+        paid.SystemNotes += "\n  Данные поступления  ";
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var update = CreateRequest(create.Number, clientId, date, 50_000m);
+        var newDueDate = unpaid.PlannedDate.AddDays(5);
+        plan.Items[1].Date = newDueDate;
+        switch (change)
+        {
+            case "date":
+                plan.StartDate = plan.Items[0].Date = received;
+                break;
+            case "cent":
+                plan.Items[0].Payment -= 0.01m;
+                plan.Items[0].Principal -= 0.01m;
+                break;
+            case "principal":
+                plan.Items[0].Principal -= 0.01m;
+                break;
+            case "interest":
+                plan.Items[0].Interest += 0.01m;
+                break;
+            case "split":
+                plan.Items[0].Principal -= 1m;
+                plan.Items[0].Interest += 1m;
+                break;
+        }
+        update.InstallmentPlan = plan;
+        var result = await controller.Update(dto.Id, update, CancellationToken.None);
+
+        var allowed = change is "sibling" or "automatic";
+        if (allowed) Assert.IsType<OkObjectResult>(result.Result);
+        else Assert.Contains("Нельзя изменить платеж рассрочки", Assert.IsType<string>(Assert.IsType<BadRequestObjectResult>(result.Result).Value));
+        db.ChangeTracker.Clear();
+        var rows = await LoadInstallmentPaymentsAsync(db, paid.InvoiceId!.Value, dto.Id);
+        Assert.Equal(2, rows.Count);
+        var preserved = Assert.Single(rows, row => row.Id == paid.Id);
+        Assert.Equal(scheduled, preserved.PlannedDate);
+        Assert.Equal(paid.Date, preserved.Date);
+        Assert.Equal(paid.PaidDate, preserved.PaidDate);
+        Assert.Equal(received, preserved.LastPaymentDate);
+        Assert.Equal(paid.PaidAmount, preserved.PaidAmount);
+        Assert.Equal(paid.Amount, preserved.Amount);
+        Assert.Equal(paid.Status, preserved.Status);
+        Assert.Equal(paid.IsPaid, preserved.IsPaid);
+        Assert.Equal(paid.Description, preserved.Description);
+        Assert.Equal(paid.Notes, preserved.Notes);
+        Assert.Equal(paid.SystemNotes, preserved.SystemNotes);
+        var other = Assert.Single(rows, row => row.Id == unpaid.Id);
+        Assert.Equal(allowed ? newDueDate : unpaid.PlannedDate, other.PlannedDate);
+        Assert.Equal(other.PlannedDate, other.Date);
+        Assert.Equal(unpaid.Amount, other.Amount);
+        Assert.Equal(0m, other.PaidAmount);
+    }
+
+    [Theory]
+    [InlineData("match")]
+    [InlineData("planned-date")]
+    [InlineData("amount")]
+    [InlineData("paid")]
+    [InlineData("missing")]
+    [InlineData("identity")]
+    [InlineData("clear")]
+    public async Task Update_ReplacingInstallmentsChecksTheOriginalPaymentsBeforeWriting(string scenario)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserAsync(db, "Schedule Snapshot", roleName: "admin");
+        var clientId = await CreateClientAsync(db, "Snapshot Client");
+        var controller = CreateController(db, isAdmin: true, userId: actor);
+        var date = new DateTime(2026, 11, 18);
+        var create = CreateRequest("INV-SNAPSHOT", clientId, date, 50_000m);
+        create.InstallmentPlan = CreateManualInstallmentPlanRequest();
+        var created = await controller.Create(create, CancellationToken.None);
+        var dto = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(created.Result).Value);
+        db.ChangeTracker.Clear();
+
+        var rows = await db.Payments.Where(row => row.InvoiceId == dto.InvoiceEntityId && row.Id != dto.Id)
+            .OrderByDescending(row => row.Id).ToListAsync();
+        Assert.Equal(2, rows.Count);
+        var snapshot = rows.Select(row => new InvoiceInstallmentPaymentSnapshot(
+            row.Id, DateOnly.FromDateTime(row.Date), DateOnly.FromDateTime(row.PlannedDate),
+            row.Amount, row.PaidAmount, row.IsPaid, row.Status, null, null)).ToList();
+        var changed = rows.Single(row => row.Amount == 40_000m);
+        switch (scenario)
+        {
+            case "planned-date":
+            case "clear":
+                changed.PlannedDate = changed.PlannedDate.AddDays(1);
+                break;
+            case "amount":
+                changed.Amount += 0.01m;
+                break;
+            case "paid":
+                changed.PaidAmount = 100m;
+                break;
+            case "missing":
+                snapshot.Clear();
+                break;
+            case "identity":
+                snapshot[0] = snapshot[0] with { Id = snapshot[1].Id };
+                break;
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var update = CreateRequest(create.Number, clientId, date, 50_000m);
+        update.ExpectedInstallmentPayments = snapshot;
+        update.ReplaceInstallmentPlan = true;
+        var plan = CreateManualInstallmentPlanRequest();
+        plan.Items[1].Date = plan.Items[1].Date.AddDays(5);
+        update.InstallmentPlan = scenario == "clear" ? null : plan;
+
+        var result = await controller.Update(dto.Id, update, CancellationToken.None);
+
+        if (scenario == "match") Assert.IsType<OkObjectResult>(result.Result);
+        else Assert.IsType<ConflictObjectResult>(result.Result);
+        db.ChangeTracker.Clear();
+        var stored = await LoadInstallmentPaymentsAsync(db, dto.InvoiceEntityId!.Value, dto.Id);
+        Assert.Equal(2, stored.Count);
+        var first = Assert.Single(stored, row => row.Id == changed.Id);
+        Assert.Equal(changed.PlannedDate, first.PlannedDate);
+        Assert.Equal(changed.Amount, first.Amount);
+        Assert.Equal(changed.PaidAmount, first.PaidAmount);
+        var second = Assert.Single(stored, row => row.Id != changed.Id);
+        Assert.Equal(scenario == "match" ? plan.Items[1].Date : create.InstallmentPlan.Items[1].Date, second.PlannedDate);
+    }
+
+    [Theory]
+    [InlineData("paid")]
+    [InlineData("legacy")]
+    [InlineData("duplicate")]
+    [InlineData("malformed")]
+    public async Task Update_ManualPlanNeverGuessesOrChangesAnAlreadyPaidAmount(string scenario)
+    {
+        await using var db = await CreateContextAsync();
+        var actorUserId = await CreateUserAsync(db, "Manual Plan Admin", roleName: "admin");
+        var clientId = await CreateClientAsync(db, "Manual Plan Client");
+        var controller = CreateController(db, isAdmin: true, userId: actorUserId);
+        var date = new DateTime(2026, 11, 18);
+        var create = CreateRequest("INV-MANUAL-EDIT", clientId, date, 50_000m);
+        create.InstallmentPlan = CreateManualInstallmentPlanRequest();
+        var created = await controller.Create(create, CancellationToken.None);
+        var dto = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(created.Result).Value);
+        db.ChangeTracker.Clear();
+        var first = await db.Payments.SingleAsync(row => row.Amount == 40_000m);
+        var second = await db.Payments.SingleAsync(row => row.Amount == 10_000m);
+        switch (scenario)
+        {
+            case "paid":
+                first.Status = PaymentStatus.Completed;
+                first.IsPaid = true;
+                first.PaidAmount = first.Amount;
+                first.PaidDate = first.LastPaymentDate = first.Date;
+                break;
+            case "legacy":
+                first.DocumentKind = DocumentKind.Invoice;
+                first.SystemNotes = string.Empty;
+                break;
+            case "duplicate":
+                first.SystemNotes = second.SystemNotes;
+                break;
+            case "malformed":
+                first.SystemNotes = $"{InstallmentPaymentMarker} broken";
+                break;
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var update = CreateRequest(create.Number, clientId, date, 50_000m);
+        var plan = CreateManualInstallmentPlanRequest();
+        plan.Items[0].Payment = plan.Items[0].Principal = 39_999.99m;
+        plan.Items[0].Balance = plan.Items[1].Payment = plan.Items[1].Principal = 10_000.01m;
+        update.InstallmentPlan = plan;
+
+        var result = await controller.Update(dto.Id, update, CancellationToken.None);
+
+        Assert.IsType<BadRequestObjectResult>(result.Result);
+        db.ChangeTracker.Clear();
+        var stored = await db.Payments.AsNoTracking().Where(row => row.InvoiceId == first.InvoiceId).ToListAsync();
+        Assert.Equal(3, stored.Count);
+        var preserved = Assert.Single(stored, row => row.Id == first.Id);
+        Assert.Equal(40_000m, preserved.Amount);
+        Assert.Equal(first.PaidAmount, preserved.PaidAmount);
+        Assert.Equal(first.SystemNotes, preserved.SystemNotes);
+        Assert.Equal(10_000m, Assert.Single(stored, row => row.Id == second.Id).Amount);
+    }
+
+    [Theory]
     [InlineData("amount")]
     [InlineData("date")]
     [InlineData("precision")]

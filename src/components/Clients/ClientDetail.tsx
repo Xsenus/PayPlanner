@@ -5772,6 +5772,19 @@ function ClientDetailScreen({
     try {
       const primaryPassport =
         clientFormState.passportEntries[0] ?? createEmptyPassportEntry();
+      const invalidPassport = clientFormState.passportEntries.findIndex(({ issueDate }) => {
+        if (issueDate == null) return false;
+        if (typeof issueDate !== "string") return true;
+        if (!issueDate.trim()) return false;
+        const day = issueDate.split("T")[0];
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day.startsWith("0000")) return true;
+        const date = new Date(day + "T00:00:00Z");
+        return !Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== day;
+      });
+      if (invalidPassport >= 0) {
+        toast.error(`Проверьте дату выдачи паспорта №${invalidPassport + 1}. Укажите год из четырёх цифр и существующую дату.`, "Проверка данных");
+        return;
+      }
       const normalizedAddressEntries = ensureSinglePrimaryAddressEntryList(
         clientFormState.addressEntries,
       );
@@ -5822,8 +5835,7 @@ function ClientDetailScreen({
           primaryPassport.number || clientFormState.passportNumber,
         passportIssuedBy:
           primaryPassport.issuedBy || clientFormState.passportIssuedBy,
-        passportIssueDate:
-          primaryPassport.issueDate || clientFormState.passportIssueDate,
+        passportIssueDate: primaryPassport.issueDate ?? "",
         passportDepartmentCode:
           primaryPassport.departmentCode ||
           clientFormState.passportDepartmentCode,

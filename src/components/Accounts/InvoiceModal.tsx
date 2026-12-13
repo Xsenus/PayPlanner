@@ -62,7 +62,7 @@ import { ContractModal } from '../Contracts/ContractModal';
 import { InvoiceLineItemLookupDialog } from './InvoiceLineItemLookupDialog';
 import { LookupSelect } from '../ui/LookupSelect';
 import { InstallmentPlanner } from './InstallmentPlanner';
-import { cloneInstallmentPlan, deriveInstallmentPlanFromPayments, parseInstallmentPaymentMetadata } from '../../utils/installmentPlan';
+import { cloneInstallmentPlan, deriveInstallmentPlanFromPayments, installmentScheduleTotal, parseInstallmentPaymentMetadata } from '../../utils/installmentPlan';
 import { getContractBillingModeLabel, getContractEffectiveAmount } from '../../utils/contracts';
 import { ObjectAuditLauncher } from '../ui/ObjectAuditModal';
 import { CounterpartyPickerModal, type CounterpartyKind, type CounterpartySelection } from '../ui/CounterpartyPickerModal';
@@ -1024,6 +1024,9 @@ export function InvoiceModal({
   const [clientPickerMode, setClientPickerMode] = useState<InvoiceCounterpartyPickerMode>('main');
   const canSelectCounterparty = allowedCounterpartyScopes === undefined || allowedCounterpartyScopes.length > 0;
   const [selectedActs, setSelectedActs] = useState<ActOption[]>(() => normalizeInvoiceActs(invoice));
+  const protectedActIds = useMemo(() => new Set(
+    invoice?.acts?.filter(act => act.invoiceLinkReadOnly).map(act => act.id),
+  ), [invoice?.acts]);
   const [actOptions, setActOptions] = useState<ActOption[]>(() => normalizeInvoiceActs(invoice));
   const [clientCaseOptions, setClientCaseOptions] = useState<ClientCaseOption[]>(() => normalizeInvoiceClientCases(invoice));
   const [selectedClientCaseIds, setSelectedClientCaseIds] = useState<number[]>(() => normalizeInvoiceClientCaseIds(invoice, defaultClientCaseId));
@@ -1076,8 +1079,9 @@ export function InvoiceModal({
   const displayPayments = canViewPayments ? storedDisplayPayments : EMPTY_RELATED_PAYMENTS;
   const [amountReconciliationDialog, setAmountReconciliationDialog] = useState<InvoiceAmountReconciliation | null>(null);
   const [installmentPlan, setInstallmentPlan] = useState<InstallmentPlanInput | null>(() =>
-    cloneInstallmentPlan(deriveInstallmentPlanFromPayments(visibleRelatedPayments, invoice?.hasTerminationReplacementSchedule)));
+    cloneInstallmentPlan(deriveInstallmentPlanFromPayments(visibleRelatedPayments, invoice?.hasTerminationReplacementSchedule, invoice?.invoiceEntityId ?? null)));
   const [installmentModalOpen, setInstallmentModalOpen] = useState(false);
+  const installmentPlanAtOpen = useRef<string | null>(null);
   const [installmentPlanTouched, setInstallmentPlanTouched] = useState(false);
   const [documentPreviewHtml, setDocumentPreviewHtml] = useState('');
   const [documentPreviewLoading, setDocumentPreviewLoading] = useState(false);
@@ -1133,6 +1137,8 @@ export function InvoiceModal({
   const contractOptionsRevisionRef = useRef(0);
   const downloadMenuRef = useRef<HTMLDivElement | null>(null);
   const relatedPaymentsSectionRef = useRef<HTMLElement | null>(null);
+  const lineItemsViewport = useRef<HTMLDivElement | null>(null);
+  const scrollToAddedItem = useRef(false);
   const amountReconciliationResolverRef = useRef<((decision: InvoiceAmountReconciliationDecision) => void) | null>(null);
 
   useEffect(() => () => {
@@ -1633,8 +1639,8 @@ export function InvoiceModal({
   const counterpartyPlaceholder = isIncome ? 'Выберите клиента' : 'Выберите поставщика';
   const counterpartyOpenCardLabel = isIncome ? 'Открыть карточку клиента' : 'Открыть карточку поставщика';
   const relatedInstallmentPlan = useMemo(
-    () => cloneInstallmentPlan(deriveInstallmentPlanFromPayments(visibleRelatedPayments, invoice?.hasTerminationReplacementSchedule)),
-    [invoice?.hasTerminationReplacementSchedule, visibleRelatedPayments],
+    () => cloneInstallmentPlan(deriveInstallmentPlanFromPayments(visibleRelatedPayments, invoice?.hasTerminationReplacementSchedule, invoice?.invoiceEntityId ?? null)),
+    [invoice?.hasTerminationReplacementSchedule, invoice?.invoiceEntityId, visibleRelatedPayments],
   );
   const editorDraftOwner = useDocumentDeliveryOwner(JSON.stringify([open, mode, presentation,
     invoice?.invoiceEntityId ?? invoice?.id ?? null, currentUser?.id, currentUser?.role?.id, currentUser?.role?.name,
@@ -1684,6 +1690,18 @@ export function InvoiceModal({
   const serverPlanKey = useMemo(() => invoiceEditorPlanKey(relatedInstallmentPlan), [relatedInstallmentPlan]);
   const localPlanKey = useMemo(() => invoiceEditorPlanKey(installmentPlan), [installmentPlan]);
   const planConfirmed = canViewPayments && !paymentsLoading && !paymentsError;
+  const installmentReadBlocked = mode === 'edit' && !planConfirmed;
+  const expectedInstallmentPayments = useMemo(() => relatedPayments
+    .filter(row => invoice?.invoiceEntityId && row.invoiceId === invoice.invoiceEntityId && row.id !== invoice.id)
+    .map(row => ({
+      id: row.id, date: toDateInputValue(row.date), plannedDate: toDateInputValue(row.plannedDate || row.date),
+      amount: row.amount, paidAmount: row.paidAmount ?? 0, isPaid: row.isPaid, status: row.status,
+      paidDate: toDateInputValue(row.paidDate) || null, lastPaymentDate: toDateInputValue(row.lastPaymentDate) || null,
+    }))
+    .sort((left, right) => left.id - right.id),
+  [invoice?.id, invoice?.invoiceEntityId, relatedPayments]);
+  const installmentReadKey = useMemo(() => JSON.stringify([serverPlanKey, expectedInstallmentPayments]),
+    [serverPlanKey, expectedInstallmentPayments]);
   const hydratedEditor = useRef<{ scope: string; source: string; plan: string } | null>(null);
   const resumeDraftConsumed = useRef(false);
   const activeResumeDraft = useRef<InvoiceEditorDraftState | null>(null);
@@ -1694,8 +1712,10 @@ export function InvoiceModal({
     && hydratedEditor.current!.plan !== serverPlanKey && localPlanKey !== serverPlanKey;
   const editorConflict = Boolean(metadataConflict || planConflict);
   const editorReadsReady = !canViewPayments || planConfirmed;
-  const latestEditorDraft = useRef({ source: editorSourceKey, plan: serverPlanKey, conflict: editorConflict, ready: editorReadsReady });
-  latestEditorDraft.current = { source: editorSourceKey, plan: serverPlanKey, conflict: editorConflict, ready: editorReadsReady };
+  const draftState = { source: editorSourceKey, plan: serverPlanKey, conflict: editorConflict, ready: editorReadsReady,
+    installmentReadKey: installmentReadBlocked ? null : installmentReadKey };
+  const latestEditorDraft = useRef(draftState);
+  latestEditorDraft.current = draftState;
   const captureEditorDraft = editorDraftOwner.capture;
   const canCreateInvoice = isAdmin || permissions.accounts.canCreate;
   const numberPreviewEnabled = open && mode === 'create' && !numberEditedManually && canCreateInvoice;
@@ -2405,7 +2425,15 @@ export function InvoiceModal({
     });
   };
 
+  useEffect(() => {
+    if (!scrollToAddedItem.current) return;
+    scrollToAddedItem.current = false;
+    const viewport = lineItemsViewport.current;
+    if (viewport) viewport.scrollTop = viewport.scrollHeight;
+  }, [lineItems.length]);
+
   const addLineItem = () => {
+    scrollToAddedItem.current = true;
     setLineItems((prev) => [
       ...prev,
       {
@@ -2503,6 +2531,7 @@ export function InvoiceModal({
   };
 
   const removeSelectedAct = (actId: number) => {
+    if (protectedActIds.has(actId)) return;
     setSelectedActs((prev) => prev.filter((item) => item.id !== actId));
   };
 
@@ -2904,6 +2933,8 @@ export function InvoiceModal({
     if (!installmentPlan) return false;
     return Math.abs(parseMoneyInput(form.amount) - installmentPlan.total) > 0.009;
   }, [form.amount, installmentPlan]);
+  const scheduledTotal = installmentPlan ? installmentScheduleTotal(installmentPlan) : 0;
+  const scheduleMismatch = installmentPlan && scheduledTotal !== installmentPlan.toPay;
   const requiresFinancialActionReason = Boolean(currentUser?.requiresFinancialActionReason);
 
   const requestFinancialActionReason = useCallback(async (actionName: string): Promise<string | null | undefined> => {
@@ -2993,6 +3024,9 @@ export function InvoiceModal({
       ?? (mode === 'create'
         ? Boolean(effectiveInstallmentPlan)
         : installmentPlanTouched);
+    if (shouldReplaceInstallmentPlan && installmentReadBlocked) {
+      throw new Error('Перед изменением графика подтвердите актуальные платежи по счёту.');
+    }
 
     return {
       ...(mode === 'create' && form.type !== 'Expense'
@@ -3031,6 +3065,7 @@ export function InvoiceModal({
         }))
         .filter((item) => item.name && Number.isFinite(item.quantity) && Number.isFinite(item.price) && item.quantity >= 0 && item.price >= 0),
       replaceInstallmentPlan: shouldReplaceInstallmentPlan || undefined,
+      ...(mode === 'edit' && shouldReplaceInstallmentPlan ? { expectedInstallmentPayments } : {}),
       installmentPlan: shouldReplaceInstallmentPlan
         ? (effectiveInstallmentPlan ? cloneInstallmentPlan(effectiveInstallmentPlan) : null)
         : undefined,
@@ -3044,6 +3079,8 @@ export function InvoiceModal({
     form,
     installmentPlan,
     installmentPlanTouched,
+    installmentReadBlocked,
+    expectedInstallmentPayments,
     invoice?.number,
     lineItems,
     mode,
@@ -3363,7 +3400,8 @@ export function InvoiceModal({
   };
 
   const handleOpenInstallmentCalculator = () => {
-    if (!open || invoiceWriteBusy || submitting || !invoiceWriteOwner.capture() || !(mode === 'edit' ? canReadPrint && canEditInvoice : canCreateInvoice)) return;
+    if (!open || invoiceWriteBusy || submitting || installmentReadBlocked || !invoiceWriteOwner.capture() || !(mode === 'edit' ? canReadPrint && canEditInvoice : canCreateInvoice)) return;
+    installmentPlanAtOpen.current = latestEditorDraft.current.installmentReadKey;
     setInstallmentModalOpen(true);
   };
 
@@ -3374,7 +3412,11 @@ export function InvoiceModal({
     const nextDueDate = getInstallmentPlanLastDate(nextPlan);
     try {
       if (mode === 'edit' && invoice?.id) {
-        if (!latestEditorDraft.current.ready || latestEditorDraft.current.conflict) return;
+        if (!latestEditorDraft.current.installmentReadKey || latestEditorDraft.current.conflict
+          || installmentPlanAtOpen.current !== latestEditorDraft.current.installmentReadKey) {
+          toast.error('График изменился. Закройте расчёт и откройте его заново, чтобы проверить платежи.');
+          return;
+        }
         const payload = buildInvoicePayload({ planOverride: nextPlan, dueDateOverride: nextDueDate || undefined, replaceInstallmentPlan: true });
         await awaitOwnedUiResult(() => apiService.updateInvoice(invoice.id, payload), operation.isCurrent);
         await refreshAfterInvoiceWrite(operation);
@@ -3739,6 +3781,7 @@ export function InvoiceModal({
           includeActLinks: false,
         });
         payload.number = `${form.number || 'Счёт'} (копия)`;
+        delete payload.expectedInstallmentPayments;
         if (!operation.isCurrent()) return;
         await awaitOwnedUiResult(() => apiService.createInvoice(payload), operation.isCurrent);
         await refreshAfterInvoiceWrite(operation);
@@ -3787,7 +3830,7 @@ export function InvoiceModal({
   };
 
   const amountValue = parseMoneyInput(form.amount);
-  const lineItemsCount = lineItems.filter((item) => item.name.trim()).length;
+  const namedLineItems = lineItems.filter((item) => item.name.trim());
   const printableAmount = formatCurrencySmart(amountValue).full;
   const statusMeta: Record<PaymentStatus, { label: string; className: string }> = {
     Pending: { label: 'Создан', className: 'bg-slate-100 text-slate-700 border border-slate-200' },
@@ -4156,14 +4199,18 @@ export function InvoiceModal({
                         {formatDate(act.date)} · {formatCurrencySmart(act.amount ?? 0).full}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => removeSelectedAct(act.id)}
-                      className="rounded-full p-1 text-slate-500 transition hover:bg-slate-100"
-                      aria-label={t('clear') ?? 'Очистить'}
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
+                    {protectedActIds.has(act.id) ? (
+                      <span className="text-xs text-slate-600">Связь с актом защищена</span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => removeSelectedAct(act.id)}
+                        className="rounded-full p-1 text-slate-500 transition hover:bg-slate-100"
+                        aria-label={t('clear') ?? 'Очистить'}
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </div>
                 ))}
               </div>
@@ -4203,6 +4250,7 @@ export function InvoiceModal({
                           key={act.id}
                           type="button"
                           onClick={() => toggleAct(act)}
+                          disabled={protectedActIds.has(act.id)}
                           className={`flex w-full items-start gap-3 rounded-xl border px-3 py-2 text-left transition ${
                             checked ? 'border-emerald-200 bg-emerald-50' : 'border-slate-200 bg-white hover:bg-slate-50'
                           }`}
@@ -4350,7 +4398,28 @@ export function InvoiceModal({
       {isPageMode && pageViewMode ? (
         <div className="space-y-4 bg-slate-100 px-4 py-4">
           <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
-            <section className="rounded-xl border border-slate-300 bg-white p-3">
+            <section className="min-w-0 rounded-xl border border-slate-300 bg-white p-3">
+              {canReadPrint && namedLineItems.length > 0 && (
+                <div className="mb-4">
+                  <h3 className="mb-2 px-1 text-sm font-semibold text-slate-900">Позиции счета · {namedLineItems.length}</h3>
+                  <div role="region" aria-label="Позиции счета" tabIndex={0}
+                    className="max-h-[min(20rem,45vh)] overflow-y-auto rounded-lg border border-slate-200 focus-visible:ring-2 focus-visible:ring-blue-400">
+                    <ol className="divide-y divide-slate-200">
+                      {namedLineItems.map((item, index) => (
+                        <li key={item.id} className="flex items-start gap-3 px-3 py-2 text-sm">
+                          <span className="shrink-0 text-slate-500">{index + 1}.</span>
+                          <div className="min-w-0 [overflow-wrap:anywhere]">
+                            <p className="whitespace-pre-wrap font-medium text-slate-800">{item.name}</p>
+                            <p className="mt-1 text-xs text-slate-600">
+                              {item.quantity} {item.unit} × {item.price} = {calculateLineItemAmountValue(item.quantity, item.price, roundLineAmounts)} ₽
+                            </p>
+                          </div>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                </div>
+              )}
               <div className="mb-3 flex items-center justify-between gap-3 px-1">
                 <div>
                   <h3 className="text-sm font-semibold text-slate-900">Печатный шаблон счета</h3>
@@ -4373,7 +4442,7 @@ export function InvoiceModal({
                     title={`Печатный шаблон счета ${form.number || ''}`.trim()}
                     srcDoc={documentPreviewHtml}
                     sandbox="allow-same-origin"
-                    className="h-[72rem] w-full bg-white"
+                    className="h-[min(72rem,75vh)] w-full bg-white"
                   />
                 ) : (
                   <div className="flex min-h-[22rem] items-center justify-center px-6 text-center text-sm text-slate-500">
@@ -4478,7 +4547,7 @@ export function InvoiceModal({
                         Связанные оплаты пока не добавлены.
                       </div>
                     ) : (
-                      <div className="space-y-2">
+                      <div role="region" aria-label="Связанные оплаты" tabIndex={0} className="max-h-[min(32rem,60vh)] space-y-2 overflow-y-auto">
                         {displayPayments.map((payment) => {
                           const installmentMeta = parseInstallmentPaymentMetadata(payment.systemNotes);
                           const appliedClientBalanceAmount = getAppliedClientBalanceAmount(payment.systemNotes);
@@ -4613,7 +4682,6 @@ export function InvoiceModal({
                 <p><span className="text-slate-500">Комментарий для клиента:</span> {form.description || '—'}</p>
                 <p><span className="text-slate-500">Не для бухгалтерии:</span> {form.isNotForAccounting ? 'Да' : 'Нет'}</p>
                 <p><span className="text-slate-500">Дата оплаты:</span> {formatDate(form.paidDate) || '—'}</p>
-                <p><span className="text-slate-500">Позиции:</span> {lineItemsCount}</p>
               </div>
 
               {auditInfoSection}
@@ -4863,7 +4931,9 @@ export function InvoiceModal({
                                   <button
                                     type="button"
                                     onClick={handleOpenInstallmentCalculator}
-                                    className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-200"
+                                    disabled={installmentReadBlocked}
+                                    title={installmentReadBlocked ? 'Для изменения графика нужны актуальные платежи по счёту.' : undefined}
+                                    className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-200 disabled:opacity-50"
                                   >
                                     {installmentPlan ? 'Изменить рассрочку' : (t('invoiceInstallmentButton') ?? 'Рассрочка')}
                                   </button>
@@ -4877,10 +4947,12 @@ export function InvoiceModal({
                                   placeholder="0,00"
                                 />
                                 {installmentPlan ? (
-                                  <span className={`text-xs ${installmentPlanAmountMismatch ? 'text-amber-600' : 'text-slate-500'}`}>
+                                  <span className={`text-xs ${installmentPlanAmountMismatch || scheduleMismatch ? 'text-amber-700' : 'text-slate-500'}`}>
                                     {installmentPlanAmountMismatch
                                       ? 'Сумма изменилась, пересчитайте рассрочку.'
-                                      : `Настроено платежей: ${installmentPlan.items.length}, к оплате ${formatCurrencySmart(installmentPlan.toPay).short}.`}
+                                      : scheduleMismatch
+                                        ? `По графику ${formatCurrencySmart(scheduledTotal).full}, по условиям рассрочки ${formatCurrencySmart(installmentPlan.toPay).full}. Проверьте платежи.`
+                                        : `Настроено платежей: ${installmentPlan.items.length}, к оплате ${formatCurrencySmart(installmentPlan.toPay).short}.`}
                                   </span>
                                 ) : null}
                               </label>
@@ -5042,9 +5114,10 @@ export function InvoiceModal({
                             {extractDisplayErrorMessage(new Error(referencesError), 'Не удалось загрузить справочники позиций.')}
                             <button type="button" onClick={() => { void retryReferences(); }} disabled={referencesLoading} className="ml-2 underline">Повторить загрузку услуг</button>
                           </div> : null}
-                          <div className="-mx-1 overflow-x-auto px-1">
+                          <div ref={lineItemsViewport} role="region" aria-label="Позиции счета" tabIndex={0}
+                            className="-mx-1 max-h-[min(32rem,55vh)] overflow-x-auto overflow-y-auto px-1 pb-1 focus-visible:ring-2 focus-visible:ring-blue-400">
                             <div className={`space-y-3 ${LINE_ITEM_GRID_MIN_WIDTH_CLASS}`}>
-                              <div className={`hidden items-center gap-3 px-1 text-xs font-semibold uppercase tracking-wide text-slate-500 md:grid ${LINE_ITEM_GRID_TEMPLATE}`}>
+                              <div className={`sticky top-0 z-10 hidden items-center gap-3 bg-white px-1 py-2 text-xs font-semibold uppercase tracking-wide text-slate-500 md:grid ${LINE_ITEM_GRID_TEMPLATE}`}>
                                 <span>Наименование</span>
                                 <span className="text-center">Кол-во</span>
                                 <span>Ед.</span>
@@ -5061,7 +5134,7 @@ export function InvoiceModal({
                                     key={item.id}
                                     className={`grid gap-3 rounded-2xl border border-slate-200 bg-slate-50/80 p-3 md:items-start md:rounded-none md:border-0 md:bg-transparent md:p-0 ${LINE_ITEM_GRID_TEMPLATE}`}
                                   >
-                                    <div className="space-y-1">
+                                    <div className="min-w-0 space-y-1">
                                       <button
                                         type="button"
                                         data-testid="invoice-line-item-service-trigger"
@@ -5069,11 +5142,11 @@ export function InvoiceModal({
                                         disabled={!canEditInvoiceItems || submitting}
                                         aria-label="Наименование услуги"
                                         title={item.name || 'Выберите наименование услуги'}
-                                        className="flex min-h-[3.25rem] w-full items-center justify-between gap-3 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-left text-sm transition hover:border-blue-300 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-100 md:h-10 md:min-h-10 md:py-2"
+                                        className="flex min-h-[3.25rem] w-full items-center justify-between gap-3 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-left text-sm transition hover:border-blue-300 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-100 md:min-h-10 md:py-2"
                                       >
                                         <span className="min-w-0 flex-1">
                                           <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 md:hidden">Услуга</span>
-                                          <span className={`mt-1 block truncate font-medium md:mt-0 ${item.name.trim() ? 'text-slate-700' : 'text-slate-400'}`}>
+                                          <span className={`mt-1 block whitespace-pre-wrap font-medium [overflow-wrap:anywhere] md:mt-0 ${item.name.trim() ? 'text-slate-700' : 'text-slate-400'}`}>
                                             {item.name.trim() || 'Выберите наименование услуги'}
                                           </span>
                                         </span>

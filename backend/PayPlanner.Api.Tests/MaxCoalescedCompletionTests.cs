@@ -50,7 +50,7 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Single(api.Messages);
         Assert.Contains(UserNotificationTypes.Find(UserNotificationTypes.TaskCompleted)!.Label, api.Messages[0].Text);
         Assert.Equal(7, api.Messages[0].Text.Split('\n').Length);
-        Assert.Contains($"Объект: задача №{task.Id},", api.Messages[0].Text);
+        Assert.Contains($"Задача №{task.Id} —", api.Messages[0].Text);
         Assert.Equal(MaxOutboxStatuses.Sent, message.Status);
         Assert.Single(await fixture.Db.MaxOutboxMessages.ToListAsync());
     }

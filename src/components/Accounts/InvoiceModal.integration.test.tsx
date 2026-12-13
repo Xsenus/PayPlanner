@@ -591,6 +591,7 @@ describe('InvoiceModal integration', () => {
   });
   it.each(['loading', 'error'] as const)('invoice payments read: %s cannot submit unconfirmed financial rows through the form', async state => {
     const props = paymentReadProps(); render(<InvoiceModal {...props} paymentsLoading={state === 'loading'} paymentsError={state === 'error' ? 'Ошибка загрузки платежей' : null} />);
+    expect(await screen.findByText('Рассрочка', { selector: 'button' })).toHaveProperty('disabled', true);
     await screen.findByLabelText('Номер счёта'); expect(screen.getByRole('button', { name: 'Сохранить' })).toHaveProperty('disabled', true);
     fireEvent.submit(document.getElementById('invoice-edit-form')!); await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Сначала дождитесь загрузки платежей по счёту или повторите её после ошибки.', 'Проверьте данные счета'));
     expect(props.onSubmit).not.toHaveBeenCalled(); expect(screen.queryByText('Связанные платежи пока не добавлены.')).toBeNull();
@@ -621,6 +622,7 @@ describe('InvoiceModal integration', () => {
     const props = paymentReadProps(); const hidden = { id: 987, invoiceId: 910, amount: 98765.43, type: 'Income', status: 'Completed', description: 'Скрытая оплата',
       date: '2026-11-02', plannedDate: '2026-11-02', paidAmount: 98765.43, isPaid: true, documentKind: 'Payment', systemNotes: '', notes: '' } as Payment;
     render(<InvoiceModal {...props} relatedPayments={[hidden]} />); await screen.findByLabelText('Номер счёта');
+    expect(screen.getByText('Рассрочка', { selector: 'button' })).toHaveProperty('disabled', true);
     expect(screen.queryByText('Скрытая оплата')).toBeNull(); expect(screen.getByText('Недостаточно прав для просмотра платежей.')).toBeTruthy(); expect(screen.queryByText('Связанные платежи пока не добавлены.')).toBeNull(); expect(apiService.getMoneyOperationsPaged).not.toHaveBeenCalled();
   });
   describe('invoice draft hydration', () => {
@@ -776,6 +778,10 @@ describe('InvoiceModal integration', () => {
       view.rerender(<InvoiceModal {...current} relatedPayments={[row]} paymentsLoading={mode === 'unconfirmed'} />);
       expect(Boolean(screen.queryByText('Счёт изменился после начала редактирования. Ваши правки сохранены в форме.'))).toBe(mode === 'different-plan');
       expect(screen.getByRole('button', { name: 'Сохранить' })).toHaveProperty('disabled', mode !== 'same-plan');
+      if (mode === 'unconfirmed') {
+        expect(screen.getByText('Изменить рассрочку', { selector: 'button' })).toHaveProperty('disabled', true);
+        view.rerender(<InvoiceModal {...current} relatedPayments={[row]} paymentsLoading={false} />);
+      }
       fireEvent.click(screen.getAllByRole('button').find(button => button.textContent === 'Изменить рассрочку')!);
       expect(installmentPlannerPropsSpy.mock.lastCall![0].initialPlan).toEqual(plan);
       expect(apiService.updateInvoice).toHaveBeenCalledOnce();
@@ -857,6 +863,56 @@ describe('InvoiceModal integration', () => {
     expect(screen.getByLabelText('Номер счёта')).toHaveProperty('value', 'INV-DRAFT-RETRY'); expect(props.onSubmit).not.toHaveBeenCalled();
   });
   const storeInvoiceEditorDraftMock = vi.mocked(storeInvoiceEditorDraft);
+
+  it('keeps a protected invoice act linked while allowing an ordinary act to be removed', async () => {
+    const invoice = {
+      id: 680, number: '680', date: '2026-10-09', dueDate: '2026-10-10', amount: 1800,
+      type: 'Income', status: 'Pending', clientId: 1,
+      lineItems: [{ name: 'Позиция', quantity: 1, unit: 'шт', price: 1800 }],
+      acts: [
+        { id: 671, number: 'OLD-A', status: 'Signed', date: '2026-10-11', amount: 800, invoiceLinkReadOnly: true },
+        { id: 672, number: 'NEW-B', status: 'Created', date: '2026-10-12', amount: 1000 },
+      ],
+    } as unknown as Invoice;
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(<InvoiceModal open mode="edit" invoice={invoice} onClose={vi.fn()} onSubmit={onSubmit}
+      submitting={false} clients={[createTestClient(1, 'Client owner')]} responsibles={[]} lookupsLoading={false} />);
+
+    const locked = await screen.findByText('Связь с актом защищена');
+    expect(within(locked.parentElement!).queryByRole('button')).toBeNull();
+    const editable = screen.getByText('№NEW-B').parentElement!.parentElement!;
+    fireEvent.click(within(editable).getByRole('button', { name: 'Очистить' }));
+    fireEvent.submit(document.getElementById('invoice-edit-form')!);
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ actIds: [671] })));
+  });
+
+  it('keeps long invoice positions readable and vertically scrollable in preview and edit modes', async () => {
+    const lineItems = Array.from({ length: 18 }, (_, index) => ({
+      name: `Позиция ${index + 1} ${'длинное'.repeat(24)}`, quantity: 1, unit: 'шт', price: 100,
+    }));
+    const invoice = {
+      id: 681, number: '681', date: '2026-10-09', dueDate: '2026-10-10', amount: 1800,
+      type: 'Income', status: 'Pending', clientId: 69, lineItems,
+    } as unknown as Invoice;
+    render(<InvoiceModal open mode="edit" invoice={invoice} onClose={vi.fn()} onSubmit={vi.fn()}
+      submitting={false} clients={[]} responsibles={[]} lookupsLoading={false} presentation="page" />);
+
+    const preview = await screen.findByRole('region', { name: 'Позиции счета' });
+    expect(preview.tabIndex).toBe(0);
+    expect(preview.classList.contains('overflow-y-auto')).toBe(true);
+    expect(within(preview).getAllByRole('listitem')).toHaveLength(18);
+    expect(within(preview).getByText(lineItems[17].name).className).toContain('whitespace-pre-wrap');
+    expect(within(preview).getAllByText(/= 100,00 ₽$/)).toHaveLength(18);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Редактировать счёт' }));
+    const editor = await screen.findByRole('region', { name: 'Позиции счета' });
+    expect(editor.classList.contains('overflow-y-auto')).toBe(true);
+    expect(within(editor).getByText(lineItems[17].name).className).toContain('[overflow-wrap:anywhere]');
+    Object.defineProperty(editor, 'scrollHeight', { value: 920 });
+    fireEvent.click(screen.getByRole('button', { name: '+ Добавить' }));
+    expect(editor.scrollTop).toBe(920);
+    expect(within(editor).getAllByTestId('invoice-line-item-service-trigger')).toHaveLength(19);
+  });
 
   it('opens invoice preview without requesting financial data or enabling export', async () => {
     permissionState.value = {
@@ -1860,6 +1916,82 @@ describe('InvoiceModal integration', () => {
     expect(screen.getByRole('button', { name: 'Повторить загрузку движений денег' })).toBeTruthy();
   });
 
+  it.each([false, true])('checks the linked payment snapshot before replacing the schedule (receipt changed: %s)', async changed => {
+    const props = paymentReadProps();
+    const plan: InstallmentPlanInput = {
+      total: 1000, downPayment: 0, annualRate: 0, months: 1, startDate: '2026-11-05', toPay: 1000, overpay: 0,
+      items: [{ sequence: 1, date: '2026-11-05', principal: 1000, interest: 0, payment: 1000, balance: 0 }],
+    };
+    const payment = {
+      id: 701, invoiceId: 910, amount: 1000, date: '2026-11-05T00:00:00', plannedDate: '2026-11-05T00:00:00',
+      type: 'Expense', status: 'Processing', isPaid: false, paidAmount: 100.05, lastPaymentDate: '2026-11-03T00:00:00',
+      description: 'Взнос', documentKind: 'Payment', notes: 'Служебный текст',
+      systemNotes: '[pp:installment-payment] ' + JSON.stringify({ ...plan, sequence: 1, item: plan.items[0] }),
+    } as Payment;
+    const editor = (row: Payment) => <InvoiceModal {...props} relatedPayments={[
+      { ...row, id: 91, documentKind: 'Invoice', systemNotes: '' }, row, { ...row, id: 702, invoiceId: 911 },
+    ]} />;
+    installmentPlannerPlanRef.current = plan;
+    vi.mocked(apiService.updateInvoice).mockResolvedValue(props.invoice);
+    const view = render(editor(payment));
+    fireEvent.click(await screen.findByText('Изменить рассрочку', { selector: 'button' }));
+    const apply = await screen.findByRole('button', { name: 'apply-installment-plan' });
+    if (changed) view.rerender(editor({ ...payment, paidAmount: 100.06 }));
+    fireEvent.click(apply);
+    if (changed) {
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(expect.stringContaining('График изменился')));
+      expect(apiService.updateInvoice).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(apiService.updateInvoice).toHaveBeenCalledOnce());
+      expect(vi.mocked(apiService.updateInvoice).mock.calls[0][1].expectedInstallmentPayments).toEqual([{
+        id: 701, date: '2026-11-05', plannedDate: '2026-11-05', amount: 1000, paidAmount: 100.05,
+        status: 'Processing', isPaid: false, paidDate: null, lastPaymentDate: '2026-11-03',
+      }]);
+    }
+  });
+
+  it('opens calendar-edited installments for the exact invoice without adjusting its price or other payments', async () => {
+    const invoice = {
+      id: 535, invoiceEntityId: 35, number: '35', date: '2026-05-10', dueDate: '2026-05-30',
+      amount: 21500, type: 'Income', status: 'Pending', clientId: 1,
+      lineItems: [{ name: 'Услуги', quantity: 1, unit: 'шт', price: 21500 }],
+    } as Invoice;
+    const rows = [1, 2].map(sequence => {
+      const date = sequence === 1 ? '2026-05-15' : '2026-05-30';
+      return {
+        id: 630 + sequence, invoiceId: 35, amount: sequence === 1 ? 11500 : 9999, date,
+        plannedDate: date, type: 'Income', documentKind: 'Payment', status: 'Pending', clientId: 1,
+        description: 'Рассрочка', account: '35', accountDate: '2026-05-10',
+        systemNotes: '[pp:installment-payment] ' + JSON.stringify({
+          sequence, total: 21500, toPay: 21500, months: 2, isManual: true, startDate: '2026-05-15',
+          item: { sequence, date, principal: 10750, interest: 0, payment: 10750, balance: sequence === 1 ? 10750 : 0 },
+        }),
+      } as Payment;
+    });
+    const onSubmit = vi.fn();
+    const editor = (relatedPayments: Payment[]) => <InvoiceModal open mode="edit" invoice={invoice}
+      onClose={vi.fn()} onSubmit={onSubmit} submitting={false} clients={[createTestClient(1, 'Клиент')]}
+      responsibles={[]} lookupsLoading={false} relatedPayments={relatedPayments} />;
+    const view = render(editor([...rows, { ...rows[0], id: 650, invoiceId: 36, amount: 500 }]));
+
+    expect(await screen.findByText(/По графику.*Проверьте платежи/)).toBeTruthy();
+    fireEvent.click(screen.getByText('Изменить рассрочку', { selector: 'button' }));
+    await screen.findByRole('button', { name: 'apply-installment-plan' });
+    expect(installmentPlannerPropsSpy.mock.lastCall![0]).toMatchObject({
+      initialTotal: 21500,
+      initialPlan: {
+        total: 21500, toPay: 21500, isManual: true,
+        items: [{ payment: 11500, balance: 10000 }, { payment: 9999, balance: 1 }],
+      },
+    });
+    installmentPlannerPlanRef.current = installmentPlannerPropsSpy.mock.lastCall![0].initialPlan;
+    view.rerender(editor([rows[0], { ...rows[1], amount: 10000 }]));
+    fireEvent.click(screen.getByRole('button', { name: 'apply-installment-plan' }));
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(expect.stringContaining('График изменился')));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(apiService.updateInvoice).not.toHaveBeenCalled();
+  });
+
   it('restores installment summary and badges from related installment payments', async () => {
     const invoice = {
       id: 530,
@@ -2653,6 +2785,7 @@ describe('InvoiceModal integration', () => {
         expect.objectContaining({
           dueDate: '2026-06-10',
           replaceInstallmentPlan: true,
+          expectedInstallmentPayments: [],
           installmentPlan: expect.objectContaining({
             items: expect.arrayContaining([
               expect.objectContaining({ sequence: 1 }),

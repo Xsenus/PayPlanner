@@ -9,7 +9,7 @@ namespace PayPlanner.Api.Services.Notifications;
 internal static class MaxTaskNotificationPresentation
 {
     internal const int MaximumMetadataCharacters = 16000;
-    internal sealed record TaskData(int Id, string Title, DateTime DueAt, string Status, string Priority, string AssigneeName);
+    internal sealed record TaskData(int Id, string Title, DateTime DueAt, string Status, string Priority, string AssigneeName, int? ClientId);
 
     internal static Uri? FrontendUri(IConfiguration? configuration)
     {
@@ -34,7 +34,8 @@ internal static class MaxTaskNotificationPresentation
     }
 
     internal static string Render(TaskData task, string notificationType, Uri uri, TimeZoneInfo timeZone,
-        string? metadataJson = null, string? actionText = "Открыть задачу", string? controlReminder = null, int? finalSignatureDays = null)
+        string? metadataJson = null, string? actionText = "Открыть задачу", string? controlReminder = null, int? finalSignatureDays = null,
+        string? visibleClientName = null)
     {
         var definition = UserNotificationTypes.Find(notificationType)
             ?? throw new ArgumentException("Неизвестный тип уведомления задачи.", nameof(notificationType));
@@ -80,7 +81,7 @@ internal static class MaxTaskNotificationPresentation
                 ("Отправка итогового акта не подтверждена спустя семь дней после срока. Есть риск претензий клиента.", "Проверить отправку и сообщить клиенту статус"),
             UserNotificationTypes.TaskReminder when finalSignatureDays.HasValue =>
                 ($"Прошло {finalSignatureDays} дн. с отправки итогового акта, подпись ещё не приложена.", "Получить подпись клиента и приложить экземпляр в карточке договора"),
-            UserNotificationTypes.TaskReminder => ("Напоминание о выполнении задачи.", "Проверить выполнение задачи и действующий срок"),
+            UserNotificationTypes.TaskReminder => (string.Empty, "Проверить выполнение задачи и действующий срок"),
             UserNotificationTypes.TaskChanged => ("Изменены данные задачи.", "Проверить изменения в карточке задачи"),
             UserNotificationTypes.TaskComment => ("В задаче появился новый комментарий.", "Прочитать комментарий в карточке задачи"),
             UserNotificationTypes.TaskCompleted => ("Работа по задаче завершена.", "Ознакомиться с результатом в карточке задачи"),
@@ -97,11 +98,27 @@ internal static class MaxTaskNotificationPresentation
         };
         if (notificationType == UserNotificationTypes.TaskChanged && ReadChanges(metadataJson) is { } changes)
             summary = changes;
-        return Compose(definition,
-            $"задача №{task.Id.ToString(CultureInfo.InvariantCulture)}, {NormalizeLine(task.Title, 160, "Без названия")}",
-            summary,
-            $"срок {dueAt} ({NormalizeLine(timeZone.Id, 64, "UTC")}), статус {status}, приоритет {taskPriority}, исполнитель {NormalizeLine(task.AssigneeName, 80, "не назначен")}",
-            action, uri, actionText);
+        var client = ShortClientName(visibleClientName);
+        var taskLine = $"Задача №{task.Id.ToString(CultureInfo.InvariantCulture)} — {NormalizeLine(task.Title, 160, "Без названия")}";
+        var heading = label + PrioritySuffix(definition);
+        var subject = (client is null ? "" : $"Клиент: {client} · ") + taskLine;
+        var next = $"Действие: {action}";
+        var due = $"Срок: {dueAt} ({NormalizeLine(timeZone.Id, 64, "UTC")})";
+        var assignee = $"Исполнитель: {NormalizeLine(task.AssigneeName, 80, "не назначен")}";
+        var details = $"Статус: {status} · Приоритет: {taskPriority}";
+        string[] lines = summary.Length == 0
+            ? [heading, subject, next, due, assignee, details, ""]
+            : [heading, subject, $"Суть: {summary}", next, $"{due} · {details}", assignee, ""];
+        return WithLink(lines, 6, uri, actionText);
+    }
+
+    private static string? ShortClientName(string? name)
+    {
+        if (name is not { Length: > 0 and <= 160 }) return null;
+        var parts = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length is < 2 or > 3 || parts.Any(part => !char.IsLetter(part[0])
+            || part.Any(ch => !char.IsLetter(ch) && ch != '-'))) return null;
+        return parts[0] + " " + string.Concat(parts.Skip(1).Select(part => char.ToUpperInvariant(part[0]) + "."));
     }
 
     internal static string RenderNeutral(string notificationType, Uri? uri, string? actionText)
@@ -117,16 +134,10 @@ internal static class MaxTaskNotificationPresentation
         string data, string action, Uri? uri, string? actionText)
     {
         var label = NormalizeLine(definition.Label, 80, "Обновление задачи");
-        var prioritySuffix = definition.Priority switch
-        {
-            NotificationPriorities.Critical => " — СРОЧНО",
-            NotificationPriorities.High => " — ВЫСОКИЙ",
-            _ => string.Empty,
-        };
         var button = uri is null ? "отсутствуют" : NormalizeLine(actionText, 80, "отсутствуют");
         var lines = new[]
         {
-            $"[{label.ToUpperInvariant()}] {label}{prioritySuffix}",
+            $"[{label.ToUpperInvariant()}] {label}{PrioritySuffix(definition)}",
             $"Объект: {taskObject}",
             $"Суть: {summary}",
             $"Данные: {data}",
@@ -134,13 +145,25 @@ internal static class MaxTaskNotificationPresentation
             "Контекст: ",
             $"Кнопки: {button}",
         };
+        return WithLink(lines, 5, uri, actionText);
+    }
+
+    private static string PrioritySuffix(UserNotificationTypeDefinition definition) => definition.Priority switch
+    {
+        NotificationPriorities.Critical => " — СРОЧНО",
+        NotificationPriorities.High => " — ВЫСОКИЙ",
+        _ => string.Empty,
+    };
+
+    private static string WithLink(string[] lines, int linkIndex, Uri? uri, string? actionText)
+    {
         var context = uri?.AbsoluteUri ?? "уведомления CRM";
         var contextBudget = MaxApiClient.MaxTextLength - lines.Sum(line => line.Length) - (lines.Length - 1);
         if (context.Length > contextBudget)
             context = uri is not null && !string.IsNullOrWhiteSpace(actionText)
-                ? $"полная ссылка доступна по кнопке «{button}»"
+                ? $"полная ссылка доступна по кнопке «{NormalizeLine(actionText, 80, "Открыть задачу")}»"
                 : "откройте уведомления в CRM";
-        lines[5] += context;
+        lines[linkIndex] += context;
         return string.Join('\n', lines);
     }
 

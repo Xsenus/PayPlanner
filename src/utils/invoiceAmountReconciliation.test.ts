@@ -29,6 +29,19 @@ function createPayment(overrides: Partial<Payment> = {}): Payment {
 }
 
 describe('buildInvoiceAmountReconciliation', () => {
+  it('reports the amount edited in the calendar without changing the signed price or interest', () => {
+    const payment = createPayment({
+      amount: 11500, outstandingAmount: 11500,
+      systemNotes: INSTALLMENT_PAYMENT_MARKER + ' ' + JSON.stringify({
+        total: 10000, sequence: 1, toPay: 10600, months: 1,
+        item: { sequence: 1, date: '2026-04-15', principal: 10000, interest: 600, payment: 10600, balance: 0 },
+      }),
+    });
+    expect(buildInvoiceAmountReconciliation([payment], 10000, 10000)).toMatchObject({
+      direction: 'decrease', invoiceAmount: 10000, plannedAmount: 10900, difference: 900,
+    });
+  });
+
   it('does not warn when invoice and payment totals match', () => {
     const result = buildInvoiceAmountReconciliation(
       [

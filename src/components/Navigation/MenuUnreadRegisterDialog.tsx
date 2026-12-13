@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { apiService, type MenuUnreadRegisterDto, type MenuUnreadSection } from '../../services/api';
+import { captureAuthSessionIdentity, isAuthSessionIdentityCurrent } from '../../services/authService';
 import { emitUserNotificationsChanged, USER_NOTIFICATIONS_EVENT, type UserNotificationsChangedDetail } from '../../utils/userNotifications';
 import { MenuUnreadRecordPreview } from './MenuUnreadRecordPreview';
 
@@ -25,7 +26,7 @@ const TITLES = { tasks: 'Новые задачи', invoices: 'Новые сче�
 function describe(section: MenuUnreadSection, invoiceMode?: MenuUnreadRegisterDto['invoiceMode']) {
   switch (section) {
     case 'tasks':
-      return 'Здесь доступны задачи с непрочитанным уведомлением о назначении вам. Чтобы уменьшить счётчик, откройте задачу или отметьте список прочитанным.';
+      return 'Здесь собраны новые назначения. Откройте карточку или нажмите «Прочитано» в предпросмотре, чтобы убрать из списка только выбранную задачу.';
     case 'invoices':
       return invoiceMode === 'unopened'
         ? 'Здесь доступны счета, которые вы ещё не открывали. Откройте карточку или отметьте список просмотренным.'
@@ -45,7 +46,8 @@ export function MenuUnreadRegisterDialog({ section, position, onClose, onOpenRec
   const [queries, setQueries] = useState<PageQuery[]>(() => position?.queries ?? [{}]);
   const [selectedId, setSelectedId] = useState<number | null>(() => position?.selectedId ?? null);
   const [result, setResult] = useState<Result | null>(null);
-  const [reading, setReading] = useState(false);
+  const [readMode, setReadMode] = useState<'task' | 'all' | null>(null);
+  const reading = readMode !== null;
   const [status, setStatus] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const query = queries[queries.length - 1];
   const current = result?.query === query ? result : null;
@@ -89,13 +91,28 @@ export function MenuUnreadRegisterDialog({ section, position, onClose, onOpenRec
     return () => window.removeEventListener(USER_NOTIFICATIONS_EVENT, refreshAfterCardRead);
   }, [section]);
 
-  const markAll = async () => {
+  const markRead = async (mode: 'task' | 'all') => {
     if (!page || readRequestRef.current) return;
     const request = new AbortController();
+    const owner = captureAuthSessionIdentity();
     readRequestRef.current = request;
-    setReading(true);
+    setReadMode(mode);
     setStatus(null);
     try {
+      if (mode === 'task') {
+        if (section !== 'tasks' || !selected) return;
+        const { updatedCount } = await apiService.markTaskAssignmentRead(selected.id);
+        if (!isAuthSessionIdentityCurrent(owner)) return;
+        // Refresh the badge even if the user closed the dialog before the acknowledgement.
+        emitUserNotificationsChanged({ source: 'inbox', reason: 'task-assignment-viewed', taskJournalItemId: selected.id });
+        if (request.signal.aborted) return;
+        const index = page.items.indexOf(selected);
+        setSelectedId(page.items[index + 1]?.id ?? page.items[index - 1]?.id ?? null);
+        setStatus({ type: 'success', text: updatedCount > 0
+          ? 'Уведомление о назначении отмечено прочитанным.'
+          : 'Новых уведомлений о назначении этой задачи больше нет.' });
+        return;
+      }
       await apiService.readMenuUnreadRegister(section, page, request.signal);
       if (request.signal.aborted) return;
       emitUserNotificationsChanged({ source: 'inbox', reason: section === 'messages' ? 'chat-register-read' : 'menu-register-read' });
@@ -103,11 +120,13 @@ export function MenuUnreadRegisterDialog({ section, position, onClose, onOpenRec
       setSelectedId(null);
       setQueries([{}]);
     } catch {
-      if (!request.signal.aborted) setStatus({ type: 'error', text: 'Не удалось отметить список. Обновите его и повторите действие.' });
+      if (!request.signal.aborted && isAuthSessionIdentityCurrent(owner)) setStatus({ type: 'error', text: mode === 'task'
+        ? 'Не удалось отметить задачу прочитанной. Повторите действие или обновите список.'
+        : 'Не удалось отметить список. Обновите его и повторите действие.' });
     } finally {
       if (!request.signal.aborted) {
         readRequestRef.current = null;
-        setReading(false);
+        setReadMode(null);
       }
     }
   };
@@ -180,7 +199,7 @@ export function MenuUnreadRegisterDialog({ section, position, onClose, onOpenRec
                   return (
                     <li key={item.id}>
                       <button type="button" disabled={reading}
-                        onClick={() => hasPreview ? setSelectedId(item.id) : onOpenRecord(section, item.id)}
+                        onClick={() => { setStatus(null); if (hasPreview) setSelectedId(item.id); else onOpenRecord(section, item.id); }}
                         aria-labelledby={titleId} aria-describedby={statusId} aria-pressed={hasPreview ? isSelected : undefined}
                         className={`flex w-full items-center justify-between gap-3 rounded-md border px-3 py-2 text-left text-sm text-slate-800 disabled:opacity-60 ${isSelected
                           ? 'border-slate-400 bg-slate-200'
@@ -195,7 +214,8 @@ export function MenuUnreadRegisterDialog({ section, position, onClose, onOpenRec
                 })}
               </ul>
               {section !== 'messages' && selected ? (
-                <MenuUnreadRecordPreview key={selected.id} section={section} id={selected.id} onOpen={openSelected} disabled={reading} />
+                <MenuUnreadRecordPreview key={selected.id} section={section} id={selected.id} onOpen={openSelected} disabled={reading}
+                  onMarkRead={section === 'tasks' ? () => void markRead('task') : undefined} markingRead={readMode === 'task'} />
               ) : null}
             </div>
           ) : null}
@@ -211,9 +231,9 @@ export function MenuUnreadRegisterDialog({ section, position, onClose, onOpenRec
               Обновить
             </button>
           </div>
-          <button type="button" disabled={!page?.items.length || reading} onClick={() => void markAll()}
+          <button type="button" disabled={!page?.items.length || reading} onClick={() => void markRead('all')}
             className="rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50">
-            {reading ? 'Отмечаем…' : readLabel}
+            {readMode === 'all' ? 'Отмечаем…' : readLabel}
           </button>
         </div>
       </div>

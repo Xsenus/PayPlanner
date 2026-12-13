@@ -709,7 +709,7 @@ describe('TaskJournal', () => {
         settings: { taskCardWindowMode },
       });
 
-      const suggestion = screen.getByTestId('task-automation-suggestion-100');
+      const suggestion = await screen.findByTestId('task-automation-suggestion-100');
       expect(within(suggestion).getByText('При создании задачи')).toBeTruthy();
       expect(within(suggestion).getByText('Администратор')).toBeTruthy();
       expect(within(suggestion).getByText('ответственный не назначен · вы будете исполнителем')).toBeTruthy();
@@ -722,6 +722,8 @@ describe('TaskJournal', () => {
         clientCaseId: 100,
       }, expect.objectContaining({ signal: expect.any(AbortSignal) })));
       expect(await screen.findByRole('heading', { name: 'Определите учёт задачи' })).toBeTruthy();
+      expect(screen.getByText(/Для проверки движения по делу выберите «Внутренняя задача»/)).toBeTruthy();
+      expect(screen.getByRole('button', { name: /^Платная задача/ })).toHaveProperty('disabled', false);
       fireEvent.click(screen.getByRole('button', { name: /^Внутренняя задача/ }));
 
       const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
@@ -787,7 +789,7 @@ describe('TaskJournal', () => {
         settings: { taskCardWindowMode },
       });
 
-      const suggestion = screen.getByTestId('task-automation-suggestion-100');
+      const suggestion = await screen.findByTestId('task-automation-suggestion-100');
       expect(within(suggestion).getByText('не определён')).toBeTruthy();
       apiMock.getTaskBillingContext.mockClear();
       fireEvent.click(screen.getByTestId('task-automation-create-100'));

@@ -173,6 +173,79 @@ describe('InstallmentPlanner integration', () => {
     }));
   });
 
+  it('previews two different monthly sums and saves an editable manual plan with a balancing last payment', async () => {
+    const user = userEvent.setup();
+    const onApplyPlan = vi.fn();
+    const props = {
+      mode: 'invoice' as const, initialTotal: 46200.59, initialStartDate: '2027-01-14',
+      onApplyPlan, onCancel: vi.fn(),
+    };
+    const { unmount } = render(<InstallmentPlanner {...props} />);
+    confirmMock.mockResolvedValue(true);
+    await user.click(screen.getByRole('combobox', { name: /Способ расчёта/ }));
+    await user.click(screen.getByRole('option', { name: 'Дважды в месяц' }));
+    const save = screen.getByRole('button', { name: 'Сохранить' });
+    expect(save).toHaveProperty('disabled', true);
+    expect(screen.getByLabelText('Число месяца для платежа 1')).toHaveProperty('value', '15');
+    expect(screen.getByLabelText('Число месяца для платежа 2')).toHaveProperty('value', '30');
+    await user.type(screen.getByLabelText('Сумма 1'), '11500');
+    await user.type(screen.getByLabelText('Сумма 2'), '10000');
+    expect(screen.getByText('28.02.2027')).toBeTruthy();
+    expect(screen.getByText('15.03.2027')).toBeTruthy();
+    expect(screen.getByRole('row', { name: /15.03.2027.*3 200,59/ })).toBeTruthy();
+    expect(onApplyPlan).not.toHaveBeenCalled();
+    await user.click(save);
+    await waitFor(() => expect(onApplyPlan).toHaveBeenCalledOnce());
+    const plan = onApplyPlan.mock.calls[0][0];
+    expect(plan).toMatchObject({
+      isManual: true, total: 46200.59, toPay: 46200.59, months: 5,
+      items: [
+        { date: '2027-01-15', payment: 11500 },
+        { date: '2027-01-30', payment: 10000 },
+        { date: '2027-02-15', payment: 11500 },
+        { date: '2027-02-28', payment: 10000 },
+        { date: '2027-03-15', payment: 3200.59, balance: 0 },
+      ],
+    });
+    expect(calculateInstallmentMock).not.toHaveBeenCalled();
+    unmount();
+    render(<InstallmentPlanner {...props} initialPlan={plan} />);
+    expect(screen.getByLabelText('Сумма платежа 5')).toHaveProperty('value', '3 200,59');
+    fireEvent.change(screen.getByLabelText('Сумма платежа 2'), { target: { value: '9500' } });
+    expect(screen.getByRole('button', { name: 'Сохранить' })).toHaveProperty('disabled', true);
+    expect(screen.getByLabelText('Сумма платежа 5')).toHaveProperty('value', '3 200,59');
+  });
+
+  it('allows custom days and a manual correction without saving or posting from the calculator', async () => {
+    const user = userEvent.setup();
+    const onSavePayments = vi.fn();
+    render(<InstallmentPlanner mode="calculator" initialTotal={27000} initialStartDate="2026-12-20"
+      canSavePayments={false} clients={[]} onSavePayments={onSavePayments} />);
+    await user.click(screen.getByRole('combobox', { name: /Способ расчёта/ }));
+    await user.click(screen.getByRole('option', { name: 'Дважды в месяц' }));
+    fireEvent.change(screen.getByLabelText('Число месяца для платежа 2'), { target: { value: '25' } });
+    fireEvent.change(screen.getByLabelText('Сумма 1'), { target: { value: '12000' } });
+    fireEvent.change(screen.getByLabelText('Сумма 2'), { target: { value: '9000' } });
+    await user.click(screen.getByRole('button', { name: 'Изменить отдельные платежи' }));
+    expect(screen.getByLabelText('Дата платежа 1', { selector: 'input' })).toHaveProperty('value', '2026-12-25');
+    expect(screen.getByLabelText('Сумма платежа 1')).toHaveProperty('value', '9 000,00');
+    expect(screen.queryByRole('button', { name: 'Сохранить' })).toBeNull();
+    expect(onSavePayments).not.toHaveBeenCalled();
+  });
+
+  it('shows a calendar discrepancy without allowing an automatic overwrite of the stored plan', () => {
+    const initialPlan = {
+      total: 10000, downPayment: 0, annualRate: 0, months: 1, startDate: '2026-11-20', toPay: 10000, overpay: 0,
+      items: [{ sequence: 1, date: '2026-11-20', principal: 9800, payment: 9800, interest: 0, balance: 200 }],
+    };
+    render(<InstallmentPlanner mode="invoice" initialTotal={10000} initialPlan={initialPlan}
+      onApplyPlan={vi.fn()} onCancel={vi.fn()} />);
+    expect(screen.getByRole('alert').textContent).toContain('По графику 9 800,00');
+    expect(screen.getByRole('button', { name: 'Сохранить' })).toHaveProperty('disabled', true);
+    expect(screen.getByLabelText('Сумма счета')).toHaveProperty('value', '10 000,00');
+    expect(calculateInstallmentMock).not.toHaveBeenCalled();
+  });
+
   it('saves exact manual amounts and dates with the invoice, without an automatic calculation', async () => {
     const user = userEvent.setup();
     const onApplyPlan = vi.fn();

@@ -11,6 +11,7 @@ import { refreshRolePermissions } from '../../services/permissionsService';
 import type { Invoice } from '../../types';
 import type { TaskJournalItem } from '../../utils/taskJournalStore';
 import { emitUserNotificationsChanged } from '../../utils/userNotifications';
+import { useMenuUnreadSummary } from '../../hooks/useMenuUnreadSummary';
 import { defaultRestrictedRolePermissions, defaultRolePermissions, type RolePermissions } from '../../types/permissions';
 import {
   PAYMENT_ADVANCE_REVIEW_CHANGED_EVENT,
@@ -42,6 +43,7 @@ vi.mock('../../services/api', () => ({
     getPaymentsV2: vi.fn(),
     getRolePermissions: vi.fn(),
     getMenuUnreadRegister: vi.fn(),
+    getMenuUnreadSummary: vi.fn(),
     readMenuUnreadRegister: vi.fn(),
     getTaskJournalItem: vi.fn(),
     getInvoice: vi.fn(),
@@ -1072,6 +1074,60 @@ describe('Navigation links', () => {
     expect(await screen.findByText('В этом списке больше ничего нет.')).toBeTruthy();
   });
 
+  it('marks only the previewed assignment and refreshes the server count without opening a card', async () => {
+    setFreshNonAdminRole('lawyer');
+    apiMock.getRolePermissions.mockResolvedValue({ ...defaultRestrictedRolePermissions, tasks: { ...lawyerTaskSection, canEdit: false } });
+    const onOpen = vi.fn();
+    function CountedMenu() {
+      const summary = useMenuUnreadSummary(authState.userId, authState.roleId);
+      return <Navigation activeTab="calendar" onTabChange={vi.fn()} onOpenUnreadRecord={onOpen} unreadSummary={summary} />;
+    }
+    const first = { id: 25, title: 'Первая', unreadCount: 1 };
+    const second = { id: 24, title: 'Вторая', unreadCount: 2 };
+    const page = { cutoff: 81, nextBefore: null, invoiceMode: null };
+    apiMock.getMenuUnreadSummary
+      .mockResolvedValueOnce({ notifications: 3, newTasks: 2, unreadMessages: 0 })
+      .mockResolvedValue({ notifications: 1, newTasks: 1, unreadMessages: 0 });
+    apiMock.getMenuUnreadRegister.mockResolvedValueOnce({ ...page, items: [first, second] })
+      .mockResolvedValue({ ...page, items: [first] });
+    apiMock.getTaskJournalItem.mockImplementation(async (id) => previewTask(id, id === 25 ? first.title : second.title, ''));
+    let finish!: (result: { updatedCount: number }) => void;
+    apiMock.markTaskAssignmentRead.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    render(<CountedMenu />);
+    fireEvent.click(await screen.findByRole('button', { name: /Новые задачи: 2/u }));
+    fireEvent.click(await screen.findByRole('button', { name: second.title }));
+    const preview = within(screen.getByRole('region', { name: 'Предпросмотр' }));
+    await preview.findByRole('heading', { name: second.title });
+    fireEvent.click(preview.getByRole('button', { name: 'Прочитано' }));
+    expect(apiMock.markTaskAssignmentRead).toHaveBeenCalledExactlyOnceWith(second.id);
+    expect(screen.getByRole('button', { name: 'Отметить всё прочитанным' })).toHaveProperty('disabled', true);
+    expect(preview.getByRole('button', { name: 'Открыть карточку' })).toHaveProperty('disabled', true);
+    await act(async () => finish({ updatedCount: 2 }));
+    await screen.findByRole('button', { name: /Новые задачи: 1/u });
+    expect((await screen.findByRole('button', { name: first.title })).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.queryByRole('button', { name: second.title })).toBeNull();
+    expect(apiMock.readMenuUnreadRegister).not.toHaveBeenCalled();
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('keeps the selected task on a failed read and reconciles an already read assignment on retry', async () => {
+    apiMock.getMenuUnreadRegister.mockResolvedValueOnce({
+      items: [{ id: 19, title: 'Проверка', unreadCount: 1 }], cutoff: 41, nextBefore: null, invoiceMode: null,
+    }).mockResolvedValue({ items: [], cutoff: 0, nextBefore: null, invoiceMode: null });
+    apiMock.getTaskJournalItem.mockResolvedValue(previewTask(19, 'Проверка', ''));
+    apiMock.markTaskAssignmentRead.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ updatedCount: 0 });
+    render(<Navigation activeTab="calendar" onTabChange={vi.fn()} unreadSummary={{ newTasks: 1, unreadMessages: 0 }} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Новые задачи: 1/u }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Прочитано' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Не удалось отметить задачу прочитанной');
+    expect(apiMock.getMenuUnreadRegister).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: 'Проверка' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'Прочитано' }));
+    await screen.findByText('В этом списке больше ничего нет.');
+    expect(apiMock.markTaskAssignmentRead.mock.calls).toEqual([[19], [19]]);
+    expect(apiMock.readMenuUnreadRegister).not.toHaveBeenCalled();
+  });
+
   it.each(['unreadCreation', 'unopened'] as const)('explains %s and marks the same invoice snapshot across pages', async (invoiceMode) => {
     setFreshNonAdminRole('lawyer');
     apiMock.getRolePermissions.mockResolvedValue({ ...defaultRestrictedRolePermissions, accounts: { ...lawyerWorkSection, canCreate: false, canEdit: false } });
@@ -1090,6 +1146,8 @@ describe('Navigation links', () => {
       unreadSummary={{ newTasks: 0, unreadMessages: 0, newInvoices: 2 }} />);
     await keyboard.click(await screen.findByRole('button', { name: /Новые счета: 2/u }));
     expect(await screen.findByRole('button', { name: 'Счёт №103', description: rowStatus })).toBeTruthy();
+    await screen.findByRole('button', { name: 'Открыть карточку' });
+    expect(screen.queryByRole('button', { name: 'Прочитано' })).toBeNull();
     expect(screen.getByText(viewed ? /Откройте карточку/ : /прочтения последнего уведомления о его создании/)).toBeTruthy();
     expect(screen.getByText(`Кнопка «${action}» действует на все страницы этого списка.`)).toBeTruthy();
     expect(apiMock.readMenuUnreadRegister).not.toHaveBeenCalled();
@@ -1176,6 +1234,7 @@ describe('Navigation links', () => {
     await act(async () => resolveFirst(previewTask(25, 'Первая', 'Запоздалое описание')));
     expect(screen.queryByText('Запоздалое описание')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Открыть карточку' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Прочитано' })).toBeNull();
 
     const secondSignal = apiMock.getTaskJournalItem.mock.calls[1][1]?.signal;
     apiMock.getRolePermissions.mockResolvedValue(defaultRestrictedRolePermissions);

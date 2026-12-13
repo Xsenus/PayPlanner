@@ -818,10 +818,10 @@ function ClientsScreen({ context, onOpenContract, onOpenInvoice, onOpenAct, onOp
     try {
     const approved = await awaitOwnedUiResult(() => confirm({
       title: 'Подтверждение сохранения',
-      description:
-        selectedTableClientIds.length === 1
+      description: (selectedTableClientIds.length === 1
           ? `Сохранить нового ответственного (${selectedResponsibleLabel}) для выбранного клиента?`
-          : `Сохранить нового ответственного (${selectedResponsibleLabel}) для выбранных клиентов: ${selectedTableClientIds.length}?`,
+          : `Сохранить нового ответственного (${selectedResponsibleLabel}) для выбранных клиентов: ${selectedTableClientIds.length}?`)
+        + ' Изменятся только карточки клиентов. Ответственные по делам, задачам и финансовым документам останутся прежними.',
       confirmLabel: 'Сохранить',
       cancelLabel: 'Отмена',
     }), operation.isCurrent);
