@@ -5471,6 +5471,13 @@ public partial class InvoicesController : ControllerBase
             return null;
         }
 
+        if (existingInstallmentPayments.Count == 0 && legacyInstallmentCandidates.Count == 0
+            && existingPaymentRows.Any(row => row.DocumentKind == DocumentKind.Payment
+                && !InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(row) && HasProtectedInstallmentActivity(row)))
+        {
+            return Conflict(new { message = "По счёту уже есть движение вне рассрочки. Сверьте платежи перед созданием графика." });
+        }
+
         var normalizedItems = request.InstallmentPlan.Items
             .Where(item => item is not null)
             .OrderBy(item => item.Sequence)
@@ -5685,7 +5692,7 @@ public partial class InvoicesController : ControllerBase
             SyncPaymentResponsibles(linkedPayment, responsibleIds);
         }
 
-        if (!hasGeneratedInstallments && linkedPayments.Count == 1)
+        if (!hasGeneratedInstallments && linkedPayments.Count == 1 && !HasProtectedInstallmentActivity(linkedPayments[0]))
         {
             SyncSingleLinkedPaymentDueDate(linkedPayments[0], invoicePayment);
         }
@@ -6048,6 +6055,8 @@ public partial class InvoicesController : ControllerBase
             var original = ExtractInstallmentPaymentMetadata(payment.SystemNotes);
             payment.DocumentKind = DocumentKind.Payment;
             payment.SystemNotes = MergeInstallmentMetadataIntoSystemNotes(payment.SystemNotes, plan, item, original);
+            SyncInvoiceClientCasesFromInvoice(payment, invoicePayment);
+            SyncPaymentResponsibles(payment, responsibleIds);
             return;
         }
 

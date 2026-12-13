@@ -1075,6 +1075,9 @@ public class InvoicesControllerCrudTests
         var controller = CreateController(db, isAdmin: true, userId: actorUserId);
         var date = new DateTime(2026, 11, 18);
         var create = CreateRequest("INV-RECEIPT", clientId, date, 50_000m);
+        var previousResponsible = await CreateUserAsync(db, "Former Manager");
+        var newResponsible = await CreateUserAsync(db, "Current Manager");
+        create.ResponsibleIds = [previousResponsible];
         var plan = CreateManualInstallmentPlanRequest();
         if (change is not ("sibling" or "date"))
         {
@@ -1105,6 +1108,7 @@ public class InvoicesControllerCrudTests
         db.ChangeTracker.Clear();
 
         var update = CreateRequest(create.Number, clientId, date, 50_000m);
+        update.ResponsibleIds = [newResponsible];
         var newDueDate = unpaid.PlannedDate.AddDays(5);
         plan.Items[1].Date = newDueDate;
         switch (change)
@@ -1137,6 +1141,9 @@ public class InvoicesControllerCrudTests
         var rows = await LoadInstallmentPaymentsAsync(db, paid.InvoiceId!.Value, dto.Id);
         Assert.Equal(2, rows.Count);
         var preserved = Assert.Single(rows, row => row.Id == paid.Id);
+        var responsible = await db.Set<PaymentResponsible>().AsNoTracking()
+            .SingleAsync(link => link.PaymentId == paid.Id);
+        Assert.Equal(allowed ? newResponsible : previousResponsible, responsible.UserId);
         Assert.Equal(scheduled, preserved.PlannedDate);
         Assert.Equal(paid.Date, preserved.Date);
         Assert.Equal(paid.PaidDate, preserved.PaidDate);
@@ -2580,6 +2587,64 @@ public class InvoicesControllerCrudTests
         var reopened = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
         Assert.Equal(updated.DueDate, reopened.DueDate);
         Assert.Equal(DateTimeKind.Unspecified, reopened.DueDate!.Value.Kind);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task Update_ProtectsRegularReceiptsFromReschedulingAndDoubleBilling(bool full, bool addPlan)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserAsync(db, "Receipt Admin", roleName: "admin");
+        var clientId = await CreateClientAsync(db, "Receipt Client");
+        var controller = CreateController(db, isAdmin: true, userId: actor);
+        var date = new DateTime(2026, 11, 18);
+        var create = CreateRequest("INV-REGULAR-PAID", clientId, date, 50_000m);
+        create.DueDate = date.AddDays(2);
+        var result = await controller.Create(create, default);
+        var dto = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(result.Result).Value);
+        var received = date.AddDays(1);
+        var receipt = new Payment
+        {
+            InvoiceId = dto.InvoiceEntityId,
+            Account = create.Number,
+            AccountDate = date,
+            Date = full ? received : date.AddDays(2),
+            PlannedDate = date.AddDays(2),
+            LastPaymentDate = received,
+            PaidDate = full ? received : null,
+            Amount = 50_000m,
+            PaidAmount = full ? 50_000m : 5_000m,
+            Status = full ? PaymentStatus.Completed : PaymentStatus.Processing,
+            IsPaid = full,
+            Type = PaymentType.Income,
+            ClientId = clientId,
+            DocumentKind = DocumentKind.Payment,
+            Description = "Обычный платёж",
+            CreatedAt = DateTime.UtcNow,
+        };
+        db.Payments.Add(receipt);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var update = CreateRequest(create.Number, clientId, date, receipt.Amount);
+        update.DueDate = date.AddDays(21);
+        if (addPlan) update.InstallmentPlan = CreateManualInstallmentPlanRequest();
+        var changed = await controller.Update(dto.Id, update, default);
+        if (addPlan) Assert.IsType<ConflictObjectResult>(changed.Result);
+        else Assert.IsType<OkObjectResult>(changed.Result);
+        db.ChangeTracker.Clear();
+        var rows = await db.Payments.AsNoTracking().Where(row => row.InvoiceId == dto.InvoiceEntityId).ToListAsync();
+        Assert.Equal(2, rows.Count);
+        var saved = Assert.Single(rows, row => row.Id == receipt.Id);
+        Assert.Equal(receipt.Date, saved.Date);
+        Assert.Equal(receipt.PlannedDate, saved.PlannedDate);
+        Assert.Equal(receipt.LastPaymentDate, saved.LastPaymentDate);
+        Assert.Equal(receipt.PaidDate, saved.PaidDate);
+        Assert.Equal(receipt.PaidAmount, saved.PaidAmount);
+        Assert.Equal(receipt.Status, saved.Status);
+        Assert.Equal(addPlan ? create.DueDate : update.DueDate, Assert.Single(rows, row => row.Id == dto.Id).PlannedDate);
     }
 
     [Fact]

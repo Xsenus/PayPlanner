@@ -145,6 +145,7 @@ vi.mock('../../services/api', () => ({
     getClientsV2: vi.fn().mockResolvedValue({ items: [], total: 0 }),
     getClient: vi.fn().mockResolvedValue(null),
     getInvoices: vi.fn().mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 5 }),
+    getAccountsRegistry: vi.fn(),
     getInvoicesSummary: vi.fn().mockResolvedValue(emptyInvoiceSummary),
     getLegalEntityCaseFinanceSummaries: vi.fn().mockResolvedValue([]),
     getLegalEntities: vi.fn().mockResolvedValue([]),
@@ -453,6 +454,85 @@ describe('LegalEntityModal integration', () => {
       vi.mocked(apiService.createInvoice).mockReset().mockResolvedValue({ id: 82, number: 'PRESERVED-NUMBER' } as Invoice); vi.mocked(apiService.updateInvoice).mockReset().mockResolvedValue({ id: 82 } as Invoice);
       vi.mocked(apiService.createAct).mockReset().mockResolvedValue({ id: 83, number: 'PRESERVED-NUMBER' } as Act); vi.mocked(apiService.updateAct).mockReset().mockResolvedValue({ id: 83 } as Act);
     });
+    describe('invoice payment group', () => {
+      const invoice = { id: 91, invoiceEntityId: 302, legalEntityId: 9, number: 'GROUP-INV', date: '2026-10-31',
+        amount: 700, type: 'Income', status: 'Pending' } as Invoice;
+      const payments = Array.from({ length: 7 }, (_, offset) => ({
+        id: 700 + offset, invoiceId: invoice.invoiceEntityId, legalEntityId: invoice.legalEntityId, type: 'Income',
+        date: '2026-11-04', plannedDate: '2026-11-04', amount: 100, paidAmount: 0, isPaid: false, status: 'Pending',
+      } as Payment));
+      const group = (rows = payments, document = invoice): Awaited<ReturnType<typeof apiService.getAccountsRegistry>> => ({
+        items: [{ invoice: document, payments: rows, acts: [], accountNumber: document.number, groupKey: 'group',
+          totalAmount: 700, type: 'Income', status: 'created', isOverdue: false }],
+        total: 1, page: 1, pageSize: 1, summary: { ...emptyInvoiceSummary, cancelled: { amount: 0, count: 0 } },
+      });
+      const registry = vi.mocked(apiService.getAccountsRegistry);
+      const editor = () => invoiceModalPropsSpy.mock.lastCall![0] as {
+        relatedPayments: Payment[]; paymentsLoading: boolean; paymentsError: string | null;
+        onRetryPayments?: () => Promise<void>; onRefreshRequested: () => Promise<void>;
+      };
+      const openEditor = async () => {
+        fireEvent.click(await screen.findByRole('button', { name: /GROUP-INV/ }));
+        await screen.findByTestId(fixture.invoice);
+      };
+      beforeEach(() => {
+        registry.mockReset().mockResolvedValue(group());
+        vi.mocked(apiService.getInvoices).mockResolvedValue({ items: [invoice], total: 1, page: 1, pageSize: 5 });
+      });
+
+      it.each(['page', 'modal'] as const)('reads the full group on edit and reloads after schedule changes in %s', async mode => {
+        render(<LegalEntityModal {...propsFor(mode)} />);
+        expect(registry).not.toHaveBeenCalled();
+        await openEditor();
+        await waitFor(() => expect(editor().relatedPayments).toEqual(payments));
+        expect(editor().paymentsError).toBeNull();
+        expect(registry).toHaveBeenCalledExactlyOnceWith({ invoiceId: invoice.id, page: 1, pageSize: 1 }, { signal: expect.any(AbortSignal) });
+        const replacement = [{ ...payments[0], paidAmount: 55, lastPaymentDate: '2026-11-02' }];
+        registry.mockResolvedValueOnce(group(replacement));
+        const previous = counts();
+        await act(async () => { await editor().onRefreshRequested(); });
+        expect(editor().relatedPayments).toEqual(replacement);
+        expect(registry).toHaveBeenCalledTimes(2);
+        expect(apiService.getInvoices).toHaveBeenCalledTimes(previous[1] + 1);
+        expect(apiService.getPaymentsV2).toHaveBeenCalledTimes(previous[5] + 1);
+      });
+
+      it('rejects mixed invoice and company data and offers retry before confirming an empty group', async () => {
+        registry.mockResolvedValueOnce(group([], { ...invoice, invoiceEntityId: 999 }))
+          .mockResolvedValueOnce(group([], { ...invoice, legalEntityId: 99 }))
+          .mockResolvedValueOnce(group([{ ...payments[0], invoiceId: 998 }]))
+          .mockResolvedValueOnce(group([]));
+        render(<LegalEntityModal {...propsFor('page')} />);
+        await openEditor();
+        for (let attempt = 0; attempt < 3; attempt++) {
+          await waitFor(() => expect(editor().paymentsError).toContain('Не удалось подтвердить платежи'));
+          expect(editor().relatedPayments).toEqual([]);
+          await act(async () => { await editor().onRetryPayments!(); });
+        }
+        expect(editor().paymentsError).toBeNull();
+        expect(editor().paymentsLoading).toBe(false);
+        expect(editor().relatedPayments).toEqual([]);
+      });
+
+      it('cancels the old read on access loss and ignores a late response and stale retry', async () => {
+        let finish!: (value: ReturnType<typeof group>) => void;
+        registry.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+        const props = propsFor('page');
+        const view = render(<LegalEntityModal {...props} />);
+        await openEditor();
+        const old = editor();
+        expect(old.paymentsLoading).toBe(true);
+        const signal = registry.mock.calls[0][1]!.signal!;
+        view.rerender(<LegalEntityModal {...props} canViewPayments={false} />);
+        expect(signal.aborted).toBe(true);
+        await act(async () => { finish(group()); await old.onRetryPayments!(); });
+        expect(registry).toHaveBeenCalledOnce();
+        expect(editor().onRetryPayments).toBeUndefined();
+        expect(editor().paymentsError).toContain('Недостаточно прав');
+        expect(editor().relatedPayments).toEqual([]);
+      });
+    });
+
     it('related write microtask: login replacement after hook acceptance prevents the parent continuation', async () => {
       const session = documentCopyTestSession(); try {
         vi.mocked(apiService.createCase).mockImplementation(async () => { queueMicrotask(() => queueMicrotask(() => queueMicrotask(() => session.replace('actor')))); return row; });
@@ -1206,6 +1286,7 @@ describe('LegalEntityModal integration', () => {
     vi.mocked(apiService.getMainCompanySettings).mockReset();
     vi.mocked(apiService.getCasesV1).mockReset();
     vi.mocked(apiService.getInvoices).mockReset();
+    vi.mocked(apiService.getAccountsRegistry).mockReset();
     vi.mocked(apiService.getInvoicesSummary).mockReset();
     vi.mocked(apiService.getActs).mockReset();
     vi.mocked(apiService.getActsSummary).mockReset();
