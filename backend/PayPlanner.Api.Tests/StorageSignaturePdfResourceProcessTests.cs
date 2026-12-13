@@ -15,6 +15,23 @@ namespace PayPlanner.Api.Tests;
 
 public sealed partial class StorageStageCapacityServiceTests
 {
+    private static async Task<FileStream> OpenStoppedSnapshotAsync(string path)
+    {
+        // The producer has exited, but Windows may still own the moved PDF handle.
+        // Retry only ERROR_SHARING_VIOLATION. Keep this handle for all assertions.
+        const int sharingViolation = unchecked((int)0x80070020);
+        var elapsed = Stopwatch.StartNew();
+        while (true)
+        {
+            try { return File.OpenRead(path); }
+            catch (IOException error) when (OperatingSystem.IsWindows() && error.HResult == sharingViolation
+                && elapsed.Elapsed < TimeSpan.FromSeconds(5))
+            {
+                await Task.Delay(20);
+            }
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -170,7 +187,7 @@ public sealed partial class StorageStageCapacityServiceTests
                     preservedPath = Path.Combine(snapshotDirectory, "candidate");
                     File.Move(snapshotPath, preservedPath);
                 }
-                await using (var reopened = File.OpenRead(preservedPath))
+                await using (var reopened = await OpenStoppedSnapshotAsync(preservedPath))
                 {
                     Assert.Equal(completed.FileIdentity, StorageStageFileIdentity.Observe(reopened.SafeFileHandle));
                     Assert.Equal(source.LongLength, reopened.Length);
