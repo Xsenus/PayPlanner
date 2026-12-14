@@ -1165,7 +1165,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
         var importedStatus = ResolveStatusFromGoogleSummary(googleEvent.Summary);
         var mayChangeSchedule = importedStartAt.HasValue && task.DueAt != importedStartAt.Value;
         var mayChangeStatus = importedStatus is not null && task.Status != importedStatus;
-        await using var lease = (checkDeadlines && mayChangeSchedule) || (checkCompletion && mayChangeStatus)
+        await using var lease = (checkDeadlines && mayChangeSchedule) || ((checkCompletion || importedStatus == "cancelled") && mayChangeStatus)
             ? await AcquireGoogleDeadlineLeaseAsync(connection.UserId, task.Id, cancellationToken)
             : null;
         var changes = new List<string>();
@@ -1264,6 +1264,8 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
         {
             changes.Add($"Статус: {FormatTaskStatus(task.Status)} → {FormatTaskStatus(importedStatus)}");
             task.Status = importedStatus;
+            if (importedStatus == "cancelled")
+                await TaskBillingDefaults.ApplyAsync(_db, [task], DateTime.UtcNow, cancellationToken);
         }
         var importedTitle = StripStatusPrefix(googleEvent.Summary);
         if (canApplyOtherFields && !string.IsNullOrWhiteSpace(importedTitle) && !string.Equals(task.Title, importedTitle, StringComparison.Ordinal))

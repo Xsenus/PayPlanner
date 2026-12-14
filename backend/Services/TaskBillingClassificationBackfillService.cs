@@ -11,6 +11,10 @@ public static class TaskBillingClassificationBackfillService
         var legacyTasks = await db.TaskJournalItems
             .Where(task => task.ClientBillingClassification == TaskClientBillingClassification.Legacy)
             .ToListAsync(ct);
+        // Event defaults are not retrospective. Never infer a contract for unresolved
+        // hearings or cancellations on restart. Keep the existing control reminder rule.
+        legacyTasks.RemoveAll(task => TaskBillingDefaults.HasRule(task)
+            && !ClientCaseDeadlineTaskSyncService.IsUnclassifiedControlReminder(task));
         if (legacyTasks.Count == 0)
         {
             return 0;

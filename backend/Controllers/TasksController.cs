@@ -610,6 +610,11 @@ public class TasksController : ControllerBase
         {
             return BadRequest(new { message = "Выберите допустимый режим учёта договорных задач." });
         }
+        if (!TaskBillingDefaults.IsValidSetting(request.CourtHearingBillingClassification)
+            || !TaskBillingDefaults.IsValidSetting(request.CancelledTaskBillingClassification))
+        {
+            return BadRequest(new { message = "Для заседаний и отменённых задач укажите платный или внутренний учёт." });
+        }
         var now = DateTime.UtcNow;
         var inactivityDays = Math.Clamp(request.CaseInactivityDays, 1, 365);
         var inactivityLimit = Math.Clamp(request.CaseInactivityLimit, 1, 100);
@@ -774,6 +779,10 @@ public class TasksController : ControllerBase
         }
         if (request.ContractTaskBillingMode is not null)
             await UpsertSystemSettingAsync(ContractTaskBillingModeSettingKey, request.ContractTaskBillingMode, now, ct);
+        if (request.CourtHearingBillingClassification is not null)
+            await UpsertSystemSettingAsync(TaskBillingDefaults.CourtHearingKey, request.CourtHearingBillingClassification, now, ct);
+        if (request.CancelledTaskBillingClassification is not null)
+            await UpsertSystemSettingAsync(TaskBillingDefaults.CancelledKey, request.CancelledTaskBillingClassification, now, ct);
         await UpsertSystemSettingAsync(RestrictExecutorEditingSettingKey, request.RestrictExecutorEditing ? "true" : "false", now, ct);
         if (request.DeadlineChangeReviewerUserId is > 0
             && await TaskDeadlinePolicy.ResolveTaskAccessAsync(_db, request.DeadlineChangeReviewerUserId.Value, ct) is null)
@@ -3898,6 +3907,8 @@ public class TasksController : ControllerBase
 
         AddTaskHistory(entity, access, "Задача создана.");
         AddCancellationHistory(entity, access, cancellation.Reason);
+        if (!request.BillingContractId.HasValue)
+            TaskBillingDefaults.Apply(entity, settings, createdAt);
         if (approvalFallback.Added)
         {
             AddTaskHistory(entity, access, requiresApproval
@@ -4580,6 +4591,7 @@ public class TasksController : ControllerBase
         var previousAssigneeName = entity.AssigneeName;
         var previousContractorPaymentInputs = GetContractorPaymentInputs(entity);
         var changeLabels = BuildTaskChangeLabels(entity, request, binding, participants, nextStatus).ToList();
+        var applyCancellationDefault = becameCancelled && TaskBillingDefaults.IsUndecidedWithoutLinks(entity);
         if (newBindingBilling is not null)
         {
             changeLabels.Add(newBindingBilling.Classification == TaskClientBillingClassification.Billable
@@ -4678,6 +4690,8 @@ public class TasksController : ControllerBase
             AddTaskHistory(entity, access, $"Изменены поля: {string.Join(", ", changeLabels)}.");
         }
         AddCancellationHistory(entity, access, cancellation.Reason);
+        if (applyCancellationDefault)
+            TaskBillingDefaults.Apply(entity, settings, updatedAt);
 
         if (approvalQueueRestarted)
         {
@@ -5001,6 +5015,8 @@ public class TasksController : ControllerBase
                     previousStatus = oldStatus
                 });
             AddCancellationHistory(entity, access, cancellation.Reason);
+            if (becameCancelled)
+                TaskBillingDefaults.Apply(entity, settings, entity.UpdatedAt.Value);
         }
 
         var nextRecurringTask = becameDone
@@ -5245,7 +5261,7 @@ public class TasksController : ControllerBase
             }
             access = await GetTaskAccessAsync(ct);
             if (access is null || (!access.IsAdmin && access.Permission?.CanEdit != true)) return Forbid();
-            if (hasDueAtChange) settings = await GetTaskJournalSettingsAsync(ct);
+            settings = await GetTaskJournalSettingsAsync(ct);
         }
         var entities = await BuildVisibleTasksQuery(access)
             .Where(task => ids.Contains(task.Id))
@@ -5400,7 +5416,11 @@ public class TasksController : ControllerBase
 
             entity.UpdatedAt = now;
             AddTaskHistory(entity, access, $"Массовое изменение: {string.Join(", ", changes)}.");
-            if (becameCancelled) AddCancellationHistory(entity, access, cancellation.Reason);
+            if (becameCancelled)
+            {
+                AddCancellationHistory(entity, access, cancellation.Reason);
+                TaskBillingDefaults.Apply(entity, settings, now);
+            }
             TaskStatusNotificationOutbox? statusNotification = null;
             if (approvalRequested || becameDone)
             {
@@ -7453,6 +7473,8 @@ public class TasksController : ControllerBase
                 item.Key == ApprovalDueDaysSettingKey ||
                 item.Key == TaskCardWindowModeSettingKey ||
                 item.Key == ContractTaskBillingModeSettingKey ||
+                item.Key == TaskBillingDefaults.CourtHearingKey ||
+                item.Key == TaskBillingDefaults.CancelledKey ||
                 item.Key == ApprovalQuickActionModeSettingKey ||
                 item.Key == TaskStickerStylesSettingKey ||
                 item.Key == CaseInactivityAutomationEnabledSettingKey ||
@@ -7536,6 +7558,8 @@ public class TasksController : ControllerBase
             TaskCardWindowMode = NormalizeTaskCardWindowMode(settings.GetValueOrDefault(TaskCardWindowModeSettingKey)),
             ContractTaskBillingMode = settings.GetValueOrDefault(ContractTaskBillingModeSettingKey) == AllowFutureContractClassification
                 ? AllowFutureContractClassification : RetainContractTasks,
+            CourtHearingBillingClassification = TaskBillingDefaults.Read(settings.GetValueOrDefault(TaskBillingDefaults.CourtHearingKey)),
+            CancelledTaskBillingClassification = TaskBillingDefaults.Read(settings.GetValueOrDefault(TaskBillingDefaults.CancelledKey)),
             ApprovalQuickActionMode = NormalizeApprovalQuickActionMode(settings.GetValueOrDefault(ApprovalQuickActionModeSettingKey)),
             CaseInactivityAutomationEnabled = ParseBoolSetting(settings.GetValueOrDefault(CaseInactivityAutomationEnabledSettingKey), true),
             CaseInactivityDays = inactivityDays,

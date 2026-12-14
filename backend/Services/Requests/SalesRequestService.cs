@@ -592,6 +592,7 @@ public sealed class SalesRequestService : ISalesRequestService
             AddEvent(request.Id, SalesRequestEventKinds.TasksForceClosed, request.StatusId, target.Id, userId, $"Закрыто принудительно задач: {foreignOpen.Count}");
         }
 
+        await TaskBillingDefaults.ApplyAsync(_db, openTasks.Where(task => task.Status == "cancelled"), now, ct);
         var fromStatusId = request.StatusId;
         // Дело создаётся только для обращения без привязки к делу и только один раз; ошибка сохранения откатывает и дело.
         if (target.FinalKind == SalesRequestFinalKinds.Success && request.ClientCaseId is null && request.ResultClientCaseId is null)

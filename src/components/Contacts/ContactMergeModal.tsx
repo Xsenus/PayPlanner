@@ -29,6 +29,13 @@ function contactOption(contact: ContactDirectoryItemDto) {
   return `${contact.fullName} · ${kindLabel(contact)} · ${contact.phone ?? contact.phones[0] ?? contact.email ?? contact.emails[0] ?? `#${contact.sourceId}`}`;
 }
 
+const russianPlural = new Intl.PluralRules('ru');
+
+function groupSize(count: number) {
+  const form = russianPlural.select(count);
+  return `${count} ${form === 'one' ? 'запись' : form === 'few' ? 'записи' : 'записей'}`;
+}
+
 export function ContactMergeModal(props: Props) {
   const key = JSON.stringify([props.ownerScope, props.readOwner?.scope, props.enabled, captureAuthSessionIdentity()]);
   return <ContactMergeScreen key={key} {...props} />;
@@ -115,8 +122,7 @@ function ContactMergeScreen({ onClose, onMerged, ownerScope, readOwner, enabled 
 
   const chooseGroup = (group: (typeof groups)[number]) => {
     if (!captureCurrent() || merging || !groups.includes(group)) return;
-    const suggestedPrimary = group.contacts.find((contact) => contact.sourceType !== 'external') ?? group.contacts[0];
-    const suggestedDuplicate = group.contacts.find((contact) => keyOf(contact) !== keyOf(suggestedPrimary))!;
+    const { primary: suggestedPrimary, duplicate: suggestedDuplicate } = group.suggestion;
     setPrimaryKey(keyOf(suggestedPrimary));
     setDuplicateKey(keyOf(suggestedDuplicate));
     setPrimarySearch(suggestedPrimary.fullName);
@@ -185,11 +191,18 @@ function ContactMergeScreen({ onClose, onMerged, ownerScope, readOwner, enabled 
               <h3 className="text-sm font-semibold">Возможные совпадения: {groups.length}</h3>
               <p className="text-xs text-slate-500">Сравниваем телефон, email и ИНН организаций. Перед объединением проверьте обе карточки.</p>
               <div className="mt-2 flex max-h-36 flex-wrap gap-2 overflow-y-auto">
-                {groups.length === 0 ? <span className="text-sm text-slate-500">Совпадений не найдено. Можно выбрать две карточки вручную.</span> : groups.map((group) => (
-                  <button key={group.contacts.map(keyOf).join('|')} type="button" disabled={merging} onClick={() => chooseGroup(group)} className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-left text-xs text-blue-800 hover:bg-blue-100">
-                    {group.contacts[0].fullName} · {group.contacts.length} записи · {group.matches.slice(0, 2).join(', ')}
-                  </button>
-                ))}
+                {groups.length === 0 ? <span className="text-sm text-slate-500">Совпадений не найдено. Можно выбрать две карточки вручную.</span> : groups.map((group) => {
+                  const { primary: main, duplicate: other, matches } = group.suggestion;
+                  const label = (item: ContactDirectoryItemDto) => main.fullName === other.fullName
+                    ? `${item.fullName} (${kindLabel(item)} #${item.sourceId})` : item.fullName;
+                  return (
+                    <button key={`${keyOf(main)}|${keyOf(other)}`} type="button" disabled={merging} onClick={() => chooseGroup(group)}
+                      className="min-w-0 max-w-full rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-left text-xs text-blue-800 [overflow-wrap:anywhere] hover:bg-blue-100">
+                      <span className="block font-semibold">Основная — {label(main)} · Дубль — {label(other)}</span>{' '}
+                      <span>В группе {groupSize(group.contacts.length)} · {matches.join(', ')}</span>
+                    </button>
+                  );
+                })}
               </div>
             </section>
           ) : null}

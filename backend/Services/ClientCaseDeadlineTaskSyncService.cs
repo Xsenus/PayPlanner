@@ -73,6 +73,7 @@ public static class ClientCaseDeadlineTaskSyncService
         }
 
         var taskJournalChanged = false;
+        List<TaskJournalItem> billingEvents = [];
         var assignee = await ResolveAssigneeAsync(db, clientCase, actorUserId, ct);
         var assigneeUserId = assignee?.Id ?? actorUserId;
         var assigneeName = assignee is null ? normalizedActorName : DisplayName(assignee);
@@ -104,6 +105,7 @@ public static class ClientCaseDeadlineTaskSyncService
                         || deadline.Key.StartsWith("appeal-objection-", StringComparison.Ordinal);
                     var isCourtHearing = deadline.TaskType == "courtHearing";
                     activeTask.Status = writReceived || writSubmitted || appealHearingScheduled ? "done" : "cancelled";
+                    if (activeTask.Status == "cancelled") billingEvents.Add(activeTask);
                     activeTask.Result = writReceived
                         ? $"Исполнительный лист получен {clientCase.ExecutiveWritReceivedAt!.Value:dd.MM.yyyy}."
                         : writSubmitted
@@ -224,6 +226,7 @@ public static class ClientCaseDeadlineTaskSyncService
                     normalizedActorName,
                     now);
                 db.TaskJournalItems.Add(task);
+                if (task.Type == "courtHearing") billingEvents.Add(task);
                 existingTasks.Add(task);
                 taskJournalChanged = true;
                 continue;
@@ -271,6 +274,7 @@ public static class ClientCaseDeadlineTaskSyncService
             }
         }
 
+        await TaskBillingDefaults.ApplyAsync(db, billingEvents, now, ct);
         await db.SaveChangesAsync(ct);
         return taskJournalChanged;
     }

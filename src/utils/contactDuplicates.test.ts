@@ -50,6 +50,55 @@ describe('contact duplicate discovery', () => {
     expect(findContactDuplicateGroups(common)).toEqual([]);
   });
 
+  it('retains the whole chain but suggests only neighbours with their own direct evidence', () => {
+    const a = contact(1, 'client', '89991112233');
+    const b = contact(2, 'client', '', 'shared@example.org');
+    const bridge = contact(3, 'external', '79991112233', 'SHARED@example.org');
+    const [group] = findContactDuplicateGroups([a, b, bridge]);
+    expect(group.contacts).toEqual([a, b, bridge]);
+    expect(group.suggestion).toEqual({ primary: a, duplicate: bridge, matches: ['телефон 79991112233'] });
+    expect(findContactDuplicateGroups([bridge, b, a])).toEqual([group]);
+  });
+
+  it('prefers a shared valid INN over multiple weaker matches on another edge', () => {
+    const weaker = { ...company(1, ''), phones: ['79991112233'], emails: ['office@example.org'] };
+    const main = { ...company(3, '9900000120'), sourceType: 'legal' as const, hasFullProfile: true };
+    const bridge = { ...company(2, '9900000120'), phones: weaker.phones, emails: weaker.emails };
+    const [group] = findContactDuplicateGroups([weaker, main, bridge]);
+    expect(group.contacts).toHaveLength(3);
+    expect(group.suggestion).toEqual({ primary: main, duplicate: bridge, matches: ['ИНН'] });
+  });
+
+  it('uses distinct shared evidence, then a deterministic order even for identical names', () => {
+    const first = { ...contact(1, 'client', '79991112233'), fullName: 'Контакт', phones: ['79991112233', '89991112233'] };
+    const second = { ...contact(2, 'client', '79991112233', 'pair@example.org'), fullName: 'Контакт' };
+    const third = { ...second, sourceId: 3 };
+    const [group] = findContactDuplicateGroups([third, first, second]);
+    expect(group.suggestion.primary).toBe(second);
+    expect(group.suggestion.duplicate).toBe(third);
+    expect([...group.suggestion.matches].sort()).toEqual(['email pair@example.org', 'телефон 79991112233']);
+    expect(findContactDuplicateGroups([second, third, first])[0].suggestion).toEqual(group.suggestion);
+  });
+
+  it('counts eligible cards once and never reintroduces an over-limit INN in a smaller phone group', () => {
+    const eligible = Array.from({ length: 20 }, (_, index) => ({
+      ...company(index + 1, '9900000120'), phones: index < 2 ? ['79991112233'] : [],
+    }));
+    const directory = [
+      ...eligible, eligible[0], { ...company(21, '9900000120'), isActive: false },
+      { ...company(22, '9900000120'), auditIsDeleted: true },
+      { ...company(23, '9900000120'), hasFullProfile: true, linkedLegalEntityId: 1 },
+    ];
+    const [atLimit] = findContactDuplicateGroups(directory);
+    expect(atLimit.contacts).toHaveLength(20);
+    expect(atLimit.suggestion.matches).toEqual(['ИНН', 'телефон 79991112233']);
+    const groups = findContactDuplicateGroups([...directory, company(24, '9900000120')]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].contacts).toHaveLength(2);
+    expect(groups[0].suggestion.matches).toEqual(['телефон 79991112233']);
+    expect(groups[0].matches).toEqual(['телефон 79991112233']);
+  });
+
   it('normalizes Russian phone prefixes and connects candidates across all directory sources', () => {
     const groups = findContactDuplicateGroups([
       contact(1, 'client', '8 (919) 810-63-43'),

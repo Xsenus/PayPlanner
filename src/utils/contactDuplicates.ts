@@ -1,8 +1,15 @@
 import type { ContactDirectoryItemDto } from '../services/api';
 
+type ContactDuplicatePair = {
+  primary: ContactDirectoryItemDto;
+  duplicate: ContactDirectoryItemDto;
+  matches: string[];
+};
+
 export type ContactDuplicateGroup = {
   contacts: ContactDirectoryItemDto[];
   matches: string[];
+  suggestion: ContactDuplicatePair;
 };
 
 export function normalizeContactPhone(value: string): string | null {
@@ -32,14 +39,29 @@ function organizationInn(value: string | null | undefined): string | null {
   return valid ? digits : null;
 }
 
+function compareContacts(a: ContactDirectoryItemDto, b: ContactDirectoryItemDto) {
+  return a.fullName.localeCompare(b.fullName, 'ru') || a.sourceType.localeCompare(b.sourceType) || a.sourceId - b.sourceId;
+}
+
+function profileRank(contact: ContactDirectoryItemDto) {
+  if (contact.sourceType !== 'external') return 0;
+  return contact.hasFullProfile ? 1 : 2;
+}
+
+function comparePairs(a: ContactDuplicatePair, b: ContactDuplicatePair) {
+  return Number(b.matches.includes('ИНН')) - Number(a.matches.includes('ИНН'))
+    || b.matches.length - a.matches.length
+    || profileRank(a.primary) - profileRank(b.primary)
+    || compareContacts(a.primary, b.primary) || compareContacts(a.duplicate, b.duplicate);
+}
+
 export function findContactDuplicateGroups(contacts: ContactDirectoryItemDto[]): ContactDuplicateGroup[] {
-  const activeIds = new Set(contacts.filter((contact) => contact.isActive && !contact.auditIsDeleted)
-    .map((contact) => `${contact.sourceType}:${contact.sourceId}`));
-  const active = contacts.filter((contact) => contact.isActive && !contact.auditIsDeleted
-    && !(contact.sourceType === 'external' && (
-      (contact.linkedClientId && activeIds.has(`client:${contact.linkedClientId}`))
-      || (contact.linkedLegalEntityId && activeIds.has(`legal:${contact.linkedLegalEntityId}`))
-    )));
+  const activeByKey = new Map(contacts.filter(contact => contact.isActive && !contact.auditIsDeleted)
+    .map(contact => [`${contact.sourceType}:${contact.sourceId}`, contact]));
+  const active = [...activeByKey.values()].filter(contact => !(contact.sourceType === 'external' && (
+    (contact.linkedClientId && activeByKey.has(`client:${contact.linkedClientId}`))
+    || (contact.linkedLegalEntityId && activeByKey.has(`legal:${contact.linkedLegalEntityId}`))
+  )));
   const parent = active.map((_, index) => index);
   const find = (index: number): number => {
     while (parent[index] !== index) {
@@ -72,30 +94,61 @@ export function findContactDuplicateGroups(contacts: ContactDirectoryItemDto[]):
     });
   });
 
-  for (const indexes of tokens.values()) {
-    if (indexes.length < 2 || indexes.length > 20) continue;
-    const first = indexes[0];
-    indexes.slice(1).forEach((index) => { parent[find(index)] = find(first); });
-  }
-
-  const grouped = new Map<number, ContactDuplicateGroup>();
-  active.forEach((contact, index) => {
-    const root = find(index);
-    const group = grouped.get(root) ?? { contacts: [], matches: [] };
-    group.contacts.push(contact);
-    grouped.set(root, group);
-  });
+  // Apply the limit once across the directory. A common switchboard number
+  // must not become evidence again inside a smaller connected group.
+  const evidence = active.map(() => [] as { indexes: number[]; reason: string }[]);
   for (const [token, indexes] of tokens) {
     if (indexes.length < 2 || indexes.length > 20) continue;
-    const group = grouped.get(find(indexes[0]));
-    if (group) group.matches.push(token.startsWith('organization:inn:') ? 'ИНН' : token.slice(token.indexOf(':') + 1));
+    const reason = token.startsWith('organization:inn:') ? 'ИНН' : token.slice(token.indexOf(':') + 1);
+    const first = indexes[0];
+    for (const index of indexes) {
+      if (index !== first) parent[find(index)] = find(first);
+      evidence[index].push({ indexes, reason });
+    }
   }
 
-  return [...grouped.values()]
-    .filter((group) => group.contacts.length > 1)
-    .map((group) => ({
-      contacts: group.contacts.sort((a, b) => a.fullName.localeCompare(b.fullName, 'ru')),
-      matches: [...new Set(group.matches)].sort(),
-    }))
-    .sort((a, b) => b.contacts.length - a.contacts.length || a.contacts[0].fullName.localeCompare(b.contacts[0].fullName, 'ru'));
+  const grouped = new Map<number, number[]>();
+  evidence.forEach((shared, index) => {
+    if (!shared.length) return;
+    const root = find(index);
+    const members = grouped.get(root) ?? [];
+    members.push(index);
+    grouped.set(root, members);
+  });
+
+  const groups: ContactDuplicateGroup[] = [];
+  for (const members of grouped.values()) {
+    const groupMatches = new Set<string>();
+    let suggestion: ContactDuplicatePair | undefined;
+    for (const index of members) {
+      // Only direct neighbours can be proposed. A chain may connect far more
+      // than 20 cards, so avoid comparing all members of the component.
+      const neighbours = new Map<number, string[]>();
+      for (const { indexes, reason } of evidence[index]) {
+        groupMatches.add(reason);
+        for (const other of indexes) {
+          if (other <= index) continue;
+          const matches = neighbours.get(other) ?? [];
+          matches.push(reason);
+          neighbours.set(other, matches);
+        }
+      }
+      for (const [other, matches] of neighbours) {
+        const left = active[index];
+        const right = active[other];
+        const leftFirst = (profileRank(left) - profileRank(right) || compareContacts(left, right)) < 0;
+        const pair = { primary: leftFirst ? left : right, duplicate: leftFirst ? right : left, matches };
+        if (!suggestion || comparePairs(pair, suggestion) < 0) suggestion = pair;
+      }
+    }
+    if (suggestion) {
+      suggestion.matches.sort((a, b) => Number(b === 'ИНН') - Number(a === 'ИНН') || a.localeCompare(b, 'ru'));
+      groups.push({
+        contacts: members.map(index => active[index]).sort(compareContacts),
+        matches: [...groupMatches].sort(),
+        suggestion,
+      });
+    }
+  }
+  return groups.sort((a, b) => b.contacts.length - a.contacts.length || compareContacts(a.contacts[0], b.contacts[0]));
 }

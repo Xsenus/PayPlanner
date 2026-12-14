@@ -1044,7 +1044,7 @@ class InstalledAndreyTests(unittest.TestCase):
         self.check_case_catalog('1.14.976-2546aa67f', proof.AUDIT_INSTALLED_REVISION, '1.14.977', 8)
 
     def test_installed_977_accepts_only_the_978_seed_and_preserves_all_case_tables(self):
-        self.check_case_catalog('1.14.977', proof.CRM_INSTALLED_REVISION, '1.14.978', 6)
+        self.check_case_catalog('1.14.977', proof.CRM_INSTALLED_REVISION, '1.14.978', 7)
 
     def check_case_catalog(self, installed, revision, version, item_count):
         with self.configure_case_schema(f'deployment-baseline-{installed}-installed.json', revision):

@@ -2330,6 +2330,20 @@ export interface DocumentTemplateVersionDto {
 
 export type ContractTaskBillingMode = 'retainContractTasks' | 'allowFutureClassification';
 
+interface CaseTaskBillingSettings {
+  courtHearingBillingClassification?: 'billable' | 'internal';
+  cancelledTaskBillingClassification?: 'billable' | 'internal';
+}
+
+// An omitted setting leaves the stored rule untouched on older or newer servers.
+function knownCaseTaskBillingSettings<T extends CaseTaskBillingSettings>(settings: T): T {
+  const result = { ...settings };
+  for (const key of ['courtHearingBillingClassification', 'cancelledTaskBillingClassification'] as const) {
+    if (result[key] !== 'billable' && result[key] !== 'internal') delete result[key];
+  }
+  return result;
+}
+
 export interface TaskOverdueEscalationSettings {
   enabled: boolean;
   recipientMode: 'employee' | 'department';
@@ -2358,7 +2372,7 @@ export interface TaskObserverQuery {
   draft: Partial<TaskJournalUpsertPayload>;
 }
 
-export interface TaskJournalSettingsDto {
+export interface TaskJournalSettingsDto extends CaseTaskBillingSettings {
   restrictExecutorEditing: boolean;
   allowExecutorDeadlineChangeRequests: boolean;
   restrictExecutorDeadlineChanges?: boolean;
@@ -2404,6 +2418,15 @@ export interface TaskJournalSettingsDto {
   caseInactivityRunLocalTime?: string;
   caseInactivityScheduleTimeZone?: string;
   stickerStyles: TaskStickerStyles;
+}
+
+export function normalizeTaskJournalSettings(settings: TaskJournalSettingsDto): TaskJournalSettingsDto {
+  return {
+    ...knownCaseTaskBillingSettings(settings),
+    contractTaskBillingMode: settings.contractTaskBillingMode === 'allowFutureClassification'
+      ? 'allowFutureClassification'
+      : 'retainContractTasks',
+  };
 }
 
 /** Параметры серверного списка журнала задач. Все фильтры применяются до пагинации. */
@@ -2532,7 +2555,7 @@ export interface TaskJournalAutomationPreviewDetailsDto {
   items: TaskJournalAutomationPreviewCaseDto[];
 }
 
-export interface UpdateTaskJournalSettingsRequest {
+export interface UpdateTaskJournalSettingsRequest extends CaseTaskBillingSettings {
   restrictExecutorEditing: boolean;
   allowExecutorDeadlineChangeRequests: boolean;
   restrictExecutorDeadlineChanges?: boolean;
@@ -6002,12 +6025,7 @@ export class ApiService {
 
   async getTaskJournalSettings() {
     if (!this.taskJournalSettingsRequest) {
-      const request = this.request<TaskJournalSettingsDto>('/tasks/settings').then((response): TaskJournalSettingsDto => ({
-        ...response,
-        contractTaskBillingMode: response.contractTaskBillingMode === 'allowFutureClassification'
-          ? 'allowFutureClassification'
-          : 'retainContractTasks',
-      }));
+      const request = this.request<TaskJournalSettingsDto>('/tasks/settings').then(normalizeTaskJournalSettings);
       this.taskJournalSettingsRequest = request;
       request.then(
         () => {
@@ -6033,15 +6051,10 @@ export class ApiService {
   async updateTaskJournalSettings(payload: UpdateTaskJournalSettingsRequest): Promise<TaskJournalSettingsDto> {
     const response = await this.request<TaskJournalSettingsDto>('/tasks/settings', {
       method: 'PUT',
-      body: JSON.stringify(payload),
+      body: JSON.stringify(knownCaseTaskBillingSettings(payload)),
     });
     this.taskJournalSettingsRequest = null;
-    return {
-      ...response,
-      contractTaskBillingMode: response.contractTaskBillingMode === 'allowFutureClassification'
-        ? 'allowFutureClassification'
-        : 'retainContractTasks',
-    };
+    return normalizeTaskJournalSettings(response);
   }
 
   async getTaskJournalAutomationDiagnostics() {
