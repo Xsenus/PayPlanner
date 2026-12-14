@@ -540,7 +540,8 @@ public sealed class SalesRequestService : ISalesRequestService
             request.PaidPaymentId = paymentId.Value;
         }
 
-        if (target.FinalKind == SalesRequestFinalKinds.Success && _db.Database.IsNpgsql())
+        // An ordinary transition can cancel tasks too. Serialize it with manual billing decisions.
+        if (_db.Database.IsNpgsql())
         {
             try
             {

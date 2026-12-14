@@ -1,10 +1,10 @@
-## Сверка задач от 13 декабря 2026 года
+## Сверка задач от 14 декабря 2026 года
 
-Классификация автоматической задачи сдвинула пять ссылок в контроллере задач на одну строку. Набор из 230 операций и правила блокировок сохранены.
+После добавления правил учёта обновлены ссылки в контроллере задач и сервисе заявок. Набор из 230 операций сохранён. При смене этапа заявки PostgreSQL блокирует строки задач до проверки открытых задач и автоматической отмены. Если другая операция уже меняет задачу, переход отклоняется с кодом 409.
 
-- `backend/Controllers/TasksController.cs:3688` удерживает задачу при удалении файла.
-- `backend/Controllers/TasksController.cs:5628` и `backend/Controllers/TasksController.cs:5859` защищают задачу и правило договора при изменении расчёта.
-- `backend/Controllers/TasksController.cs:6025` и `backend/Controllers/TasksController.cs:6335` удерживают строки при групповом и одиночном удалении задач.
+- `backend/Controllers/TasksController.cs:3697` удерживает задачу при удалении файла.
+- `backend/Controllers/TasksController.cs:5648` и `backend/Controllers/TasksController.cs:5879` защищают задачу и правило договора при изменении расчёта.
+- `backend/Controllers/TasksController.cs:6045` и `backend/Controllers/TasksController.cs:6355` удерживают строки при групповом и одиночном удалении задач.
 
 ## Сверка объединённой ветки от 12 декабря 2026 года
 
@@ -348,14 +348,14 @@
 - `backend/Services/Notifications/TaskDeadlineReviewerDispatchProcessor.cs:74`
 - `backend/Services/Notifications/TaskStatusNotificationDispatchProcessor.cs:133`
 - `backend/Services/Notifications/TaskStatusNotificationDispatchProcessor.cs:50`
-- `backend/Services/Requests/SalesRequestService.cs:1139`
-- `backend/Services/Requests/SalesRequestService.cs:1151`
-- `backend/Services/Requests/SalesRequestService.cs:1161`
-- `backend/Services/Requests/SalesRequestService.cs:1172`
+- `backend/Services/Requests/SalesRequestService.cs:1141`
+- `backend/Services/Requests/SalesRequestService.cs:1153`
+- `backend/Services/Requests/SalesRequestService.cs:1163`
+- `backend/Services/Requests/SalesRequestService.cs:1174`
 - `backend/Services/Requests/SalesRequestService.cs:340`
 - `backend/Services/Requests/SalesRequestService.cs:432`
-- `backend/Services/Requests/SalesRequestService.cs:647`
-- `backend/Services/Requests/SalesRequestService.cs:908`
+- `backend/Services/Requests/SalesRequestService.cs:649`
+- `backend/Services/Requests/SalesRequestService.cs:910`
 - `backend/Services/SpreadsheetImportService.Rollback.cs:33`
 - `backend/Services/SpreadsheetImportService.Rollback.cs:35`
 - `backend/Services/SpreadsheetImportService.Rollback.cs:43`

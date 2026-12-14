@@ -91,7 +91,7 @@ public sealed class StorageOriginalReadStagingService(IStorageStageCapacityServi
                             // Small writes may remain entirely in the coalescing
                             // buffer. Only the separately confirmed empty boundary
                             // of this same native file can authorize that cleanup.
-                            await VerifiedOriginalReadFile.TryDeleteAsync(path, fileIdentity, 0, StorageStageFileReceipt.EmptySha256);
+                            await TryDeleteEmptyStageAsync(path, fileIdentity);
                         if (ticket is not null)
                         {
                             using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -110,6 +110,21 @@ public sealed class StorageOriginalReadStagingService(IStorageStageCapacityServi
             {
                 if (ticket is not null) await ticket.CloseWriterAsync();
             }
+        }
+    }
+
+    internal static async Task<bool> TryDeleteEmptyStageAsync(string path, string? identity)
+    {
+        if (identity is null) return false;
+        // A short-lived Windows reader may deny DELETE access immediately after close.
+        // Reopen and prove the same empty file on each attempt. ReleaseAsync still
+        // independently requires that the original name has gone.
+        for (var attempt = 0; ; attempt++)
+        {
+            if (await VerifiedOriginalReadFile.TryDeleteAsync(path, identity, 0, StorageStageFileReceipt.EmptySha256))
+                return true;
+            if (!OperatingSystem.IsWindows() || attempt >= 2 || !File.Exists(path)) return false;
+            await Task.Delay(attempt == 0 ? 25 : 100);
         }
     }
 

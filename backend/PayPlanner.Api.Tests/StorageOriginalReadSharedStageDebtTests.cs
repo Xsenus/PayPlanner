@@ -11,6 +11,29 @@ namespace PayPlanner.Api.Tests;
 public sealed partial class StorageStageCapacityServiceTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OriginalReadEmptyCleanupRechecksIdentityAndContentAfterSharingConflict(bool changed)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var f = await CreateWriterFixtureAsync(false);
+        var path = Path.Combine(f.Root, "reader-held.tmp");
+        await File.WriteAllBytesAsync(path, Array.Empty<byte>());
+        Task<bool> cleanup;
+        using (var held = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
+        {
+            var identity = StorageStageFileIdentity.Observe(held.SafeFileHandle);
+            Assert.NotNull(identity);
+            cleanup = StorageOriginalReadStagingService.TryDeleteEmptyStageAsync(path, identity);
+            Assert.False(cleanup.IsCompleted);
+            if (changed) held.WriteByte(7);
+        }
+        Assert.Equal(!changed, await cleanup);
+        Assert.Equal(changed, File.Exists(path));
+        if (changed) Assert.Equal(new byte[] { 7 }, await File.ReadAllBytesAsync(path));
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]
