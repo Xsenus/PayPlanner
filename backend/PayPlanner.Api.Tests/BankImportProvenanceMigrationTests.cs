@@ -293,8 +293,7 @@ public sealed class BankImportProvenanceMigrationTests
     private static async Task SeedLegacyAsync(PaymentContext db)
     {
         var company = new LegalEntity { ShortName = "Синтетическая основная компания" };
-        db.LegalEntities.Add(company);
-        await db.SaveChangesAsync();
+        await HistoricalAuditSeed.InsertAsync(db, company);
         db.SystemSettings.AddRange(
             new SystemSetting { Key = "legalEntities.mainCompanyIds", Value = JsonSerializer.Serialize(new[] { company.Id }) },
             new SystemSetting { Key = "notifications.email.enabled", Value = "false" });

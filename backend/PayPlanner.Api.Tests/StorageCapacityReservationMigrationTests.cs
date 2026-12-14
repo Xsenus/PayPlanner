@@ -47,8 +47,7 @@ public sealed class StorageCapacityReservationMigrationTests
         if (upgrade)
         {
             await db.Database.MigrateAsync("20260928220521_AddTaskFileCaseDocumentLinks");
-            db.Clients.Add(new Client { Name = "Existing capacity migration client" });
-            await db.SaveChangesAsync();
+            await HistoricalAuditSeed.InsertAsync(db, new Client { Name = "Existing capacity migration client" });
         }
         await db.Database.MigrateAsync();
         Assert.Contains("20260929183450_AddStorageCapacityReservations", await db.Database.GetAppliedMigrationsAsync());
@@ -87,8 +86,7 @@ public sealed class StorageCapacityReservationMigrationTests
             if (upgrade)
             {
                 await db.Database.MigrateAsync("20260929080553_AddTaskUploadDiscoveryPrefixIndexPostgres");
-                db.Clients.Add(new Client { Name = "Existing capacity migration client" });
-                await db.SaveChangesAsync();
+                await HistoricalAuditSeed.InsertAsync(db, new Client { Name = "Existing capacity migration client" });
             }
             await db.Database.MigrateAsync();
             Assert.Contains("AddStorageCapacityReservationsPostgres", string.Join(' ', await db.Database.GetAppliedMigrationsAsync()));

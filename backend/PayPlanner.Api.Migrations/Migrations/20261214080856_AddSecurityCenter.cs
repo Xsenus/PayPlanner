@@ -266,7 +266,29 @@ namespace PayPlanner.Api.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
-            throw new NotSupportedException("Security history, device trust and second factors cannot be discarded automatically.");
+            // A rollback is safe only before first use, including session attribution in the audit log.
+            migrationBuilder.Sql("""
+                CREATE TEMP TABLE "SecurityRollbackGuard" ("HasRows" INTEGER NOT NULL CHECK ("HasRows" = 0));
+                INSERT INTO "SecurityRollbackGuard"
+                    SELECT EXISTS (SELECT 1 FROM "SecurityChallenges")
+                        OR EXISTS (SELECT 1 FROM "SecurityDevices")
+                        OR EXISTS (SELECT 1 FROM "SecurityEvents")
+                        OR EXISTS (SELECT 1 FROM "SecurityPolicies")
+                        OR EXISTS (SELECT 1 FROM "SecurityPreferences")
+                        OR EXISTS (SELECT 1 FROM "SecuritySessions")
+                        OR EXISTS (SELECT 1 FROM "SecurityTotps")
+                        OR EXISTS (SELECT 1 FROM "ObjectAuditEvents" WHERE "SessionId" IS NOT NULL);
+                DROP TABLE "SecurityRollbackGuard";
+                """);
+            migrationBuilder.DropIndex(name: "IX_ObjectAuditEvents_SessionId", table: "ObjectAuditEvents");
+            migrationBuilder.Sql("""ALTER TABLE "ObjectAuditEvents" DROP COLUMN "SessionId";""");
+            migrationBuilder.DropTable(name: "SecurityChallenges");
+            migrationBuilder.DropTable(name: "SecurityDevices");
+            migrationBuilder.DropTable(name: "SecurityEvents");
+            migrationBuilder.DropTable(name: "SecurityPolicies");
+            migrationBuilder.DropTable(name: "SecurityPreferences");
+            migrationBuilder.DropTable(name: "SecuritySessions");
+            migrationBuilder.DropTable(name: "SecurityTotps");
         }
     }
 }

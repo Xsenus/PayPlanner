@@ -24,8 +24,7 @@ public sealed class ScopedCancelledInvoiceAdvanceMigrationTests(PostgreSqlMigrat
         await db.Database.MigrateAsync(previous);
         var company = new LegalEntity { ShortName = "Синтетический продавец" };
         var client = new Client { Name = "Синтетический контрагент" };
-        db.AddRange(company, client);
-        await db.SaveChangesAsync();
+        await HistoricalAuditSeed.InsertAsync(db, company, client);
         var original = Entry("historical-advance", null, ClientBalanceDirection.Credit);
         db.Add(original);
         await db.SaveChangesAsync();

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -858,19 +859,31 @@ public partial class NotificationInboxController : ControllerBase
                     || note.Board.Members.Any(member => member.UserId == visibility.UserId)))
             .Select(note => note.Id);
 
-        if (visibility.HasNoAccess)
-        {
-            return query.Where(item =>
-                !item.TaskJournalItemId.HasValue
-                && !item.ObjectId.HasValue
-                && item.ObjectType == string.Empty);
-        }
-
         if (visibility.SeesAllTargets)
         {
             return query.Where(item =>
                 item.ObjectType != "note"
                 || (item.ObjectId.HasValue && visibleNoteIds.Contains(item.ObjectId.Value)));
+        }
+
+        // SecurityAlerts.QueueAsync issues recipient-only warnings with an uppercase
+        // SHA-256 fingerprint and a lowercase GUID. Do not let a linked task or an
+        // empty object type bypass this check for entries in the security namespace.
+        const string securityKey = "^security:[0-9A-F]{64}:[0-9a-f]{32}$";
+        query = query.Where(item =>
+            (item.ObjectType != "system" && !item.EventKey.StartsWith("security:"))
+            || (item.RecipientUserId == visibility.UserId && visibility.UserId > 0
+                && item.ObjectType == "system"
+                && item.Type == UserNotificationTypes.SystemAdminWarning
+                && !item.ObjectId.HasValue && !item.TaskJournalItemId.HasValue && !item.ObserverTaskId.HasValue
+                && item.EventKey.Length == 106 && Regex.IsMatch(item.EventKey, securityKey)));
+
+        if (visibility.HasNoAccess)
+        {
+            return query.Where(item =>
+                !item.TaskJournalItemId.HasValue
+                && !item.ObjectId.HasValue
+                && (item.ObjectType == string.Empty || item.ObjectType == "system"));
         }
 
         var visibleTaskIds = context.TaskJournalItems
@@ -899,7 +912,7 @@ public partial class NotificationInboxController : ControllerBase
         return query.Where(item =>
             (!item.TaskJournalItemId.HasValue
                 && !item.ObjectId.HasValue
-                && item.ObjectType == string.Empty)
+                && (item.ObjectType == string.Empty || item.ObjectType == "system"))
             || (item.TaskJournalItemId.HasValue
                 && visibleTaskIds.Contains(item.TaskJournalItemId.Value))
             || (!item.TaskJournalItemId.HasValue

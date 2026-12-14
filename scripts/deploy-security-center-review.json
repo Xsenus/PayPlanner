@@ -12,12 +12,16 @@
     "backend/Models/ObjectAuditEvent.cs": "bcd009c7a4e1133a14435bab523ecd1dbb778e71d38c12f3f231bb8babf537bd",
     "backend/Models/SecurityRecords.cs": "bd89dac1e0a86bc78f3101182005d63ffff8eb7a8c90e6964d663deb82eba0e1",
     "backend/Models/SecurityTotp.cs": "c2f6944c73ceebde0fff9cb2a7c95e738e80ab7f689f356d1bde23187d182401",
-    "backend/PayPlanner.Api.Migrations/Migrations/20261214080856_AddSecurityCenter.cs": "f15fbcc1a503761ea8741f04a99d81b98cd22ba95c5f6507ab818f771394ba68",
+    "backend/PayPlanner.Api.Migrations/Migrations/20261214080856_AddSecurityCenter.cs": "b1c9ba848c75c00e8e29dfe82c8e25971a0023f75eaa460ecee31d2dbc333938",
     "backend/PayPlanner.Api.Migrations/Migrations/PaymentContextModelSnapshot.cs": "dd82e28cdccf94a7567ba2a7d22f102060217602b56dafef0ac75f892283d25d",
-    "backend/PayPlanner.Api.Migrations/Migrations/PostgreSql/20261214080905_AddSecurityCenterPostgreSql.cs": "b0fef6bcd6e777642c9c7460810f888f265ff8a5ac2b9a1c6d7e7de136e61d32",
+    "backend/PayPlanner.Api.Migrations/Migrations/PostgreSql/20261214080905_AddSecurityCenterPostgreSql.cs": "79216772a2e46573cdedb298bc854133fdb1492023d96fab8e29ae7435a6182c",
     "backend/PayPlanner.Api.Migrations/Migrations/PostgreSql/PostgreSqlPaymentContextModelSnapshot.cs": "a1551f605a8b3cc49fa6dc33f8fc41ad3dd3523e3e6d0a5d749951668c58e979"
   },
   "qualificationRun": 49243446982,
   "qualificationRevision": "2f08a329b27b8fdbca80170feb11c2727a3fa87e",
-  "postgresVersion": "180006"
+  "postgresVersion": "180006",
+  "qualificationBeforeRollbackGuard": {
+    "backend/PayPlanner.Api.Migrations/Migrations/20261214080856_AddSecurityCenter.cs": "f15fbcc1a503761ea8741f04a99d81b98cd22ba95c5f6507ab818f771394ba68",
+    "backend/PayPlanner.Api.Migrations/Migrations/PostgreSql/20261214080905_AddSecurityCenterPostgreSql.cs": "b0fef6bcd6e777642c9c7460810f888f265ff8a5ac2b9a1c6d7e7de136e61d32"
+  }
 }

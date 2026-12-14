@@ -59,20 +59,14 @@ public static class SecurityAlerts
                 "denied" => "Отказ в доступе",
                 _ => "Событие безопасности",
             };
-            // This writes only to the CRM inbox. External delivery requires a separate dispatch.
-            db.UserNotifications.Add(new UserNotification
-            {
-                RecipientUserId = recipient,
-                EventKey = key,
-                CreatedAt = at,
-                Type = UserNotificationTypes.SystemAdminWarning,
-                Tone = "rose",
-                ObjectType = "system",
-                Title = title,
-                BodyPreview = own
+            // Stage in the same transaction as the security event, without external delivery.
+            var alert = new NotificationEventEnvelope(
+                recipient, UserNotificationTypes.SystemAdminWarning, key, title,
+                own
                     ? "Проверьте свои сеансы в разделе безопасности. Завершите незнакомые сеансы."
                     : "Проверьте тревожные события в журнале безопасности.",
-            });
+                "system", null, null, Tone: "rose");
+            NotificationService.StageInboxNotification(db, alert, alert.Type, at);
         }
     }
 }

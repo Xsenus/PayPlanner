@@ -17,8 +17,7 @@ public sealed class CourtDeadlineSourceIdentityMigrationTests
     {
         await using var f = await Fixture.CreateAsync(postgres, upgrade: true);
         var clientCase = OwnedCase("Owned court identity upgrade");
-        f.Db.ClientCases.Add(clientCase);
-        await f.Db.SaveChangesAsync();
+        await HistoricalAuditSeed.InsertAsync(f.Db, clientCase);
         var canonical = "sudrf-act-" + new string('a', 32);
         var legacy = "sudrf-act-" + new string('b', 24);
         var duplicate = "sudrf-act-" + new string('c', 32);
@@ -42,7 +41,8 @@ public sealed class CourtDeadlineSourceIdentityMigrationTests
             await f.Db.SaveChangesAsync();
             await InsertHistoricalDeadlineAsync(f.Db, Deadline(clientCase.Id, row.Item1, document.Id, row.Item4));
         }
-        var otherCase = OwnedCase("Owned foreign court case"); f.Db.ClientCases.Add(otherCase); await f.Db.SaveChangesAsync();
+        var otherCase = OwnedCase("Owned foreign court case");
+        await HistoricalAuditSeed.InsertAsync(f.Db, otherCase);
         var foreignDocument = new ClientCaseDocument
         {
             ClientCaseId = otherCase.Id,

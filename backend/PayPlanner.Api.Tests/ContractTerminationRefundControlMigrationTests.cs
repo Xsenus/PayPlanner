@@ -23,8 +23,9 @@ public sealed class ContractTerminationRefundControlMigrationTests(PostgreSqlMig
             : new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(sqlite!).UsePayPlannerSqliteMigrations().Options);
         var previous = postgres ? "20261201210502_RecordTerminationFinalActSignaturePostgres" : "20261201210454_RecordTerminationFinalActSignature";
         await db.Database.MigrateAsync(previous);
+        await using var seed = HistoricalAuditSeed.Open(db);
         const int actorId = 641;
-        await TerminationEvidenceTestData.EnableCaseAccessAsync(db, actorId);
+        await TerminationEvidenceTestData.EnableCaseAccessAsync(seed, actorId);
         var now = DateTime.UtcNow;
         var refundTask = new TaskJournalItem
         {
@@ -32,8 +33,8 @@ public sealed class ContractTerminationRefundControlMigrationTests(PostgreSqlMig
             AssigneeUserId = actorId,
             DueAt = now.AddDays(10),
         };
-        await TaskMigrationTestData.InsertHistoricalTaskAsync(db, refundTask);
-        var refund = await TerminationRefundTestData.PrepareAsync(db, refundTask, legacyProcess: true);
+        await TaskMigrationTestData.InsertHistoricalTaskAsync(seed, refundTask);
+        var refund = await TerminationRefundTestData.PrepareAsync(seed, refundTask, legacyProcess: true);
         refund.RequestedAtUtc = now;
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO "ContractTerminationRefunds" (

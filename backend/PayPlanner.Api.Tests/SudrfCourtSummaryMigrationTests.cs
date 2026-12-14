@@ -36,14 +36,15 @@ public sealed class SudrfCourtSummaryMigrationTests
             Title = "Тестовое судебное дело",
             Status = ClientCaseStatus.Open,
         };
-        context.ClientCases.Add(clientCase);
-        await context.SaveChangesAsync();
-        context.ClientCaseDocuments.AddRange(
+        await using var seed = HistoricalAuditSeed.Open(context);
+        seed.ClientCases.Add(clientCase);
+        await seed.SaveChangesAsync();
+        seed.ClientCaseDocuments.AddRange(
             CreateDocument(clientCase.Id, "sudrf-act-generated", "sudrf"),
             CreateDocument(clientCase.Id, "manual-act", "manual"),
             CreateDocument(clientCase.Id, "sudrf-other", "sudrf"));
-        await context.SaveChangesAsync();
-        context.ChangeTracker.Clear();
+        await seed.SaveChangesAsync();
+        seed.ChangeTracker.Clear();
         await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"ClientCases\" DROP COLUMN \"CourtRegisteredAt\"");
 
         await context.Database.MigrateAsync();
@@ -130,13 +131,14 @@ public sealed class SudrfCourtSummaryMigrationTests
                     Title = "Тестовое судебное дело",
                     Status = ClientCaseStatus.Open,
                 };
-                context.ClientCases.Add(clientCase);
-                await context.SaveChangesAsync();
-                context.ClientCaseDocuments.AddRange(
+                await using var seed = HistoricalAuditSeed.Open(context);
+                seed.ClientCases.Add(clientCase);
+                await seed.SaveChangesAsync();
+                seed.ClientCaseDocuments.AddRange(
                     CreateDocument(clientCase.Id, "sudrf-act-generated", "sudrf"),
                     CreateDocument(clientCase.Id, "manual-act", "manual"));
-                await context.SaveChangesAsync();
-                context.ChangeTracker.Clear();
+                await seed.SaveChangesAsync();
+                seed.ChangeTracker.Clear();
                 await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"ClientCases\" DROP COLUMN \"CourtRegisteredAt\"");
             }
 

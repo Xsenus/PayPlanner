@@ -27,8 +27,10 @@ public sealed class CaseYandexFolderBindingMigrationTests(PostgreSqlMigratedTemp
         if (upgrade) await migrator.MigrateAsync(migrations.TakeWhile(name => name != folderMigration).Last());
 
         var caseItem = new ClientCase { Client = new Client { Name = "Синтетический клиент" }, Title = "Существующее дело" };
-        db.ClientCases.Add(caseItem);
-        await db.SaveChangesAsync();
+        await using var previousSchema = upgrade ? HistoricalAuditSeed.Open(db) : null;
+        var seed = previousSchema ?? db;
+        seed.ClientCases.Add(caseItem);
+        await seed.SaveChangesAsync();
 
         await migrator.MigrateAsync();
         Assert.Contains(folderMigration, await db.Database.GetAppliedMigrationsAsync());

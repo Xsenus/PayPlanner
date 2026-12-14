@@ -6,7 +6,7 @@ import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createServer as createControlServer } from 'node:http';
 import { prepareSyntheticBrowserUi } from './synthetic-browser-ui.mjs';
-import { closeCaseBrowserSession, createCaseReadLifecycle, createCaseStartupReadTrace, isCaseBoundaryRead, isNativePdfViewerAsset } from './case-retirement-browser-lifecycle.mjs';
+import { closeCaseBrowserSession, createCaseReadLifecycle, createCaseStartupReadTrace, isCaseBoundaryRead, isNativePdfViewerAsset, createSessionActivityCheck } from './case-retirement-browser-lifecycle.mjs';
 import { redactChatBrowserDiagnostic } from './chat-browser-read-lifecycle.mjs';
 
 const api = new URL(process.env.CASE_RETIREMENT_API);
@@ -144,6 +144,7 @@ try {
   phase('scenario');
   await writeFile(scenarioPath, String.raw`async (page) => {
     const settings = ${settings};
+    const isSessionActivity = (${createSessionActivityCheck})(page, settings.api);
     const check = (value, message) => { if (!value) throw new Error(message); };
     const checkpoint = name => page.evaluate(value => { globalThis.__ppFinancialGatePhase = value; }, name);
     await checkpoint('started');
@@ -174,6 +175,7 @@ try {
       if ((${isNativePdfViewerAsset})(request, printingInvoice)) return route.continue();
       if (![settings.api, settings.ui].includes(url.origin)) { outside.push(url.origin); return route.abort(); }
       if (url.origin === settings.api && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())
+        && !isSessionActivity(request)
         && !['/api/auth/login', '/api/user-activity', '/api/user-activity/heartbeat', '/api/notifications/mark-read',
           '/api/v2/cases/' + settings.caseId + '/activity'].includes(url.pathname)) {
         if (openingInvoiceCard && request.method() === 'POST' && url.pathname === '/api/invoices/' + invoiceId + '/viewed') {

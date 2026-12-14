@@ -74,10 +74,21 @@ public sealed class CaseJournalMigrationTests
             ExecutiveWritSubmittedAt = DateTime.UnixEpoch
         };
         var historical = Document(original, "original");
-        db.Add(historical);
-        await db.SaveChangesAsync();
-        db.ChangeTracker.Clear();
+        ObjectAuditEvent created;
+        await using (var seed = HistoricalAuditSeed.Open(db))
+        {
+            Assert.Equal(db.Database.GetMigrations(), seed.Database.GetMigrations());
+            Assert.Null(seed.Model.FindEntityType(typeof(ObjectAuditEvent))!.FindProperty(nameof(ObjectAuditEvent.SessionId)));
+            seed.Add(historical);
+            await seed.SaveChangesAsync();
+            created = await seed.ObjectAuditEvents.AsNoTracking().SingleAsync(item =>
+                item.ObjectType == "client-case" && item.ObjectId == original.Id && item.Action == "Created");
+        }
         await migrator.MigrateAsync();
+        Assert.NotNull(db.Model.FindEntityType(typeof(ObjectAuditEvent))!.FindProperty(nameof(ObjectAuditEvent.SessionId)));
+        var retained = await db.ObjectAuditEvents.AsNoTracking().SingleAsync(item => item.Id == created.Id);
+        Assert.Null(retained.SessionId);
+        Assert.Equivalent(created, retained, strict: true);
         Assert.Contains(current, await db.Database.GetAppliedMigrationsAsync());
         Assert.Empty(await db.Database.GetPendingMigrationsAsync());
         Assert.Empty(await db.CaseJournalEntries.IgnoreQueryFilters().ToArrayAsync());

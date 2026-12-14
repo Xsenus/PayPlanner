@@ -77,8 +77,7 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         var invoice = new Invoice { Number = "SYN-REFUND-DEBIT", Date = now.Date };
         var receipt = Movement(MoneyOperationDirection.Income);
         var debit = Movement(MoneyOperationDirection.Expense);
-        db.AddRange(invoice, receipt, debit);
-        await db.SaveChangesAsync();
+        await HistoricalAuditSeed.InsertAsync(db, invoice, receipt, debit);
         var task = new TaskJournalItem { Title = "Synthetic refund", ObjectName = invoice.Number, DueAt = now.AddDays(1) };
         await TaskMigrationTestData.InsertHistoricalTaskAsync(db, task);
         await db.Database.ExecuteSqlInterpolatedAsync($"""
@@ -135,8 +134,7 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         var now = DateTime.UtcNow;
         var client = new Client { Name = "Legacy balance customer" };
         var company = new LegalEntity { ShortName = "Synthetic seller for credit" };
-        db.AddRange(client, company);
-        await db.SaveChangesAsync();
+        await HistoricalAuditSeed.InsertAsync(db, client, company);
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO "ClientBalanceTransactions" ("ClientId", "Amount", "Type", "Direction", "Description", "CreatedAt")
             VALUES ({client.Id}, {100m}, 'ManualAdjustment', 'Credit', 'legacy', {now})
@@ -193,19 +191,21 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         var date = new DateTime(2026, 6, 1);
         var now = DateTime.UnixEpoch.AddDays(1);
         var contract = new Contract { Number = "SYN-ACCRUAL-CONTRACT", Date = date, Status = ContractStatus.Concluded };
-        db.Add(contract);
-        await db.SaveChangesAsync();
-        var document = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
-        var clientCase = await db.ClientCases.SingleAsync(item => item.Id == document.ClientCaseId);
+        await using var previousSchema = upgrade ? HistoricalAuditSeed.Open(db) : null;
+        var seed = previousSchema ?? db;
+        seed.Add(contract);
+        await seed.SaveChangesAsync();
+        var document = await TerminationEvidenceTestData.AddDocumentAsync(seed, contract.Id);
+        var clientCase = await seed.ClientCases.SingleAsync(item => item.Id == document.ClientCaseId);
         clientCase.FeeAmount = 101_250.25m;
         clientCase.CreatedAt = DateTime.SpecifyKind(date, DateTimeKind.Utc);
         if (upgrade)
         {
             var company = new LegalEntity { ShortName = "Synthetic client company", FullName = "Synthetic client company" };
-            db.Add(company);
+            seed.Add(company);
             clientCase.ClientId = null;
             clientCase.LegalEntity = company;
-            await db.SaveChangesAsync();
+            await seed.SaveChangesAsync();
         }
         var draft = new ContractTerminationProcess
         {
@@ -219,8 +219,8 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
             CreatedAtUtc = now,
             UpdatedAtUtc = now,
         };
-        if (upgrade) await TerminationEvidenceTestData.InsertLegacyProcessAsync(db, draft);
-        else db.Add(draft);
+        if (upgrade) await TerminationEvidenceTestData.InsertLegacyProcessAsync(seed, draft);
+        else seed.Add(draft);
         var installmentInvoice = new Invoice { Number = "SYN-INSTALLMENT", Date = date };
         var ordinaryInvoice = new Invoice { Number = "SYN-ORDINARY", Date = date };
         var representative = Source(installmentInvoice, DocumentKind.Invoice, 100_000m, 35_000m);
@@ -230,7 +230,7 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
         var second = Source(installmentInvoice, DocumentKind.Payment, upgrade ? 50_000m : 60_000m, 30_000m);
         var unpaidInstallments = first.Amount - first.PaidAmount + second.Amount - second.PaidAmount;
         var ordinary = Source(ordinaryInvoice, DocumentKind.Invoice, 1_250.25m, 375.13m);
-        db.AddRange(representative, first, second, ordinary);
+        seed.AddRange(representative, first, second, ordinary);
         if (upgrade)
         {
             var receipt = Source(ordinaryInvoice, DocumentKind.Payment, 375.13m, 375.13m);
@@ -238,10 +238,10 @@ public sealed class InvoiceAccrualReversalMigrationTests(PostgreSqlMigratedTempl
             receipt.SystemNotes = string.Empty;
             var cancelled = Source(installmentInvoice, DocumentKind.Payment, 10_000m, 0m);
             cancelled.Status = PaymentStatus.Cancelled;
-            db.AddRange(receipt, cancelled);
+            seed.AddRange(receipt, cancelled);
         }
-        await db.SaveChangesAsync();
-        db.ChangeTracker.Clear();
+        await seed.SaveChangesAsync();
+        seed.ChangeTracker.Clear();
         if (upgrade) await db.Database.MigrateAsync();
         Assert.False(db.Database.HasPendingModelChanges());
         Assert.Empty(await db.InvoiceAccrualReversals.ToArrayAsync());

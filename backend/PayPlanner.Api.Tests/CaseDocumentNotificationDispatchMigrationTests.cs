@@ -81,8 +81,7 @@ public sealed class CaseDocumentNotificationDispatchMigrationTests
                 Title = "До обновления",
                 BodyPreview = "Синтетическое событие"
             };
-            db.Users.Add(old.RecipientUser);
-            await db.SaveChangesAsync();
+            await HistoricalAuditSeed.InsertAsync(db, old.RecipientUser);
             // Insert the historical row before the observer subscription column exists.
             await db.Database.ExecuteSqlInterpolatedAsync($"""
                 INSERT INTO "UserNotifications" ("RecipientUserId", "Type", "EventKey", "Title", "BodyPreview",

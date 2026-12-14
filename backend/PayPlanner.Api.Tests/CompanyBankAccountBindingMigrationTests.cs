@@ -60,9 +60,10 @@ public sealed class CompanyBankAccountBindingMigrationTests
         if (upgrade)
         {
             await db.Database.MigrateAsync(previous);
-            fixture = await SeedHistoryAsync(db);
-            historical = await HistoryAsync(db);
-            db.ChangeTracker.Clear();
+            await using var seed = HistoricalAuditSeed.Open(db);
+            fixture = await SeedHistoryAsync(seed);
+            historical = await HistoryAsync(seed);
+            seed.ChangeTracker.Clear();
         }
         await db.Database.MigrateAsync();
         Assert.Contains(current, await db.Database.GetAppliedMigrationsAsync());
