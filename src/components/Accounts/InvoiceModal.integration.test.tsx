@@ -22,7 +22,7 @@ import type {
 } from '../../types';
 import type { BaseDictItem } from '../../types/dictionaries';
 import { apiService, type PagedResult } from '../../services/api';
-import { createPinInvoice } from '../../utils/pinInvoice';
+import { createPinInvoice, savePinInvoiceMode } from '../../utils/pinInvoice';
 import type { User as PinUser } from '../../services/authService';
 import { storeInvoiceEditorDraft, type InvoiceEditorDraftState } from '../../utils/invoiceEditorBridge';
 import { defaultRolePermissions, type RolePermissions } from '../../types/permissions';
@@ -784,6 +784,19 @@ describe('InvoiceModal integration', () => {
         expect(pinInvoice.capture(actor, rules)).toBeUndefined();
         pinInvoice.confirm(saved, actor, rules);
         expect(pinInvoice.take(actor)).toBeNull();
+        // Another tab discards, then re-enables recovery before the storage event or unlock arrives.
+        expect(savePinInvoiceMode(actor.id, 'memory')).toBe(true);
+        pinInvoice.confirm(saved, actor, rules);
+        expect(pinInvoice.take(actor)).toBeNull();
+        const newer = pinInvoice.capture(actor, rules);
+        expect(newer).toBeDefined();
+        pinInvoice.confirm(newer, actor, rules);
+        expect(savePinInvoiceMode(actor.id, 'discard')).toBe(true);
+        expect(savePinInvoiceMode(actor.id, 'memory')).toBe(true);
+        expect(pinInvoice.take(actor)).toBeNull();
+        const fresh = pinInvoice.capture(actor, rules);
+        pinInvoice.confirm(fresh, actor, rules);
+        expect(pinInvoice.take(actor)).toBe(fresh?.snapshot.draft);
         localStorage.setItem(key, 'invalid-mode');
         expect(pinInvoice.capture(actor, rules)).toBeUndefined();
       } finally {
@@ -795,6 +808,8 @@ describe('InvoiceModal integration', () => {
       pinInvoice.confirm(saved, actor, { ...rules, sessionId: 'replacement' });
       expect(pinInvoice.take(actor)).toBeNull();
       pinInvoice.confirm(saved, { ...actor, id: 8 }, { ...rules, userId: 8 });
+      expect(pinInvoice.take(actor)).toBeNull();
+      pinInvoice.confirm(saved, { ...actor, role: { ...actor.role, id: 99 } }, rules);
       expect(pinInvoice.take(actor)).toBeNull();
       pinInvoice.confirm(saved, { ...actor, companyIds: [81] }, rules);
       expect(pinInvoice.take(actor)).toBeNull();

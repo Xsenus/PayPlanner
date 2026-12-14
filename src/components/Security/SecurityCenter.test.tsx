@@ -120,7 +120,8 @@ describe('personal security', () => {
       expect(localStorage.getItem(key)).toBe('discard');
       expect(discard.checked).toBe(true);
       fireEvent.click(keep);
-      expect(localStorage.getItem(key)).toBe('memory');
+      expect(localStorage.getItem(key)).toMatch(/^memory:[0-9a-f-]{36}$/i);
+      expect(keep.checked).toBe(true);
       expect(localStorage.getItem(foreign)).toBe('discard');
       localStorage.setItem(key, 'discard');
       fireEvent(window, new StorageEvent('storage', { key, newValue: 'discard' }));

@@ -147,6 +147,31 @@ public sealed class SecurityPersonalTests : IAsyncLifetime
         return response.StatusCode;
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task EffectiveTimeZoneChangeEndsOnlySessionsWithLocalTimeRules(bool restrict, bool daily)
+    {
+        Assert.Equal(HttpStatusCode.OK, await Configure(Personal with { DailyReauth = daily, RestrictHours = restrict }));
+        Assert.Equal(HttpStatusCode.NoContent, await SendPin("pin"));
+        const string path = "/api/user-settings/profile.timeZoneId";
+        // A delayed default and an unchanged explicit setting must preserve the current session.
+        using var ignored = await _client.PutAsJsonAsync(path + "/initialize", new { value = "Asia/Irkutsk" });
+        Assert.Equal(HttpStatusCode.OK, ignored.StatusCode);
+        using var same = await _client.PutAsJsonAsync(path, new { value = "Asia/Novosibirsk" });
+        Assert.Equal(HttpStatusCode.OK, same.StatusCode);
+        Assert.Null((await SessionAsync()).EndedAt);
+        using var changed = await _client.PutAsJsonAsync(path, new { value = "Asia/Irkutsk" });
+        Assert.Equal(HttpStatusCode.OK, changed.StatusCode);
+        var session = await SessionAsync();
+        Assert.Equal(restrict || daily ? Start : (DateTime?)null, session.EndedAt);
+        using var state = await _client.GetAsync("me");
+        Assert.Equal(restrict || daily ? HttpStatusCode.Unauthorized : HttpStatusCode.OK, state.StatusCode);
+        _clock.Now = Start.AddMinutes(6);
+        Assert.Equal(restrict || daily ? HttpStatusCode.Unauthorized : HttpStatusCode.OK, await SendPin("unlock"));
+    }
+
     [Fact]
     public async Task BackgroundReadsDoNotRenewSessionAndActivityOnlyExtendsUnexpiredIdleDeadline()
     {

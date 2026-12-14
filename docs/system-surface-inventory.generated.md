@@ -470,7 +470,7 @@
 | POST | api/user-activity/admin/compact | UserActivityController.CompactAsync | изменение данных, чувствительные данные или операция | backend/Controllers/UserActivityController.cs:474 |
 | PUT | api/user-activity/admin/settings | UserActivityController.UpdateSettingsAsync | изменение данных, чувствительные данные или операция | backend/Controllers/UserActivityController.cs:457 |
 | DELETE | api/user-activity/cleanup | UserActivityController.DeleteAllAsync | изменение данных, чувствительные данные или операция | backend/Controllers/UserActivityController.cs:487 |
-| PUT | api/user-settings/users/{userId:int}/{key} | UserSettingsController.UpsertForUser | изменение данных, чувствительные данные или операция | backend/Controllers/UserSettingsController.cs:94 |
+| PUT | api/user-settings/users/{userId:int}/{key} | UserSettingsController.UpsertForUser | изменение данных, чувствительные данные или операция | backend/Controllers/UserSettingsController.cs:102 |
 | POST | api/users | UsersController.CreateUser | изменение данных, чувствительные данные или операция | backend/Controllers/UsersController.cs:54 |
 | DELETE | api/users/{id:int} | UsersController.DeleteUser | изменение данных, чувствительные данные или операция | backend/Controllers/UsersController.cs:78 |
 | PUT | api/users/{id:int} | UsersController.UpdateUser | изменение данных, чувствительные данные или операция | backend/Controllers/UsersController.cs:231 |
@@ -1504,11 +1504,11 @@
 | POST | api/users/{id:int}/reject | UsersController | RejectUser | backend/Controllers/UsersController.cs:178 | [Authorize(Policy = "Admin")] | нет | нет |
 | POST | api/users/merge | UsersController | MergeUsers | backend/Controllers/UsersController.cs:212 | [Authorize(Policy = "Admin")] | нет | нет |
 | PUT | api/users/{id:int} | UsersController | UpdateUser | backend/Controllers/UsersController.cs:231 | [Authorize(Policy = "Admin")] | нет | нет |
-| GET | api/user-settings/{key} | UserSettingsController | Get | backend/Controllers/UserSettingsController.cs:47 | [Authorize] | да | docs/development-2026-10-16-audit-write-budget.md, docs/shared-status-timezone-checkpoint-2026-11-02.md |
-| PUT | api/user-settings/{key} | UserSettingsController | Upsert | backend/Controllers/UserSettingsController.cs:63 | [Authorize] | да | docs/shared-status-timezone-checkpoint-2026-11-02.md |
-| PUT | api/user-settings/{key}/initialize | UserSettingsController | Initialize | backend/Controllers/UserSettingsController.cs:72 | [Authorize] | да | docs/shared-status-timezone-checkpoint-2026-11-02.md |
-| GET | api/user-settings/users/{userId:int}/{key} | UserSettingsController | GetForUser | backend/Controllers/UserSettingsController.cs:80 | [Authorize]; [Authorize(Policy = "Admin")] | да | нет |
-| PUT | api/user-settings/users/{userId:int}/{key} | UserSettingsController | UpsertForUser | backend/Controllers/UserSettingsController.cs:94 | [Authorize]; [Authorize(Policy = "Admin")] | нет | нет |
+| GET | api/user-settings/{key} | UserSettingsController | Get | backend/Controllers/UserSettingsController.cs:55 | [Authorize] | да | docs/development-2026-10-16-audit-write-budget.md, docs/shared-status-timezone-checkpoint-2026-11-02.md |
+| PUT | api/user-settings/{key} | UserSettingsController | Upsert | backend/Controllers/UserSettingsController.cs:71 | [Authorize] | да | docs/shared-status-timezone-checkpoint-2026-11-02.md |
+| PUT | api/user-settings/{key}/initialize | UserSettingsController | Initialize | backend/Controllers/UserSettingsController.cs:80 | [Authorize] | да | docs/shared-status-timezone-checkpoint-2026-11-02.md |
+| GET | api/user-settings/users/{userId:int}/{key} | UserSettingsController | GetForUser | backend/Controllers/UserSettingsController.cs:88 | [Authorize]; [Authorize(Policy = "Admin")] | да | нет |
+| PUT | api/user-settings/users/{userId:int}/{key} | UserSettingsController | UpsertForUser | backend/Controllers/UserSettingsController.cs:102 | [Authorize]; [Authorize(Policy = "Admin")] | нет | нет |
 | GET | api/v1/cases | CasesV1Controller | Get | backend/Controllers/V1/CasesV1Controller.cs:20 | [Authorize] | да | docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/full-project-audit-2026-06-10.md, docs/unpushed-changes-map-2026-10-03.md |
 | GET | api/v1/cases/{id:int} | CasesV1Controller | GetById | backend/Controllers/V1/CasesV1Controller.cs:46 | [Authorize] | да | docs/company-reference-ownership-checkpoint-2026-11-01.md |
 | POST | api/v1/cases | CasesV1Controller | Create | backend/Controllers/V1/CasesV1Controller.cs:63 | [Authorize] | да | docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/full-project-audit-2026-06-10.md |

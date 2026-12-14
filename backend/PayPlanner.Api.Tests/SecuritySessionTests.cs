@@ -98,6 +98,36 @@ public sealed class SecuritySessionTests : IAsyncLifetime
     private Task<LoginResponse?> Login(int id = 42) => _auth.LoginAsync($"{id}@example.test", "test password", Ct);
 
     [Fact]
+    public async Task ChangedZoneRequiresNewLoginAndUsesInclusiveStartAndExclusiveEnd()
+    {
+        // 08:00 UTC is 11:00 in the default zone, exactly 15:00 in Novosibirsk.
+        var old = Id(await Login());
+        var ctl = Context('A', old);
+        Assert.IsType<OkObjectResult>(await ctl.Configure(new(5, false, true, true, false, false, true, 8, 15), Ct));
+        Assert.IsType<NoContentResult>(await ctl.ChangePin(new("042718"), Ct));
+        var settings = new UserSettingsController(_db, _clock) { ControllerContext = ctl.ControllerContext };
+        var changed = await settings.Initialize(CalendarTimeZoneHelper.UserTimeZoneSettingKey, new() { Value = "Asia/Novosibirsk" });
+        Assert.IsType<OkObjectResult>(changed.Result);
+        Context('A', old);
+        Assert.False(await Valid());
+        Context('A');
+        await Assert.ThrowsAsync<SignInDeniedException>(() => Login());
+        _clock.Now = new DateTimeOffset(2026, 12, 15, 0, 59, 59, TimeSpan.Zero);
+        Context('A');
+        await Assert.ThrowsAsync<SignInDeniedException>(() => Login());
+        _clock.Now = _clock.Now.AddSeconds(1);
+        Context('A');
+        var current = Id(await Login());
+        Assert.NotEqual(old, current);
+        Context('A', current);
+        Assert.True(await Valid());
+        var prior = Context('A', old);
+        Assert.False(await Valid());
+        Assert.IsType<UnauthorizedResult>(await prior.Unlock(new("042718"), Ct));
+        Assert.Null(await _auth.RefreshSessionAsync(42, 0, Ct));
+    }
+
+    [Fact]
     public async Task LoginRefreshTargetedRevocationAndGlobalLogoutAreDifferentOperations()
     {
         var sid = Id(await Login());

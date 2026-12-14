@@ -1,3 +1,4 @@
+import { createClientRequestId } from './clientRequestId';
 import type { User } from '../services/authService';
 import type { InvoiceEditorDraftState } from './invoiceEditorBridge';
 
@@ -5,19 +6,28 @@ export type PinInvoiceMode = 'memory' | 'discard';
 
 export const pinInvoiceKey = (userId: number) => `pp.invoice-pin-mode.v1.${userId}`;
 
-export function readPinInvoiceMode(userId: number): PinInvoiceMode | null {
+function readChoice(userId: number): { mode: PinInvoiceMode; version: string } | null {
   if (!Number.isSafeInteger(userId) || userId <= 0) return null;
   try {
     const value = window.localStorage.getItem(pinInvoiceKey(userId));
-    return value === null || value === 'memory' ? 'memory' : 'discard';
+    if (value === null || value === 'memory') return { mode: 'memory', version: 'memory' };
+    if (/^memory:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value)) return { mode: 'memory', version: value };
+    return { mode: 'discard', version: 'discard' };
   } catch { return null; }
+}
+
+export function readPinInvoiceMode(userId: number): PinInvoiceMode | null {
+  return readChoice(userId)?.mode ?? null;
 }
 
 export function savePinInvoiceMode(userId: number, value: PinInvoiceMode): boolean {
   if (!Number.isSafeInteger(userId) || userId <= 0 || (value !== 'memory' && value !== 'discard')) return false;
   try {
-    window.localStorage.setItem(pinInvoiceKey(userId), value);
-    return window.localStorage.getItem(pinInvoiceKey(userId)) === value;
+    // A tab can miss a discard followed immediately by re-enabling recovery.
+    // Rotate the preference version in the same write. It contains no draft or session data.
+    const stored = value === 'memory' ? `memory:${createClientRequestId()}` : value;
+    window.localStorage.setItem(pinInvoiceKey(userId), stored);
+    return window.localStorage.getItem(pinInvoiceKey(userId)) === stored;
   } catch { return false; }
 }
 
@@ -30,8 +40,14 @@ interface InvoiceSnapshot {
 }
 
 export interface SuspendedInvoice extends Session {
+  version: string;
   access: string;
   snapshot: InvoiceSnapshot;
+}
+
+export function isCurrentPinInvoice(saved: SuspendedInvoice) {
+  const choice = readChoice(saved.userId);
+  return choice?.mode === 'memory' && choice.version === saved.version;
 }
 
 function access(user: User) {
@@ -57,22 +73,23 @@ export function createPinInvoice() {
     },
     capture(user: User | null, rules: Session): SuspendedInvoice | undefined {
       if (!user || user.id !== rules.userId || !rules.sessionId || !user.isActive || !user.isApproved) return;
-      if (readPinInvoiceMode(user.id) !== 'memory' || (editor && editor.id !== user.id)) return;
+      const choice = readChoice(user.id);
+      if (choice?.mode !== 'memory' || (editor && editor.id !== user.id)) return;
       const scope = access(user);
-      if (!editor && available?.sessionId === rules.sessionId && available.access === scope) return available;
+      if (!editor && available?.sessionId === rules.sessionId && available.access === scope && available.version === choice.version) return available;
       const snapshot = editor?.read();
-      if (snapshot) return { userId: user.id, sessionId: rules.sessionId, access: scope, snapshot };
+      if (snapshot) return { userId: user.id, sessionId: rules.sessionId, version: choice.version, access: scope, snapshot };
     },
     confirm(saved: SuspendedInvoice | undefined, user: User, rules: Session) {
       available = saved && user.id === rules.userId && saved.userId === user.id && saved.sessionId === rules.sessionId
-        && user.isActive && user.isApproved && readPinInvoiceMode(user.id) === 'memory'
+        && user.isActive && user.isApproved && isCurrentPinInvoice(saved)
         && saved.access === access(user) ? saved : null;
     },
     take(user: User | null) {
       const saved = available;
       available = null;
       if (!user || !saved || saved.userId !== user.id || saved.access !== access(user)
-        || readPinInvoiceMode(user.id) !== 'memory') return null;
+        || !user.isActive || !user.isApproved || !isCurrentPinInvoice(saved)) return null;
       const { draft, ...origin } = saved.snapshot;
       baseline.set(draft, origin);
       return draft;

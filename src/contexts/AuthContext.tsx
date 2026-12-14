@@ -4,7 +4,7 @@ import { authService, captureAuthSessionIdentity, isAuthSessionIdentityCurrent, 
 import { dueLock, readSessionRules, sessionDenied, watchSession, type SessionLockReason, type SessionRules } from '../components/Auth/sessionSecurity';
 import { AUTH_SESSION_EXPIRED_EVENT, apiService } from '../services/api';
 import { API_BASE_URL } from '../services/apiBaseUrl';
-import { createPinInvoice, readPinInvoiceMode, type PinInvoice, type SuspendedInvoice } from '../utils/pinInvoice';
+import { createPinInvoice, isCurrentPinInvoice, type PinInvoice, type SuspendedInvoice } from '../utils/pinInvoice';
 import { bindPaymentCreateOwner } from '../services/paymentCreateAttempts';
 import {
   activateOfflineCalendarUser,
@@ -253,7 +253,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     };
     const handleStorage = () => {
       const pin = pendingPin.current;
-      if (pin?.invoice && readPinInvoiceMode(pin.rules.userId) !== 'memory') pin.invoice = undefined;
+      if (pin?.invoice && !isCurrentPinInvoice(pin.invoice)) pin.invoice = undefined;
       if ((activeSession.current && !isAuthSessionIdentityCurrent(activeSession.current))
         || (pendingPin.current && pendingPin.current.credential.epoch !== getAuthOperationEpoch())
         || (challengeRef.current && challengeRef.current.epoch !== getAuthOperationEpoch())) lock('replaced');

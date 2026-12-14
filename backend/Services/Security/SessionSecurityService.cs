@@ -89,7 +89,10 @@ public sealed class SessionSecurityService(
     public async Task<SecurityPolicy> Policy(CancellationToken ct)
         => await db.SecurityPolicies.FindAsync([1], ct) ?? new SecurityPolicy();
 
-    public async Task<bool> LockUser(int id, CancellationToken ct, int? version = null)
+    public Task<bool> LockUser(int id, CancellationToken ct, int? version = null)
+        => LockAccount(db, id, ct, version);
+
+    internal static async Task<bool> LockAccount(PaymentContext db, int id, CancellationToken ct, int? version = null)
     {
         // Serialize account transitions against logout, policy edits and concurrent logins.
         var users = db.Users.Where(u => u.Id == id);
@@ -141,8 +144,11 @@ public sealed class SessionSecurityService(
     }
 
     public Task<int> EndOthers(int userId, string? keepId, string reason, CancellationToken ct, string? device = null)
+        => EndSessions(db, userId, keepId, reason, Now, ct, device);
+
+    internal static Task<int> EndSessions(PaymentContext db, int userId, string? keepId, string reason,
+        DateTime now, CancellationToken ct, string? device = null)
     {
-        var now = Now;
         var rows = db.SecuritySessions.Where(s => s.UserId == userId && s.EndedAt == null && s.Id != keepId && s.ExpiresAt > now);
         if (device != null) rows = rows.Where(s => s.DeviceId == device);
         return rows.ExecuteUpdateAsync(updates => updates.SetProperty(s => s.EndedAt, now)

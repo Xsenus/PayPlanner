@@ -1122,7 +1122,7 @@ function ProfilePageScreen({ user, permissions, refreshUser, owner, reservation,
                   <span className="text-sm font-medium text-slate-700">Часовой пояс</span>
                   <SystemSelect
                     aria-label="Часовой пояс"
-                    aria-describedby={!timeZoneConfirmed ? "profile-timezone-load-status" : undefined}
+                    aria-describedby={!timeZoneConfirmed ? "profile-timezone-load-status profile-timezone-session" : "profile-timezone-session"}
                     value={timeZoneId}
                     onChange={(event) => { draftVersion.current += 1; timeZoneEdit.current += 1; setTimeZoneConfirmed(true); setTimeZoneId(event.target.value); }}
                     className="w-full rounded-2xl border border-slate-300 px-3 py-3"
@@ -1131,6 +1131,9 @@ function ProfilePageScreen({ user, permissions, refreshUser, owner, reservation,
                       <option key={option.value} value={option.value}>{option.label}</option>
                     ))}
                   </SystemSelect>
+                  <span id="profile-timezone-session" className="block text-xs text-slate-600">
+                    Если включены часы доступа или ежедневный вход, после смены часового пояса потребуется заново войти на всех устройствах.
+                  </span>
                   {!timeZoneConfirmed ? <span id="profile-timezone-load-status" role="status" className="block text-xs text-amber-800">Часовой пояс не загрузился. Пока показан пояс браузера; сохранение контактов его не заменит. Выберите пояс вручную или обновите данные.</span> : null}
                 </label>
               </div>
