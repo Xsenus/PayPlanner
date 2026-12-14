@@ -41,12 +41,18 @@ async function qualifyNativeBrowserFixture(coldTransformDelayMs = 0, coldClientT
   let identity = ID;
   let uiOrigin = '';
   const requests: Array<{ path: string; marker?: string }> = [];
+  const credentialledRequests: string[] = [];
   const api = createHttpServer((request, response) => {
-    response.setHeader('Access-Control-Allow-Origin', uiOrigin);
-    response.setHeader('Access-Control-Allow-Headers', 'content-type,x-payplanner-restored-instance');
-    response.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-    if (request.method === 'OPTIONS') { response.writeHead(204).end(); return; }
     const url = new URL(request.url!, 'http://127.0.0.1');
+    if (request.headers.cookie?.includes('fixture_device=sample')) credentialledRequests.push(`${request.method} ${url.pathname}`);
+    // Match the API's credentialed CORS policy only for this fixture's exact loopback origin.
+    if (uiOrigin && request.headers.origin === uiOrigin) {
+      response.setHeader('Access-Control-Allow-Origin', uiOrigin);
+      if (url.pathname !== '/api/restored-runtime/identity') response.setHeader('Access-Control-Allow-Credentials', 'true');
+      response.setHeader('Access-Control-Allow-Headers', 'content-type,x-payplanner-restored-instance');
+      response.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+    }
+    if (request.method === 'OPTIONS') { response.writeHead(204).end(); return; }
     if (url.pathname === '/api/restored-runtime/identity') {
       requests.push({ path: url.pathname });
       response.setHeader('Content-Type', 'application/json');
@@ -240,6 +246,8 @@ async function qualifyNativeBrowserFixture(coldTransformDelayMs = 0, coldClientT
     await vi.waitFor(() => expect(hmrConnected).toBe(true), { timeout: 5000 });
     await page.evaluate(() => window.__restoredProbe.prepare());
     expect(await page.evaluate(() => localStorage.getItem('pp_restored_browser_instance'))).toBe(ID);
+    await context.addCookies([{ name: 'fixture_device', value: 'sample', domain: '127.0.0.1',
+      path: '/api/', httpOnly: true, sameSite: 'Strict' }]);
     await page.evaluate(async () => {
       const responses = await Promise.all([window.__restoredProbe.request(), window.__restoredProbe.request()]);
       if (responses.some(response => !response.ok)) throw new Error('Probe request rejected');
@@ -272,6 +280,8 @@ async function qualifyNativeBrowserFixture(coldTransformDelayMs = 0, coldClientT
     let contents = '';
     for await (const chunk of stream) contents += chunk.toString();
     expect(contents).toBe('restored fixture document');
+    // Neither the identity handshake nor any OPTIONS request may send the device cookie.
+    expect(credentialledRequests).toEqual(['POST /api/probe', 'POST /api/probe', 'GET /api/file']);
     expect(consoleErrors).toEqual([]);
     expect(await page.evaluate(async () => {
       try { await fetch('https://fixture.invalid/blocked'); return false; } catch { return true; }

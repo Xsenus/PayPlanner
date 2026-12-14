@@ -3274,8 +3274,11 @@ export class ApiService {
     const session = captureAuthSessionIdentity();
     let token = await authService.ensureFreshSession().catch((error) => {
       assertAuthSessionIdentity(session);
-      if (error instanceof AuthSessionChangedError) throw error;
-      return getAuthToken();
+      if (!suppressAuthSessionExpired && error?.status === 401) {
+        notifyAuthSessionExpired();
+        throw new ApiHttpFailure(401, AUTH_SESSION_EXPIRED_MESSAGE);
+      }
+      throw error;
     });
     assertAuthSessionIdentity(session);
 

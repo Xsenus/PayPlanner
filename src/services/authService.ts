@@ -117,6 +117,24 @@ function needsSessionUpgrade(identity: AuthSessionIdentity, token: string | null
   return !!identity.actor && typeof claims?.exp === 'number' && !claims['payplanner:session-id'];
 }
 
+async function coordinateSessionUpgrade(refresh: (locked: boolean) => Promise<string>) {
+  let entered = false;
+  try {
+    const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+    if (locks) {
+      return await locks.request('payplanner:upgrade-legacy-session', { mode: 'exclusive' }, () => {
+        entered = true;
+        return refresh(true);
+      });
+    }
+  } catch (error) {
+    // A failed lock acquisition still requires a real refresh. Never retry a callback
+    // that already started, including a rejected refresh or a replaced login.
+    if (entered) throw error;
+  }
+  return refresh(false);
+}
+
 // Another tab may have exchanged the last accepted legacy bearer. A different login,
 // even for the same employee, must never become this operation's credential.
 function readSharedUpgrade(identity: AuthSessionIdentity, legacy: string) {
@@ -605,11 +623,11 @@ class AuthApiService {
       assertAuthSessionIdentity(identity);
       return currentToken;
     }
+    const sessionId = this.getSessionId();
     let job = sessionRefreshJob;
     if (!job || !sameSession(job.identity, identity)) {
       const upgrade = needsSessionUpgrade(identity, currentToken);
-      const locks = upgrade && typeof navigator !== 'undefined' ? navigator.locks : undefined;
-      const refresh = async () => {
+      const refresh = async (locked: boolean) => {
         if (upgrade) {
           const shared = readSharedUpgrade(identity, currentToken);
           if (shared) return shared;
@@ -619,7 +637,7 @@ class AuthApiService {
           response = await this.request<LoginResponse>('/auth/refresh', { method: 'POST' });
         } catch (error) {
           if (upgrade && isRecord(error) && error.status === 401) {
-            const shared = locks ? readSharedUpgrade(identity, currentToken)
+            const shared = locked ? readSharedUpgrade(identity, currentToken)
               : await waitForSharedUpgrade(identity, currentToken);
             if (shared) return shared;
           }
@@ -628,12 +646,15 @@ class AuthApiService {
         assertAuthSessionIdentity(identity);
         if (!response.token) throw makeError('Сервер не вернул обновлённый токен сессии.');
         const nextActor = sessionActor(response.token);
-        if (nextActor !== identity.actor) throw new AuthSessionChangedError();
+        if (nextActor !== identity.actor || (sessionId && (this.getSessionId() !== sessionId
+          || tokenClaims(response.token)?.['payplanner:session-id'] !== sessionId))) throw new AuthSessionChangedError();
+        if (expiresAt !== null && (readTokenExpiresAt(response.token) ?? 0) <= Date.now())
+          throw makeError('Сервер не подтвердил срок действия сеанса.', undefined, 401);
         writeToken(response.token);
         assertAuthSessionIdentity(identity);
         return response.token;
       };
-      const promise = locks ? Promise.resolve(locks.request('payplanner:upgrade-legacy-session', refresh)) : refresh();
+      const promise = upgrade ? coordinateSessionUpgrade(refresh) : refresh(false);
       job = { identity, promise };
       sessionRefreshJob = job;
     }
@@ -642,10 +663,14 @@ class AuthApiService {
       assertAuthSessionIdentity(identity);
       return result;
     } catch (error) {
-      // Neither an old pre-await token nor the replacement login may become this operation's fallback.
+      // A transient failure may leave a still-valid credential usable. Never retry
+      // with a denied/expired bearer or the credential of another login.
       assertAuthSessionIdentity(identity);
-      if (force || error instanceof AuthSessionChangedError) throw error;
-      return readToken();
+      if (sessionId && this.getSessionId() !== sessionId) throw new AuthSessionChangedError();
+      const status = isRecord(error) ? error.status : undefined;
+      const transient = (status === undefined && error instanceof TypeError) || (typeof status === 'number' && status >= 500 && status <= 599);
+      if (force || !transient || expiresAt === null || expiresAt <= Date.now() || readToken() !== currentToken) throw error;
+      return currentToken;
     } finally {
       if (sessionRefreshJob === job) sessionRefreshJob = null;
     }

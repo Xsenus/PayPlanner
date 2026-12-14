@@ -69,7 +69,7 @@ describe('authService', () => {
     const claims = { sub: '7', exp: Math.floor(Date.now() / 1000) + 604800 };
     const renewed = `header.${btoa(JSON.stringify({ ...claims, 'payplanner:session-id': 'new' }))}.signature`;
     localStorage.setItem('pp_token', `header.${btoa(JSON.stringify(claims))}.signature`);
-    const acquire = vi.fn(async (_name: string, callback: () => Promise<string>) => {
+    const acquire = vi.fn(async (_name: string, _options: LockOptions, callback: () => Promise<string>) => {
       localStorage.setItem('pp_token', renewed);
       return callback();
     });
@@ -78,6 +78,7 @@ describe('authService', () => {
     vi.stubGlobal('fetch', request);
     expect(await authService.getCurrentUser()).toMatchObject({ id: 7 });
     expect(acquire).toHaveBeenCalledTimes(1);
+    expect(acquire).toHaveBeenCalledWith('payplanner:upgrade-legacy-session', { mode: 'exclusive' }, expect.any(Function));
     expect(request).toHaveBeenCalledTimes(1);
     expect(String(request.mock.calls[0][0])).toMatch(/\/profile$/);
     expect(new Headers(request.mock.calls[0][1]?.headers).get('Authorization')).toBe(`Bearer ${renewed}`);
