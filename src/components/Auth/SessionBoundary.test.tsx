@@ -1,3 +1,5 @@
+import { useLayoutEffect } from 'react';
+import type { InvoiceEditorDraftState } from '../../utils/invoiceEditorBridge';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider, useAuth } from '../../contexts/AuthContext';
@@ -329,6 +331,38 @@ describe('SessionBoundary', () => {
     expect(localStorage.getItem('pp_token')).toBe('other-token');
     expect(screen.queryByText('Личные записи')).toBeNull();
     expect(services.me).toHaveBeenCalledOnce();
+  });
+
+  it('reveals the in-memory invoice only after the same session has passed PIN and profile checks', async () => {
+    const active = { ...user, isActive: true, isApproved: true };
+    const draft = { mode: 'create', form: { number: 'PRIVATE-41' } } as InvoiceEditorDraftState;
+    const recovered = vi.fn();
+    function Editor() {
+      const { user: actor, pinInvoice } = useAuth();
+      useLayoutEffect(() => {
+        if (!actor) return;
+        recovered(pinInvoice.take(actor));
+        return pinInvoice.register(actor.id, () => ({ draft, source: '', plan: '', planTouched: false }));
+      }, [actor, pinInvoice]);
+      return actor ? <span>Форма</span> : null;
+    }
+    localStorage.setItem('pp_token', token);
+    services.me.mockResolvedValueOnce(pinRules());
+    request.mockResolvedValueOnce(Response.json(active));
+    await act(async () => { render(<AuthProvider><SessionBoundary><Editor /></SessionBoundary></AuthProvider>); });
+    expect(recovered.mock.calls).toEqual([[null]]);
+    await tick(1000);
+    expect(screen.queryByText('Форма')).toBeNull();
+    expect(JSON.stringify([localStorage, sessionStorage])).not.toContain('PRIVATE-41');
+    request.mockResolvedValueOnce(Response.json({}, { status: 400 }));
+    fill(/PIN/, '012345');
+    await click('Разблокировать');
+    expect(recovered).toHaveBeenCalledOnce();
+    request.mockResolvedValueOnce(Response.json(rules())).mockResolvedValueOnce(Response.json(active));
+    fill(/PIN/, '012346');
+    await click('Разблокировать');
+    expect(services.me).toHaveBeenCalledTimes(2);
+    expect(recovered.mock.calls).toEqual([[null], [draft]]);
   });
 
   it('uses a suspended credential only for unlock and rechecks the user and security rules after a valid PIN', async () => {

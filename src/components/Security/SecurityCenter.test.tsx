@@ -107,6 +107,45 @@ describe('personal security', () => {
       trustedOnly: false, singleSession: false, restrictHours: true, accessStart: 0, accessEnd: 24 });
   });
 
+  it('saves a per-user PIN draft mode immediately and follows the other tab without changing security rules', async () => {
+    const key = 'pp.invoice-pin-mode.v1.7';
+    const foreign = 'pp.invoice-pin-mode.v1.8';
+    localStorage.setItem(foreign, 'discard');
+    try {
+      renderScreen({ pinEnabled: true });
+      const keep = await screen.findByRole('radio', { name: /Восстанавливать после ввода PIN/ }) as HTMLInputElement;
+      const discard = screen.getByRole('radio', { name: 'Сбрасывать при блокировке' }) as HTMLInputElement;
+      expect(keep.checked).toBe(true);
+      fireEvent.click(discard);
+      expect(localStorage.getItem(key)).toBe('discard');
+      expect(discard.checked).toBe(true);
+      fireEvent.click(keep);
+      expect(localStorage.getItem(key)).toBe('memory');
+      expect(localStorage.getItem(foreign)).toBe('discard');
+      localStorage.setItem(key, 'discard');
+      fireEvent(window, new StorageEvent('storage', { key, newValue: 'discard' }));
+      expect(discard.checked).toBe(true);
+      expect(api.savePin).not.toHaveBeenCalled();
+      expect(api.saveMe).not.toHaveBeenCalled();
+    } finally {
+      localStorage.removeItem(key);
+      localStorage.removeItem(foreign);
+    }
+  });
+
+  it('reports an unavailable preference store and defaults to discarding on lock', async () => {
+    const read = Storage.prototype.getItem;
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, key: string) {
+      if (key.startsWith('pp.invoice-pin-mode.')) throw new Error('blocked');
+      return read.call(this, key);
+    });
+    renderScreen({ pinEnabled: true });
+    await screen.findByText(/Хранилище браузера недоступно/);
+    const discard = screen.getByRole('radio', { name: 'Сбрасывать при блокировке' }) as HTMLInputElement;
+    expect(discard.checked).toBe(true);
+    expect(discard.closest('fieldset')?.disabled).toBe(true);
+  });
+
   it('preserves leading zeros and requires matching PINs, then confirms disabling independently', async () => {
     renderScreen({ dailyReauth: true });
     await screen.findByText('Задать PIN');

@@ -4,6 +4,7 @@ import { authService, captureAuthSessionIdentity, isAuthSessionIdentityCurrent, 
 import { dueLock, readSessionRules, sessionDenied, watchSession, type SessionLockReason, type SessionRules } from '../components/Auth/sessionSecurity';
 import { AUTH_SESSION_EXPIRED_EVENT, apiService } from '../services/api';
 import { API_BASE_URL } from '../services/apiBaseUrl';
+import { createPinInvoice, readPinInvoiceMode, type PinInvoice, type SuspendedInvoice } from '../utils/pinInvoice';
 import { bindPaymentCreateOwner } from '../services/paymentCreateAttempts';
 import {
   activateOfflineCalendarUser,
@@ -14,6 +15,7 @@ import { USER_NOTIFICATIONS_EVENT, type UserNotificationsChangedDetail } from '.
 import type { UserActivityStatus } from '../types/userActivity';
 
 interface AuthContextType {
+  pinInvoice: PinInvoice;
   user: User | null;
   loading: boolean;
   signIn: (email: string, password: string) => Promise<void>;
@@ -54,13 +56,15 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const emailRef = useRef<string | null>(null);
   const [secondFactorExpiresAt, setSecondFactorExpiresAt] = useState<number | null>(null);
   const challengeRef = useRef<{ token: string; provider?: string; epoch: string | null; expires: number } | null>(null);
-  const pendingPin = useRef<{ credential: NonNullable<ReturnType<typeof authService.suspendForPin>>; rules: SessionRules } | null>(null);
+  const [pinInvoice] = useState(createPinInvoice);
+  const pendingPin = useRef<{ invoice?: SuspendedInvoice; credential: NonNullable<ReturnType<typeof authService.suspendForPin>>; rules: SessionRules } | null>(null);
   const stopMonitor = useRef<(() => void) | null>(null);
   const activeSession = useRef<AuthSessionIdentity | null>(null);
   const operation = useRef(0);
   const mounted = useRef(true);
   const assignUser = useCallback((next: User | null) => {
     if (!next) {
+      pinInvoice.clear();
       stopMonitor.current?.();
       stopMonitor.current = null;
       activeSession.current = null;
@@ -69,7 +73,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     userRef.current = next;
     roleRefreshPendingRef.current = false;
     setUser(next);
-  }, []);
+  }, [pinInvoice]);
 
   const forgetChallenge = useCallback(() => {
     challengeRef.current = null;
@@ -88,8 +92,12 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     pendingPin.current = null;
     if (reason === 'pin') {
       const credential = rules && dueLock(rules) === 'pin' ? authService.suspendForPin() : null;
-      if (credential && rules) pendingPin.current = { credential, rules };
-      else reason = 'expired';
+      if (credential && rules) {
+        pendingPin.current = { credential, rules };
+        // A draft must never delay or prevent the lock.
+        try { pendingPin.current.invoice = pinInvoice.capture(userRef.current, rules); }
+        catch { pendingPin.current.invoice = undefined; }
+      } else reason = 'expired';
     }
     emailRef.current = reason === 'expired' || reason === 'pin' || reason === 'hours' ? email ?? null : null;
     setRememberedAccount(!!emailRef.current);
@@ -100,7 +108,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     if (reason === 'expired' || reason === 'hours') authService.logout();
     const session = captureAuthSessionIdentity();
     void clearOfflineCalendarCache(() => mounted.current && operation.current === version && isAuthSessionIdentityCurrent(session));
-  }, [assignUser, forgetChallenge]);
+  }, [assignUser, forgetChallenge, pinInvoice]);
 
   const requireLogin = useCallback(() => {
     const pin = pendingPin.current;
@@ -118,7 +126,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     return () => window.clearTimeout(timer);
   }, [lockReason, requireLogin]);
 
-  const activate = useCallback(async (me: User, current: () => boolean) => {
+  const activate = useCallback(async (me: User, current: () => boolean, invoice?: SuspendedInvoice) => {
     const session = captureAuthSessionIdentity();
     let rules: SessionRules | null;
     try {
@@ -147,12 +155,13 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     emailRef.current = null;
     setRememberedAccount(false);
     setLockReason(null);
+    pinInvoice.confirm(invoice, me, rules);
     assignUser(me);
     stopMonitor.current = watchSession(rules,
       () => mounted.current && activeSession.current === session && isAuthSessionIdentityCurrent(session),
       (reason, policy) => lock(reason, undefined, policy));
     return current();
-  }, [assignUser, forgetChallenge, lock]);
+  }, [assignUser, forgetChallenge, lock, pinInvoice]);
 
   const logAuthEvent = (action: string, description: string, status: UserActivityStatus) => {
     void apiService
@@ -170,7 +179,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       });
   };
 
-  const fetchUser = useCallback(async (preserveOnTransientFailure = false) => {
+  const fetchUser = useCallback(async (preserveOnTransientFailure = false, invoice?: SuspendedInvoice) => {
     const version = ++operation.current;
     let session: AuthSessionIdentity;
     try { session = captureAuthSessionIdentity(); }
@@ -189,7 +198,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         await activateOfflineCalendarUser(me.id, current);
         if (current()) assignUser(me);
       } else {
-        await activate(me, current);
+        await activate(me, current, invoice);
       }
     } catch (error) {
       if (!current()) return;
@@ -243,6 +252,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       if (userRef.current || authService.isAuthenticated()) lock('expired');
     };
     const handleStorage = () => {
+      const pin = pendingPin.current;
+      if (pin?.invoice && readPinInvoiceMode(pin.rules.userId) !== 'memory') pin.invoice = undefined;
       if ((activeSession.current && !isAuthSessionIdentityCurrent(activeSession.current))
         || (pendingPin.current && pendingPin.current.credential.epoch !== getAuthOperationEpoch())
         || (challengeRef.current && challengeRef.current.epoch !== getAuthOperationEpoch())) lock('replaced');
@@ -349,7 +360,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       confirmed.restore();
       pendingPin.current = null;
       setLoading(true);
-      await fetchUser();
+      await fetchUser(false, pending.invoice);
     } catch (error) {
       if (!current()) return;
       if (sessionDenied(error) || pending.credential.epoch !== getAuthOperationEpoch()) return requireLogin();
@@ -386,6 +397,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   };
 
   const value: AuthContextType = {
+    pinInvoice,
     user,
     loading,
     signIn,

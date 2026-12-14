@@ -246,9 +246,11 @@ function createPersistedTableSettings(
   };
 }
 
+const pinInvoiceMock = vi.hoisted(() => ({ take: vi.fn(), baseline: vi.fn() }));
 vi.mock('../../contexts/AuthContext', () => ({
   useAuth: () => ({
     user: { id: 7, role: { id: 1 } },
+    pinInvoice: pinInvoiceMock,
   }),
 }));
 
@@ -617,6 +619,8 @@ describe('Accounts integration', () => {
     getInvoiceMock.mockReset();
     getPaymentMock.mockReset();
     invoiceModalPropsSpy.mockReset();
+    pinInvoiceMock.take.mockReset();
+    pinInvoiceMock.baseline.mockReset();
     paymentModalPropsSpy.mockReset();
     refreshAccountsMock.mockReset();
     refreshPayablesDashboardMock.mockReset();
@@ -703,6 +707,23 @@ describe('Accounts integration', () => {
     render(<Accounts defaultType="Income" lockType onOpenTaskBilling={open} />);
     fireEvent.click(screen.getByRole('button', { name: 'Анализ оплаты задач' }));
     expect(open).toHaveBeenCalledOnce();
+  });
+
+  it('resumes the current tab after PIN without consuming another tab’s saved invoice or submitting', async () => {
+    const own = { mode: 'create', presentation: 'modal', form: { number: 'CURRENT-TAB' } } as InvoiceEditorDraftState;
+    const other = { ...own, form: { ...own.form, number: 'OTHER-TAB' } };
+    pinInvoiceMock.take.mockReturnValueOnce(own);
+    pinInvoiceMock.baseline.mockImplementation(draft => draft === own ? { source: '', plan: '' } : undefined);
+    peekInvoiceEditorDraftMock.mockReturnValue(other);
+    render(<Accounts />);
+    await waitFor(() => expect(invoiceModalPropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+      open: true, mode: 'create', resumeDraft: own,
+    })));
+    const modal = invoiceModalPropsSpy.mock.lastCall?.[0] as { onClose: () => void };
+    await act(async () => { modal.onClose(); });
+    expect(screen.queryByTestId('invoice-modal')).toBeNull();
+    expect(clearInvoiceEditorDraftMock).not.toHaveBeenCalled();
+    expect(createInvoiceMock).not.toHaveBeenCalled();
   });
 
   it('opens the prepared task invoice draft in the income invoice editor', async () => {

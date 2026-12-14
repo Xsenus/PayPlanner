@@ -1,7 +1,8 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Search, ShieldCheck } from 'lucide-react';
 import { apiService } from '../../services/api';
 import type { SecurityMe, SecurityUser } from '../../types/securityCenter';
+import { pinInvoiceKey, readPinInvoiceMode, savePinInvoiceMode, type PinInvoiceMode } from '../../utils/pinInvoice';
 import { getZonedParts } from '../../utils/timeZoneDate';
 import { TablePagination } from '../ui/TablePagination';
 import { TwoFactorPanel } from './TwoFactorPanel';
@@ -13,6 +14,42 @@ interface CommonProps {
   busy: boolean;
   perform: Perform;
   onSave: (me: SecurityMe) => void;
+}
+
+function InvoiceLockChoice({ userId, busy }: { userId: number; busy: boolean }) {
+  const [mode, setMode] = useState(() => readPinInvoiceMode(userId));
+  const [status, setStatus] = useState<'saved' | 'failed' | null>(null);
+  useEffect(() => {
+    const refresh = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== pinInvoiceKey(userId)) return;
+      setMode(readPinInvoiceMode(userId));
+      setStatus(null);
+    };
+    window.addEventListener('storage', refresh);
+    return () => window.removeEventListener('storage', refresh);
+  }, [userId]);
+  const change = (choice: PinInvoiceMode) => {
+    const saved = savePinInvoiceMode(userId, choice);
+    setMode(readPinInvoiceMode(userId));
+    setStatus(saved ? 'saved' : 'failed');
+  };
+  return <fieldset disabled={busy || mode === null} className="space-y-2 border-t border-slate-200 pt-3">
+    <legend className="text-sm font-medium text-slate-900">Несохранённые правки счёта при блокировке PIN</legend>
+    <label className="flex items-start gap-2 text-sm">
+      <input type="radio" name="invoice-lock" checked={mode === 'memory'} onChange={() => change('memory')} />
+      Восстанавливать после ввода PIN в этой вкладке
+    </label>
+    <label className="flex items-start gap-2 text-sm">
+      <input type="radio" name="invoice-lock" checked={mode !== 'memory'} onChange={() => change('discard')} />
+      Сбрасывать при блокировке
+    </label>
+    <p className={hint}>Выбор действует для вашей учётной записи в этом браузере и сохраняется сразу.
+      Правки открытого счёта в разделе «Счета» можно вернуть только в том же сеансе.
+      Смена пользователя и перезагрузка страницы удаляют их из памяти. Сохранённые черновики не меняются.</p>
+    {mode === null ? <ErrorBox>Хранилище браузера недоступно. При блокировке правки сбросятся.</ErrorBox>
+      : status === 'failed' ? <ErrorBox>Не удалось сохранить выбор. Проверьте настройки браузера.</ErrorBox>
+      : status === 'saved' ? <p role="status" className={hint}>Выбор сохранён в этом браузере.</p> : null}
+  </fieldset>;
 }
 
 function PinPanel({ me, onSave, busy, perform }: CommonProps) {
@@ -58,6 +95,7 @@ function PinPanel({ me, onSave, busy, perform }: CommonProps) {
       <button type="button" className={secondary} disabled={busy} onClick={() => setEditing(true)}>{me.pinEnabled ? 'Изменить PIN' : 'Задать PIN'}</button>
       {me.pinEnabled && <button type="button" className={danger} disabled={busy} onClick={() => save(true)}>Отключить PIN</button>}
     </div>}
+    <InvoiceLockChoice key={me.userId} userId={me.userId} busy={busy} />
   </div>;
 }
 
