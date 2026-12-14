@@ -11,7 +11,8 @@ public sealed record ExecutionProfile(int SchemaVersion, long FastThresholdTicks
     public static ExecutionProfile Bounded() => new(1, TimeSpan.TicksPerSecond, 4,
         Names("DatabaseBackupPostgreSqlCancellationTests", "DatabaseBackupSnapshotSessionTests",
             "DatabaseRestoreDrillEndToEndPostgreSqlTests", "DatabaseRestoreManagedReplicasTests",
-            "TaskFileQueueWireIntegrationTests", "VerifiedStorageReadLoadTests"),
+            // Keep the SQLite writer deadline and its nine concurrent callers isolated from other test hosts.
+            "TaskFileQueueWireIntegrationTests", "UserActivitySqliteWriteBudgetTests", "VerifiedStorageReadLoadTests"),
         Names(
             "CaseDocumentRetirementBrowserTests.RealBrowserRetiresOwnedAttemptAndSeparatelyUploadsDocumentAndVersion",
             "DatabaseBackupServiceS3Tests.RestoredFullModelQualifiesProtectedSettingsWithCopiedKeysWithoutSourceRing",
