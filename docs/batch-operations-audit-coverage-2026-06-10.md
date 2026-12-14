@@ -1,3 +1,19 @@
+## Сеансы и история входов от 14 декабря 2026 года
+
+Сверены 250 мест вызова массового обновления или удаления. Из них 20 добавлены для управления доступом. Ещё у семи изменились номера строк.
+
+- `backend/Controllers/SecurityController.cs:169` — Обновляет время активности и блокировки при совпадении предыдущей отметки. Отклоняет просроченный и завершённый сеанс. Периодический опрос не продлевает сеанс.
+- `backend/Controllers/SecurityController.Management.cs:66`, `backend/Controllers/SecurityController.Management.cs:85` — Выборочный отзыв ставит время и причину завершения. Глобальный выход увеличивает версию токена сотрудника. Отзыв фиксируется в журнале безопасности в той же транзакции.
+- `backend/Controllers/SecurityController.Management.cs:151` — Возобновляет уведомления только для той же пары сотрудника и браузера и того же типа события. Решение администратора записывается отдельно.
+- `backend/Controllers/SecurityController.SecondFactor.cs:81` — При изменении второго фактора аннулирует незавершённые подтверждения владельца. Секреты и коды в журнал не попадают.
+- `backend/Services/Security/SessionSecurityService.cs:98`, `backend/Services/Security/SessionSecurityService.cs:148` — Сериализует изменения доступа блокировкой строки сотрудника и завершает выбранные правилами сеансы с указанием причины. Сохраняет текущий сеанс, когда он явно исключён.
+- `backend/Services/Security/SessionSecurityService.cs:184`, `backend/Services/Security/SessionSecurityService.cs:263`, `backend/Services/Security/SessionSecurityService.cs:291` — Однократно погашает подтверждение для того же пользователя, браузера и версии. Обновляет сведения о входе либо продлевает действующий сеанс. Вход и продление различаются в журнале безопасности.
+- `backend/Services/Security/TotpService.cs:53`, `backend/Services/Security/TotpService.cs:92`, `backend/Services/Security/TotpService.cs:124`, `backend/Services/Security/TotpService.cs:128`, `backend/Services/Security/TotpService.cs:149` — Сверяет версию при настройке, подтверждении, отключении и использовании второго фактора. Счётчик неудач, защищённый секрет и хеши кодов обрабатываются отдельно от журнала действий.
+- `backend/Services/Security/SecurityMaintenance.cs:43`, `backend/Services/Security/SecurityMaintenance.cs:45`, `backend/Services/Security/SecurityMaintenance.cs:52`, `backend/Services/Security/SecurityMaintenance.cs:55`, `backend/Services/Security/SecurityMaintenance.cs:72` — Удаляет просроченные подтверждения и незавершённые настройки с учётом блокировок. Очищает старые события и сеансы по сроку хранения. Истечение действующих записей фиксируется отдельным событием.
+- `backend/Data/PaymentContext.cs:5399`, `backend/Data/PaymentContext.cs:5402`, `backend/Data/PaymentContext.cs:5410` — При удалении сотрудника блокирует его строку и останавливает таймеры. При закрытии задачи или отзыве доступа останавливает соответствующие открытые таймеры.
+- `backend/Services/AuthService.cs:292`, `backend/Services/AuthService.cs:826` — Перенос ссылок на регистрацию входа и глобальный выход с увеличением версии токена.
+- `backend/Services/ExternalAuthService.cs:936`, `backend/Services/ExternalAuthService.cs:959` — Запросы внешнего входа и Telegram погашаются однократно перед выдачей результата. Повторный запрос не создаёт сеанс.
+
 ## Сверка задач от 14 декабря 2026 года
 
 После добавления правил учёта обновлены ссылки в контроллере задач и сервисе заявок. Набор из 230 операций сохранён. При смене этапа заявки PostgreSQL блокирует строки задач до проверки открытых задач и автоматической отмены. Если другая операция уже меняет задачу, переход отклоняется с кодом 409.
