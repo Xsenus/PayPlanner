@@ -173,7 +173,7 @@
 | PaymentAdvanceReviewMonitoringService | backend/Services/PaymentAdvanceReviewMonitoringService.cs | 11 | да | нет |
 | PaymentStatusUpdater | backend/Services/PaymentStatusUpdater.cs | 15 | да | docs/full-project-audit-2026-06-10.md, docs/hosted-service-lifecycle-coverage-2026-06-10.md, docs/payment-overdue-delivery-checkpoint-2026-10-31.md, docs/payment-overdue-outbox-checkpoint-2026-10-31.md, docs/payment-overdue-writer-checkpoint-2026-10-31.md |
 | SalesRequestAutomationService | backend/Services/Requests/SalesRequestAutomationService.cs | 9 | нет | docs/pay-33-36-implementation-log-2026-10-09.md |
-| SecurityMaintenance | backend/Services/Security/SecurityMaintenance.cs | 7 | да | нет |
+| SecurityMaintenance | backend/Services/Security/SecurityMaintenance.cs | 7 | да | docs/batch-operations-audit-coverage-2026-06-10.md |
 | StorageOperationWorker | backend/Services/Storage/StorageOperationProcessor.cs | 1049 | да | docs/development-pause-plan-2026-09-30.md, docs/storage-resilience-runbook.md |
 | TaskJournalAutomationSchedulerService | backend/Services/TaskJournalAutomationSchedulerService.cs | 10 | да | docs/full-project-audit-2026-06-10.md, docs/hosted-service-lifecycle-coverage-2026-06-10.md |
 | UserActivityRetentionService | backend/Services/UserActivity/UserActivityRetentionService.cs | 7 | да | docs/batch-operations-audit-coverage-2026-06-10.md, docs/full-project-audit-2026-06-10.md, docs/hosted-service-lifecycle-coverage-2026-06-10.md |
